@@ -166,12 +166,12 @@ fn search_the_menus_in_docs_finds_commands_and_shows_no_sentences() {
 }
 
 #[test]
-fn toolbar_fits_at_1400_and_moves_groups_into_the_more_menu_when_narrower() {
-    // Like Google Docs, every group shows at 1400 px; narrower windows put the last ones in ⋮.
-    let mut wide = window(1400.0);
+fn toolbar_fits_at_1440_and_moves_groups_into_the_more_menu_when_narrower() {
+    // Like Google Docs, every group shows at 1440 px (1400 before card 589, which keeps room for the longest mode word); narrower windows put the last ones in ⋮.
+    let mut wide = window(WIDE);
     let t = wide.state_mut().state()["toolbar"].clone();
     assert_eq!(t["groupsInMoreMenu"], 0, "{t}");
-    assert!(wide.query(By::new().role(Role::Button).label("More")).is_none(), "no ⋮ button at 1400 px");
+    assert!(wide.query(By::new().role(Role::Button).label("More")).is_none(), "no ⋮ button at 1440 px");
     for width in [1100.0, 900.0] {
         let mut narrow = window(width);
         let more = narrow.state_mut().state()["toolbar"]["groupsInMoreMenu"].as_u64().unwrap();
@@ -179,6 +179,9 @@ fn toolbar_fits_at_1400_and_moves_groups_into_the_more_menu_when_narrower() {
         assert!(narrow.query(By::new().role(Role::Button).label("More")).is_some(), "the ⋮ button is shown");
     }
 }
+
+/// A window wide enough for every group of tools: the toolbar keeps room for the longest mode word (card 589).
+const WIDE: f32 = 1440.0;
 
 /// Card 589: the mode box hugs its word, but the toolbar decides what fits as if the longest of
 /// Editing, Suggesting and Viewing stood there: the same tools are shown in all three modes.
@@ -814,7 +817,7 @@ fn checklist_from_the_menu_and_ctrl_shift_9() {
 
 #[test]
 fn checklist_toolbar_button_and_click_to_tick() {
-    let mut h = window(1400.0);
+    let mut h = window(WIDE);
     type_text(&mut h, "Milk");
     click_containing(&mut h, "Checklist (Ctrl+Shift+9)");
     assert_eq!(checklist_items(&h), 1, "the toolbar button makes a checklist item");
@@ -1130,7 +1133,7 @@ fn list_style_grid_items_apply_switch_and_round_trip_docx() {
         ("Numbering styles", "1. 1.1. 1.1.1.", ["1.", "2.", "3."]),
     ];
     for (arrow, item, want) in items {
-        let mut h = window(1400.0);
+        let mut h = window(WIDE);
         let got = catch_downloads(&mut h);
         type_text(&mut h, "a");
         keys(&mut h, Modifiers::NONE, Key::Enter);
