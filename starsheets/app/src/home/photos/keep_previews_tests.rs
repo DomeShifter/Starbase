@@ -207,9 +207,9 @@ fn leaving_the_page_asks_for_no_more_previews_and_coming_back_counts_those_still
 #[test]
 fn a_preview_that_fails_makes_room_for_the_next() {
     let mut r = Rig::new(0, false);
+    assert_eq!(r.asked(), [0, 1]);
     r.answer(false);
-    r.answer(false);
-    assert_eq!(r.asked()[..4], [0, 1, 2, 3], "the next two went out");
+    assert_eq!((r.asked(), r.out()), (vec![0, 1, 2], 2), "the next one went out in its place");
     r.answer_all();
     let asked = r.asked();
     assert_eq!(asked.iter().filter(|g| **g == 0).count(), 1, "a failed one is not asked for again by itself, as before");
