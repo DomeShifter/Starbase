@@ -2241,7 +2241,7 @@ mod tests {
             }
         };
         steps(&mut h);
-        h.get_by_label("More").click();
+        h.get_by_role_and_label(egui::Role::Button, "More").click();
         steps(&mut h);
         h.get_by_label("100%").click();
         steps(&mut h);
@@ -2249,7 +2249,7 @@ mod tests {
         steps(&mut h);
         let zoom = h.state().0.session.active().and_then(|d| d.wb.active().map(|s| s.zoom));
         assert_eq!(zoom, Some(50), "Zoom's list opened from the More menu and applied its pick");
-        h.get_by_label("More").click();
+        h.get_by_role_and_label(egui::Role::Button, "More").click();
         steps(&mut h);
         h.get_by_label("Font sizes").click();
         steps(&mut h);
