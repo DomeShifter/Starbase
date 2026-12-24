@@ -135,7 +135,11 @@ fn page_of(key: &'static str) -> (Rc<World>, Driver) {
         let x = w.clone();
         server.on_fn(Method::Post, &format!("api/files/{id}/star"), move |r| {
             let mut s = x.starred.borrow_mut();
-            if body(r)["on"] == true { s.insert(id.into()) } else { s.remove(id) };
+            if body(r)["on"] == true {
+                s.insert(id.into())
+            } else {
+                s.remove(id)
+            };
             Reply::Json(200, json!({"ok": true}))
         });
     }
