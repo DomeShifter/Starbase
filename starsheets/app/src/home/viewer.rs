@@ -498,8 +498,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let mut acts: Vec<super::photos::Act> = Vec::new();
     // The Info panel's small map clicked: the Places map at that spot.
     let mut place: Option<(f64, f64)> = None;
-    // Not while an album picker or a text box has the keys (typing "l" in its search box).
-    let typing = typing(ctx, pm.pick_busy(), v.info && pm.info_edit.is_some());
+    // Not while an album picker, a text box (typing "l" in its search box) or any window over the picture (card 612:
+    // Share) has the keys.
+    let typing = typing(ctx, pm.pick_busy() || ctx.memory(|m| m.top_modal_layer()).is_some(), v.info && pm.info_edit.is_some());
     // Keys first, so nothing behind the viewer gets them: one after the other, each on the picture
     // open at that moment (card 561: Delete and then Right in one frame binned the next one).
     // One that took the place of another counts only once it has been on screen or an arrow asked for it.
