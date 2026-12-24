@@ -116,6 +116,11 @@ pub struct Opened {
 /// account name (names never hold a NUL).
 pub const SHARE_ON: &str = "\u{0}share";
 
+/// SQL: the picture `p` lies in a shared drive (its path starts with `+`, as
+/// [`crate::drives::is_drive_space`] says; `,` is the next character after `+`). True only on a
+/// server with spaces: ask that first.
+pub(super) const IN_A_DRIVE: &str = "(p.path >= '+' AND p.path < ',')";
+
 pub struct Index {
     conn: Connection,
     /// What changed, for the library list's "only the changes" replies (library.rs, card 188).
@@ -878,8 +883,17 @@ impl Index {
 
     /// How many pictures are in each state: [pending, ready, failed, unsupported].
     pub fn counts(&self) -> rusqlite::Result<[u64; 4]> {
+        self.counts_where("1")
+    }
+
+    /// [`Self::counts`] without the shared drives' pictures (`+<id>/...` at the top, card 585).
+    pub fn counts_without_drives(&self) -> rusqlite::Result<[u64; 4]> {
+        self.counts_where(&format!("NOT {IN_A_DRIVE}"))
+    }
+
+    fn counts_where(&self, which: &str) -> rusqlite::Result<[u64; 4]> {
         let mut out = [0u64; 4];
-        let mut s = self.conn.prepare("SELECT state, COUNT(*) FROM photos GROUP BY state")?;
+        let mut s = self.conn.prepare(&format!("SELECT state, COUNT(*) FROM photos p WHERE {which} GROUP BY state"))?;
         for r in s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
             let (st, n) = r?;
             if let Some(slot) = out.get_mut(st as usize) {

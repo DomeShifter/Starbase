@@ -416,13 +416,32 @@ pub fn todo(ix: &Index, model: &str, n: usize) -> rusqlite::Result<Vec<String>> 
     st.query_map(params![model, n as i64], |r| r.get(0))?.collect()
 }
 
-/// Candidate thumbnails for the active libraries, with unfinished detection ahead of rechecks.
-pub fn scoped_jobs(ix: &Index, active: &HashMap<String, HashSet<String>>, limit: usize) -> rusqlite::Result<(bool, Vec<(String, String)>)> {
+/// Thumbnails of ready pictures that lie only in shared drives (card 585: nobody's faces are
+/// learned from those). A picture with a copy anywhere else is not one of them. Only for a server
+/// with spaces: elsewhere a folder named `+...` is an ordinary one.
+pub fn only_in_drives(ix: &Index) -> rusqlite::Result<HashSet<String>> {
+    let (p, o) = (super::index::IN_A_DRIVE, super::index::IN_A_DRIVE.replace("p.", "o."));
+    let mut st = conn(ix).prepare(&format!(
+        "SELECT DISTINCT COALESCE(p.thumb, p.hash) FROM photos p
+         WHERE {p} AND p.state = 1 AND COALESCE(p.thumb, p.hash) IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM photos o WHERE COALESCE(o.thumb, o.hash) = COALESCE(p.thumb, p.hash) AND o.state = 1 AND NOT {o})"
+    ))?;
+    st.query_map([], |r| r.get(0))?.collect()
+}
+
+/// Candidate thumbnails for the active libraries, with unfinished detection ahead of rechecks;
+/// none of `skip` ([`only_in_drives`]).
+pub fn scoped_jobs(
+    ix: &Index,
+    active: &HashMap<String, HashSet<String>>,
+    skip: &HashSet<String>,
+    limit: usize,
+) -> rusqlite::Result<(bool, Vec<(String, String)>)> {
     let mut state = conn(ix).prepare_cached("SELECT detect FROM faces_done WHERE thumb = ?1 AND model = ?2")?;
     let mut fresh = Vec::new();
     let mut older = Vec::new();
     for (model, thumbs) in active {
-        for thumb in thumbs {
+        for thumb in thumbs.difference(skip) {
             match state.query_row(params![thumb, model], |r| r.get::<_, i64>(0)).optional()? {
                 None => {
                     fresh.push((thumb.clone(), model.clone()));
