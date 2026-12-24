@@ -78,8 +78,9 @@ def run(browser, base):
         with s.setup():
             first = new_file()
         s.key("ctrl+alt+m")
-        s.need(s.wait_for(lambda: "Comment" in targets(), secs=5), "the comment box is open", sorted(targets())[:40])
+        s.need(s.wait_for(lambda: "Cancel" in targets(), secs=5), "the comment box is open", sorted(targets())[:40])
         s.pg.keyboard.type("remark for one", delay=40)
+        s.need(s.wait_for(lambda: "Comment" in targets(), secs=5), "the comment can be sent", sorted(targets())[:40])
         tab("Two")
         ok("comment: the box is not on Two", "Comment" not in targets())
         s.shot(f"{browser}-c554-comment-on-two")
