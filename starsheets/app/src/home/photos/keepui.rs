@@ -356,3 +356,7 @@ impl PhotoMode {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "keep_previews_tests.rs"]
+mod keep_previews_tests;
