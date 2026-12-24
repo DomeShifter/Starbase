@@ -136,7 +136,7 @@ impl ConnectDialog {
                     }
                     if let Some(why) = why {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(why).size(13.0).color(pal.error));
+                        ui.add(starbase_design::ui::copyable(RichText::new(why).size(13.0).color(pal.error)));
                     }
                     ui.add_space(10.0);
                     let mut go = enter;

@@ -102,7 +102,7 @@ fn round_button(ui: &mut Ui, look: &Look, d: f32, what: &str, draw: impl FnOnce(
         ui.painter().circle_filled(r.center(), d / 2.0, look.hover);
     }
     draw(ui.painter(), r.center(), Stroke::new(1.5, look.text));
-    resp.on_hover_text(what).on_hover_cursor(egui::CursorIcon::PointingHand)
+    resp.on_hover_text(what)
 }
 
 /// A bottom row with an optional secondary button at the LEFT ("Archive card") and the main

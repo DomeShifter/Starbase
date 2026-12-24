@@ -234,7 +234,7 @@ impl CopyTo {
                     },
                 );
                 if let Some(e) = &self.error {
-                    ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                    ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
                 }
                 match house::actions(ui, &["Cancel", "Copy"]) {
                     Some(0) => cancel = true,

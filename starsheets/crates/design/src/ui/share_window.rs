@@ -53,7 +53,8 @@ impl ShareDialog {
             ui.add_space(space::S);
             if !self.loaded {
                 let words = self.error.as_deref().unwrap_or("Loading\u{2026}");
-                ui.label(RichText::new(words).size(text::BODY).color(if self.error.is_some() { look.danger } else { look.dim }));
+                let wrong = self.error.is_some();
+                ui.add(egui::Label::new(RichText::new(words).size(text::BODY).color(if wrong { look.danger } else { look.dim })).selectable(wrong));
                 let labels: &[&str] = if self.error.is_some() { &["Close", "Try again"] } else { &["Close"] };
                 let b = crate::ui::dialog_footer(ui, look, labels, true);
                 out.buttons = b.iter().map(|r| r.rect).collect();
@@ -96,7 +97,7 @@ impl ShareDialog {
                 out.copy_says = Some((words, ui.label(RichText::new(words).size(text::NOTE).color(look.dim)).rect));
             }
             if let Some(e) = &self.error {
-                ui.label(RichText::new(e).size(text::NOTE).color(look.danger));
+                ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.danger)));
             }
             self.draw_bottom(ui, look, width, &mut out, &mut close);
         });

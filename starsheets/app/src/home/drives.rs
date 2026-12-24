@@ -401,7 +401,7 @@ impl Home {
             ui.add_space(house::S);
             house::note(ui, "You'll be its Manager. You can add people next.");
             if let Some(e) = &self.drv.new_drive_err {
-                ui.label(RichText::new(e).color(house::ERROR).size(house::NOTE));
+                ui.add(starbase_design::ui::copyable(RichText::new(e).color(house::ERROR).size(house::NOTE)));
             }
             ui.add_space(house::M);
             match house::actions_gated(ui, &["Cancel", "Create"], !name.trim().is_empty()) {

@@ -223,6 +223,21 @@ pub const DIALOG_RADIUS: u8 = 12;
 /// Size of the icon at the start of a menu row or quiet button.
 pub const ICON_SIZE: f32 = 20.0;
 
+/// The pointer rule (James, 24 Dec 2026, card 578): plain words (titles, field names, explanations) show
+/// the arrow and cannot be selected. Every app calls this with its look; what is meant to be copied is
+/// marked with [`copyable`]. Costs one look at the style when it is already so.
+pub fn arrow_over_words(ctx: &egui::Context) {
+    if ctx.global_style().interaction.selectable_labels {
+        ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
+    }
+}
+
+/// Words meant to be copied: comments, addresses, codes, error messages, a file's details. They show the
+/// text cursor and can be selected.
+pub fn copyable(words: impl Into<egui::WidgetText>) -> egui::Label {
+    egui::Label::new(words).selectable(true)
+}
+
 /// The title of a page: one per page, top left, [`PAGE_TITLE`] size.
 pub fn page_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
     ui.label(RichText::new(title).size(PAGE_TITLE).color(look.text))
@@ -428,7 +443,7 @@ impl egui::Widget for Pill {
             }
             painter.galley(pos, galley, colour);
         }
-        if ui.is_enabled() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+        response
     }
 }
 
@@ -667,7 +682,7 @@ pub fn segmented_dots(
             painter.circle_filled(egui::pos2(left + SEGMENT_DOT / 2.0, part.center().y), SEGMENT_DOT / 2.0, c);
         }
         painter.galley(egui::pos2(left + extra(i), part.center().y - g.size().y / 2.0), g, colour);
-        out.push(if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
+        out.push(resp);
     }
     ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
     if let Some((part, corner)) = lit.filter(|_| enabled) {
@@ -783,7 +798,7 @@ pub fn share_pill_opt(
             img.tint(colour).paint_at(ui, at);
         }
         painter.galley(pos, g, colour);
-        out.push(if live { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
+        out.push(resp);
     }
     painter.vline(rect.left() + ws, rect.y_range(), Stroke::new(1.0, look.edge));
     painter.rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
@@ -835,7 +850,7 @@ pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, sel
             painter.text(right, egui::Align2::RIGHT_CENTER, detail, ui_font(ui.style(), text::NOTE), look.dim);
         }
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
 }
 
 /// Height of a [`side_row`] (card 170 side menu: folder rows and view rows).
@@ -947,7 +962,7 @@ pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
         painter.galley(egui::pos2(text_x, cy + 8.0 - g.size().y / 2.0), g, look.dim);
     }
     let response = if cut { response.on_hover_text(row.name) } else { response };
-    SideRowOut { response: response.on_hover_cursor(egui::CursorIcon::PointingHand), arrow, cut, note_cut }
+    SideRowOut { response, arrow, cut, note_cut }
 }
 
 /// The side menu's line between the folders and the views: 1 px, 12 px above, 10 px below,
@@ -985,7 +1000,7 @@ pub fn icon_pair(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'_>>; 2], 
         if r.clicked() {
             clicked = Some(i);
         }
-        out.push(r.on_hover_text(tips[i]).on_hover_cursor(egui::CursorIcon::PointingHand));
+        out.push(r.on_hover_text(tips[i]));
     }
     ui.painter().rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
     ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, look.edge));
@@ -1013,7 +1028,7 @@ pub fn side_heading(ui: &mut Ui, look: &Look, word: &str, add: Option<egui::Imag
         ui.painter().circle_filled(r.center(), SIDE_HEAD_H / 2.0, look.hover);
     }
     img.tint(look.text).paint_at(ui, egui::Rect::from_center_size(r.center(), vec2(20.0, 20.0)));
-    Some(response.on_hover_cursor(egui::CursorIcon::PointingHand))
+    Some(response)
 }
 
 /// The outline round a side-menu row that is open but not the highlighted view (card 125: the
@@ -1065,7 +1080,7 @@ pub fn side_top_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
         ui.painter().galley_with_override_text_color(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
     }
     ui.add_space(10.0);
-    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+    response
 }
 
 /// The empty state of a page: centred, [`space::XL`] from the top, a bold title, one dim hint
@@ -2413,7 +2428,7 @@ pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: 
             ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, look.dim)));
         }
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
 }
 
 /// A red wavy line along the bottom edge of `rect`: a misspelt word (the same in Sheets, Docs, the

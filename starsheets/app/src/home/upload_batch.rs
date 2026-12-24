@@ -751,7 +751,7 @@ impl UploadBatch {
                 let Status::Failed(e) = &u.status else { continue };
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&u.name).size(house::NOTE).color(theme::text()));
-                    ui.label(RichText::new(format!("failed ({e})")).size(house::NOTE).color(house::ERROR));
+                    ui.add(starbase_design::ui::copyable(RichText::new(format!("failed ({e})")).size(house::NOTE).color(house::ERROR)));
                     if ui.add(house::link("Retry")).clicked() {
                         retry = Some(u.id);
                     }

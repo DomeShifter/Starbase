@@ -191,7 +191,7 @@ pub fn list_empty(ui: &mut Ui, line: &str) {
 /// Returns true the frame Dismiss is clicked. The one place this line is drawn.
 pub fn error_line(ui: &mut Ui, words: &str) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(words).size(super::NOTE).color(super::ERROR));
+        ui.add(starbase_design::ui::copyable(RichText::new(words).size(super::NOTE).color(super::ERROR)));
         let r = ui.add(super::link("Dismiss"));
         target(ui.ctx(), "error-line:dismiss", r.rect);
         r.clicked()

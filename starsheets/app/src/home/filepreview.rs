@@ -432,7 +432,7 @@ impl FilePreview {
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(20.0)).layout(egui::Layout::top_down(egui::Align::Center)));
                 c.label(RichText::new("No preview available").size(18.0).color(Color32::WHITE));
                 if !why.is_empty() {
-                    c.label(RichText::new(why).size(13.0).color(grey));
+                    c.add(starbase_design::ui::copyable(RichText::new(why).size(13.0).color(grey)));
                 }
                 c.add_space(16.0);
                 c.label(RichText::new("Use Download or Open with above.").size(13.0).color(grey));
@@ -453,7 +453,7 @@ impl FilePreview {
             ("Owner", self.owner.clone()),
         ] {
             p.label(RichText::new(k).size(12.0).color(Color32::from_gray(170)));
-            p.label(RichText::new(v).size(14.0).color(Color32::WHITE));
+            p.add(starbase_design::ui::copyable(RichText::new(v).size(14.0).color(Color32::WHITE)));
             p.add_space(8.0);
         }
     }

@@ -575,6 +575,7 @@ pub fn folder_colour(hex_text: &str) -> Option<Color32> {
 /// Applies the parts of the house style that egui can carry for everything at once, including
 /// GridCraft's own windows: window padding, corners and shadows.
 pub fn install(ctx: &egui::Context) {
+    starbase_design::ui::arrow_over_words(ctx);
     ctx.all_styles_mut(|s| {
         s.spacing.window_margin = Margin::same(XL as i8);
         s.spacing.menu_margin = Margin::symmetric(0, S as i8);
@@ -825,7 +826,7 @@ pub fn status_line(ui: &mut Ui, kind: Status, text: &str) -> bool {
         }
         Status::Error => {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(text).size(NOTE).color(ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(text).size(NOTE).color(ERROR)));
                 let r = ui.add(quiet("Dismiss"));
                 target(ui.ctx(), "status:dismiss", r.rect);
                 dismissed = r.clicked();

@@ -1556,7 +1556,7 @@ impl Kanban {
         let can_edit = self.editable() && !self.pending;
         let may_forget = !self.not_owner;
         if let Some(note) = &self.bin_note {
-            let r = ui.label(egui::RichText::new(note.as_str()).color(house::ERROR));
+            let r = ui.add(starbase_design::ui::copyable(egui::RichText::new(note.as_str()).color(house::ERROR)));
             house::target(ui.ctx(), "kanban:bin-note", r.rect);
         }
         let Some(board) = &mut self.board else { return };
@@ -1706,7 +1706,7 @@ impl Kanban {
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
                 if let Some(error) = &self.error {
-                    ui.colored_label(house::ERROR, error);
+                    ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
                 }
                 if let Some(notice) = &self.notice
                     && merge_notice(ui, notice)

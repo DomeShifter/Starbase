@@ -1085,7 +1085,7 @@ impl Editor {
         }
         let mut t = s.new_child(egui::UiBuilder::new().max_rect(s.available_rect_before_wrap()).layout(Layout::left_to_right(Align::Center)));
         if let Some(e) = &self.error {
-            t.add(egui::Label::new(RichText::new(e).size(house::BODY).color(house::ERROR)).truncate());
+            t.add(starbase_design::ui::copyable(RichText::new(e).size(house::BODY).color(house::ERROR)).truncate());
         } else if let Some(m) = &self.message {
             t.add(egui::Label::new(RichText::new(m).size(house::BODY).color(theme::text())).truncate());
         }

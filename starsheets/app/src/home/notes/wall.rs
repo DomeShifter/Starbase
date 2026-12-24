@@ -85,7 +85,7 @@ fn swatches(ui: &mut Ui, current: Option<&str>) -> Option<Option<String>> {
                 Some(name) => format!("{}{}", name[..1].to_uppercase(), &name[1..]),
                 None => "No colour".to_string(),
             };
-            if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+            if response.on_hover_text(tip).clicked() {
                 picked = Some(name.map(str::to_string));
             }
         }
@@ -209,7 +209,7 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
             }
         });
     });
-    let response = scope.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = scope.response;
     let rect = response.rect;
     house::target(ui.ctx(), &format!("notes:card:{index}"), rect);
     if response.clicked() && act.is_none() && note.state != State::Binned {
@@ -268,7 +268,7 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
     if note.state == State::Active && ui.rect_contains_pointer(rect) {
         let spot = egui::Rect::from_min_size(egui::pos2(rect.right() - 54.0, rect.top() + house::XS), vec2(50.0, 22.0));
         let pin =
-            ui.interact(spot, ui.scope_id().with(("notes_pin", &note.id)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.interact(spot, ui.scope_id().with(("notes_pin", &note.id)), egui::Sense::click());
         let back = if pin.hovered() { theme::hover() } else { fill.unwrap_or_else(theme::card) };
         ui.painter().rect_filled(spot, 11.0, back);
         let words = if note.pinned { "Unpin" } else { "Pin" };
@@ -431,7 +431,7 @@ impl Notes {
         if let Some(error) = self.error.clone() {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal(|ui| {
-                ui.colored_label(house::ERROR, error);
+                ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
                 if (self.dirty || self.op_held) && self.can_edit() && !self.typed_lost {
                     let again = ui.add(house::secondary("Try again"));
                     house::target(ui.ctx(), "notes:retry", again.rect);

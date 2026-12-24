@@ -519,7 +519,6 @@ impl PhotoMode {
                 let h = house::S + face + house::XS + if named(c) { 2.0 * LINE } else { LINE } + house::S;
                 let (rect, resp) = ui.allocate_exact_size(vec2(TILE_W, h), Sense::click());
                 house::target(ctx, &format!("people:pick:{n}"), rect);
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 match starbase_design::ui::tile_input(ui, &resp) {
                     TileInput::Toggle => out = Some(c.id.clone()),
                     TileInput::Enter => *enter = true,

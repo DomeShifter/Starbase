@@ -279,7 +279,7 @@ pub fn sort_pill(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'static>>, l
     let gw = g.size().x;
     p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, look.text);
     paint_chevron(p, pos2(x + gw + space::S + CHEVRON / 2.0, rect.center().y), look.text);
-    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    r
 }
 
 /// The width of a [`view_pill`] (`words`: the chosen half keeps its word).
@@ -348,7 +348,7 @@ pub fn view_pill(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'static>>;
         if r.clicked() && i < 2 && !on {
             picked = Some(i);
         }
-        resps.push(r.on_hover_cursor(egui::CursorIcon::PointingHand));
+        resps.push(r);
         x += w;
     }
     painter.rect_stroke(rect, CornerRadius::same(18), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
@@ -379,7 +379,7 @@ pub fn toggle_switch(ui: &mut Ui, look: &Look, on: bool, label: &str, enabled: b
     let colour = if enabled { look.text } else { look.dim };
     let g = p.layout_no_wrap(label.to_string(), body(), colour);
     p.galley(pos2(track.right() + space::S, rect.center().y - g.size().y / 2.0), g, colour);
-    if enabled { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r }
+    r
 }
 
 fn item_width(ui: &Ui, item: &HeadItem, level: usize) -> f32 {
@@ -497,7 +497,7 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                             ui.painter().hline(r.rect.x_range(), y, Stroke::new(1.0, look.dim));
                         }
                         out.crumb_rects.push((i, r.rect));
-                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if r.clicked() {
                             out.crumb = Some(i);
                         }
                     }

@@ -68,7 +68,7 @@ impl Backups {
         let Some(v) = self.settings.clone() else {
             match self.settings_error.as_deref() {
                 Some(e) => {
-                    ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                    ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
                     act.again = try_again(ui);
                 }
                 None => {
@@ -154,7 +154,7 @@ impl Backups {
                         let msg = last["message"].as_str().unwrap_or("");
                         let line =
                             if ok { format!("Last backup: {} · {msg}", when(w)) } else { format!("The last backup failed ({}): {msg}", when(w)) };
-                        ui.label(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR }));
+                        ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR })));
                     } else {
                         house::text(ui, "No backup made yet.");
                     }
@@ -183,7 +183,7 @@ impl Backups {
             house::text_box(ui, "/backups", &mut self.to, "/backups");
             ui.add_space(house::S);
             if let Some(line) = crate::restore_words::backups_among_files_line(&v) {
-                ui.label(RichText::new(line).size(house::BODY).color(house::ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(house::ERROR)));
                 ui.add_space(house::S);
             }
             house::gap(ui);

@@ -1628,7 +1628,7 @@ impl Account {
 
     fn messages(&self, ui: &mut Ui) {
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+            ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
         }
         if let Some(d) = &self.done {
             ui.label(RichText::new(d).size(house::NOTE).color(house::GREEN));

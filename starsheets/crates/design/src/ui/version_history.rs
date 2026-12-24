@@ -578,7 +578,7 @@ fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, li
             ui.set_width(w - 2.0 * space::M);
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("!").size(text::BODY).strong().color(look.danger));
-                ui.label(egui::RichText::new(ERROR_NOTE).size(text::BODY).color(look.text));
+                ui.add(super::copyable(egui::RichText::new(ERROR_NOTE).size(text::BODY).color(look.text)));
             });
             let again = ui.add(secondary_button(look, "Try again").min_size(vec2(0.0, 32.0)));
             out.target("history:retry", again.rect);

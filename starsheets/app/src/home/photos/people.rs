@@ -654,7 +654,7 @@ impl PhotoMode {
                     .collect();
                 let t =
                     format!("Model files are missing. Put them in {}: {}.", st["models"].as_str().unwrap_or("the models folder"), files.join("; "));
-                ui.label(RichText::new(t).size(house::NOTE).color(house::ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(t).size(house::NOTE).color(house::ERROR)));
             }
         }
         let scanning = self.scan_bar(ui, st, true);
@@ -723,7 +723,7 @@ impl PhotoMode {
             return;
         }
         if let Some(e) = d["error"].as_str() {
-            ui.label(RichText::new(format!("The download failed: {e}")).size(house::NOTE).color(house::ERROR));
+            ui.add(starbase_design::ui::copyable(RichText::new(format!("The download failed: {e}")).size(house::NOTE).color(house::ERROR)));
         }
     }
 

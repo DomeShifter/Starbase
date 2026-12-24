@@ -52,7 +52,7 @@ pub fn inline_message(ui: &mut Ui, look: &Look, tone: MessageTone, text: &str) -
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (icon, _) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::hover());
                 paint_icon(ui, icon, tone, ink);
-                ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap().selectable(false));
+                ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap().selectable(tone == MessageTone::Problem));
             });
         });
     Some(r.response)
