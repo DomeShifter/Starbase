@@ -112,6 +112,11 @@ impl Notes {
         }
     }
 
+    #[cfg(test)]
+    pub fn typed(&self) -> bool {
+        false
+    }
+
     /// Saves the note being written, if any, to its own sheet and cell; an emptied one is deleted.
     fn save(&mut self, app: &mut SheetApp) {
         let Some(w) = &mut self.editing else { return };

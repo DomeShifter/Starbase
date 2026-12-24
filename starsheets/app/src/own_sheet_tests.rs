@@ -120,6 +120,15 @@ fn run(h: &mut H, id: &str, p: serde_json::Value) {
     h.state_mut().app.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
     h.run_steps(4);
 }
+/// Somebody else does it: no box or selection of this person's moves.
+fn other(h: &mut H, id: &str, p: serde_json::Value) {
+    h.state_mut().app.session.execute(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    h.run_steps(4);
+}
+fn press(h: &mut H, name: &str) {
+    let p = target(h, name);
+    click(h, p);
+}
 fn scroll_away(h: &mut H) {
     let p = cell_rect(&h.state().app, CellRef::parse("G12").unwrap()).unwrap().center();
     h.input_mut().events.push(Event::PointerMoved(p));
@@ -295,7 +304,102 @@ fn own_sheet_note_unchanged_and_deleted() {
     two_is_untouched(&h);
 }
 
+/// Refused (somebody commented on the cell meanwhile): the box shows the text, with the reason.
+#[test]
+fn own_sheet_note_refused() {
+    let mut h = note("a long thought");
+    other(&mut h, "review.newComment", json!({"sheet": "One", "cell": "D3", "text": "Ben's", "author": "Ben"}));
+    tab(&mut h, "Two");
+    says(&h, &["This cell has a comment", "Your note on D3", "a long thought"]);
+    assert_eq!(text(&h, "One", "D3").as_deref(), Some("Ben's"));
+    two_is_untouched(&h);
+}
+
+/// Shift+F2 while a comment is being written: the note has the place, then the comment is back.
+#[test]
+fn own_sheet_note_beside_a_comment() {
+    let mut h = remark("for One");
+    run(&mut h, "selection.set", json!({"range": "F6"}));
+    ask(&mut h, REQUEST);
+    typing(&mut h, "mine");
+    assert!(h.state().app.editor.is_none(), "nothing is typed into the grid");
+    cell(&mut h, "A9");
+    assert_eq!(text(&h, "One", "F6").as_deref(), Some("mine"));
+    button(&mut h, "Comment");
+    assert_eq!(text(&h, "One", "D3").as_deref(), Some("for One"));
+}
+
+/// What closing the page asks about.
+#[test]
+fn own_sheet_typed_text_is_known_to_the_page() {
+    assert!(!app().state().notes.typed());
+    assert!(!note("").state().notes.typed());
+    assert!(note("x").state().notes.typed());
+    let mut h = remark("x");
+    assert!(h.state().notes.typed());
+    tab(&mut h, "Two");
+    assert!(h.state().notes.typed(), "also while it waits");
+}
+
 // ---------------------------------------------------------------- comments
+
+/// Somebody commented on the cell while the new comment waited: it becomes a reply to theirs.
+#[test]
+fn own_sheet_new_comment_meets_a_thread() {
+    for ask_again in [false, true] {
+        let mut h = remark("for One");
+        tab(&mut h, "Two");
+        other(&mut h, "review.newComment", json!({"sheet": "One", "cell": "D3", "text": "Ben's", "author": "Ben"}));
+        tab(&mut h, "One");
+        if ask_again {
+            ask(&mut h, COMMENT_REQUEST);
+        }
+        assert!(!box_open(&h), "not a new comment any more");
+        button(&mut h, "Reply");
+        let c = comment(&h, "One", "D3").unwrap();
+        assert_eq!((c.text.as_str(), c.author.as_str()), ("Ben's", "Ben"), "theirs stays");
+        assert_eq!(c.replies.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["for One"]);
+        two_is_untouched(&h);
+    }
+}
+
+/// The comment being changed went and another one is in its place, also one with the same words.
+#[test]
+fn own_sheet_edit_meets_another_thread() {
+    for theirs in ["Ben's", "old"] {
+        let mut h = app();
+        run(&mut h, "review.newComment", json!({"cell": "D3", "text": "old", "author": crate::localstore::os_user_name()}));
+        press(&mut h, "comment:more");
+        button(&mut h, "Edit");
+        typing(&mut h, "a long thought");
+        assert!(h.query_by_label("Save").is_some(), "the comment is being changed");
+        other(&mut h, "review.deleteComment", json!({"cell": "D3"}));
+        other(&mut h, "review.newComment", json!({"cell": "D3", "text": theirs, "author": "Ben"}));
+        says(&h, &["your comment on D3", "a long thought"]);
+        assert_eq!(text(&h, "One", "D3").as_deref(), Some(theirs));
+    }
+}
+
+#[test]
+fn own_sheet_reply_whose_thread_is_gone() {
+    for away in [false, true] {
+        let mut h = app();
+        run(&mut h, "review.newComment", json!({"cell": "D3", "text": "Right?", "author": "Ann"}));
+        ask(&mut h, COMMENT_REQUEST);
+        typing(&mut h, "a long thought");
+        if away {
+            tab(&mut h, "Two");
+        }
+        other(&mut h, "review.deleteComment", json!({"sheet": "One", "cell": "D3"}));
+        if away {
+            tab(&mut h, "One");
+        }
+        says(&h, &["your reply on D3", "a long thought"]);
+        close_message(&mut h);
+        assert!(h.query_by_label("Not entered").is_none(), "said once");
+        two_is_untouched(&h);
+    }
+}
 
 #[test]
 fn own_sheet_comment_click_on_the_tab_and_back() {
@@ -472,10 +576,42 @@ fn own_sheet_allowed_values_panel() {
             tab(&mut h, "Two");
         }
         typing(&mut h, "x");
-        assert!(!title(&h, "Data validation rules"), "the panel closed");
+        assert!(!title(&h, "Data validation rules"), "the panel is not on Two");
         assert_eq!(rules(&h, "One"), one, "what was applied stays");
         two_is_untouched(&h);
+        tab(&mut h, "One");
+        press(&mut h, "dv:item:0");
+        h.key_press(Key::End);
+        typing(&mut h, "terday");
+        assert!(rules(&h, "One")[0].contains("Yesterday"), "it goes on where it was: {:?}", rules(&h, "One"));
+        two_is_untouched(&h);
     }
+}
+
+/// A rule that can't be applied yet is only in the panel.
+#[test]
+fn own_sheet_a_half_made_rule_waits() {
+    let mut h = dropdown();
+    press(&mut h, "dv:range");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    typing(&mut h, "half");
+    tab(&mut h, "Two");
+    tab(&mut h, "One");
+    assert!(h.query_all_by_value("half").next().is_some(), "the range as it was typed");
+    two_is_untouched(&h);
+}
+
+/// It does not push out a named range that is being filled in: that is finished first.
+#[test]
+fn own_sheet_a_waiting_panel_and_a_named_range() {
+    let mut h = dropdown();
+    tab(&mut h, "Two");
+    h.state_mut().app.open_dialog("defineName", json!({}));
+    h.run_steps(4);
+    tab(&mut h, "One");
+    assert!(title(&h, "Named ranges") && !title(&h, "Data validation rules"));
+    press(&mut h, "names:close");
+    assert!(!title(&h, "Named ranges") && title(&h, "Data validation rules"));
 }
 
 /// The list belongs to no rule: it stays and shows the rules of the sheet in front.
@@ -498,14 +634,29 @@ fn own_sheet_allowed_values_panel_whose_sheet_was_deleted() {
     two_is_untouched(&h);
 }
 
+/// Deleted while the panel waits: it goes too, also when a new sheet gets the name.
+#[test]
+fn own_sheet_a_waiting_panel_whose_sheet_was_deleted() {
+    let mut h = dropdown();
+    tab(&mut h, "Two");
+    run(&mut h, "home.deleteSheet", json!({"sheet": "One"}));
+    run(&mut h, "home.insertSheet", json!({"name": "One"}));
+    run(&mut h, "sheet.activate", json!({"sheet": "One"}));
+    assert!(!title(&h, "Data validation rules"));
+    two_is_untouched(&h);
+}
+
 fn colour_rule() -> H {
     let mut h = app();
-    run(&mut h, "selection.set", json!({"range": "B2:B9"}));
+    try_colours(&mut h);
+    assert_eq!(colours(&h, "One").len(), 1, "the trial rule is on One");
+    h
+}
+fn try_colours(h: &mut H) {
+    run(h, "selection.set", json!({"range": "B2:B9"}));
     let a = h.state_mut();
     a.panels.cf.open(&a.app);
     h.run_steps(4);
-    assert_eq!(colours(&h, "One").len(), 1, "the trial rule is on One");
-    h
 }
 
 #[test]
@@ -517,15 +668,56 @@ fn own_sheet_colour_rule_panel() {
             run(&mut h, "home.deleteSheet", json!({"sheet": "One"}));
         } else {
             tab(&mut h, "Two");
-            assert_eq!(colours(&h, "One"), one, "what was applied stays");
+            assert_eq!(colours(&h, "One"), one, "still on trial");
         }
-        assert!(!title(&h, "Conditional format rules"), "the panel closed");
+        assert!(!title(&h, "Conditional format rules"), "the panel is not on Two");
         two_is_untouched(&h);
+        if !gone {
+            tab(&mut h, "One");
+            press(&mut h, "cf:close");
+            assert!(colours(&h, "One").is_empty(), "closing takes the trial off");
+            two_is_untouched(&h);
+        }
     }
-    // Control: on its own sheet Cancel takes the trial off.
+}
+
+/// The same panel used on Two meanwhile: each keeps its own rule.
+#[test]
+fn own_sheet_colour_rule_panel_on_both_sheets() {
     let mut h = colour_rule();
+    let one = colours(&h, "One");
+    tab(&mut h, "Two");
+    try_colours(&mut h);
+    assert!(title(&h, "Conditional format rules"));
+    press(&mut h, "cf:close");
+    assert_eq!(colours(&h, "One"), one);
+    two_is_untouched(&h);
+    tab(&mut h, "One");
     button(&mut h, "Cancel");
     assert!(colours(&h, "One").is_empty());
+    two_is_untouched(&h);
+}
+
+#[test]
+fn own_sheet_chart_panel() {
+    let mut h = app();
+    // A chart on each, with the same number.
+    for name in ["Two", "One"] {
+        run(&mut h, "sheet.activate", json!({"sheet": name}));
+        for (at, v) in [("H1", "x"), ("I1", "y"), ("H2", "a"), ("I2", "1"), ("H3", "b"), ("I3", "2")] {
+            run(&mut h, "cell.set", json!({"cell": at, "input": v}));
+        }
+        run(&mut h, "insert.chart", json!({"range": "H1:I3"}));
+    }
+    let id = |h: &H, name: &str| sheet(h, name).charts[0].id;
+    assert_eq!(id(&h, "One"), id(&h, "Two"));
+    h.state_mut().panels.chart.chart = Some(id(&h, "One"));
+    h.run_steps(4);
+    assert!(title(&h, "Chart editor"));
+    tab(&mut h, "Two");
+    assert!(!title(&h, "Chart editor"), "the panel is not on Two");
+    tab(&mut h, "One");
+    assert!(title(&h, "Chart editor"), "it is there again");
 }
 
 #[test]
@@ -537,7 +729,9 @@ fn own_sheet_alternating_colours_panel() {
     let one = colours(&h, "One");
     assert!(!one.is_empty());
     tab(&mut h, "Two");
-    assert!(!title(&h, "Alternating colours"), "the panel closed");
+    assert!(!title(&h, "Alternating colours"), "the panel is not on Two");
     assert_eq!(colours(&h, "One"), one);
     two_is_untouched(&h);
+    tab(&mut h, "One");
+    assert!(title(&h, "Alternating colours"), "it is there again");
 }
