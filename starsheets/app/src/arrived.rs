@@ -134,9 +134,10 @@ pub fn state(app: &SheetApp) -> serde_json::Value {
     })
 }
 
-/// The layer other people's cell markers are painted on (live.rs `draw`).
+/// The layer other people's cell markers are painted on (live.rs `draw`): over the sheet and under the
+/// bar. Not in the bar's own order: egui paints a layer without an `Area` last there.
 pub fn markers() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Middle, egui::Id::unique("starsheets_presence"))
+    egui::LayerId::new(egui::Order::Background, egui::Id::unique("starsheets_presence"))
 }
 
 #[derive(Default)]
