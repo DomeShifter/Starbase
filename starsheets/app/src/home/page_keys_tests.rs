@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 
 use super::driver::{Driver, FakeServer};
 use super::photos::albums::{Card, Tab};
+use super::viewer::Viewer;
 use super::{Item, View};
 use crate::store::Method;
 
@@ -240,4 +241,39 @@ fn kittest_card612_a_question_over_the_photo_grid_keeps_the_keys_off_it() {
     press(&mut d, Key::Delete);
     d.frames(3);
     assert_eq!(binned(&s).len(), 2, "{:?}", binned(&s));
+}
+
+/// A window over an opened picture: Delete, R, L and Esc are the window's, not the picture's behind it.
+#[test]
+fn kittest_card612_a_window_over_an_opened_picture_keeps_the_keys_off_it() {
+    let s = server();
+    s.on(Method::Get, "api/drives/tp01/activity", json!({"activity": [], "more": false}));
+    let mut d = start(&s);
+    to_photos(&mut d, Tab::Favourites, false);
+    d.home_mut().photos.viewer = Some(Viewer::new(0, 2));
+    d.frames(3);
+    let team = super::drives::DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 2, changed: 0 };
+    let ctx = d.h.ctx.clone();
+    d.home_mut().open_drive_activity(&ctx, &team);
+    d.frames(3);
+    d.expect_text("Activity in Team plans");
+    let before = s.writes().len();
+    for key in [Key::Delete, Key::R, Key::L] {
+        press(&mut d, key);
+        let sent: Vec<String> = s.writes()[before..].iter().map(|r| r.url.clone()).collect();
+        assert_eq!(sent, Vec::<String>::new(), "{key:?}: nothing binned, nothing turned");
+        assert!(!d.home().photos.pick_busy(), "{key:?}: no album picker");
+        assert!(d.home().photos.viewer.is_some(), "{key:?}: the picture stays open");
+    }
+    press(&mut d, Key::Escape);
+    d.expect_no_text("Activity in Team plans");
+    assert!(d.home().photos.viewer.is_some(), "Esc closed the window, not the picture");
+    // The controls: the window closed, the same keys are the picture's again (and none was kept for later).
+    d.frames(3);
+    assert_eq!(s.writes().len(), before, "no key pressed in the window comes after it");
+    press(&mut d, Key::R);
+    assert_eq!(s.writes().len(), before + 1, "R turns it: {:?}", s.writes().last().map(|r| r.url.clone()));
+    press(&mut d, Key::Delete);
+    d.frames(3);
+    assert_eq!(binned(&s), ["api/files/p2"]);
 }
