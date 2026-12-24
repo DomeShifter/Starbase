@@ -14,7 +14,7 @@ use crate::shell_tests::{Win, body_text, run, steps, type_text, window};
 type H = Harness<'static, Win>;
 
 /// Too narrow for a card beside the page: it opens over the page.
-const NARROW: f32 = 900.0;
+const NARROW: f32 = 850.0;
 
 const WORDS: &str = "The hall is free on the third of May";
 const LONG: &str = "First we ask the hall whether the third of May is still free, then we ask the band, then the \
