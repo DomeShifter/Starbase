@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::arrived::{self, Bar};
 
 const LATE: &str = starsheets_sync::LATE;
+const MARKER: egui::Color32 = egui::Color32::from_rgb(1, 2, 3);
 
 struct Page {
     app: SheetApp,
@@ -22,6 +23,8 @@ struct Page {
     arrived: Bar,
     /// A text field in a side panel, when shown.
     field: Option<String>,
+    /// Another person's cell, painted as live.rs `draw` does.
+    marker: Option<egui::Rect>,
 }
 
 type Sheets = Harness<'static, Page>;
@@ -45,6 +48,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         input: Default::default(),
         arrived: Default::default(),
         field: None,
+        marker: None,
     };
     let mut h =
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
@@ -63,6 +67,9 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.app.ui(ui);
                 p.messages.wake(&p.app, &ctx);
                 p.input.after_grid(&ctx);
+                if let Some(at) = p.marker {
+                    ctx.layer_painter(arrived::markers()).rect_filled(at, 0.0, MARKER);
+                }
                 p.arrived.ui(&p.app, &ctx, None);
                 p.input.end_frame(&ctx);
             },
@@ -401,6 +408,21 @@ fn a_text_that_could_not_be_entered_and_the_bar() {
     assert_eq!(waiting(&h), 1, "and not the message under it");
 }
 
+/// A cell that lost its place with nothing typed in it says nothing, and takes no other box away.
+#[test]
+fn a_dropped_cell_without_words_leaves_the_box_that_waits() {
+    let mut h = page();
+    let app = &mut h.state_mut().app;
+    for (typed, title) in [("", "No access"), ("x", "Not entered")] {
+        app.begin_edit(Some(typed.into()), false);
+        app.dropped_draft = app.editor.take();
+        app.message = Some(("No access".into(), "You no longer have access.".into()));
+        crate::opencell::say(app);
+        assert_eq!(app.message.as_ref().map(|(t, _)| t.as_str()), Some(title), "typed {typed:?}");
+        assert!(app.dropped_draft.is_none());
+    }
+}
+
 // ---- several, and (e) ones that are over ----
 
 #[test]
@@ -509,6 +531,30 @@ fn it_covers_neither_the_tabs_nor_the_cell_in_use() {
         type_text(&mut h, " and more words than fit in it");
         assert_eq!(spot(&h, "arrived"), Some(before), "{w} {at}: it stays put while typing");
     }
+}
+
+/// Another person's cell under the bar: painted over the sheet, and under the bar.
+#[test]
+fn the_bar_is_painted_over_other_peoples_cells() {
+    fn find(s: &egui::Shape, hit: &dyn Fn(&egui::Shape) -> bool) -> bool {
+        hit(s) || matches!(s, egui::Shape::Vec(v) if v.iter().any(|s| find(s, hit)))
+    }
+    let mut h = page();
+    put(&mut h, "B1", "sheet text");
+    arrives(&h, LATE);
+    h.run_steps(2);
+    let bar = spot(&h, "arrived").expect("the bar");
+    h.state_mut().marker = Some(egui::Rect::from_center_size(bar.center(), vec2(64.0, 20.0)));
+    h.run_steps(2);
+    let at = |what: &str, hit: &dyn Fn(&egui::Shape) -> bool| {
+        h.output().shapes.iter().position(|c| find(&c.shape, hit)).unwrap_or_else(|| panic!("{what} is painted"))
+    };
+    let words = |s: &egui::Shape, t: &str| matches!(s, egui::Shape::Text(x) if x.galley.job.text == t);
+    let sheet = at("the sheet", &|s| words(s, "sheet text"));
+    let marker = at("the marker", &|s| matches!(s, egui::Shape::Rect(r) if r.fill == MARKER));
+    let text = at("the bar", &|s| words(s, LATE));
+    assert!(sheet < marker, "the marker {marker} is over the sheet {sheet}");
+    assert!(marker < text, "the bar {text} is over the marker {marker}");
 }
 
 #[test]

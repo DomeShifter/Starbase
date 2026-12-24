@@ -134,6 +134,11 @@ pub fn state(app: &SheetApp) -> serde_json::Value {
     })
 }
 
+/// The layer other people's cell markers are painted on (live.rs `draw`).
+pub fn markers() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Middle, egui::Id::unique("starsheets_presence"))
+}
+
 #[derive(Default)]
 pub struct Bar {
     /// What had the keyboard when no click was on the bar.

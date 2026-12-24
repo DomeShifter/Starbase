@@ -600,7 +600,7 @@ impl Live {
             return;
         }
         let sheet = d.wb.active_sheet();
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("starsheets_presence"))).with_clip_rect(cells);
+        let painter = ctx.layer_painter(arrived::markers()).with_clip_rect(cells);
         let hover = ctx.pointer_hover_pos();
         let now = now_ms();
         let mut fading = false;
