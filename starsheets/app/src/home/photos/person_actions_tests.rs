@@ -439,7 +439,8 @@ fn one_message_at_a_time_and_the_newest_one_shows() {
     press(&mut d, "people:photos-not");
     press(&mut d, "people:remove-yes");
     assert!(d.home().photos.pick.note.is_none(), "the older message is gone");
-    d.expect_text("Took Ann out of 1 picture.");
+    let state = || d.home().photos.alb.ppl.test_state()["fix"].clone();
+    assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "first: {}", state());
     // A new Photos message now comes first, and the fix's one waits behind it, then comes back.
     tick(&mut d, &[0]);
     press(&mut d, "photos:sel:favourite");
@@ -448,7 +449,7 @@ fn one_message_at_a_time_and_the_newest_one_shows() {
     press(&mut d, "message-bar:action");
     d.frames(3);
     assert!(d.home().photos.pick.note.is_none());
-    d.expect_text("Took Ann out of 1 picture.");
+    assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "second: {}", d.home().photos.alb.ppl.test_state()["fix"]);
 }
 
 #[test]
