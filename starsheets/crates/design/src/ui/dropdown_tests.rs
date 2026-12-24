@@ -29,6 +29,7 @@ fn seen(build: impl Fn() -> Dropdown, enabled: bool) -> Seen {
             ui.add_space(10.0);
             ui.add_enabled_ui(enabled, |ui| rect.set(ui.add(build()).rect));
         });
+        out.textures_delta.clear();
     }
     let (mut words, mut tris) = (Vec::new(), Vec::new());
     for c in &out.shapes {

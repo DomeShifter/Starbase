@@ -50,7 +50,8 @@ fn run(h: &mut Sheets, cmd: &str, p: Value) {
 fn assert_shows(h: &Sheets, sum: &str) {
     let want = format!("Sum: {sum}");
     let seen = h.query_all_by_label_contains("Sum: ").count();
-    assert!(h.query_by_label(&want).is_some(), "the bar should show {want:?} ({seen} other sums on screen)");
+    // The engine names its own text "Sum: 15" too: the bar's is the button.
+    assert!(h.query_by_role_and_label(egui::Role::Button, &want).is_some(), "the bar should show {want:?} ({seen} other sums on screen)");
 }
 
 fn wb(h: &Sheets) -> &Arc<Workbook> {
