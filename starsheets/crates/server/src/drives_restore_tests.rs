@@ -151,7 +151,7 @@ async fn a_drive_nobody_is_left_in_can_be_restored_by_the_servers_owner() {
     let of_drive = json!({"id": id, "whose": format!("+{}", w.drive)});
     w.members(json!([["ann", "manager"]])).await;
     assert_eq!(restore(&w, &w.boss, of_drive.clone()).await.status, 404, "control: while ann has it");
-    crate::drives::retire_name(&w.app.store, "ann").unwrap();
+    crate::drives::retire_name(&w.app.store, "ann", "boss").unwrap();
     let r = restore(&w, &w.boss, of_drive.clone()).await;
     assert!(below(&w, restored(&r)).contains(&format!("{SECRET}/Inside.csv")));
     std::fs::write(w.app.store.full(&format!("+{}/.drive.json", w.drive)), b"{").unwrap();

@@ -594,7 +594,7 @@ async fn removing_an_account_hands_its_notebooks_to_the_owner_and_keeps_shares()
         before.into_iter().map(|(p, b)| (p.replace(dir(&app, "ann").to_str().unwrap(), ""), b)).collect::<Vec<_>>()
     );
     // Running the hand-over again makes no second copy.
-    notes::hand_over(&app.store, "ann", "boss").unwrap();
+    notes::hand_over(&app.store, "ann", "Ann", "boss").unwrap();
     assert_eq!(
         rows(&get(&app, &ip, "/api/notes", &boss).await).iter().filter(|r| r["name"].as_str().unwrap_or("").starts_with("Recipes")).count(),
         1

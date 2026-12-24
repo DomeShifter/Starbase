@@ -265,10 +265,12 @@ pub(crate) async fn route(
                 auth::update_hashed(&app.store, &me.username, opt_field(&json, "name").as_deref(), opt_field(&json, "colour").as_deref(), new_hash)
                     .and_then(|u| {
                         if changed_password {
-                            if !via_sso {
-                                auth::drop_links(&app.store, &u.username)?;
+                            // Card 514: this tab gets its new session whatever could not be ended.
+                            let ended = auth::sign_out_after_password(&app.store, &u.username, via_sso);
+                            match auth::new_session(&app.store, &u.username) {
+                                Ok(t) => Ok((u, Some((t, ended)))),
+                                Err(e) => Err(ended.err().unwrap_or(e.to_string())),
                             }
-                            auth::new_session(&app.store, &u.username).map(|t| (u, Some(t))).map_err(|e| e.to_string())
                         } else {
                             Ok((u, None))
                         }
@@ -277,7 +279,12 @@ pub(crate) async fn route(
             .await;
             match r {
                 // A new password signs out everywhere else; this tab gets a new session.
-                Some(Ok((u, Some(t)))) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": u.json() }), secure),
+                Some(Ok((u, Some((t, Ok(())))))) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": u.json() }), secure),
+                Some(Ok((_, Some((t, Err(why)))))) => {
+                    let mut r = cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "error": why }), secure);
+                    *r.status_mut() = axum::http::StatusCode::BAD_REQUEST;
+                    r
+                }
                 Some(Ok((u, None))) => send_json(&json!({ "ok": true, "user": u.json() }), 200),
                 Some(Err(why)) => error(400, &why),
                 None => error(500, "server error"),

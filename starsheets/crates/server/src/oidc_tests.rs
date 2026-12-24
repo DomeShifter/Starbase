@@ -177,7 +177,7 @@ async fn provider() -> F {
     f
 }
 
-fn config(issuer: &str) -> Config {
+pub(crate) fn config(issuer: &str) -> Config {
     Config {
         issuer: issuer.into(),
         client_id: CLIENT.into(),
