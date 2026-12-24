@@ -8,8 +8,11 @@ holds exactly those; Favourite stars exactly those (also after the page is read 
 "Photos N" and the server agree) and Undo brings exactly those back without leaving the page; "NAME isn't in these…" is under More.
 Faces tab: tick two faces; "Their pictures" has Add to album, Favourite, Download, Share and no bin; Download and Add to album
 take exactly the pictures those faces are in; the ticked faces stay ticked when Esc closes the album dialog.
+Last, a picture both persons are in (made here from two portraits): ticked on the first page, it is not ticked on the second one,
+and Delete there bins nothing (the server's own Bin is asked); ticked on the second page, Delete bins exactly that one.
 Exit 0 pass, 1 FAIL, 3 INVALID (the test could not be set up)."""
-import io, json, os, sys, time, zipfile
+import base64, io, json, os, sys, time, zipfile
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 NEEDS = {"binds": [], "seed": "people", "features": ["ml"], "users": ["ada", "bob"]}
@@ -193,9 +196,55 @@ def main():
             menu("people:pics-add-to-album")
             to_new_album(lambda: click_target(s, "people:pics-add-to-album"), want, f"{tag}: the faces' album")
 
+        def picture_of_both(a, b):
+            """Two portraits side by side as one new picture; its id, once the server lists it for both persons."""
+            pa, pb = person(a["id"])["photos"][0], person(b["id"])["photos"][0]
+            data = s.pg.evaluate("""async (urls) => {
+                const im = await Promise.all(urls.map(u => new Promise((ok, no) => {
+                    const i = new Image(); i.onload = () => ok(i); i.onerror = () => no('no picture'); i.src = u; })));
+                const h = 900, w = im.map(i => Math.round(i.naturalWidth * h / i.naturalHeight));
+                const c = document.createElement('canvas'); c.width = w[0] + w[1]; c.height = h;
+                const g = c.getContext('2d'); g.drawImage(im[0], 0, 0, w[0], h); g.drawImage(im[1], w[0], 0, w[1], h);
+                return c.toDataURL('image/jpeg', 0.95).split(',')[1]; }""", [f"/api/files/{p['id']}" for p in (pa, pb)])
+            name = f"both-{int(time.time() * 1000)}.jpg"
+            r = s.ctx.request.post(s.base + f"/api/files?folder={quote(pa['folder'])}&name={name}&as_is=1", data=base64.b64decode(data))
+            s.need(r.status == 200, "the picture of both is stored", (r.status, r.text()[:200]))
+            new = r.json()["id"]
+            s.need(s.wait_for(lambda: new in ids_of(a["id"]) and new in ids_of(b["id"]), 180, 2), "the server lists it for both persons",
+                   api(f"/api/photos/faces/{new}"))
+            return new
+
+        def both_page(a, b):
+            with s.setup("a picture both are in"):
+                new = picture_of_both(a, b)
+            in_bin = lambda: sorted(x["name"] for x in api("/api/bin"))
+
+            def tick_it():
+                at = next(i for i, p in enumerate(ph()["items"]) if p["id"] == new)
+                click_target(s, f"photos:tile:{at}", ctrl=True)
+                s.need(picked() == [new], "the picture of both is ticked, alone", picked())
+
+            go(a, "Photos")
+            tick_it()
+            bin0, hers = in_bin(), ids_of(b["id"])
+            go(b, "Photos")
+            s.need(new in [p["id"] for p in ph()["items"]], "it is on the other person's page too")
+            rec("both: nothing is ticked on the other person's page", picked() == [] and "photos:sel:move-to-bin" not in tg(), picked())
+            s.shot("both-other-page")
+            s.key("Delete")
+            time.sleep(3)
+            rec("both: Delete there bins nothing (the server's Bin)", in_bin() == bin0 and ids_of(b["id"]) == hers, len(in_bin()) - len(bin0))
+            if picked():
+                return
+            tick_it()
+            s.key("Delete")
+            more = lambda: [x for x in in_bin() if x not in bin0]
+            rec("both: ticked on this page, Delete bins exactly that one", s.wait_for(lambda: len(more()) == 1 and ids_of(b["id"]) == [i for i in hers if i != new], 20), more())
+
         for c, tag in ((named, "named"), (groups[0], "group")):
             photos_tab(c, tag)
             faces_tab(c, tag)
+        both_page(named, groups[0])
         # Smoke: the app still scrolls and types.
         s.pg.mouse.move(700, 500)
         s.pg.mouse.wheel(0, 300)
