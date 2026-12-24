@@ -2,7 +2,7 @@
 
 Starbase is one container, `ghcr.io/domeshifter/starbase`. It holds Starbase Sheets
 (spreadsheets) with Starbase Drive (the home screen with your files) at `/`, Starbase Docs
-(documents) at `/docs/`, and the small server that keeps your files. It runs on any 64-bit Linux
+(documents) at `/docs/`, Starbase Slides (presentations) at `/slides/`, and the small server that keeps your files. It runs on any 64-bit Linux
 machine with Docker, Intel/AMD or ARM (a Raspberry Pi 4 or 5 works). Other guides:
 [Proxmox](proxmox.md), [TrueNAS SCALE](truenas.md), [Unraid](unraid.md).
 
@@ -144,7 +144,7 @@ last 7 days, 4 weeks and 12 months.
    ```sh
    mkdir -p /mnt/backup-disk/starbase-backups
    sudo chown 1000:1000 /mnt/backup-disk/starbase-backups
-   docker rm -f starbase
+   docker stop -t 30 starbase && docker rm starbase
    docker run -d --name starbase --restart unless-stopped -p 8080:8080 \
      --memory 1536m --memory-swap 1536m \
      -v ~/starbase/data:/data -v /mnt/backup-disk/starbase-backups:/backups \
@@ -258,13 +258,14 @@ shared drives don't come back that way.)
 
 ```sh
 docker pull ghcr.io/domeshifter/starbase:latest
-docker rm -f starbase   # your files stay in the data folder
+docker stop -t 30 starbase   # gives Starbase time to save open spreadsheets
+docker rm starbase           # your files stay in the data folder
 # then the same docker run as above
 ```
 
 With Compose: `docker compose pull && docker compose up -d`.
 
-To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.2.0` instead of `latest`.
+To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` instead of `latest`.
 
 ## From outside your home
 

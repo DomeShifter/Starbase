@@ -18,6 +18,10 @@ fragments, even when nobody ran it before tagging.
 """
 import argparse, datetime, pathlib, re, sys
 
+# Lines at the end of a note that are for our own board, not for the release notes.
+NOT_PUBLIC = re.compile(r"^(Can now|Area):")
+# This block too, with its "- " lines: up to the next heading.
+CHECKLIST = re.compile(r"(?ms)^Data checklist:.*?(?=^###\s|\Z)")
 ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 HERE = pathlib.Path(__file__).resolve().parent
 CHANGELOG = HERE.parent / "CHANGELOG.md"
@@ -49,9 +53,10 @@ def parse(text, where):
 
 
 def read_note(text, name):
-    """The entries of one changes/ file by heading; exits naming what is wrong with it. The pull
+    """The entries of one changes/ file by heading, without its "Can now:" and "Area:" lines and
+    "Data checklist:" block (not for the release notes); exits naming what is wrong with it. The pull
     request check (scripts/check-change-notes.py) calls this too, so both refuse the same files."""
-    groups, intro = parse(text, name)
+    groups, intro = parse("\n".join(x for x in CHECKLIST.sub("", text).splitlines() if not NOT_PUBLIC.match(x)), name)
     if intro:
         sys.exit(f"{name}: start with a '### Added', '### Changed' or '### Fixed' heading")
     if not any(groups.values()):

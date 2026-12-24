@@ -23,6 +23,11 @@ def main():
         assert problem("### Fixed\n- x") is None
         assert problem("\n### Added\n- x\n  more\n\n### Fixed\n- y") is None
         assert problem("### Changed\n- x\n\nCan now: y\nArea: docs") is None
+        got = assemble.read_note("### Changed\n- x\n  more. Area: here\n\nCan now: y\nArea: docs\n### Fixed\n- z", "n.md")
+        assert got == {"Changed": ["- x\n  more. Area: here"], "Fixed": ["- z"]}, got  # not in the release notes
+        got = assemble.read_note("### Changed\n- x\n\nData checklist:\n- 1 Identity: a\n- 2 Undo: b\n### Fixed\n- z", "n.md")
+        assert got == {"Changed": ["- x"], "Fixed": ["- z"]}, got
+        assert problem("### Fixed\nCan now: y\nArea: docs")
         assert problem("- x\n### Fixed\n- y")
         assert problem("Sheets now share.")
         assert problem("### Tests\n- x")
