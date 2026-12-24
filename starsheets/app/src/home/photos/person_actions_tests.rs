@@ -713,6 +713,63 @@ fn a_merge_that_makes_the_page_another_person_leaves_nothing_ticked() {
 }
 
 #[test]
+fn a_merge_shown_before_its_answer_leaves_nothing_ticked() {
+    let (w, mut d) = two_people();
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    w.server.on(Method::Post, "api/photos/people/merge", json!({"merge": 7, "person": "p2", "pictures": 5}));
+    tick(&mut d, &[0]);
+    // "This is also Bob" on Ann's page: it is Bob's at once, before the server answers.
+    let ann = d.home().photos.alb.open.clone().unwrap();
+    d.home_mut().photos.join(&ctx, &store, &ann, &bobs_card());
+    nothing_ticked_on_bobs_page(&w, &mut d);
+}
+
+/// A name for Ann is still being saved, and is refused once `then` has been done.
+fn refused_after(d: &mut Driver, w: &World, then: impl FnOnce(&mut Driver)) {
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    w.server.on_fn(Method::Post, "api/photos/people/p1/name", |_| Reply::Hold);
+    d.home_mut().photos.people_send(&ctx, &store, "api/photos/people/p1/name", json!({"name": "Anna"}), Some("save that name"));
+    d.frames(2);
+    then(d);
+    assert_eq!(w.server.answer_held("api/photos/people/p1/name", |_| Reply::Json(403, json!({"error": "Not allowed."}))), 1);
+    d.frames(4);
+}
+
+#[test]
+fn a_refused_change_that_puts_ann_back_leaves_nothing_of_bob_ticked() {
+    let (w, mut d) = two_people();
+    refused_after(&mut d, &w, |d| {
+        press(d, "people:back");
+        press(d, "person:1");
+        d.home_mut().photos.alb.selected = ["a".to_string()].into(); // both are in it
+        d.home_mut().photos.alb.ppl.confirm = Some(vec![21]);
+    });
+    assert_eq!(d.home().photos.alb.open.as_ref().map(|c| c.id.as_str()), Some("p1"), "Ann's page is back");
+    assert_eq!((ticked(&d), &d.home().photos.alb.ppl.confirm), (vec![], &None));
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0]);
+}
+
+#[test]
+fn a_refused_change_that_puts_the_list_back_leaves_nothing_to_bin() {
+    let (w, mut d) = two_people();
+    press(&mut d, "people:back");
+    refused_after(&mut d, &w, |d| {
+        press(d, "person:1");
+        d.home_mut().photos.alb.selected = ["x".to_string()].into();
+    });
+    assert!(d.home().photos.alb.open.is_none(), "the list is back");
+    assert_eq!(ticked(&d), [""; 0]);
+    // Nor are the pictures of the page that went still there for Ctrl+A.
+    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.frames(2);
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0], "no picture that is not on screen");
+}
+
+#[test]
 fn ticks_stay_on_their_own_tab() {
     let (w, mut d) = page_of("p1");
     tick(&mut d, &[0]);

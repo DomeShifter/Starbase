@@ -404,8 +404,17 @@ impl PhotoMode {
         if let Some(s) = snap {
             self.alb.ppl.named = s.named;
             self.alb.ppl.groups = s.groups;
-            if self.alb.open.is_some() {
-                self.alb.open = s.open;
+            // Another page may be open by now: what was picked on it doesn't go along.
+            match (self.alb.open.as_ref().map(|c| c.id.clone()), s.open) {
+                (Some(_), None) => self.person_close(),
+                (Some(was), Some(o)) => {
+                    let moved = was != o.id;
+                    self.alb.open = Some(o);
+                    if moved {
+                        self.drop_choices();
+                    }
+                }
+                (None, _) => {}
             }
             id = self.alb.open.as_ref().map(|c| c.id.clone());
         }
