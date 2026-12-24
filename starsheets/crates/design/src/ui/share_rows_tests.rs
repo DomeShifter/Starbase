@@ -323,10 +323,11 @@ fn a_name_that_is_cut_short_shows_its_username_too() {
     for w in [360.0, 1280.0] {
         let others = vec![person("max", &format!("{long} One"), None), person("max2", &format!("{long} Two"), None)];
         let h = window(vec![james()], others, "max", w, &Look::LIGHT);
-        let cut = w < 600.0;
-        assert_eq!(h.query_by_label("(max)").is_some(), cut, "at {w}: a cut name needs its username, a whole one does not");
-        assert_eq!(h.query_by_label("(max2)").is_some(), cut, "at {w}");
+        assert!(h.query_by_label("(max)").is_some() && h.query_by_label("(max2)").is_some(), "at {w}: a cut name needs its username");
     }
+    let others = vec![person("max", "Max One", None), person("max2", "Max Two", None)];
+    let h = window(vec![james()], others, "max", 1280.0, &Look::LIGHT);
+    assert_eq!(h.query_all_by_label_contains("(max").count(), 0, "whole names that differ need none");
 }
 
 #[test]
