@@ -38,7 +38,7 @@ fn seen(build: impl Fn() -> Dropdown, enabled: bool) -> Seen {
     Seen { rect: rect.get(), word: words.last().map(|(p, w, h)| (p.x, p.x + w, p.y + h / 2.0)), tri: tris.first().copied() }
 }
 
-fn word_dropdown(look: &Look, label: &'static str, icon: bool) -> impl Fn() -> Dropdown + '_ {
+fn word_dropdown<'a>(look: &'a Look, label: &'static str, icon: bool) -> impl Fn() -> Dropdown + 'a {
     move || dropdown_button(look, icon.then(|| Image::new("bytes://card589.png")), label)
 }
 
