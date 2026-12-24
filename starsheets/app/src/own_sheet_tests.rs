@@ -3,7 +3,7 @@
 //! a note on D3 ("precious"), a number rule on B2:B9 and a colour rule; none of that ever changes.
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{Comment, Sheet};
