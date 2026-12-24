@@ -9,6 +9,7 @@
 
 use crate::save::{After, Reply, SaveLoop};
 use crate::save_rules::Save;
+use crate::unsent::Made;
 
 /// How long after a copy could not be made it is tried again (seconds).
 const COPY_RETRY: f64 = 15.0;
@@ -29,6 +30,7 @@ pub enum Answer {
 /// Content to become a copy beside the file.
 struct Aside {
     bytes: Vec<u8>,
+    made: Made,
     restored: bool,
     /// Not before this time (seconds).
     next: f64,
@@ -118,7 +120,7 @@ impl Saves {
     pub fn put_aside(&mut self, restored: bool) {
         if let Some(save) = self.kept().cloned() {
             self.drop_pending();
-            self.aside.push(Aside { bytes: save.bytes, restored, next: 0.0 });
+            self.aside.push(Aside { bytes: save.bytes, made: save.made, restored, next: 0.0 });
         }
     }
 
@@ -128,6 +130,11 @@ impl Saves {
         let first = self.aside.first().filter(|a| !self.copying && now >= a.next)?;
         self.copying = true;
         Some((first.bytes.clone(), first.restored))
+    }
+
+    /// When the content that becomes a copy next was made, while there is some.
+    pub fn aside_made(&self) -> Option<Made> {
+        self.aside.first().map(|a| a.made)
     }
 
     pub fn aside_done(&mut self, made: bool, now: f64) {

@@ -219,7 +219,7 @@ pub fn is_bar_layer(id: egui::Id) -> bool {
     .any(|n| egui::Id::unique(n) == id)
 }
 
-/// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
+/// A bar that asks: words and two buttons ("Unsent changes found, up to today 14:05.   Discard   Send",
 /// card 174), no × and no timer: it stays until one is clicked. Same place and colours as
 /// [`message_bar`]. `first` is `action`/`action_clicked`, `second` is `second`/`second_clicked`.
 pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, second: &str) -> MessageBarOut {
@@ -309,14 +309,12 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
     out
 }
 
-/// The bar while a file can't be saved because the server can't be reached ("Offline: kept here,
-/// sent when you're back", card 174): shown, bottom-centre and only as wide as its words, for as
-/// long as `offline` is true. No × and no timer (the mockup): it goes when the connection is back.
-pub fn offline_bar(ctx: &egui::Context, look: &Look, offline: bool) -> MessageBarOut {
-    if !offline {
-        return MessageBarOut::default();
-    }
-    words_bar(ctx, look, "starbase_offline_bar", crate::save::OFFLINE_BAR, None)
+/// The bar while a file can't be saved because the server can't be reached (card 174): shown,
+/// bottom-centre and only as wide as its words ([`crate::save::offline_words`]), for as long as there
+/// are some. No × and no timer (the mockup): it goes when the connection is back.
+pub fn offline_bar(ctx: &egui::Context, look: &Look, words: Option<&str>) -> MessageBarOut {
+    let Some(words) = words else { return MessageBarOut::default() };
+    words_bar(ctx, look, "starbase_offline_bar", words, None)
 }
 
 /// The bar while loads wait for the server ("Reconnecting…", card 289): like [`offline_bar`], one
@@ -700,20 +698,22 @@ mod tests {
 
     #[test]
     fn offline_bar_sits_bottom_centre_fits_its_words_and_has_no_close() {
-        for look in [&Look::LIGHT, &Look::DARK] {
+        use crate::unsent::Keeping::{All, Nothing, UpTo};
+        let each = [All, UpTo(1_796_126_400.0), Nothing].map(|k| crate::save::offline_words(k, 1_797_000_000.0, 0));
+        for (look, words) in [&Look::LIGHT, &Look::DARK].into_iter().flat_map(|l| each.iter().map(move |w| (l, w))) {
             for width in [1280.0, 640.0] {
                 let mut h = Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
-                    |ui, st: &mut (MessageBarOut, &'static Look, bool)| {
-                        st.0 = offline_bar(&ui.ctx().clone(), st.1, st.2);
+                    |ui, st: &mut (MessageBarOut, &'static Look, Option<String>)| {
+                        st.0 = offline_bar(&ui.ctx().clone(), st.1, st.2.as_deref());
                     },
-                    (MessageBarOut::default(), look, true),
+                    (MessageBarOut::default(), look, Some(words.clone())),
                 );
                 h.run();
                 let bar = h.state().0.bar.unwrap();
                 assert!((bar.center().x - width / 2.0).abs() < 1.0, "bottom-centre: {bar:?}");
-                assert!(bar.bottom() > 700.0 && bar.width() < MESSAGE_BAR_MAX_WIDTH, "{bar:?}");
+                assert!(bar.bottom() > 700.0 && bar.width() <= MESSAGE_BAR_MAX_WIDTH && bar.height() < 80.0, "two lines at most: {bar:?}");
                 assert!(h.state().0.close.is_none(), "no × on the offline bar");
-                h.state_mut().2 = false;
+                h.state_mut().2 = None;
                 h.run();
                 assert!(h.state().0.bar.is_none(), "gone when back online");
             }

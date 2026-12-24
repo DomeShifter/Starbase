@@ -824,7 +824,7 @@ impl Link {
                 return Err(why.to_string());
             }
             s.saved = Saved::Saving;
-            let save = Save { bytes, base: s.version.clone() };
+            let save = Save { bytes, base: s.version.clone(), made: Default::default() };
             s.saves.queue(save)
         };
         if let Some(save) = send {

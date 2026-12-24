@@ -1022,7 +1022,7 @@ fn kittest_compare_shows_no_save_time() {
 fn s578_compare_folders_and_names_can_be_copied() {
     use crate::pointer_check::over;
     let (mut h, _) = open(1280.0);
-    let m = Model::of(&scene());
+    let m = Model::build(&scene(), false).unwrap();
     let file = m.files.as_ref().and_then(|f| f.first()).expect("the scene lists its files").clone();
     assert_eq!(over(&mut h, &file.folder), egui::CursorIcon::Text, "{}", file.folder);
     assert_eq!(over(&mut h, &file.name), egui::CursorIcon::Text, "{}", file.name);

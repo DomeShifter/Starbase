@@ -1392,7 +1392,10 @@ impl Shell {
             _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
-            Saved::Offline => (SaveKind::Offline, starbase_design::save::OFFLINE_STATUS.to_string()),
+            Saved::Offline => (
+                SaveKind::Offline,
+                link.offline_words(app.session.dirty).map(|w| starbase_design::save::offline_detail(&w).to_string()).unwrap_or_default(),
+            ),
             _ if app.session.dirty => (SaveKind::Unsaved, String::new()),
             Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
         };
@@ -1433,7 +1436,7 @@ impl Shell {
             "saved": saved,
             "notice": link.and_then(Link::notice),
             // Card 174: the offline bar and the unsent-changes question (targets save:unsent-*).
-            "offlineBar": link.is_some_and(Link::offline).then_some(starbase_design::save::OFFLINE_BAR),
+            "offlineBar": link.and_then(|l| l.offline_words(app.session.dirty)),
             "unsent": link.and_then(Link::unsent_words),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
@@ -2701,11 +2704,11 @@ fn save_side(ctx: &egui::Context, id: &str) {
     let _ = (ctx, id);
 }
 
-/// The save bars (card 174): "Offline: kept here, sent when you're back" while the server can't
-/// be reached, and "Unsent changes from Tuesday found · Discard / Send" when this browser kept
-/// some from an earlier visit. House parts only (message bar).
+/// The save bars (cards 174 and 546): "Offline." and what is kept, while the server can't be reached
+/// (`typing`: changes no save was made of yet), else "Unsent changes found, up to today 14:05. Discard
+/// / Send" when this browser kept some from an earlier visit. House parts only (message bar).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
+pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
     use starbase_design::{save, ui::message_bar};
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     if let Some(words) = link.unsent_words() {
@@ -2726,7 +2729,7 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
         }
         return;
     }
-    let out = message_bar::offline_bar(ctx, look, link.offline());
+    let out = message_bar::offline_bar(ctx, look, link.offline_words(typing).as_deref());
     if let Some(r) = out.bar {
         target(ctx, "save:offline-bar", r);
     }
