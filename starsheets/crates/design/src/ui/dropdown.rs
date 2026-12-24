@@ -66,7 +66,19 @@ pub struct Dropdown {
 impl Dropdown {
     /// A quiet button (no frame, lit when hovered) with `label` in `colour`.
     pub fn new(label: impl Into<String>, colour: Color32) -> Self {
-        Self { icon: None, name: None, label: label.into(), colour, size: text::BODY, frame: None, hover: None, min_width: 0.0, width: None, height: size::ROW_HEIGHT, corner: radius::BUTTON }
+        Self {
+            icon: None,
+            name: None,
+            label: label.into(),
+            colour,
+            size: text::BODY,
+            frame: None,
+            hover: None,
+            min_width: 0.0,
+            width: None,
+            height: size::ROW_HEIGHT,
+            corner: radius::BUTTON,
+        }
     }
     /// The outlined look of a form button: card fill, edge line, normal text colour.
     pub fn outlined(look: &Look, label: impl Into<String>) -> Self {
@@ -178,11 +190,7 @@ impl Widget for Dropdown {
                 img.clone().tint(colour).paint_at(ui, at);
                 x += super::ICON_SIZE + GAP;
             }
-            let arrow_centre_x = if self.label.is_empty() && self.icon.is_none() {
-                rect.center().x
-            } else {
-                rect.right() - arrow_inset()
-            };
+            let arrow_centre_x = if self.label.is_empty() && self.icon.is_none() { rect.center().x } else { rect.right() - arrow_inset() };
             if !self.label.is_empty() {
                 let room = (arrow_centre_x - ARROW_BOX / 2.0 - x).max(0.0);
                 let shown = if self.width.is_some() && word_w > room {

@@ -368,7 +368,11 @@ fn one_drop_down_arrow() {
         rust_files(&root.join(dir), &mut files);
         for f in files {
             let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-            if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || rel.ends_with("blocks_check.rs") || ARROW_EXCEPTIONS.iter().any(|(p, _)| *p == rel) {
+            if rel.ends_with("_tests.rs")
+                || rel.ends_with("/tests.rs")
+                || rel.ends_with("blocks_check.rs")
+                || ARROW_EXCEPTIONS.iter().any(|(p, _)| *p == rel)
+            {
                 continue;
             }
             let src = std::fs::read_to_string(&f).unwrap_or_default();
