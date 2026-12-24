@@ -1103,6 +1103,29 @@ fn commenting_allows_comments_only() {
     assert_eq!(body_text(&mut h), "Shared words");
 }
 
+/// Card 589: from 1200 to about 1440 px the list buttons sit in the toolbar's "..." menu. Their style
+/// grids must open from there (a menu opened from a menu closed both) and a pick must apply.
+#[test]
+fn list_style_grids_open_from_the_more_menu_and_apply() {
+    for width in [1200.0, 1250.0, 1300.0] {
+        for (arrow, item, want) in [("Bullet styles", "\u{25CB}", "\u{25CB}"), ("Numbering styles", "i. ii. iii.", "i.")] {
+            let mut h = window(width);
+            type_text(&mut h, "a");
+            run(&mut h, "select.all", json!({}));
+            click(&mut h, "More");
+            click(&mut h, arrow);
+            steps(&mut h, 3);
+            click(&mut h, item);
+            let doc = &h.state().app.session.doc;
+            let n = doc.para(wordcraft_doc::StoryRef::Body, &doc.para_paths(wordcraft_doc::StoryRef::Body)[0]).and_then(|p| p.props.numbering);
+            let n = n.unwrap_or_else(|| panic!("{arrow} at {width} px: no list was made"));
+            let mut c = wordcraft_doc::numbering::Counters::default();
+            let label = c.next_label(&doc.numbering, n.num, n.level).map(|(l, _)| l);
+            assert_eq!(label.as_deref(), Some(want), "{arrow} at {width} px");
+        }
+    }
+}
+
 /// Every item of both list-style grids: applied on plain text it shows its own markers 1-3 and
 /// the style survives a save as .docx; picking it while the paragraphs are already a list of
 /// another kind switches the style instead of removing the list.

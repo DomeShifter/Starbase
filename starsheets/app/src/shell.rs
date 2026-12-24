@@ -2222,6 +2222,47 @@ mod tests {
         (t, shell.toolbar_hidden, shell.menus_folded)
     }
 
+    /// Card 589: Zoom and Font size are drop-downs; inside the "..." menu of a narrow window they open
+    /// as a submenu of it, and a pick still applies (a menu opened from a menu used to close both).
+    #[test]
+    fn zoom_and_font_size_work_inside_the_more_menu() {
+        use egui_kittest::kittest::Queryable;
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        let mut app = SheetApp::new(Session::new(), Services::default());
+        app.session.execute("file.new", serde_json::json!({})).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(480.0, 600.0))
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, (app, shell): &mut (SheetApp, Shell)| shell.ui(app, ui), (app, Shell { started: true, ..Default::default() }));
+        let steps = |h: &mut egui_kittest::Harness<'_, (SheetApp, Shell)>| {
+            for _ in 0..6 {
+                h.step();
+            }
+        };
+        steps(&mut h);
+        h.get_by_label("More").click();
+        steps(&mut h);
+        h.get_by_label("100%").click();
+        steps(&mut h);
+        h.get_by_label("50%").click();
+        steps(&mut h);
+        let zoom = h.state().0.session.active().and_then(|d| d.wb.active().map(|s| s.zoom));
+        assert_eq!(zoom, Some(50), "Zoom's list opened from the More menu and applied its pick");
+        h.get_by_label("More").click();
+        steps(&mut h);
+        h.get_by_label("Font sizes").click();
+        steps(&mut h);
+        h.get_by_label("18").click();
+        steps(&mut h);
+        let size = (|| {
+            let d = h.state().0.session.active()?;
+            let sh = d.wb.active()?;
+            Some(d.wb.styles.get(sh.style_id(d.selection.active)).font.size)
+        })();
+        assert_eq!(size, Some(18.0), "Font size's list opened from the More menu and applied its pick");
+    }
+
     /// Card 177 B4: a spreadsheet inside a folder that is being moved shows the band under the
     /// toolbar and refuses changes; when the move ends the band is gone and editing is back.
     #[test]
