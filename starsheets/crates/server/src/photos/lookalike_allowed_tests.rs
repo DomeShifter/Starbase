@@ -110,14 +110,14 @@ async fn a_folder_given_and_taken_back_changes_the_very_next_page() {
     let (app, th) = two("lk-allowed-share").await;
     let ada = owner(&app.store.root, "ada");
     let dir = "ben/starbase-mounts/Disk";
-    let b = copies_in(&app, dir, &["ben/T/b.jpg"]).await[&format!("{dir}/b.jpg")].clone();
+    let b = copies_in(&app, dir, &["ben/T/a.jpg", "ben/T/b.jpg"]).await[&format!("{dir}/b.jpg")].clone();
     settled(&app).await;
     let thumb = th["ben/T/b.jpg"].clone();
     assert!(bens(&page(&app, "ada", 0).await).is_empty(), "control: nothing of ben's is ada's");
     assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: nor in her set");
     let n = allowed_builds(&ada);
     give(&app, dir, "ada", "view").await;
-    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "given: on the very next page");
+    assert_eq!(bens(&page(&app, "ada", 0).await), ["a.jpg", "b.jpg"], "given: on the very next page");
     assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "and in her set");
     assert!(allowed_builds(&ada) > n, "the set was worked out again");
     take(&app, dir, "ada").await;

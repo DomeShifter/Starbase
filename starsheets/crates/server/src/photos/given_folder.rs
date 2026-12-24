@@ -67,7 +67,8 @@ pub(super) async fn give(app: &Shared, dir: &str, to: &str, access: &str) {
     let r = send(app, "POST", "/api/server-folders", Some(&owner), &[], &json!({"path": dir, "access": access, "to": to}).to_string()).await;
     assert_eq!(r.status, 200, "give {dir} to {to}: {}", r.json);
     let r = send(app, "POST", "/api/library-paths/photos", Some(to), &[], &json!({"path": dir}).to_string()).await;
-    assert!(r.status < 300, "{to} adds {dir} to Photos: {} {}", r.status, r.json);
+    // Given a second time: the folder is still in their list.
+    assert!(r.status < 300 || r.json["error"] == "This folder is already in Folders.", "{to} adds {dir} to Photos: {} {}", r.status, r.json);
 }
 
 /// The server's owner takes `dir` back from `from`.

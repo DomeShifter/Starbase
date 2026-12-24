@@ -274,6 +274,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
     let dir = "ann/starbase-mounts/Trip";
     let _ = copies_in(&app, dir, &["ann/Trip/b.jpg", "ann/Trip/b2.jpg"]).await;
     give(&app, dir, "boss", "view").await;
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     svc.with_db(|ix| {
         let (ta, tb) = (thumbs["boss/Mine/a.jpg"].clone(), thumbs["ann/Trip/b.jpg"].clone());
@@ -341,6 +342,7 @@ async fn lookalike_owner_is_only_sent_for_files_the_viewer_may_see() {
     let dir = "ann/starbase-mounts/Trip";
     let _ = copies_in(&app, dir, &["ann/Trip/b.jpg"]).await;
     give(&app, dir, "boss", "view").await;
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     svc.with_db(|ix| {
         for (x, y) in [("boss/Mine/a.jpg", "ann/Trip/b.jpg"), ("cy/Own/a.jpg", "cy/Own/c.jpg")] {
@@ -438,6 +440,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
     let dir = "ann/starbase-mounts/Trip";
     let given = copies_in(&app, dir, &["ann/Trip/a.jpg", "ann/Trip/c.jpg"]).await;
     give(&app, dir, "boss", "view").await;
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     svc.with_db(|ix| {
         for (x, y) in [("boss/Mine/a.jpg", "ann/Trip/a.jpg"), ("bob/Pics/c.jpg", "ann/Trip/c.jpg"), ("ann/Trip/r.jpg", "ann/Trip/big.jpg")] {
@@ -1496,6 +1499,7 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
     let dir = "ben/starbase-mounts/T";
     let _ = copies_in(&app, dir, &["ben/T/a.jpg"]).await;
     give(&app, dir, "ada", "view").await;
+    super::lookalike_cache_tests::worker_done(&app).await;
     only_pairs(&app, &th, &[("dan/D/a.jpg", "dan/D/c.jpg", "colours")]).await;
     // Roles: ada has the server folder too (view), so its names show in her Look-alikes
     // (James 14 Dec; positive control of the same read).

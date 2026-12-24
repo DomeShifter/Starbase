@@ -104,7 +104,7 @@ async fn giver_gone(what: &str, how: Gone) {
                     // Refused for Ben's copy by name.
                     if matches!(how, Gone::TakenBack) {
                         let why = r.json["changed"].as_str().unwrap_or("");
-                        assert!(why.contains(&ben_id) && why.contains("who may change"), "refused for Ben's copy: {}", r.json);
+                        assert!(why.contains(&ben_id) && why.contains("can't be read"), "refused for Ben's copy: {}", r.json);
                     }
                 } else {
                     assert_eq!(r.status, 200, "control: {}", r.json);

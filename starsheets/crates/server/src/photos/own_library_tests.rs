@@ -160,13 +160,15 @@ async fn without_accounts_or_without_spaces_everything_shows_as_before() {
     s.spaces = false;
     let app = app_with(s, &[("", "ada")]).await;
     assert_eq!(all(&app, Some("ada")).await, set(&["bobs.jpg", "mine.jpg"]), "one folder for everybody");
-    let s = Store { root: tmp("own-548-off"), keep: 3, spaces: false };
-    for p in paths {
-        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
-        std::fs::write(s.full(p), jpeg(&halves(44, 30))).unwrap();
+    for (what, spaces) in [("own-548-off", false), ("own-548-off-spaces", true)] {
+        let s = Store { root: tmp(what), keep: 3, spaces };
+        for p in paths {
+            std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+            std::fs::write(s.full(p), jpeg(&halves(44, 30))).unwrap();
+        }
+        let app = app_with(s, &[("", "")]).await;
+        assert_eq!(all(&app, None).await, set(&["bobs.jpg", "mine.jpg"]), "sign-in off, a folder for each person: {spaces}");
     }
-    let app = app_with(s, &[("", "")]).await;
-    assert_eq!(all(&app, None).await, set(&["bobs.jpg", "mine.jpg"]), "sign-in off");
 }
 
 /// Names and decisions are kept: a name the owner gave a face that is only in somebody else's

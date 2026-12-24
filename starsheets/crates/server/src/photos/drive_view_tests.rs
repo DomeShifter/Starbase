@@ -338,12 +338,18 @@ async fn a_drives_numbers_reach_its_members_and_nobody_else() {
         w.put(&format!("{}/{name}", w.top()), if picture { jpeg(&halves(20, 30)) } else { b"words".to_vec() });
     }
     let (top, sub) = (w.top(), format!("{}/{MARK}-sub", w.top()));
+    // The one in the Bin has an id, as a file that was binned has.
+    let _ = w.app.store.give_id(&format!("{top}/.bin/old.jpg"));
     let numbers = async |who: &str| {
         let counts = get(&w.app, "/api/photos?counts=1", Some(who), &[]).await;
         let list = get(&w.app, "/api/photos?all=1", Some(who), &[]).await;
         assert_eq!((counts.status, list.status), (200, 200), "{who}");
         assert_eq!(counts.json["drive_folders"], list.json["drive_folders"], "{who}: beside the list as beside the counts");
-        for g in [&counts, &list] {
+        let since = format!("/api/photos?all=1&since={}", list.json["gen"].as_str().map_or(list.json["gen"].to_string(), str::to_string));
+        let news = get(&w.app, &since, Some(who), &[]).await;
+        assert_eq!(news.json["full"], json!(false), "{who}: only what changed: {}", news.json);
+        assert_eq!(news.json["drive_folders"], list.json["drive_folders"], "{who}: beside the changes too");
+        for g in [&counts, &list, &news] {
             for apart in ["folders", "shared_folders"] {
                 assert!(!g.json[apart].to_string().contains(&w.id), "{who}: {apart} holds the drive: {}", g.json);
             }
