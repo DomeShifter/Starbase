@@ -147,7 +147,7 @@ with session(browser=b, verify_theme=False) as s:
     xy = wait(lambda: targets(p).get("account:avatar"), 90)
     if not xy: blind("the spreadsheet never opened", sorted(targets(p))[:40])
     p.mouse.click(xy[0], xy[1], button="right"); time.sleep(1)
-    click(p, "settings:section:spelling")
+    click(p, "settings:tab:This spreadsheet"); click(p, "settings:section:spelling")
     snap(s, p, f"c574-{b}-sheets")
     click(p, "spell:remove:qznew")
     check(wait(lambda: "qznew" not in words(ctx), 10), "(h) Sheets: removed on the server", words(ctx))
