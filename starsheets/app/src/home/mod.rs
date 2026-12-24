@@ -78,6 +78,8 @@ mod notes;
 mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pointer_tests;
 mod photos;
 #[cfg(test)]
 mod photos_first_tests;
@@ -102,7 +104,7 @@ mod commands;
 #[cfg(test)]
 mod cut_menu_tests;
 #[cfg(test)]
-mod driver;
+pub(crate) mod driver;
 #[cfg(test)]
 mod folderwatch_tests;
 #[cfg(test)]

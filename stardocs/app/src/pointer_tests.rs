@@ -377,3 +377,14 @@ fn s559_the_wheel_over_a_card_and_a_click_in_the_grey_still_work() {
     let sel = h.state().app.session.sel.clone();
     assert!(sel.is_collapsed() && sel.focus.off == 0, "the start of that line: {sel:?}");
 }
+
+/// Card 578: the bars, the menus' row and the page counter show the arrow, everywhere in the window.
+#[test]
+fn s578_docs_shows_the_arrow_over_every_control() {
+    let mut h = window(1400.0);
+    type_text(&mut h, WORDS);
+    let seen = pointer_check(&mut h, Rect::EVERYTHING, &[]);
+    for name in ["File", "Undo (Ctrl+Z)"] {
+        assert!(seen.iter().any(|s| s == name), "{name} was looked at: {seen:?}");
+    }
+}

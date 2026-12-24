@@ -2394,3 +2394,7 @@ mod tests {
         assert_eq!(n.said.as_deref(), Some("That note was deleted again since. Nothing has been changed."));
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "wall_pointer_tests.rs"]
+mod pointer_tests;

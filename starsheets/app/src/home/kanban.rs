@@ -2222,3 +2222,7 @@ mod bin_tests {
         );
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "kanban_pointer_tests.rs"]
+mod pointer_tests;

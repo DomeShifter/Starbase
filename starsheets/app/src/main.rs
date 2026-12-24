@@ -44,6 +44,10 @@ mod busyrule;
 mod calcpreview;
 #[cfg(test)]
 mod cell_loss_tests;
+// The shared pointer check, by path: it is its crate's test code.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../crates/design/src/ui/pointer_check.rs"]
+mod pointer_check;
 mod cfpanel;
 mod chartpanel;
 mod colourpicker;

@@ -15,6 +15,15 @@ pub fn pointer_at<S>(h: &mut Harness<'_, S>, at: Pos2) -> CursorIcon {
     h.output().platform_output.cursor_icon
 }
 
+/// The pointer's shape over the words `text`, which must be on screen.
+#[allow(dead_code, reason = "not every app that takes this file in asks for one text")]
+pub fn over<S>(h: &mut Harness<'_, S>, text: &str) -> CursorIcon {
+    let at = h.query_all(By::new().label(text)).next().unwrap_or_else(|| panic!("{text:?} is not on screen")).rect().center();
+    h.event(Event::PointerGone);
+    h.run_steps(1);
+    pointer_at(h, at)
+}
+
 /// Rests the mouse on every enabled control in `area` (`Rect::EVERYTHING` for the whole window) that
 /// has a name and takes a click, and fails, naming them all, when one shows a text cursor and is not
 /// a field, or a hand and is not a link.

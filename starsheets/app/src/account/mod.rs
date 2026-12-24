@@ -3855,3 +3855,7 @@ mod card170_settings_tests {
         assert!(house::target_rect(&h.ctx, "settings:photos:look:all").is_some());
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "account_pointer_tests.rs"]
+mod pointer_tests;

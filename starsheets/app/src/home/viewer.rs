@@ -2528,3 +2528,7 @@ mod tests {
         assert_eq!(h.state().0.viewer.as_ref().map(|v| v.index()), Some(3), "Left at the first goes round to the last");
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "viewer_pointer_tests.rs"]
+mod pointer_tests;

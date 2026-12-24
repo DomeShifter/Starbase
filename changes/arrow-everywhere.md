@@ -1,0 +1,1 @@
+- **The right mouse pointer everywhere** (card 578): in all apps the pointer is an arrow over buttons, menus, titles, field names and explanations, a hand only over links, and a text cursor only where you can type or copy. What is worth copying can still be selected: comments, error messages, details of files and pictures, addresses, codes and the words of a previewed file.
