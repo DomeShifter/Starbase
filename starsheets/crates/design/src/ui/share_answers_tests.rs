@@ -72,7 +72,7 @@ fn opened(s: &Server, url: &str, name: &str) -> ShareOpening {
 }
 
 /// Presses Save: what was sent, already done by the server; its answer is still on its way.
-fn save(w: &ShareOpening, s: &mut Server) -> ShareSent {
+fn save(w: &mut ShareOpening, s: &mut Server) -> ShareSent {
     let ev = w.dialog.as_ref().expect("a window").changes().expect("something to save");
     let (sent, body) = w.save(&ev).expect("a request");
     s.post(&sent.url, &body);
@@ -134,7 +134,7 @@ fn share_answers_a_late_saved_leaves_the_other_window_and_its_changes() {
     let mut s = Server::new();
     let mut w = opened(&s, PLAN, "Plan.xlsx");
     w.dialog.as_mut().unwrap().set("bo", None);
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     let [read, all] = open(&mut w, &s, BUDGET, "Budget.xlsx");
     w.take(read);
     w.take(all);
@@ -150,7 +150,7 @@ fn share_answers_a_late_saved_leaves_the_other_window_and_its_changes() {
     let said = w.take(ShareAnswer::Undone(name)).expect("said");
     assert_eq!((said.words.as_str(), said.undo), ("Sharing restored for \"Plan.xlsx\"", None));
     // And the budget's own Save still goes, to the budget.
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     assert_eq!((sent.url.as_str(), s.who(BUDGET)), (BUDGET, vec![]));
     let say = w.take(ShareAnswer::Saved(sent)).expect("said");
     assert_eq!(say.words, "1 removed");
@@ -162,7 +162,7 @@ fn share_answers_a_late_error_goes_to_the_bar_or_nowhere() {
     let mut s = Server::new();
     let mut w = opened(&s, PLAN, "Plan.xlsx");
     w.dialog.as_mut().unwrap().set("bo", None);
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     let no = w.asked().0;
     let own = open(&mut w, &s, BUDGET, "Budget.xlsx");
     let error = |w: &ShareOpening| w.dialog.as_ref().unwrap().error.clone();
@@ -200,11 +200,11 @@ fn share_answers_its_own_errors_stay_in_the_window_and_try_again_works() {
     assert!(w.dialog.as_ref().unwrap().loaded);
     // A Save that is refused keeps the window and its picks, and the next one goes.
     w.dialog.as_mut().unwrap().set("bo", None);
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     assert_eq!(w.take(ShareAnswer::NotSaved(sent, "Storage is away.".into())), None);
     let d = w.dialog.as_ref().unwrap();
     assert_eq!((d.error.as_deref(), d.busy, d.summary().as_str()), (Some("Storage is away."), false, "Removing 1"));
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     assert!(w.take(ShareAnswer::Saved(sent)).is_some() && w.dialog.is_none());
 }
 
@@ -214,7 +214,7 @@ fn share_answers_a_closed_window_stays_closed_and_its_save_is_still_said() {
     let mut w = opened(&s, PLAN, "Plan.xlsx");
     let no = w.asked().0;
     w.dialog.as_mut().unwrap().set("dee", Some(Role::Viewer));
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     w.dialog = None;
     assert_eq!(w.take(ShareAnswer::Read(no, s.sharing(PLAN))), None);
     assert_eq!(w.take(ShareAnswer::NotRead(no, "Storage is away.".into())), None);
@@ -230,7 +230,7 @@ fn share_answers_the_words_and_undo_are_what_was_sent() {
     let mut s = Server::new();
     let mut w = opened(&s, PLAN, "Plan.xlsx");
     w.dialog.as_mut().unwrap().set("bo", None);
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     // Whatever the window holds by the time the answer comes was not sent.
     w.dialog.as_mut().unwrap().set("cy", None);
     w.dialog.as_mut().unwrap().set("dee", Some(Role::Editor));
@@ -245,7 +245,7 @@ fn share_answers_the_same_file_opened_twice() {
     let mut s = Server::new();
     let mut w = opened(&s, PLAN, "Plan.xlsx");
     w.dialog.as_mut().unwrap().set("bo", None);
-    let first = save(&w, &mut s);
+    let first = save(&mut w, &mut s);
     let old = ShareAnswer::Read(w.asked().0, Server::new().sharing(PLAN));
     let [read, all] = open(&mut w, &s, PLAN, "Plan.xlsx");
     w.take(old);
@@ -254,7 +254,7 @@ fn share_answers_the_same_file_opened_twice() {
     w.take(read);
     assert_eq!(roles(&w).iter().find(|(u, _)| u == "bo"), Some(&("bo".to_string(), None)), "bo is out");
     w.dialog.as_mut().unwrap().set("bo", Some(Role::Viewer));
-    let second = save(&w, &mut s);
+    let second = save(&mut w, &mut s);
     assert_eq!(w.take(ShareAnswer::Saved(second)).unwrap().words, "Shared with 1 person");
     // The first Save's answer comes last: its Undo would undo the second one as well.
     let say = w.take(ShareAnswer::Saved(first)).expect("said");
@@ -266,7 +266,7 @@ fn share_answers_a_public_link_change_is_undone_on_its_own_file() {
     let mut s = Server::new();
     let mut w = opened(&s, PLAN, "Plan.xlsx");
     w.dialog.as_mut().unwrap().public.as_mut().unwrap().now.on = false;
-    let sent = save(&w, &mut s);
+    let sent = save(&mut w, &mut s);
     open(&mut w, &s, BUDGET, "Budget.xlsx").map(|a| w.take(a));
     let undo = w.take(ShareAnswer::Saved(sent)).and_then(|s| s.undo).expect("Undo is offered");
     let back = PublicSave { on: true, expires: String::new(), no_download: false, password: None };

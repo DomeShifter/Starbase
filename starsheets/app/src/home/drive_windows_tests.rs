@@ -235,3 +235,19 @@ fn kittest_drive_windows_a_late_leave_or_delete_answer_is_about_its_own_drive() 
         assert_eq!((t.asked(), t.said()), (Json::Null, "You left Kids' school".to_string()), "its own answer counts");
     }
 }
+
+/// Leaving a drive closes that drive's Members window and page, not another one's.
+#[test]
+fn kittest_drive_windows_leaving_one_drive_keeps_the_page_and_members_of_another() {
+    for (open, stays) in [("ks03", true), ("tp01", false)] {
+        let mut t = T::new();
+        t.h.state_mut().view = Some(View::Drive(open.into(), format!("+{open}")));
+        t.ask("tp01", Step::Leave);
+        t.click("drive:ask:go");
+        t.load(open);
+        t.answer(Method::Post, "api/drives/tp01/leave", Ok((200, json!({"ok": true, "left": true}))));
+        assert_eq!(t.said(), "You left Team plans");
+        assert_eq!(t.window() == open, stays, "{open}'s Members window");
+        assert_eq!(matches!(&t.h.state().view, Some(View::Drive(id, _)) if id == open), stays, "{open}'s page");
+    }
+}
