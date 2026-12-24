@@ -1,5 +1,6 @@
 //! Card 618: a ticked box in Docs showed a question mark, because no font Docs brings has Word's
-//! ticked box, and a browser has no other fonts to ask. Every character Docs itself puts in a
+//! ticked box, and a browser has no other fonts to ask. No test saw it, because the computers that run
+//! them do have one: so these ask only the fonts Docs brings. Every character Docs itself puts in a
 //! document must be in the fonts it brings, or be drawn by the page.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
@@ -120,14 +121,4 @@ fn ticking_a_box_changes_neither_its_size_nor_its_place() {
         }
     }
     assert_eq!(body_text(&mut h), "\u{2612}", "the document keeps Word's character");
-}
-
-#[test]
-fn a_ticked_box_is_no_missing_character() {
-    let mut h = page_with_box();
-    tick(&mut h, true);
-    let s = &mut h.state_mut().app.session;
-    let l = s.layout();
-    let m = l.missing_glyphs(&s.doc, &RenderOptions::default().display, None);
-    assert!(m.chars.is_empty(), "{:?}", m.chars);
 }
