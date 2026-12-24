@@ -36,7 +36,7 @@ fn seen(build: impl Fn() -> Dropdown, enabled: bool) -> Seen {
         walk(&c.shape, &mut words, &mut tris);
     }
     assert!(tris.len() <= 1, "one arrow at most, got {}", tris.len());
-    Seen { rect: rect.get(), word: words.first().map(|(p, w, h)| (p.x, p.x + w, p.y + h / 2.0)), tri: tris.first().copied() }
+    Seen { rect: rect.get(), word: words.last().map(|(p, w, h)| (p.x, p.x + w, p.y + h / 2.0)), tri: tris.first().copied() }
 }
 
 fn word_dropdown(look: &Look, label: &'static str, icon: bool) -> impl Fn() -> Dropdown + '_ {
