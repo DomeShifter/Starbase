@@ -431,12 +431,13 @@ fn one_message_at_a_time_and_the_newest_one_shows() {
     tick(&mut d, &[0]);
     press(&mut d, "photos:sel:favourite");
     assert!(d.home().photos.pick.note.is_some(), "Photos' own message with Undo is up");
-    d.h.key_press(egui::Key::Escape);
-    d.frames(2);
-    // "Ann isn't in these…" about c: its message is the newest, so Photos' older one goes.
-    tick(&mut d, &[2]);
+    // "Ann isn't in these…" about what is still ticked (or c): its message is the newest, so Photos' older one goes.
+    if d.home().photos.alb.selected.is_empty() {
+        tick(&mut d, &[2]);
+    }
     press(&mut d, "photos:sel:more");
     press(&mut d, "people:photos-not");
+    assert!(d.home().photos.pick.note.is_some(), "Photos' message is still up when the fix is sent");
     press(&mut d, "people:remove-yes");
     assert!(d.home().photos.pick.note.is_none(), "the older message is gone");
     let state = || d.home().photos.alb.ppl.test_state()["fix"].clone();
