@@ -8,7 +8,7 @@ fn photomode_starting_values_are_unchanged() {
     #[rustfmt::skip]
     let PhotoMode {
         on, search_tab, drive_viewer, booted, hint_dismissed, hint_shown, folder, below, picks, sub, newest_first, pics,
-        open_when_listed, enabled, can_enable, can_disable, can_add, loading, error, people_retry, waiting, repaired,
+        open_when_listed, enabled, can_enable, can_disable, can_add, loading, error, people_retry, list_error, waiting, reading, repaired,
         relist_until, listed_at, list_request, list_gen, months, poll_out, inbox, library_inbox, tex, asking, disp, ready,
         drawn_now, drawn_prev, hashtiles, looks, looks_shown, last_wanted, uploads_per_frame, retry_at, ratios, ratios_gen,
         flat, flat_builds, turning, failed, frame, viewer, reveal, info_faces, info_detail, info_edit, image_requests, stats,
@@ -29,6 +29,7 @@ fn photomode_starting_values_are_unchanged() {
         ("can_enable", can_enable, false),
         ("can_disable", can_disable, false),
         ("loading", loading, false),
+        ("reading", reading, false),
         ("poll_out", poll_out, false),
         ("counts_asked", counts_asked, false),
         ("slideshow_in_menu", slideshow_in_menu, false),
@@ -69,6 +70,7 @@ fn photomode_starting_values_are_unchanged() {
         ("open_when_listed", open_when_listed.is_none()),
         ("enabled", enabled.is_none()),
         ("error", error.is_none()),
+        ("list_error", list_error.is_none()),
         ("people_retry", people_retry.is_none()),
         ("repaired", repaired.is_none()),
         ("list_gen", list_gen.is_none()),

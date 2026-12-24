@@ -599,7 +599,12 @@ pub(super) struct PhotoMode {
     pub error: Option<String>,
     /// A refused change whose reason is temporary: what Retry sends again (card 257).
     pub people_retry: Option<(String, Json, &'static str)>,
+    /// The last listing's own failure, taken back from `error` by the next one that works.
+    list_error: Option<String>,
     pub waiting: u64,
+    /// The server is still looking through a shared drive opened for the first time (card 585):
+    /// "No photos yet" is not known, so the loading tiles stay up.
+    pub reading: bool,
     /// The server's note after it repaired the photo index from a copy (card 196).
     pub repaired: Option<String>,
     /// Until this time the open folder is listed again every RELIST seconds: a copy pasted in
@@ -843,6 +848,7 @@ impl PhotoMode {
         self.enabled = None;
         self.loading = false;
         self.waiting = 0;
+        self.reading = false;
         self.error = None;
         self.viewer = None;
         self.editor = None;
@@ -1036,6 +1042,7 @@ impl PhotoMode {
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
         self.can_add.0 = v["role"].as_str().is_none_or(|r| starbase_design::Role::parse(r).is_some_and(|x| x.can_edit()));
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        self.reading = v["reading"].as_bool().unwrap_or(false);
         self.list_gen = v["gen"].as_str().map(str::to_string);
         self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
@@ -1307,11 +1314,18 @@ impl PhotoMode {
                     if request == self.list_request && self.alb.tab.folder_grid() {
                         match result {
                             Ok(v) => {
+                                // A failed look that worked on the next try: its message goes.
+                                if let Some(old) = self.list_error.take()
+                                    && self.error.as_ref() == Some(&old)
+                                {
+                                    self.error = None;
+                                }
                                 self.take_list(&v);
                                 self.look_below(ctx, store);
                             }
                             Err(e) => {
                                 self.loading = false;
+                                self.list_error = Some(e.clone());
                                 self.error = Some(e);
                             }
                         }
@@ -1818,7 +1832,7 @@ impl PhotoMode {
     /// Whether the grey loading tiles are up (test hook "skeleton").
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn skeleton_shown(&self) -> bool {
-        self.loading && self.pics.is_empty() && self.enabled != Some(false)
+        (self.loading || self.reading) && self.pics.is_empty() && self.enabled != Some(false)
     }
 
     /// The grid (or the question whether to turn Photos on) for `folder`.
@@ -1870,7 +1884,7 @@ impl PhotoMode {
         self.search_chips_ui(ui, store);
         // Card 312 P3: by months the grid shows before any month is here (it asks them as they come into view).
         if self.pics.is_empty() && !self.months_laid() {
-            if self.loading {
+            if self.loading || self.reading {
                 self.skeleton_ui(ui);
             } else if self.shell.starred_only && !self.shell.filtering() {
                 house::empty_state(
@@ -2024,7 +2038,14 @@ impl PhotoMode {
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
         // or text box has the keys). A focused button or tick box (the day's tick just clicked)
         // does not hold the keys: Ctrl+Z after "Move to the Bin" was lost to it (card 181 row 12).
-        let free = self.viewer.is_none() && !self.alb.share.is_open() && self.pick.dialog.is_none() && self.pick.picker.is_none() && !typing(&ctx);
+        // Card 612: any window over the grid counts as a dialog (Share, a question on a person's page, Move to Locked).
+        let window = ctx.memory(|m| m.top_modal_layer()).is_some();
+        let free = self.viewer.is_none()
+            && !window
+            && !self.alb.share.is_open()
+            && self.pick.dialog.is_none()
+            && self.pick.picker.is_none()
+            && !typing(&ctx);
         self.keys_free = free;
         let pending = self.months.ids_wanted || self.months.ids_asked.is_some();
         if free && (!self.alb.selected.is_empty() || pending) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -2339,6 +2360,7 @@ impl PhotoMode {
         // Card 142 slice 6a: the order in use (follows the account).
         s["newestFirst"] = json!(self.newest_first.0);
         s["shared"] = self.shared_state();
+        s["reading"] = json!(self.reading);
         // Card 312 P3.2: what each grid tile drawn showed (Grey/Colour/Preview) and its rect: the last
         // whole frame, overlaid by this frame's tiles drawn so far.
         s["looks"] = self

@@ -18,6 +18,8 @@ pub(super) struct DriveState {
     pub(super) new_drive_err: Option<String>,
     /// The Members window of the shown drive (card 303 S5).
     pub(super) drive_members: Option<DriveMembers>,
+    /// Every opening of the Members window has its own number: only its own answers count.
+    members_no: u64,
     /// Card 303 7b-B: a drive's Activity window.
     pub(super) drive_activity: Option<DriveActivity>,
     /// A Leave / Delete drive question (card 303 S5).
@@ -46,12 +48,13 @@ pub(super) enum Reply {
     /// A new shared drive was made (its id) or refused (why).
     Made(Result<String, String>),
     /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
-    /// a member save, Leave or Delete: (what, status, body).
-    Detail(String, Json),
-    Users(Json),
+    /// a member save, Leave or Delete: (what, which drive, status, body). The number is the
+    /// Members window's that asked.
+    Detail(u64, Json),
+    Users(u64, Json),
     /// A page of a drive's Activity: (drive id, an older page, status, body).
     Activity(String, bool, u16, Json),
-    Answer(Step, u16, Json),
+    Answer(Step, AskedOf, u16, Json),
 }
 
 impl From<Reply> for super::Reply {
@@ -76,10 +79,10 @@ impl Home {
                     self.navigate(View::Drive(id.clone(), format!("+{id}")));
                 }
             }
-            Reply::Detail(id, v) => self.take_drive_detail(&id, v),
-            Reply::Users(v) => self.take_drive_users(v),
+            Reply::Detail(no, v) => self.take_drive_detail(no, v),
+            Reply::Users(no, v) => self.take_drive_users(no, v),
             Reply::Activity(id, older, status, v) => self.take_drive_activity(&id, older, status, &v),
-            Reply::Answer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
+            Reply::Answer(step, of, status, v) => self.take_drive_answer(ctx, step, &of, status, &v),
             Reply::Made(Err(e)) => {
                 self.drv.new_drive = Some(String::new());
                 self.drv.new_drive_err = Some(e);
@@ -475,7 +478,15 @@ impl Home {
                     }
                     house::menu_sep(ui);
                     if house::menu_row_danger(ui, Some("delete"), "Delete drive", "", d.manager()) {
-                        self.drive_call(ui.ctx(), Method::Delete, format!("api/drives/{}", enc(&d.id)), Some(serde_json::json!({})), Step::Delete);
+                        let of = AskedOf { id: d.id.clone(), name: d.name.clone(), ..Default::default() };
+                        self.drive_call(
+                            ui.ctx(),
+                            Method::Delete,
+                            format!("api/drives/{}", enc(&d.id)),
+                            Some(serde_json::json!({})),
+                            Step::Delete,
+                            of,
+                        );
                         self.drv.drive_ask = Some(DriveAsk::new(&d, Step::Delete));
                         ui.close();
                     }
@@ -673,8 +684,17 @@ pub(super) enum Step {
     Delete,
 }
 
+/// Which drive a Save, Leave or Delete was for, and which opening of the Members window sent it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct AskedOf {
+    pub id: String,
+    pub name: String,
+    pub members_no: u64,
+}
+
 /// The state of the Members window: the drive, the server's two answers, the window.
 pub(super) struct DriveMembers {
+    no: u64,
     id: String,
     name: String,
     detail: Option<Json>,
@@ -703,8 +723,8 @@ impl DriveAsk {
 }
 
 impl Home {
-    /// One drive request; the answer comes back as `Reply::Answer(step, status, body)`.
-    pub(super) fn drive_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, step: Step) {
+    /// One drive request; the answer comes back as `Reply::Answer(step, of, status, body)`.
+    pub(super) fn drive_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, step: Step, of: AskedOf) {
         let (inbox, c2) = (self.inbox.clone(), ctx.clone());
         self.store.call_if(
             ctx,
@@ -717,7 +737,7 @@ impl Home {
                     Ok((s, b)) => (s, serde_json::from_slice(&b).unwrap_or_default()),
                     Err(e) => (0, serde_json::json!({ "error": e })),
                 };
-                inbox.borrow_mut().push(Reply::Answer(step, s, v).into());
+                inbox.borrow_mut().push(Reply::Answer(step, of, s, v).into());
                 c2.request_repaint();
             }),
         );
@@ -738,51 +758,76 @@ impl Home {
             s.owner = Some(String::new());
             s
         });
-        self.drv.drive_members = Some(DriveMembers { id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog });
-        let id = d.id.clone();
-        self.get_drive(ctx, format!("api/drives/{}", enc(&d.id)), move |v| Reply::Detail(id, v));
-        self.get_drive(ctx, "api/users".into(), Reply::Users);
+        self.drv.members_no += 1;
+        let no = self.drv.members_no;
+        self.drv.drive_members = Some(DriveMembers { no, id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog });
+        self.get_drive(ctx, format!("api/drives/{}", enc(&d.id)), move |v| Reply::Detail(no, v));
+        self.get_drive(ctx, "api/users".into(), move |v| Reply::Users(no, v));
     }
 
-    pub(super) fn take_drive_detail(&mut self, id: &str, v: Json) {
-        if let Some(m) = self.drv.drive_members.as_mut().filter(|m| m.id == id) {
+    pub(super) fn take_drive_detail(&mut self, no: u64, v: Json) {
+        if let Some(m) = self.drv.drive_members.as_mut().filter(|m| m.no == no) {
             m.detail = Some(v);
             m.load();
         }
     }
 
-    pub(super) fn take_drive_users(&mut self, v: Json) {
-        if let Some(m) = self.drv.drive_members.as_mut() {
+    pub(super) fn take_drive_users(&mut self, no: u64, v: Json) {
+        if let Some(m) = self.drv.drive_members.as_mut().filter(|m| m.no == no) {
             m.users = Some(v);
             m.load();
         }
     }
 
     /// The server's answer to a member save, Leave or Delete. Anything but a clear yes leaves
-    /// everything as it was and says why.
-    pub(super) fn take_drive_answer(&mut self, ctx: &egui::Context, step: Step, status: u16, v: &Json) {
+    /// everything as it was and says why. A window or question about something else stays as it is.
+    pub(super) fn take_drive_answer(&mut self, ctx: &egui::Context, step: Step, of: &AskedOf, status: u16, v: &Json) {
         let words = crate::home::photos::said(v, status);
+        // 0 = no answer at all (the request failed): not a yes.
+        let yes = (200..400).contains(&status);
         match step {
             Step::Save => {
-                if status < 400 {
-                    self.drv.drive_members = None;
-                    house::toast(ctx, "Members saved");
+                let own = self.drv.drive_members.as_mut().filter(|m| m.no == of.members_no);
+                if yes {
+                    if own.is_some() {
+                        self.drv.drive_members = None;
+                        house::toast(ctx, "Members saved");
+                    } else {
+                        house::toast(ctx, &format!("Members of {} saved", of.name));
+                    }
                     self.load_drives(ctx);
-                } else if let Some(d) = self.drv.drive_members.as_mut().and_then(|m| m.dialog.as_mut()) {
+                } else if let Some(d) = own.and_then(|m| m.dialog.as_mut()) {
                     d.failed(&words);
+                } else {
+                    house::toast(ctx, &format!("Members of {}: {words}", of.name));
                 }
             }
             Step::Leave | Step::Delete => {
-                let Some(ask) = self.drv.drive_ask.as_mut().filter(|a| a.step == step) else { return };
-                ask.waiting = false;
-                if status < 400 {
-                    let (name, verb) = (ask.name.clone(), if step == Step::Leave && v["left"] == true { "You left" } else { "Deleted" });
-                    self.drv.drive_ask = None;
-                    self.drv.drive_members = None;
-                    house::toast(ctx, &format!("{verb} {name}"));
+                let own = self.drv.drive_ask.as_mut().filter(|a| a.step == step && a.id == of.id);
+                if yes {
+                    let verb = if step == Step::Leave && v["left"] == true { "You left" } else { "Deleted" };
+                    if own.is_some() {
+                        self.drv.drive_ask = None;
+                    }
+                    if self.drv.drive_members.as_ref().is_some_and(|m| m.id == of.id) {
+                        self.drv.drive_members = None;
+                    }
+                    house::toast(ctx, &format!("{verb} {}", of.name));
                     self.load_drives(ctx);
-                    self.navigate(View::Drives);
-                } else if status == 409 && v["confirm"] == "delete" {
+                    if !matches!(&self.view, Some(View::Drive(id, _) | View::DriveBin(id)) if *id != of.id) {
+                        self.navigate(View::Drives);
+                    }
+                    return;
+                }
+                let Some(ask) = own else {
+                    // Asking "really delete it?" about a question that is gone would be a new question.
+                    if v["confirm"] != "delete" {
+                        house::toast(ctx, &format!("{}: {words}", of.name));
+                    }
+                    return;
+                };
+                ask.waiting = false;
+                if status == 409 && v["confirm"] == "delete" {
                     ask.confirm = true;
                     ask.refused = None;
                 } else {
@@ -821,7 +866,7 @@ impl Home {
             starbase_design::typing::consume_escape(ctx);
             match out.event {
                 Some(ShareEvent::Close) => close = true,
-                Some(ShareEvent::Save { .. }) => save = Some((m.id.clone(), m.to_send())),
+                Some(ShareEvent::Save { .. }) => save = Some((AskedOf { id: m.id.clone(), name: m.name.clone(), members_no: m.no }, m.to_send())),
                 Some(ShareEvent::Retry) => {
                     let d = DriveInfo { id: m.id.clone(), name: m.name.clone(), role: "owner".into(), ..Default::default() };
                     self.open_drive_members(ctx, &d);
@@ -877,8 +922,8 @@ impl Home {
         if close {
             self.drv.drive_members = None;
         }
-        if let Some((id, body)) = save {
-            self.drive_call(ctx, Method::Put, format!("api/drives/{}/members", enc(&id)), Some(body), Step::Save);
+        if let Some((of, body)) = save {
+            self.drive_call(ctx, Method::Put, format!("api/drives/{}/members", enc(&of.id)), Some(body), Step::Save, of);
         }
     }
 
@@ -944,9 +989,11 @@ impl Home {
                 a.waiting = true;
             }
             let body = if confirm { serde_json::json!({ "confirm": "delete" }) } else { serde_json::json!({}) };
+            let url = format!("api/drives/{}", enc(&id));
+            let of = AskedOf { id, name, ..Default::default() };
             match step {
-                Step::Delete => self.drive_call(ctx, Method::Delete, format!("api/drives/{}", enc(&id)), Some(body), Step::Delete),
-                _ => self.drive_call(ctx, Method::Post, format!("api/drives/{}/leave", enc(&id)), Some(body), Step::Leave),
+                Step::Delete => self.drive_call(ctx, Method::Delete, url, Some(body), Step::Delete, of),
+                _ => self.drive_call(ctx, Method::Post, format!("{url}/leave"), Some(body), Step::Leave, of),
             }
         }
     }
