@@ -382,6 +382,10 @@ fn s578_a_name_and_its_username_can_be_copied() {
     use super::pointer_check::over;
     let mut h =
         window(vec![james(), person("ann1", "Ann", Some(Role::Viewer)), person("ann2", "Ann", Some(Role::Viewer))], vec![], "", 1200.0, &Look::LIGHT);
+    // As in the apps: without the rule every word shows a text cursor, and this test would see nothing.
+    arrow_over_words(&h.ctx);
+    h.run_steps(2);
+    assert_eq!(over(&mut h, "Owner"), egui::CursorIcon::Default);
     for words in ["James (you)", "Ann", "(ann1)", "(ann2)"] {
         assert_eq!(over(&mut h, words), egui::CursorIcon::Text, "{words}");
     }
