@@ -1431,6 +1431,8 @@ mod tests;
 #[cfg(test)]
 mod kanbanbin_route_tests;
 #[cfg(test)]
+mod kanbanfields_route_tests;
+#[cfg(test)]
 mod notes_bin_items_tests;
 #[cfg(test)]
 mod notes_purge_tests;
