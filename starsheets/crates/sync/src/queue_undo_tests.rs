@@ -188,7 +188,7 @@ fn queue_undo_goes_with_the_lost_change_before_it() {
     let done = Done { upto: 1, unsure_to: 0, refused: vec![(1, "no".into())] };
     let h = rejoin(&mut a, &server, &done);
     assert!(h.send.is_empty() && a.q.asked.is_empty(), "{:?}", h.send);
-    assert_eq!(h.says(None).unwrap().1, "no What you did right after it was not done either.");
+    assert_eq!(h.says(None).unwrap().1, "no What you did right after it was not done either.\nNot put in: B1 (\u{201c}one\u{201d})");
 }
 
 /// The server waits for the finished state: the undo after that change is asked for again after
@@ -207,7 +207,7 @@ fn queue_undo_waits_for_the_finished_state_before_it() {
             a.q.too_big(&h.send[0]);
             assert!(a.q.goes_with_too_big(&h.send[1]) && a.q.asked.is_empty());
             let text = a.q.drop_too_big(&mut a.s).unwrap().1.text("big", false);
-            assert_eq!(text, why("big What you did right after it was not done either."));
+            assert_eq!(text, why("big What you did right after it was not done either.\nNot put in: B1 (\u{201c}one\u{201d})"));
         }
     }
     // The change was given up here meanwhile: the server took nothing after it, so that goes again.

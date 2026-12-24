@@ -550,7 +550,8 @@ fn queue_drops_what_was_done_after_a_change_too_big_to_send() {
     let (_, undone) = a.q.drop_too_big(&mut a.s).unwrap();
     assert_eq!(undone.draft, Some(true));
     let text = undone.text(why, false).unwrap();
-    assert_eq!(text, "too big Some of what you did right after it was not done either.");
+    let named = "\nNot put in: A1 (\u{201c}over x\u{201d})\nNot put in: B9 (\u{201c}nine\u{201d})";
+    assert_eq!(text, format!("too big Some of what you did right after it was not done either.{named}"));
     assert_eq!(["A1", "B2", "B9", "D4"].map(|c| cell(&a.s, c)), ["x", "two", "", ""]);
     assert_eq!(a.waits(), [4]);
     // What moved does not count for the next one.
@@ -784,7 +785,7 @@ fn queue_once_a_refused_typed_value_that_was_lost_takes_along_what_followed() {
     let named = "\nNot put in: B1 (\u{201c}no\u{201d})\nNot put in: A1 (\u{201c}over x\u{201d})";
     let text = format!("why Some of what you did right after it was not done either.{named}");
     assert_eq!((undone.text(&why, false), undone.draft), (Some(text), None));
-    assert_eq!(sent(&h.send), [(4, 10, false)]);
+    assert_eq!(sent(&h.send), [(5, 10, false)]);
     assert_eq!(["A1", "B1", "B2"].map(|c| cell(&a.s, c)), ["x", "", "adds"]);
 }
 
