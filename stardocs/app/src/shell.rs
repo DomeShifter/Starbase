@@ -1984,7 +1984,8 @@ impl Shell {
                     // As many groups as fit, in order; the rest go into the "..." menu (the shared
                     // overflow_toolbar), leaving room for the mode box and arrow at the right end
                     // (its width as drawn last frame, a guess before the first).
-                    let reserve = if *right_end > 0.0 { *right_end + 8.0 } else { RIGHT_END };
+                    // The width includes the spare room for the longest mode word, which is also the slack.
+                    let reserve = if *right_end > 0.0 { *right_end } else { RIGHT_END };
                     *room_seen = ui.available_width() - reserve;
                     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
                     let n = groups.len();
