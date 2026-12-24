@@ -2300,7 +2300,6 @@ impl PhotoMode {
             // Card 170 frame 9: grey placeholder tiles shown in place of the grid.
             "skeleton": self.skeleton_shown(),
             "waiting": self.waiting,
-            "reading": self.reading,
             "repaired": self.repaired,
             "error": self.error,
             "count": self.pics.len(),
@@ -2349,6 +2348,7 @@ impl PhotoMode {
         // Card 142 slice 6a: the order in use (follows the account).
         s["newestFirst"] = json!(self.newest_first.0);
         s["shared"] = self.shared_state();
+        s["reading"] = json!(self.reading);
         // Card 312 P3.2: what each grid tile drawn showed (Grey/Colour/Preview) and its rect: the last
         // whole frame, overlaid by this frame's tiles drawn so far.
         s["looks"] = self

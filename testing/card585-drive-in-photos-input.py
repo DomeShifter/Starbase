@@ -41,8 +41,6 @@ def wait(fn, secs=40):
 
 
 def state(p): return json.loads(p.evaluate("async () => await starsheets.wait(starsheets.state())")).get("ok") or {}
-def photos(p): return (state(p).get("home") or {}).get("photos") or {}
-def lib(p): return photos(p).get("library") or photos(p)
 def targets(p): return state(p).get("targets") or {}
 
 
@@ -111,9 +109,8 @@ def main():
 
         for n in ("bob", "dora", "cem"):
             top, p = "+" + drives[n], ctx[n].new_page()
-            asked, big = [], []
+            asked = []
             p.on("request", lambda r: asked.append(r.url) if "api/photos?folder=" in r.url else None)
-            p.on("response", lambda r: big.append(r.url) if "/api/photos/thumb/" in r.url and "/2560" in r.url and r.status == 200 else None)
             s.goto("/?test", page=p)
             p.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: true}))")
             wait(lambda: any(k.startswith("photos:tree:") for k in targets(p)))
@@ -123,7 +120,7 @@ def main():
             click(p, row)
             ok = wait(lambda: field(p, "folder") == top and field(p, "count") >= 1)
             check(ok, f"{n}: the drive opens and its pictures come without reloading",
-                  {k: field(p, k) for k in ("folder", "count", "enabled", "error", "waiting", "reading")} | {"asked": asked[-3:]} if "reading" in json.dumps(photos(p)) else {"folder": field(p, "folder"), "error": field(p, "error"), "asked": asked[-3:]})
+                  {k: field(p, k) for k in ("folder", "count", "enabled", "error", "waiting")} | {"asked": asked[-3:]})
             check(wait(lambda: field(p, "count") == 12), f"{n}: all 12, the ones in Trip too", field(p, "count"))
             check(not field(p, "error") and field(p, "enabled") is True, f"{n}: no red line and no question to turn Photos on", (field(p, "error"), field(p, "enabled")))
             time.sleep(1.5); s.shot(f"585-{B}-{n}-drive", page=p)
@@ -133,7 +130,7 @@ def main():
                 check(field(p, "folder") == top and field(p, "count") == 12, "bob: scrolling the pictures changes nothing", field(p, "folder"))
             if click(p, "photos:tile:0", double=True):
                 check(wait(lambda: field(p, "viewer")), f"{n}: a picture opens big", field(p, "viewer"))
-                check(wait(lambda: big), f"{n}: the big picture arrived", big)
+                check(wait(lambda: field(p, "viewer")["showing"] not in ("none", "256")), f"{n}: the big picture arrived", (field(p, "viewer") or {}).get("showing"))
                 p.keyboard.press("Escape"); wait(lambda: not field(p, "viewer"), 10)
             sub = f"photos:tree:row:d:{top}/Trip"
             if not wait(lambda: targets(p).get(sub), 3): click(p, f"photos:tree:toggle:d:{top}")
