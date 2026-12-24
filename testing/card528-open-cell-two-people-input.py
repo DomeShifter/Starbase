@@ -157,7 +157,12 @@ def main():
             time.sleep(1.5); before = cells(pb)
             pa.bring_to_front(); time.sleep(0.6); early = corner(pa) != clear
             pa.screenshot(path=os.path.join(s.shots, shot + "-0heard.png"))
-            clip = copied(pa) if early else None
+            # The deleted sheet itself changes the corner looked at, a moment before the box is drawn: ask again, at most three times.
+            clip = None
+            for _ in range(3 if early else 0):
+                clip = copied(pa)
+                if clip != "nothing copied": break
+                time.sleep(1)
             pa.keyboard.type("12"); time.sleep(0.5)
             if not early: whole += "12"
             pa.screenshot(path=os.path.join(s.shots, shot + "-1typing-on.png"))
