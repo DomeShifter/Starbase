@@ -111,7 +111,6 @@ pub(super) const TOOL_SETTING: &str = "photo_edit_tool";
 
 /// The room inside a button of the panel's head, left and right of its icon and word.
 const HEAD_PAD: f32 = house::S;
-pub(super) static VARIANT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 impl Editor {
     /// What `tool` has changed, one entry each, for the rail's dot and its hover list.
@@ -261,17 +260,11 @@ impl Editor {
         let row = Rect::from_min_size(pos2(inner.left(), panel.top() + house::S), vec2(inner.width(), house::BUTTON_HEIGHT));
         let line = row.bottom() + house::S;
         ui.painter().hline(panel.x_range(), line, Stroke::new(1.0, theme::divider()));
-        let tile = VARIANT.load(std::sync::atomic::Ordering::Relaxed) == 1;
-        let third = (row.width() - 2.0 * house::S) / 3.0;
-        let high = vec2(if tile { third } else { house::BUTTON_HEIGHT }, house::BUTTON_HEIGHT);
-        let area = if tile { row } else { row.expand2(vec2(HEAD_PAD, 0.0)) };
+        let area = row.expand2(vec2(HEAD_PAD, 0.0));
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
         r.spacing_mut().button_padding.x = HEAD_PAD;
-        r.spacing_mut().item_spacing.x = if tile { house::S } else { house::XS };
-        let quiet = |icon, word, on| {
-            let b = house::quiet_with(Some(icon), word, on).min_size(high);
-            if tile && !on { b.frame_when_inactive(true).fill(theme::menu_hover()) } else { b }
-        };
+        r.spacing_mut().item_spacing.x = house::XS;
+        let quiet = |icon, word, on| house::quiet_with(Some(icon), word, on).min_size(vec2(house::BUTTON_HEIGHT, house::BUTTON_HEIGHT));
         for (icon, tip, on, name) in [("undo", "Undo (Ctrl+Z)", self.can_undo(), "undo"), ("redo", "Redo (Ctrl+Shift+Z)", self.can_redo(), "redo")] {
             let b = r.add_enabled(on, quiet(icon, "", false));
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
@@ -282,9 +275,10 @@ impl Editor {
         }
         // Compare: a click keeps the original on screen until the next click; holding the
         // button (or \\) shows it only while held (James, 4 Dec).
-        let layout = if tile { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) };
         let cmp = r
-            .with_layout(layout, |ui| ui.add(quiet("visibility", "Compare", self.comparing).sense(Sense::click_and_drag())))
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(quiet("visibility", "Compare", self.comparing).sense(Sense::click_and_drag()))
+            })
             .inner
             .on_hover_text("Click to see the original, click again to go back; or hold (\\)");
         self.compare_button = cmp.is_pointer_button_down_on();

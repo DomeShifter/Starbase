@@ -963,7 +963,7 @@ fn the_panel_head_stays_when_the_panel_scrolls() {
         source: egui::MouseWheelSource::Unknown,
         modifiers: Modifiers::NONE,
     });
-    h.run();
+    h.run_steps(30); // the wheel glides to its end
     assert!(h.get_by_role_and_label(Role::Slider, "Contrast").rect().top() < before.1.top() - 20.0, "the sliders scrolled");
     assert_eq!(head(&h), before.0, "the row stayed");
     h.get_by_label("Compare").click();

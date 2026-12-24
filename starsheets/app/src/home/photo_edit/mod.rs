@@ -1566,7 +1566,6 @@ impl Editor {
                 let (Some(x), Some(y)) = (f("x"), f("y")) else { return Err("x and y (0..1 on the picture) needed".into()) };
                 self.pick_at(x, y).ok_or("no picture yet")?;
             }
-            "variant" => tools::VARIANT.store(params.get("v").and_then(Json::as_u64).unwrap_or(0) as u8, std::sync::atomic::Ordering::Relaxed),
             "undo" => self.do_undo(),
             "redo" => self.do_redo(),
             "reset" => self.reset(),
