@@ -2549,7 +2549,7 @@ fn card_567_normal_text_is_12_in_new_documents_only() {
     // Saved default styles from before (Normal has no size of its own): the new document is 12.
     let mut mine = wordcraft_engine::blank_document(&Default::default());
     crate::shell::docs_look(&mut mine);
-    let ours = |d: &wordcraft_doc::Document, normal: Option<f64>| {
+    let ours = |d: &wordcraft_doc::Document, normal: Option<f32>| {
         let mut v: Vec<_> = d.styles.styles.iter().filter(|s| starbase_design::settings::DOCS_STYLES.contains(&s.id.as_str())).cloned().collect();
         for s in &mut v {
             if s.id == "Normal" {
