@@ -105,7 +105,9 @@ fn s574_the_list_keeps_its_height_in_a_scrolling_pane() {
             look: Look::LIGHT,
             tick: |ui, on, l| crate::ui::tick_box(ui, &Look::LIGHT, on, l),
             language: |_, _, _| {},
-            target: |ctx, name, r| ctx.data_mut(|d| d.insert_temp(egui::Id::unique(name), r)),
+            target: |ctx, name, r| {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(name), r));
+            },
         };
         form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
         let view =
