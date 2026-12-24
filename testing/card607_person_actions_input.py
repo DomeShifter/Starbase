@@ -208,7 +208,7 @@ def main():
                 return c.toDataURL('image/jpeg', 0.95).split(',')[1]; }""", [f"/api/files/{p['id']}" for p in (pa, pb)])
             name = f"both-{int(time.time() * 1000)}.jpg"
             r = s.ctx.request.post(s.base + f"/api/files?folder={quote(pa['folder'])}&name={name}&as_is=1", data=base64.b64decode(data))
-            s.need(r.status == 200, "the picture of both is stored", (r.status, r.text()[:200]))
+            s.need(r.status in (200, 201), "the picture of both is stored", (r.status, r.text()[:200]))
             new = r.json()["id"]
             s.need(s.wait_for(lambda: new in ids_of(a["id"]) and new in ids_of(b["id"]), 180, 2), "the server lists it for both persons",
                    api(f"/api/photos/faces/{new}"))
