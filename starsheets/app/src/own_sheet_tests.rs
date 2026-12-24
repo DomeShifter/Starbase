@@ -481,6 +481,116 @@ fn own_sheet_reply_waits_for_its_thread() {
     two_is_untouched(&h);
 }
 
+/// What stands in one of the fields.
+fn field(h: &H, text: &str) -> bool {
+    h.query_all_by_value(text).next().is_some()
+}
+fn replies(h: &H, at: &str) -> Vec<String> {
+    comment(h, "One", at).unwrap().replies.iter().map(|r| r.1.clone()).collect()
+}
+/// A reply typed to Ann's thread on One!D3.
+fn reply() -> H {
+    let mut h = app();
+    run(&mut h, "review.newComment", json!({"cell": "D3", "text": "Right?", "author": "Ann", "date": "2026-12-20T09:12:00Z"}));
+    ask(&mut h, COMMENT_REQUEST);
+    typing(&mut h, "a long thought");
+    h
+}
+
+/// The Resolve tick is not Cancel: what was typed stays, and can be sent.
+#[test]
+fn own_sheet_reply_and_the_resolve_tick() {
+    let mut h = reply();
+    press(&mut h, "comment:resolve");
+    assert!(comment(&h, "One", "D3").unwrap().resolved);
+    assert!(field(&h, "a long thought"), "the reply is still there");
+    button(&mut h, "Reply");
+    assert_eq!(replies(&h, "D3"), ["a long thought"]);
+}
+
+/// Resolved by somebody else: the thread stays open while a reply is being typed, also after they
+/// open it again.
+#[test]
+fn own_sheet_reply_while_somebody_resolves() {
+    for again in [false, true] {
+        let mut h = reply();
+        tab(&mut h, "Two");
+        other(&mut h, "review.resolveComment", json!({"sheet": "One", "cell": "D3", "resolved": true}));
+        tab(&mut h, "One");
+        assert!(field(&h, "a long thought"), "the reply is still there");
+        if again {
+            other(&mut h, "review.resolveComment", json!({"cell": "D3", "resolved": false}));
+        }
+        button(&mut h, "Reply");
+        assert_eq!(replies(&h, "D3"), ["a long thought"]);
+        two_is_untouched(&h);
+    }
+}
+
+#[test]
+fn own_sheet_new_comment_meets_a_resolved_thread() {
+    let mut h = remark("for One");
+    tab(&mut h, "Two");
+    other(&mut h, "review.newComment", json!({"sheet": "One", "cell": "D3", "text": "Ben's", "author": "Ben"}));
+    other(&mut h, "review.resolveComment", json!({"sheet": "One", "cell": "D3", "resolved": true}));
+    tab(&mut h, "One");
+    assert!(field(&h, "for One"), "what was typed shows");
+    button(&mut h, "Reply");
+    assert_eq!((text(&h, "One", "D3").as_deref(), replies(&h, "D3")), (Some("Ben's"), vec!["for One".to_string()]));
+}
+
+/// A row inserted above puts another thread on the cell, by another person or an older one by Ann.
+#[test]
+fn own_sheet_reply_and_another_thread_on_its_cell() {
+    for (author, date) in [("Ben", "2026-12-20T09:12:00Z"), ("Ann", "2026-12-19T09:12:00Z")] {
+        let mut h = reply();
+        other(&mut h, "review.newComment", json!({"cell": "D2", "text": "theirs", "author": author, "date": date}));
+        other(&mut h, "home.insertRows", json!({"rows": "2:2"}));
+        assert_eq!(text(&h, "One", "D3").as_deref(), Some("theirs"), "control: the other thread is on D3 now");
+        says(&h, &["your reply on D3", "a long thought"]);
+        assert!(replies(&h, "D3").is_empty() && replies(&h, "D4").is_empty());
+    }
+}
+
+/// Ann changes her own words: still the same thread.
+#[test]
+fn own_sheet_reply_to_a_comment_that_was_edited() {
+    let mut h = reply();
+    other(&mut h, "review.newComment", json!({"cell": "D3", "text": "Right now?"}));
+    button(&mut h, "Reply");
+    assert_eq!(replies(&h, "D3"), ["a long thought"]);
+}
+
+/// May only comment, and somebody put a note on the cell: refused, and what was typed stays.
+#[test]
+fn own_sheet_comment_refused() {
+    let mut h = remark("a long thought");
+    h.state_mut().app.session.execute("review.newNote", json!({"cell": "D3", "text": "theirs"})).unwrap();
+    let s = &mut h.state_mut().app.session;
+    (s.read_only, s.comment_only) = (true, true);
+    button(&mut h, "Comment");
+    h.run_steps(2);
+    assert!(h.query_all_by_label_contains("This cell has a note").next().is_some(), "it says why");
+    close_message(&mut h);
+    assert_eq!(comment(&h, "One", "D3").map(|c| (c.text.as_str(), c.threaded)), Some(("theirs", false)));
+    assert!(box_open(&h) && field(&h, "a long thought"), "the box is still there with its text");
+}
+
+/// The right to edit is taken away while a comment waits or is being typed.
+#[test]
+fn own_sheet_comment_and_the_right_to_edit_goes() {
+    for away in [false, true] {
+        let mut h = remark("a long thought");
+        if away {
+            tab(&mut h, "Two");
+        }
+        h.state_mut().app.session.read_only = true;
+        h.run_steps(4);
+        says(&h, &["your comment on D3", "a long thought"]);
+        assert!(!h.state().notes.typed(), "closing the page asks nothing more");
+    }
+}
+
 /// An empty box does not come back.
 #[test]
 fn own_sheet_comment_empty_box_goes() {
