@@ -1168,7 +1168,7 @@ fn list_style_grid_items_apply_switch_and_round_trip_docx() {
         assert_eq!((l.format, l.text.clone()), (orig.format, orig.text.clone()), "{item} survives .docx");
         let _ = NumFormat::Bullet;
     }
-    let h = window(1400.0);
+    let h = window(WIDE);
     assert!(h.query_by_label("Checklist (Ctrl+Shift+9)").is_some(), "the checklist button sits beside the list buttons");
 }
 
