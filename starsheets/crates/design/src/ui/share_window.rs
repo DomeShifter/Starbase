@@ -97,7 +97,7 @@ impl ShareDialog {
                 out.copy_says = Some((words, ui.label(RichText::new(words).size(text::NOTE).color(look.dim)).rect));
             }
             if let Some(e) = &self.error {
-                ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.danger)));
+                ui.add(crate::ui::copyable(RichText::new(e).size(text::NOTE).color(look.danger)));
             }
             self.draw_bottom(ui, look, width, &mut out, &mut close);
         });
