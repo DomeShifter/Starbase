@@ -2,8 +2,8 @@
 # Last updated: 2026-11-29T23:19:21Z
 """Real-input check of card #95 PR 2 (editor top action bar). 
 Run:  photos_edit_topbar_input.py http://<host>:<port> --browser chromium|firefox [--user ada --password adapassword]
-Opens a photo, presses Edit (real E key), and checks with real keys and clicks: no bottom bar, every action in the
-top bar (house::target names photo_edit:close|undo|redo|compare|copy|save|unsaved|message), the Unsaved dot after
+Opens a photo, presses Edit (real E key), and checks with real keys and clicks: no bottom bar, the actions in the
+top bar and the panel's first row (Undo, Redo, Compare; house::target names photo_edit:close|undo|redo|compare|copy|save|unsaved|message), the Unsaved dot after
 an edit, Ctrl+Shift+S opens Save a copy, Esc with edits asks "Discard your changes?" (Keep editing), the copy's
 result shows in the strip under the bar, Ctrl+S saves and closes, and Esc without edits closes at once.
 Screenshots for the design check against card95-main.svg (dark)."""
@@ -64,9 +64,9 @@ def main():
     rec("Unsaved dot after an edit", (ed().get("bar") or {}).get("unsavedDot") is True, ed().get("bar"))
     S.shot(f"bar-unsaved-{br}")
     S.click_text("photo_edit:undo"); time.sleep(1)
-    rec("top-bar Undo", (ed().get("edits") or {}).get("contrast", 0) == 0, ed().get("edits"))
+    rec("panel Undo", (ed().get("edits") or {}).get("contrast", 0) == 0, ed().get("edits"))
     S.click_text("photo_edit:redo"); time.sleep(1)
-    rec("top-bar Redo", (ed().get("edits") or {}).get("contrast") == 30, ed().get("edits"))
+    rec("panel Redo", (ed().get("edits") or {}).get("contrast") == 30, ed().get("edits"))
     # Esc with edits asks first; Keep editing goes back.
     S.key("Escape", settle=1)
     rec("Esc with edits asks Discard?", ed().get("ask") == "discard" and ed().get("open") is True, ed().get("ask"))
