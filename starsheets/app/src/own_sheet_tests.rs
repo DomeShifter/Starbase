@@ -375,7 +375,8 @@ fn own_sheet_edit_meets_another_thread() {
         click(&mut h, row.left_center() + vec2(12.0, 0.0));
         typing(&mut h, "a long thought");
         assert!(h.query_by_label("Save").is_some(), "the comment is being changed");
-        other(&mut h, "review.deleteComment", json!({"cell": "D3"}));
+        // Both arrive at once: the box never sees the cell without a comment.
+        h.state_mut().app.session.execute("review.deleteComment", json!({"cell": "D3"})).unwrap();
         other(&mut h, "review.newComment", json!({"cell": "D3", "text": theirs, "author": "Ben"}));
         says(&h, &["your comment on D3", "a long thought"]);
         assert_eq!(text(&h, "One", "D3").as_deref(), Some(theirs));
