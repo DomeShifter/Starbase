@@ -180,7 +180,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     beside("grid-share")
     key("Delete")
     time.sleep(2.0)
-    check(not set(pics) & binned(), "All photos, Share window open: Delete does not bin the ticked picture", sorted(binned()))
+    check(not set(pics) & binned(), "All photos, Share window open: Delete bins no picture (Share has let go of the tick: the kittest covers a tick)", sorted(binned()))
     drive(f)
     photos("photos:menu:view:all")
     U.wait_target(p, "photos:tile:0")
