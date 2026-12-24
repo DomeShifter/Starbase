@@ -560,9 +560,11 @@ fn doing(what: &str) -> Sheets {
 /// All that a press on the bar could change: the text fields, the open cell, menus and cards, the
 /// keyboard's place, the selection and the sheet.
 fn all_of_it(h: &Sheets) -> String {
+    // What the fields hold, not where they lie: two pages made one after the other were once seen with
+    // the toolbar a few pixels apart (24 Dec, busy machine), before anything was pressed.
     let fields: Vec<_> = [egui::accesskit::Role::TextInput, egui::accesskit::Role::MultilineTextInput]
         .into_iter()
-        .flat_map(|r| h.query_all_by_role(r).map(|n| (n.rect(), n.accesskit_node().value().unwrap_or_default().to_string())).collect::<Vec<_>>())
+        .flat_map(|r| h.query_all_by_role(r).map(|n| n.accesskit_node().value().unwrap_or_default().to_string()).collect::<Vec<_>>())
         .collect();
     let app = &h.state().app;
     let open = app.editor.as_ref().map(|e| (e.text.clone(), e.caret, e.anchor));
