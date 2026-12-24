@@ -5,7 +5,8 @@ name she typed; nothing else on the board may change, and the page must go on.
 Ada uses real mouse and keys. Ben archives cards with real clicks (`CLICK`) or saves a changed board as himself.
 How a save meets an open action: her saves are cut off, she changes one card (`zz`), opens the action in the pause between two
 tries, Ben saves, and her next try goes through and is refused. `merges` in the page's own state counts that; without it the
-case is INVALID. The control shows that a rename does arrive when nothing moved.
+case is INVALID. The control shows that a rename does arrive when nothing moved; the last
+case is one person alone, for whom nothing may be different.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card536-kanban-two-people-input.py [only=name]
 Exit 1 on any FAIL, 3 when the test itself is broken."""
 import json, os, secrets, sys, time
@@ -185,6 +186,25 @@ def main():
             if not ok: FAILS.append(name)
             pa.close()
             if pb: pb.close()
+        name = "alone on a board from before ids: rename, drag, column window"
+        if not only or any(o in name for o in only):
+            ran += 1
+            r = ca.request.post(s.base + f"/api/new?kind=board&name={quote(s.unique('c536'))}&folder=&token=r{secrets.token_hex(5)}")
+            if not r.ok: invalid(f"new {r.status}")
+            api = f"{s.base}/api/files/{r.json()['id']}"; r = ca.request.get(api); b = r.json(); b["columns"] = board(False)
+            if not ca.request.put(api, data=json.dumps(b), headers={**J, "If-Match": r.headers["etag"].strip('"')}).ok: invalid("save")
+            pa = ca.new_page(); s.goto(f"/?test=&board={api.rsplit('/', 1)[1]}", page=pa)
+            saved = lambda: wait(lambda: not kb(pa)["dirty"] and not kb(pa)["pending"], 20)
+            pa.mouse.dblclick(*at(pa, "kanban:card:0:0")); at(pa, "kanban:inline-title")
+            pa.keyboard.press("Control+a"); pa.keyboard.type(NEW); pa.keyboard.press("Enter"); time.sleep(0.5); saved()
+            pa.mouse.move(*at(pa, "kanban:grip:0:1")); pa.mouse.down(); pa.mouse.move(*at(pa, "kanban:drop:2"), steps=12); time.sleep(0.3); pa.mouse.up()
+            time.sleep(0.5); saved()
+            click(pa, "kanban:column-edit:1"); click(pa, "kanban:column-name"); pa.keyboard.press("Control+a"); pa.keyboard.type("Busy")
+            click(pa, "kanban:column-apply"); time.sleep(0.5); saved()
+            have = {c["name"]: [k["title"] for k in c["cards"]] for c in ca.request.get(api).json()["columns"]}
+            ok = have == {"To do": [NEW, "three", "zz"], "Busy": [], "Done": ["two"]} and not kb(pa).get("notice")
+            print(("PASS " if ok else "FAIL ") + f"{B}: {name} {'' if ok else have}", flush=True)
+            if not ok: FAILS.append(name)
         if not ran: invalid("no case ran")
         print(f"{ran - len(FAILS)} of {ran} passed", flush=True)
         sys.exit(1 if FAILS else 0)
