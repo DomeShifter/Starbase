@@ -1,0 +1,200 @@
+//! The ONE drop-down arrow and the drop-down button (card 589).
+//!
+//! Everything that opens a menu shows the same small triangle: Material's `arrow_drop_down`,
+//! painted (so no font or icon file is needed), in the caller's colour. Do not type a "▾", draw a
+//! triangle or load `arrow_drop_down` anywhere else: `blocks_check.rs` refuses it. Variations are
+//! decided case by case, and are listed in that check with a reason.
+//!
+//! [`Dropdown`] is the button: `[icon] word arrow` with the same space left and right and the
+//! usual [`GAP`] between icon, word and triangle. It is as wide as its content; only a form field
+//! gives a [`Dropdown::width`], and then a long word is cut short and the arrow is at the right.
+
+use super::{ICON_SIZE, Look};
+use crate::current::{radius, size, space, text};
+use egui::{Color32, CornerRadius, Image, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Widget, pos2, vec2};
+
+/// The triangle: Material's `arrow_drop_down` (400 × 200 of a 960 grid) at the toolbar's 20 px.
+pub const ARROW_W: f32 = 20.0 * 400.0 / 960.0;
+const ARROW_H: f32 = ARROW_W / 2.0;
+/// Space between an outlined button's edge and the first or last thing in it.
+const PAD: f32 = space::M;
+/// The same without an outline, as in Docs' zoom and style boxes: nothing shows where it ends.
+const QUIET_PAD: f32 = 6.0;
+/// The empty edge inside a Material icon's square (2 of 24), left out so that what the eye sees is
+/// evenly spaced.
+const ICON_EDGE: f32 = ICON_SIZE * 2.0 / 24.0;
+/// Space between the icon, the word and the triangle.
+pub const GAP: f32 = space::S;
+/// The width of a button that is only the arrow, beside the part it belongs to.
+const ARROW_ONLY_W: f32 = 20.0;
+
+/// Paints the drop-down arrow in the middle of `centre`.
+pub fn paint_dropdown_arrow(painter: &Painter, centre: Pos2, colour: Color32) {
+    let (w, h) = (ARROW_W / 2.0, ARROW_H / 2.0);
+    let pts = vec![centre + vec2(-w, -h), centre + vec2(w, -h), centre + vec2(0.0, h)];
+    painter.add(Shape::convex_polygon(pts, colour, Stroke::NONE));
+}
+
+/// A button that opens a menu: `ui.add` it and open the menu with `egui::Popup::menu(&r)`, or use
+/// [`dropdown_menu`].
+#[must_use = "add it with ui.add(…) and open its menu from the response"]
+pub struct Dropdown {
+    icon: Option<Image<'static>>,
+    label: String,
+    name: Option<String>,
+    colour: Color32,
+    text_size: f32,
+    frame: Option<(Color32, Color32)>,
+    hover: Color32,
+    pad: f32,
+    width: Option<f32>,
+    height: f32,
+    corner: u8,
+}
+
+impl Dropdown {
+    /// No outline, lit under the pointer (toolbars). An empty `label` is an arrow alone: give it a
+    /// [`Dropdown::name`].
+    pub fn quiet(look: &Look, label: impl Into<String>) -> Self {
+        Self {
+            icon: None,
+            label: label.into(),
+            name: None,
+            colour: look.text,
+            text_size: text::BODY,
+            frame: None,
+            hover: look.hover,
+            pad: QUIET_PAD,
+            width: None,
+            height: size::ROW_HEIGHT,
+            corner: radius::BUTTON,
+        }
+    }
+    /// Card fill and an edge line.
+    pub fn outlined(look: &Look, label: impl Into<String>) -> Self {
+        Self { frame: Some((look.card, look.edge)), pad: PAD, ..Self::quiet(look, label) }
+    }
+    /// A form field: outlined, `width` wide, square like the text fields beside it.
+    pub fn field(look: &Look, label: impl Into<String>, width: f32) -> Self {
+        Self { width: Some(width), height: size::FIELD_HEIGHT, corner: radius::FIELD, ..Self::outlined(look, label) }
+    }
+    /// A fill of its own (a filter chip that is on, a button on the dark preview bar).
+    pub fn fill(mut self, fill: Color32) -> Self {
+        self.frame = Some((fill, self.frame.map_or(Color32::TRANSPARENT, |(_, edge)| edge)));
+        self
+    }
+    /// What the tests and screen readers call it when that is not its word.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    /// The colour of the word and the arrow.
+    pub fn colour(mut self, colour: Color32) -> Self {
+        self.colour = colour;
+        self
+    }
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = size;
+        self
+    }
+    /// Corners less round than a button's.
+    pub fn corner(mut self, corner: u8) -> Self {
+        self.corner = corner;
+        self
+    }
+    pub fn height(mut self, h: f32) -> Self {
+        self.height = h;
+        self
+    }
+    /// The width this button would have with `label` in place of its own word (same icon, size and
+    /// padding). A toolbar uses it to decide what fits as if the longest word stood there, so
+    /// nothing comes or goes when the word changes.
+    pub fn width_with(&self, ui: &Ui, label: &str) -> f32 {
+        let icon_w = if self.icon.is_some() { ICON_SIZE - 2.0 * ICON_EDGE + GAP } else { 0.0 };
+        let around = 2.0 * self.pad + icon_w + GAP + ARROW_W;
+        let word = RichText::new(label).font(super::ui_font(ui.style(), self.text_size));
+        let word = egui::WidgetText::from(word).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+        around + word.size().x
+    }
+}
+
+impl Widget for Dropdown {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let icon_w = if self.icon.is_some() { ICON_SIZE - 2.0 * ICON_EDGE + GAP } else { 0.0 };
+        let around = 2.0 * self.pad + icon_w + GAP + ARROW_W;
+        let (wrap, room) = match self.width {
+            Some(w) => (egui::TextWrapMode::Truncate, (w - around).max(0.0)),
+            None => (egui::TextWrapMode::Extend, f32::INFINITY),
+        };
+        let word = RichText::new(self.label.as_str()).font(super::ui_font(ui.style(), self.text_size)).color(self.colour);
+        let word = egui::WidgetText::from(word).into_galley(ui, Some(wrap), room, egui::TextStyle::Button);
+        let arrow_only = self.label.is_empty() && self.icon.is_none();
+        let w = self.width.unwrap_or(if arrow_only { ARROW_ONLY_W } else { around + word.size().x });
+        let (rect, r) = ui.allocate_exact_size(vec2(w, self.height), Sense::click());
+        let (enabled, name) = (ui.is_enabled(), self.name.unwrap_or(self.label));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+        if ui.is_rect_visible(rect) {
+            let (p, corner, mid) = (ui.painter(), CornerRadius::same(self.corner), rect.center().y);
+            if (r.hovered() || r.has_focus()) && enabled {
+                p.rect_filled(rect, corner, self.hover);
+            } else if let Some((fill, _)) = self.frame {
+                p.rect_filled(rect, corner, fill);
+            }
+            if let Some((_, edge)) = self.frame {
+                p.rect_stroke(rect, corner, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+            }
+            let x = rect.left() + self.pad;
+            if let Some(img) = self.icon {
+                img.paint_at(ui, Rect::from_center_size(pos2(x + ICON_SIZE / 2.0 - ICON_EDGE, mid), vec2(ICON_SIZE, ICON_SIZE)));
+            }
+            if !arrow_only {
+                p.galley(pos2(x + icon_w, mid - word.size().y / 2.0), word, self.colour);
+            }
+            let arrow_x = if arrow_only { rect.center().x } else { rect.right() - self.pad - ARROW_W / 2.0 };
+            paint_dropdown_arrow(p, pos2(arrow_x, mid), self.colour);
+        }
+        r
+    }
+}
+
+/// Opens `menu` from the button `r`: under it, or, when `r` itself sits in a menu (a toolbar's "..."
+/// menu), as a submenu of that one. egui keeps ONE popup open per window, so a second popup opened
+/// from inside a menu would close the first and itself with it (card 589). `style` is the menu's own
+/// look, if it has one (it replaces the usual menu style, as `Popup::style` does).
+pub fn menu_below<R>(
+    ui: &Ui,
+    r: &Response,
+    style: Option<egui::style::StyleModifier>,
+    menu: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    if egui::containers::menu::is_in_menu(ui) {
+        let sub = egui::containers::menu::SubMenu::new();
+        let sub = match style {
+            Some(s) => sub.config(egui::containers::menu::MenuConfig::new().style(s)),
+            None => sub,
+        };
+        sub.show(ui, r, menu)
+    } else {
+        let popup = egui::Popup::menu(r);
+        match style {
+            Some(s) => popup.style(s).show(menu),
+            None => popup.show(menu),
+        }
+    }
+}
+
+/// Adds `button`, which opens `menu` under it ([`menu_below`]). Returns the button's response.
+pub fn dropdown_menu(ui: &mut Ui, button: Dropdown, menu: impl FnOnce(&mut Ui)) -> Response {
+    let r = ui.add(button);
+    menu_below(ui, &r, None, menu);
+    r
+}
+
+/// The outlined button with an icon (Docs' Editing / Suggesting / Viewing, Photos' sort).
+pub fn dropdown_button(look: &Look, icon: Option<Image<'static>>, label: &str) -> Dropdown {
+    Dropdown { icon, ..Dropdown::outlined(look, label) }
+}
+
+#[cfg(test)]
+#[path = "dropdown_tests.rs"]
+mod dropdown_tests;

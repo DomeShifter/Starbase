@@ -137,6 +137,7 @@ fn month_menu(ui: &mut Ui, month: &mut i64, target: &mut dyn FnMut(&str, Rect)) 
     let response = egui::ComboBox::from_id_salt("date_picker_month")
         .selected_text(MONTHS[(*month - 1) as usize])
         .width(99.0)
+        .icon(|ui, r, v, _open| super::paint_dropdown_arrow(ui.painter(), r.center(), v.text_color()))
         .show_ui(ui, |ui| {
             for (i, name) in MONTHS.iter().enumerate() {
                 let value = i as i64 + 1;
@@ -151,9 +152,8 @@ fn month_menu(ui: &mut Ui, month: &mut i64, target: &mut dyn FnMut(&str, Rect)) 
 
 fn year_menu(ui: &mut Ui, look: &Look, year: &mut i64, was_open: bool, target: &mut dyn FnMut(&str, Rect)) -> bool {
     let response = ui.add_sized(vec2(58.0, ui.spacing().interact_size.y), quiet_button(look, None, &format!("{year}   "), false));
-    // The arrow is painted, not a "▾" glyph: an app's fonts may not have it (kittest's default fonts do not).
     let c = egui::pos2(response.rect.right() - 12.0, response.rect.center().y);
-    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 2.5)], look.text, egui::Stroke::NONE));
+    super::paint_dropdown_arrow(ui.painter(), c, look.text);
     target("date-picker:year", response.rect);
     egui::Popup::menu(&response)
         .id(egui::Id::unique("date_picker_year"))

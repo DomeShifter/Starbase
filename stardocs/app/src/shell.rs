@@ -1996,7 +1996,8 @@ impl Shell {
                     // As many groups as fit, in order; the rest go into the "..." menu (the shared
                     // overflow_toolbar), leaving room for the mode box and arrow at the right end
                     // (its width as drawn last frame, a guess before the first).
-                    let reserve = if *right_end > 0.0 { *right_end + 8.0 } else { RIGHT_END };
+                    // The width includes the spare room for the longest mode word, which is also the slack.
+                    let reserve = if *right_end > 0.0 { *right_end } else { RIGHT_END };
                     *room_seen = ui.available_width() - reserve;
                     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
                     let n = groups.len();
@@ -2055,8 +2056,8 @@ impl Shell {
                         if arrow.clicked() {
                             flags.compact = !flags.compact;
                         }
-                        mode_switch(tools.borrow_mut().app, ui, may_edit);
-                        start - ui.cursor().right()
+                        let spare = mode_switch(tools.borrow_mut().app, ui, may_edit);
+                        start - ui.cursor().right() + spare
                     });
                     *right_end = end.inner;
                 });
@@ -2394,7 +2395,10 @@ impl Tools<'_> {
 /// Docs' mode box at the right of the toolbar: Editing, Suggesting or Viewing ([`set_mode`]),
 /// or a fixed "Viewing" for someone who may only view the document ("Commenting" for someone
 /// who may comment on it: WordCraft's `view.commenting`, fork change StarDocs 0010).
-fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
+///
+/// Returns how much wider the box would be with the longest of the three words, so the toolbar
+/// can decide what fits as if that word stood there (nothing comes or goes when the mode changes).
+fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) -> f32 {
     use starbase_design::ui::{MenuChoice, menu_choices};
     let commenting = app.session.view.commenting;
     let mode = if may_edit { Mode::of(app) } else { Mode::Viewing };
@@ -2405,12 +2409,14 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         Mode::Editing => ("edit", "Editing"),
     };
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-    let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label, 116.0);
+    let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label).height(28.0);
+    let longest = ["Editing", "Suggesting", "Viewing"].iter().map(|w| button.width_with(ui, w)).fold(0.0, f32::max);
+    let spare = (longest - button.width_with(ui, label)).max(0.0);
     if !may_edit {
         let why = if commenting { "You can comment on this document but not change it" } else { "You can view this document but not change it" };
         let r = ui.add_enabled(false, button).on_disabled_hover_text(why);
         target(ui.ctx(), "mode:dropdown", r.rect);
-        return;
+        return spare;
     }
     let r = ui.add(button);
     target(ui.ctx(), "mode:dropdown", r.rect);
@@ -2438,6 +2444,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
             }
         }
     });
+    spare
 }
 
 fn font_names(app: &mut WordApp) -> Vec<String> {
@@ -3102,9 +3109,11 @@ const NUMBER_STYLES: &[(&str, &str)] = &[
 fn list_styles(app: &mut WordApp, ui: &mut Ui, tip: &str, id: &str, styles: &[(&str, &str)]) {
     // Narrow, so the arrow reads as part of the list button before it.
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = vec2(0.0, 4.0);
         ui.spacing_mut().item_spacing.x = 0.0;
-        icon_menu(ui, "arrow_drop_down", tip, |ui| {
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let arrow = starbase_design::ui::Dropdown::quiet(look, "").name(tip).colour(chrome_palette().text_dim).height(28.0);
+        let r = ui.add(arrow).on_hover_text(tip);
+        starbase_design::ui::menu_below(ui, &r, None, |ui| {
             egui::Grid::new(tip).spacing(vec2(4.0, 4.0)).show(ui, |ui| {
                 for (i, (label, kind)) in styles.iter().enumerate() {
                     if ui.add(Button::new(RichText::new(*label).size(15.0)).min_size(vec2(64.0, 36.0))).on_hover_text(*label).clicked() {
@@ -3136,8 +3145,7 @@ fn named(ui: &Ui, r: &egui::Response, name: &str) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
 }
 
-/// The drop-down arrow after Docs' zoom, style and font boxes: Material's `arrow_drop_down` at
-/// 20 px (a 10 × 5 triangle) in #444746.
+/// The square the drop-down arrow sits in, in Docs' zoom, style and font boxes.
 const ARROW: f32 = 20.0;
 
 /// A toolbar box of a fixed `width` showing `text` (cut short with "…" when too long) and a
@@ -3161,12 +3169,10 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
             egui::TextStyle::Button,
         );
         p.galley(egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0), galley, chrome_palette().text_dim);
-        if let Some(arrow) = icons::icon_px("arrow_drop_down", ARROW) {
-            let at = egui::Rect::from_center_size(egui::pos2(rect.right() - 2.0 - ARROW / 2.0, rect.center().y), vec2(ARROW, ARROW));
-            arrow.paint_at(ui, at);
-        }
+        let centre = egui::pos2(rect.right() - 2.0 - ARROW / 2.0, rect.center().y);
+        starbase_design::ui::paint_dropdown_arrow(ui.painter(), centre, chrome_palette().text_dim);
     }
-    egui::Popup::menu(&resp).style(docs_menu_style()).show(|ui| {
+    starbase_design::ui::menu_below(ui, &resp, Some(docs_menu_style()), |ui| {
         menu_look(ui);
         ui.with_layout(Layout::top_down_justified(Align::LEFT), add);
     });

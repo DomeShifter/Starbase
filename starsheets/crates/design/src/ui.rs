@@ -42,7 +42,9 @@ mod selection_bar;
 pub use selection_bar::*;
 mod view_bar;
 pub use view_bar::*;
+pub mod dropdown;
 pub mod section_head;
+pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, menu_below, paint_dropdown_arrow};
 pub mod size_box;
 pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
 pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box};
@@ -284,6 +286,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
+        arrow: false,
         font: None,
     }
 }
@@ -301,6 +304,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
+        arrow: false,
         font: None,
     }
 }
@@ -318,6 +322,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         font: None,
         painted: None,
         height: None,
+        arrow: false,
     }
 }
 
@@ -343,6 +348,7 @@ pub struct Pill {
     painted: Option<fn(&Ui, Rect, Color32)>,
     /// Exact height (the top bar's 32 px controls) instead of the 36 px button height.
     height: Option<f32>,
+    arrow: bool,
 }
 
 impl Pill {
@@ -378,6 +384,12 @@ impl Pill {
         self
     }
 
+    /// The shared drop-down arrow after the label: this button opens a menu (card 589).
+    pub fn arrow(mut self, arrow: bool) -> Self {
+        self.arrow = arrow;
+        self
+    }
+
     /// Another fill (a lit filter pill).
     pub fn fill(mut self, fill: Color32) -> Self {
         self.fill = fill;
@@ -395,7 +407,8 @@ impl Pill {
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-        (galley.size().x + icon + 2.0 * space::L).max(min.x)
+        let arrow = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
+        (galley.size().x + icon + arrow + 2.0 * space::L).max(min.x)
     }
 }
 
@@ -426,7 +439,8 @@ impl egui::Widget for Pill {
             let painter = &painter;
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
             let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-            let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
+            let arrow_w = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
+            let pos = rect.center() - galley.size() / 2.0 + vec2((icon_w - arrow_w) / 2.0, 0.0);
             if let Some(icon) = &self.icon {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 icon.clone().tint(colour).paint_at(ui, at);
@@ -434,6 +448,9 @@ impl egui::Widget for Pill {
             if let Some(paint) = self.painted {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 paint(ui, at, colour);
+            }
+            if self.arrow {
+                paint_dropdown_arrow(painter, egui::pos2(pos.x + galley.size().x + dropdown::GAP + ARROW_W / 2.0, rect.center().y), colour);
             }
             painter.galley(pos, galley, colour);
         }
@@ -1251,28 +1268,6 @@ pub fn quiet_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str
     let b = b.frame_when_inactive(on).corner_radius(CornerRadius::same(radius::BUTTON)).min_size(vec2(size::ROW_HEIGHT, size::ROW_HEIGHT));
     if on { b.fill(look.selected) } else { b }
 }
-
-/// A dropdown button: a normal outlined button in the normal text colour (never dim, so it does
-/// not look like a label), an optional icon, the current choice as its word and a small arrow at
-/// the right showing that it opens a menu. Open the menu from the response with
-/// `egui::Popup::menu(&r)`. `enabled` false = greyed (a viewer who may not change the choice).
-/// Docs' Editing / Suggesting / Viewing is its first user.
-#[must_use = "add it with ui.add(…) and open its menu from the response"]
-pub fn dropdown_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str, min_width: f32) -> egui::Button<'static> {
-    let t = RichText::new(label.to_string()).size(text::BODY).color(look.text);
-    let b = match icon.map(|i| i.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE))) {
-        Some(img) => egui::Button::image_and_text(img, t),
-        None => egui::Button::new(t),
-    };
-    b.shortcut_text(RichText::new(DROPDOWN_ARROW).size(text::BODY).color(look.text))
-        .fill(look.card)
-        .stroke(Stroke::new(1.0, look.edge))
-        .corner_radius(CornerRadius::same(radius::BUTTON))
-        .min_size(vec2(min_width, size::ROW_HEIGHT))
-}
-
-/// The arrow [`dropdown_button`] ends with.
-pub const DROPDOWN_ARROW: &str = "\u{25be}";
 
 // ---------------------------------------------------------------- shared text and tick box (card 294)
 
@@ -2349,7 +2344,7 @@ pub fn avatars_drawn() -> Vec<(String, String)> {
     AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
-/// The house dropdown (card 159 mockup): a rounded box with a thin outline, the choice and a chevron,
+/// The house dropdown (card 159 mockup): a rounded box with a thin outline, the choice and the arrow,
 /// one row high. `framed: false` shows the same menu as plain text + chevron (General access
 /// "Restricted"). The menu's choices are added by `add`.
 pub fn house_dropdown<R>(
@@ -2381,7 +2376,9 @@ pub fn house_dropdown<R>(
         w.inactive.bg_fill = w.inactive.weak_bg_fill;
         w.hovered.weak_bg_fill = look.hover;
         let ink = look.dim;
-        let mut c = egui::ComboBox::from_id_salt(id).selected_text(selected).icon(move |ui, r, _v, _open| chevron(ui, r, ink));
+        let mut c = egui::ComboBox::from_id_salt(id)
+            .selected_text(selected)
+            .icon(move |ui, r, _v, _open| paint_dropdown_arrow(ui.painter(), r.center(), ink));
         if framed {
             c = c.width(width);
         }
@@ -2390,8 +2387,8 @@ pub fn house_dropdown<R>(
     .inner
 }
 
-/// A small down-pointing chevron centred in `r` (the house dropdown's icon).
-pub fn chevron(ui: &Ui, r: Rect, c: Color32) {
+/// The fold arrow of an open [`drill_row`]: a small down-pointing chevron centred in `r`.
+fn chevron(ui: &Ui, r: Rect, c: Color32) {
     let s = r.width().min(r.height()).min(14.0) * 0.5;
     let m = r.center();
     let pts = vec![egui::pos2(m.x - s * 0.7, m.y - s * 0.35), egui::pos2(m.x, m.y + s * 0.35), egui::pos2(m.x + s * 0.7, m.y - s * 0.35)];
