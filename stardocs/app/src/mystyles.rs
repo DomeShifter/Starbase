@@ -85,7 +85,7 @@ pub fn use_saved(app: &mut WordApp) {
     }
 }
 
-/// Reset styles: Docs' own look (Arial, as a new blank document), not my default styles.
+/// Reset styles: Docs' own look (Roboto 12, as a new blank document), not my default styles.
 pub fn reset(app: &mut WordApp) {
     let mut blank = wordcraft_engine::blank_document(&Default::default());
     crate::shell::docs_look(&mut blank);
