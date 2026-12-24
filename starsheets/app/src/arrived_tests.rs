@@ -290,11 +290,12 @@ fn escape_is_the_sheets_while_it_has_something_open() {
         bar.before(&h.state().app, &ctx, false);
         assert!(!bar.escape, "{what}");
         let app = &mut h.state_mut().app;
-        (app.dialog, app.selected_object, app.session.format_painter) = (None, None, None);
+        (app.editor, app.dialog, app.selected_object, app.session.format_painter) = (None, None, None, None);
         (app.grid.filter_menu, app.grid.list_picker) = (None, None);
         bar.before(app, &ctx, false);
         assert!(bar.escape, "control: free again after {what}");
     };
+    kept(&mut h, "an open cell", |a| a.begin_edit(Some("x".into()), false));
     kept(&mut h, "a dialog", |a| a.open_dialog("macros", json!({})));
     kept(&mut h, "a chosen picture", |a| a.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Image, 1)));
     kept(&mut h, "the paint roller", |a| drop(a.session.execute("edit.formatPainter", json!({})).unwrap()));
