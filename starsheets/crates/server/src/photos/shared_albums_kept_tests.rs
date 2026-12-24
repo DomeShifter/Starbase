@@ -74,7 +74,10 @@ async fn an_account_whose_album_lists_cant_be_saved_stays_and_can_be_removed_aga
     // An album list that can't be read is not an empty one.
     let good = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"{\"albums\": [{\"id\"").unwrap();
-    assert!(remove().await.status >= 400 && has(), "unreadable: refused");
+    let r = remove().await;
+    assert!(r.status >= 400 && has(), "unreadable: refused");
+    let why = r.json["error"].as_str().unwrap();
+    assert!(why.contains("ann's albums") && why.contains("still there"), "whose list it is, so that it can be mended: {why}");
     std::fs::write(&path, good).unwrap();
     let r = remove().await;
     assert_eq!((r.status, has()), (200, false), "{}", r.json);
