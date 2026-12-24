@@ -13,8 +13,8 @@ use crate::shell_tests::{Win, body_text, run, steps, type_text, window};
 
 type H = Harness<'static, Win>;
 
-/// Too narrow for a card beside the page: it opens over the page.
-const NARROW: f32 = 850.0;
+/// The whole page fits, with no room for a card or an icon beside it: both lie over the page.
+const NARROW: f32 = 885.0;
 
 const WORDS: &str = "The hall is free on the third of May";
 const LONG: &str = "First we ask the hall whether the third of May is still free, then we ask the band, then the \
@@ -152,7 +152,10 @@ fn s559_a_minimised_comment_shows_the_arrow_on_its_icon_and_its_card() {
     assert!(page(&h).contains_rect(icon), "over the page: {icon:?} {:?}", page(&h));
     assert_eq!(pointer_at(&mut h, icon.center()), CursorIcon::Default, "the icon");
     click_at(&mut h, icon.center());
-    let area = h.state().app.canvas.balloon_rects.iter().map(|b| b.1).find(|r| r.width() > 100.0).expect("the card is open");
+    let canvas = &h.state().app.canvas;
+    let open = canvas.balloon_rects.iter().map(|b| b.1).find(|r| r.width() > 100.0);
+    let area =
+        open.unwrap_or_else(|| panic!("no card opened from {icon:?}: {:?}, chosen {:?}, page {:?}", canvas.balloon_rects, canvas.balloon, page(&h)));
     assert!(area.height() > 110.0, "tall enough to tell: {area:?}");
     assert!(page(&h).contains(area.center()), "over the page: {area:?} {:?}", page(&h));
     assert_arrow(&mut h, area, "the card from an icon");
