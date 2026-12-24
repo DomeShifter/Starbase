@@ -363,10 +363,11 @@ fn own_sheet_new_comment_meets_a_thread() {
     }
 }
 
-/// The comment being changed went and another one is in its place, also one with the same words.
+/// The comment being changed went and another one is in its place, also one with the same words; or
+/// it is the same one, changed in another tab.
 #[test]
 fn own_sheet_edit_meets_another_thread() {
-    for theirs in ["Ben's", "old"] {
+    for (theirs, same) in [("Ben's", false), ("old", false), ("changed there", true)] {
         let mut h = app();
         run(&mut h, "review.newComment", json!({"cell": "D3", "text": "old", "author": crate::localstore::os_user_name()}));
         press(&mut h, "comment:more");
@@ -376,8 +377,12 @@ fn own_sheet_edit_meets_another_thread() {
         typing(&mut h, "a long thought");
         assert!(h.query_by_label("Save").is_some(), "the comment is being changed");
         // Both arrive at once: the box never sees the cell without a comment.
-        h.state_mut().app.session.execute("review.deleteComment", json!({"cell": "D3"})).unwrap();
-        other(&mut h, "review.newComment", json!({"cell": "D3", "text": theirs, "author": "Ben"}));
+        if same {
+            other(&mut h, "review.newComment", json!({"cell": "D3", "text": theirs}));
+        } else {
+            h.state_mut().app.session.execute("review.deleteComment", json!({"cell": "D3"})).unwrap();
+            other(&mut h, "review.newComment", json!({"cell": "D3", "text": theirs, "author": "Ben"}));
+        }
         says(&h, &["your comment on D3", "a long thought"]);
         assert_eq!(text(&h, "One", "D3").as_deref(), Some(theirs));
     }
