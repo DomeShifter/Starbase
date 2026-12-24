@@ -735,7 +735,7 @@ fn kittest_card570_keys_over_an_open_picture_leave_the_ticks_behind_it_alone() {
     let mut t = grid(Tab::Favourites);
     t.press(&[Tick("p1")], false);
     t.rest();
-    t.d.home_mut().photos.viewer = Some(super::photos::Viewer::new(2, 4));
+    t.d.home_mut().photos.viewer = Some(super::viewer::Viewer::new(2, 4));
     t.d.frames(4);
     assert_eq!(t.open().as_deref(), Some("p3"), "p3 is open over the ticked p1");
     t.press(&[DEL], true);
