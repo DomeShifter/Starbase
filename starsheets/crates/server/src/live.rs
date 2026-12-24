@@ -277,15 +277,9 @@ impl Rooms {
 /// role from the old place. `None`: something could not be read, so nobody can tell (card 518);
 /// that is neither a role nor "no access". Call under the store lock.
 pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file: &str) -> Option<crate::sharing::Role> {
-    all_read(|| Some(live_role_at(app, user, file, app.store.path_of(file).ok()?)))?
-}
-
-/// What `f` works out from the records, or `None` when a read of one failed meanwhile (card 518):
-/// a record that can't be read for a moment looks like "no such account" or "not shared".
-fn all_read<T>(f: impl FnOnce() -> T) -> Option<T> {
     let failed = crate::store::failed_reads::count_here();
-    let out = f();
-    (failed == crate::store::failed_reads::count_here()).then_some(out)
+    let role = live_role_at(app, user, file, app.store.path_of(file).ok()?);
+    (failed == crate::store::failed_reads::count_here()).then_some(role)
 }
 
 /// [`live_role`] with the file's place already found (`now`, from `path_of` or [`recheck_place`]):
@@ -299,11 +293,9 @@ fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, 
     // out, and `file_role` gives the server's owner every id it doesn't know, so it is asked first.
     if let Some(drive) = a.unseen_drive(&now) {
         // Card 518: "not in it", or the view was made while this drive's record could not be read.
-        // Only its own drive is asked; unless that says no too, nobody can tell, and the next look
-        // starts from a new view.
+        // Only its own drive is asked; unless that says no too, nobody can tell.
         if !matches!(crate::drives::has_member(&app.store, drive, user.map_or("", |u| &u.username)), Ok(false)) {
-            crate::store::failed_reads::unsure_here();
-            crate::sharing::bump_access_gen(&app.store.root);
+            crate::store::failed_reads::count_one();
         }
         return Role::None;
     }
@@ -481,45 +473,35 @@ async fn connection(
             _ => return,
         }
     };
-    // Card 303: a drive file one is not in (the server owner too) joins as a made-up id would.
-    // Card 518: when a record can't be read, here or for the role, the connection just ends. Never "no
-    // access": on that the tab throws away what it hasn't sent; now it keeps it and tries again.
-    let seen = {
-        let (app, user, asked) = (app.clone(), user.clone(), file.clone());
-        crate::lockstat::spawn_blocking(move || {
-            let seen = all_read(|| crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &asked))?;
-            if seen != asked {
-                // Really not in that drive? A role after all: the first look was a guess.
-                let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-                live_role(&app, user.as_ref(), &asked).filter(|role| *role == crate::sharing::Role::None)?;
-            }
-            Some(seen)
-        })
-        .await
-    };
-    let Ok(Some(file)) = seen else { return };
     // Only people the file is shared with get in; viewers can't change it. The role is checked
     // before anything is noted, and the file id (the tab's text) is logged only quoted.
-    let role = {
-        let (app, user, file) = (app.clone(), user.clone(), file.clone());
+    // Card 518: when a record can't be read the connection just ends. Never "no access": on that the
+    // tab throws away what it hasn't sent; now it keeps it and tries again.
+    let judged = {
+        let (app, user) = (app.clone(), user.clone());
         crate::lockstat::spawn_blocking(move || {
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
-            let role = live_role(&app, user.as_ref(), &file)?;
+            let (mut file, mut role) = (file, live_role(&app, user.as_ref(), &file)?);
+            if role == crate::sharing::Role::None {
+                // Card 303: a drive file one is not in (the server owner too) joins as a made-up id would.
+                file = crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &file);
+                role = live_role(&app, user.as_ref(), &file)?;
+            }
             if role == crate::sharing::Role::None {
                 crate::log::note(&app.store, &format!("{} was refused file {file:?} (no access)", who(&user)));
-                return Some(role);
+                return Some((file, role));
             }
             if let Some(u) = &user {
                 let _ = crate::spaces::note_opened(&app.store, u, &file);
             }
             let name = app.store.path_of(&file).ok().flatten().unwrap_or_else(|| format!("{file:?}"));
             crate::log::note(&app.store, &format!("{} opened {name}", who(&user)));
-            Some(role)
+            Some((file, role))
         })
         .await
     };
-    let Ok(Some(role)) = role else { return };
+    let Ok(Some((file, role))) = judged else { return };
     if role == crate::sharing::Role::None {
         let _ = socket.send(Message::Text(text(&ToClient::NoAccess { text: NO_ACCESS.into() }).into())).await;
         return;
@@ -753,8 +735,6 @@ struct Room {
     saving: Option<(u64, std::sync::mpsc::Receiver<Saved>)>,
     /// When everyone's access was last checked again.
     access_checked: Instant,
-    /// The last check of who may have it open was put off, and the log says so.
-    put_off: bool,
     /// The tab that made the last change and the sheet it is on: the file is saved open on that
     /// sheet, so a download or another device opens where the work was (each tab itself reopens
     /// where its person last was, remembered in the browser).
@@ -854,7 +834,6 @@ impl Room {
             hash: None,
             saving: None,
             access_checked: Instant::now(),
-            put_off: false,
             last_sheet: None,
             announced: None,
             pending: None,
@@ -1765,12 +1744,9 @@ impl Room {
         };
         // Before anyone is told anything: a record that could not be read says nothing about them.
         if failed != crate::store::failed_reads::count_here() {
-            if !std::mem::replace(&mut self.put_off, true) {
-                eprintln!("{}: who may still have it open can't be checked now; looked at again.", self.path.clone().unwrap_or_default());
-            }
+            eprintln!("{}: who may still have it open can't be checked now; looked at again.", self.path.clone().unwrap_or_default());
             return;
         }
-        self.put_off = false;
         let mut left = false;
         for (k, role) in roles {
             if role == crate::sharing::Role::None {

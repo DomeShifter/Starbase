@@ -65,8 +65,6 @@ impl World {
         let mut records: Vec<PathBuf> =
             ["users.json", "index.json", "sharing.json", "folders.json", "missing.json", "locked.json", "retired.json"].map(|f| meta.join(f)).into();
         records.push(app.store.full(&format!("+{drive}")).join(crate::drives::RECORD));
-        // Which drives there are.
-        records.push(app.store.root.clone());
         let w = World { mine: ids.remove(0), team: ids.remove(0), app, cookies, records };
         w.share(true);
         // There to be read: Starbase makes these only when they are needed.
@@ -99,8 +97,6 @@ impl World {
 
 /// The file has another time, as after a change by hand: views of who may see what are made again.
 fn touch(record: &Path) {
-    let shares = record.join(".starsheets/sharing.json");
-    let record = if record.is_dir() { &shares } else { record };
     let was = std::fs::metadata(record).unwrap().modified().unwrap();
     std::fs::File::options().append(true).open(record).unwrap().set_modified(was + Duration::from_secs(1)).unwrap();
 }
@@ -224,17 +220,9 @@ async fn another_drive_that_stays_unreadable_holds_nobody_up() {
     // A link to itself: every look in it is an error, never "not there".
     let other = w.app.store.full("+0123456789abcdef");
     std::os::unix::fs::symlink(&other, &other).unwrap();
-    assert!(crate::store::failed_reads::look(&other.join(crate::drives::RECORD), |p| std::fs::symlink_metadata(p)).is_err(), "set-up");
+    let e = std::fs::symlink_metadata(other.join(crate::drives::RECORD)).unwrap_err();
+    assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "set-up");
     let mut tabs: Vec<Tab> = (0..PEOPLE.len()).map(|who| join_as(&w.app, w.file(who), PEOPLE[who], PEOPLE[who], Some(w.user(who)), true)).collect();
-    // The view is kept (other tests' failed reads may stop one from being kept, not every one).
-    let boss = w.user(0);
-    let kept = (0..50).any(|_| {
-        let _ = crate::sharing::Access::cached(&w.app.store, true, Some(&boss), false);
-        let before = crate::sharing::builds_at(&w.app.store.root);
-        let _ = crate::sharing::Access::cached(&w.app.store, true, Some(&boss), false);
-        before == crate::sharing::builds_at(&w.app.store.root)
-    });
-    assert!(kept, "the view is kept");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
     let served = router(w.app.clone()).into_make_service_with_connect_info::<SocketAddr>();
@@ -253,6 +241,34 @@ async fn another_drive_that_stays_unreadable_holds_nobody_up() {
         assert!(got.contains("NoAccess"), "cut off at once: {got}");
     }
     typed(&w, 0, &mut tabs[0], "still here").unwrap();
+}
+
+/// Every read of one record fails for a while, not only one: the file's own drive, the removed
+/// accounts, the ids without a file (just after a start: no good record of those in memory).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_that_stays_unreadable_for_a_while_takes_nobodys_access() {
+    let w = World::new().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let served = router(w.app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, served).await });
+    for (name, who) in [(crate::drives::RECORD, 1), ("retired.json", 1), ("missing.json", 2)] {
+        let (record, file) = (w.record(name), w.file(who));
+        let mut tab = join_as(&w.app, file, PEOPLE[who], PEOPLE[who], Some(w.user(who)), true);
+        crate::store::forget_missing(record);
+        touch(record);
+        fail_read_anywhere(record, usize::MAX);
+        for n in 0..2 {
+            w.app.rooms.recheck_access();
+            typed(&w, who, &mut tab, &format!("{name} {n}")).unwrap();
+            assert_eq!(Page::new().join(at, &w.cookies[who], file).await, Tried::Shut, "{name}: tries again");
+        }
+        assert!(!end_fail_anywhere(record), "{name}: still unreadable until here");
+        assert_eq!(Page::new().join(at, &w.cookies[who], file).await, Tried::Joined, "{name}: at once when it can be read");
+        w.app.rooms.recheck_access();
+        typed(&w, who, &mut tab, "after").unwrap();
+        leave(&w.app, file, PEOPLE[who]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -440,4 +456,12 @@ async fn joining_without_access_is_still_refused() {
     assert_eq!(Page::new().join(at, cy, &w.team).await, Tried::NoAccess, "not in the drive");
     w.share(false);
     assert_eq!(Page::new().join(at, cy, &w.mine).await, Tried::NoAccess, "the share ended");
+    // Card 303: to the server's owner, a file in a drive he is not in is an id that names nothing.
+    let drive = w.record(crate::drives::RECORD);
+    let mut rec: Value = serde_json::from_slice(&std::fs::read(drive).unwrap()).unwrap();
+    rec["members"].as_array_mut().unwrap().retain(|m| m["u"] != "boss");
+    std::fs::write(drive, serde_json::to_vec(&rec).unwrap()).unwrap();
+    let made_up = Page::new().join(at, &w.cookies[0], "0123456789abcdef").await;
+    assert_ne!(made_up, Tried::NoAccess, "set-up");
+    assert_eq!(Page::new().join(at, &w.cookies[0], &w.team).await, made_up, "the owner, not in the drive");
 }

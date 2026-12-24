@@ -26,7 +26,7 @@ use axum::response::Response;
 use serde_json::{Map, Value, json};
 
 pub use crate::members::Role;
-use crate::store::{Store, failed_reads};
+use crate::store::{Store, read_file};
 use crate::{auth, error, send_json};
 
 pub(crate) const NOT_AVAILABLE: &str = "That shared drive isn't available to you";
@@ -64,8 +64,11 @@ fn retired_path(store: &Store) -> PathBuf {
 
 /// Removed account names → when (ms). `None` when the file is there but can't be read cleanly.
 pub(crate) fn retired(store: &Store) -> Option<HashMap<String, i64>> {
-    let got = failed_reads::read(&retired_path(store)).inspect_err(|_| failed_reads::count_one());
-    let Some(bytes) = got.ok()? else { return Some(HashMap::new()) };
+    let bytes = match read_file(&retired_path(store)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(HashMap::new()),
+        Err(_) => return None,
+    };
     let map: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
     map.into_iter().map(|(k, v)| Some((k, v.as_i64()?))).collect()
 }
@@ -175,12 +178,13 @@ fn try_load(store: &Store, id: &str) -> io::Result<Option<Value>> {
         return Ok(None);
     }
     let path = record_path(store, id);
-    // Looked at first, so a share that is away is an error, not "no drive".
-    let there = failed_reads::look(&path, |p| fs::symlink_metadata(p))?;
-    if !there.is_some_and(|m| m.is_file()) || !store.plain_space(&format!("+{id}")) {
-        return Ok(None);
-    }
-    let rec = failed_reads::read(&path)?.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let read = || if fs::symlink_metadata(&path)?.is_file() { read_file(&path) } else { Err(io::ErrorKind::NotFound.into()) };
+    let bytes = match read() {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let rec = serde_json::from_slice::<Value>(&bytes).ok().filter(|_| store.plain_space(&format!("+{id}")));
     Ok(rec.filter(|rec| rec["format"] == 1 && rec["id"] == id && rec["name"].is_string() && rec["members"].is_array() && rec["version"].is_u64()))
 }
 
@@ -188,7 +192,8 @@ fn try_load(store: &Store, id: &str) -> io::Result<Option<Value>> {
 /// when that can't be told (card 518).
 pub(crate) fn has_member(store: &Store, space: &str, me: &str) -> io::Result<bool> {
     let rec = try_load(store, &space.trim_start_matches('+').to_ascii_lowercase())?;
-    let retired = retired(store).ok_or_else(|| io::Error::other("retired.json can't be read"))?;
+    // Unreadable: counted as nobody removed, so at worst "in it", never a wrong "not in it".
+    let retired = retired(store).unwrap_or_default();
     Ok(rec.is_some_and(|rec| role_in(&rec, &retired, &crate::sharing::server_owner(store), me).is_some()))
 }
 
@@ -231,8 +236,7 @@ pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
     if me.is_empty() {
         return Vec::new();
     }
-    let list = failed_reads::look(&store.root, |p| fs::read_dir(p)).inspect_err(|_| failed_reads::count_one());
-    let Ok(Some(dir)) = list else { return Vec::new() };
+    let Ok(dir) = fs::read_dir(&store.root) else { return Vec::new() };
     let owner = crate::sharing::server_owner(store);
     dir.flatten()
         .filter_map(|e| {
