@@ -104,10 +104,14 @@ fn copied<S>(h: &Harness<'_, S>) -> Option<String> {
 /// Ctrl+C (or X), as the browser sends it: the key and its clipboard event in one frame. What it copied.
 pub(super) fn press_copy<S>(h: &mut Harness<'_, S>, key: egui::Key) -> Option<String> {
     let event = if key == egui::Key::X { egui::Event::Cut } else { egui::Event::Copy };
-    h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    let press = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    h.event(press(true));
     h.event(event);
     h.step();
-    copied(h)
+    let got = copied(h);
+    h.event(press(false));
+    h.step();
+    got
 }
 
 fn press_at<S>(h: &mut Harness<'_, S>, pos: egui::Pos2, pressed: bool) {
@@ -161,6 +165,17 @@ fn s578_ctrl_c_copies_marked_words_and_otherwise_the_files() {
         assert_eq!(press_copy(&mut d.h, key).as_deref(), Some(WORDS), "{key:?}: the marked words are copied");
         assert!(d.home().clipboard.is_none(), "{key:?}: the file behind them is not");
     }
+    // One after the other in the same window, as somebody copies one code and then the next.
+    let mut d = open();
+    for key in [egui::Key::C, egui::Key::X, egui::Key::C] {
+        mark(&mut d.h, WORDS);
+        assert_eq!(press_copy(&mut d.h, key).as_deref(), Some(WORDS), "{key:?} again");
+        d.frames(3);
+    }
+    d.key(egui::Key::Escape);
+    d.frames(3);
+    mark(&mut d.h, WORDS);
+    assert_eq!(press_copy(&mut d.h, egui::Key::C).as_deref(), Some(WORDS), "after Escape too");
     let mut d = open();
     let at = middle(&d.h, WORDS);
     d.home_mut().selected = vec![file.clone()];
