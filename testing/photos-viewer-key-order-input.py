@@ -106,7 +106,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     # A slow click on the Bin button, with the slideshow due (every 3 s) while the mouse button is down.
     for n in range(3):
         before = listed(); js("run('home:photos:open', {index: 3})"); time.sleep(1)
-        at = (js("state()").get("targets") or {}).get("viewer:bin")
+        at = (js("state()").get("ok") or {}).get("targets", {}).get("viewer:bin")
         if not at: print("INVALID: no Bin button in the state"); sys.exit(3)
         p.mouse.move(at[0], at[1]); time.sleep(0.3)
         js("run('home:photos:slideshow', {every: 3, play: true})"); time.sleep(0.5); v = photos()["viewer"]
