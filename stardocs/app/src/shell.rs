@@ -1154,14 +1154,20 @@ pub fn docs_defaults(doc: &mut wordcraft_doc::Document) {
 }
 
 /// The look of a new blank document: the shared default font ([`starbase_design::DEFAULT_FONT`],
-/// Roboto; card 143), 11 pt body text, and the same font for the headings too (WordCraft's Normal template uses Aptos 12 pt). The margins are already 1 inch
+/// Roboto; card 143), 12 pt body text (card 567; it was 11), and the same font for the headings too. The margins are already 1 inch
 /// (2.54 cm) all round in WordCraft's blank document; they are set again here so they stay so.
 pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     use wordcraft_doc::styles::{BODY_FONT, HEADING_FONT};
     const FONT: &str = starbase_design::DEFAULT_FONT;
     let styles = std::sync::Arc::make_mut(&mut doc.styles);
     styles.default_chr.font = Some(FONT.into());
-    styles.default_chr.size = Some(11.0);
+    styles.default_chr.size = Some(12.0);
+    // Headings 1 to 6 (card 567: they were 20, 16, 14, 12, 12, 12, so 4 to 6 were as big as the text).
+    for (id, size) in [("Heading1", 22.0), ("Heading2", 18.0), ("Heading3", 16.0), ("Heading4", 14.0), ("Heading5", 13.0), ("Heading6", 12.0)] {
+        if let Some(st) = styles.get_mut(id) {
+            st.chr.size = Some(size);
+        }
+    }
     for st in &mut styles.styles {
         if matches!(st.chr.font.as_deref(), Some(BODY_FONT | HEADING_FONT)) {
             st.chr.font = Some(FONT.into());
@@ -1386,7 +1392,10 @@ impl Shell {
             _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
-            Saved::Offline => (SaveKind::Offline, starbase_design::save::OFFLINE_STATUS.to_string()),
+            Saved::Offline => (
+                SaveKind::Offline,
+                link.offline_words(app.session.dirty).map(|w| starbase_design::save::offline_detail(&w).to_string()).unwrap_or_default(),
+            ),
             _ if app.session.dirty => (SaveKind::Unsaved, String::new()),
             Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
         };
@@ -1427,7 +1436,7 @@ impl Shell {
             "saved": saved,
             "notice": link.and_then(Link::notice),
             // Card 174: the offline bar and the unsent-changes question (targets save:unsent-*).
-            "offlineBar": link.is_some_and(Link::offline).then_some(starbase_design::save::OFFLINE_BAR),
+            "offlineBar": link.and_then(|l| l.offline_words(app.session.dirty)),
             "unsent": link.and_then(Link::unsent_words),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
@@ -2695,11 +2704,11 @@ fn save_side(ctx: &egui::Context, id: &str) {
     let _ = (ctx, id);
 }
 
-/// The save bars (card 174): "Offline: kept here, sent when you're back" while the server can't
-/// be reached, and "Unsent changes from Tuesday found · Discard / Send" when this browser kept
-/// some from an earlier visit. House parts only (message bar).
+/// The save bars (cards 174 and 546): "Offline." and what is kept, while the server can't be reached
+/// (`typing`: changes no save was made of yet), else "Unsent changes found, up to today 14:05. Discard
+/// / Send" when this browser kept some from an earlier visit. House parts only (message bar).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
+pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
     use starbase_design::{save, ui::message_bar};
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     if let Some(words) = link.unsent_words() {
@@ -2720,7 +2729,7 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
         }
         return;
     }
-    let out = message_bar::offline_bar(ctx, look, link.offline());
+    let out = message_bar::offline_bar(ctx, look, link.offline_words(typing).as_deref());
     if let Some(r) = out.bar {
         target(ctx, "save:offline-bar", r);
     }
