@@ -54,11 +54,13 @@ def main():
             named = next((p for p in seen["people"] if p["name"] == "Ann607"), None)
             groups = sorted(seen["groups"], key=lambda g: -g["count"])
             if named is None:
-                s.need(len(groups) >= 2 and groups[1]["count"] >= 3, "two groups of three or more portraits", [g["count"] for g in groups])
-                key = api(f"/api/photos/people/{groups[0]['id']}/name", {"name": "Ann607"})["id"]
+                # The seed's groups are small (three pictures at most): two of them joined make each page.
+                s.need(len(groups) >= 4 and groups[3]["count"] >= 2, "four groups of two or more portraits", [g["count"] for g in groups])
+                joined = [api("/api/photos/people/merge", {"ids": [groups[i + 1]["id"]], "into": groups[i]["id"]})["person"] for i in (0, 2)]
+                api(f"/api/photos/people/{joined[0]}/name", {"name": "Ann607"})
                 seen = api("/api/photos/people")
-                named = next(p for p in seen["people"] if p["id"] == key)
-                groups = sorted(seen["groups"], key=lambda g: -g["count"])
+                named = next(p for p in seen["people"] if p["name"] == "Ann607")
+                groups = sorted(seen["groups"] + [p for p in seen["people"] if not p["name"]], key=lambda g: -g["count"])
             s.need(named["count"] >= 3 and groups and groups[0]["count"] >= 3, "a named person and a group, three pictures each",
                    (named, groups[:2]))
             for p in person(named["id"])["photos"] + person(groups[0]["id"])["photos"]:

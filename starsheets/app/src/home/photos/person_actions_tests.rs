@@ -217,45 +217,59 @@ fn binned(w: &World) -> Vec<String> {
 
 #[test]
 fn the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more() {
-    for (key, words) in [("p1", "Ann isn't in these…"), ("g7", "this person isn't in these…")] {
-        let (_, mut d) = page_of(key);
-        tick(&mut d, &[0, 1]);
-        says(&d, "2 selected");
-        for label in ["Select all", "Add to album", "Favourite", "Download", "Move to bin"] {
-            says(&d, label);
-        }
-        d.expect_no_text(words);
-        press(&mut d, "photos:sel:more");
-        for label in ["Share", "Info", words] {
-            says(&d, label);
-        }
-        press(&mut d, "people:photos-not");
-        assert_eq!(d.home().photos.alb.ppl.test_state()["fix"]["dialog_photos"], json!(["a", "b"]), "it asks about the ticked pictures");
-        assert!(on_screen(&d, "people:remove-yes"));
+    the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_on("p1", "Ann isn't in these…");
+}
+
+#[test]
+fn the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_without_a_name() {
+    the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_on("g7", "this person isn't in these…");
+}
+
+fn the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_on(key: &'static str, words: &str) {
+    let (_, mut d) = page_of(key);
+    tick(&mut d, &[0, 1]);
+    says(&d, "2 selected");
+    for label in ["Select all", "Add to album", "Favourite", "Download", "Move to bin"] {
+        says(&d, label);
     }
+    d.expect_no_text(words);
+    press(&mut d, "photos:sel:more");
+    for label in ["Share", "Info", words] {
+        says(&d, label);
+    }
+    press(&mut d, "people:photos-not");
+    assert_eq!(d.home().photos.alb.ppl.test_state()["fix"]["dialog_photos"], json!(["a", "b"]), "it asks about the ticked pictures");
+    assert!(on_screen(&d, "people:remove-yes"));
 }
 
 #[test]
 fn bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back() {
-    for key in ["p1", "g7"] {
-        let (w, mut d) = page_of(key);
-        tick(&mut d, &[0, 1]);
-        press(&mut d, "photos:sel:move-to-bin");
-        assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
-        assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "tiles and counts say so");
-        d.frames(20); // 5 s: the message with Undo stays 8
-        assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "and go on saying so");
-        press(&mut d, "message-bar:action");
-        let mut back: Vec<_> = w.server.sent(Method::Post, "api/bin/restore").iter().map(|r| r.query("name").unwrap()).collect();
-        back.sort();
-        assert_eq!(back, ["a", "b"]);
-        // The server lists them a few seconds after it answered; the open page follows by itself.
-        d.frames(80);
-        assert_eq!((listed(&d), counts(&d)), (vec!["a".into(), "b".into(), "c".into(), "d".into()], (4, 5)));
-        let reads = w.reads();
-        d.frames(80);
-        assert_eq!(w.reads(), reads, "and then it stops asking");
-    }
+    bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_on("p1");
+}
+
+#[test]
+fn bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_without_a_name() {
+    bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_on("g7");
+}
+
+fn bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_on(key: &'static str) {
+    let (w, mut d) = page_of(key);
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
+    assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "tiles and counts say so");
+    d.frames(20); // 5 s: the message with Undo stays 8
+    assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "and go on saying so");
+    press(&mut d, "message-bar:action");
+    let mut back: Vec<_> = w.server.sent(Method::Post, "api/bin/restore").iter().map(|r| r.query("name").unwrap()).collect();
+    back.sort();
+    assert_eq!(back, ["a", "b"]);
+    // The server lists them a few seconds after it answered; the open page follows by itself.
+    d.frames(80);
+    assert_eq!((listed(&d), counts(&d)), (vec!["a".into(), "b".into(), "c".into(), "d".into()], (4, 5)));
+    let reads = w.reads();
+    d.frames(80);
+    assert_eq!(w.reads(), reads, "and then it stops asking");
 }
 
 #[test]
@@ -353,35 +367,42 @@ fn faces_ticked(d: &mut Driver, places: &[usize]) {
 
 #[test]
 fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin() {
-    for key in ["p1", "g7"] {
-        let (w, mut d) = page_of(key);
-        faces_ticked(&mut d, &[0, 1, 2]); // two in a, one in b
-        let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
-        assert!(x("people:hide-selected") < x("people:faces-pictures"), "the face actions come first");
-        press(&mut d, "people:faces-pictures");
-        says(&d, "2 PICTURES");
-        for label in ["Add to album", "Favourite", "Download", "Share"] {
-            says(&d, label);
-        }
-        d.expect_no_text("Move to bin");
-        press(&mut d, "people:pics-download");
-        let zip = w.server.sent(Method::Post, "api/zip");
-        assert_eq!(zip.iter().map(|r| String::from_utf8(r.body.clone().unwrap()).unwrap()).collect::<Vec<_>>(), ["files=a%2Cb&check=1"]);
-        press(&mut d, "people:faces-pictures");
-        press(&mut d, "people:pics-favourite");
-        assert_eq!(starred(&d), ["a", "b"]);
-        press(&mut d, "people:faces-pictures");
-        press(&mut d, "people:pics-add-to-album");
-        let dialog = |d: &Driver| d.home().photos.pick.test_state()["dialog"]["ids"].clone();
-        assert_eq!(dialog(&d), json!(["a", "b"]));
-        d.key(egui::Key::Escape);
-        d.key(egui::Key::Escape);
-        assert_eq!(dialog(&d), Value::Null, "Esc closes the dialog");
-        assert_eq!(d.home().photos.alb.ppl.selected.len(), 3, "and only the dialog: the faces stay ticked");
-        d.key(egui::Key::Escape);
-        assert!(d.home().photos.alb.ppl.selected.is_empty(), "the next Esc is the faces' own");
-        assert!(binned(&w).is_empty());
+    ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on("p1");
+}
+
+#[test]
+fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_without_a_name() {
+    ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on("g7");
+}
+
+fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on(key: &'static str) {
+    let (w, mut d) = page_of(key);
+    faces_ticked(&mut d, &[0, 1, 2]); // two in a, one in b
+    let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
+    assert!(x("people:hide-selected") < x("people:faces-pictures"), "the face actions come first");
+    press(&mut d, "people:faces-pictures");
+    says(&d, "2 PICTURES");
+    for label in ["Add to album", "Favourite", "Download", "Share"] {
+        says(&d, label);
     }
+    d.expect_no_text("Move to bin");
+    press(&mut d, "people:pics-download");
+    let zip = w.server.sent(Method::Post, "api/zip");
+    assert_eq!(zip.iter().map(|r| String::from_utf8(r.body.clone().unwrap()).unwrap()).collect::<Vec<_>>(), ["files=a%2Cb&check=1"]);
+    press(&mut d, "people:faces-pictures");
+    press(&mut d, "people:pics-favourite");
+    assert_eq!(starred(&d), ["a", "b"]);
+    press(&mut d, "people:faces-pictures");
+    press(&mut d, "people:pics-add-to-album");
+    let dialog = |d: &Driver| d.home().photos.pick.test_state()["dialog"]["ids"].clone();
+    assert_eq!(dialog(&d), json!(["a", "b"]));
+    d.key(egui::Key::Escape);
+    d.key(egui::Key::Escape);
+    assert_eq!(dialog(&d), Value::Null, "Esc closes the dialog");
+    assert_eq!(d.home().photos.alb.ppl.selected.len(), 3, "and only the dialog: the faces stay ticked");
+    d.key(egui::Key::Escape);
+    assert!(d.home().photos.alb.ppl.selected.is_empty(), "the next Esc is the faces' own");
+    assert!(binned(&w).is_empty());
 }
 
 #[test]
