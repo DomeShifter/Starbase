@@ -264,6 +264,19 @@ fn says(d: &Driver, label: &str) {
     assert!(d.count_text(label) > 0, "expected {label:?} on screen");
 }
 
+/// `text` is painted. Two message bars in one frame are the same widget to the label search, which
+/// then finds only the last one, while both are painted over each other.
+fn painted(d: &Driver, text: &str) -> bool {
+    fn has(s: &egui::Shape, text: &str) -> bool {
+        match s {
+            egui::Shape::Vec(v) => v.iter().any(|s| has(s, text)),
+            egui::Shape::Text(t) => t.galley.job.text.contains(text),
+            _ => false,
+        }
+    }
+    d.h.output().shapes.iter().any(|c| has(&c.shape, text))
+}
+
 /// The pictures of the page's Photos tab.
 fn listed(d: &Driver) -> Vec<String> {
     d.home().photos.pics.iter().map(|p| p.id.clone()).collect()
@@ -538,13 +551,13 @@ fn one_message_at_a_time_and_the_newest_one_shows() {
     // "Undone: …" is the newest now, alone; then the fix's one comes back.
     d.frames(4);
     assert!(d.home().photos.pick.note.is_none());
-    says(&d, "Undone: Favourite");
-    d.expect_no_text("Took Ann out of 1 picture.");
+    assert!(painted(&d, "Undone: Favourite"));
+    assert!(!painted(&d, "Took Ann out of 1 picture."), "not painted under it");
     assert_eq!(*w.starred.borrow(), stars, "the second Favourite is undone");
     // The mouse still rests on the bar, which keeps a message up: it goes once the mouse has left.
     d.h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
     d.frames(30);
-    d.expect_no_text("Undone: Favourite");
+    assert!(!painted(&d, "Undone: Favourite") && painted(&d, "Took Ann out of 1 picture."));
     assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "second: {}", d.home().photos.alb.ppl.test_state()["fix"]);
 }
 
@@ -774,29 +787,61 @@ fn no_such_person_while_pictures_are_listed_is_an_error_and_not_an_empty_page() 
 }
 
 #[test]
+fn a_read_from_before_a_big_job_ended_never_brings_its_pictures_back() {
+    let ids: Vec<&'static str> = (0..23).map(|i| &*format!("k{i:02}").leak()).collect();
+    let (w, mut d) = page_with("p1", ids.iter().map(|id| (*id, [7].as_slice())).collect(), Vec::new());
+    let Reply::Json(_, old) = w.person() else { unreachable!() };
+    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.frames(2);
+    press(&mut d, "photos:tile:0");
+    w.hold.set(true);
+    press(&mut d, "photos:sel:move-to-bin");
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    let before = w.reads();
+    while w.binned.borrow().is_empty() {
+        d.frames(1);
+        assert!(d.now() < 60.0, "the job ends");
+    }
+    d.frames(2);
+    assert_eq!(w.reads(), before + 1, "the page is read again as soon as the job is done");
+    let n = Cell::new(0);
+    w.server.answer_held("api/photos/people/p1", |_| {
+        n.set(n.get() + 1);
+        if n.get() == 1 { Reply::Json(200, old.clone()) } else { w.person() }
+    });
+    d.frames(1);
+    assert_eq!(listed(&d), ["k00"]);
+}
+
+/// Ticks picture `id` at once: the messages here run out after 8 s.
+fn tick_now(d: &mut Driver, id: &str) {
+    d.home_mut().photos.alb.selected = [id.to_string()].into();
+    d.frames(1);
+}
+
+#[test]
 fn the_bins_message_and_photos_own_never_share_the_spot() {
     let (w, mut d) = page_of("p1");
-    tick(&mut d, &[0]);
+    w.server.on(Method::Post, "api/photos/people/p1/remove", json!({"id": "p1", "faces": [15]}));
+    let up = |d: &Driver| (d.home().undo.note.is_some(), d.home().photos.pick.note.is_some());
+    tick_now(&mut d, "a");
     press(&mut d, "photos:sel:favourite");
-    assert!(d.home().photos.pick.note.is_some());
-    tick(&mut d, &[1]);
+    tick_now(&mut d, "b");
+    assert_eq!(up(&d), (false, true), "Photos' own is up when the bin is clicked");
     press(&mut d, "photos:sel:move-to-bin");
-    d.frames(2);
-    assert!(d.home().undo.note.is_some() && d.home().photos.pick.note.is_none(), "the bin's is the newest");
-    tick(&mut d, &[1]);
+    assert_eq!(up(&d), (true, false), "the bin's is the newest");
+    tick_now(&mut d, "c");
     press(&mut d, "photos:sel:favourite");
-    d.frames(2);
-    assert!(d.home().undo.note.is_none() && d.home().photos.pick.note.is_some(), "now Photos' is");
-    w.server.on(Method::Post, "api/photos/people/p1/remove", json!({"id": "p1", "faces": [11]}));
-    tick(&mut d, &[0]);
+    assert_eq!(up(&d), (false, true), "now Photos' is");
+    tick_now(&mut d, "a");
     press(&mut d, "photos:sel:move-to-bin");
-    d.frames(2);
-    assert!(d.home().undo.note.is_some());
-    tick(&mut d, &[0]);
+    assert_eq!(up(&d), (true, false));
+    tick_now(&mut d, "d");
     press(&mut d, "photos:sel:more");
     press(&mut d, "people:photos-not");
+    assert_eq!(up(&d), (true, false), "the bin's is still up when the fix is sent");
     press(&mut d, "people:remove-yes");
-    d.frames(2);
-    assert!(d.home().undo.note.is_none(), "a fix of faces is newer than the bin's");
-    d.expect_text("Took Ann out of 1 picture.");
+    assert_eq!(up(&d), (false, false), "a fix of faces is newer");
+    assert!(painted(&d, "Took Ann out of 1 picture."));
 }
