@@ -72,10 +72,12 @@ This release is mostly about keeping your work safe when a connection drops, two
 file, or the server restarts.
 
 - **Safer shared spreadsheets:** a dropped connection no longer puts a row in twice, a paste or undo no
-  longer goes over what somebody else just did, and Sheets says so when a change was not saved.
+  longer goes over what somebody else just did, and what you are typing in a cell is no longer written into
+  another row when somebody else inserts, deletes or sorts.
 - **Restarts and late saves:** Sheets saves every open spreadsheet before the server stops, and a save in Docs or
   Slides that is tried again never replaces a newer version.
 - **Signing in again keeps what you typed**, and a message says when a copy didn't reach the clipboard.
+- **Storage hiccups:** shares and accounts are no longer lost when the server can't read its own lists for a moment.
 - **Docs:** click a suggestion to accept or reject it, open old `.doc` and `.rtf` files, and paste
   tables and lists from Word, Excel or a web page with their layout.
 - **Sheets:** a short explanation on almost every menu row, a searchable Settings window, and Smart Fill
@@ -91,17 +93,17 @@ Coming from 0.4.0? Pull the new image and start it with the same command: no set
 
 ### Known limits
 
-- **Sheets, several people in one file:** when somebody else inserts, deletes or sorts rows or columns while you
-  are typing in a cell or are offline, your entry can land in the wrong row or column. A paste, cut or undo by
-  somebody else on the same sheet can close the cell you are typing in and drop its text. Agree on who changes
-  the layout, and check afterwards.
+- **Sheets, several people in one file:** when somebody else inserts, deletes or sorts rows or columns while you are
+  typing in a cell, Sheets may not be able to tell where your text belongs. It then shows it to you instead of
+  entering it. A value you entered while offline or on a slow connection can still land in the wrong row or
+  column, so check those afterwards.
 - **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
   something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
 - **Docs, Word's own reference tool:** a bibliography or index made by Word becomes plain text when Docs saves the
   file, so Word can't update it afterwards. Tables of contents and Zotero's references are kept.
 - **Kanban boards and Notes have no version history.** An earlier state comes back only from a backup.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
-  "(conflicted copy)" beside it.
+  "(conflicted copy)" beside it, also when the other person only added a comment.
 - **Security:** Starbase has had no outside security review. Keep it on a private network or behind a reverse
   proxy with HTTPS that you trust.
 

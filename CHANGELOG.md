@@ -18,8 +18,9 @@ number goes up for new features and the last one for fixes.
 Starbase 0.5.0 is mostly about keeping your work safe when things go wrong: a dropped connection,
 two people in one file, a restart, a sign-in that ran out. What you will notice first:
 
-- **Shared spreadsheets are safer.** A dropped connection no longer puts a row in twice, a paste
-  or an undo no longer goes over what somebody else just did, and Sheets says so when a change was not saved.
+- **Shared spreadsheets are safer.** A dropped connection no longer puts a row in twice, and a paste or an undo no longer
+  goes over what somebody else just did. When somebody else inserts, deletes or sorts rows while you are typing in a
+  cell, your text is no longer written into another row: if its place changed, Sheets shows it to you instead.
 - **A restart doesn't cost you typing in Sheets.** When the server stops for an update it first saves every open spreadsheet.
 - **Late saves can't undo newer work.** A save in Docs or Slides that failed and is tried again never
   replaces a newer or restored version: it becomes a separate "(conflicted copy)".
@@ -34,8 +35,12 @@ two people in one file, a restart, a sign-in that ran out. What you will notice 
 - **The Bin deletes only what you saw.** Deleting for good is refused when the Bin has changed since the page was read.
 - **Photos is lighter on big libraries**, Look-alikes opens faster, and the names you gave people come back
   if the photo index is ever lost.
+- **Shares and accounts survive a storage hiccup.** When the server can't read one of its own lists for a moment, it says that your change
+  was not saved instead of writing over the list.
 - **Copying says when it didn't work**, instead of pasting something older later, and copying from Slides works on a plain http address too.
 - **Backups are easier to set**, with one Save button, and restoring everyone's files leaves out shared drives you are not in.
+
+What this version can't do yet is listed under [Known limits](https://github.com/DomeShifter/Starbase/blob/v0.5.0/README.md#known-limits) in the README.
 
 Updating from 0.4.0 needs no changes to your settings or folders: pull the new image and start it with the same command.
 
@@ -71,6 +76,7 @@ Updating from 0.4.0 needs no changes to your settings or folders: pull the new i
 ### Fixed
 - Sheets, with several people in one file: a paste, auto-fit, format painter, picture or macro made just before someone else's change reached you no longer takes their change away. It is refused with "Change not saved", so you can do it again.
 - Sheets, with several people in one file: when the connection drops just as you change something, the change is made once, not twice. Ctrl+Z and Ctrl+Y work while offline for what you did since, and a paste made offline no longer goes over newer work. If Starbase can't tell whether something you typed arrived, it lists the cells.
+- Sheets, with several people in one file: what you are typing in a cell is no longer thrown away when somebody else pastes or undoes something, and no longer written into another row when they insert, delete or sort. If your cell's place changed, or Sheets can't tell, Enter writes nothing and a box shows what you typed, to copy.
 - Sheets: "Not saved" stays in the title row with the reason until saving works again, also after you reload the file.
 - Sheets: typing done in the last seconds before the server restarts is saved.
 - Sheets: Smart Fill, the pivot table editor and fonts follow other people's changes and your own undo at once.
@@ -81,6 +87,10 @@ Updating from 0.4.0 needs no changes to your settings or folders: pull the new i
 - Docs and Slides: pressing Ctrl+O or dropping a file on an open document no longer puts that file into the one that is open.
 - Docs: a damaged or locked file shows why it can't be opened and is never written over.
 - Docs: deleting the text a comment is on deletes the comment with it, and Undo brings both back. The comment no longer jumps to the text before it.
+- Docs: a comment on a reference, a citation, a date or a link written as a field stays on its words when a Word file is opened and saved. Before, it moved to an empty place in front of the field. A comment on some of a field's words covers the whole field.
+- Docs: a comment by somebody who may only comment is no longer lost while the page reads "Saved". When its place in the text can't be told, the comment is kept without one and the page says so. It no longer lands on another picture, date or empty paragraph when the document has changed.
+- Docs: when you may only comment and something in your save was not taken, the page says "Not saved" and why. If you were made a commenter while typing, what you typed stays on your screen so you can copy it.
+- Docs: commenting on text that starts or ends with a no-break space no longer takes that space away in some Word files. A Word file in which two comments have the same number takes no comments from people who may only comment, and says why.
 - Docs: a table pasted from Excel, Google Sheets, Word, LibreOffice or a web page keeps its column widths, lists pasted from Word are real lists, and Paste from the menu keeps formatting like Ctrl+V. Ctrl+Shift+V pastes plain text.
 - Docs: a new document starts with British spelling unless you chose American in Settings, and in Roboto 11. Documents you already have don't change.
 - Docs: before Docs first saves over a Word file that came from outside, the file is kept in Version history as "As it came", and that version is never cleared away.
@@ -89,6 +99,9 @@ Updating from 0.4.0 needs no changes to your settings or folders: pull the new i
 - Every app: when your sign-in ends while you type, your text stays on the page and is saved once you sign in again. The sign-in box waits for a pause in your typing.
 - Notes: closing the tab with something not saved yet asks first.
 - Kanban: a due date typed without a year means the nearest one to today, so "5 Jan" typed in December is next January.
+- Server: when it couldn't read one of its own lists for a moment (the storage away) while somebody shared something, made an account or a public link, signed in or binned a file, the new list could replace the old one and the other entries were lost. Now nothing is written after such a read: you are told it wasn't saved, and can try again.
+- Drive: renaming or moving a file or folder, and putting something back from the Bin, happen whole or not at all when a list can't be read or saved. Putting back many files that a restart cut off waits for the next start when the Bin can't be read.
+- Accounts: making or removing one is refused, with nothing changed, when a list it needs can't be read. A new password or a removed single sign-on link says so when your other devices couldn't be signed out.
 - Drive: the Bin page never shows, restores or deletes another Bin's files when you go between your own Bin and a shared drive's. A slow Bin says so with Try again instead of loading for ever.
 - Drive: a "Stop sharing?" or "Turn off the public link?" question closes when you open another file's details, so it can't be answered for the wrong one.
 - Drive: an empty page no longer flashes to "Loading" each time the list is read again.
@@ -96,6 +109,8 @@ Updating from 0.4.0 needs no changes to your settings or folders: pull the new i
 - Photos > Look-alikes: a group you marked as reviewed stays hidden when its best copy changes. "Keep all" is refused with "This group changed" when the group is no longer what the page showed.
 - Settings > Backups: one Cancel and one Save for the folder, the daily switch and the time. The question before a backup is deleted can be read whole.
 - Symbols such as the close cross, ticks and "more" dots no longer show as empty boxes on computers without a symbol font, and Docs' emoji picker offers only emoji it can draw.
+- Server: the line it writes in its log when it starts names the version you installed.
+- Server: addresses are read in one way.
 - Docker Compose guide: it now makes the `photos-cache` folder too, so Photos starts. If Photos can't write there, the owner is told why.
 - Privacy page: it now lists the model downloads, map tiles and grammar service the server can use.
 
