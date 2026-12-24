@@ -371,6 +371,24 @@ fn arrow_marks_are_counted() {
     }
 }
 
+/// What is wrong with the arrows of file `rel`, if anything.
+fn arrow_fault(rel: &str, src: &str) -> Option<String> {
+    let found: usize = src.lines().map(arrow_marks).sum();
+    let may = ARROW_EXCEPTIONS.iter().find(|(p, ..)| *p == rel).map_or(0, |(_, n, _)| *n);
+    let marks = src.lines().enumerate().filter(|(_, l)| arrow_marks(l) > 0).map(|(n, l)| format!("\n  {rel}:{}: {}", n + 1, l.trim()));
+    (found != may).then(|| format!("{rel}: {found} marks, {may} allowed{}", marks.collect::<String>()))
+}
+
+#[test]
+fn a_new_arrow_is_refused_also_in_a_file_with_an_exception() {
+    let typed = "ui.button(\"Sort ▾\");\n";
+    assert!(arrow_fault("stardocs/app/src/shell.rs", typed).is_some());
+    assert!(arrow_fault("stardocs/app/src/shell.rs", "ui.button(\"Sort\");\n").is_none());
+    let (rel, may, _) = ARROW_EXCEPTIONS[1];
+    assert!(arrow_fault(rel, &typed.repeat(may)).is_none());
+    assert!(arrow_fault(rel, &typed.repeat(may + 1)).is_some());
+}
+
 #[test]
 fn one_drop_down_arrow() {
     let root = repo_root();
@@ -379,24 +397,18 @@ fn one_drop_down_arrow() {
         rust_files(&root.join(dir), &mut files);
     }
     let mut bad = Vec::new();
-    let mut excused = 0;
+    let mut read = Vec::new();
     for f in files {
         let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
         if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || rel.ends_with("blocks_check.rs") {
             continue;
         }
-        let src = std::fs::read_to_string(&f).unwrap_or_default();
-        let marks: Vec<String> =
-            src.lines().enumerate().filter(|(_, l)| arrow_marks(l) > 0).map(|(n, l)| format!("  {rel}:{}: {}", n + 1, l.trim())).collect();
-        let found: usize = src.lines().map(arrow_marks).sum();
-        let exception = ARROW_EXCEPTIONS.iter().find(|(p, ..)| *p == rel);
-        excused += usize::from(exception.is_some());
-        let may = exception.map_or(0, |(_, n, _)| *n);
-        if found != may {
-            bad.push(format!("{rel}: {found} marks, {may} allowed\n{}", marks.join("\n")));
-        }
+        bad.extend(arrow_fault(&rel, &std::fs::read_to_string(&f).unwrap_or_default()));
+        read.push(rel);
     }
-    assert_eq!(excused, ARROW_EXCEPTIONS.len(), "a file in ARROW_EXCEPTIONS is gone: take it out");
+    for (path, ..) in ARROW_EXCEPTIONS {
+        assert!(read.iter().any(|r| r == path), "{path} in ARROW_EXCEPTIONS is gone: take it out");
+    }
     assert!(
         bad.is_empty(),
         "A home-made drop-down arrow (card 589): use starbase_design::ui::Dropdown, dropdown_menu or paint_dropdown_arrow. \
