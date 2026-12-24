@@ -642,6 +642,32 @@ fn close_while_a_note_is_written_leaves_the_keyboard_in_the_note() {
     assert_eq!(saved.as_deref(), Some("abcd\nef"));
 }
 
+/// Only a press on the bar is nobody's click elsewhere: a pointer that merely rests on it changes nothing.
+#[test]
+fn a_tab_is_renamed_as_ever_while_the_pointer_rests_on_the_bar() {
+    for rests in ["before Alt+1", "while typing"] {
+        let mut h = page();
+        put(&mut h, "B3", "kept");
+        select(&mut h, "B3");
+        arrives(&h, LATE);
+        h.run_steps(3);
+        let bar = spot(&h, "arrived").expect("the bar");
+        if rests == "before Alt+1" {
+            h.input_mut().events.push(Event::PointerMoved(bar.center()));
+            h.run_steps(2);
+        }
+        push(&mut h, Key::Num1, Modifiers::ALT);
+        h.run_steps(4);
+        type_text(&mut h, "Budget");
+        h.input_mut().events.push(Event::PointerMoved(bar.center()));
+        h.run_steps(3);
+        press(&mut h, Key::Tab);
+        h.run_steps(3);
+        let name = h.state().app.session.active().unwrap().wb.active().unwrap().name.clone();
+        assert_eq!((name.as_str(), cell(&h, "B3").as_str(), waiting(&h)), ("Budget", "kept", 1), "the pointer rests {rests}");
+    }
+}
+
 // ---- the boxes that stay ----
 
 #[test]
