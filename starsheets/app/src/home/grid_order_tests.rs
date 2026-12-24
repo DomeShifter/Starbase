@@ -465,6 +465,31 @@ fn kittest_card570_a_key_typed_in_the_search_box_is_not_for_the_grid() {
     }
 }
 
+/// What was cut in Drive moves with the first Paste, once, and a copy made after that Paste stays.
+#[test]
+fn kittest_card570_paste_takes_what_was_cut_or_copied_before_it() {
+    for one_frame in [false, true] {
+        alone(move || {
+            let mut t = grid(Tab::Favourites);
+            t.press(&[Tick("p1")], false);
+            t.rest();
+            t.d.home_mut().clipboard = Some((vec![Item::File("p4".into())], true));
+            let before = t.d.server.writes().len();
+            t.press(&[C(Key::V), C(Key::C)], one_frame);
+            let sent: Vec<String> = t.d.server.writes()[before..].iter().map(|r| r.url.clone()).collect();
+            assert!(sent.len() == 1 && sent[0].contains("p4") && !sent[0].contains("copy"), "p4 is moved: {sent:?}");
+            assert_eq!(t.copied(), [Item::File("p1".into())], "one frame: {one_frame}");
+        });
+        alone(move || {
+            let mut t = grid(Tab::Favourites);
+            t.d.home_mut().clipboard = Some((vec![Item::File("p4".into())], true));
+            let before = t.d.server.writes().len();
+            t.press(&[C(Key::V), C(Key::V)], one_frame);
+            assert_eq!((t.d.server.writes().len() - before, t.copied()), (1, Vec::new()), "cut moves once, one frame: {one_frame}");
+        });
+    }
+}
+
 /// By months Ctrl+A waits for the server. Whoever ticks something else meanwhile changed their mind.
 #[test]
 fn kittest_card570_a_late_select_all_changes_nothing_after_another_choice() {
@@ -527,7 +552,8 @@ fn kittest_card570_a_picture_coming_in_during_a_click_moves_no_click_to_its_neig
     t.here.borrow_mut().insert("p0".into());
     let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
     t.d.home_mut().photos.list(&ctx, &store, "bob");
-    t.d.frames(3);
+    // A frame of the test is a quarter of a second, and a press of over 0.8 s is no click.
+    t.d.frames(1);
     assert_eq!(t.listed(), ["p0", "p1", "p2", "p3", "p4"], "the new one is there");
     t.send_together(vec![button(at, PointerButton::Primary, false)]);
     t.d.frames(4);

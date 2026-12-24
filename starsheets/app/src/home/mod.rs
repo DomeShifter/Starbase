@@ -431,6 +431,8 @@ pub struct Home {
     photo_paste_log: Option<String>,
     /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).
     photo_paste_menu: bool,
+    /// Starbase's own Copy as it was when Paste was asked for in Photos.
+    photo_paste_from: Option<(Vec<Item>, bool)>,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.

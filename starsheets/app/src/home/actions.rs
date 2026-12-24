@@ -351,6 +351,8 @@ impl Home {
             return;
         }
         self.photo_paste_menu = !key;
+        // The answer comes later: what a Ctrl+C after this copies is not for this Paste (card 570).
+        self.photo_paste_from = self.clipboard.clone();
         if key {
             // The Ctrl+V the "Press Ctrl+V now" card waited for (its paste carries no text, so
             // the card's own check doesn't see it).
@@ -375,7 +377,7 @@ impl Home {
     /// Starbase's own Copy into the open Photos folder, or say why nothing was pasted.
     fn photo_paste_own(&mut self, ctx: &egui::Context, status: &str) {
         let Some(folder) = self.photo_folder() else { return };
-        let Some((items, cut)) = self.clipboard.clone() else {
+        let Some((items, cut)) = self.photo_paste_from.clone() else {
             // A menu Paste whose read the browser refused: the card, then Ctrl+V (Paste standard).
             if self.photo_paste_menu && photo_menu_route(false, true, status == "denied") == PasteRoute::Prompt {
                 self.photo_paste_log = Some(format!("prompt ({status})"));
@@ -389,7 +391,12 @@ impl Home {
         };
         self.photo_paste_log = Some(format!("{} {} -> {folder}", if cut { "move" } else { "copy" }, items.len()));
         if cut {
-            return self.paste_into(ctx, folder);
+            // Cut items move once.
+            if self.clipboard == self.photo_paste_from {
+                self.clipboard = None;
+            }
+            self.photo_paste_from = None;
+            return self.send_to(ctx, items, folder, true);
         }
         for item in items {
             let url = match &item {
