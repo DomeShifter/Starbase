@@ -589,7 +589,7 @@ fn kittest_card570_delete_then_a_days_circle_ticks_that_day() {
 /// The Slideshow button starts with the first picture: R and Delete pressed before the click are not for it.
 #[test]
 fn kittest_card570_keys_before_the_slideshow_button_are_not_for_its_first_picture() {
-    let mut t = grid(Tab::Favourites);
+    let mut t = grid(Tab::Photos);
     let at = spot(&t, "photos:head:slideshow");
     let mut e = t.events(DEL);
     e.extend(t.events(K(Key::R)));

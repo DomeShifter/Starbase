@@ -58,9 +58,8 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
             assert r.status == 200, (r.status, r.text()[:200])
         assert not binned()
         s.goto("/?app=photos&test")
-        row = wait(lambda: next((k for k in U.targets(p) if k.startswith("photos:tree:row:") and k.endswith("Judge570")), None))
-        assert row, sorted(k for k in U.targets(p) if k.startswith("photos:"))[:60]
-        U.click_target(p, row, settle=1.0)
+        # My files, not All photos: there Ctrl+A waits for the server, and Delete came first by luck.
+        U.click_target(p, f"photos:tree:row:{me}", settle=1.0)
         assert wait(lambda: len(listed()) == N and "photos:tile:4" in U.targets(p)), listed()
         p.mouse.move(700, 860)
         p.evaluate("""() => { if (window.__log) return; window.__log = []; window.__f = 0;
