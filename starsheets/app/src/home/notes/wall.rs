@@ -4,7 +4,7 @@ use egui::{Color32, RichText, Ui, vec2};
 
 use super::{
     book::{self, Note, State, View},
-    state::{BookRow, Editor, Leave, Notes, Reach, ShareUi, ShelfRow, Sure, Todo, new_id, now},
+    state::{BookRow, Closing, Editor, FULL, Leave, MOVING_KEEPS_OPEN, Notes, Reach, ShareUi, ShelfRow, Sure, TYPED_IS_NEW, Todo, new_id, now},
 };
 use crate::{house, theme};
 
@@ -567,7 +567,19 @@ impl Notes {
         }
     }
 
-    fn commit_draft(&mut self) {
+    /// The Take-a-note box's words become a note. False if they can't now (the notebook is being moved, or
+    /// full): they stay in the box.
+    pub(super) fn commit_draft(&mut self) -> bool {
+        let words = !self.draft_title.trim().is_empty() || !self.draft_text.trim().is_empty();
+        if words && let Some(book) = &self.book {
+            let full = book.notes.len() >= book::MAX_NOTES;
+            if full {
+                self.said = Some(FULL.into());
+            }
+            if full || !self.can_edit() {
+                return false;
+            }
+        }
         let (title, text) = (std::mem::take(&mut self.draft_title), std::mem::take(&mut self.draft_text));
         let list = std::mem::take(&mut self.draft_list);
         self.draft_open = false;
@@ -582,6 +594,7 @@ impl Notes {
             self.dirty = true;
             self.undo = None;
         }
+        true
     }
 
     /// After a delete: the note is in the notebook's bin, and Undo on the shared message bar
@@ -1327,17 +1340,56 @@ impl Notes {
         if !(close || done || delete || archive || starbase_design::typing::escape_pressed(ctx)) {
             return;
         }
-        let Some(mut editor) = self.editor.take() else { return };
-        let Some(book) = &mut self.book else { return };
+        let closing = match (delete, archive) {
+            (true, _) => Closing::Delete,
+            (_, true) => Closing::Archive,
+            _ => Closing::Done,
+        };
+        if !self.close_note(closing) && self.moving.on() {
+            self.said = Some(MOVING_KEEPS_OPEN.into());
+        }
+    }
+
+    /// Closes the open note and puts what was typed into the notebook: the Done button, and every way of
+    /// leaving (card 545). False if it can't go there now: the note stays open with its text.
+    pub(super) fn close_note(&mut self, how: Closing) -> bool {
+        let can_edit = self.can_edit();
+        let Some(mut editor) = self.editor.take() else { return true };
+        let Some(book) = &mut self.book else { return true };
+        let typed = self.writable && editor.typed(Some(book));
         if !can_edit {
-            return;
+            if typed {
+                self.editor = Some(editor);
+            }
+            return !typed;
         }
         let now = now();
+        let (delete, archive) = (how == Closing::Delete, how == Closing::Archive);
         // A note emptied of all its words goes to the bin as it was, like a deleted one.
         if editor.list {
             keep_new_item(&mut editor);
         }
         let items = if editor.list { book::tidy(&editor.items) } else { Vec::new() };
+        let mut added = false;
+        // Undone here a moment ago: the server's answer to the delete shows it in the Bin until the restore is
+        // answered. It is the same note still (a refused restore makes its own copy: `keep_typed`).
+        let coming_back = self.ops.iter().any(|o| o.what == "restore" && o.note == editor.id);
+        if book.get(&editor.id).is_none_or(|n| n.state == State::Binned && !coming_back) {
+            // Deleted meanwhile (another tab, another person): what was typed goes on as a new note.
+            let empty = editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty();
+            if delete || !typed || empty {
+                return true;
+            }
+            let id = new_id();
+            added = if items.is_empty() { book.add(&id, &editor.title, &editor.text, &now) } else { book.add_list(&id, &editor.title, &items, &now) };
+            if !added {
+                self.said = Some(FULL.into());
+                self.editor = Some(editor);
+                return false;
+            }
+            editor.id = id;
+            self.said = Some(TYPED_IS_NEW.into());
+        }
         if delete || (editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty()) {
             if book.bin(&editor.id, &now) {
                 self.dirty = true;
@@ -1368,8 +1420,9 @@ impl Notes {
             }
             // A colour name from a newer version is left as it is.
             changed |= book.colour(&editor.id, editor.colour.as_deref(), &now);
-            self.dirty |= changed;
+            self.dirty |= changed || added;
         }
+        true
     }
 }
 
