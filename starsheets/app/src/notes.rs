@@ -176,8 +176,11 @@ impl Notes {
                 new_size = Some((c, rw, rh));
             }
         }
-        // A press outside the card while writing saves the note.
-        if self.editing.is_some() && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p))) {
+        // A press outside the card while writing saves the note (not one on a message that came by itself).
+        if self.editing.is_some()
+            && !starbase_design::ui::message_bar::on_notice_bar(ui.ctx())
+            && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p)))
+        {
             commit = true;
         }
         if start_edit {
