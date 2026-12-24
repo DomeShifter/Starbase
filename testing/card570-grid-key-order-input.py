@@ -82,6 +82,20 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         # The star is 18 in from the bottom left corner, the circle 16 in from the top left one.
         return (x, y) if part == "middle" else (sx - 2, 2 * y - (sy + 18) + 16)
 
+    def system_pointer(x, y):
+        """The system's own pointer (xdotool clicks there; the browser driver's mouse is another one) on this place
+        of the page. Where the page starts on the screen is measured, not assumed."""
+        p.evaluate("""() => { if (!window.__at) { window.__at = []; document.addEventListener('mousemove', e => { window.__at = [e.clientX, e.clientY]; }, true); } }""")
+        subprocess.run(["xdotool", "mousemove", "640", "600"], check=True)
+        time.sleep(0.2)
+        subprocess.run(["xdotool", "mousemove", "700", "700"], check=True)
+        at = wait(lambda: p.evaluate("() => window.__at"), 5)
+        assert at, "the page never saw the system's pointer"
+        subprocess.run(["xdotool", "mousemove", str(round(x + 700 - at[0])), str(round(y + 700 - at[1]))], check=True)
+        time.sleep(0.4)
+        now = p.evaluate("() => window.__at")
+        assert abs(now[0] - x) < 2 and abs(now[1] - y) < 2, ("the pointer is elsewhere", now, (x, y))
+
     def run(keys, busy):
         """`keys` ('Delete', 'ctrl+a', 'click') sent by the system; True when all came in one drawn frame."""
         p.evaluate("() => { window.__log.length = 0; }")
@@ -134,8 +148,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
                     p.mouse.click(*spot(0, "circle"))
                     assert wait(lambda: chosen() == order[:1], 5), ("not ticked", chosen())
                 if at:
-                    p.mouse.move(*spot(*at))
-                    time.sleep(0.4)
+                    system_pointer(*spot(*at))
                 assert not binned()
             one = run(keys, busy)
             together += one
