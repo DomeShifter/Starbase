@@ -103,7 +103,7 @@ The commands for a local build are in the manifest's header.
    process from inside the AppImage. With FUSE the image is unmounted when the first process
    exits, so a window started from it could lose its files. Not seen yet; check on a desktop.
 2. (Done: the Starbase Drive icon is a source of the Flatpak data module.)
-3. **Package version.** Starbase has no version of its own: the workspaces are 0.4.0 and 0.18.1.
+3. **Package version.** Starbase has no version of its own: the workspaces are 0.5.0 and 0.18.1.
    `appimage.sh` takes `--version`, `$STARBASE_VERSION` or the latest git tag. The Flatpak
    manifest writes `0.0.0-dev` until the release job substitutes the tag.
 4. **Flatpak sources for Flathub.** A `git` source pinned to a release tag and commit in place

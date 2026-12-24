@@ -1,2 +1,0 @@
-### Fixed
-- The Drive's full file list (`/api/files`) on a big library (around 100,000 files) is written straight into the reply instead of one JSON value per file, so each request takes far less memory (card 364, slice 3). The reply is byte for byte the same. Two people asking at once now build the list one after the other instead of side by side, and kept lists older than a few seconds are let go at once instead of waiting for 256 of them.
