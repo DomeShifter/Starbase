@@ -3584,6 +3584,8 @@ impl Store {
         // the old file or the whole new one, never an empty or half-written name.
         let written = out.write_all(data).and_then(|()| out.sync_all());
         drop(out);
+        #[cfg(test)]
+        crate::nothing_lost_tests::about_to_replace(path);
         let result = written.and_then(|()| fs::rename(&tmp, path));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);

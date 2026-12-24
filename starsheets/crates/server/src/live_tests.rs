@@ -389,6 +389,25 @@ fn changes_made_outside_starsheets_are_never_overwritten() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Card 505: the outside change lands in the instant the room saves, after its check.
+#[test]
+fn a_room_save_never_covers_a_change_from_outside_in_its_last_instant() {
+    let (app, file, dir) = app();
+    let mut a = join(&app, &file, "a");
+    let at = app.store.full("t.csv");
+    let ran = crate::nothing_lost_tests::theirs_in_the_gap(&at);
+    edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "ours"}));
+    take_applied(&mut a);
+    app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
+    wait_until(|| ran.load(std::sync::atomic::Ordering::SeqCst));
+    let copy = || {
+        std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains("Starbase Sheets copy"))
+    };
+    wait_until(|| copy().is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)));
+    crate::nothing_lost_tests::assert_theirs_stands(&at, &ran);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The safety copy can't be written (read-only folder, full disk): the edits stay open in
 /// the tab, nothing is reloaded over them, no empty copy is left, and it says so (card 315).
 #[test]
