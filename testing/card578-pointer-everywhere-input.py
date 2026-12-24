@@ -1,9 +1,10 @@
 """Card 578 in a real browser, on plain http: an arrow over the controls of every app, and words that are meant to
 be copied (backup codes, a file's details, people's names, what went wrong, a card somebody may only look at) are
 marked with the mouse, copied with Ctrl+C and read back by pasting them into a box. Ctrl+X on a comment's words in
-Slides copies them and leaves the chosen shape where it is.
+Slides copies them and leaves the chosen shape where it is. In Sheets a link's address copied from its card brings no
+formatted copy of the cell behind it.
   starbase-browser-kit run JOB testing/card578-pointer-everywhere-input.py     (SBK_BROWSER=firefox for the other browser)
-  --only codes,details,people,share,error,viewer,board,slides,apps   runs only those parts
+  --only codes,details,people,share,error,viewer,board,slides,sheets,apps   runs only those parts
 Exit 3 = INVALID: the script could not look, which is neither a pass nor a fault in the product."""
 import base64, hashlib, hmac, json, os, re, socket, struct, sys, time
 from starbase_browser import session, _login
@@ -85,16 +86,18 @@ class P:
         s.zz(.5); return r["ok"]
     def copied(s, at, marker, key="c", to=None):
         """Marks the line of words at `at` (a triple click, or a drag to `to`), presses Ctrl+C (or `key`) and reads the clipboard by pasting it into a
-        plain box in a tab of its own. The box puts `marker` there first: an old copy can't pass for a new one."""
+        plain box in a tab of its own (`html`: the formatted copy that came with it). No `at`: nothing is marked. The box puts `marker` there first: an old copy can't pass for a new one."""
         box = getattr(s, "box", None)
         if box is None:
-            box = s.box = s.pg.context.new_page(); box.set_content("<textarea id=t></textarea>")
+            box = s.box = s.pg.context.new_page(); box.set_content("<textarea id=t></textarea><script>addEventListener('paste', e => { window.html = e.clipboardData.getData('text/html') })</script>")
         def put(v): box.bring_to_front(); box.click("#t"); box.fill("#t", v)
         put(marker); box.keyboard.press("Control+a"); box.keyboard.press("Control+c")
         put(""); box.keyboard.press("Control+v"); seen = box.input_value("#t")
         if seen != marker: invalid(f"the clipboard can't be read in this browser: {seen!r}")
-        s.pg.bring_to_front(); s.zz(.2); s.mark(at, to); s.pg.keyboard.press("Control+" + key); s.zz(.5)
-        put(""); box.keyboard.press("Control+v"); got = box.input_value("#t"); s.pg.bring_to_front(); s.zz(.2)
+        s.pg.bring_to_front(); s.zz(.2)
+        if at: s.mark(at, to)
+        s.pg.keyboard.press("Control+" + key); s.zz(.5)
+        put(""); box.keyboard.press("Control+v"); got = box.input_value("#t"); s.html = box.evaluate("window.html"); s.pg.bring_to_front(); s.zz(.2)
         return "" if got == marker else got
     def words(s, box, fits, what, step=(26, 8)):
         """Looks in `box` for words with a text cursor and copies each until one `fits`; every copied text.
@@ -259,6 +262,21 @@ def slides(p, id):
     want("Slides, the comments closed with their words marked: Ctrl+X cuts the shape", shapes() == n - 1, (n, shapes()))
 
 
+def sheets(p, id):
+    """A cell with a link is chosen and its card shows the address. The cell's own copy has a formatted form too; marked
+    words must not leave that beside them, or an e-mail, a document or a sheet pastes the cell instead of the words."""
+    url = "https://example.com/pointer"; p.open(f"/?file={id}&test")
+    p.run("cell.set", cell="A1", input=f'=HYPERLINK("{url}","Price list")'); p.run("selection.set", cell="B2"); p.run("selection.set", cell="A1"); p.zz(1)
+    if (p.state().get("linkCard") or {}).get("url") != url: p.shot("sheets"); invalid(f"no card for the link: {p.state().get('linkCard')}")
+    got = p.copied(None, f"marker-{STAMP}-cell")
+    if got.strip() != "Price list" or "Price list" not in p.html: invalid(f"the cell itself was not copied with its formatting: {got!r} {p.html[:200]!r}")
+    at = next(((x, y) for y in range(150, 420, 4) for x in (100, 140, 180) if p.cur(x, y) == "text"), None); p.shot("sheets")
+    if not at: invalid("the address is not on the card, see the picture sheets")
+    got = p.copied((at[0], at[1] + 4), f"marker-{STAMP}-url")
+    want("Sheets, a link's address marked on its card: really copied", got.strip() == url, repr(got))
+    want("Sheets, a link's address marked on its card: no copy of the cell comes with it", "Price list" not in p.html, repr(p.html[:200]))
+
+
 def viewer(s, id, who, password):
     """A Kanban card somebody may only look at: its title."""
     r = s.ctx.request.post(f"{s.base}/api/files/{id}/sharing", headers=J, data=json.dumps({"people": {who: "view"}}))
@@ -295,6 +313,7 @@ with session(headless=True) as s:
         if part("viewer"): viewer(s, made["board"], two[0], password)
         if part("details"): details(s, p)
         if part("slides"): slides(p, made["slides"])
+        if part("sheets"): sheets(p, made["sheet"])
         if part("share"): share(s, p, two)
         if part("error"): error(s, p)
         if part("people"): people(s, two)
