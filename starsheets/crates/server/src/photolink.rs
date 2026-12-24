@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use crate::members::Role;
 use crate::photos;
+pub(crate) use crate::photos::shared_albums::Lists as AlbumLists;
 use crate::store::Store;
 
 /// A file moved or got another name: its row in the photo index follows. Called under the store lock.
@@ -43,9 +44,21 @@ pub(crate) fn is_locked(store: &Store, id: &str) -> bool {
     photos::locked::is_locked(store, id)
 }
 
-/// After `username`'s account is removed: off every album's member list, and their own albums go.
-pub(crate) fn forget_person(store: &Store, username: &str) {
-    photos::shared_albums::forget_person(store, username);
+/// The album files of `people` that change when `username` is on no member list any more, read
+/// but not saved: for [`save_album_lists`]. One that can't be read is an error.
+pub(crate) fn album_lists_without(store: &Store, people: &[String], username: &str) -> std::io::Result<AlbumLists> {
+    photos::shared_albums::lists_without(store, people, username)
+}
+
+/// Saves what [`album_lists_without`] worked out.
+pub(crate) fn save_album_lists(store: &Store, lists: AlbumLists) -> std::io::Result<()> {
+    photos::shared_albums::save_lists(store, lists)
+}
+
+/// After `username`'s account is removed: their own albums go, and nothing in other people's
+/// albums names them.
+pub(crate) fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
+    photos::shared_albums::forget_person(store, username)
 }
 
 /// The name of album `key` ("owner/id") and `me`'s role in it, through the member list only.

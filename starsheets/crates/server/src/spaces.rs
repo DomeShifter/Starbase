@@ -125,6 +125,8 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
     let users: Vec<User> = crate::auth::accounts(&all).iter().map(crate::auth::to_user).collect();
     let owner = users.iter().find(|u| u.owner).map(|u| u.username.as_str()).unwrap_or_default();
     let them = users.iter().find(|u| u.username == username && !u.owner).ok_or("That person can't be removed.")?;
+    let others: Vec<String> = users.iter().map(|u| u.username.clone()).filter(|u| u != username).collect();
+    let albums = crate::photolink::album_lists_without(store, &others, username).map_err(|e| e.to_string())?;
     // Shared drives first (card 303 D13): the name is retired before anything else, so a
     // retired.json that can't be written stops the removal with the account still there.
     crate::drives::retire_name(store, username, owner).map_err(|e| e.to_string())?;
@@ -132,6 +134,13 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
     // Card 303 1b: a later step that fails says the drive memberships are already gone.
     let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
     crate::notes::hand_over(store, username, &them.name, owner).map_err(after)?;
+    // Card 512: off the shared albums while the account is still there. If that can't be saved the
+    // account stays, so removing it can be tried again, and no later account with this name is on them.
+    crate::photolink::save_album_lists(store, albums).map_err(|e| {
+        eprintln!("account {username:?} not removed: a shared album's member list can't be saved: {e}");
+        after("Not every shared album they are in could be saved, so the account is still there. Try again.".to_string())
+    })?;
+    let after = |e: String| format!("{e} Their shared drive and shared album memberships were already removed.");
     crate::auth::remove_from(store, all, username).map_err(after)?;
     retire_to(store, username, owner).map_err(|e| {
         eprintln!("account {username:?} removed, but not all they had is put away: {e}");
@@ -148,7 +157,7 @@ fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<St
     // folder must not wait here for a new account with this name. The first error is returned.
     let shares = twice(|| sharing::forget_person(store, username));
     crate::commenting::forget_person(store, username);
-    crate::photolink::forget_person(store, username);
+    let albums = twice(|| crate::photolink::forget_person(store, username));
     {
         // Under the person's lock, so a save already under way can't bring the file back.
         let path = prefs_path(store, username);
@@ -159,7 +168,7 @@ fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<St
     }
     crate::words::forget(store, username);
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
-        return shares.map(|()| None);
+        return shares.and(albums).map(|()| None);
     }
     // Ids first, so the files and folders keep theirs (versions, and shares they gave, stay).
     store.synced_index()?;
@@ -176,7 +185,7 @@ fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<St
     let before = bins.len();
     bins.retain(|k, _| !k.starts_with(&format!("{username}/")));
     let bins = if bins.len() != before { store.save_json(&bin_index, &Value::Object(bins)) } else { Ok(()) };
-    shares.and(ids).and(bins).map(|()| Some(to))
+    shares.and(albums).and(ids).and(bins).map(|()| Some(to))
 }
 
 fn free_name(store: &Store, space: &str, name: &str, is_dir: bool) -> io::Result<String> {

@@ -275,6 +275,9 @@ async fn stop_sharing_with_everyone_means_everyone_on_the_list_now() {
     let r = c.post(&c.ann, &c.file_sharing(), body).await;
     assert_eq!((r.status, usernames(&r.json)), (200, vec!["ann".to_string()]), "{}", r.json);
     assert!(matches!(c.get(&c.eve, &c.file_sharing()).await.status, 403 | 404), "eve");
+    let log = c.get(&c.ann, &format!("/api/files/{}/activity", c.file)).await;
+    let log = log.json["activity"].as_array().unwrap().clone();
+    assert!(log.iter().any(|e| e["kind"] == "unshared" && e["detail"] == "everyone"), "{log:?}");
     // The folder has its own list: Bob still has it through there, and nobody was dropped from it.
     assert_eq!(usernames(&c.get(&c.ann, &c.folder_sharing()).await.json), ["ann", "bob", "cat", "dan"]);
     // A folder the same way, by somebody who may share it but doesn't own it.

@@ -157,7 +157,10 @@ impl Home {
                 }
             }
             ShareAct::PublicOff => self.panel.confirm_public = Some(item.clone()),
-            ShareAct::StopAll => self.panel.confirm_stop = Some(item.clone()),
+            ShareAct::StopAll => {
+                self.panel.confirm_stop = Some(item.clone());
+                self.reload_access(ctx); // the question names who is on it now (card 471)
+            }
             ShareAct::Role(u, _) | ShareAct::Remove(u) => {
                 let Some((body, back)) = change_bodies(share, &act) else { return };
                 let who = self.person(u);
@@ -468,7 +471,12 @@ impl Home {
             self.panel.confirm_stop = None;
             return;
         };
-        let line = format!("{} will lose access to \"{}\". You can share it again later.", self.sharing_names(&share), name);
+        let who = self.sharing_names(&share);
+        let line = if who.is_empty() {
+            format!("Nobody else has access to \"{name}\" now.")
+        } else {
+            format!("{who} will lose access to \"{name}\". You can share it again later.")
+        };
         match house::confirm(ctx, "sharing:confirm", "Stop sharing?", &line, "Stop sharing") {
             starbase_design::ui::Confirm::Open => {}
             starbase_design::ui::Confirm::Cancel => self.panel.confirm_stop = None,

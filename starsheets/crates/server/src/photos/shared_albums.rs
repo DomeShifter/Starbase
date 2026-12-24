@@ -18,7 +18,9 @@
 //! - `POST albums/OWNER/ID/ACT`: `star` `{"files", "on"}` (anyone in it: my own star);
 //!   `add` `{"files"}` (Editor: only pictures I may see myself, never locked ones), `remove`
 //!   `{"files"}` (Editor: the files stay); `rename` `{"name"}`, `delete`, `members`
-//!   `{"members": [[username, role]]}` (the whole list, accounts on this server only) and
+//!   `{"people": {username: role | "remove"}, "link"}` (only who is named changes, accounts on this
+//!   server only; `link`, the owner's, is saved with them or not at all; or the older whole list
+//!   `{"members": [[username, role]]}`) and
 //!   `settings` `{"show_places", "show_names", "link"}` (Manager). `link` on: anyone signed in to
 //!   this server who has the album's address opens it as a Viewer (Drive's "anyone with the link").
 
@@ -369,6 +371,10 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 let (list, gone) = new_members(a, &owner, role, me.username == owner, &all[at], &b)?;
                 all[at]["members"] = json!(list);
                 skipped = gone;
+                // Card 550: the Share window's link goes with its people: one save, or none.
+                if let Some(on) = b["link"].as_bool() {
+                    set_link(&mut all[at], role, me.username == owner, on)?;
+                }
                 // Card 355 S7: only people who were NOT members and now are get a notice (never the
                 // owner or the saver: both are always in the list already); a role change, a removal
                 // and an Undo (quiet) tell nobody.
@@ -380,11 +386,8 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 }
             }
             "settings" => {
-                // "Anyone signed in with the link" is General access (Viewer): the shared rule decides.
                 if let Some(on) = b["link"].as_bool() {
-                    let now = (all[at]["link"].as_bool() == Some(true)).then_some(starbase_design::Role::Viewer);
-                    starbase_design::share_rule::may_set_general(role.shared(), now, on.then_some(starbase_design::Role::Viewer)).map_err(|e| error(403, e))?;
-                    all[at]["link"] = json!(on);
+                    set_link(&mut all[at], role, me.username == owner, on)?;
                 }
                 for k in ["show_places", "show_names"] {
                     if let Some(on) = b[k].as_bool() {
@@ -457,29 +460,75 @@ pub(super) async fn details(app: &Shared, me: Option<auth::User>, album: String,
     }
 }
 
-/// After `username`'s account is removed: off every album's member list (and no longer the one
-/// who added a picture), and their own albums go, so a new account with that name starts empty.
-pub fn forget_person(a: &crate::store::Store, username: &str) {
-    let _ = std::fs::remove_file(albums::path_for(a, username));
-    for u in auth::users(a) {
-        let path = albums::path_for(a, &u.username);
-        let mut all = a.load_json(&path);
+/// Album files as they are to be saved: (file, its whole content).
+pub type Lists = Vec<(std::path::PathBuf, serde_json::Map<String, Value>)>;
+
+/// Every album of `people` put through `change` (true = it changed): the files that differ, not
+/// saved yet. A file that can't be read is an error, never "no albums" (card 512).
+fn edited(store: &crate::store::Store, people: &[String], change: impl Fn(&mut Value) -> bool) -> std::io::Result<Lists> {
+    let mut out = Vec::new();
+    for who in people {
+        let path = albums::path_for(store, who);
+        let mut all = crate::spaces::try_json_strict(store, &path)?;
         let Some(Value::Array(list)) = all.get_mut("albums") else { continue };
-        let mut changed = false;
-        for al in list.iter_mut() {
-            if let Some(Value::Array(m)) = al.get_mut("members") {
-                let before = m.len();
-                m.retain(|x| x[0].as_str() != Some(username));
-                changed |= m.len() != before;
-            }
-            if let Some(Value::Object(m)) = al.get_mut("added") {
-                let before = m.len();
-                m.retain(|_, w| w.as_str() != Some(username));
-                changed |= m.len() != before;
-            }
-        }
+        let changed = list.iter_mut().fold(false, |any, al| change(al) || any);
         if changed {
-            let _ = a.save_json(&path, &Value::Object(all));
+            out.push((path, all));
         }
     }
+    Ok(out)
+}
+
+fn drop_member(al: &mut Value, username: &str) -> bool {
+    let Some(Value::Array(m)) = al.get_mut("members") else { return false };
+    let before = m.len();
+    m.retain(|x| x[0].as_str() != Some(username));
+    m.len() != before
+}
+
+fn drop_adder(al: &mut Value, username: &str) -> bool {
+    let Some(Value::Object(m)) = al.get_mut("added") else { return false };
+    let before = m.len();
+    m.retain(|_, w| w.as_str() != Some(username));
+    m.len() != before
+}
+
+/// `people`'s album files without `username` on any member list, for [`save_lists`]. Before an
+/// account is removed (card 512): who added a picture stays until the account is really gone.
+pub fn lists_without(store: &crate::store::Store, people: &[String], username: &str) -> std::io::Result<Lists> {
+    edited(store, people, |al| drop_member(al, username))
+}
+
+/// Saves every one of `lists`; one that fails doesn't stop the others, the first error is returned.
+pub fn save_lists(store: &crate::store::Store, lists: Lists) -> std::io::Result<()> {
+    lists.into_iter().map(|(path, all)| store.save_json(&path, &Value::Object(all))).fold(Ok(()), |a, b| a.and(b))
+}
+
+/// After `username`'s account is removed: off every album's member list (and no longer the one
+/// who added a picture), and their own albums go, so a new account with that name starts empty.
+pub fn forget_person(a: &crate::store::Store, username: &str) -> std::io::Result<()> {
+    let own = match std::fs::remove_file(albums::path_for(a, username)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    };
+    let people: Vec<String> = auth::users(a).into_iter().map(|u| u.username).collect();
+    let others = edited(a, &people, |al| drop_member(al, username) | drop_adder(al, username)).and_then(|lists| save_lists(a, lists));
+    own.and(others)
+}
+
+/// Turns the album's link on or off: its owner's own switch. The value it already has changes
+/// nothing and is never refused.
+fn set_link(al: &mut Value, you: Role, mine: bool, on: bool) -> Result<(), Response<Body>> {
+    let was = al["link"].as_bool() == Some(true);
+    if was == on {
+        return Ok(());
+    }
+    if !mine {
+        return Err(error(403, "Only the album's owner can change its link."));
+    }
+    // "Anyone signed in with the link" is General access (Viewer): the shared rule decides.
+    let role = |on: bool| on.then_some(starbase_design::Role::Viewer);
+    starbase_design::share_rule::may_set_general(you.shared(), role(was), role(on)).map_err(|e| error(403, e))?;
+    al["link"] = json!(on);
+    Ok(())
 }

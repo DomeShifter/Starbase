@@ -81,3 +81,13 @@ async fn an_account_whose_album_lists_cant_be_saved_stays_and_can_be_removed_aga
     let al = albums::load_for(&app, "ann").remove(0);
     assert_eq!((&al["members"], &al["added"]), (&json!([["cat", "editor"]]), &json!({})));
 }
+
+/// The account is gone, but its own albums' file couldn't go: that is said.
+#[tokio::test]
+async fn an_account_whose_own_albums_cant_go_is_said_to_be_unfinished() {
+    let (app, _) = world("album-own");
+    std::fs::create_dir_all(albums::path_for(&app.store, "bob").join("x")).unwrap();
+    let r = send(&app, "DELETE", "/api/users?username=bob", Some("boss"), &[], "").await;
+    assert!(r.status == 400 && r.json["error"].as_str().unwrap().contains("may not all be put away"), "{}", r.json);
+    assert!(!auth::users(&app.store).iter().any(|u| u.username == "bob"));
+}

@@ -123,7 +123,10 @@ fn panel_question_gone_stop_sharing_when_the_file_is_deleted_and_another_opened(
     // Control: asked for Menu.txt itself, Yes goes to Menu.txt with its own people.
     press(&mut d, "sharing:stop:b1");
     press(&mut d, STOP);
-    assert_eq!(sent(&s), [("api/files/b1/sharing".into(), json!({"people": {"cleo": "remove"}, "link": "none", "public": {"on": false}}))]);
+    assert_eq!(
+        sent(&s),
+        [("api/files/b1/sharing".into(), json!({"people": {"cleo": "remove"}, "everyone": "remove", "link": "none", "public": {"on": false}}))]
+    );
 }
 
 #[test]
