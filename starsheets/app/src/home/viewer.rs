@@ -68,6 +68,86 @@ pub(super) struct Viewer {
     pub cant_play: Option<String>,
     /// Getting a playable copy of that video from the server (`video::Preparer`).
     pub prep: Option<super::video::Preparer>,
+    /// The id of the picture open now; None after a step, until [`Self::mark`] (card 561).
+    here: Option<String>,
+    /// The id of the picture drawn last (a film's player is on the page only from then on).
+    drawn: Option<String>,
+    /// Keys that came after a click in the same frame: their turn is the next frame, after the click's.
+    later: Vec<(Modifiers, Key)>,
+}
+
+/// What a key does in the viewer.
+#[derive(Clone, Copy)]
+enum Does {
+    Act(super::photos::Act),
+    Raw,
+    Undo,
+    Escape,
+    Step(i32),
+    Space,
+    Zoom(f32),
+    Fit,
+    Info,
+    Edit,
+    First,
+    Last,
+}
+
+/// What key `k` does; None: not one of the viewer's (the albums' keys only `in_library`).
+fn key_does(m: Modifiers, k: Key, in_library: bool) -> Option<Does> {
+    use super::photos::Act;
+    if m.matches_logically(Modifiers::COMMAND) {
+        return (k == Key::Z).then_some(Does::Undo);
+    }
+    if !m.matches_logically(Modifiers::NONE) {
+        return None;
+    }
+    Some(match k {
+        Key::L if !in_library => return None,
+        Key::L if m.shift => Does::Act(Act::Remove),
+        Key::L => Does::Act(Act::AddTo),
+        Key::F => Does::Act(Act::Favourite),
+        Key::R if m.alt => Does::Raw,
+        Key::R if m.shift => Does::Act(Act::RotateLeft),
+        Key::R => Does::Act(Act::RotateRight),
+        Key::Delete => Does::Act(Act::Delete),
+        Key::Escape => Does::Escape,
+        Key::ArrowRight | Key::PageDown => Does::Step(1),
+        Key::ArrowLeft | Key::PageUp => Does::Step(-1),
+        Key::Space => Does::Space,
+        Key::Plus | Key::Equals => Does::Zoom(1.5),
+        Key::Minus => Does::Zoom(1.0 / 1.5),
+        Key::Num0 => Does::Fit,
+        Key::I => Does::Info,
+        Key::E => Does::Edit,
+        Key::Home => Does::First,
+        Key::End => Does::Last,
+        _ => return None,
+    })
+}
+
+/// Takes the viewer's keys out of `events`, in the order they were pressed: first the ones left from
+/// the last frame (`later`), then this frame's. The ones after a click go into `later`: a button
+/// acts while the viewer is drawn, so they wait until it has. A key held down counts once a frame.
+fn take_keys(later: &mut Vec<(Modifiers, Key)>, events: &mut Vec<egui::Event>, in_library: bool) -> Vec<(Modifiers, Key)> {
+    let mut now = std::mem::take(later);
+    let mut clicked = false;
+    events.retain(|e| match e {
+        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => {
+            clicked = true;
+            true
+        }
+        egui::Event::Key { key, modifiers, pressed: true, repeat, .. } if key_does(*modifiers, *key, in_library).is_some() => {
+            let held = *repeat && now.iter().chain(later.iter()).any(|x| x.1 == *key);
+            if !held {
+                let list = if clicked { &mut *later } else { &mut now };
+                list.push((*modifiers, *key));
+            }
+            false
+        }
+        _ => true,
+    });
+    now
 }
 
 /// A fresh order: 0..n, or shuffled from `seed` with `first` first.
@@ -130,6 +210,9 @@ impl Viewer {
             showing: "none",
             cant_play: None,
             prep: None,
+            here: None,
+            drawn: None,
+            later: Vec::new(),
         }
     }
 
@@ -148,6 +231,35 @@ impl Viewer {
         }
     }
 
+    /// Remembers which picture is open, for [`Self::follow`].
+    fn mark(&mut self, pics: &[super::photos::Pic]) {
+        let now = pics.get(self.index()).map(|p| &p.id);
+        if self.here.as_ref() != now {
+            self.here = now.cloned();
+        }
+    }
+
+    /// The list may have changed since the last look: stay on the open picture, wherever it is now.
+    /// True when it is no longer listed; the one in its place is open then (card 561).
+    fn follow(&mut self, pics: &[super::photos::Pic]) -> bool {
+        let mut gone = false;
+        if let Some(id) = self.here.as_ref().filter(|id| pics.get(self.index()).is_none_or(|p| p.id != **id)) {
+            match pics.iter().position(|p| p.id == *id) {
+                Some(i) => {
+                    if self.order.len() != pics.len() {
+                        self.order = order(pics.len(), false, i, 0);
+                        self.shuffle = false;
+                    }
+                    self.pos = self.order.iter().position(|&x| x == i).unwrap_or(0);
+                }
+                None => gone = true,
+            }
+        }
+        self.fit_list(pics.len());
+        self.mark(pics);
+        gone
+    }
+
     /// `by` pictures on (or back), going round at the ends.
     pub fn step(&mut self, by: i32) {
         let n = self.order.len() as i64;
@@ -155,6 +267,7 @@ impl Viewer {
             return;
         }
         self.pos = (self.pos as i64 + by as i64).rem_euclid(n) as usize;
+        self.here = None;
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.raw = false;
@@ -313,6 +426,13 @@ pub(super) fn typing(ctx: &egui::Context, busy: bool, editing: bool) -> bool {
     busy || editing || ctx.memory(|m| m.focused().is_some()) || starbase_design::typing::is_typing(ctx)
 }
 
+/// The open picture is an animated GIF or WebP: it plays in the browser over the picture; Edit would flatten it.
+fn is_moving(pm: &PhotoMode, v: &Viewer, ctx: &egui::Context) -> bool {
+    pm.pics
+        .get(v.index())
+        .is_some_and(|p| !p.is_video() && super::animated::may_move(&p.name, &p.media) && super::animated::moves(&p.id, ctx) == Some(true))
+}
+
 pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bool {
     if pm.viewer.is_none() || pm.pics.is_empty() {
         pm.viewer = None;
@@ -321,12 +441,18 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         return false;
     }
     if pm.editor.is_some() {
+        if let Some(v) = &mut pm.viewer {
+            v.later.clear();
+        }
         super::video::hide();
         super::photo_edit::ui(pm, ctx, store);
         return true;
     }
     let Some(mut v) = pm.viewer.take() else { return false };
-    v.fit_list(pm.pics.len());
+    let gone = v.follow(&pm.pics);
+    if gone {
+        (v.menu, v.with, v.drag) = (false, false, 0.0);
+    }
     if !v.info_restored {
         v.info_restored = true;
         v.info = house::side_state(ctx, INFO_PANEL).open;
@@ -334,12 +460,6 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let now = ctx.input(|i| i.time);
     let mut open = true;
     let mut edit = false;
-    // An animated GIF or WebP plays in the browser over the picture; Edit would flatten it.
-    let moving = pm
-        .pics
-        .get(v.index())
-        .is_some_and(|p| !p.is_video() && super::animated::may_move(&p.name, &p.media) && super::animated::moves(&p.id, ctx) == Some(true));
-    let film_open = pm.pics.get(v.index()).is_some_and(|p| p.is_video());
     let mut shown_moving = false;
     let mut menu_at: Option<Rect> = None;
     // The open album's Share dialog, asked for from the bar.
@@ -347,91 +467,96 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let mut goto: Option<super::photos::albums::Card> = None;
     // A person clicked in the Info panel (Some(None): "unnamed faces", the People page).
     let mut person: Option<Option<super::photos::albums::Card>> = None;
-    // What the person asked for on this picture (keys or buttons): L add to album, Shift-L out of
-    // the open album, F favourite, Delete move to bin. Run after drawing, on the picture shown.
+    // What the person asked for with the buttons: run after drawing, on the picture shown.
     let mut acts: Vec<super::photos::Act> = Vec::new();
     // The Info panel's small map clicked: the Places map at that spot.
     let mut place: Option<(f64, f64)> = None;
-    let mut toggle_raw = false;
     // Not while an album picker or a text box has the keys (typing "l" in its search box).
     let typing = typing(ctx, pm.pick_busy(), v.info && pm.info_edit.is_some());
-    // Keys first, so nothing behind the viewer gets them.
-    if !typing {
-        ctx.input_mut(|i| {
-            use super::photos::Act;
-            if pm.in_library() && i.consume_key(Modifiers::SHIFT, Key::L) {
-                acts.push(Act::Remove);
-            }
-            if pm.in_library() && i.consume_key(Modifiers::NONE, Key::L) {
-                acts.push(Act::AddTo);
-            }
-            if i.consume_key(Modifiers::NONE, Key::F) {
-                acts.push(Act::Favourite);
-            }
-            if i.consume_key(Modifiers::ALT, Key::R) {
-                toggle_raw = true;
-            }
-            if i.consume_key(Modifiers::SHIFT, Key::R) {
-                acts.push(Act::RotateLeft);
-            }
-            if i.consume_key(Modifiers::NONE, Key::R) {
-                acts.push(Act::RotateRight);
-            }
-            if i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::SHIFT, Key::Delete) {
-                acts.push(Act::Delete);
-            }
-            if i.consume_key(Modifiers::COMMAND, Key::Z) {
-                pm.out.push(super::photos::Out::Undo);
-            }
-        });
+    // Keys first, so nothing behind the viewer gets them: one after the other, each on the picture
+    // open at that moment (card 561: Delete and then Right in one frame binned the next one).
+    let mut keys = Vec::new();
+    if typing {
+        v.later.clear();
+    } else {
+        let in_library = pm.in_library();
+        keys = ctx.input_mut(|i| take_keys(&mut v.later, &mut i.events, in_library));
     }
-    ctx.input_mut(|i| {
-        if typing {
-            return;
+    let mut keys = keys.into_iter();
+    // The picture they were for has left the list: nothing is done to the one in its place.
+    let mut lost = gone;
+    while let Some((m, k)) = keys.next() {
+        // Closed, in the editor or in an album picker: the rest was not for a picture in the viewer.
+        if !open || edit || pm.pick_busy() || pm.pics.is_empty() {
+            break;
         }
-        if i.consume_key(Modifiers::NONE, Key::Escape) {
-            open = v.escape();
-        }
-        if i.consume_key(Modifiers::NONE, Key::ArrowRight) || i.consume_key(Modifiers::NONE, Key::PageDown) {
-            v.step(1);
-            v.next_at = now + v.every;
-        }
-        if i.consume_key(Modifiers::NONE, Key::ArrowLeft) || i.consume_key(Modifiers::NONE, Key::PageUp) {
-            v.step(-1);
-            v.next_at = now + v.every;
-        }
-        if i.consume_key(Modifiers::NONE, Key::Space) {
-            if film_open {
-                // A film: Space plays or pauses it, like on YouTube; no slideshow strip.
-                super::video::toggle_play();
-            } else {
-                v.play_pause(now);
+        match key_does(m, k, pm.in_library()) {
+            Some(Does::Act(_) | Does::Raw | Does::Edit) if lost => {}
+            Some(Does::Act(act)) => {
+                if let Some(id) = v.here.clone() {
+                    pm.act(ctx, store, act, vec![id], None);
+                    // A picture binned or taken out of the album: the next one takes its place.
+                    v.follow(&pm.pics);
+                }
             }
+            Some(Does::Raw) => {
+                if pm.pics.get(v.index()).is_some_and(|p| !p.stack.is_empty()) {
+                    v.raw = !v.raw;
+                }
+            }
+            Some(Does::Undo) => pm.out.push(super::photos::Out::Undo),
+            Some(Does::Escape) => open = v.escape(),
+            Some(Does::Step(by)) => {
+                v.step(by);
+                v.next_at = now + v.every;
+                lost = false;
+            }
+            Some(Does::Space) => {
+                if !pm.pics.get(v.index()).is_some_and(|p| p.is_video()) {
+                    v.play_pause(now);
+                } else if v.here == v.drawn {
+                    // A film: Space plays or pauses it, like on YouTube; no slideshow strip.
+                    super::video::toggle_play();
+                } else {
+                    // Its player only comes with this frame: Space and what follows wait for it.
+                    let after = std::mem::take(&mut v.later);
+                    v.later = std::iter::once((m, k)).chain(keys.by_ref()).chain(after).collect();
+                }
+            }
+            Some(Does::Zoom(by)) => v.zoom_by(by),
+            Some(Does::Fit) => {
+                v.zoom = 1.0;
+                v.pan = Vec2::ZERO;
+            }
+            Some(Does::Info) => v.info = !v.info,
+            Some(Does::Edit) => edit = pm.guest().is_none() && !is_moving(pm, &v, ctx),
+            Some(Does::First) => {
+                v.pos = 0;
+                lost = false;
+            }
+            Some(Does::Last) => {
+                v.pos = v.order.len() - 1;
+                lost = false;
+            }
+            None => {}
         }
-        if i.consume_key(Modifiers::NONE, Key::Plus) || i.consume_key(Modifiers::NONE, Key::Equals) {
-            v.zoom_by(1.5);
-        }
-        if i.consume_key(Modifiers::NONE, Key::Minus) {
-            v.zoom_by(1.0 / 1.5);
-        }
-        if i.consume_key(Modifiers::NONE, Key::Num0) {
-            v.zoom = 1.0;
-            v.pan = Vec2::ZERO;
-        }
-        if i.consume_key(Modifiers::NONE, Key::I) {
-            v.info = !v.info;
-        }
-        if i.consume_key(Modifiers::NONE, Key::E) && pm.guest().is_none() && !moving {
-            edit = true;
-        }
-        if i.consume_key(Modifiers::NONE, Key::Home) {
-            v.pos = 0;
-        }
-        if i.consume_key(Modifiers::NONE, Key::End) {
-            v.pos = v.order.len() - 1;
-        }
-    });
-    if v.tick(now) {
+        v.mark(&pm.pics);
+    }
+    if pm.pics.is_empty() {
+        // The only picture went to the bin.
+        super::video::hide();
+        return false;
+    }
+    if edit {
+        v.later.clear();
+    }
+    if !v.later.is_empty() {
+        ctx.request_repaint();
+    }
+    let moving = is_moving(pm, &v, ctx);
+    // Not in a frame with a click, a waiting key or Edit: those are for the picture shown until now.
+    let clicked = ctx.input(|i| i.pointer.primary_released());
+    if !clicked && !edit && v.later.is_empty() && v.tick(now) {
         ctx.request_repaint();
     }
     if v.playing {
@@ -439,9 +564,8 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     }
     let screen = ctx.content_rect();
     let i = v.index();
-    if toggle_raw && pm.pics.get(i).is_some_and(|p| !p.stack.is_empty()) {
-        v.raw = !v.raw;
-    }
+    let shown = pm.pics.get(i).map(|p| p.id.clone());
+    v.drawn.clone_from(&shown);
     // Ask for this picture, then its neighbours (the slideshow's next first).
     pm.want(ctx, store, i, LARGE);
     let raw_file = pm.pics.get(i).and_then(|p| p.stack.first().cloned());
@@ -458,6 +582,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
     }
     egui::Area::new(egui::Id::unique("photo_viewer")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        if gone && clicked {
+            // The click was for a picture that has left the list: no button takes it.
+            ui.disable();
+        }
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, Color32::BLACK);
@@ -488,7 +616,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         if resp.drag_stopped() {
             let s = swipe(v.drag);
             v.drag = 0.0;
-            if s != 0 {
+            if s != 0 && !edit {
                 v.step(s);
                 v.next_at = now + v.every;
             }
@@ -898,7 +1026,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 if let Some(img) = crate::icons::icon(icon) {
                     img.paint_at(ui, Rect::from_center_size(r.center(), vec2(32.0, 32.0)));
                 }
-                if hit.clicked() {
+                if hit.clicked() && !edit {
                     v.step(by);
                     v.next_at = now + v.every;
                 }
@@ -906,13 +1034,14 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
     });
     crate::house::show_toast(ctx);
-    if open && let Some(id) = pm.pics.get(v.index()).map(|p| p.id.clone()) {
+    if open && let Some(id) = shown {
         for act in acts {
             pm.act(ctx, store, act, vec![id.clone()], None);
         }
-        // A picture binned or taken out of the album: the next one takes its place.
-        v.fit_list(pm.pics.len());
+        // As above: the next one takes its place.
+        v.follow(&pm.pics);
     }
+    v.mark(&pm.pics);
     if open {
         pm.viewer = Some(v);
         if edit {
