@@ -135,7 +135,9 @@ async fn a_folder_of_no_account_stays_and_accounts_coming_and_going_count_at_onc
 /// counted as the owner's, whose own pictures stay. Readable again: back.
 #[tokio::test]
 async fn an_unreadable_account_record_makes_nothing_mine() {
-    let app = app_with(store("own-548-unread", &["ada/Pics/mine.jpg", "Scans/old.jpg", "bob/b.jpg"]), &[("ada", "ada"), ("Scans", "ada"), ("bob", "bob")]).await;
+    let app =
+        app_with(store("own-548-unread", &["ada/Pics/mine.jpg", "Scans/old.jpg", "bob/b.jpg"]), &[("ada", "ada"), ("Scans", "ada"), ("bob", "bob")])
+            .await;
     assert_eq!(all(&app, Some("ada")).await, set(&["mine.jpg", "old.jpg"]), "control");
     let record = app.store.meta().join("retired.json");
     std::fs::write(&record, "{ broken").unwrap();
