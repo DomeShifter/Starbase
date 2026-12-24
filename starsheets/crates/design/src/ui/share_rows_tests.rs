@@ -322,7 +322,7 @@ fn a_name_that_is_cut_short_shows_its_username_too() {
     let long = "Maximiliana Alexandra Konstantinopolous-Featherstonehaugh of Lower";
     for w in [360.0, 1280.0] {
         let others = vec![person("max", &format!("{long} One"), None), person("max2", &format!("{long} Two"), None)];
-        let h = window(vec![james()], others, "", w, &Look::LIGHT);
+        let h = window(vec![james()], others, "max", w, &Look::LIGHT);
         let cut = w < 600.0;
         assert_eq!(h.query_by_label("(max)").is_some(), cut, "at {w}: a cut name needs its username, a whole one does not");
         assert_eq!(h.query_by_label("(max2)").is_some(), cut, "at {w}");
@@ -331,7 +331,7 @@ fn a_name_that_is_cut_short_shows_its_username_too() {
 
 #[test]
 fn a_name_equal_to_anothers_username_shows_the_username() {
-    let h = window(vec![james()], vec![person("eve", "ann", None), person("ann", "Ann Lee", None)], "", 1280.0, &Look::LIGHT);
+    let h = window(vec![james()], vec![person("eve", "ann", None), person("ann", "Ann Lee", None)], "ann", 1280.0, &Look::LIGHT);
     assert!(h.query_by_label("(eve)").is_some(), "'ann' is somebody else's username");
     assert_eq!(h.query_all_by_label_contains("(ann)").count(), 0, "the real Ann is not confused");
 }
@@ -339,7 +339,7 @@ fn a_name_equal_to_anothers_username_shows_the_username() {
 #[test]
 fn two_names_that_differ_only_by_unseen_marks_show_their_usernames() {
     let others = vec![person("jz", "James\u{200B}", None), person("an1", "Ann  Lee", None), person("an2", "Ann\u{00A0}Lee", None)];
-    let h = window(vec![james()], others, "", 1280.0, &Look::LIGHT);
+    let h = window(vec![james()], others, "e", 1280.0, &Look::LIGHT);
     for u in ["(james)", "(jz)", "(an1)", "(an2)"] {
         assert!(h.query_by_label(u).is_some(), "{u} is shown");
     }
@@ -361,7 +361,7 @@ fn remove_access_in_the_open_menu_marks_the_row_and_keep_takes_it_back() {
 
 #[test]
 fn the_share_window_keeps_a_unique_names_username_out() {
-    let h = window(vec![james()], vec![person("clara", "Clara", None)], "", 1280.0, &Look::LIGHT);
+    let h = window(vec![james()], vec![person("clara", "Clara", None)], "cla", 1280.0, &Look::LIGHT);
     assert!(h.query_by_label("Clara").is_some());
     assert_eq!(h.query_all_by_label_contains("(clara)").count(), 0, "only Settings > People always shows it");
 }
