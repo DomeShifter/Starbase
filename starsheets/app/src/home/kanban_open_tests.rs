@@ -6,6 +6,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 use super::kanban_model::{Board, Card, Column, merge::merge};
 use super::kanban_open::{CardAt, ColumnAct, ColumnEditor, Ids, Renaming, drop_card, follow_drag, own_ids, say};
+use super::kanban_save::{Commit, commit_card, place_open_card, undo_card};
 
 fn card(uid: u64, title: &str) -> Card {
     Card { uid, title: title.into(), ..Card::default() }
@@ -297,4 +298,65 @@ fn an_unread_note_stays_when_another_comes() {
         say(&mut note, line.into());
     }
     assert_eq!(note.as_deref(), Some("first\nsecond"));
+}
+
+/// The card window: (from, place, to) as opened, the newer board, then its next save.
+fn saved_after(base: &Board, mut newer: Board, at: (usize, Option<usize>, usize)) -> (Board, Option<String>) {
+    let open = at.1.map_or(card(0, "new"), |i| base.columns[at.0].cards[i].clone());
+    let placed = place_open_card(Some(base), &newer, (at.0, at.1, at.2, open.clone()), at.1.map(|_| &open));
+    commit_card(&mut newer, &mut placed.editor.unwrap());
+    (newer, placed.lost_column)
+}
+
+/// Somebody else moved the open card: the window's next save leaves it there. A column chosen in the
+/// window still counts, and is found by its name.
+#[test]
+fn an_open_card_stays_in_the_column_somebody_else_moved_it_to() {
+    let base = three();
+    let moved = || crossed(&base, |b| b.move_card((0, 1), (2, 0)));
+    let (b, lost) = saved_after(&base, moved(), (0, Some(1), 0));
+    assert_eq!((titles(&b), lost), (vec![vec!["one", "three", "mine"], vec!["four"], vec!["two"]], None));
+    let (b, lost) = saved_after(&base, moved(), (0, Some(1), 1));
+    assert_eq!((titles(&b), lost), (vec![vec!["one", "three", "mine"], vec!["four", "two"], vec![]], None), "her own choice counts");
+    // The chosen column has another number now.
+    let (b, lost) = saved_after(&base, crossed(&base, |b| b.columns.swap(1, 2)), (0, Some(1), 2));
+    assert_eq!((titles(&b)[1].clone(), lost), (vec!["two"], None));
+    // It has gone: the card stays in its own column, and the name is told.
+    let (b, lost) = saved_after(&base, crossed(&base, |b| drop(b.columns.remove(1))), (0, Some(1), 1));
+    assert_eq!((titles(&b), lost.as_deref()), (vec![vec!["one", "two", "three", "mine"], vec![]], Some("Doing")));
+}
+
+#[test]
+fn a_new_card_goes_to_the_column_it_was_started_in() {
+    let base = three();
+    let (b, lost) = saved_after(&base, crossed(&base, |b| drop(b.columns.remove(1))), (2, None, 2));
+    assert_eq!((titles(&b), lost), (vec![vec!["one", "two", "three", "mine"], vec!["new"]], None));
+    let (b, lost) = saved_after(&base, crossed(&base, |b| b.columns.swap(1, 2)), (2, None, 2));
+    assert_eq!((titles(&b)[1].clone(), lost), (vec!["new"], None));
+    // Renamed in its place, or two columns with one name and nothing changed: still the same column.
+    let (b, lost) = saved_after(&base, crossed(&base, |b| b.columns[2].name = "Finished".into()), (2, None, 2));
+    assert_eq!((titles(&b)[2].clone(), lost), (vec!["new"], None));
+    let twins = board(&[("A", &[]), ("A", &[])]);
+    let (b, lost) = saved_after(&twins, crossed(&twins, |b| b.columns[0].limit = Some(3)), (1, None, 1));
+    assert_eq!((titles(&b)[1].clone(), lost), (vec!["new"], None));
+    // Gone: the text is kept in a column that is there, and the name is told.
+    let (b, lost) = saved_after(&base, crossed(&base, |b| drop(b.columns.remove(2))), (2, None, 2));
+    assert_eq!((titles(&b)[1].clone(), lost.as_deref()), (vec!["four", "new"], Some("Done")));
+}
+
+/// A card from before ids gets one when the board is saved. The open window must not take it off
+/// again: the next save would give another, and to everybody else that is another card.
+#[test]
+fn an_open_card_from_before_ids_keeps_the_id_a_save_gave_it() {
+    let mut b = board(&[("To do", &[card(0, "old")])]);
+    let before = b.columns[0].cards[0].clone();
+    let mut window = (0, Some(0), 0, before.clone());
+    window.3.title = "first".into();
+    assert_eq!(commit_card(&mut b, &mut window), Commit::Saved);
+    b.columns[0].cards[0].uid = 5; // what a save does
+    window.3.title = "second".into();
+    assert_eq!(commit_card(&mut b, &mut window), Commit::Saved);
+    assert_eq!((b.columns[0].cards[0].uid, window.3.uid), (5, 5));
+    assert!(undo_card(&mut b, 5, Some(before)));
+    assert_eq!((b.columns[0].cards[0].uid, b.columns[0].cards[0].title.as_str()), (5, "old"));
 }

@@ -246,6 +246,8 @@ pub(super) struct Placed {
     pub(super) gone: Option<&'static str>,
     /// The same lines were changed on both sides: the merged card's title, for the notice.
     pub(super) clash: Option<String>,
+    /// Card 536: the column this card was going to has gone, or can't be told: its old name.
+    pub(super) lost_column: Option<String>,
 }
 
 /// An open card follows its card into the newer board, merged field by field with the other
@@ -254,7 +256,7 @@ pub(super) struct Placed {
 pub(super) fn place_open_card(old: Option<&Board>, board: &Board, editor: Editor, base: Option<&Card>) -> Placed {
     let (from, index, to, mut card) = editor;
     let place = old.and_then(|old| kanban_model::merge::relocate(old, board, (from, index, to)));
-    let mut placed = Placed { editor: None, base: None, gone: None, clash: None };
+    let mut placed = Placed { editor: None, base: None, gone: None, clash: None, lost_column: None };
     match place {
         Some((column, Some(i), _)) => {
             if let (Some(base), Some(theirs)) = (base, board.columns.get(column).and_then(|c| c.cards.get(i))) {
