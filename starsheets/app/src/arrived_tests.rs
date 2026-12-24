@@ -74,7 +74,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.messages.wake(&p.app, &ctx);
                 p.input.after_grid(&ctx);
                 if let Some(at) = p.marker {
-                    ctx.layer_painter(arrived::markers()).rect_filled(at, 0.0, MARKER);
+                    ctx.layer_painter(crate::linkcard::over_cells()).rect_filled(at, 0.0, MARKER);
                 }
                 p.notes.ui(&mut p.app, ui);
                 p.find.ui(&mut p.app, &ctx);
