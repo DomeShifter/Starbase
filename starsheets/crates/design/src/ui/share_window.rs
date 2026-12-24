@@ -82,6 +82,10 @@ impl ShareDialog {
                 }
                 return;
             }
+            if self.busy {
+                // What is picked now is not in the Save under way, and would go with the window.
+                ui.disable();
+            }
             self.draw_status(ui, look, &mut out);
             ui.add_space(space::S);
             if self.can_add() {

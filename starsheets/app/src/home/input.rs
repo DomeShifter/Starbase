@@ -102,11 +102,15 @@ impl Home {
             || self.moves.drive_move.as_ref().is_some_and(|d| d.ready())
             || self.moves.move_to.is_some()
             || self.details.is_some()
+            // Any other window over the page (Share, Settings, a question) has the keys, not what is behind it.
+            || ctx.memory(|m| m.top_modal_layer()).is_some()
         {
             return;
         }
-        // In Photo Mode the Photos grid handles Ctrl+C/X/V itself (photos.rs): not twice.
-        if self.photo_folder().is_none() {
+        // Card 612: in Photos Drive's list is behind the page, never on it. Its keys do nothing there (the photo grid
+        // has its own, photos.rs), only Undo goes on: it is for the whole app.
+        let drive_shown = self.photo_folder().is_none();
+        if drive_shown {
             let words = starbase_design::ui::words_selected(ctx);
             let (copy, cut, paste) = ctx.input_mut(|i| clip_keys(i, words));
             if (copy || cut) && !self.selected.is_empty() {
@@ -122,6 +126,7 @@ impl Home {
         for ev in events {
             if let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = ev {
                 match key {
+                    _ if !drive_shown && !(key == Key::Z && modifiers.command) => {}
                     Key::Enter if self.selected.len() == 1 => {
                         let item = self.selected[0].clone();
                         self.activate(ctx, &item);

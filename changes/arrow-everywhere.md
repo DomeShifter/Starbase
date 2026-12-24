@@ -6,4 +6,4 @@
 - In the browser on a plain http address, words selected outside a text box now really reach the clipboard with Ctrl+C. Until now they did so only on https.
 
 Can now: trust the pointer in every app, and copy any message, code or name you can select
-Area: All apps
+Area: All

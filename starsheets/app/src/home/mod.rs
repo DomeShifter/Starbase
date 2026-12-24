@@ -40,6 +40,8 @@ mod clip_mark_tests;
 mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
+#[cfg(test)]
+mod drive_windows_tests;
 mod drives;
 #[cfg(test)]
 mod drives_tests;
@@ -75,6 +77,8 @@ mod listing_tests;
 mod musicbar;
 mod newfile;
 mod notes;
+#[cfg(test)]
+mod page_keys_tests;
 mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
