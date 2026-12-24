@@ -380,6 +380,9 @@ fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on(key
     faces_ticked(&mut d, &[0, 1, 2]); // two in a, one in b
     let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
     assert!(x("people:hide-selected") < x("people:faces-pictures"), "the face actions come first");
+    let rect = |label: &str| d.h.get_by_label(label).rect();
+    let not = if key == "p1" { "Not Ann…" } else { "Not this person…" };
+    assert!(!rect("3 faces selected").intersects(rect(not)), "the count is not under the buttons");
     press(&mut d, "people:faces-pictures");
     says(&d, "2 PICTURES");
     for label in ["Add to album", "Favourite", "Download", "Share"] {

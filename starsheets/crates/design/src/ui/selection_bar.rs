@@ -2,7 +2,7 @@
 //! each item ([`tick_mark`]) and the pill that replaces a page's count line while something is
 //! ticked ([`selection_bar`]: "3 selected · Merge into one · Hide · Cancel").
 
-use super::{Look, primary_button, secondary_button, text_button};
+use super::{BUTTON_MIN_WIDTH, Look, primary_button, secondary_button, text_button};
 use crate::current::text;
 use egui::{Color32, CornerRadius, Frame, Margin, Painter, Pos2, Response, RichText, Stroke, Ui, vec2};
 
@@ -52,7 +52,9 @@ const BAR_SIDES: f32 = 28.0;
 /// buttons on a second line (shorter words). The count words are a state and never shorten.
 /// `full`/`short` are the words' widths (a button with no shorter form repeats its full width).
 pub fn bar_layout(room: f32, count_w: f32, full: &[f32], short: &[f32]) -> (usize, bool) {
-    let row = |w: &[f32]| count_w + 12.0 + w.iter().map(|x| x + BUTTON_PAD).sum::<f32>() + BUTTON_GAP * w.len().saturating_sub(1) as f32;
+    // A short word ("Yes") still gets a button of the usual least width.
+    let button = |x: &f32| (x + BUTTON_PAD).max(BUTTON_MIN_WIDTH);
+    let row = |w: &[f32]| count_w + 12.0 + w.iter().map(button).sum::<f32>() + BUTTON_GAP * w.len().saturating_sub(1) as f32;
     match [row(full), row(short)].iter().position(|w| *w <= room) {
         Some(i) => (i, false),
         None => (1, true),
