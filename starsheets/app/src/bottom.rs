@@ -309,8 +309,8 @@ impl Bottom {
             let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             // Enter keeps the name, Esc cancels, a click elsewhere keeps it (as in Sheets). Focus is
             // only asked for while the box doesn't have it, or it could never be left.
-            // Not a click on a message that came by itself: its bar gives the keyboard back.
-            let on_bar = starbase_design::ui::message_bar::on_notice_bar(ui.ctx());
+            // Not a press on a message that came by itself: its bar gives the keyboard back.
+            let on_bar = ui.input(|i| i.pointer.any_pressed()) && starbase_design::ui::message_bar::on_notice_bar(ui.ctx());
             if (r.lost_focus() && !on_bar) || enter || esc {
                 // The Enter is used up here, or the grid would read it as its own.
                 ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, .. })));
