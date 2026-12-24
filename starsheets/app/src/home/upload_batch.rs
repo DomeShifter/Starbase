@@ -762,7 +762,7 @@ impl UploadBatch {
             }
             if !self.refused.is_empty() {
                 let words = format!("Left out (over 20 GB, the largest file that can be uploaded): {}", self.refused.join(", "));
-                ui.label(RichText::new(words).size(house::NOTE).color(house::ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(words).size(house::NOTE).color(house::ERROR)));
             }
             if self.drop_failed {
                 ui.label(RichText::new(DROP_FAILED).size(house::NOTE).color(house::ERROR));

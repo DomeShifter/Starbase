@@ -253,7 +253,7 @@ impl Home {
                                         starbase_design::ui::loading_line(ui, crate::theme::look());
                                     }
                                     for l in &access_lines {
-                                        ui.label(RichText::new(l).size(house::BODY).color(theme::text()));
+                                        ui.add(starbase_design::ui::copyable(RichText::new(l).size(house::BODY).color(theme::text())));
                                     }
                                 });
                                 ui.end_row();

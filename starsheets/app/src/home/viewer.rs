@@ -711,7 +711,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             (Some(f), true) => f.name.clone(),
             _ => name.clone(),
         };
-        bar_ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
+        bar_ui.add(sui::copyable(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
         bar_ui
             .add(egui::Label::new(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM)).truncate());
         // Zoom at the bottom right, as round buttons: − / how big / + (Google Photos). The
@@ -1724,7 +1724,7 @@ fn info_panel(
                         }
                     } else {
                         let (shown, colour) = if value.is_empty() { (ph, house::VIEW_BAR_DIM) } else { (value.clone(), house::VIEW_BAR_TEXT) };
-                        let r = c.add(egui::Label::new(RichText::new(shown).size(house::BODY).color(colour)).wrap());
+                        let r = c.add(sui::copyable(RichText::new(shown).size(house::BODY).color(colour)).wrap());
                         house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
                     }
                 }

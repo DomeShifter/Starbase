@@ -2652,7 +2652,7 @@ impl Account {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(RichText::new(title).small().weak());
-            let path = ui.label(RichText::new(&shown).strong());
+            let path = ui.add(starbase_design::ui::copyable(RichText::new(&shown).strong()));
             house::target(ctx, &format!("{t}:path"), path.rect);
             let tone = match &answer {
                 Some(PathAnswer::Refused(why)) => Some((starbase_design::ui::MessageTone::Problem, why.clone())),
@@ -3303,7 +3303,7 @@ impl Account {
                 );
                 ui.add_space(house::S);
                 for c in &codes {
-                    ui.label(RichText::new(c).monospace().size(house::BODY).color(theme::text()));
+                    ui.add(starbase_design::ui::copyable(RichText::new(c).monospace().size(house::BODY).color(theme::text())));
                 }
                 ui.add_space(house::S);
                 let done = ui.add(house::secondary("Done"));
@@ -3344,7 +3344,7 @@ impl Account {
                         }
                     }
                     ui.add_space(house::XS);
-                    ui.label(RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text()));
+                    ui.add(starbase_design::ui::copyable(RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text())));
                     ui.add_space(house::S);
                     house::note(ui, "2. Type the 6-digit code it shows.");
                     let r = Self::field(ui, &mut self.code, "6-digit code", false);

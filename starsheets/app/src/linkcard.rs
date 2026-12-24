@@ -191,7 +191,7 @@ impl LinkCard {
         let hit = house::dialog(ctx, "starsheets_open_link", 420.0, "Open this link?", Some(&mut closed), |ui| {
             house::note(ui, "It opens in a new tab. Only open links you trust: a link can lead to a harmful site.");
             ui.add_space(house::S);
-            ui.add(egui::Label::new(RichText::new(&url).size(house::BODY).color(theme::BLUE)).wrap());
+            ui.add(starbase_design::ui::copyable(RichText::new(&url).size(house::BODY).color(theme::BLUE)).wrap());
             house::actions(ui, &["Cancel", "Open"])
         });
         match hit {
@@ -364,7 +364,7 @@ impl LinkCard {
                         ui.vertical(|ui| {
                             let heading = ok.map(|p| p.site.as_str()).filter(|s| !s.is_empty()).unwrap_or(&heading);
                             ui.add(egui::Label::new(RichText::new(heading).size(house::BODY).strong().color(theme::text())).truncate());
-                            let url = ui.add(egui::Label::new(RichText::new(&shown_url).size(house::NOTE).color(theme::text_dim())).truncate());
+                            let url = ui.add(starbase_design::ui::copyable(RichText::new(&shown_url).size(house::NOTE).color(theme::text_dim())).truncate());
                             if !in_full {
                                 url.on_hover_text(&link.target);
                             }

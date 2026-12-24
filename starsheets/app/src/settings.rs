@@ -503,7 +503,7 @@ fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
     };
     house::label(ui, kept, "Words you added with Add to dictionary. They are never marked.");
     if let Some(e) = error {
-        house::note(ui, &e);
+        ui.add(starbase_design::ui::copyable(RichText::new(&e).size(house::NOTE).color(theme::text_dim())));
     }
     ui.horizontal(|ui| {
         let r = ui.add(house::field(new_word, house::BODY).desired_width(ui.available_width() - 120.0).hint_text("Add a word"));

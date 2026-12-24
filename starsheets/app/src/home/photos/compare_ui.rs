@@ -756,7 +756,7 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
             });
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let r = ui.label(RichText::new(&main).size(house::BODY).color(look.text));
+                    let r = ui.add(starbase_design::ui::copyable(RichText::new(&main).size(house::BODY).color(look.text)));
                     house::target(&ctx, &format!("look:cmp:detail:{}", row.field.id()), r.rect);
                     if let Some(f) = &from {
                         ui.label(RichText::new(format!("\u{b7} {f}")).size(house::NOTE).color(house::GREEN));

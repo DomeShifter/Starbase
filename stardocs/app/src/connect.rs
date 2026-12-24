@@ -138,7 +138,7 @@ impl ConnectDialog {
                     }
                     if let Some(why) = why {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(why).size(13.0).color(Color32::from_rgb(0xb3, 0x26, 0x1e)));
+                        ui.add(starbase_design::ui::copyable(RichText::new(why).size(13.0).color(Color32::from_rgb(0xb3, 0x26, 0x1e))));
                     }
                     ui.add_space(10.0);
                     let mut go = enter;
@@ -166,7 +166,7 @@ impl ConnectDialog {
                     };
                     ui.label(RichText::new(text).size(14.0).color(palette().text_dim));
                     ui.add_space(10.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new(code.as_str()).size(30.0).monospace().color(palette().text)));
+                    ui.vertical_centered(|ui| ui.add(starbase_design::ui::copyable(RichText::new(code.as_str()).size(30.0).monospace().color(palette().text))));
                     if opened.is_some() {
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(RichText::new(url.as_str()).size(13.0).color(BLUE)).selectable(true));

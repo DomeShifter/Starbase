@@ -245,7 +245,7 @@ impl Backups {
                 match &key {
                     Some(k) => {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(k).monospace().size(house::BODY).color(theme::text()));
+                            ui.add(starbase_design::ui::copyable(RichText::new(k).monospace().size(house::BODY).color(theme::text())));
                             if ui.add(house::link("Copy")).clicked() {
                                 starbase_design::copy_out::button(ui.ctx(), "recovery key", k);
                             }
@@ -385,7 +385,7 @@ impl Backups {
         });
         for (line, colour) in said {
             if let Some(line) = line {
-                ui.label(RichText::new(line).size(house::NOTE).color(colour));
+                ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::NOTE).color(colour)));
             }
         }
         act

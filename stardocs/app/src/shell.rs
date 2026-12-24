@@ -2602,7 +2602,7 @@ impl Shell {
         }
         if let Some(notice) = link.and_then(Link::notice) {
             ui.add_space(10.0);
-            ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(chrome_palette().notice)).truncate());
+            ui.add(starbase_design::ui::copyable(RichText::new(&notice).size(13.0).color(chrome_palette().notice)).truncate());
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
     }

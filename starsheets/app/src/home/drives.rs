@@ -611,7 +611,7 @@ impl Home {
                 house::target(ui.ctx(), "drive:activity:empty", r.rect);
             }
             if let Some(e) = &a.error {
-                house::note(ui, e);
+                ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(theme::text_dim())));
             }
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 let bold = starbase_design::header::bold(ui.ctx(), house::BODY);
