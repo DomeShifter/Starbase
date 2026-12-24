@@ -453,8 +453,9 @@ fn notes_kept_a_restore_answered_gone_keeps_what_was_typed() {
         let a = n.book.as_ref().unwrap().get("a").expect("the note stays");
         assert_eq!((a.text.as_str(), a.state), (TYPED, if archived { State::Archived } else { State::Active }));
         assert!(!a.extra.contains_key("binned") && !a.extra.contains_key("from_state"), "{a:?}");
-        let said = n.said.clone().unwrap();
-        assert!(said.contains("still here") && said.contains("copy it"), "{said}");
+        let words =
+            "This note couldn't be restored from the Bin, but your version is still here. If saving it fails, copy it before you reload the page.";
+        assert_eq!(n.said.as_deref(), Some(words), "not the server's words: the note is not gone here");
         sends_it(&mut n);
     }
     // Nothing typed: it goes, and that is said.
@@ -511,7 +512,7 @@ fn notes_kept_a_restore_refused_after_typing() {
         op(&mut n, 409, v);
         assert!(n.book.as_ref().unwrap().notes.iter().any(|x| x.text == TYPED && x.state == State::Active));
         let words = n.error.clone().unwrap();
-        assert!(words.contains("not saved") && words.contains("Copy it") && !words.contains("deleted"), "{words}");
+        assert_eq!(words, "Your changes to this note were not saved. Copy them somewhere safe, then reload the page.");
         // Something else that worked takes the error away: nothing typed here is saved any more, so it is still said.
         renamed(&mut n);
         body(n).get_by_label(&words);
@@ -569,4 +570,36 @@ fn notes_kept_a_held_delete_keeps_its_bar_and_one_try_again_sends_everything() {
     n.pending = false;
     n.dirty = false;
     assert!(body(n).query_by_label("Try again").is_none());
+}
+
+/// Card 576: a delete is held (or its answer is still on its way) and the whole notebook is deleted: nothing of it
+/// waits any more, so no bar shows and the next notebook opens.
+#[test]
+fn notes_kept_deleting_the_notebook_ends_what_was_held() {
+    for held in [true, false] {
+        let mut n = restore_held(false);
+        if !held {
+            assert_eq!(try_again(&mut n), Some("restore"), "out, not answered");
+        }
+        n.typed_lost = true;
+        n.take_answers(vec![("f1".into(), Response::Reply("delete", 200, serde_json::json!({ "bin": "f1" })))]);
+        assert!(n.book.is_none() && n.restored_as.is_empty());
+        assert!(n.problem().is_none() && !n.unsent(), "{:?}", n.problem());
+        n.pending_open = Some(row("f2"));
+        assert!(n.take_open().is_some(), "the next notebook opens");
+    }
+}
+
+/// Card 576: what was typed can't be saved (409) and a rename took the error away: leaving asks, it doesn't wait for
+/// a save that never goes.
+#[test]
+fn notes_kept_leaving_asks_while_the_changes_cannot_be_saved() {
+    let mut n = restore_held(false);
+    type_into(&mut n, "a");
+    let mut n = press_done(n);
+    assert_eq!(try_again(&mut n), Some("restore"));
+    op(&mut n, 409, serde_json::json!({ "error": "That isn't in the Bin any more." }));
+    renamed(&mut n);
+    assert!(!leave(&mut n, Leave::Drive));
+    assert!(n.confirm_close.is_some() && n.leave_after_save.is_none(), "asked at once");
 }
