@@ -521,7 +521,7 @@ fn doing(what: &str) -> Sheets {
     }
     let mut typed = "ab";
     match what {
-        "a note" => h.state_mut().app.open_dialog("note", json!({})),
+        "a note" => h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::notes::REQUEST), true)),
         "a comment" => h.state_mut().app.open_dialog("comment", json!({})),
         "an empty comment" | "an empty reply" => {
             h.state_mut().app.open_dialog("comment", json!({}));
@@ -544,6 +544,12 @@ fn doing(what: &str) -> Sheets {
     }
     h.run_steps(4);
     type_text(&mut h, typed);
+    let text = [egui::accesskit::Role::TextInput, egui::accesskit::Role::MultilineTextInput]
+        .into_iter()
+        .any(|r| h.query_all_by_role(r).any(|n| n.accesskit_node().is_focused() && n.accesskit_node().value().unwrap_or_default().ends_with(typed)));
+    assert_eq!(text, !["nothing", "a comment card"].contains(&what), "{what}: control, a text field has the keyboard and {typed:?}");
+    let in_cell = ["an open cell", "a misspelt word", "the formula bar"].contains(&what);
+    assert_eq!(h.state().app.editor.is_some(), in_cell, "{what}: control, a cell is open");
     arrives(&h, LATE);
     h.run_steps(4);
     h
