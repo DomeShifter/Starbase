@@ -39,7 +39,10 @@ fn photos() -> (std::rc::Rc<FakeServer>, Driver) {
     s.on_fn(Method::Get, "api/photos", |r| {
         if drive_asked(r).is_some() { Reply::Hold } else { Reply::Json(200, json!({"enabled": true, "role": "owner", "photos": [], "waiting": 0})) }
     });
+    s.on_fn(Method::Get, "api/photos/thumb/*", |_| Reply::Hold);
     let mut d = Driver::photos(&s);
+    // As web.rs: the empty page draws a picture.
+    egui_extras::install_image_loaders(&d.h.ctx);
     d.frames(4);
     (s, d)
 }
@@ -111,8 +114,8 @@ fn kittest_card585_the_first_opening_waits_for_the_pictures() {
     d.expect_text("No photos yet");
 }
 
-/// A look that fails while the drive is being read: the line shows, the next look works and takes
-/// the line away.
+/// A look that fails while the drive is being read. Server away (503): the tiles stay and it is
+/// asked again by itself. An error: the line shows, the next look works and takes the line away.
 #[test]
 fn kittest_card585_a_failed_look_is_said_and_the_next_one_recovers() {
     let (s, mut d) = photos();
@@ -121,10 +124,17 @@ fn kittest_card585_a_failed_look_is_said_and_the_next_one_recovers() {
     pause(&mut d, 4.0);
     s.answer_held("api/photos", |_| Reply::Json(503, json!({"error": "Photos aren't available on this server."})));
     d.frames(3);
+    assert_eq!((d.home().photos.error.clone(), d.home().photos.loading), (None, true), "the server is away: still waiting");
+    d.expect_no_text("No photos yet");
+    let t = d.now() + 2.0;
+    d.at_time(t);
+    assert_eq!(asked(&s).len(), 3, "asked again when the server may be back");
+    s.answer_held("api/photos", |_| Reply::Json(500, json!({"error": "server error"})));
+    d.frames(3);
     assert!(d.home().photos.error.is_some() && !d.home().photos.loading, "said, and not stuck");
-    d.expect_text("Photos aren't available");
+    d.expect_text("server error");
     pause(&mut d, 4.0);
-    assert_eq!(asked(&s).len(), 3, "tried again by itself");
+    assert_eq!(asked(&s).len(), 4, "tried again by itself");
     s.answer_held("api/photos", |_| Reply::Json(200, listing(&["a.jpg"], 0, false)));
     d.frames(3);
     assert_eq!((d.home().photos.pics.len(), d.home().photos.error.clone()), (1, None));
