@@ -496,7 +496,6 @@ impl eframe::App for WebShell {
         self.edit_menu.before(&mut self.app, &ctx);
         self.find.keys(&self.app, &ctx);
         crate::dvpanel::delete_key(&mut self.app);
-        self.arrived.before(&self.app, &ctx, self.menu_open());
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).
         self.input.before_grid(&ctx, focus_at_start);

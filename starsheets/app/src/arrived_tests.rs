@@ -20,9 +20,8 @@ struct Page {
     messages: crate::messages::Messages,
     input: crate::input::Router,
     arrived: Bar,
-    /// A text field in a side panel, when shown, and whether a menu of the page is open.
+    /// A text field in a side panel, when shown.
     field: Option<String>,
-    menu: bool,
 }
 
 type Sheets = Harness<'static, Page>;
@@ -46,7 +45,6 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         input: Default::default(),
         arrived: Default::default(),
         field: None,
-        menu: false,
     };
     let mut h =
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
@@ -61,7 +59,6 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 }
                 crate::opencell::say(&mut p.app);
                 p.messages.ui(&mut p.app, &ctx);
-                p.arrived.before(&p.app, &ctx, p.menu);
                 p.input.before_grid(&ctx, focus);
                 p.app.ui(ui);
                 p.messages.wake(&p.app, &ctx);
@@ -205,7 +202,7 @@ fn a_text_field_keeps_its_keys() {
     type_text(&mut h, "ef");
     assert_eq!(h.state().field.as_deref(), Some("abcdef"), "after a click on Close too");
     press(&mut h, Key::Escape);
-    assert_eq!(waiting(&h), 1, "Escape was the field's");
+    assert_eq!(waiting(&h), 1, "Escape closes no message");
 }
 
 // ---- closing it ----

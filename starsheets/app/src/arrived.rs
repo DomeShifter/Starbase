@@ -1,7 +1,7 @@
 //! Messages that arrive by themselves (card 516): a change the server refused, "Couldn't save",
 //! something another person did. They wait here, oldest first, and show in a bar inside the cells.
 //! The bar takes no keys, so what is being typed goes on into its cell and Enter never closes a
-//! message unread: Close does, or Escape when nobody else has a use for it.
+//! message unread: only its Close does. Escape has nothing to do with it.
 //!
 //! What answers the person's own key or click stays a box (`SheetApp::message`, messages.rs), and
 //! so do, until the next slice, the messages after which nothing is saved here any more.
@@ -136,31 +136,16 @@ pub fn state(app: &SheetApp) -> serde_json::Value {
 
 #[derive(Default)]
 pub struct Bar {
-    /// An Escape pressed this frame would find nothing else to close or cancel.
-    pub(crate) escape: bool,
     /// What had the keyboard when no click was on the bar.
     focus: Option<egui::Id>,
+    /// The click or drag going on began on the bar.
+    held: bool,
 }
 
 impl Bar {
-    /// Before the grid takes this frame's keys, and after messages.rs: whether Escape is free.
-    /// `menu`: a menu of the page is open. (A text field's Escape: `consume_escape` in `ui`.)
-    pub fn before(&mut self, app: &SheetApp, ctx: &egui::Context, menu: bool) {
-        let g = &app.grid;
-        let engine = app.editor.is_some()
-            || app.dialog.is_some()
-            || app.selected_object.is_some()
-            || app.session.clipboard.is_some()
-            || app.session.format_painter.is_some()
-            || g.filter_menu.is_some()
-            || g.list_picker.is_some();
-        self.escape = !(engine || menu || crate::input::modal_showing(ctx) || egui::Popup::is_any_open(ctx));
-    }
-
-    /// The oldest message, inside the sheet's cells and never over the cell in use. After the grid
-    /// and everything else that may take an Escape. `inside`: where, when no cells are on screen.
+    /// The oldest message, inside the sheet's cells and never over the cell in use. `inside`: where,
+    /// when no cells are on screen.
     pub fn ui(&mut self, app: &SheetApp, ctx: &egui::Context, inside: Option<egui::Rect>) {
-        let escape = std::mem::take(&mut self.escape);
         let doc = file(app).0;
         let Some((title, text, foot)) = WAITING.with_borrow(|all| all.first().map(|m| (m.title.clone(), m.text.clone(), foot(m, doc, all.len()))))
         else {
@@ -182,15 +167,19 @@ impl Bar {
             }
         }
         // A click on the bar leaves the keyboard where it was: a text field lets go of it on any
-        // click beside it, and what is typed next would go elsewhere, or nowhere.
-        let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down() || i.pointer.any_released());
-        let on_bar = ctx.pointer_interact_pos().is_some_and(|at| out.bar.is_some_and(|bar| bar.contains(at)));
+        // click beside it, and what is typed next would go elsewhere, or nowhere. A drag of the bar's
+        // scroll bar may end beside the bar.
+        let (pressed, clicking) =
+            ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_pressed() || i.pointer.any_down() || i.pointer.any_released()));
+        if pressed {
+            self.held = ctx.pointer_interact_pos().is_some_and(|at| out.bar.is_some_and(|bar| bar.contains(at)));
+        }
         let now = ctx.memory(|m| m.focused());
         match self.focus {
-            Some(id) if clicking && on_bar && now != Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
+            Some(id) if clicking && self.held && now != Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
             _ => self.focus = now,
         }
-        if out.closed || (escape && starbase_design::typing::consume_escape(ctx)) {
+        if out.closed {
             WAITING.with_borrow_mut(|all| all.remove(0));
             ctx.request_repaint();
         }

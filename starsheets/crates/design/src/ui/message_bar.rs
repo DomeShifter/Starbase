@@ -236,7 +236,8 @@ pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, se
 /// (card 516): its title, its words, and a line with where, when and which of how many, with Close.
 /// It never takes a key or the keyboard, has no timer, and goes only when the caller drops it
 /// (`closed`). It sits inside `inside` (a sheet's cells), on its bottom edge or, with `top`, on its
-/// top one; menus and dialogs are drawn over it.
+/// top one, and takes at most half of its height: longer words scroll, so Close is always on screen.
+/// Menus and dialogs are drawn over it.
 pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], inside: Rect, top: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
     let width = message_bar_width(inside.width());
@@ -256,7 +257,20 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
             // Not selectable: a drag or Ctrl+C is always for the page behind.
             let line = |t: RichText| egui::Label::new(t.color(fg)).wrap().selectable(false);
             ui.add(line(RichText::new(title).font(crate::header::bold(ui.ctx(), text::BODY))));
-            out.words = Some(ui.add(line(RichText::new(words).size(text::BODY))).rect);
+            // Half of `inside`, less the title, Close's row, the gaps, and half a row of the sheet: the
+            // cell in the middle.
+            let rest = gap + ui.min_rect().height() + 2.0 * (space::M + space::XS) + ROW / 2.0;
+            let room = (inside.height() / 2.0 - rest - ROW / 2.0).max(ROW);
+            let scroll = ui.allocate_ui(vec2(ui.available_width(), room), |ui| {
+                let v = ui.visuals_mut();
+                v.extreme_bg_color = bg;
+                (v.widgets.inactive.bg_fill, v.widgets.hovered.bg_fill, v.widgets.active.bg_fill) =
+                    (fg.gamma_multiply(0.6), fg.gamma_multiply(0.8), fg);
+                let area = egui::ScrollArea::vertical().id_salt((title, words)).max_height(room).min_scrolled_height(0.0).auto_shrink([false, true]);
+                area.show(ui, |ui| ui.add(line(RichText::new(words).size(text::BODY))))
+            });
+            let scroll = scroll.inner;
+            out.words = Some(scroll.inner_rect);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW / 2.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = vec2(ACTION_PAD, space::XS);
                 let label = RichText::new("Close").font(crate::header::bold(ui.ctx(), text::BODY)).color(act);
@@ -265,6 +279,10 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
                 out.close = Some(close.rect);
                 // The second click of a double-click would close the next message unread.
                 out.closed = close.clicked() && !close.double_clicked() && !close.triple_clicked();
+                if out.closed {
+                    // The next message may have the same words: it is read from its first line.
+                    egui::scroll_area::State::default().store(ui.ctx(), scroll.id);
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(line(RichText::new(foot).size(text::NOTE))));
             });
         });

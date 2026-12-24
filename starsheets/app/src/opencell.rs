@@ -49,8 +49,9 @@ fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
 
 /// What was typed in a cell that GridCraft could not enter anywhere: the box says so in our words.
 pub fn say(app: &mut SheetApp) {
-    if let Some(e) = app.dropped_draft.take() {
-        app.message = words(&e).map(|text| (NOT_ENTERED.into(), text));
+    // Nothing typed: nothing to say, and another box that waits stays.
+    if let Some(text) = app.dropped_draft.take().and_then(|e| words(&e)) {
+        app.message = Some((NOT_ENTERED.into(), text));
     }
 }
 
