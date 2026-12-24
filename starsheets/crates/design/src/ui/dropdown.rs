@@ -230,15 +230,6 @@ pub fn dropdown_button(look: &Look, icon: Option<Image<'static>>, label: &str) -
     Dropdown::outlined(look, label).icon(icon)
 }
 
-/// The space measured by the tests: (left of the icon or word, word to triangle, triangle to the
-/// right edge), for a button of `width` whose word is `word_w` wide and which has an icon or not.
 #[cfg(test)]
-pub(crate) fn layout_for_test(has_icon: bool, word_w: f32) -> (f32, f32, f32, f32) {
-    let w = Dropdown::new("x", Color32::BLACK).width_with(has_icon, word_w);
-    let icon = if has_icon { super::ICON_SIZE + GAP } else { 0.0 };
-    let word_end = PAD + icon + word_w;
-    let centre = w - arrow_inset();
-    let tri_left = centre - TRI_W / 2.0;
-    let tri_right = centre + TRI_W / 2.0;
-    (PAD, tri_left - word_end, w - tri_right, w)
-}
+#[path = "dropdown_tests.rs"]
+mod dropdown_tests;
