@@ -252,15 +252,13 @@ impl Editor {
 
     /// The panel's head (card 544): Undo and Redo at the left, Compare at the right, over a line
     /// across the panel. It belongs to every tool, so it stands above the open tool's title and
-    /// outside the scrolling part. Icons and word stand on the edges of the controls under them;
-    /// a button's hover or lit shape reaches [`HEAD_PAD`] past that edge.
+    /// outside the scrolling part. The first icon and the last word stand on the title row's edges
+    /// (the title, its Reset); a button's hover or lit shape reaches [`HEAD_PAD`] past them, which
+    /// leaves it as far from the panel's side as from its top and from the line.
     fn head_ui(&mut self, ui: &mut Ui) {
         let inner = ui.max_rect();
         let panel = inner.expand(house::L);
-        let row = Rect::from_min_max(
-            pos2(inner.left(), panel.top() + house::S),
-            pos2(inner.right() - house::SCROLL_ROOM, panel.top() + house::S + house::BUTTON_HEIGHT),
-        );
+        let row = Rect::from_min_size(pos2(inner.left(), panel.top() + house::S), vec2(inner.width(), house::BUTTON_HEIGHT));
         let line = row.bottom() + house::S;
         ui.painter().hline(panel.x_range(), line, Stroke::new(1.0, theme::divider()));
         let tile = VARIANT.load(std::sync::atomic::Ordering::Relaxed) == 1;

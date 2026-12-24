@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::*;
 use crate::store::{Answer, Done, Store};
@@ -917,7 +917,7 @@ fn undo_redo_and_compare_are_the_panels_first_row_for_every_tool_and_work_there(
 }
 
 #[test]
-fn the_panel_head_lines_up_with_the_controls_under_it() {
+fn the_panel_head_lines_up_with_the_title_row_and_the_controls() {
     use egui::accesskit::Role;
     for width in [960.0, 1280.0, 1920.0] {
         let mut h = harness(reply(true, &[]));
@@ -926,14 +926,23 @@ fn the_panel_head_lines_up_with_the_controls_under_it() {
         h.run();
         let slider = h.get_by_role_and_label(Role::Slider, "Contrast").rect();
         let [undo, _, compare] = head(&h);
-        // The icon and the word stand on the controls' edges; the button's shape reaches out by its padding.
+        let reset = h.get_by_label("Reset Light").rect();
+        // The icon and the word stand on those edges; the button's shape reaches out by its padding.
         assert!((undo.left() + house::S - slider.left()).abs() < 1.0, "left edge at {width}: {undo:?} over {slider:?}");
-        assert!((compare.right() - house::S - slider.right()).abs() < 1.0, "right edge at {width}: {compare:?} over {slider:?}");
-        // As much room above the row as under it (the line is there).
+        assert!((compare.right() - house::S - reset.right()).abs() < 1.0, "right edge at {width}: {compare:?} over {reset:?}");
+        // The same room above the row, under it (to the line) and at its two ends.
         let panel = panel_rect(&h);
-        assert_eq!(undo.top() - panel.top(), house::S, "room above");
-        let title = h.get_by_label("Reset Light").rect();
-        assert!(title.top() >= undo.bottom() + 2.0 * house::S - 0.5, "room under, line, room: {undo:?} {title:?}");
+        // The head reaches from the panel's top to its line, so its middle says where the line is.
+        let line = 2.0 * house::targets(&h.ctx)["photo_edit:head"][1].as_f64().unwrap() as f32 - panel.top();
+        for (room, side) in [
+            (undo.top() - panel.top(), "above"),
+            (line - undo.bottom(), "under"),
+            (undo.left() - panel.left(), "left"),
+            (panel.right() - compare.right(), "right"),
+        ] {
+            assert!((room - house::S).abs() < 1.0, "room {side} at {width}: {room}");
+        }
+        assert!(reset.top() >= line + house::S - 0.5, "the title row starts under the line: {reset:?}");
     }
 }
 
