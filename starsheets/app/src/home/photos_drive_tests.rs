@@ -177,7 +177,7 @@ fn owners_photos(role: &str, counts: Value) -> (std::rc::Rc<FakeServer>, Driver)
     });
     s.on(Method::Get, "api/files", files);
     s.on(Method::Get, "api/drives", json!({"drives": [{"id": &TOP[1..], "name": "Team", "role": role, "members": 3}], "notices": []}));
-    let list_role = if role == "viewer" { "view" } else { "edit" };
+    let list_role = if starbase_design::Role::parse(role).is_some_and(|r| r.can_edit()) { "edit" } else { "view" };
     s.on_fn(Method::Get, "api/photos", move |r| {
         if r.query("counts").is_some() {
             return Reply::Json(200, counts.clone());
