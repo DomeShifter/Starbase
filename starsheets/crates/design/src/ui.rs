@@ -284,6 +284,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
+        arrow: false,
         font: None,
     }
 }
@@ -301,6 +302,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
+        arrow: false,
         font: None,
     }
 }
@@ -318,6 +320,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         font: None,
         painted: None,
         height: None,
+        arrow: false,
     }
 }
 
@@ -343,6 +346,7 @@ pub struct Pill {
     painted: Option<fn(&Ui, Rect, Color32)>,
     /// Exact height (the top bar's 32 px controls) instead of the 36 px button height.
     height: Option<f32>,
+    arrow: bool,
 }
 
 impl Pill {
@@ -378,6 +382,12 @@ impl Pill {
         self
     }
 
+    /// The shared drop-down arrow after the label: this button opens a menu (card 589).
+    pub fn arrow(mut self, arrow: bool) -> Self {
+        self.arrow = arrow;
+        self
+    }
+
     /// Another fill (a lit filter pill).
     pub fn fill(mut self, fill: Color32) -> Self {
         self.fill = fill;
@@ -395,7 +405,8 @@ impl Pill {
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-        (galley.size().x + icon + 2.0 * space::L).max(min.x)
+        let arrow = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
+        (galley.size().x + icon + arrow + 2.0 * space::L).max(min.x)
     }
 }
 
@@ -426,7 +437,8 @@ impl egui::Widget for Pill {
             let painter = &painter;
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
             let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-            let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
+            let arrow_w = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
+            let pos = rect.center() - galley.size() / 2.0 + vec2((icon_w - arrow_w) / 2.0, 0.0);
             if let Some(icon) = &self.icon {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 icon.clone().tint(colour).paint_at(ui, at);
@@ -434,6 +446,9 @@ impl egui::Widget for Pill {
             if let Some(paint) = self.painted {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 paint(ui, at, colour);
+            }
+            if self.arrow {
+                paint_dropdown_arrow(painter, egui::pos2(pos.x + galley.size().x + dropdown::GAP + ARROW_W / 2.0, rect.center().y), colour);
             }
             painter.galley(pos, galley, colour);
         }
