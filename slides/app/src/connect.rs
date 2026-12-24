@@ -116,7 +116,9 @@ impl ConnectDialog {
             ui.add_space(8.0);
             match &self.stage {
                 Some(Stage::Address(why)) => {
-                    ui.add(starbase_design::ui::copyable(RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(text_dim)));
+                    ui.add(starbase_design::ui::copyable(
+                        RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(text_dim),
+                    ));
                     ui.add_space(6.0);
                     let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text("https://files.example.org").desired_width(f32::INFINITY));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Server address"));

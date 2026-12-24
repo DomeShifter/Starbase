@@ -162,7 +162,8 @@ fn s578_ctrl_c_in_a_text_box_copies_its_text_and_no_file() {
     d.home_mut().selected = vec![Item::File("a1".into())];
     d.h.event(egui::Event::Key { key: egui::Key::Slash, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
     d.frames(2);
-    let search = d.h.query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::TextInput)).next().expect("Drive's search box").rect().center();
+    let search =
+        d.h.query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::TextInput)).next().expect("Drive's search box").rect().center();
     click(&mut d.h, search, 1);
     d.type_text("zebra");
     d.frames(2);
@@ -179,12 +180,17 @@ fn s578_the_copy_keys_leave_marked_words_alone() {
     let ctx = egui::Context::default();
     for words in [false, true] {
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
-        let events = vec![key(egui::Key::C), egui::Event::Copy, key(egui::Key::X), egui::Event::Cut, key(egui::Key::V), egui::Event::Paste("x".into())];
+        let events =
+            vec![key(egui::Key::C), egui::Event::Copy, key(egui::Key::X), egui::Event::Cut, key(egui::Key::V), egui::Event::Paste("x".into())];
         let mut got = None;
         ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
             got = Some(ui.ctx().input_mut(|i| {
                 let keys = super::input::clip_keys(i, words);
-                (keys, i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)).count(), i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+                (
+                    keys,
+                    i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)).count(),
+                    i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+                )
             }));
         })
         .textures_delta
