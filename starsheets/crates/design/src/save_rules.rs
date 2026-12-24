@@ -16,6 +16,8 @@ pub const CHANGED: &str = "changed elsewhere";
 pub struct Save {
     pub bytes: Vec<u8>,
     pub base: String,
+    /// When its bytes were made (card 546; Slides keeps no copies and leaves it out).
+    pub made: crate::unsent::Made,
 }
 
 /// What is on the page.

@@ -682,8 +682,8 @@ impl Link {
     }
 
     /// A local file is never offline (the browser's server link only, card 174).
-    pub fn offline(&self) -> bool {
-        false
+    pub fn offline_words(&self, _typing: bool) -> Option<String> {
+        None
     }
 
     /// No unsent-changes store for a local file (the browser's server link only, card 174).

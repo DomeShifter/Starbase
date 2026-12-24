@@ -345,7 +345,7 @@ impl eframe::App for WebShell {
         self.app.logic(ctx);
         // A cell being typed in: renewing the sign-in waits (account.rs).
         crate::account::set_typing(self.app.editor.is_some());
-        // Leaving the tab (Ctrl+W, close, reload) asks first while a cell is being typed in or the
+        // Leaving the tab (Ctrl+W, close, reload) asks first while a cell, note or comment is being typed in or the
         // open file has changes not saved yet; never when everything is saved.
         let dirty = self.app.session.active().is_some_and(|doc| {
             if let Some(live) = crate::live::status_for(doc.uid) {
@@ -356,7 +356,7 @@ impl eframe::App for WebShell {
                 doc.is_dirty()
             }
         });
-        crate::unload_guard::set(crate::unload_guard::should_guard(self.app.editor.is_some(), dirty));
+        crate::unload_guard::set(crate::unload_guard::should_guard(self.app.editor.is_some() || self.notes.typed(), dirty));
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         // Settings change after input (the frame of a click or key and the one after it, as the
         // change happens in `ui`), so only then, and once a second for anything else.
@@ -519,6 +519,7 @@ impl eframe::App for WebShell {
         self.account.ui(&ctx);
         self.dates.ui(&mut self.app, ui);
         crate::notes::mentions::set_file(self.files.linked().map(|l| l.1), &ctx);
+        self.notes.moving = self.live.moving();
         self.notes.intercept(&mut self.app, &ctx);
         self.notes.ui(&mut self.app, ui);
         self.error_tip.ui(&self.app, &ctx);

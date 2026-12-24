@@ -147,6 +147,7 @@ impl PhotoMode {
                         detail: person.map(|p| pictures(p.count)),
                         tag: person.map(|_| "Merge".to_string()),
                         lead: true,
+                        ..Default::default()
                     }
                 })
                 .collect();

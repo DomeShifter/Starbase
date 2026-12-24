@@ -428,7 +428,7 @@ fn keep_new_item(editor: &mut Editor) {
 
 impl Notes {
     pub(super) fn body(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
-        if let Some(error) = self.error.clone() {
+        if let Some(error) = self.problem().map(str::to_string) {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal(|ui| {
                 ui.colored_label(house::ERROR, error);

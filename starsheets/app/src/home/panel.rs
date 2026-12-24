@@ -355,15 +355,30 @@ impl Home {
                     if !share.people.is_empty() {
                         heading(ui, &format!("People ({})", share.people.len()));
                     }
+                    // Compared with everybody, so a person is called the same here as in the Share window.
+                    let all: Vec<(String, &str)> = self
+                        .people
+                        .keys()
+                        .map(String::as_str)
+                        .chain(share.people.iter().map(|(u, _)| u.as_str()).filter(|u| !self.people.contains_key(*u)))
+                        .map(|u| (self.person(u), u))
+                        .collect();
+                    let same = starbase_design::people::SameNames::of_people(all.iter().map(|(n, u)| (n.as_str(), *u)));
                     for (u, r) in &share.people {
                         let name = self.person(u);
-                        // A long name is cut short in the room the role menu leaves.
-                        ui.horizontal(|ui| {
+                        let on = shared_on(share.since.get(u).copied());
+                        // A long name is cut short in the room the role menu leaves. The row's height is
+                        // fixed, so the name (and its date) stand centred beside the picture.
+                        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             starbase_design::ui::avatar(ui, &name, "", 28.0);
                             let room = (ui.available_width() - ROW_BUTTON).max(ROW_BUTTON);
-                            let on = shared_on(share.since.get(u).copied());
-                            ui.allocate_ui_with_layout(vec2(room, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.add(egui::Label::new(RichText::new(&name).size(house::BODY).color(theme::text())).truncate());
+                            let line = |ui: &Ui, s: f32| ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(s)));
+                            let h = line(ui, house::BODY) + on.as_ref().map_or(0.0, |_| 2.0 + line(ui, house::NOTE));
+                            ui.allocate_ui_with_layout(egui::vec2(room, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                let tag = same.username_shown(&name, u, "");
+                                let who = starbase_design::ui::PersonName { name: &name, username: u, tag, ..Default::default() };
+                                starbase_design::ui::person_name(ui, crate::theme::look(), who, room);
                                 // Only when the server recorded it: older shares show nothing here.
                                 if let Some(on) = on {
                                     ui.add(egui::Label::new(RichText::new(on).size(house::NOTE).color(theme::text_dim())).truncate());
@@ -595,6 +610,53 @@ mod tests {
         let h = draw(share());
         assert_eq!(h.query_all_by_label_contains("Shared ").count(), 0, "an old share shows no made-up date");
         assert_eq!(h.query_all_by_label_contains("Link ends").count(), 0);
+    }
+
+    /// Card 575: picture, name and role menu on one centre line; the username only for two of one name.
+    #[test]
+    fn kittest_sharing_tab_people_stand_on_one_line_with_one_name() {
+        use egui_kittest::kittest::Queryable;
+        let person = |n: &str| super::super::Person { name: n.into() };
+        let mut home = Home::default();
+        home.people = [("ann".to_string(), person("Ann")), ("bob".to_string(), person("Bob")), ("bob2".to_string(), person("Bob"))].into();
+        let who = ["ann", "bob", "bob2"].map(|u| (u.to_string(), "view".to_string())).to_vec();
+        let share = MyShare { people: who, since: [("bob".to_string(), 1607083200.0)].into(), ..share() };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 700.0)).build_ui_state(
+            move |ui, home: &mut Home| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                home.sharing_tab(ui, &Item::File("f1".into()), "f1", &share, true, &mut None);
+            },
+            home,
+        );
+        h.run();
+        let (picture, name) = (h.get_by_label("Avatar Ann").rect(), h.get_by_label("Ann").rect());
+        assert!((picture.center().y - name.center().y).abs() <= 1.0, "{picture:?} vs {name:?}");
+        assert!(h.query_by_label_contains("(ann)").is_none(), "one Ann");
+        assert!(h.query_by_label("(bob)").is_some() && h.query_by_label("(bob2)").is_some(), "two Bobs are told apart");
+        // With a date under the name, the two lines together are centred.
+        let pictures: Vec<_> = h.get_all_by_label("Avatar Bob").map(|n| n.rect()).collect();
+        let (top, date) = (h.get_by_label("(bob)").rect(), h.get_by_label("Shared 4 Dec 2020").rect());
+        assert!((pictures[0].center().y - (top.top() + date.bottom()) / 2.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn kittest_sharing_tab_names_a_person_as_the_share_window_does() {
+        use egui_kittest::kittest::Queryable;
+        let person = |n: &str| super::super::Person { name: n.into() };
+        let mut home = Home::default();
+        home.people = [("ann".to_string(), person("Ann")), ("bob".to_string(), person("Bob")), ("bob2".to_string(), person("Bob"))].into();
+        // Shared with one Bob only: he is still told from the other Bob, as in the Share window.
+        let share = MyShare { people: ["ann", "bob2"].map(|u| (u.to_string(), "view".to_string())).to_vec(), ..share() };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 700.0)).build_ui_state(
+            move |ui, home: &mut Home| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                home.sharing_tab(ui, &Item::File("f1".into()), "f1", &share, true, &mut None);
+            },
+            home,
+        );
+        h.run();
+        assert!(h.query_by_label("(bob2)").is_some(), "the other Bob is not in this share, yet this one is told apart");
+        assert!(h.query_by_label_contains("(ann)").is_none());
     }
 
     #[test]

@@ -1,0 +1,487 @@
+//! Card 561: Delete, F or R straight before or after an arrow acts on the picture that was open at
+//! that moment, also when both keys arrive in one drawn frame or the list changes underneath.
+use super::super::photos::{Out, Pic};
+use super::*;
+use crate::store::{Done, Method, Store};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Answers nothing; keeps which pictures it was asked to turn.
+#[derive(Default)]
+struct Rec {
+    turned: RefCell<Vec<String>>,
+}
+
+impl Store for Rec {
+    fn call(&self, ctx: &egui::Context, m: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
+        self.call_if(ctx, m, url, body, None, done);
+    }
+    fn call_if(&self, _: &egui::Context, _: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, _: Done) {
+        if let Some(rest) = url.strip_prefix("api/photos/rotate/") {
+            self.turned.borrow_mut().push(rest.split(['/', '?']).next().unwrap_or_default().to_string());
+        }
+    }
+    fn open(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn pick_files(&self, _: crate::store::GotFile) {}
+    fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    fn setting(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_setting(&self, _: &str, _: &str) {}
+    fn has_photos(&self) -> bool {
+        true
+    }
+}
+
+fn pic(id: &str) -> Pic {
+    Pic { id: id.into(), name: format!("{id}.jpg"), media: "image/jpeg".into(), width: 300, height: 200, ..Default::default() }
+}
+
+struct T {
+    h: egui_kittest::Harness<'static, (PhotoMode, Backend)>,
+    rec: Rc<Rec>,
+}
+
+/// `n` pictures p0, p1, .. with number `at` open.
+fn viewer(n: usize, at: usize) -> T {
+    let rec = Rc::new(Rec::default());
+    let mut pm = PhotoMode::default();
+    pm.on = true;
+    pm.pics = (0..n).map(|i| pic(&format!("p{i}"))).collect();
+    pm.viewer = Some(Viewer::new(at, n));
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.05).build_ui_state(
+        |u, (pm, store): &mut (PhotoMode, Backend)| {
+            ui(pm, &u.ctx().clone(), store);
+        },
+        (pm, Backend(rec.clone())),
+    );
+    h.run_steps(3);
+    T { h, rec }
+}
+
+fn press(key: Key, shift: bool) -> [egui::Event; 2] {
+    let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+    [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers })
+}
+
+impl T {
+    fn pm(&mut self) -> &mut PhotoMode {
+        &mut self.h.state_mut().0
+    }
+    fn send(&mut self, e: impl IntoIterator<Item = egui::Event>) {
+        self.h.input_mut().events.extend(e);
+    }
+    /// The keys, all in one frame or each in its own.
+    fn keys(&mut self, keys: &[Key], one_frame: bool) {
+        for k in keys {
+            self.send(press(*k, false));
+            if !one_frame {
+                self.h.step();
+            }
+        }
+        self.h.run_steps(3);
+    }
+    /// The pointer over `at`, then pressed and let go within the frame that comes next.
+    fn click(&mut self, at: egui::Pos2) {
+        self.send([true, false].map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }));
+    }
+    /// The mouse button goes down, or up, over `at`.
+    fn button(&mut self, at: egui::Pos2, pressed: bool) {
+        self.send([egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    fn hover(&mut self, at: egui::Pos2) {
+        self.send([egui::Event::PointerMoved(at)]);
+        self.h.run_steps(2);
+    }
+    fn target(&self, name: &str) -> egui::Pos2 {
+        let c = &house::targets(&self.h.ctx)[name];
+        pos2(c[0].as_f64().expect("the button is drawn") as f32, c[1].as_f64().expect("the button is drawn") as f32)
+    }
+    /// What was asked for, in order: "bin p1", "star p2"; then the turned ones.
+    fn asked(&self) -> Vec<String> {
+        let out = self.h.state().0.out.iter().filter_map(|o| match o {
+            Out::Delete(ids, _) => Some(format!("bin {}", ids.join("+"))),
+            Out::Star(ids) => Some(format!("star {}", ids.join("+"))),
+            _ => None,
+        });
+        out.chain(self.rec.turned.borrow().iter().map(|id| format!("turn {id}"))).collect()
+    }
+    /// The picture open now; None when the viewer is closed.
+    fn open(&self) -> Option<String> {
+        let pm = &self.h.state().0;
+        pm.viewer.as_ref().and_then(|v| pm.pics.get(v.index())).map(|p| p.id.clone())
+    }
+}
+
+/// Looking at p`at` of `n`: `keys` ask for `asked` and end on `open`, in one frame and in several.
+fn check(n: usize, at: usize, keys: &[Key], asked: &[&str], open: Option<&str>) {
+    for one_frame in [false, true] {
+        let mut t = viewer(n, at);
+        t.keys(keys, one_frame);
+        let what = format!("p{at} of {n}, {keys:?}, one frame: {one_frame}");
+        assert_eq!(t.asked(), asked, "{what}");
+        assert_eq!(t.open().as_deref(), open, "{what}: the picture open afterwards");
+    }
+}
+
+#[test]
+fn card561_delete_then_right_bins_the_picture_looked_at() {
+    check(5, 1, &[Key::Delete, Key::ArrowRight], &["bin p1"], Some("p3"));
+    check(5, 1, &[Key::Delete, Key::ArrowLeft], &["bin p1"], Some("p0"));
+    check(5, 1, &[Key::Delete, Key::End], &["bin p1"], Some("p4"));
+}
+
+#[test]
+fn card561_right_then_delete_bins_the_next_one() {
+    check(5, 1, &[Key::ArrowRight, Key::Delete], &["bin p2"], Some("p3"));
+    check(5, 1, &[Key::Home, Key::Delete], &["bin p0"], Some("p1"));
+}
+
+#[test]
+fn card561_favourite_and_an_arrow() {
+    check(5, 1, &[Key::F, Key::ArrowRight], &["star p1"], Some("p2"));
+    check(5, 1, &[Key::ArrowRight, Key::F, Key::ArrowLeft, Key::F], &["star p2", "star p1"], Some("p1"));
+}
+
+#[test]
+fn card561_rotate_and_an_arrow() {
+    check(5, 1, &[Key::R, Key::ArrowLeft], &["turn p1"], Some("p0"));
+    let mut t = viewer(5, 1);
+    t.send(press(Key::R, true));
+    t.send(press(Key::ArrowRight, false));
+    t.h.run_steps(3);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["turn p1".to_string()], Some("p2")), "Shift+R");
+}
+
+#[test]
+fn card561_delete_twice_in_one_frame_bins_only_the_picture_seen() {
+    for (one_frame, asked, open) in [(true, &["bin p1"][..], "p2"), (false, &["bin p1", "bin p2"], "p3")] {
+        let mut t = viewer(5, 1);
+        t.keys(&[Key::Delete, Key::Delete], one_frame);
+        assert_eq!((t.asked(), t.open().as_deref()), (asked.iter().map(|a| a.to_string()).collect(), Some(open)), "one frame: {one_frame}");
+    }
+}
+
+/// p2 takes p1's place but was never on screen: no key acts on it until an arrow asked for a picture.
+#[test]
+fn card561_nothing_acts_on_a_picture_never_shown() {
+    for key in [Key::F, Key::R, Key::E] {
+        let mut t = viewer(5, 1);
+        t.keys(&[Key::Delete, key], true);
+        assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p2")), "Delete, then {key:?}");
+        assert!(t.pm().editor.is_none(), "Delete, then {key:?}: no editor");
+    }
+    for (step, next) in [(Key::ArrowRight, "p3"), (Key::ArrowLeft, "p0"), (Key::Home, "p0"), (Key::End, "p4")] {
+        let mut t = viewer(5, 1);
+        t.keys(&[Key::Delete, step, Key::Delete], true);
+        assert_eq!(t.asked(), ["bin p1".to_string(), format!("bin {next}")], "Delete, {step:?}, Delete");
+    }
+}
+
+/// The same for what waits behind a click in the same frame, and for what comes before p2 is drawn.
+#[test]
+fn card561_nor_a_key_or_click_around_the_bin_button() {
+    let mut t = viewer(5, 1);
+    let bin = t.target("viewer:bin");
+    t.hover(bin);
+    t.click(bin);
+    t.keys(&[Key::Delete], true);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p2")), "Bin button and Delete in one frame");
+    let mut t = viewer(5, 1);
+    t.hover(bin);
+    t.click(bin);
+    t.h.step();
+    t.keys(&[Key::Delete], true);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p2")), "Delete before p2 is drawn");
+    let mut t = viewer(5, 1);
+    t.hover(bin);
+    t.send(press(Key::Delete, false));
+    t.click(bin);
+    t.h.run_steps(3);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p2")), "Delete and the Bin button in one frame");
+    // Delete, a click on nothing, Delete: the second one waits, and still isn't for p2.
+    let mut t = viewer(5, 1);
+    let empty = pos2(640.0, 780.0);
+    t.hover(empty);
+    t.send(press(Key::Delete, false));
+    t.click(empty);
+    t.keys(&[Key::Delete], true);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p2")), "Delete, a click, Delete in one frame");
+    // The arrow button asks for a picture, like the arrow keys.
+    let mut t = viewer(5, 1);
+    let next = pos2(1280.0 - 36.0, 400.0);
+    t.hover(next);
+    t.send(press(Key::Delete, false));
+    t.h.step();
+    t.click(next);
+    t.keys(&[Key::F], true);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string(), "star p3".to_string()], Some("p3")), "the arrow button, then F");
+}
+
+/// The mouse button goes down in one frame and up some frames later: the click is for the picture
+/// it went down on, or for none.
+#[test]
+fn card561_a_slow_click_counts_for_the_picture_it_began_on() {
+    // The slideshow is due while the button is down: it waits, and goes on afterwards.
+    let mut t = viewer(5, 1);
+    let bin = t.target("viewer:bin");
+    t.hover(bin);
+    let v = t.pm().viewer.as_mut().expect("open");
+    (v.playing, v.show, v.every, v.next_at) = (true, true, 3.0, 0.0);
+    t.button(bin, true);
+    t.h.run_steps(5);
+    assert_eq!(t.open().as_deref(), Some("p1"), "the slideshow waits while the button is down");
+    t.button(bin, false);
+    t.h.step();
+    assert_eq!(t.asked(), ["bin p1"], "the slideshow was due");
+    t.h.run_steps(3);
+    assert_eq!(t.open().as_deref(), Some("p3"), "the slideshow goes on");
+
+    type Change = fn(&mut T);
+    let changes: [(&str, Change, &[&str]); 4] = [
+        ("p1 leaves the list", |t| drop(t.pm().pics.remove(1)), &[]),
+        ("another one leaves", |t| drop(t.pm().pics.remove(0)), &["bin p1"]),
+        ("a new one comes", |t| t.pm().pics.insert(0, pic("new")), &["bin p1"]),
+        ("the right arrow is pressed", |t| t.send(press(Key::ArrowRight, false)), &[]),
+    ];
+    for (what, change, asked) in changes {
+        let mut t = viewer(5, 1);
+        t.hover(bin);
+        t.button(bin, true);
+        t.h.run_steps(2);
+        change(&mut t);
+        t.h.run_steps(2);
+        t.button(bin, false);
+        t.h.run_steps(3);
+        assert_eq!(t.asked(), asked, "{what} while the button is down");
+        // The next click counts again.
+        t.click(bin);
+        t.h.run_steps(3);
+        assert_eq!(t.asked().len(), asked.len() + 1, "{what}: the next click");
+    }
+}
+
+/// The same for a row of the ⋮ menu.
+#[test]
+fn card561_a_slow_click_in_the_more_menu() {
+    for leaves in [false, true] {
+        let mut t = viewer(5, 1);
+        t.pm().viewer.as_mut().expect("open").menu = true;
+        t.h.run_steps(3);
+        let row = t.target("viewer:more:rotate-right");
+        t.hover(row);
+        t.button(row, true);
+        t.h.run_steps(2);
+        if leaves {
+            // Another picture is open, the menu stays where it is.
+            t.send(press(Key::ArrowRight, false));
+            t.h.run_steps(2);
+        }
+        t.button(row, false);
+        t.h.run_steps(3);
+        let want: &[&str] = if leaves { &[] } else { &["turn p1"] };
+        assert_eq!(t.asked(), want, "another picture came: {leaves}");
+    }
+}
+
+#[test]
+fn card561_the_last_and_the_only_picture() {
+    check(5, 4, &[Key::Delete, Key::ArrowRight], &["bin p4"], Some("p0"));
+    check(1, 0, &[Key::Delete, Key::ArrowRight], &["bin p0"], None);
+    check(1, 0, &[Key::Delete, Key::Delete], &["bin p0"], None);
+}
+
+/// Delete held down: one picture goes, however long it is held and however the frames fall.
+#[test]
+fn card561_a_held_delete_bins_one_picture() {
+    for one_frame in [false, true] {
+        let mut t = viewer(5, 1);
+        let [down, up] = press(Key::Delete, false);
+        for _ in 0..4 {
+            t.send([down.clone()]);
+            if !one_frame {
+                t.h.step();
+            }
+        }
+        t.send([up]);
+        t.h.run_steps(3);
+        assert_eq!(t.asked(), ["bin p1"], "one frame: {one_frame}");
+        t.keys(&[Key::Delete], true);
+        assert_eq!(t.asked(), ["bin p1", "bin p2"], "pressed anew, one frame: {one_frame}");
+    }
+}
+
+/// Shift+L held down in an album: one picture is taken out; Shift let go first opens no album picker.
+#[test]
+fn card561_a_held_shift_l_takes_one_picture_out() {
+    let mut t = viewer(5, 1);
+    t.pm().alb.tab = super::super::photos::albums::Tab::Albums;
+    t.pm().alb.open = Some(super::super::photos::albums::Card { id: "a1".into(), name: "Album".into(), ..Default::default() });
+    let [down, up] = press(Key::L, true);
+    for _ in 0..4 {
+        t.send([down.clone()]);
+        t.h.step();
+    }
+    let [plain, _] = press(Key::L, false);
+    t.send([plain, up]);
+    t.h.run_steps(3);
+    let left: Vec<String> = t.pm().pics.iter().map(|p| p.id.clone()).collect();
+    assert_eq!(left, ["p0", "p2", "p3", "p4"]);
+    assert!(!t.pm().pick_busy(), "no album picker");
+}
+
+/// Cards 450 and 537: the list is read again (an upload comes in) with a picture open and its Info
+/// being typed in: the same picture stays, with the text, and Delete is for it.
+#[test]
+fn card561_the_list_read_again_keeps_the_picture_and_the_typed_text() {
+    let mut t = viewer(5, 1);
+    t.pm().viewer.as_mut().expect("open").info = true;
+    t.h.run_steps(3);
+    t.pm().info_edit = Some(("title".into(), "Grandma".into()));
+    let mut full = vec![pic("new")];
+    full.extend((0..5).map(|i| pic(&format!("p{i}"))));
+    t.pm().shell.full = full;
+    t.pm().refilter();
+    t.h.run_steps(3);
+    assert_eq!(t.open().as_deref(), Some("p1"), "the same picture is open");
+    assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.clone()).as_deref(), Some("Grandma"), "the text is kept");
+    t.pm().info_edit = None;
+    t.keys(&[Key::Delete], true);
+    assert_eq!(t.asked(), ["bin p1"]);
+}
+
+#[test]
+fn card561_keys_around_escape() {
+    check(5, 1, &[Key::F, Key::Escape], &["star p1"], None);
+    check(5, 1, &[Key::Escape, Key::Delete], &[], None);
+}
+
+#[test]
+fn card561_edit_then_an_arrow_opens_the_picture_looked_at() {
+    let mut t = viewer(5, 1);
+    t.keys(&[Key::E, Key::ArrowRight], true);
+    let id = t.pm().editor.as_ref().map(|e| e.id.clone());
+    assert_eq!(id.as_deref(), Some("p1"));
+}
+
+/// A film that comes on in the same frame gets the Space, not the slideshow.
+#[test]
+fn card561_right_then_space_plays_the_film_that_came() {
+    let mut t = viewer(5, 1);
+    t.pm().pics[2].media = "video/mp4".into();
+    let before = super::super::video::toggles();
+    t.send(press(Key::ArrowRight, false));
+    t.send(press(Key::Space, false));
+    t.h.step();
+    assert_eq!(super::super::video::toggles(), before, "its player only comes with this frame");
+    t.h.run_steps(3);
+    assert_eq!(super::super::video::toggles() - before, 1, "the film is played or paused once");
+    let v = t.pm().viewer.as_ref().expect("still open");
+    assert!(!v.show && !v.playing, "no slideshow");
+}
+
+#[test]
+fn card561_a_click_and_a_key_in_one_frame_keep_their_order() {
+    // The Bin button, then Right.
+    let mut t = viewer(5, 1);
+    let bin = t.target("viewer:bin");
+    t.hover(bin);
+    t.click(bin);
+    t.keys(&[Key::ArrowRight], true);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p3")), "Bin button, then Right");
+    // Right, then the Bin button.
+    let mut t = viewer(5, 1);
+    t.hover(bin);
+    t.send(press(Key::ArrowRight, false));
+    t.click(bin);
+    t.h.run_steps(3);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p2".to_string()], Some("p3")), "Right, then the Bin button");
+    // The arrow button at the right side, then F.
+    let mut t = viewer(5, 1);
+    let next = pos2(1280.0 - 36.0, 400.0);
+    t.hover(next);
+    t.click(next);
+    t.keys(&[Key::F], true);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["star p2".to_string()], Some("p2")), "the arrow button, then F");
+}
+
+/// The slideshow moves on in the very frame F or a click arrives: the picture looked at counts.
+#[test]
+fn card561_the_slideshow_moving_on_does_not_take_the_action_along() {
+    for click in [false, true] {
+        let mut t = viewer(5, 1);
+        let bin = t.target("viewer:bin");
+        t.hover(bin);
+        let v = t.pm().viewer.as_mut().expect("open");
+        (v.playing, v.show, v.next_at) = (true, true, 0.0);
+        if click {
+            t.click(bin);
+        } else {
+            t.send(press(Key::Delete, false));
+        }
+        t.h.step();
+        assert_eq!(t.asked(), ["bin p1"], "click: {click}");
+    }
+}
+
+#[test]
+fn card561_the_list_changes_underneath() {
+    type Change = fn(&mut PhotoMode);
+    let changes: [(&str, Change); 4] = [
+        ("one before it leaves", |pm| drop(pm.pics.remove(0))),
+        ("a new one comes in front", |pm| pm.pics.insert(0, pic("new"))),
+        ("one leaves, one comes", |pm| {
+            pm.pics.remove(0);
+            pm.pics.push(pic("new"));
+        }),
+        ("another order", |pm| pm.pics.reverse()),
+    ];
+    for (what, change) in changes {
+        for click in [false, true] {
+            let mut t = viewer(5, 1);
+            let bin = t.target("viewer:bin");
+            t.hover(bin);
+            change(t.pm());
+            if click {
+                t.click(bin);
+            } else {
+                t.send(press(Key::Delete, false));
+            }
+            t.h.run_steps(3);
+            assert_eq!(t.asked(), ["bin p1"], "{what}, click: {click}");
+        }
+    }
+}
+
+/// The open picture itself left the list: Delete or a click meant that one, never the one now there.
+#[test]
+fn card561_the_open_picture_left_the_list() {
+    for click in [false, true] {
+        let mut t = viewer(5, 1);
+        let bin = t.target("viewer:bin");
+        t.hover(bin);
+        t.pm().pics.remove(1);
+        if click {
+            t.click(bin);
+        } else {
+            t.send(press(Key::Delete, false));
+        }
+        t.h.step();
+        assert_eq!(t.asked(), Vec::<String>::new(), "click: {click}");
+        // The next one is shown, and from now on the keys are for it.
+        t.keys(&[Key::Delete], true);
+        assert_eq!(t.asked(), ["bin p2"], "click: {click}");
+    }
+}

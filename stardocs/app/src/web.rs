@@ -90,7 +90,7 @@ pub fn start() {
                     let sample = app_bridge.is_none() && query().contains("sample");
                     let mut doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::blank_document(&region) };
                     if !sample {
-                        crate::shell::docs_defaults(&mut doc); // Arial 11 pt, as Google Docs
+                        crate::shell::docs_defaults(&mut doc); // Roboto 12 pt
                     }
                     let mut session = Session::new(doc);
                     session.system_region = region;
@@ -425,7 +425,7 @@ impl eframe::App for WebShell {
                 self.prefs.keep_own_author(&self.app.session.author, &own);
             }
             link.tick(&mut self.app, ctx);
-            crate::shell::save_bars(ctx, link);
+            crate::shell::save_bars(ctx, link, self.app.session.dirty);
         }
         if let Some(author) = self.plain_who.as_ref().and_then(|w| w.borrow_mut().take()) {
             let own = self.app.session.author.clone();

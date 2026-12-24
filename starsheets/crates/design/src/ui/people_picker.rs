@@ -51,7 +51,7 @@ pub struct PickPerson {
     pub colour: String,
     /// This is the signed-in person: "(you)" after the name.
     pub you: bool,
-    /// This is the server's owner: "· owner" after the username.
+    /// This is the server's owner: "Owner" beside the menu.
     pub owner: bool,
 }
 
@@ -209,6 +209,7 @@ impl PeoplePicker {
             });
             ui.add_space(space::S);
             let order = self.order();
+            let same = crate::people::SameNames::of_people(self.people.iter().map(|p| (p.shown(), p.username.as_str())));
             let mut toggle = None;
             let mut options = Vec::new();
             let mut set = None;
@@ -230,13 +231,6 @@ impl PeoplePicker {
                             toggle = Some(p.username.clone());
                         }
                         super::avatar(ui, p.shown(), &p.colour, 28.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            let name = if p.you { format!("{} (you)", p.shown()) } else { p.shown().to_string() };
-                            ui.label(RichText::new(name).size(text::BODY).color(look.text));
-                            let under = if p.owner { format!("{} \u{b7} owner", p.username) } else { p.username.clone() };
-                            ui.label(RichText::new(under).size(text::NOTE).color(look.dim));
-                        });
                         let menu = ui
                             .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(space::S);
@@ -257,6 +251,15 @@ impl PeoplePicker {
                                     .response;
                                 let what = format!("Access for {}", p.shown());
                                 menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &what));
+                                if p.owner {
+                                    ui.label(RichText::new("Owner").size(text::NOTE).color(look.dim));
+                                }
+                                let tag = same.username_shown(&p.name, &p.username, &self.search);
+                                let room = ui.available_width();
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    let who = super::PersonName { name: &p.name, username: &p.username, you: p.you, tag, gone: false };
+                                    super::person_name(ui, look, who, room);
+                                });
                                 menu.rect
                             })
                             .inner;

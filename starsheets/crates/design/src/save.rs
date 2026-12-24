@@ -8,26 +8,21 @@
 //!   waiting one is sent ([`SaveLoop::queue`]).
 //! - A save that failed is tried again by itself after 2, 4, 8, 16, then every 30 s
 //!   ([`RETRY_SECS`]), until it goes through or a newer save replaces it.
-//! - The server can't be reached: the status says "Offline" and the bar
-//!   "Offline: kept here, sent when you're back" ([`OFFLINE_BAR`]); the change is also kept in the
-//!   browser ([`Unsent`]) so closing the tab loses nothing.
+//! - The server can't be reached: the status says "Offline" and the bar what is kept in the browser
+//!   ([`offline_words`]; what is kept there, and when it goes: [`crate::unsent`]).
 //! - Someone else saved first (409): [`Reply::Changed`], which each app handles its own way
 //!   (Docs and Slides keep a "(conflicted copy)", Kanban and Notes merge).
-//! - Next visit with unsent changes: "Unsent changes from Tuesday found · Discard / Send"
-//!   ([`unsent_words`]), for the same signed-in person and file only, kept [`UNSENT_KEEP_DAYS`].
+//! - Next visit with unsent changes: "Unsent changes found, up to today 14:05. Discard / Send"
+//!   ([`unsent_words`]), for the same signed-in person and file only, however old.
 
 /// Waits before each try again, in seconds; the last one repeats.
 pub const RETRY_SECS: [f64; 5] = [2.0, 4.0, 8.0, 16.0, 30.0];
 /// The status word while the server can't be reached.
 pub const OFFLINE_STATUS: &str = "Offline";
-/// The bar while the server can't be reached.
-pub const OFFLINE_BAR: &str = "Offline: kept here, sent when you're back";
 /// The unsent-changes bar's buttons, in the mockup's order.
 pub const UNSENT_DISCARD: &str = "Discard";
 pub const UNSENT_SEND: &str = "Send";
-/// How long unsent changes are kept in the browser.
-pub const UNSENT_KEEP_DAYS: f64 = 14.0;
-/// Every unsent-changes key starts with this (sign-out removes them all).
+/// Every unsent-changes key starts with this. Signing out leaves them (card 542).
 pub const UNSENT_PREFIX: &str = "starbase.unsent.";
 
 /// What a save's answer means for the loop.
@@ -230,7 +225,7 @@ impl<B> SaveLoop<B> {
 /// the payload.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unsent {
-    /// When they were kept (seconds since 1970, UTC).
+    /// When they were typed: the save they are from was made then (seconds since 1970, UTC).
     pub at: f64,
     /// The file's version they were made on.
     pub version: String,
@@ -241,8 +236,8 @@ pub struct Unsent {
     pub comments_only: bool,
 }
 
-/// The browser key for one app's unsent changes of `file` by signed-in person `user`: another
-/// person on the same computer never finds them.
+/// The one key versions before card 546 kept `user`'s unsent changes of `file` under. Still read; the
+/// keys of today are [`crate::unsent`]'s.
 pub fn unsent_key(app: &str, user: &str, file: &str) -> String {
     format!("{UNSENT_PREFIX}{app}.{user}.{file}")
 }
@@ -254,8 +249,8 @@ impl Unsent {
         format!("{v}\n{}\n{}\n{}\n{}", self.at, self.version.replace('\n', " "), self.name.replace('\n', " "), base64_encode(&self.bytes))
     }
 
-    /// Read back; `None` for anything unreadable or older than [`UNSENT_KEEP_DAYS`] at `now`.
-    pub fn from_text(text: &str, now: f64) -> Option<Unsent> {
+    /// Read back; `None` for anything unreadable.
+    pub fn parse(text: &str) -> Option<Unsent> {
         let mut it = text.splitn(5, '\n');
         let comments_only = match it.next()? {
             "v1" => false,
@@ -266,30 +261,49 @@ impl Unsent {
         let version = it.next()?.to_string();
         let name = it.next()?.to_string();
         let bytes = base64_decode(it.next()?)?;
-        (now - at <= UNSENT_KEEP_DAYS * 86_400.0 && at <= now + 86_400.0).then_some(Unsent { at, version, name, bytes, comments_only })
+        at.is_finite().then_some(Unsent { at, version, name, bytes, comments_only })
     }
 }
 
-const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// The unsent-changes bar's words: "Unsent changes from Tuesday found". `at` and `now` are
-/// seconds since 1970 (UTC); `offset_min` the local time zone's offset east of UTC in minutes.
-/// Same day: "from earlier today"; the day before: "from yesterday"; within a week: the weekday;
-/// older: the date ("from 12 Nov").
-pub fn unsent_words(at: f64, now: f64, offset_min: i32) -> String {
-    let day = |t: f64| ((t + f64::from(offset_min) * 60.0) / 86_400.0).floor() as i64;
-    let (d, today) = (day(at), day(now));
-    let when = match today - d {
-        i64::MIN..=0 => "earlier today".to_string(),
-        1 => "yesterday".to_string(),
-        2..=6 => WEEKDAYS[(d + 4).rem_euclid(7) as usize].to_string(),
+/// `at` in local time: "14:05" (today: with `today` before it), "yesterday 14:05", "12 Nov 14:05". `at`
+/// and `now` are seconds since 1970 (UTC); `offset_min` the local time zone's offset east of UTC.
+fn clock(at: f64, now: f64, offset_min: i32, today: &str) -> String {
+    let minutes = |t: f64| (t / 60.0).floor() as i64 + i64::from(offset_min);
+    let (m, d) = (minutes(at), minutes(at).div_euclid(1440));
+    let day = match minutes(now).div_euclid(1440) - d {
+        0 => today.to_string(),
+        1 => "yesterday ".to_string(),
         _ => {
-            let (_, m, dd) = civil(d);
-            format!("{dd} {}", MONTHS[(m - 1) as usize])
+            let (_, month, dd) = civil(d);
+            format!("{dd} {} ", MONTHS[(month - 1) as usize])
         }
     };
-    format!("Unsent changes from {when} found")
+    format!("{day}{:02}:{:02}", m.rem_euclid(1440) / 60, m.rem_euclid(60))
+}
+
+/// The bar while the server can't be reached: what closing the tab would leave in this browser, and
+/// nothing more. Nothing is sent from a closed tab, so all of them say to keep it open.
+pub fn offline_words(keeping: crate::unsent::Keeping, now: f64, offset_min: i32) -> String {
+    use crate::unsent::Keeping;
+    match keeping {
+        Keeping::All => "Offline. Your changes are kept in this browser. Keep this tab open to send them.".into(),
+        Keeping::UpTo(at) => {
+            format!("Offline. Changes up to {} are kept in this browser, newer ones only in this tab. Keep it open.", clock(at, now, offset_min, ""))
+        }
+        Keeping::Nothing => "Offline. Your changes are only in this tab. Keep it open until they're sent.".into(),
+    }
+}
+
+/// [`offline_words`] for the save icon's hover card, whose first line is [`OFFLINE_STATUS`] already.
+pub fn offline_detail(words: &str) -> &str {
+    words.strip_prefix(OFFLINE_STATUS).map_or(words, |w| w.trim_start_matches(['.', ' ']))
+}
+
+/// The unsent-changes bar's words, beside Discard and Send.
+pub fn unsent_words(at: f64, now: f64, offset_min: i32) -> String {
+    format!("Unsent changes found, up to {}.", clock(at, now, offset_min, "today "))
 }
 
 /// Year, month, day of a day number since 1970-01-01 (Howard Hinnant's civil_from_days).
