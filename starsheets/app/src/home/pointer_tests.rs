@@ -10,7 +10,8 @@ use serde_json::json;
 use super::driver::{Driver, FakeServer, real_fonts};
 use super::panel::TAB_DETAILS;
 use super::{Item, textpreview};
-use crate::pointer_check::{over, pointer_check};
+pub(super) use crate::pointer_check::mark;
+use crate::pointer_check::{last_copied, over, pointer_check, press_cut};
 use crate::store::Method;
 
 fn world() -> Driver {
@@ -125,20 +126,6 @@ pub(super) fn click<S>(h: &mut Harness<'_, S>, at: egui::Pos2) {
     h.step();
     press_at(h, at, true);
     press_at(h, at, false);
-}
-
-/// Marks the whole of `words` with a drag, as a person does.
-pub(super) fn mark<S>(h: &mut Harness<'_, S>, words: &str) {
-    let r = h.get_by_label(words).rect();
-    let (from, to) = (r.left_center() + vec2(1.0, 0.0), r.right_center() - vec2(1.0, 0.0));
-    h.event(egui::Event::PointerMoved(from));
-    h.step();
-    press_at(h, from, true);
-    for x in [0.3, 0.7, 1.0] {
-        h.event(egui::Event::PointerMoved(from.lerp(to, x)));
-        h.step();
-    }
-    press_at(h, to, false);
 }
 
 fn middle<S>(h: &Harness<'_, S>, words: &str) -> egui::Pos2 {
@@ -279,5 +266,42 @@ fn s578_house_sentences_can_be_copied_and_labels_not() {
     assert_eq!(over(&mut h, "Your files were not saved."), CursorIcon::Text);
     for words in ["Backups on", "The last 7 days.", "Size"] {
         assert_eq!(over(&mut h, words), CursorIcon::Default, "{words}");
+    }
+}
+
+/// Sheets: cells chosen, and words of a message marked over them.
+#[test]
+fn s578_sheets_ctrl_x_with_words_marked_cuts_no_cells() {
+    const WORDS: &str = "Not saved: the disk is full";
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell": "B2", "input": "hello"})).unwrap();
+    session.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let app = gridcraft_ui_egui::SheetApp::new(session, Default::default());
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
+        |ui, app: &mut gridcraft_ui_egui::SheetApp| {
+            starbase_design::ui::arrow_over_words(ui.ctx());
+            app.logic(ui.ctx());
+            app.ui(ui);
+            starbase_design::ui::message_bar::show_editor(ui.ctx());
+        },
+        app,
+    );
+    real_fonts(&h.ctx);
+    h.run_steps(4);
+    let cut = |h: &Harness<'_, gridcraft_ui_egui::SheetApp>| h.state().session.clipboard.as_ref().map(|c| c.cut);
+    for marked in [true, false] {
+        starbase_design::ui::message_bar::say_until_closed(&h.ctx, "t", WORDS);
+        h.run_steps(3);
+        if marked {
+            mark(&mut h, WORDS);
+        } else {
+            // The message goes with its words still marked: the cells are cut again.
+            starbase_design::ui::message_bar::clear(&h.ctx, "t");
+            h.run_steps(3);
+        }
+        press_cut(&mut h, starbase_design::copy_out::begin);
+        assert_eq!(cut(&h), Some(!marked), "words marked: {marked}");
+        assert_eq!(last_copied(&h).as_deref(), Some(if marked { WORDS } else { "hello" }));
     }
 }

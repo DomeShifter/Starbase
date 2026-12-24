@@ -5,7 +5,7 @@ use egui::{CursorIcon, Rect, Ui, vec2};
 use egui_kittest::Harness;
 
 use super::message_bar::{Message, message_bar};
-use super::pointer_check::{over, pointer_check};
+use super::pointer_check::{last_copied, mark, over, pointer_check, press_cut};
 use super::{Look, arrow_over_words, copyable};
 
 fn show(mut ui: impl FnMut(&mut Ui) + 'static) -> Harness<'static> {
@@ -172,4 +172,37 @@ fn s578_why_the_folders_did_not_load_can_be_copied() {
     });
     assert_eq!(over(&mut h, "The server said 500"), CursorIcon::Text);
     assert_eq!(over(&mut h, "Try again"), CursorIcon::Default);
+}
+
+/// Ctrl+X while words are marked copies them, and takes nothing out of the text box that has the cursor. With
+/// nothing marked, and once the window with the marked words is gone, the box cuts as always.
+#[test]
+fn s578_ctrl_x_with_words_marked_leaves_the_text_box_alone() {
+    use std::{cell::RefCell, rc::Rc};
+    const WORDS: &str = "ABC-123 and more";
+    for (marked, gone) in [(true, false), (false, false), (true, true)] {
+        let state = Rc::new(RefCell::new(("typed".to_string(), true)));
+        let (inside, id) = (state.clone(), egui::Id::unique("box"));
+        let mut h = show(move |ui| {
+            let (text, open) = &mut *inside.borrow_mut();
+            ui.add(egui::TextEdit::singleline(text).id(id));
+            if *open {
+                egui::Area::new(egui::Id::unique("window")).fixed_pos(egui::pos2(100.0, 200.0)).show(ui.ctx(), |ui| ui.add(copyable(WORDS)));
+            }
+        });
+        if marked {
+            mark(&mut h, WORDS);
+            assert!(super::words_selected(&h.ctx));
+        }
+        state.borrow_mut().1 = !gone;
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.run_steps(2);
+        let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        h.event(all);
+        h.step();
+        press_cut(&mut h, crate::copy_out::begin);
+        let theirs = marked && !gone;
+        assert_eq!(state.borrow().0, if theirs { "typed" } else { "" }, "marked {marked}, their window gone {gone}");
+        assert_eq!(last_copied(&h).as_deref(), Some(if theirs { WORDS } else { "typed" }), "marked {marked}, gone {gone}");
+    }
 }

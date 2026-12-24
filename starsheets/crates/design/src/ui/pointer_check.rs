@@ -108,3 +108,40 @@ pub fn not_arrow<S>(h: &mut Harness<'_, S>, area: Rect, fields: &[Rect], step: f
     assert!(points > 0, "no point to look at in {area:?}");
     out
 }
+
+/// Marks the whole of `words` with a drag, as a person does.
+#[allow(dead_code, clippy::panic, reason = "test code only; not every app that takes this file in marks words")]
+pub fn mark<S>(h: &mut Harness<'_, S>, words: &str) {
+    let r = h.query_all(By::new().label(words)).next().unwrap_or_else(|| panic!("{words:?} is not on screen")).rect();
+    let (from, to) = (r.left_center() + egui::vec2(1.0, 0.0), r.right_center() - egui::vec2(1.0, 0.0));
+    let press = |h: &mut Harness<'_, S>, pos, pressed| {
+        h.event(Event::PointerMoved(pos));
+        h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    };
+    h.event(Event::PointerMoved(from));
+    h.step();
+    press(h, from, true);
+    for x in [0.3, 0.7, 1.0] {
+        h.event(Event::PointerMoved(from.lerp(to, x)));
+        h.step();
+    }
+    press(h, to, false);
+}
+
+/// Ctrl+X as a browser sends it, the key and its Cut in one frame, through what the page does first with a
+/// frame's events (`begin`, the design crate's `copy_out::begin`: this file is also taken in by path).
+#[allow(dead_code, reason = "not every app that takes this file in cuts")]
+pub fn press_cut<S>(h: &mut Harness<'_, S>, begin: impl Fn(&egui::Context, &mut Vec<Event>)) {
+    let key = egui::Key::X;
+    let mut events = vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }, Event::Cut];
+    begin(&h.ctx, &mut events);
+    h.input_mut().events.extend(events);
+    h.step();
+}
+
+/// What the clipboard holds after this frame: the last text it copied, as the page hands them out in turn.
+#[allow(dead_code, reason = "not every app that takes this file in copies")]
+pub fn last_copied<S>(h: &Harness<'_, S>) -> Option<String> {
+    h.output().platform_output.commands.iter().rev().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None })
+}

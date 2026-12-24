@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
 use serde_json::json;
 
-use crate::pointer_check::{not_arrow, pointer_at, pointer_check};
+use crate::pointer_check::{last_copied, mark, not_arrow, pointer_at, pointer_check, press_cut};
 use crate::shell_tests::{Win, body_text, run, steps, type_text, window};
 
 type H = Harness<'static, Win>;
@@ -386,5 +386,30 @@ fn s578_docs_shows_the_arrow_over_every_control() {
     let seen = pointer_check(&mut h, Rect::EVERYTHING, &[]);
     for name in ["File", "Undo (Ctrl+Z)"] {
         assert!(seen.iter().any(|s| s == name), "{name} was looked at: {seen:?}");
+    }
+}
+
+/// Words selected on the page and a message's words marked over it: Ctrl+X copies the message and the page keeps
+/// its words. With nothing marked, and once the message is gone, it cuts them.
+#[test]
+fn s578_docs_ctrl_x_with_a_messages_words_marked_cuts_nothing_from_the_page() {
+    const SAID: &str = "Not saved: the disk is full";
+    for (marked, gone) in [(true, false), (false, false), (true, true)] {
+        let mut h = window(1400.0);
+        type_text(&mut h, WORDS);
+        starbase_design::ui::message_bar::say_until_closed(&h.ctx, "t", SAID);
+        steps(&mut h, 3);
+        if marked {
+            mark(&mut h, SAID);
+            assert!(starbase_design::ui::words_selected(&h.ctx));
+        }
+        if gone {
+            starbase_design::ui::message_bar::clear(&h.ctx, "t");
+        }
+        run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 9}}));
+        let theirs = marked && !gone;
+        press_cut(&mut h, starbase_design::copy_out::begin);
+        steps(&mut h, 2);
+        assert_eq!(body_text(&mut h).trim_end(), if theirs { WORDS } else { &WORDS[9..] }, "marked {marked}, message gone {gone}");
     }
 }

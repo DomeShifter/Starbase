@@ -109,7 +109,7 @@ fn change(ctx: &Context, f: impl FnOnce(&mut Frame)) {
 }
 
 /// Call with the frame's events before the app sees them.
-pub fn begin(ctx: &Context, events: &[egui::Event]) {
+pub fn begin(ctx: &Context, events: &mut Vec<egui::Event>) {
     change(ctx, |f| {
         f.copy = events.iter().any(|e| matches!(e, egui::Event::Copy));
         f.cut = events.iter().any(|e| matches!(e, egui::Event::Cut));

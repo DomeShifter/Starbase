@@ -12,8 +12,8 @@ fn said(ctx: &Context) -> Option<String> {
 
 /// One frame with `events`, in which the app copies `texts` and then does `then`.
 fn frame(ctx: &Context, events: Vec<Event>, texts: &[&str], mut then: impl FnMut(&Context)) -> Vec<egui::OutputCommand> {
-    let raw = RawInput { events, ..RawInput::default() };
-    begin(ctx, &raw.events);
+    let mut raw = RawInput { events, ..RawInput::default() };
+    begin(ctx, &mut raw.events);
     let mut out = ctx.run_ui(raw, |ui| {
         for t in texts {
             ui.ctx().copy_text((*t).into());
