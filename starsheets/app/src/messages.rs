@@ -12,6 +12,9 @@ pub const NOT_ENTERED: &str = "Not entered";
 #[derive(Default)]
 pub struct Messages {
     showing: Option<(String, String)>,
+    /// The frame it came up in. The key or click that closed the message before it can be seen a
+    /// second time in that frame (a frame laid out twice): it must not close this one too, unread.
+    since: u64,
     /// A GridCraft question was drawn as a house dialog (see `wake`).
     question_shown: bool,
 }
@@ -90,6 +93,7 @@ impl Messages {
             && let Some((t, m)) = app.message.take()
         {
             self.showing = Some(reword(&t, &m));
+            self.since = ctx.cumulative_frame_nr();
         }
         if self.showing.is_none() {
             self.question_ui(app, ctx);
@@ -101,7 +105,7 @@ impl Messages {
             house::text(ui, &text);
             ok = house::actions(ui, &["Close"]).is_some() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
         });
-        if closed || ok {
+        if (closed || ok) && self.since != ctx.cumulative_frame_nr() {
             self.showing = None;
         }
     }

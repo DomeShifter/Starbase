@@ -330,9 +330,8 @@ fn own_sheet_comment_keyboard_switch() {
 #[test]
 fn own_sheet_comment_switch_by_a_link() {
     let mut h = remark("for One");
-    let a1 = cell_rect(&h.state().app, CellRef::new(0, 0)).unwrap().center();
-    h.input_mut().events.push(Event::PointerMoved(a1));
-    h.run_steps(90);
+    cell(&mut h, "A1");
+    h.run_steps(10);
     let p = h.query_all_by_label("Go to").next().expect("the link's card").rect().center();
     click(&mut h, p);
     assert_eq!(front(&h), "Two", "the link leads to Two");
