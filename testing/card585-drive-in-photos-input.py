@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Card 585: a shared drive opened in Photos by its members, with real clicks on the side menu.
-ada owns the server and is in no drive. Three drives, so each member is the first to open one: bob (Manager, looks for pictures
-only in a folder of his), dora (Editor, never chose folders), cem (Viewer). Each sees the pictures without reloading, opens a
+ada owns the server and is in no drive but the last one. Four drives, so each member is the first to open one: bob (Manager, looks for
+pictures only in a folder of his), dora (Editor, never chose folders), cem (Viewer), ada (the server's owner AND a Manager of her drive,
+pictures only from a folder of hers: the case that was reported). Each sees the pictures without reloading, opens a
 folder inside and a picture big; the drive's pictures are not in All photos; ada gets nothing on bob's addresses; cem is taken
 out while the drive is open and loses it.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card585-drive-in-photos-input.py
@@ -95,19 +96,25 @@ def main():
         req(bob, "post", f"/api/files?folder={who['bob']}/Pics&name=own.png&as_is=1", data=png(1))
         req(bob, "post", "/api/library-paths/photos-mode", headers=J, data=json.dumps({"mode": "only"}))
         req(bob, "post", "/api/library-paths/photos-only", headers=J, data=json.dumps({"path": f"{who['bob']}/Pics"}))
+        c = s.browser.new_context(color_scheme="light", viewport={"width": 1300, "height": 900}); c.add_init_script(_store_js(False)); _login(c, s.base, "ada", "adapassword")
+        who["ada"], ctx["ada"], pics = "ada", c, f"Pics{run}"
+        req(c, "post", f"/api/folders?path=ada&name={pics}")
+        req(c, "post", f"/api/files?folder=ada/{pics}&name=own.png&as_is=1", data=png(999))
+        req(c, "post", "/api/library-paths/photos-mode", headers=J, data=json.dumps({"mode": "only"}))
+        req(c, "post", "/api/library-paths/photos-only", headers=J, data=json.dumps({"path": f"ada/{pics}"}))
         drives = {}
-        for k, n in enumerate(("bob", "dora", "cem")):
+        for k, n in enumerate(("bob", "dora", "cem", "ada")):
             d = req(bob, "post", "/api/drives", headers=J, data=json.dumps({"name": f"Team {n} {run}"})).json()
             top = "+" + d["id"]
             req(bob, "put", f"/api/drives/{d['id']}/members", headers=J, data=json.dumps(
-                {"members": [[who["bob"], "manager"], [who["dora"], "editor"], [who["cem"], "viewer"]], "version": d.get("version")}))
+                {"members": [[who["bob"], "manager"], [who["dora"], "editor"], [who["cem"], "viewer"]] + ([["ada", "manager"]] if n == "ada" else []), "version": d.get("version")}))
             req(bob, "post", f"/api/folders?path={quote(top, safe='')}&name=Trip")
             for i in range(12):
                 f = top + ("/Trip" if i % 3 == 0 else "")
                 req(bob, "post", f"/api/files?folder={quote(f, safe='')}&name=drive{k}-{i:02}.png&as_is=1", data=png(100 * k + i + 2))
             drives[n] = d["id"]
 
-        for n in ("bob", "dora", "cem"):
+        for n in ("bob", "dora", "cem", "ada"):
             top, p = "+" + drives[n], ctx[n].new_page()
             asked = []
             p.on("request", lambda r: asked.append(r.url) if "api/photos?folder=" in r.url else None)
@@ -145,7 +152,7 @@ def main():
             check("drive" not in everything, f"{n}: none of them in All photos", everything[:200])
             if n == "bob": control("own.png" in (wait(lambda: (lambda t: t if "own.png" in t else None)(req(bob, "get", "/api/photos?all=1").text())) or ""), "bob's own picture is in All photos")
 
-        # ada, the server's owner, on bob's addresses: the list, a picture, and the page itself.
+        # ada, the server's owner, is not in bob's drive: his addresses: the list, a picture, and the page itself.
         top = "+" + drives["bob"]
         url = f"/api/photos?folder={quote(top, safe='')}&sub=1"
         r = req(bob, "get", url, want=None)  # before card 585: 403, the red line
@@ -160,7 +167,7 @@ def main():
         c = s.browser.new_context(color_scheme="light", viewport={"width": 1300, "height": 900}); c.add_init_script(_store_js(False)); _login(c, s.base, "ada", "adapassword")
         a = c.new_page(); s.goto("/?test", page=a)
         a.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: true}))"); time.sleep(4)
-        check(not [k for k in targets(a) if any(d in k for d in drives.values()) and ":d:" in k], "ada's side menu has no row of these drives", [k for k in targets(a) if ":d:" in k])
+        check(not [k for k in targets(a) if any(d in k for m, d in drives.items() if m != "ada") and ":d:" in k], "ada's side menu has no row of the drives she is not in", [k for k in targets(a) if ":d:" in k])
 
         # cem is taken out while the drive is open.
         p, top = ctx["cem"].pages[0], "+" + drives["cem"]
