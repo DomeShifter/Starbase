@@ -684,7 +684,7 @@ pointing! {
     fn pointing_below_inserted_cells, ["=C9"], [], [("home.insertCells", json!({"range": "C7", "shift": "down"}))], Parks;
     fn pointing_at_another_sheet_with_a_new_row, ["=Two!A5", "='Two'!A5", "=C9+two!A5"], two(), row_on_two(), Parks;
     fn pointing_at_a_row_that_was_moved, ["=C7", "=C8"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Parks;
-    /// Half a text or a sheet's name can't be read yet; what stands before it can.
+    // Half a text or a sheet's name can't be read yet; what stands before it can.
     fn pointing_before_an_open_quote, ["=C9&\"no", "=C9&'Tw", "=C9&'Two'"], [], [("home.insertRows", rows("7:7"))], Parks;
 
     // It is where it was.
@@ -695,7 +695,7 @@ pointing! {
     fn pointing_at_another_sheet_with_a_new_row_here, ["=Two!A9"], two(), [("home.insertRows", rows("7:7"))], Enters;
     fn pointing_below_a_row_that_was_moved, ["=C15"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Enters;
     fn pointing_into_a_sorted_column, ["=C9"], [], [("data.sort", json!({"range": "C7:C10", "header": false, "keys": [{"column": "C", "order": "desc"}]}))], Enters;
-    /// No formula, though it reads like an address.
+    // No formula, though it reads like an address.
     fn a_word_that_reads_like_an_address, ["C9", "-don't use C9"], [], [("home.insertRows", rows("7:7"))], Enters;
 }
 
