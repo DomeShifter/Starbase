@@ -1154,14 +1154,20 @@ pub fn docs_defaults(doc: &mut wordcraft_doc::Document) {
 }
 
 /// The look of a new blank document: the shared default font ([`starbase_design::DEFAULT_FONT`],
-/// Roboto; card 143), 11 pt body text, and the same font for the headings too (WordCraft's Normal template uses Aptos 12 pt). The margins are already 1 inch
+/// Roboto; card 143), 12 pt body text (card 567; it was 11), and the same font for the headings too. The margins are already 1 inch
 /// (2.54 cm) all round in WordCraft's blank document; they are set again here so they stay so.
 pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     use wordcraft_doc::styles::{BODY_FONT, HEADING_FONT};
     const FONT: &str = starbase_design::DEFAULT_FONT;
     let styles = std::sync::Arc::make_mut(&mut doc.styles);
     styles.default_chr.font = Some(FONT.into());
-    styles.default_chr.size = Some(11.0);
+    styles.default_chr.size = Some(12.0);
+    // Headings 1 to 6 (card 567: they were 20, 16, 14, 12, 12, 12, so 4 to 6 were as big as the text).
+    for (id, size) in [("Heading1", 22.0), ("Heading2", 18.0), ("Heading3", 16.0), ("Heading4", 14.0), ("Heading5", 13.0), ("Heading6", 12.0)] {
+        if let Some(st) = styles.get_mut(id) {
+            st.chr.size = Some(size);
+        }
+    }
     for st in &mut styles.styles {
         if matches!(st.chr.font.as_deref(), Some(BODY_FONT | HEADING_FONT)) {
             st.chr.font = Some(FONT.into());
