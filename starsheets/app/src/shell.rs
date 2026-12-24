@@ -2242,9 +2242,9 @@ mod tests {
         };
         steps(&mut h);
         // The menu bar folds its own "More" at this width, above the toolbar's.
-        let toolbar_more = |h: &egui_kittest::Harness<'_, (SheetApp, Shell)>| {
+        fn toolbar_more<'a>(h: &'a egui_kittest::Harness<'_, (SheetApp, Shell)>) -> egui_kittest::Node<'a> {
             h.query_all_by_role_and_label(egui::Role::Button, "More").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("a More button")
-        };
+        }
         toolbar_more(&h).click();
         steps(&mut h);
         h.get_by_label("100%").click();
