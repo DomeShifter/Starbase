@@ -686,12 +686,16 @@ pointing! {
     fn pointing_at_a_row_that_was_moved(), ["=C7", "=C8"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Parks;
     // Half a text or a sheet's name can't be read yet; what stands before it can.
     fn pointing_before_an_open_quote(), ["=C9&\"no", "=C9&'Tw", "=C9&'Two'"], [], [("home.insertRows", rows("7:7"))], Parks;
+    fn pointing_down_to_a_column_that_moved(), ["=SUM(C2:E)", "=SUM($C$2:$E)", "=SUM(E2:C)"], [], [("home.insertColumns", cols("D:D"))], Parks;
+    fn pointing_down_to_a_deleted_column(), ["=SUM(C2:E)"], [], [("home.deleteColumns", cols("E:E"))], Parks;
 
     // It is where it was.
     fn pointing_above_an_inserted_row(), ["=C9", "=SUM(C6:C9)", "=C9&\"no\"", "=SUM(9:9)"], [], [("home.insertRows", rows("12:12"))], Enters;
     fn pointing_at_a_whole_column_with_a_new_row(), ["=SUM(C:C)", "=LOG10(100)", "=\"C9\""], [], [("home.insertRows", rows("7:7"))], Enters;
     fn pointing_at_a_whole_column_with_a_row_less(), ["=SUM(C:C)"], [], [("home.deleteRows", rows("7:7"))], Enters;
     fn pointing_at_a_whole_row_with_a_column_less(), ["=SUM(9:9)"], [], [("home.deleteColumns", cols("D:D"))], Enters;
+    fn pointing_down_a_column_with_a_new_row(), ["=SUM(C2:C)"], [], [("home.insertRows", rows("7:7"))], Enters;
+    fn pointing_down_a_column_with_a_row_less(), ["=SUM(C2:C)"], [], [("home.deleteRows", rows("7:7"))], Enters;
     fn pointing_left_of_an_inserted_column(), ["=C9"], [], [("home.insertColumns", cols("D:D"))], Enters;
     fn pointing_here_with_a_new_row_on_another_sheet(), ["=C9"], two(), row_on_two(), Enters;
     fn pointing_at_another_sheet_with_a_new_row_here(), ["=Two!A9"], two(), [("home.insertRows", rows("7:7"))], Enters;
