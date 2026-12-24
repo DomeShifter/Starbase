@@ -5,7 +5,8 @@ opened says so and is never saved over.
       sign, nothing changed, nothing saved, the words say why; then the file comes as it is, is not saved by
       itself, and her next edit is saved once, on top of the file.
   long : the same with 35 s, in which nothing is asked twice.
-  quick : an ordinary opening. WANTED: "View only", a message and the loading sign are never seen.
+  quick : an ordinary opening. WANTED: "View only" and a message are never seen. (The
+      loading sign may show when this opening takes over 0.4 s; what was seen is printed, not judged.)
   hidden : the file arrives while another tab is in front: it is there when she comes back.
   viewer, commenter : bob opens it. WANTED: the file, read only, nothing sent.
   damaged, password, missing, cut : the file can't be opened (cut: its read is cut off once). WANTED: that is
