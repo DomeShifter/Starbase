@@ -918,3 +918,33 @@ fn what_arrives_by_itself_is_never_a_box() {
     assert_eq!(boxes(include_str!("live.rs")), ["Moved to the bin", "No access", "crate::messages::NOT_ENTERED"]);
     assert_eq!(boxes(include_str!("files.rs")), ["Version history", "Move to bin", "Saved as a copy"]);
 }
+
+/// A note scrolled out of view is saved by any press but one on the bar (card 554).
+#[test]
+fn a_note_scrolled_away_and_the_bar() {
+    let mut h = doing("a note");
+    let cells = h.state().app.grid.cells_rect.unwrap();
+    let place = |h: &Sheets| crate::linkcard::cell_rect(&h.state().app, CellRef::parse("B3").unwrap()).filter(|r| cells.intersects(*r));
+    h.input_mut().events.push(Event::PointerMoved(cells.center()));
+    h.step();
+    for _ in 0..12 {
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(20);
+    assert_eq!(place(&h), None, "control: B3 is scrolled out of view");
+    let note = |h: &Sheets| {
+        h.state().app.session.active().unwrap().wb.active().unwrap().comments.get(&CellRef::parse("B3").unwrap()).map(|n| n.text.clone())
+    };
+    let words = spot(&h, "arrived").expect("the bar").left_center() + vec2(40.0, 0.0);
+    click(&mut h, words);
+    assert_eq!(note(&h), None, "a press on the bar is no press elsewhere");
+    click(&mut h, cells.center());
+    assert_eq!(note(&h).as_deref(), Some("ab"), "a press on the cells is");
+}

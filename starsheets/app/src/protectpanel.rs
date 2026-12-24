@@ -140,6 +140,11 @@ fn complement(taken: &[RangeRef]) -> Vec<RangeRef> {
 }
 
 impl ProtectPanel {
+    /// One is being filled in.
+    pub fn writing(&self) -> bool {
+        self.draft.is_some()
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.draft = None;

@@ -152,6 +152,11 @@ impl CfPanel {
         self.open = false;
     }
 
+    /// A rule is open in it.
+    pub fn writing(&self) -> bool {
+        self.draft.is_some()
+    }
+
     /// Takes over GridCraft's own conditional-formatting dialogs (they open from its commands).
     pub fn intercept(&mut self, app: &mut SheetApp) {
         let ours = app.dialog.as_ref().is_some_and(|d| {

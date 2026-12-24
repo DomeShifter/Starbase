@@ -2,10 +2,10 @@
 //! browser asks first when a `beforeunload` handler calls `preventDefault`. One handler is
 //! installed the first time the guard is set; it prompts only while the guard is on.
 
-/// Whether leaving now would lose something: a cell is being typed in, or the open file has
-/// changes that are not saved yet. Everything saved: never prompt.
-pub fn should_guard(editing_cell: bool, unsaved: bool) -> bool {
-    editing_cell || unsaved
+/// Whether leaving now would lose something: a cell, note or comment is being typed in, or the open
+/// file has changes that are not saved yet. Everything saved: never prompt.
+pub fn should_guard(typing: bool, unsaved: bool) -> bool {
+    typing || unsaved
 }
 
 #[cfg(target_arch = "wasm32")]
