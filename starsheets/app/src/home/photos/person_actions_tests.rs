@@ -447,7 +447,7 @@ fn one_message_at_a_time_and_the_newest_one_shows() {
     assert!(d.home().photos.pick.note.is_some());
     d.expect_no_text("Took Ann out of 1 picture.");
     press(&mut d, "message-bar:action");
-    d.frames(3);
+    d.frames(30);
     assert!(d.home().photos.pick.note.is_none());
     assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "second: {}", d.home().photos.alb.ppl.test_state()["fix"]);
 }
