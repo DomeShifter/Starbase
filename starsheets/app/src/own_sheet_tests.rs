@@ -370,12 +370,11 @@ fn own_sheet_edit_meets_another_thread() {
         let mut h = app();
         run(&mut h, "review.newComment", json!({"cell": "D3", "text": "old", "author": crate::localstore::os_user_name()}));
         press(&mut h, "comment:more");
-        let e: Vec<_> = h.query_all_by_label("Edit").map(|n| n.rect()).collect();
-        eprintln!("PROBE edit {e:?} targets {}", crate::house::targets(&h.ctx));
+        let before = format!("{:?} {}", h.query_all_by_label("Edit").map(|n| n.rect()).collect::<Vec<_>>(), crate::house::targets(&h.ctx));
         button(&mut h, "Edit");
-        eprintln!("PROBE after {}", crate::house::targets(&h.ctx));
+        let after = crate::house::targets(&h.ctx).to_string();
         typing(&mut h, "a long thought");
-        assert!(h.query_by_label("Save").is_some(), "the comment is being changed");
+        assert!(h.query_by_label("Save").is_some(), "the comment is being changed: BEFORE {before} AFTER {after}");
         other(&mut h, "review.deleteComment", json!({"cell": "D3"}));
         other(&mut h, "review.newComment", json!({"cell": "D3", "text": theirs, "author": "Ben"}));
         says(&h, &["your comment on D3", "a long thought"]);
@@ -600,7 +599,7 @@ fn own_sheet_a_half_made_rule_waits() {
     typing(&mut h, "half");
     tab(&mut h, "Two");
     tab(&mut h, "One");
-    assert!(h.query_all_by_value("half").next().is_some(), "the range as it was typed");
+    assert!(h.query_all_by_value("half").next().is_some(), "the range as it was typed: {:?}", h.query_all(egui_kittest::kittest::By::new()).filter_map(|n| n.accesskit_node().value()).collect::<Vec<_>>());
     two_is_untouched(&h);
 }
 
