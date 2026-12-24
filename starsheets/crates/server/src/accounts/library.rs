@@ -246,6 +246,7 @@ pub(crate) async fn route(
                     Err(why) => match why.kind() {
                         std::io::ErrorKind::InvalidInput => error(400, &why.to_string()),
                         std::io::ErrorKind::NotFound => error(404, "That isn't one of the server's folders."),
+                        _ if store::failed_reads::is_not_saved(&why) => error(503, &why.to_string()),
                         _ => error(500, "server error"),
                     },
                 }

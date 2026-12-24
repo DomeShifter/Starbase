@@ -362,6 +362,91 @@ fn restore_many_cancel_and_restarts_leave_each_item_in_one_place() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Card 514: at a start the Bin can't be listed, or isn't there (its share away): which items are
+/// back is not known, so the job stays as it is, and the next start finishes it.
+#[test]
+fn a_put_back_cut_off_waits_for_its_bin() {
+    let (dir, store, ids) = library(3);
+    let items = bin_by_batch(&store, &ids);
+    let id = restore_job(&store, &items);
+    CRASH_AFTER_RECORD.with(|c| c.set(true));
+    assert!(!store.batch_step(&id).unwrap());
+    CRASH_AFTER_RECORD.with(|c| c.set(false));
+    // One of the moves never happened: its item is in the Bin, its empty name stays.
+    let (name, original) = items[1].clone();
+    let bin = store.bin("ann");
+    fs::rename(store.full(&original), bin.join(&name)).unwrap();
+    fs::write(store.full(&original), b"").unwrap();
+    let start = || {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_batches();
+    };
+    let records = || (job(&store, &id), store.load_index(), store.load_json(&store.bin_index_path()));
+    let before = records();
+    crate::store::UNLISTABLE.lock().unwrap().insert(bin.clone());
+    start();
+    crate::store::UNLISTABLE.lock().unwrap().remove(&bin);
+    assert!(records() == before, "the Bin couldn't be listed");
+    let away = store.full("ann/.away");
+    fs::rename(&bin, &away).unwrap();
+    start();
+    assert!(records() == before, "the Bin wasn't there");
+    fs::rename(&away, &bin).unwrap();
+    start();
+    assert_eq!(s(&wait_closed(&store, &id), "state"), "done");
+    assert_eq!(one_place_each(&store, &ids), (0, 3));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Card 514: a look at the ids fails after the plan was made and before the first move: nothing
+/// moves, no reserved name stays, and the next step does it all.
+#[test]
+fn a_failed_look_after_planning_moves_nothing() {
+    let (dir, store, ids) = library(3);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    let names = |folder: &str| {
+        let mut all: Vec<_> = fs::read_dir(store.full(folder)).unwrap().map(|e| e.unwrap().file_name()).collect();
+        all.sort();
+        all
+    };
+    let failing_step = |id: &str| {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        AFTER_PLANNING.set(Some(|store| {
+            crate::store::fail_next_read(&store.index_path());
+            store.load_json(&store.index_path());
+        }));
+        store.batch_step(id).unwrap_err()
+    };
+    let start = store.load_index();
+    let homes: Vec<String> = ids.iter().map(|id| start[id].rsplit_once('/').unwrap().0.to_string()).collect();
+    let seen =
+        || (homes.iter().map(|f| names(f)).collect::<Vec<_>>(), names("ann/Box"), store.load_index(), store.load_json(&store.bin_index_path()));
+
+    let id = move_job(&store, &ids, "ann/Box");
+    let before = seen();
+    {
+        // The list of jobs can't be read: an error, never "no such job", which ends it unsaid.
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::store::forget_kept(&store.batches_path());
+        crate::store::fail_next_read(&store.batches_path());
+        store.batch_step(&id).unwrap_err();
+    }
+    failing_step(&id);
+    assert!(seen() == before, "the move: {:?}", seen().1);
+    assert!(store.batch_step(&id).unwrap());
+    assert!(ids.iter().all(|f| store.load_index()[f].starts_with("ann/Box/")));
+
+    let items = bin_by_batch(&store, &ids);
+    let id = restore_job(&store, &items);
+    let before = (seen(), names("ann/.bin"));
+    failing_step(&id);
+    assert!((seen(), names("ann/.bin")) == before, "the put-back: {:?}", seen().1);
+    assert!(store.batch_step(&id).unwrap());
+    let index = store.load_index();
+    assert!(ids.iter().all(|f| store.full(&index[f]).is_file() && index[f].starts_with("ann/Box/")));
+    let _ = fs::remove_dir_all(dir);
+}
+
 // ---------------------------------------------------------------- slice 4: move many
 
 fn move_job(store: &Store, ids: &[String], folder: &str) -> String {

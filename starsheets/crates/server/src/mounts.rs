@@ -1693,12 +1693,9 @@ pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<
     store.save_json(&file, &Value::Object(grants))?;
     // Taken from the account whose space it sits in: its shares end for good (card 246), so a
     // different folder put at the same place later is never opened through an old share.
-    if from.is_none_or(|name| name == store::space_of(path)) {
-        crate::sharing::forget_within(store, path)?;
-        crate::publiclink::forget_within(store, path)?;
-    }
+    let ended = if from.is_none_or(|name| name == store::space_of(path)) { crate::sharing::end_all_within(store, path) } else { Ok(()) };
     // Taken back: a later "Add" starts as "Can change" again.
-    match from {
+    let access = match from {
         Some(name) => set_access(store, path, name, false),
         None => {
             let file = store.meta().join(ACCESS_CHOICES);
@@ -1706,7 +1703,10 @@ pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<
             chosen.remove(path);
             store.save_json(&file, &Value::Object(chosen))
         }
-    }
+    };
+    ended.and(access).map_err(|e| {
+        store::failed_reads::but(&e, "The folder is taken back, but not everything it was shared with could be ended. Check who it is shared with.")
+    })
 }
 
 /// Records whether `account` has `path` as "Can view" (true) or "Can change" (false).

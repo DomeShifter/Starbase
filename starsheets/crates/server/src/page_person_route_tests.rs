@@ -107,9 +107,9 @@ async fn page_person_every_writing_route_refuses_another_persons_page() {
         refused += 1;
     }
     assert!(refused > 100, "only {refused} refused");
-    // A path with no row is refused too (and one spelled with escapes).
-    for uri in ["/api/nosuch", "/api/%66iles"] {
-        assert_eq!(w.ask("POST", uri, &w.ben, Some("s424rann"), &[], b"{}").await.status, REFUSED, "{uri}");
+    // A path with no row is refused too, and one spelled with escapes at the door (card 515).
+    for (uri, code) in [("/api/nosuch", REFUSED), ("/api/%66iles", 400)] {
+        assert_eq!(w.ask("POST", uri, &w.ben, Some("s424rann"), &[], b"{}").await.status, code, "{uri}");
     }
     assert!(disk(&w.app.store.root) == before, "a refused request wrote something");
     // Positive control: the same reader sees a write that is let through.

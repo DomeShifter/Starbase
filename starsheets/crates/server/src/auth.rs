@@ -61,15 +61,12 @@ fn sessions_path(store: &Store) -> std::path::PathBuf {
 /// person up several times, each a read and parse of the file). The copy is checked against the
 /// file's stamp on every call (snap.rs), so any change counts at once.
 pub(crate) fn load(store: &Store) -> Vec<Map<String, Value>> {
-    store
-        .load_json_kept(&users_path(store))
-        .get("users")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|u| u.as_object().cloned())
-        .collect()
+    accounts(&store.load_json_kept(&users_path(store)))
+}
+
+/// The accounts in `all`, what users.json holds.
+pub(crate) fn accounts(all: &Map<String, Value>) -> Vec<Map<String, Value>> {
+    all.get("users").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().filter_map(|u| u.as_object().cloned()).collect()
 }
 
 pub(crate) fn save(store: &Store, users: &[Map<String, Value>]) -> std::io::Result<()> {
@@ -137,7 +134,7 @@ pub fn sign_up(store: &Store, username: &str, name: &str, password: &str, code: 
     add(store, username, name, password).map_err(|e| (400, e))
 }
 
-fn to_user(u: &Map<String, Value>) -> User {
+pub(crate) fn to_user(u: &Map<String, Value>) -> User {
     let s = |k: &str| u.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     User { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Value::as_bool).unwrap_or(false) }
 }
@@ -294,7 +291,8 @@ pub fn check_new(store: &Store, username: &str, name: &str) -> Result<(), String
 pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Result<User, String> {
     let username = clean_username(username)?;
     let name = clean_display(name)?;
-    let mut users = load(store);
+    // Card 514: unreadable is an error, never "nobody has the name" (or "the first account").
+    let mut users = accounts(&store.try_load_json(&users_path(store)).map_err(|e| e.to_string())?);
     if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
     }
@@ -314,14 +312,20 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
     Ok(user)
 }
 
+/// Card 514: a change was saved, but the sign-ins it should end could not be read or saved.
+fn still_signed_in(done: &str) -> String {
+    format!("{done}, but the other devices couldn't be signed out just now. Do it once more to sign them out.")
+}
+
 /// Changes someone's name, colour or password (`None` leaves it).
 #[cfg(test)]
 pub fn update(store: &Store, username: &str, name: Option<&str>, colour: Option<&str>, password: Option<&str>) -> Result<User, String> {
-    update_hashed(store, username, name, colour, password.map(hash_new).transpose()?)
+    let user = update_hashed(store, username, name, colour, password.map(hash_new).transpose()?)?;
+    if password.is_some() { sign_out_after_password(store, username, true).map(|()| user) } else { Ok(user) }
 }
 
-/// Changes someone's name, colour or password hash (from hash_new; `None` leaves it). A new
-/// password signs them out everywhere.
+/// Changes someone's name, colour or password hash (from hash_new; `None` leaves it). After a
+/// new password the caller also signs them out ([`sign_out_after_password`]).
 pub fn update_hashed(store: &Store, username: &str, name: Option<&str>, colour: Option<&str>, hash: Option<String>) -> Result<User, String> {
     let mut users = load(store);
     let u = users.iter_mut().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).ok_or("No such person.")?;
@@ -331,29 +335,44 @@ pub fn update_hashed(store: &Store, username: &str, name: Option<&str>, colour: 
     if let Some(c) = colour {
         u.insert("colour".into(), json!(clean_colour(c).ok_or("That isn't a colour.")?));
     }
-    let new_password = hash.is_some();
     if let Some(h) = hash {
         u.insert("hash".into(), json!(h));
     }
     let user = to_user(u);
     save(store, &users).map_err(|e| e.to_string())?;
-    if new_password {
-        end_all_sessions(store, username);
-    }
     Ok(user)
 }
 
-pub fn remove(store: &Store, username: &str) -> Result<(), String> {
-    let mut users = load(store);
+/// After a new password was saved: `username` is signed out everywhere and, unless `keep_link`,
+/// their single sign-on link goes. Both are tried whatever becomes of the other (card 514).
+pub fn sign_out_after_password(store: &Store, username: &str, keep_link: bool) -> Result<(), String> {
+    let out = end_all_sessions(store, username).map_err(|_| still_signed_in("The new password is saved"));
+    let link = if keep_link { Ok(()) } else { drop_links(store, username) };
+    out.and(link.map_err(|_| "The new password is saved, but the single sign-on link couldn't be removed just now. Do it once more.".into()))
+}
+
+/// Takes `username` out of `all`, what users.json held when this removal began (card 514: never
+/// read a second time).
+pub fn remove_from(store: &Store, mut all: Map<String, Value>, username: &str) -> Result<(), String> {
+    let mut users = accounts(&all);
     let before = users.len();
     users.retain(|u| u.get("username").and_then(Value::as_str) != Some(username) || u.get("owner").and_then(Value::as_bool) == Some(true));
     if users.len() == before {
         return Err("That person can't be removed.".into());
     }
-    save(store, &users).map_err(|e| e.to_string())?;
-    end_all_sessions(store, username);
+    all.insert("users".into(), json!(users));
+    store.save_json(&users_path(store), &Value::Object(all)).map_err(|e| e.to_string())?;
+    // A sign-in left behind opens nothing: its account is gone (session_user).
+    if let Err(e) = end_all_sessions(store, username) {
+        eprintln!("account {username:?} removed; its sign-ins could not be cleared: {e}");
+    }
     crate::avatar::remove(store, username);
     Ok(())
+}
+
+#[cfg(test)]
+pub fn remove(store: &Store, username: &str) -> Result<(), String> {
+    remove_from(store, store.load_json(&users_path(store)), username)
 }
 
 // ---------------------------------------------------------------- single sign-on (oidc.rs)
@@ -464,7 +483,7 @@ pub fn unlink(store: &Store, username: &str) -> Result<(), String> {
     u.remove("oidc");
     save(store, &users).map_err(|e| e.to_string())?;
     // Sessions made through that sign-in end now, not when they run out.
-    end_sso_sessions(store, username);
+    end_sso_sessions(store, username).map_err(|_| still_signed_in("The link is removed"))?;
     Ok(())
 }
 
@@ -508,7 +527,8 @@ pub fn free_username(store: &Store, wanted: &str) -> String {
     if base.chars().count() < 2 {
         base = format!("user{base}");
     }
-    let taken: Vec<String> = users(store).into_iter().map(|u| u.username).collect();
+    // Only looks (card 514): [`add_linked`] checks the name against the accounts it saves.
+    let taken: Vec<String> = accounts(&store.try_load_json(&users_path(store)).unwrap_or_default()).iter().map(|u| to_user(u).username).collect();
     if !taken.contains(&base) {
         return base;
     }
@@ -521,11 +541,14 @@ pub fn free_username(store: &Store, wanted: &str) -> String {
 pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str, owner: bool) -> Result<User, String> {
     let username = free_username(store, wanted);
     let name = clean_display(name).or_else(|_| clean_display(&username))?;
-    let mut users = load(store);
+    let mut users = accounts(&store.try_load_json(&users_path(store)).map_err(|e| e.to_string())?);
     if users.iter().any(|u| has_link(u, iss, sub)) {
         return Err("That sign-in is already linked to another account.".into());
     }
     let username = clean_username(&username)?;
+    if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
+        return Err("That username is taken.".into());
+    }
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
@@ -595,9 +618,15 @@ pub fn new_session_with(store: &Store, username: &str, sso: Option<SsoSession>) 
     Ok(token)
 }
 
+/// The sign-ins, for a check that only looks: a read that fails counts as "not signed in" and
+/// does not stop this request from saving a sign-in later (card 514).
+fn look_sessions(store: &Store) -> Map<String, Value> {
+    store.try_load_json(&sessions_path(store)).unwrap_or_default()
+}
+
 /// A session made through single sign-on, still valid: when it was made.
 pub fn sso_session_made(store: &Store, token: &str) -> Option<f64> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let s = sessions.get(&token_hash(token))?;
     let valid = s.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > now();
     (valid && s.get("sso").and_then(Value::as_bool) == Some(true)).then(|| s.get("made").and_then(Value::as_f64).unwrap_or(0.0))
@@ -606,7 +635,7 @@ pub fn sso_session_made(store: &Store, token: &str) -> Option<f64> {
 /// A session made through single sign-on, still valid: when it ends (the app renews it at the
 /// provider shortly before).
 pub fn sso_session_expires(store: &Store, token: &str) -> Option<f64> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let s = sessions.get(&token_hash(token))?;
     let expires = s.get("expires").and_then(Value::as_f64).unwrap_or(0.0);
     (expires > now() && s.get("sso").and_then(Value::as_bool) == Some(true)).then_some(expires)
@@ -615,7 +644,7 @@ pub fn sso_session_expires(store: &Store, token: &str) -> Option<f64> {
 /// A session made through a fresh single sign-on (the provider asked who it was again), still
 /// valid: when it was made.
 pub fn fresh_sso_session_made(store: &Store, token: &str) -> Option<f64> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let fresh = sessions.get(&token_hash(token))?.get("fresh").and_then(Value::as_bool) == Some(true);
     if fresh { sso_session_made(store, token) } else { None }
 }
@@ -623,7 +652,7 @@ pub fn fresh_sso_session_made(store: &Store, token: &str) -> Option<f64> {
 /// Whether a session made through single sign-on has ended (STARBASE_OIDC_SESSION_HOURS) but
 /// may be renewed at the provider: the app then goes there without asking.
 pub fn session_renewable(store: &Store, token: &str) -> bool {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let Some(s) = sessions.get(&token_hash(token)) else { return false };
     let t = now();
     s.get("sso").and_then(Value::as_bool) == Some(true)
@@ -634,37 +663,48 @@ pub fn session_renewable(store: &Store, token: &str) -> bool {
 
 /// The provider's ID token of a session that came through single sign-on.
 pub fn session_id_token(store: &Store, token: &str) -> Option<String> {
-    store.load_json(&sessions_path(store)).get(&token_hash(token))?.get("id_token")?.as_str().map(str::to_string)
+    look_sessions(store).get(&token_hash(token))?.get("id_token")?.as_str().map(str::to_string)
 }
 
+/// Ends one sign-in. The browser forgets its cookie whatever happens here, so a sign-in that
+/// stays in the list is tried once more and then logged (card 514).
 pub fn end_session(store: &Store, token: &str) {
-    let mut sessions = store.load_json(&sessions_path(store));
-    if sessions.remove(&token_hash(token)).is_some() {
-        let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
+    let end = || {
+        let mut sessions = store.try_load_json(&sessions_path(store))?;
+        if sessions.remove(&token_hash(token)).is_some() {
+            store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    if let Err(e) = end().or_else(|_| end()) {
+        eprintln!("a sign-in could not be ended: {e}");
     }
 }
 
-/// Signs `username` out everywhere, desktop apps included.
-pub fn end_all_sessions(store: &Store, username: &str) {
-    let mut sessions = store.load_json(&sessions_path(store));
-    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
-    let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
+/// Signs `username` out everywhere, desktop apps included. An error = some sign-ins are
+/// still there (card 514): the caller says so.
+pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps connected to the account too (devices.rs).
-    crate::devices::remove_all(store, username);
+    let devices = crate::devices::remove_all(store, username);
+    let mut sessions = store.try_load_json(&sessions_path(store))?;
+    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    devices
 }
 
 /// Ends `username`'s sessions made through single sign-on (password ones stay).
-pub fn end_sso_sessions(store: &Store, username: &str) {
-    let mut sessions = store.load_json(&sessions_path(store));
-    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
-    let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
+pub fn end_sso_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps allowed from such a session go with them (devices.rs).
-    crate::devices::remove_sso(store, username);
+    let devices = crate::devices::remove_sso(store, username);
+    let mut sessions = store.try_load_json(&sessions_path(store))?;
+    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    devices
 }
 
 /// Who a session cookie belongs to.
 pub fn session_user(store: &Store, token: &str) -> Option<User> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let s = sessions.get(&token_hash(token))?;
     if s.get("expires").and_then(Value::as_f64).unwrap_or(0.0) <= now() {
         return None;
@@ -773,7 +813,7 @@ mod tests {
         // left the allowed group); the others stay.
         let (sso, plain) =
             (crate::devices::new_token(&s, "second", "A", true).unwrap(), crate::devices::new_token(&s, "second", "B", false).unwrap());
-        end_sso_sessions(&s, "second");
+        end_sso_sessions(&s, "second").unwrap();
         assert!(crate::devices::user_of(&s, &sso).is_none() && crate::devices::user_of(&s, &plain).is_some());
         // Passwords: at most MAX_PASSWORD bytes; an unknown username is simply wrong.
         let long = "x".repeat(MAX_PASSWORD + 1);
