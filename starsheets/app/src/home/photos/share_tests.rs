@@ -37,7 +37,11 @@ fn state(d: &Driver) -> Value {
 }
 
 fn saves(s: &FakeServer) -> Vec<Value> {
-    s.writes().into_iter().filter(|r| r.url.contains("/albums/ann/t1/")).map(|r| serde_json::from_slice(&r.body.unwrap_or_default()).unwrap()).collect()
+    s.writes()
+        .into_iter()
+        .filter(|r| r.url.contains("/albums/ann/t1/"))
+        .map(|r| serde_json::from_slice(&r.body.unwrap_or_default()).unwrap())
+        .collect()
 }
 
 #[test]

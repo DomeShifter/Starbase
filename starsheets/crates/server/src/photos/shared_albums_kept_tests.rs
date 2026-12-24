@@ -18,7 +18,8 @@ fn world(name: &str) -> (Shared, std::path::PathBuf) {
     }
     s.synced_index().unwrap();
     let app: Shared = Arc::new(crate::App::for_test(s).build());
-    let album = json!({"id": "t1", "name": "Trip", "files": [], "members": [["bob", "viewer"], ["cat", "editor"]], "link": true, "added": {"f1": "bob"}});
+    let album =
+        json!({"id": "t1", "name": "Trip", "files": [], "members": [["bob", "viewer"], ["cat", "editor"]], "link": true, "added": {"f1": "bob"}});
     assert!(albums::save_for(&app, "ann", vec![album]).is_ok());
     let path = albums::path_for(&app.store, "ann");
     (app, path)

@@ -259,7 +259,10 @@ fn panel_question_stop_sharing_names_and_means_everyone_on_the_list_now() {
         press(&mut d, STOP);
         let all = sent(&s);
         assert_eq!(all.len(), 1, "{all:?}");
-        assert_eq!((all[0].0.as_str(), &all[0].1["everyone"], &all[0].1["people"]["bob"]), ("api/files/a1/sharing", &json!("remove"), &json!("remove")));
+        assert_eq!(
+            (all[0].0.as_str(), &all[0].1["everyone"], &all[0].1["people"]["bob"]),
+            ("api/files/a1/sharing", &json!("remove"), &json!("remove"))
+        );
     }
 }
 
