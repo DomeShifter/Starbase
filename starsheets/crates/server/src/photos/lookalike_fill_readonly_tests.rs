@@ -138,7 +138,7 @@ async fn e14_an_earlier_date_that_cannot_be_written_needs_the_warning() {
 /// both ways).
 #[tokio::test]
 async fn e14_bens_kept_copy_lacking_a_date_does_not_trigger_it() {
-    let (app, _ben) = with_ben("lk-ro-ben", "ben/RO368z").await;
+    let (app, _ben) = with_ben("lk-ro-ben", "ben/starbase-mounts/RO368z").await;
     give(&app, LESSER, OLD);
     let (g, p) = fresh(&app, "ada", "b.jpg").await;
     let defaults = [v3(&p, "a.jpg", "default"), v3(&p, "b.jpg", "default"), v3(&p, "c.jpg", "default")];

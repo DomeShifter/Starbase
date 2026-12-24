@@ -2,6 +2,7 @@
 
 use super::dups_keep::{ExactRank, exact_order, exact_reason, is_inbox};
 use super::dups_tests::app_of;
+use super::given_folder::{copies_in, give};
 use super::http::{get, send};
 use super::*;
 use crate::auth;
@@ -274,7 +275,11 @@ async fn keep_bins_only_my_own_copies() {
     let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("boss"), &[], &json!({"keep": boss_c, "others": [ann_c]}).to_string()).await;
     assert_eq!(r.status, 409, "{}", r.json);
     assert!(root.join("ann/Own/c.jpg").exists(), "the owner's single Keep leaves Ann's copy");
-    // The owner's Duplicates list doesn't offer to bin Ann's copy (his own one, yes).
+    // The owner's Duplicates list doesn't offer to bin Ann's copy in a server folder he can view
+    // (his own one, yes). Her own folders are not in his list at all (card 548).
+    let dir = "ann/starbase-mounts/Disk";
+    let _ = copies_in(&app, dir, &["ann/Own/c.jpg"]).await;
+    give(&app, dir, "boss", "view").await;
     let t = Instant::now();
     let g = loop {
         let v = get(&app, "/api/photos/duplicates", Some("boss"), &[]).await.json;
@@ -742,13 +747,18 @@ async fn my_own_copy_is_best_for_the_owner_and_a_can_edit_recipient() {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
     }
     indexed(&app, &files.map(|f| f.0)).await;
-    for (who, name, own, other) in [("boss", "e.jpg", "boss/Mine/e.jpg", "ann/Old/e.jpg"), ("bob", "f.jpg", "bob/Pics/f.jpg", "ann/Home/f.jpg")] {
+    // The owner has Ann's e.jpg through a server folder he can view (card 548).
+    let dir = "ann/starbase-mounts/Old";
+    let mut ids = ids;
+    ids.extend(copies_in(&app, dir, &["ann/Old/e.jpg"]).await);
+    give(&app, dir, "boss", "view").await;
+    for (who, name, own, other) in
+        [("boss", "e.jpg", "boss/Mine/e.jpg", "ann/starbase-mounts/Old/e.jpg"), ("bob", "f.jpg", "bob/Pics/f.jpg", "ann/Home/f.jpg")]
+    {
         if who == "bob" {
             // Card 345 S4 (James 19 Dec): Ann's folder is shared with Bob by name (Can edit), so
             // her copy is only in his Shared with me, never in his Duplicates (positive control:
-            // boss's same read above listed his group; the owner also sees ann/Home's copy).
-            let all = get(&app, "/api/photos/duplicates", Some("boss"), &[]).await.json;
-            assert!(all.to_string().contains(&ids[other]), "control: the owner's Duplicates holds Ann's f.jpg: {all}");
+            // boss's same read above listed his group).
             let v = get(&app, "/api/photos/duplicates", Some(who), &[]).await;
             assert_eq!(v.status, 200, "{}", v.json);
             assert!(!v.json.to_string().contains(&ids[other]), "Ann's copy in Bob's Duplicates: {}", v.json);

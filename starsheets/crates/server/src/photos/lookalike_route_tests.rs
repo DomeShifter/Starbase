@@ -2,6 +2,7 @@
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
 use super::best_copy::{Fact, FolderKind, Version};
+use super::given_folder::{copies_in, give};
 use super::http::{get, send};
 use super::lookalike_route::{dismissed, edited, label, stars, stars_with_sets, why_not};
 use super::*;
@@ -280,6 +281,10 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
             )
             .unwrap();
     });
+    // Boss has Ann's two through a server folder he can view (card 548: her own aren't his library's).
+    let dir = "ann/starbase-mounts/Trip";
+    let _ = copies_in(&app, dir, &["ann/Trip/b.jpg", "ann/Trip/b2.jpg"]).await;
+    give(&app, dir, "boss", "view").await;
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
@@ -345,6 +350,10 @@ async fn lookalike_owner_is_only_sent_for_files_the_viewer_may_see() {
                 .unwrap();
         }
     });
+    // Boss sees Ann's picture through a server folder he can view (card 548).
+    let dir = "ann/starbase-mounts/Trip";
+    let _ = copies_in(&app, dir, &["ann/Trip/b.jpg"]).await;
+    give(&app, dir, "boss", "view").await;
     read_marks(&app);
     // Every file row of every group of one reply: (name, folder, owner).
     let rows = |j: &serde_json::Value| -> Vec<(String, serde_json::Value)> {
@@ -438,6 +447,10 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
                 .unwrap();
         }
     });
+    // Boss has Ann's a and c through a server folder he can view (card 548).
+    let dir = "ann/starbase-mounts/Trip";
+    let given = copies_in(&app, dir, &["ann/Trip/a.jpg", "ann/Trip/c.jpg"]).await;
+    give(&app, dir, "boss", "view").await;
     let group_with = |v: &Value, id: &str| -> Value {
         v["groups"]
             .as_array()
@@ -447,24 +460,25 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             .cloned()
             .unwrap_or_else(|| panic!("no group with {id}: {v}"))
     };
-    for (who, own, other) in [("boss", "boss/Mine/a.jpg", "ann/Trip/a.jpg")] {
+    for (who, own, other) in [("boss", "boss/Mine/a.jpg", "ann/starbase-mounts/Trip/a.jpg")] {
         read_marks(&app);
         let g = get(&app, "/api/photos/lookalikes", Some(who), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);
         let grp = group_with(&g.json, &ids[own]);
         let best = grp["photos"].as_array().unwrap().iter().find(|p| p["best"] == true).unwrap().clone();
         assert_eq!(best["id"], json!(ids[own]), "{who}'s own copy is best, not Ann's bigger one: {grp}");
-        let theirs = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids[other])).unwrap().clone();
+        let theirs = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(given[other])).unwrap().clone();
         assert_eq!(theirs["ticked"], false, "{grp}");
     }
     // Card 345 S4 (James 19 Dec): Ann's folder is shared with Bob by name (Can edit), so her copy
     // is only in his Shared with me, never in his Look-alikes, and never best over his own.
-    // Positive control: the same read as boss above holds Ann's c.jpg.
-    let all = super::lookalike_v3_tests::checked_lookalikes(&app, "boss", "/api/photos/lookalikes").await;
-    assert!(all.json["groups"].to_string().contains(&ids["ann/Trip/c.jpg"]), "control: boss sees Ann's c.jpg: {}", all.json);
     let g = super::lookalike_v3_tests::checked_lookalikes(&app, "bob", "/api/photos/lookalikes").await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert!(!g.json["groups"].to_string().contains(&ids["ann/Trip/c.jpg"]), "Ann's copy in Bob's Look-alikes: {}", g.json);
+    // Positive control: the same picture in a server folder given to him is there.
+    give(&app, dir, "bob", "view").await;
+    let g = super::lookalike_v3_tests::checked_lookalikes(&app, "bob", "/api/photos/lookalikes").await;
+    assert!(g.json["groups"].to_string().contains(&given["ann/starbase-mounts/Trip/c.jpg"]), "control: {}", g.json);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes", Some("ann"), &[]).await;
     let grp = group_with(&g.json, &ids["ann/Trip/r.jpg"]);
@@ -1149,24 +1163,31 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
 #[tokio::test]
 async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
     use super::lookalike_v3_tests::{app_with, group, meta, only_pairs, tag_people};
-    let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("cy/C/x.jpg", (60, 45)), ("dan/D/z.jpg", (40, 30))];
+    let f = [
+        ("ben/starbase-mounts/T/a.jpg", (80, 60)),
+        ("ada/M/b.jpg", (64, 48)),
+        ("ada/M/c.jpg", (56, 42)),
+        ("cy/C/x.jpg", (60, 45)),
+        ("dan/D/z.jpg", (40, 30)),
+    ];
     let (app, th) = app_with("s11-privacy", &["ada", "ben", "cy", "dan"], &f).await;
     // The sharing route finds folders by the store's synced ids (as lookalike_cache_tests do).
     let _ = app.store.synced_index();
     let _ = app.store.synced_folders();
     let ok = |r: super::http::Got| assert_eq!(r.status, 200, "{}", r.json);
-    ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "view"}}).to_string()).await);
+    ok(send(&app, "POST", "/api/folders/sharing?path=ben%2Fstarbase-mounts%2FT", Some("ben"), &[], &json!({"people": {"cy": "view"}}).to_string())
+        .await);
     let all = [
-        ("ben/T/a.jpg", "ada/M/b.jpg", "saved"),
-        ("ben/T/a.jpg", "ada/M/c.jpg", "saved"),
+        ("ben/starbase-mounts/T/a.jpg", "ada/M/b.jpg", "saved"),
+        ("ben/starbase-mounts/T/a.jpg", "ada/M/c.jpg", "saved"),
         ("ada/M/b.jpg", "ada/M/c.jpg", "saved"),
-        ("ben/T/a.jpg", "cy/C/x.jpg", "saved"),
+        ("ben/starbase-mounts/T/a.jpg", "cy/C/x.jpg", "saved"),
     ];
-    meta(&app, "ben/T/a.jpg", None, Some((51.501, -0.142)), None);
+    meta(&app, "ben/starbase-mounts/T/a.jpg", None, Some((51.501, -0.142)), None);
     // r906 M2: the worker's own pairs go, only `all` decides the groups (the worker pairs every
     // two of these pictures, and as the server owner Ada would otherwise get extra copies).
     only_pairs(&app, &th, &all).await;
-    tag_people(&app, &th, "ben/T/a.jpg", &["Grandma Rose"]);
+    tag_people(&app, &th, "ben/starbase-mounts/T/a.jpg", &["Grandma Rose"]);
     // The group as `user` sees it once it holds `want` copies (the answer may be refreshing).
     let wait = |user: &'static str, name: &'static str, want: &'static [&'static str]| {
         let app = app.clone();
@@ -1206,13 +1227,19 @@ async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
         let c = super::lookalike_v3_tests::checked_lookalikes(&app, "cy", "/api/photos/lookalikes").await;
         assert_eq!(c.status, 200, "{}", c.json);
         let ct = c.json.to_string();
-        assert!(!ct.contains("Grandma") && !ct.contains("ben/T") && !ct.contains(&th["ben/T/a.jpg"]), "cy {read}: {ct}");
+        assert!(
+            !ct.contains("Grandma") && !ct.contains("ben/starbase-mounts/T") && !ct.contains(&th["ben/starbase-mounts/T/a.jpg"]),
+            "cy {read}: {ct}"
+        );
     }
     // Dan (a stranger, no access): nothing of Ben's at all, no values, folders or names.
     let d = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
     assert_eq!(d.status, 200, "{}", d.json);
     let dt = d.json.to_string();
-    assert!(!dt.contains("Grandma") && !dt.contains("a.jpg") && !dt.contains("ben/T") && !dt.contains(&th["ben/T/a.jpg"]), "dan: {dt}");
+    assert!(
+        !dt.contains("Grandma") && !dt.contains("a.jpg") && !dt.contains("ben/starbase-mounts/T") && !dt.contains(&th["ben/starbase-mounts/T/a.jpg"]),
+        "dan: {dt}"
+    );
     // LOCKED: Ada moves c.jpg to Locked; it leaves her group, its cells and its files.
     let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let c = ids["ada/M/c.jpg"].clone();
@@ -1435,16 +1462,18 @@ async fn r1031_details_date_ignores_an_edit_shared_copys_date() {
 async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
     use super::lookalike_keep_moves_tests::{KEEP, binned, body, ids_of, side_of};
     use super::lookalike_v3_tests::{app_with, group, only_pairs, tag_people};
-    let f = [("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("dan/D/a.jpg", (80, 60)), ("dan/D/c.jpg", (64, 48))];
+    let f =
+        [("ben/starbase-mounts/T/a.jpg", (80, 60)), ("ben/starbase-mounts/T/b.jpg", (72, 54)), ("dan/D/a.jpg", (80, 60)), ("dan/D/c.jpg", (64, 48))];
     let (app, th) = app_with("r1031-leak", &["ada", "ben", "dan"], &f).await;
-    assert_eq!(th["ben/T/a.jpg"], th["dan/D/a.jpg"], "setup: identical pictures share a thumbnail key");
-    only_pairs(&app, &th, &[("ben/T/a.jpg", "ben/T/b.jpg", "saved"), ("dan/D/a.jpg", "dan/D/c.jpg", "colours")]).await;
-    tag_people(&app, &th, "ben/T/b.jpg", &["Grandma Rose"]);
+    assert_eq!(th["ben/starbase-mounts/T/a.jpg"], th["dan/D/a.jpg"], "setup: identical pictures share a thumbnail key");
+    only_pairs(&app, &th, &[("ben/starbase-mounts/T/a.jpg", "ben/starbase-mounts/T/b.jpg", "saved"), ("dan/D/a.jpg", "dan/D/c.jpg", "colours")])
+        .await;
+    tag_people(&app, &th, "ben/starbase-mounts/T/b.jpg", &["Grandma Rose"]);
     let ids = ids_of(&app);
     let (g, _) = group(&app, "ben", "a.jpg").await;
-    let r = send(&app, "POST", KEEP, Some("ben"), &[], &body(&g, &[&ids["ben/T/b.jpg"]], &[])).await;
-    assert_eq!((r.status, binned(&r.json)), (200, vec![ids["ben/T/b.jpg"].clone()]), "{}", r.json);
-    let moved = super::keep_merge::keep_people(side_of(&app, "ben/T/a.jpg").as_deref());
+    let r = send(&app, "POST", KEEP, Some("ben"), &[], &body(&g, &[&ids["ben/starbase-mounts/T/b.jpg"]], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![ids["ben/starbase-mounts/T/b.jpg"].clone()]), "{}", r.json);
+    let moved = super::keep_merge::keep_people(side_of(&app, "ben/starbase-mounts/T/a.jpg").as_deref());
     assert_eq!(moved, vec!["Grandma Rose".to_string()], "setup: Ben's Keep moved the names into his sidecar");
     let t = std::time::Instant::now();
     let d = loop {
@@ -1462,7 +1491,7 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
         s.contains("Grandma")
     );
     assert!(!s.contains("Grandma"), "Ben's Keep-moved names reached Dan: {s}");
-    // Roles: ada owns the server and may open Ben's copy, so its names show in her Look-alikes
+    // Roles: ada has the server folder too (view), so its names show in her Look-alikes
     // (James 14 Dec; positive control of the same read).
     let t = std::time::Instant::now();
     loop {
@@ -1470,18 +1499,20 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
         if r.json["refreshing"] != json!(true) && r.json.to_string().contains("Grandma") {
             break;
         }
-        assert!(t.elapsed() < std::time::Duration::from_secs(30), "the owner never saw Ben's names: {}", r.json);
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "ada never saw Ben's names: {}", r.json);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     // Card 345 S4 (James 19 Dec): with Ben's folder shared with Dan by name (View), Dan may open
     // Ben's copy from Shared with me, but it is never in his Look-alikes, names included.
     let _ = app.store.synced_folders();
-    let ok = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"dan": "view"}}).to_string()).await;
+    let ok =
+        send(&app, "POST", "/api/folders/sharing?path=ben%2Fstarbase-mounts%2FT", Some("ben"), &[], &json!({"people": {"dan": "view"}}).to_string())
+            .await;
     assert_eq!(ok.status, 200, "{}", ok.json);
     let d = super::lookalike_v3_tests::checked_lookalikes(&app, "dan", "/api/photos/lookalikes").await;
     assert!(d.json.to_string().contains("c.jpg"), "control: Dan's own group is read: {}", d.json);
     let s = d.json.to_string();
-    assert!(!s.contains("Grandma") && !s.contains(&ids["ben/T/a.jpg"]), "Ben's copy shared by name in Dan's Look-alikes: {s}");
+    assert!(!s.contains("Grandma") && !s.contains(&ids["ben/starbase-mounts/T/a.jpg"]), "Ben's copy shared by name in Dan's Look-alikes: {s}");
 }
 
 /// Review r1031 round 2 (mutant R-M6): the Size cell of a lesser copy reads "worse" when the

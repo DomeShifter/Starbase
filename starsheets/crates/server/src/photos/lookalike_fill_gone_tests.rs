@@ -7,9 +7,10 @@
 //! refusal test first runs the same scene unbroken (the positive control: the same reads see
 //! the date arrive). Through the real HTTP route.
 
+use super::given_folder::take;
 use super::http::send;
 use super::lookalike_fill_fresh_tests::refused_whole;
-use super::lookalike_fill_tests::{LESSER, MINE, NEW, date_of, four_held, give, id, keep_fill, share, shown, with_ben};
+use super::lookalike_fill_tests::{LESSER, MINE, NEW, date_of, four_held, give, id, keep_fill, shown, with_ben};
 use super::lookalike_giver_followup_tests::still_reading;
 use super::lookalike_giver_tests::{OLD, date_from, fresh, v3};
 use super::lookalike_keep_moves_tests::{binned, four, ids_of, side_of};
@@ -45,7 +46,7 @@ enum Gone {
     Deleted,
     Moved,
     /// Ben shares his folder with ada by name: it leaves her library (card 345 S4, James 19 Dec).
-    SharedByName,
+    TakenBack,
     BenBins,
 }
 
@@ -81,15 +82,15 @@ async fn giver_gone(what: &str, how: Gone) {
                 }
             }
             // Ben's copy gives its date to ada's kept copy.
-            Gone::SharedByName | Gone::BenBins => {
-                let (app, ben) = with_ben(&name, "ben/T").await;
+            Gone::TakenBack | Gone::BenBins => {
+                let (app, ben) = with_ben(&name, "ben/starbase-mounts/T").await;
                 give(&app, &ben, OLD);
                 let ben_id = ids_of(&app)[&ben].clone();
                 let (g, p) = fresh(&app, "ada", "b.jpg").await;
                 assert_eq!(v3(&p, "b.jpg", "plan")["added"], json!([date_from(&p, "a.jpg", OLD, None)]), "setup: {g}");
                 if broken {
                     match how {
-                        Gone::SharedByName => share(&app, "ben/T", "ada", true),
+                        Gone::TakenBack => take(&app, "ben/starbase-mounts/T", "ada").await,
                         _ => {
                             let del = send(&app, "DELETE", &format!("/api/files/{ben_id}"), Some("ben"), &[], "").await;
                             assert_eq!(del.status, 200, "setup: Ben bins his copy: {}", del.json);
@@ -100,11 +101,8 @@ async fn giver_gone(what: &str, how: Gone) {
                 let r = keep_fill(&app, "ada", &g, &[&id(&p, "c.jpg")]).await;
                 if broken {
                     refused_whole(&app, &r, &[MINE], &[MINE, LESSER], &format!("{how:?}"));
-                    // ada owns the server, so she can still read Ben's file once he shares it with
-                    // her by name; it is no longer in her library and she may only view it, so
-                    // the Keep is refused for Ben's copy by name. (Ben as the owner and caller:
-                    // `s2_a_giver_a_viewer_can_no_longer_read_refuses`.)
-                    if matches!(how, Gone::SharedByName) {
+                    // Refused for Ben's copy by name.
+                    if matches!(how, Gone::TakenBack) {
                         let why = r.json["changed"].as_str().unwrap_or("");
                         assert!(why.contains(&ben_id) && why.contains("who may change"), "refused for Ben's copy: {}", r.json);
                     }
@@ -128,20 +126,20 @@ async fn s2_giver_moved_refuses() {
 }
 
 #[tokio::test]
-async fn s2_ben_shares_by_name_refuses() {
-    giver_gone("lk-gone-named", Gone::SharedByName).await;
+async fn s2_bens_folder_taken_back_refuses() {
+    giver_gone("lk-gone-named", Gone::TakenBack).await;
 }
 
-/// S2 / D2 with the roles turned round: Ben owns the server and ada's folder is shared with
-/// nobody, so it is in his library and ada's copy gives its date to Ben's kept copy. ada shares
-/// her folder with Ben by name after his page was made, so it leaves his library (card 345 S4,
-/// James 19 Dec): his whole Keep is refused for that copy, by name. It is never left out of the
-/// plan (which would let the Keep go on, or refuse only for some later difference). Control:
-/// the same scene, not shared, writes ada's date. (Before card 345 S4 a folder shared by name
-/// was in a viewer's Look-alikes; no one but the owner sees another person's copy there now.)
+/// S2 / D2 with the roles turned round: ada's copy lies in a server folder in her space that Ben
+/// (who owns the server) has too, so it is in his library and gives its date to his kept copy.
+/// The folder is taken back from him after his page was made, so it leaves his library: his
+/// whole Keep is refused for that copy, by name. It is never left out of the plan (which would
+/// let the Keep go on, or refuse only for some later difference). Control: the same scene, not
+/// taken back, writes ada's date. (Card 548: such a folder is the one way another person's copy
+/// is in anybody's Look-alikes.)
 #[tokio::test]
-async fn s2_a_giver_shared_with_the_caller_by_name_after_the_page_refuses() {
-    let (a, e, adas) = ("ben/T/a.jpg", "ben/T/e.jpg", "ada/V/b.jpg");
+async fn s2_a_giver_taken_back_from_the_caller_after_the_page_refuses() {
+    let (a, e, adas) = ("ben/T/a.jpg", "ben/T/e.jpg", "ada/starbase-mounts/V/b.jpg");
     for broken in [false, true] {
         let name = if broken { "lk-gone-viewer-gone" } else { "lk-gone-viewer-there" };
         let (app, th) = app_with(name, &["ben", "ada"], &[(a, (80, 60)), (e, (72, 54)), (adas, (64, 48))]).await;
@@ -153,11 +151,11 @@ async fn s2_a_giver_shared_with_the_caller_by_name_after_the_page_refuses() {
         let (g, p) = fresh(&app, "ben", "a.jpg").await;
         assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([date_from(&p, "b.jpg", OLD, None)]), "setup: {g}");
         if broken {
-            share(&app, "ada/V", "ben", true);
+            take(&app, "ada/starbase-mounts/V", "ben").await;
         }
         let r = keep_fill(&app, "ben", &g, &[&id(&p, "e.jpg")]).await;
         if broken {
-            refused_whole(&app, &r, &[a], &[a, e], "ada shares with Ben by name");
+            refused_whole(&app, &r, &[a], &[a, e], "ada's folder is taken back from Ben");
             let why = r.json["changed"].as_str().unwrap_or("");
             assert!(why.contains(&adas_id), "refused for the giver that left his library, by name: {}", r.json);
         } else {

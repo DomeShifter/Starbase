@@ -315,7 +315,8 @@ fn changes_in_the_open_picture(role: &str, may: bool) {
     photos.act(&ctx, store, crate::home::photos::Act::Open, vec!["a.jpg".into()], Some(0));
     d.frames(3);
     let drawn = |d: &Driver, name: &str| crate::house::targets(&d.h.ctx).get(name).is_some();
-    for key in ["viewer:edit", "viewer:share", "viewer:bin"] {
+    // Share is drawn in a browser only (the drive's real-click script reads it there).
+    for key in ["viewer:edit", "viewer:bin"] {
         assert_eq!(drawn(&d, key), may, "{role}: {key}");
     }
     d.home_mut().photos.viewer.as_mut().expect("the picture is open").menu = true;

@@ -5,11 +5,12 @@
 //! real HTTP route; the dates sit in the pictures themselves (a date in a details file counts as
 //! typed and is never replaced).
 
+use super::given_folder::take;
 use super::http::send;
 use super::lookalike_fill_date_tests::{in_index, taken};
 use super::lookalike_fill_fresh_tests::refused_whole;
 use super::lookalike_fill_replace_tests::{body3, keep3};
-use super::lookalike_fill_tests::{NEW, date_of, id, share, undo};
+use super::lookalike_fill_tests::{NEW, date_of, id, undo};
 use super::lookalike_giver_tests::{OLD, date_from, fresh, held, v3};
 use super::lookalike_keep_moves_tests::{KEEP, binned, side_of};
 use super::lookalike_v3_tests::{app_with_bytes, pairs};
@@ -152,14 +153,13 @@ async fn s12_a_givers_date_changed_on_disk_refuses_the_keep() {
 /// its date (it stays in Ben's file, which Ben can delete) and never receives one; Ben's copy
 /// is never written.
 ///
-/// Card 345 S4 (James 19 Dec): a folder shared with ada BY NAME leaves her Look-alikes, so the
-/// scene is built the way Ben's file can still sit in her group: ada owns the server and Ben's
-/// folder is shared with nobody (in her library, still Ben's file: `theirs()`). Afterwards Ben
-/// shares it with her by name: his copy leaves her Look-alikes altogether (control: it was in
-/// them just before).
+/// The scene is built the way Ben's file can still sit in her group (card 548): it lies in a
+/// server folder in his space that is given to her too (still Ben's file: `theirs()`).
+/// Afterwards the folder is taken back: his copy leaves her Look-alikes altogether (control: it
+/// was in them just before).
 #[tokio::test]
 async fn s12_someone_elses_kept_copy_never_gives_or_gets() {
-    const BEN: &str = "ben/T/c.jpg";
+    const BEN: &str = "ben/starbase-mounts/T/c.jpg";
     for (n, (mine, his)) in [(NEW_EXIF, OLD_EXIF), (OLD_EXIF, NEW_EXIF)].into_iter().enumerate() {
         let files = [(A, pic(80, 60, Some(mine))), (B, pic(72, 54, None)), (BEN, pic(64, 48, Some(his)))];
         let (app, th) = app_with_bytes(&format!("lk-s12-ben{n}"), &["ada", "ben"], &files, None).await;
@@ -176,8 +176,8 @@ async fn s12_someone_elses_kept_copy_never_gives_or_gets() {
         assert_eq!(side_of(&app, A), None, "{n}: my own date stays");
         assert_eq!((std::fs::read(app.store.full(BEN)).unwrap(), side_of(&app, BEN)), ben_before, "{n}: Ben's copy is never written");
         assert_eq!(held(&app, "ada", &[A, BEN]).await, vec![A.to_string(), BEN.to_string()], "{n}: control: both in her group");
-        share(&app, "ben/T", "ada", true);
-        assert_eq!(held(&app, "ada", &[A, BEN]).await, Vec::<String>::new(), "{n}: shared by name, Ben's copy leaves her Look-alikes");
+        take(&app, "ben/starbase-mounts/T", "ada").await;
+        assert_eq!(held(&app, "ada", &[A, BEN]).await, Vec::<String>::new(), "{n}: taken back, Ben's copy leaves her Look-alikes");
         assert_eq!((std::fs::read(app.store.full(BEN)).unwrap(), side_of(&app, BEN)), ben_before, "{n}: Ben's copy is still never written");
     }
 }
@@ -188,11 +188,11 @@ async fn s12_someone_elses_kept_copy_never_gives_or_gets() {
 /// version, dated 2013, stays. A date that is only in Ben's file never silences L's warning: L
 /// is kept by default as on main, a Keep ticking L without the warning is refused whole, with it
 /// L goes and nothing is written. Control: the same scene with my OWN copy of that version: L's
-/// date survives there, so L goes to the Bin by default. Ben's folder is shared with nobody and
-/// ada owns the server (card 345 S4: shared by name it would not be in her group at all).
+/// date survives there, so L goes to the Bin by default. Ben's copy lies in a
+/// server folder given to ada too (card 548: his own folders are not in her library).
 #[tokio::test]
 async fn s12_a_date_only_in_someone_elses_file_never_silences_the_warning() {
-    for (n, other) in ["ben/T/c.jpg", "ada/T/c.jpg"].into_iter().enumerate() {
+    for (n, other) in ["ben/starbase-mounts/T/c.jpg", "ada/T/c.jpg"].into_iter().enumerate() {
         let (ro, l) = (format!("ada/RO368zS12w{n}"), "ada/T/l.jpg");
         let k = format!("{ro}/a.jpg");
         let files = [(k.as_str(), pic(80, 60, Some(NEW_EXIF))), (l, pic(72, 54, Some("2016:04:02 10:00:00"))), (other, pic(64, 48, Some(OLD_EXIF)))];

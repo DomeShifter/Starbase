@@ -143,9 +143,11 @@ async fn an_unreadable_account_record_makes_nothing_mine() {
     let record = app.store.meta().join("retired.json");
     // Written by hand, so what was kept (30 s at most) is put away as a request would.
     std::fs::write(&record, "{ broken").unwrap();
+    mounts::expire_files_stamp(&app.store);
     crate::listcache::changed();
     assert_eq!(all(&app, Some("ada")).await, set(&["mine.jpg"]));
     std::fs::write(&record, "{}").unwrap();
+    mounts::expire_files_stamp(&app.store);
     crate::listcache::changed();
     assert_eq!(all(&app, Some("ada")).await, set(&["mine.jpg", "old.jpg"]));
 }
