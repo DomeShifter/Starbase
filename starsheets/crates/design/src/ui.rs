@@ -43,6 +43,8 @@ pub use view_bar::*;
 pub mod dropdown;
 pub mod section_head;
 pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, menu_below, paint_dropdown_arrow};
+mod scroll_bars;
+pub use scroll_bars::*;
 pub mod size_box;
 pub mod step_box;
 #[cfg(test)]

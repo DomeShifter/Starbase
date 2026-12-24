@@ -119,6 +119,8 @@ fn drawn_id() -> egui::Id {
 
 /// Runs [`after_pass`] at the end of every frame of `ctx`, once however often it is called.
 pub fn install(ctx: &egui::Context) {
+    // Here for the first frame, in `after_pass` for when WordCraft applies its own look again.
+    starbase_design::ui::keep_scroll_bars(ctx);
     let id = egui::Id::unique("stardocs_looks_installed");
     if ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         return;
@@ -133,6 +135,7 @@ pub fn install(ctx: &egui::Context) {
 /// have rounded corners, so they stay.) Tooltips are restyled dark, as in StarSheets: egui draws
 /// them in the menu frame, so only the tooltip layer is changed.
 fn after_pass(ctx: &egui::Context) {
+    starbase_design::ui::keep_scroll_bars(ctx);
     let tokens = Tokens::get(ctx);
     let canvas = tokens.canvas;
     let shadow = tokens.page_shadow;
