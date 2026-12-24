@@ -486,8 +486,11 @@ async fn connection(
             let mut role = live_role(&app, user.as_ref(), &file)?;
             if role == crate::sharing::Role::None {
                 // Card 303: a drive file one is not in (the server owner too) joins as a made-up id would.
-                file = crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &file);
-                role = live_role(&app, user.as_ref(), &file)?;
+                let seen = crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &file);
+                if seen != file {
+                    file = seen;
+                    role = live_role(&app, user.as_ref(), &file)?;
+                }
             }
             if role == crate::sharing::Role::None {
                 crate::log::note(&app.store, &format!("{} was refused file {file:?} (no access)", who(&user)));
