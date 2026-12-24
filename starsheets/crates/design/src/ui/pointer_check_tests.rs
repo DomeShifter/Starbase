@@ -4,7 +4,7 @@
 use egui::{CursorIcon, Sense, vec2};
 use egui_kittest::Harness;
 
-use super::pointer_check::pointer_check;
+use super::pointer_check::{not_arrow, pointer_check};
 
 /// What the check says of `ui`: the controls it looked at, or its complaint.
 fn check(ui: impl FnMut(&mut egui::Ui) + 'static, copyable: &'static [&'static str]) -> Result<Vec<String>, String> {
@@ -85,4 +85,25 @@ fn pointer_check_leaves_out_what_is_off_or_covered() {
     )
     .unwrap();
     assert_eq!(seen, ["Free"]);
+}
+
+/// Looking at nothing is a failure, not a pass, and it says what it could not look at.
+#[test]
+fn pointer_check_never_passes_blind() {
+    let said = check(|ui| drop(ui.add(egui::Label::new("Only words").selectable(false))), &[]).unwrap_err();
+    assert!(said.contains("looked at nothing"), "{said}");
+    let said = check(
+        |ui| {
+            let under = ui.button("Under");
+            egui::Area::new(egui::Id::unique("cover")).fixed_pos(under.rect.min - vec2(2.0, 2.0)).show(ui.ctx(), |ui| {
+                ui.allocate_exact_size(under.rect.size() + vec2(4.0, 4.0), Sense::click_and_drag());
+            });
+        },
+        &[],
+    )
+    .unwrap_err();
+    assert!(said.contains("under something else: [\"Under\"]") && said.contains("without a name: ["), "{said}");
+    let mut h = Harness::builder().with_size(vec2(400.0, 300.0)).build_ui(|ui| drop(ui.button("Save")));
+    let blind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| not_arrow(&mut h, egui::Rect::NOTHING, &[], 9.0)));
+    assert!(blind.is_err(), "an area with no point in it");
 }
