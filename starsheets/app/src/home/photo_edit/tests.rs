@@ -928,18 +928,14 @@ fn the_panel_head_lines_up_with_the_title_row_and_the_controls() {
         let [undo, _, compare] = head(&h);
         let reset = h.get_by_label("Reset Light").rect();
         // The icon and the word stand on those edges; the button's shape reaches out by its padding.
-        assert!((undo.left() + house::S - slider.left()).abs() < 1.0, "left edge at {width}: {undo:?} over {slider:?}");
+        // The arrow is drawn a little inside its icon, so its button stands that much further out.
+        assert!((undo.left() + house::S + 2.0 - slider.left()).abs() < 0.5, "left edge at {width}: {undo:?} over {slider:?}");
         assert!((compare.right() - house::S - reset.right()).abs() < 1.0, "right edge at {width}: {compare:?} over {reset:?}");
-        // The same room above the row, under it (to the line) and at its two ends.
+        // The same room above the row, under it (to the line) and at its right end.
         let panel = panel_rect(&h);
         // The head reaches from the panel's top to its line, so its middle says where the line is.
         let line = 2.0 * house::targets(&h.ctx)["photo_edit:head"][1].as_f64().unwrap() as f32 - panel.top();
-        for (room, side) in [
-            (undo.top() - panel.top(), "above"),
-            (line - undo.bottom(), "under"),
-            (undo.left() - panel.left(), "left"),
-            (panel.right() - compare.right(), "right"),
-        ] {
+        for (room, side) in [(undo.top() - panel.top(), "above"), (line - undo.bottom(), "under"), (panel.right() - compare.right(), "right")] {
             assert!((room - house::S).abs() < 1.0, "room {side} at {width}: {room}");
         }
         assert!(reset.top() >= line + house::S - 0.5, "the title row starts under the line: {reset:?}");
@@ -978,5 +974,88 @@ fn the_top_bar_has_no_undo_redo_or_compare() {
         let all: Vec<Rect> = h.get_all_by_label(l).map(|n| n.rect()).collect();
         assert_eq!(all.len(), 1, "one {l}");
         assert!(all[0].top() >= TOP, "{l} is under the top bar: {:?}", all[0]);
+    }
+}
+
+/// A named control as it lies on the screen (the names the browser checks use).
+fn target(h: &Harness<'static, St>, name: &str) -> Rect {
+    let (at, size) = (house::targets(&h.ctx), house::target_sizes(&h.ctx));
+    let pair = |v: &Json| {
+        let v = v.get(name).unwrap_or_else(|| panic!("{name} was not drawn"));
+        vec2(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32)
+    };
+    Rect::from_center_size(pair(&at).to_pos2(), pair(&size))
+}
+
+#[test]
+fn every_tool_has_one_right_edge_and_the_scroll_bar_lies_outside_it() {
+    // What reaches across the panel in each tool.
+    let across: [(Tool, &[&str]); 5] = [
+        (Tool::Crop, &["tall", "ratio:free"]),
+        (Tool::Light, &["histogram", "light_mode:curve", "slider:contrast"]),
+        (Tool::Colour, &["slider:saturation", "mix_pick", "mix_reset", "mix_slider:hue"]),
+        (Tool::Detail, &["detail_note", "slider:sharpen", "slider:sharpen_radius"]),
+        (Tool::Filters, &[]),
+    ];
+    for width in [960.0, 1280.0, 1920.0] {
+        let mut h = harness(reply(true, &[]));
+        // The app's own scroll bars (the harness starts with egui's thin ones).
+        house::install(&h.ctx);
+        h.state_mut().ed.edits.contrast = 30;
+        for (tool, names) in across {
+            h.state_mut().ed.tab = tool;
+            let mut seen: Vec<Vec<Rect>> = Vec::new();
+            for height in [900.0, 330.0] {
+                h.set_size(vec2(width, height));
+                h.run();
+                assert_eq!(h.state().ed.panel_overflow > 0.0, height < 400.0, "{tool:?} scrolls only in the low window ({height})");
+                let edge = head(&h)[2].right() - house::S;
+                assert!((h.get_by_label(tool.reset_label()).rect().right() - edge).abs() < 0.6, "{tool:?}: Reset ends under Compare");
+                let mut rects: Vec<Rect> = names.iter().map(|n| target(&h, &format!("photo_edit:{n}"))).collect();
+                match tool {
+                    Tool::Light => rects.push(h.get_by_label("+30").rect()),
+                    Tool::Filters => rects.push(h.get_by_label("Warm").rect()),
+                    _ => {}
+                }
+                for (i, r) in rects.iter().enumerate() {
+                    assert!((r.right() - edge).abs() < 1.0, "{tool:?} at {width}x{height}, item {i}: ends at {} not at {edge}", r.right());
+                }
+                // The bar's own width fits between that edge and the panel's side.
+                let bar = h.ctx.global_style().spacing.scroll;
+                assert!(panel_rect(&h).right() - bar.bar_width - bar.bar_outer_margin >= edge, "the bar lies outside the content");
+                seen.push(rects);
+            }
+            for (a, b) in seen[0].iter().zip(&seen[1]) {
+                assert_eq!((a.left(), a.right()), (b.left(), b.right()), "{tool:?} at {width}: nothing moves sideways when the bar comes");
+            }
+        }
+        // Quick fix has only centred buttons: their middle is the panel's.
+        h.set_size(vec2(width, 900.0));
+        h.state_mut().ed.tab = Tool::Quick;
+        h.run();
+        assert!((target(&h, "photo_edit:auto").center().x - panel_rect(&h).center().x).abs() < 1.0, "Auto fix is in the panel's middle");
+    }
+}
+
+#[test]
+fn a_long_picture_name_is_cut_before_the_buttons_and_its_tip_has_all_of_it() {
+    let long = format!("{}.jpg", "A very long picture name ".repeat(12));
+    for (width, writable) in [(960.0, true), (1280.0, true), (1920.0, true), (1280.0, false)] {
+        let mut h = harness(reply(writable, &[]));
+        h.set_size(vec2(width, 800.0));
+        let short = target(&h, "photo_edit:title");
+        h.state_mut().ed.name = long.clone();
+        h.state_mut().ed.edits.contrast = 30;
+        h.run();
+        let name = target(&h, "photo_edit:title");
+        assert_eq!(name.left(), short.left(), "it starts where a short one does");
+        let next = if writable { target(&h, "photo_edit:unsaved") } else { h.get_by_label_contains("can't be changed").rect() };
+        assert!(name.right() + house::M <= next.left(), "{width}, writable {writable}: {name:?} ends before {next:?}");
+        assert!(next.right() <= target(&h, "photo_edit:copy").left(), "and that before Save copy");
+        assert!(name.width() > 80.0, "some of the name stays: {name:?}");
+        assert_eq!(h.get_all_by_label(&long).count(), 1, "no tip yet");
+        h.event(egui::Event::PointerMoved(name.center()));
+        h.run_steps(60);
+        assert_eq!(h.get_all_by_label(&long).count(), 2, "the tip has the full name");
     }
 }

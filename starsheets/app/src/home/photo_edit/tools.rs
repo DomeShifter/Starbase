@@ -111,6 +111,9 @@ pub(super) const TOOL_SETTING: &str = "photo_edit_tool";
 
 /// The room inside a button of the panel's head, left and right of its icon and word.
 const HEAD_PAD: f32 = house::S;
+/// The drawn arrow starts this much further in from its icon's edge than a title's first letter
+/// does from the title's, so the arrows move out by it and what you see lines up.
+const ARROW_IN: f32 = 2.0;
 
 impl Editor {
     /// What `tool` has changed, one entry each, for the rail's dot and its hover list.
@@ -252,15 +255,14 @@ impl Editor {
     /// The panel's head (card 544): Undo and Redo at the left, Compare at the right, over a line
     /// across the panel. It belongs to every tool, so it stands above the open tool's title and
     /// outside the scrolling part. The first icon and the last word stand on the title row's edges
-    /// (the title, its Reset); a button's hover or lit shape reaches [`HEAD_PAD`] past them, which
-    /// leaves it as far from the panel's side as from its top and from the line.
+    /// (the title, its Reset); a button's hover or lit shape reaches [`HEAD_PAD`] past them.
     fn head_ui(&mut self, ui: &mut Ui) {
         let inner = ui.max_rect();
         let panel = inner.expand(house::L);
         let row = Rect::from_min_size(pos2(inner.left(), panel.top() + house::S), vec2(inner.width(), house::BUTTON_HEIGHT));
         let line = row.bottom() + house::S;
         ui.painter().hline(panel.x_range(), line, Stroke::new(1.0, theme::divider()));
-        let area = row.expand2(vec2(HEAD_PAD, 0.0));
+        let area = Rect::from_min_max(pos2(row.left() - HEAD_PAD - ARROW_IN, row.top()), pos2(row.right() + HEAD_PAD, row.bottom()));
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
         r.spacing_mut().button_padding.x = HEAD_PAD;
         r.spacing_mut().item_spacing.x = house::XS;
@@ -315,8 +317,13 @@ impl Editor {
                 self.reset_tool(tool);
             }
             ui.add_space(house::S);
-            let so = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width(ui.available_width() - house::SCROLL_ROOM);
+            // The controls end where the head and the title row do. The scroll bar has its place in
+            // the panel's own right margin, so it lies over nothing and nothing moves when it comes.
+            let inner = ui.available_rect_before_wrap();
+            let with_margin = Rect::from_min_max(inner.min, pos2(inner.right() + house::L, inner.bottom()));
+            let mut body = ui.new_child(egui::UiBuilder::new().max_rect(with_margin).layout(Layout::top_down(Align::Min)));
+            let so = egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
+                ui.set_width(inner.width());
                 match tool {
                     Tool::Quick => self.quick_panel(ui),
                     Tool::Crop => self.crop_panel(ui),

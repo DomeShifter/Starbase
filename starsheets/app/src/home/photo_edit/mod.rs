@@ -59,6 +59,8 @@ const TILE: u32 = 96;
 /// The shared side panel's id (its width is remembered per id), and the top bar's height.
 const PANEL_ID: &str = "photo_edit_panel";
 const TOP: f32 = 56.0;
+/// The room the picture's name keeps in the top bar when what stands right of it is long.
+const NAME_MIN: f32 = 120.0;
 /// The one-line message strip under the top bar (only while there is a message).
 const STRIP: f32 = 32.0;
 /// A render slower than this (ms) makes slider drags use the half-size stand-in.
@@ -1006,11 +1008,10 @@ impl Editor {
         bar.add_space(house::S);
         bar.label(RichText::new("Edit photo").size(house::TITLE).color(theme::text()));
         bar.add_space(house::M);
-        let name = bar.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::text_dim())).truncate());
-        house::target(bar.ctx(), "photo_edit:title", name.rect);
-
-        // Right of the name: Undo, Redo and Compare are the editing panel's (card 544).
-        let right = Rect::from_min_max(pos2(name.rect.right() + house::M, inner.top()), inner.max);
+        // The right-hand group first (it leaves the name at least `NAME_MIN`), then the name in the
+        // room between: a long one is cut with "…" and its tip has all of it.
+        let left = bar.cursor().left();
+        let right = Rect::from_min_max(pos2((left + NAME_MIN).min(inner.right()), inner.top()), inner.max);
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
         house::form_style(&mut r);
         r.spacing_mut().item_spacing.x = house::S;
@@ -1044,6 +1045,10 @@ impl Editor {
         if let Some(why) = self.why_not.as_ref().filter(|_| !self.writable && self.loaded) {
             r.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::text_dim())).truncate());
         }
+        let room = Rect::from_min_max(pos2(left, inner.top()), pos2((r.min_rect().left() - house::L).max(left), inner.bottom()));
+        let mut n = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(Layout::left_to_right(Align::Center)));
+        let name = n.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::text_dim())).truncate());
+        house::target(ui.ctx(), "photo_edit:title", name.rect);
     }
 
     /// The one-line strip under the top bar: the last result ("Saved a copy as …") or error.
