@@ -659,7 +659,7 @@ fn while_pointing(typed: &str, setup: &[(&str, Json)], ops: &[(&str, Json)], end
 
 /// One test per thing Ben does, with all the formulas it matters to.
 macro_rules! pointing {
-    ($(fn $name:ident, [$($typed:expr),*], $setup:expr, $ops:expr, $end:expr;)*) => {$(
+    ($(fn $name:ident(), [$($typed:expr),*], $setup:expr, $ops:expr, $end:expr;)*) => {$(
         #[test]
         fn $name() {
             for typed in [$($typed),*] {
@@ -676,29 +676,29 @@ fn row_on_two() -> [(&'static str, Json); 2] {
 
 pointing! {
     // What she points to moved, grew, shrank or is gone.
-    fn pointing_below_an_inserted_row, ["=C9", "=$C$9", "=SUM(C6:C9)", "=SUM(C6:C9", "=SUM(9:9)", "+C9", "-C9", "=c9*2"], [], [("home.insertRows", rows("7:7"))], Parks;
-    fn pointing_below_a_deleted_row, ["=C9", "=SUM(C6:C9)"], [], [("home.deleteRows", rows("7:7"))], Parks;
-    fn pointing_at_a_deleted_row, ["=C9", "=SUM(C6:C9)"], [], [("home.deleteRows", rows("9:9"))], Parks;
-    fn pointing_right_of_an_inserted_column, ["=C9", "=SUM(C6:C9)", "=SUM(C:C)"], [], [("home.insertColumns", cols("C:C"))], Parks;
-    fn pointing_at_a_deleted_column, ["=C9", "=D9", "=SUM(C:D)"], [], [("home.deleteColumns", cols("C:C"))], Parks;
-    fn pointing_below_inserted_cells, ["=C9"], [], [("home.insertCells", json!({"range": "C7", "shift": "down"}))], Parks;
-    fn pointing_at_another_sheet_with_a_new_row, ["=Two!A5", "='Two'!A5", "=C9+two!A5"], two(), row_on_two(), Parks;
-    fn pointing_at_a_row_that_was_moved, ["=C7", "=C8"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Parks;
+    fn pointing_below_an_inserted_row(), ["=C9", "=$C$9", "=SUM(C6:C9)", "=SUM(C6:C9", "=SUM(9:9)", "+C9", "-C9", "=c9*2"], [], [("home.insertRows", rows("7:7"))], Parks;
+    fn pointing_below_a_deleted_row(), ["=C9", "=SUM(C6:C9)"], [], [("home.deleteRows", rows("7:7"))], Parks;
+    fn pointing_at_a_deleted_row(), ["=C9", "=SUM(C6:C9)"], [], [("home.deleteRows", rows("9:9"))], Parks;
+    fn pointing_right_of_an_inserted_column(), ["=C9", "=SUM(C6:C9)", "=SUM(C:C)"], [], [("home.insertColumns", cols("C:C"))], Parks;
+    fn pointing_at_a_deleted_column(), ["=C9", "=D9", "=SUM(C:D)"], [], [("home.deleteColumns", cols("C:C"))], Parks;
+    fn pointing_below_inserted_cells(), ["=C9"], [], [("home.insertCells", json!({"range": "C7", "shift": "down"}))], Parks;
+    fn pointing_at_another_sheet_with_a_new_row(), ["=Two!A5", "='Two'!A5", "=C9+two!A5"], two(), row_on_two(), Parks;
+    fn pointing_at_a_row_that_was_moved(), ["=C7", "=C8"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Parks;
     // Half a text or a sheet's name can't be read yet; what stands before it can.
-    fn pointing_before_an_open_quote, ["=C9&\"no", "=C9&'Tw", "=C9&'Two'"], [], [("home.insertRows", rows("7:7"))], Parks;
+    fn pointing_before_an_open_quote(), ["=C9&\"no", "=C9&'Tw", "=C9&'Two'"], [], [("home.insertRows", rows("7:7"))], Parks;
 
     // It is where it was.
-    fn pointing_above_an_inserted_row, ["=C9", "=SUM(C6:C9)", "=C9&\"no\"", "=SUM(9:9)"], [], [("home.insertRows", rows("12:12"))], Enters;
-    fn pointing_at_a_whole_column_with_a_new_row, ["=SUM(C:C)", "=LOG10(100)", "=\"C9\""], [], [("home.insertRows", rows("7:7"))], Enters;
-    fn pointing_at_a_whole_column_with_a_row_less, ["=SUM(C:C)"], [], [("home.deleteRows", rows("7:7"))], Enters;
-    fn pointing_at_a_whole_row_with_a_column_less, ["=SUM(9:9)"], [], [("home.deleteColumns", cols("D:D"))], Enters;
-    fn pointing_left_of_an_inserted_column, ["=C9"], [], [("home.insertColumns", cols("D:D"))], Enters;
-    fn pointing_here_with_a_new_row_on_another_sheet, ["=C9"], two(), row_on_two(), Enters;
-    fn pointing_at_another_sheet_with_a_new_row_here, ["=Two!A9"], two(), [("home.insertRows", rows("7:7"))], Enters;
-    fn pointing_below_a_row_that_was_moved, ["=C15"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Enters;
-    fn pointing_into_a_sorted_column, ["=C9"], [], [("data.sort", json!({"range": "C7:C10", "header": false, "keys": [{"column": "C", "order": "desc"}]}))], Enters;
+    fn pointing_above_an_inserted_row(), ["=C9", "=SUM(C6:C9)", "=C9&\"no\"", "=SUM(9:9)"], [], [("home.insertRows", rows("12:12"))], Enters;
+    fn pointing_at_a_whole_column_with_a_new_row(), ["=SUM(C:C)", "=LOG10(100)", "=\"C9\""], [], [("home.insertRows", rows("7:7"))], Enters;
+    fn pointing_at_a_whole_column_with_a_row_less(), ["=SUM(C:C)"], [], [("home.deleteRows", rows("7:7"))], Enters;
+    fn pointing_at_a_whole_row_with_a_column_less(), ["=SUM(9:9)"], [], [("home.deleteColumns", cols("D:D"))], Enters;
+    fn pointing_left_of_an_inserted_column(), ["=C9"], [], [("home.insertColumns", cols("D:D"))], Enters;
+    fn pointing_here_with_a_new_row_on_another_sheet(), ["=C9"], two(), row_on_two(), Enters;
+    fn pointing_at_another_sheet_with_a_new_row_here(), ["=Two!A9"], two(), [("home.insertRows", rows("7:7"))], Enters;
+    fn pointing_below_a_row_that_was_moved(), ["=C15"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Enters;
+    fn pointing_into_a_sorted_column(), ["=C9"], [], [("data.sort", json!({"range": "C7:C10", "header": false, "keys": [{"column": "C", "order": "desc"}]}))], Enters;
     // No formula, though it reads like an address.
-    fn a_word_that_reads_like_an_address, ["C9", "-don't use C9"], [], [("home.insertRows", rows("7:7"))], Enters;
+    fn a_word_that_reads_like_an_address(), ["C9", "-don't use C9"], [], [("home.insertRows", rows("7:7"))], Enters;
 }
 
 /// She opens a formula with F2 and leaves it as it is: it follows its cells, and she is told nothing.
