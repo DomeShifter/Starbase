@@ -35,6 +35,7 @@ mod download;
 mod emoji;
 mod find_row;
 mod icons;
+mod line_spacing;
 mod looks;
 mod mystyles;
 mod pasting;

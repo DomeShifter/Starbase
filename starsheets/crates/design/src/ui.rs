@@ -44,8 +44,12 @@ pub mod dropdown;
 pub mod section_head;
 pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, menu_below, paint_dropdown_arrow};
 pub mod size_box;
+pub mod step_box;
+#[cfg(test)]
+mod step_box_tests;
 pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
 pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box};
+pub use step_box::{StepBox, StepBoxOut, step_box};
 pub mod folder_picker;
 pub use folder_picker::*;
 pub mod pages;
