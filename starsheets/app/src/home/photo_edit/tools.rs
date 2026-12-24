@@ -109,6 +109,12 @@ impl Tool {
 /// The setting the open tool is remembered in (per person, like the panel's width).
 pub(super) const TOOL_SETTING: &str = "photo_edit_tool";
 
+/// The room inside a button of the panel's head, left and right of its icon and word.
+const HEAD_PAD: f32 = house::S;
+/// The drawn arrow starts this much further in from its icon's edge than a title's first letter
+/// does from the title's, so the arrows move out by it and what you see lines up.
+const ARROW_IN: f32 = 2.0;
+
 impl Editor {
     /// What `tool` has changed, one entry each, for the rail's dot and its hover list.
     pub(super) fn changes(&self, tool: Tool) -> Vec<String> {
@@ -246,13 +252,55 @@ impl Editor {
         }
     }
 
-    /// The panel beside the rail: the open tool's title with its Reset, then its controls.
+    /// The panel's head (card 544): Undo and Redo at the left, Compare at the right, over a line
+    /// across the panel. It belongs to every tool, so it stands above the open tool's title and
+    /// outside the scrolling part. The first icon and the last word stand on the title row's edges
+    /// (the title, its Reset); a button's hover or lit shape reaches [`HEAD_PAD`] past them.
+    fn head_ui(&mut self, ui: &mut Ui) {
+        let inner = ui.max_rect();
+        let panel = inner.expand(house::L);
+        let row = Rect::from_min_size(pos2(inner.left(), panel.top() + house::S), vec2(inner.width(), house::BUTTON_HEIGHT));
+        let line = row.bottom() + house::S;
+        ui.painter().hline(panel.x_range(), line, Stroke::new(1.0, theme::divider()));
+        let area = Rect::from_min_max(pos2(row.left() - HEAD_PAD - ARROW_IN, row.top()), pos2(row.right() + HEAD_PAD, row.bottom()));
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
+        r.spacing_mut().button_padding.x = HEAD_PAD;
+        r.spacing_mut().item_spacing.x = house::XS;
+        let quiet = |icon, word, on| house::quiet_with(Some(icon), word, on).min_size(vec2(house::BUTTON_HEIGHT, house::BUTTON_HEIGHT));
+        for (icon, tip, on, name) in [("undo", "Undo (Ctrl+Z)", self.can_undo(), "undo"), ("redo", "Redo (Ctrl+Shift+Z)", self.can_redo(), "redo")] {
+            let b = r.add_enabled(on, quiet(icon, "", false));
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
+            house::target(r.ctx(), &format!("photo_edit:{name}"), b.rect);
+            if b.on_hover_text(tip).clicked() {
+                if name == "undo" { self.do_undo() } else { self.do_redo() }
+            }
+        }
+        // Compare: a click keeps the original on screen until the next click; holding the
+        // button (or \\) shows it only while held (James, 4 Dec).
+        let cmp = r
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(quiet("visibility", "Compare", self.comparing).sense(Sense::click_and_drag()))
+            })
+            .inner
+            .on_hover_text("Click to see the original, click again to go back; or hold (\\)");
+        self.compare_button = cmp.is_pointer_button_down_on();
+        if cmp.clicked() {
+            self.compare_on = !self.compare_on;
+        }
+        house::target(ui.ctx(), "photo_edit:compare", cmp.rect);
+        house::target(ui.ctx(), "photo_edit:head", Rect::from_min_max(panel.left_top(), pos2(panel.right(), line)));
+        // The open tool starts as far under the line as the row stands above it.
+        ui.add_space(line + house::S - inner.top());
+    }
+
+    /// The panel beside the rail: its head, the open tool's title with its Reset, then its controls.
     pub(super) fn panel_ui(&mut self, ui: &mut Ui, area: Rect) {
         let look = starbase_design::ui::Look::DARK;
         let mut open = true;
         let tool = self.tab;
         let sp = starbase_design::ui::side_panel(ui, &look, PANEL_ID, "", area, &mut open, |ui| {
             house::form_style(ui);
+            self.head_ui(ui);
             let mut reset = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tool.title()).size(house::TITLE).color(theme::text()));
@@ -269,8 +317,13 @@ impl Editor {
                 self.reset_tool(tool);
             }
             ui.add_space(house::S);
-            let so = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width(ui.available_width() - house::SCROLL_ROOM);
+            // The controls end where the head and the title row do. The scroll bar has its place in
+            // the panel's own right margin, so it lies over nothing and nothing moves when it comes.
+            let inner = ui.available_rect_before_wrap();
+            let with_margin = Rect::from_min_max(inner.min, pos2(inner.right() + house::L, inner.bottom()));
+            let mut body = ui.new_child(egui::UiBuilder::new().max_rect(with_margin).layout(Layout::top_down(Align::Min)));
+            let so = egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
+                ui.set_width(inner.width());
                 match tool {
                     Tool::Quick => self.quick_panel(ui),
                     Tool::Crop => self.crop_panel(ui),
@@ -284,6 +337,7 @@ impl Editor {
             });
             // How far the panel's content runs past its height (> 0 = it scrolls), for the test hook.
             self.panel_overflow = so.content_size.y - so.inner_rect.height();
+            house::target(ui.ctx(), "photo_edit:scroll", so.inner_rect);
         });
         house::target(ui.ctx(), "photo_edit:panel", sp.rect);
         let _ = open;
