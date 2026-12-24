@@ -676,6 +676,15 @@ impl Kanban {
             if placed.gone.is_some() {
                 self.gone = placed.gone;
             }
+            if let (Some(name), Some((_, _, to, _))) = (placed.lost_column, &placed.editor) {
+                let now = board.columns.get(*to).map_or("", |c| c.name.as_str());
+                say(
+                    &mut self.notice,
+                    format!(
+                        "Someone else removed or renamed the column \u{201c}{name}\u{201d} while you had a card open, so that card goes to \u{201c}{now}\u{201d}. You can choose another one in the card."
+                    ),
+                );
+            }
             self.editor = placed.editor;
         }
         // Card 536: what is open goes along with its own card or column, or closes and says so.

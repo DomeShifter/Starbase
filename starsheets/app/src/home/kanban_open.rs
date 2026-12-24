@@ -184,6 +184,18 @@ fn only_column(board: &Board, name: &str) -> Option<usize> {
     places.next().filter(|_| places.next().is_none())
 }
 
+/// Where the column at `at` of `old` is in a newer board: at the same place when every other column is as
+/// it was (this one may have a new name), else by its name.
+pub(super) fn same_column(old: &Board, newer: &Board, at: usize) -> Option<usize> {
+    let name = &old.columns.get(at)?.name;
+    let others_stand =
+        old.columns.len() == newer.columns.len() && old.columns.iter().zip(&newer.columns).enumerate().all(|(i, (a, b))| i == at || a.name == b.name);
+    if others_stand {
+        return Some(at);
+    }
+    only_column(old, name).and_then(|_| only_column(newer, name))
+}
+
 impl ColumnEditor {
     pub(super) fn open(board: &Board, index: usize) -> Self {
         let Some(column) = board.columns.get(index) else { return Self::default() };

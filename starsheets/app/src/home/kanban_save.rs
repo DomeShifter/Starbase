@@ -189,6 +189,10 @@ pub(super) fn commit_card(board: &mut Board, editor: &mut Editor) -> Commit {
             if *from == *to && same_card(current, card) {
                 return Commit::Unchanged;
             }
+            // A save gave this card its id while the window was open (card 536): it keeps that one.
+            if card.uid == 0 {
+                card.uid = current.uid;
+            }
             if *from == *to {
                 board.columns[*from].cards[i] = card.clone();
                 (*from, i)
@@ -228,7 +232,7 @@ pub(super) fn undo_card(board: &mut Board, uid: u64, before: Option<Card>) -> bo
     for column in &mut board.columns {
         if let Some(i) = column.cards.iter().position(|c| c.uid == uid) {
             match before {
-                Some(card) => column.cards[i] = card,
+                Some(card) => column.cards[i] = Card { uid, ..card },
                 None => drop(column.cards.remove(i)),
             }
             return true;
@@ -274,6 +278,10 @@ pub(super) fn place_open_card(old: Option<&Board>, board: &Board, editor: Editor
             placed.base = Some(None);
         }
         _ => {}
+    }
+    let stays = to == from && matches!(place, Some((_, Some(_), _)));
+    if let Some(old) = old.filter(|old| !stays && super::kanban_open::same_column(old, board, to).is_none()) {
+        placed.lost_column = old.columns.get(to).map(|c| c.name.clone());
     }
     placed.editor = place.map(|(from, index, to)| (from, index, to, card));
     placed

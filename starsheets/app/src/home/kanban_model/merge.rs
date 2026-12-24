@@ -220,13 +220,17 @@ pub(in crate::home) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (C
 /// Where an open card panel `(from, index, to)` belongs once `new` replaces `old`: the same card
 /// found again, or (when it vanished) a new card, so the typed text is never dropped.
 /// `None` only when the new board has no columns at all.
+/// Card 536: a card whose column wasn't changed in the panel goes where it is now; a chosen column is
+/// found again as that column, not by its number (else the next save moves the card there).
 pub(in crate::home) fn relocate(old: &Board, new: &Board, (from, index, to): (usize, Option<usize>, usize)) -> Option<(usize, Option<usize>, usize)> {
     let last = new.columns.len().checked_sub(1)?;
     let clamp = |c: usize| c.min(last);
     let found = index.and_then(|i| old.columns.get(from)?.cards.get(i)).and_then(|card| find(new, card));
+    let chosen = crate::home::kanban_open::same_column(old, new, to);
     Some(match found {
-        Some((Some(column), i)) => (column, Some(i), clamp(to)),
-        _ => (clamp(from), None, clamp(to)),
+        Some((Some(column), i)) if to == from => (column, Some(i), column),
+        Some((Some(column), i)) => (column, Some(i), chosen.unwrap_or(column)),
+        _ => (clamp(from), None, chosen.unwrap_or(clamp(to))),
     })
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Card 536: two people on one Kanban board. Ada's save is refused (Ben saved first) while she types a new name on a card, holds
-a card with the mouse, or has a column window open. Her action must reach its own card or column, or close and say so with the
+a card with the mouse, or has a column window or a card open. Her action must reach its own card or column, or close and say so with the
 name she typed; nothing else on the board may change, and the page must go on.
 Ada uses real mouse and keys. Ben archives cards with real clicks (`CLICK`) or saves a changed board as himself.
 How a save meets an open action: her saves are cut off, she changes one card (`zz`), opens the action in the pause between two
@@ -79,6 +79,7 @@ def board(ids=True):
 def drop_cards(n): return lambda b: b["columns"][0].update(cards=b["columns"][0]["cards"][n:])
 def drop_column(i): return lambda b: b["columns"].pop(i)
 def add_top(b): b["columns"][0]["cards"].insert(0, card(77, "ben"))
+def move_two(b): b["columns"][2]["cards"].append(b["columns"][0]["cards"].pop(1))
 def add_done(b): b["columns"][2]["cards"].append(card(77, "ben"))
 
 
@@ -94,6 +95,7 @@ CASES = [
     ("held card, Ben archives it", True, ("drag", 2), CLICK + "2", {"To do": ["one", "two", ZZ], "Doing": [], "Done": []}, ["archived"]),
     ("column window, Ben removes another column", True, ("column", 2), drop_column(1), {"To do": ["one", "two", "three", ZZ], NEW: []}, []),
     ("column window, Ben removes that column", True, ("column", 2), drop_column(2), {"To do": ["one", "two", "three", ZZ], "Doing": []}, ["Done", NEW]),
+    ("card window, Ben moves that card", True, ("card", 1), move_two, {"To do": ["one", "three", ZZ], "Doing": [], "Done": ["two"]}, []),
 ]
 
 
@@ -146,6 +148,7 @@ def main():
                 pa.keyboard.press("Control+a"); pa.keyboard.type(NEW)
             elif what == "drag":
                 x, y = at(pa, f"kanban:grip:0:{place}"); pa.mouse.move(x, y); pa.mouse.down(); pa.mouse.move(x + 40, y + 10, steps=8)
+            elif what == "card": click(pa, f"kanban:expand:0:{place}"); at(pa, "kanban:card-done")
             else:
                 click(pa, f"kanban:column-edit:{place}"); click(pa, "kanban:column-name")
                 pa.keyboard.press("Control+a"); pa.keyboard.type(NEW)
@@ -170,6 +173,7 @@ def main():
                     last = max(int(t.rsplit(":", 1)[1]) for t in open_ if t.startswith("kanban:drop:"))
                     x, y = at(pa, f"kanban:drop:{last}"); pa.mouse.move(x, y, steps=8); time.sleep(0.3); pa.mouse.up()
                 elif what == "column" and "kanban:column-apply" in open_: click(pa, "kanban:column-apply")
+                elif what == "card": click(pa, "kanban:card-done")
                 time.sleep(1)
             if not alive(pa): ok, why = False, "the page has stopped"
             else:
