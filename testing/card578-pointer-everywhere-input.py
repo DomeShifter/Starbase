@@ -2,12 +2,12 @@
 be copied (backup codes, a file's details, people's names, what went wrong, a card somebody may only look at) are
 marked with the mouse, copied with Ctrl+C and read back by pasting them into a box.
   starbase-browser-kit run JOB testing/card578-pointer-everywhere-input.py     (SBK_BROWSER=firefox for the other browser)
-  ONLY=codes,details,people,share,error,viewer,board,apps   runs only those parts
+  --only codes,details,people,share,error,viewer,board,apps   runs only those parts
 Exit 3 = INVALID: the script could not look, which is neither a pass nor a fault in the product."""
 import base64, hashlib, hmac, json, os, re, struct, sys, time
 from starbase_browser import session, _login
 BR = os.environ.get("SBK_BROWSER") or "chromium"
-ONLY = [x for x in os.environ.get("ONLY", "").split(",") if x]
+ONLY = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else []
 J = {"Content-Type": "application/json"}
 HOOKS = "['starsheets','stardocs','starslides'].find(h=>window[h])"
 CUR = "(()=>{const c=[...document.querySelectorAll('canvas')].pop();return c?getComputedStyle(c).cursor:'?'})()"
