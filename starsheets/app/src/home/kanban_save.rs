@@ -77,7 +77,7 @@ impl Failure {
     /// Plain words for the screen; `said` is the server's own message when it sent one.
     pub(super) fn words(&self, said: Option<&str>, status: Option<u16>) -> String {
         match (self, said, status) {
-            (Failure::Offline, ..) => "You're offline. Your changes are kept and sent when the connection is back.".into(),
+            (Failure::Offline, ..) => "You're offline. Your changes are only in this tab. Keep it open until they're sent.".into(),
             (Failure::SignedOut, ..) => "You've been signed out. Sign in again; your changes are kept here.".into(),
             (Failure::NotAllowed, Some(said), _) => said.into(),
             (Failure::NotAllowed, None, _) => "You're not allowed to change this board.".into(),

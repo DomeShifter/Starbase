@@ -9,7 +9,7 @@ save:unsent, save:unsent-discard (left), save:unsent-send (right).
 Steps:
 1. New document, type "hello", wait for "saved".
 2. Block the file routes (route abort), type " offline": status "offline", offline bar shown
-   bottom-centre with "Offline: kept here, sent when you're back".
+   bottom-centre, and says that the change is kept in this browser.
 3. Unblock: "saved" again within 35 s with no click, bar gone.
 4. Block, type " kept", wait "offline", close the tab. Unblock, open the file again: the unsent
    question appears (Discard left of Send). Send: the text holds "kept", status "saved".
@@ -26,7 +26,7 @@ base = next(a for a in args if a.startswith("http")); br = args[args.index("--br
 W = int(args[args.index("--width") + 1]) if "--width" in args else 1280
 H = 800
 fails = []
-OFFLINE_WORDS = "Offline: kept here, sent when you're back"
+OFFLINE_WORDS = "Offline. Your changes are kept in this browser. Leave this tab open to send them."
 
 
 def check(n, ok, d=""):
@@ -88,7 +88,7 @@ with U.Session(br, base=base, outdir="shots") as s:
     type_at_end(" offline")
     check("2 status offline", s.wait_for(lambda: st().get("saved") == "offline", secs=15), st().get("saved"))
     check("2 offline bar", s.wait_for(lambda: st().get("offlineBar") and "save:offline-bar" in targets(), secs=5), st().get("offlineBar"))
-    check("2 bar words", st().get("offlineBar") == OFFLINE_WORDS, st().get("offlineBar"))
+    check("2 bar words", s.wait_for(lambda: st().get("offlineBar") == OFFLINE_WORDS, secs=5), st().get("offlineBar"))
     bar = targets().get("save:offline-bar")
     check("2 bar target present", bool(bar), list(targets())[:20])
     if bar:  # targets are centres [x, y]

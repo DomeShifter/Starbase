@@ -288,13 +288,19 @@ fn clock(at: f64, now: f64, offset_min: i32, today: &str) -> String {
 /// The bar while the server can't be reached: what closing the tab would leave in this browser, and
 /// nothing more. Nothing is sent from a closed tab, so all of them say to keep it open.
 pub fn offline_words(keeping: crate::unsent::Keeping, now: f64, offset_min: i32) -> String {
-    let _ = (keeping, now, offset_min);
-    "Offline: kept here, sent when you're back".into()
+    use crate::unsent::Keeping;
+    match keeping {
+        Keeping::All => "Offline. Your changes are kept in this browser. Leave this tab open to send them.".into(),
+        Keeping::UpTo(at) => {
+            format!("Offline. Changes up to {} are kept in this browser, newer ones only in this tab. Keep it open.", clock(at, now, offset_min, ""))
+        }
+        Keeping::Nothing => "Offline. Your changes are only in this tab. Keep it open until they're sent.".into(),
+    }
 }
 
 /// The unsent-changes bar's words, beside Discard and Send.
 pub fn unsent_words(at: f64, now: f64, offset_min: i32) -> String {
-    format!("Unsent changes from {} found", clock(at, now, offset_min, "today "))
+    format!("Unsent changes found, up to {}.", clock(at, now, offset_min, "today "))
 }
 
 /// Year, month, day of a day number since 1970-01-01 (Howard Hinnant's civil_from_days).

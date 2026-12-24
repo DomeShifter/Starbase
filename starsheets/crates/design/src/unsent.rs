@@ -54,7 +54,7 @@ pub struct Whose {
 impl Whose {
     /// What the key of every visit's copy starts with.
     fn prefix(&self) -> String {
-        unsent_key(self.app, &self.user, &self.file)
+        format!("{UNSENT_PREFIX}{}/{}/{}/", self.app, self.user, self.file)
     }
 }
 
@@ -62,7 +62,7 @@ impl Whose {
 /// reply names one (sign-in switched off) the one `api/info` told (`me`): somebody else may have signed
 /// in before that came, and must not be offered the first person's text.
 pub fn person(page: Option<String>, me: Option<String>) -> Option<String> {
-    me.or(page)
+    page.or(me)
 }
 
 /// When a save's bytes were made. `turn` counts this page's saves, for their order: a clock can be set back.
@@ -155,42 +155,72 @@ impl Kept {
 
     /// Keeps `u`, the save `made`, as this visit's copy. Refused: the copy before it stays.
     pub fn keep(&mut self, store: &dyn Store, whose: Option<&Whose>, u: &Unsent, made: Made) {
-        // What versions before card 546 did, for the tests to fail on.
         let Some(whose) = whose else { return };
-        let now = Unsent { at: made.at().max(u.at) + 300.0, ..u.clone() };
-        store.set(&whose.prefix(), &now.to_text());
-        self.own = Some((whose.prefix(), made));
+        // An older save's try has failed again while a newer one is kept already.
+        if self.own.as_ref().is_some_and(|o| o.1.turn > made.turn) {
+            return;
+        }
+        let key = whose.prefix() + &self.visit;
+        if !store.set(&key, &u.to_text()) {
+            return;
+        }
+        // The page went on with another file (a copy, a new `.docx`).
+        if let Some((old, _)) = self.own.replace((key.clone(), made))
+            && old != key
+        {
+            store.remove(&old);
+        }
     }
 
     /// The save of `turn` is on the server: what is kept of it, or of older ones, goes.
     pub fn confirmed(&mut self, store: &dyn Store, turn: u64) {
-        let _ = turn;
-        let key = self.own.take().map(|o| o.0).or(Some(unsent_key("docs", "ann", "f1")));
-        match (key, &self.offered) {
-            (Some(k), Some((_, u))) => _ = store.set(&k, &u.to_text()),
-            (Some(k), None) => store.remove(&k),
-            _ => {}
+        if let Some((key, _)) = self.own.take_if(|o| o.1.turn <= turn) {
+            store.remove(&key);
         }
-        self.sent = None;
+        // Sent from an earlier visit: unless its own tab has kept newer words there since.
+        if let Some((key, u)) = self.sent.take()
+            && read(store, &key).as_ref() == Some(&u)
+        {
+            store.remove(&key);
+        }
     }
 
     /// The page's own words were dropped without being saved: what is kept of them is offered next time.
     pub fn let_go(&mut self) {
         self.sent = None;
+        if self.own.take().is_some() {
+            self.visit = crate::browser::visit_id();
+        }
     }
 
     /// `typing`: the page holds words no save was made of yet. `aside`: older words wait to become a copy
     /// beside the file, which the kept copy doesn't hold.
     pub fn keeping(&self, typing: bool, aside: bool) -> Keeping {
-        let _ = (typing, aside);
-        Keeping::All
+        match &self.own {
+            Some((_, made)) if !aside => {
+                if made.turn == self.turns && !typing {
+                    Keeping::All
+                } else {
+                    Keeping::UpTo(made.at())
+                }
+            }
+            _ => Keeping::Nothing,
+        }
     }
 
     /// The offline bar's words, while the server can't be reached.
     pub fn bar(&mut self, now_ms: f64, typing: bool, aside: bool, offset_min: i32) -> Option<String> {
-        let _ = (typing, aside, CALM_MS);
-        self.unkept_at = None;
-        self.offline.then(|| offline_words(Keeping::All, now_ms / 1000.0, offset_min))
+        if !self.offline {
+            self.unkept_at = None;
+            return None;
+        }
+        let mut keeping = self.keeping(typing, aside);
+        if keeping != Keeping::All {
+            self.unkept_at = Some(now_ms);
+        } else if self.unkept_at.is_some_and(|t| (0.0..CALM_MS).contains(&(now_ms - t))) {
+            keeping = self.keeping(true, aside);
+        }
+        Some(offline_words(keeping, now_ms / 1000.0, offset_min))
     }
 
     /// Looks for copies of earlier visits, once. Copies too old to offer, or unreadable, stay unmentioned.
@@ -198,11 +228,19 @@ impl Kept {
         if std::mem::replace(&mut self.looked, true) {
             return;
         }
-        let key = whose.prefix();
-        self.offered = read(store, &key).filter(|u| now - u.at <= UNSENT_KEEP_DAYS * 86_400.0 && u.at <= now + 86_400.0).map(|u| (key.clone(), u));
-        if self.offered.is_none() {
-            store.remove(&key);
-        }
+        let prefix = whose.prefix();
+        let own = self.own.as_ref().map(|o| o.0.as_str());
+        let mut found: Vec<(f64, String)> = store
+            .keys()
+            .into_iter()
+            .filter(|k| k.starts_with(&prefix) && Some(k.as_str()) != own)
+            .chain([unsent_key(whose.app, &whose.user, &whose.file)])
+            .filter_map(|k| Some((read(store, &k)?.at, k)))
+            .filter(|(at, _)| now - at <= UNSENT_KEEP_DAYS * 86_400.0)
+            .collect();
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.earlier = found.into_iter().map(|f| f.1).collect();
+        self.offer_next(store);
     }
 
     fn offer_next(&mut self, store: &dyn Store) {
@@ -216,23 +254,30 @@ impl Kept {
     /// The question's words, while a copy is offered. Not while offline: nothing can be sent then, and
     /// the bar says so.
     pub fn question(&self, now: f64, offset_min: i32) -> Option<String> {
-        self.offered.as_ref().map(|(_, u)| unsent_words(u.at, now, offset_min))
+        let (_, u) = self.offered.as_ref().filter(|_| !self.offline)?;
+        Some(unsent_words(u.at, now, offset_min))
     }
 
     /// Discard: the copy offered goes, and the next one is offered.
     pub fn discard(&mut self, store: &dyn Store) {
-        if let Some((key, _)) = self.offered.take() {
-            store.remove(&key);
+        let Some((key, shown)) = self.offered.take() else { return };
+        match read(store, &key) {
+            // Its own tab has kept newer words there since it was shown.
+            Some(newer) if newer != shown => self.offered = Some((key, newer)),
+            _ => {
+                store.remove(&key);
+                self.offer_next(store);
+            }
         }
-        self.offer_next(store);
     }
 
     /// Send: the copy offered as it is in the store now, `None` when it is gone. The next one is offered.
     pub fn take(&mut self, store: &dyn Store) -> Option<Unsent> {
-        let _ = store;
-        let (key, u) = self.offered.take()?;
-        self.going = Some((key, u.clone()));
-        Some(u)
+        let (key, _) = self.offered.take()?;
+        let now = read(store, &key);
+        self.going = now.clone().map(|u| (key, u));
+        self.offer_next(store);
+        now
     }
 
     /// The copy taken is on the page: it goes from the store with the next save that is confirmed.
@@ -262,8 +307,14 @@ impl Kept {
 
     /// Another tab changed the store. True when the copy offered is gone (sent or discarded there).
     pub fn changed(&mut self, store: &dyn Store) -> bool {
-        let _ = store;
-        false
+        self.own.take_if(|o| store.get(&o.0).is_none());
+        let Some((key, _)) = self.offered.take() else { return false };
+        self.offered = read(store, &key).map(|u| (key, u));
+        let gone = self.offered.is_none();
+        if gone {
+            self.offer_next(store);
+        }
+        gone
     }
 }
 

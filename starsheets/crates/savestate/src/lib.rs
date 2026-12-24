@@ -100,9 +100,10 @@ pub fn card_lines(info: &SaveInfo) -> [String; 3] {
             };
             (one, second())
         }
-        SaveKind::Offline => {
-            ("Offline".to_string(), if info.detail.is_empty() { "Changes are kept and will sync".to_string() } else { info.detail.clone() })
-        }
+        SaveKind::Offline => (
+            "Offline".to_string(),
+            if info.detail.is_empty() { "Your changes are only in this tab. Keep it open.".to_string() } else { info.detail.clone() },
+        ),
         SaveKind::Problem => ("Not saved".to_string(), if info.detail.is_empty() { "Trying again".to_string() } else { info.detail.clone() }),
         SaveKind::ViewOnly => ("View only".to_string(), second()),
         SaveKind::Opening => ("Opening…".to_string(), String::new()),
