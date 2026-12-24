@@ -5,6 +5,8 @@ use std::io::{Read, Write};
 
 use serde_json::json;
 use wordcraft_engine::Session;
+use wordcraft_engine::doc::para::OBJ;
+use wordcraft_engine::doc::{Document, InlineObject, Path, Pos, StoryRef};
 use wordcraft_engine::io::{open_bytes, save_bytes};
 
 use super::{Comment, comments_in, only_comments_differ};
@@ -504,4 +506,217 @@ fn comments_only_time_for_100_pages() {
     };
     timed("a Starbase file", &ours, &commented(&ours));
     timed("a Word file a colleague saved", &word, &commented(&word));
+}
+
+/// The trial of card 495, first part: every .docx in `$COMMENT_TRIAL/docs` opened as the page opens it
+/// and saved again, unchanged and with one comment (on a word near the beginning, in the middle, at the
+/// end, from a paragraph's very start, on a picture and on an empty paragraph), into `$COMMENT_TRIAL/out/<name>/`,
+/// with what was selected in `places.txt`. The server merges them (`the_trial` in its docx_comments_tests.rs),
+/// and [`the_trial_reads_the_results`]. Public test documents only, never in this repository.
+#[test]
+#[ignore = "by hand: needs a folder of documents"]
+fn the_trial_writes_its_files() {
+    let root = std::path::PathBuf::from(std::env::var("COMMENT_TRIAL").unwrap());
+    let mut files: Vec<_> = std::fs::read_dir(root.join("docs")).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let (mut written, mut unopened, mut crashed) = (0, 0, 0);
+    for file in files {
+        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&file).unwrap();
+        match std::panic::catch_unwind(|| trial_files(&bytes)) {
+            Ok(Ok(list)) => {
+                let out = root.join("out").join(&name);
+                std::fs::create_dir_all(&out).unwrap();
+                std::fs::write(out.join("server.docx"), &bytes).unwrap();
+                let mut places = String::new();
+                for (what, sent, place) in list {
+                    std::fs::write(out.join(format!("{what}.docx")), sent).unwrap();
+                    places += &place.map_or(String::new(), |p| format!("{what}\t{}\n", json!(p)));
+                }
+                std::fs::write(out.join("places.txt"), places).unwrap();
+                written += 1;
+            }
+            Ok(Err(e)) => {
+                unopened += 1;
+                println!("NOT OPENED {name}: {e}");
+            }
+            Err(_) => {
+                crashed += 1;
+                println!("CRASHED {name}");
+            }
+        }
+    }
+    println!("TRIAL written {written}, not opened {unopened}, crashed {crashed}");
+    assert!(written > 0);
+}
+
+/// What a comment is on: the characters, how often they stand in the text before it (an empty paragraph:
+/// how many paragraphs do), and where they begin.
+type On = (String, usize, usize);
+
+/// The body up to `off` in paragraph `path`, as a person sees it: objects count, marks that show nothing don't.
+fn upto(doc: &Document, path: &Path, off: usize) -> String {
+    let mut out = String::new();
+    for p in doc.para_paths(StoryRef::Body) {
+        let para = doc.para(StoryRef::Body, &p).unwrap();
+        for (i, c) in para.text.char_indices().take_while(|(i, _)| p != *path || *i < off) {
+            if c != OBJ || !para.object_at(i).is_some_and(InlineObject::is_marker) {
+                out.push(c);
+            }
+        }
+        if p == *path {
+            break;
+        }
+        out.push('\u{2029}');
+    }
+    out
+}
+
+fn on(doc: &Document, a: &Pos, b: &Pos) -> On {
+    let (before, all) = (upto(doc, &a.path, a.off), upto(doc, &b.path, b.off));
+    let words = all.strip_prefix(&before).expect("the end is after the start").to_string();
+    let count = before.matches(if words.is_empty() { "\u{2029}" } else { &words }).count();
+    (words, count, before.chars().count())
+}
+
+fn opened(bytes: &[u8]) -> Result<Session, String> {
+    let mut s = Session::new(Default::default());
+    s.author = "Reader".into();
+    let data = wordcraft_engine::cmd::insert::base64_encode(bytes);
+    s.run("file.open", &json!({ "path": "t.docx", "data": data })).map_err(|e| e.to_string())?;
+    Ok(s)
+}
+
+fn trial_files(bytes: &[u8]) -> Result<Vec<(&'static str, Vec<u8>, Option<On>)>, String> {
+    let save = |s: &mut Session| -> Result<Vec<u8>, String> {
+        s.stamp_save();
+        save_bytes("t.docx", &s.doc).map_err(|e| e.to_string())
+    };
+    let mut s = opened(bytes)?;
+    // Every body paragraph with a word in it, and its words; the pictures; the empty paragraphs.
+    let (mut paras, mut pictures, mut empty) = (Vec::new(), Vec::new(), Vec::new());
+    for path in s.doc.para_paths(StoryRef::Body) {
+        let para = s.doc.para(StoryRef::Body, &path).unwrap();
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        for (i, c) in para.text.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+            match words.last_mut().filter(|w| w.1 == i) {
+                Some(w) => w.1 = i + c.len_utf8(),
+                None => words.push((i, i + c.len_utf8())),
+            }
+        }
+        let seen = |o: &InlineObject| {
+            matches!(o, InlineObject::Image { .. } | InlineObject::Graphic { .. } | InlineObject::Shape { .. } | InlineObject::Group { .. })
+        };
+        let objects = para.text.char_indices().filter(|(i, c)| *c == OBJ && para.object_at(*i).is_some_and(seen));
+        pictures.extend(objects.map(|(i, _)| (path.clone(), i, i + OBJ.len_utf8())));
+        if para.text.is_empty() {
+            empty.push((path.clone(), 0, 0));
+        }
+        if !words.is_empty() {
+            paras.push((path, words));
+        }
+    }
+    let mut chosen = Vec::new();
+    if let Some(last) = paras.len().checked_sub(1) {
+        for (what, para) in [("first", 0), ("middle", last / 2), ("last", last), ("start", last / 3)] {
+            let (path, words) = &paras[para];
+            let (a, b) = match what {
+                "first" => words[0],
+                "middle" => words[words.len() / 2],
+                "last" => words[words.len() - 1],
+                _ => (0, words[0].1),
+            };
+            chosen.push((what, (path.clone(), a, b)));
+        }
+    }
+    chosen.extend(pictures.get(pictures.len() / 2).map(|p| ("picture", p.clone())));
+    chosen.extend(empty.get(empty.len() / 2).map(|p| ("empty", p.clone())));
+    let mut out = vec![("unchanged", save(&mut s)?, None)];
+    for (what, (path, a, b)) in chosen {
+        let mut s = opened(bytes)?;
+        s.sel.anchor = Pos::new(StoryRef::Body, path.clone(), a);
+        s.sel.focus = Pos::new(StoryRef::Body, path, b);
+        let place = on(&s.doc, &s.sel.anchor, &s.sel.focus);
+        s.run("review.newComment", &json!({ "text": "Trial" })).map_err(|e| e.to_string())?;
+        out.push((what, save(&mut s)?, Some(place)));
+    }
+    Ok(out)
+}
+
+/// The body of `file` as Docs reads it, and what the comment by `who` is on there.
+fn read_back(file: &std::path::Path, who: &str) -> Option<(String, Option<On>)> {
+    let s = opened(&std::fs::read(file).ok()?).unwrap();
+    let id = s.doc.comments.iter().find(|(_, c)| c.author.starts_with(who)).map(|(id, _)| *id);
+    let mut ends = [None, None];
+    let paths = s.doc.para_paths(StoryRef::Body);
+    for path in &paths {
+        let para = s.doc.para(StoryRef::Body, path).unwrap();
+        for (i, _) in para.text.char_indices().filter(|(_, c)| *c == OBJ) {
+            let end = match para.object_at(i) {
+                Some(InlineObject::CommentStart { id: of }) if Some(*of) == id => 0,
+                Some(InlineObject::CommentEnd { id: of }) if Some(*of) == id => 1,
+                _ => continue,
+            };
+            ends[end] = Some(Pos::new(StoryRef::Body, path.clone(), i));
+        }
+    }
+    let [a, b] = ends;
+    let place = a.zip(b).map(|(a, b)| on(&s.doc, &a, &b));
+    Some((upto(&s.doc, paths.last()?, usize::MAX), place))
+}
+
+/// The trial, third part: every `<what>.merged.docx` the server made is opened again as the page opens it, and
+/// what the comment is on there is compared with what was selected in the server's own file; the text too.
+#[test]
+#[ignore = "by hand: needs the folder the other two wrote"]
+fn the_trial_reads_the_results() {
+    let mut dirs: Vec<_> = std::fs::read_dir(std::env::var("COMMENT_TRIAL").unwrap() + "/out").unwrap().map(|e| e.unwrap().path()).collect();
+    dirs.sort();
+    let mut count: std::collections::BTreeMap<String, usize> = Default::default();
+    for dir in dirs {
+        let server = read_back(&dir.join("server.docx"), "\0").map_or(String::new(), |(text, _)| text);
+        for line in std::fs::read_to_string(dir.join("places.txt")).unwrap().lines() {
+            let (what, place) = line.split_once('\t').unwrap();
+            let want: On = serde_json::from_str(place).unwrap();
+            let kind = if matches!(what, "picture" | "empty") { what } else { "word" };
+            let got = read_back(&dir.join(format!("{what}.merged.docx")), "Mal");
+            let words = |on: &On| on.0.replace(OBJ, "");
+            let near = |got: &On| got.2.abs_diff(want.2) <= got.0.chars().count().abs_diff(want.0.chars().count());
+            let said = match &got {
+                None => "no result (refused)",
+                Some((_, None)) => "without a place",
+                Some((_, Some(got))) if *got == want => "on what was selected",
+                Some((_, Some(got))) if kind == "word" && words(got) == words(&want) && near(got) => {
+                    "on its words, a field or note mark beside them more or fewer"
+                }
+                Some((_, got)) if read_back(&dir.join(format!("{what}.docx")), "Reader").is_some_and(|(_, sent)| sent == *got) => {
+                    "not on it, but where Docs itself reads it in the file it sent"
+                }
+                _ => "ON SOMETHING ELSE",
+            };
+            *count.entry(format!("{kind}: {said}")).or_default() += 1;
+            let name = format!("{}/{what}", dir.file_name().unwrap().to_string_lossy());
+            if let Some((text, _)) = got.as_ref().filter(|(text, _)| *text != server) {
+                *count.entry("the text reads otherwise in Docs".to_string()).or_default() += 1;
+                let at = text.chars().zip(server.chars()).take_while(|(a, b)| a == b).count();
+                let part = |t: &str| t.chars().skip(at.saturating_sub(8)).take(20).collect::<String>();
+                println!("TEXT\t{name}\t{:?} {:?}", part(&server), part(text));
+            }
+            if !matches!(&got, Some((_, Some(got))) if *got == want) {
+                println!("{kind}: {said}\t{name}\t{want:?} {:?}", got.and_then(|(_, on)| on));
+            }
+        }
+    }
+    count.iter().for_each(|(what, n)| println!("TRIAL {n:6} {what}"));
+    assert!(!count.is_empty());
+}
+
+/// A reader's comment with a no-break and a soft hyphen, as our program writes it: made into the
+/// server's testdata/wordcraft-hyphens.docx (over its wordcraft-s.docx).
+#[test]
+#[ignore = "by hand: writes a file"]
+fn the_hyphens_file_for_the_server() {
+    let mut s = session(SERVER_START, "Reader");
+    comment_on(&mut s, "world", "co\u{2011}opted, hy\u{ad}phen");
+    std::fs::write(std::env::var("COMMENT_TRIAL").unwrap() + "/wordcraft-hyphens.docx", saved(&mut s)).unwrap();
 }

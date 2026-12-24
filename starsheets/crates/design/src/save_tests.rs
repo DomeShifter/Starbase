@@ -160,8 +160,13 @@ fn unsent_words_say_when() {
 
 #[test]
 fn unsent_round_trips_and_goes_after_14_days() {
-    let u = Unsent { at: 1000.0, version: "\"v7\"".into(), name: "Plan.docx".into(), bytes: (0..=255u8).chain([1, 2]).collect() };
+    let bytes = (0..=255u8).chain([1, 2]).collect();
+    let mut u = Unsent { at: 1000.0, version: "\"v7\"".into(), name: "Plan.docx".into(), bytes, comments_only: true };
+    // Card 495: made by somebody who could only comment, or (also when nothing says so) not.
+    assert_eq!(Unsent::from_text(&u.to_text(), 1000.0), Some(u.clone()));
+    u.comments_only = false;
     let text = u.to_text();
+    assert!(text.starts_with("v1\n1000\n"), "as kept before the change: {text}");
     assert_eq!(Unsent::from_text(&text, 1000.0 + 13.0 * 86_400.0), Some(u.clone()));
     assert_eq!(Unsent::from_text(&text, 1000.0 + 15.0 * 86_400.0), None);
     assert_eq!(Unsent::from_text("rubbish", 1000.0), None);
