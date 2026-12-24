@@ -145,6 +145,10 @@ mod namespanel;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod notes;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod open_cell_moves_tests;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod opencell;
 mod panels;
 mod pasteprompt;
 mod pivotpanel;

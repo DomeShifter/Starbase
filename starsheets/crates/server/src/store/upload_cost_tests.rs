@@ -562,12 +562,15 @@ fn a_failed_read_of_the_id_list_never_replaces_it_with_an_empty_one() {
     // A rename right after a failed read: refused or done, never losing ids.
     FAIL_READ.with(|f| *f.borrow_mut() = Some((path.clone(), 0, false)));
     let q: HashMap<String, String> = [("name".to_string(), "renamed.txt".to_string())].into();
-    let _ = store.route_said("POST", &["files".into(), ids[0].clone(), "rename".into()], &q, None, b"");
+    // Each rename is a request of its own, as on the server (card 514).
+    let rename =
+        |id: &String| crate::lockstat::as_request(|| store.route_said("POST", &["files".into(), id.clone(), "rename".into()], &q, None, b""));
+    let _ = rename(&ids[0]);
     snap::forget(&path);
     let all = store.index();
     assert!(all.len() >= 1_020 && ids.iter().all(|id| all.contains_key(id)), "ids lost: {}", all.len());
     // Once the list reads again, a rename works.
-    let r = store.route_said("POST", &["files".into(), ids[1].clone(), "rename".into()], &q, None, b"");
+    let r = rename(&ids[1]);
     assert!(r.is_ok(), "rename after the blip: {:?}", r.map(|_| ()));
     snap::forget(&path);
     assert!(store.index().len() >= 1_020);

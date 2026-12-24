@@ -360,6 +360,14 @@ pub fn say(ctx: &egui::Context, owner: &str, text: &str, action: Option<&str>) {
     ctx.request_repaint();
 }
 
+/// Like [`say`], but without a timer: for words that say what to do about something not saved (card
+/// 495). It goes with its ×, with [`clear`], or when another message takes the bar.
+pub fn say_until_closed(ctx: &egui::Context, owner: &str, text: &str) {
+    let m = Message { until: f64::INFINITY, ..Message::new(0.0, owner, text, None) };
+    ctx.data_mut(|d| d.insert_temp(said_id(), Some(m)));
+    ctx.request_repaint();
+}
+
 /// The message said with [`say_firm`], as said (its `until` is the hard end).
 fn firm_id() -> egui::Id {
     egui::Id::unique("starbase_message_bar_firm")
@@ -482,6 +490,10 @@ pub fn take_action(ctx: &egui::Context, owner: &str) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+#[path = "message_bar_stay_tests.rs"]
+mod stay_tests;
 
 #[cfg(test)]
 mod tests {

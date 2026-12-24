@@ -163,7 +163,9 @@ impl Store {
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        out.extend(self.load_json(&self.bin_index_path()).keys().filter_map(|k| k.split_once('/')).map(|(s, _)| s.to_string()));
+        // Only looks (card 514): a failed read here must not refuse the clean-up's own write.
+        let bins = self.try_load_json(&self.bin_index_path()).unwrap_or_default();
+        out.extend(bins.keys().filter_map(|k| k.split_once('/')).map(|(s, _)| s.to_string()));
         // Never a hidden, empty, `..` or linked name (a bad bin.json key): only plain account folders.
         out.retain(|s| self.plain_space(s));
         out

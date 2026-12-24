@@ -109,6 +109,19 @@ thread_local! {
     pub(crate) static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+// Tests (card 514): run by a chunk of this thread once its moves are planned, before the first.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_PLANNING: std::cell::Cell<Option<fn(&Store)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn after_planning(store: &Store) {
+    if let Some(run) = AFTER_PLANNING.take() {
+        run(store);
+    }
+}
+
 /// Test only: stores (by root) whose job parks after each chunk, lock let go, until released.
 #[cfg(test)]
 static PAUSE_AFTER_CHUNK: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
@@ -213,7 +226,10 @@ impl Store {
 
     /// One chunk of job `id`, under the store lock. Ok(true) = more to do.
     pub(crate) fn batch_step(&self, id: &str) -> io::Result<bool> {
-        let Some(mut rec) = self.batch_rec(id) else { return Ok(false) };
+        let Some(mut rec) = self.batch_rec(id) else {
+            // Card 514: unreadable is not "no such job".
+            return if failed_reads::refuses(&self.batches_path()) { Err(failed_reads::not_saved()) } else { Ok(false) };
+        };
         if s(&rec, "state") != "running" {
             return Ok(false);
         }
@@ -226,23 +242,23 @@ impl Store {
         }
         let end = (next + BIN_CHUNK).min(ids.len());
         if s(&rec, "op") == "move" {
-            let Some(to) = self.move_chunk(id, &mut rec, &ids[next..end], next)? else {
+            let Some((to, late)) = self.move_chunk(id, &mut rec, &ids[next..end], next)? else {
                 return Ok(false); // tests: stopped dead inside the chunk
             };
             rec["next"] = json!(to);
             rec["chunk"] = json!(false);
             rec.as_object_mut().map(|o| o.remove("pending"));
-            self.save_batch(id, &rec)?;
+            late.and(self.save_batch(id, &rec)).map_err(|e| failed_reads::landed(&e))?;
             return Ok(true);
         }
         if s(&rec, "op") == "restore" {
-            if !self.restore_chunk(id, &mut rec, &ids[next..end])? {
+            let Some(late) = self.restore_chunk(id, &mut rec, &ids[next..end])? else {
                 return Ok(false); // tests: stopped dead inside the chunk
-            }
+            };
             rec["next"] = json!(end);
             rec["chunk"] = json!(false);
             rec.as_object_mut().map(|o| o.remove("pending"));
-            self.save_batch(id, &rec)?;
+            late.and(self.save_batch(id, &rec)).map_err(|e| failed_reads::landed(&e))?;
             return Ok(true);
         }
         // A chunk cut off by a stop: its items already in the Bin are this job's work, and their
@@ -253,6 +269,7 @@ impl Store {
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let mut index = self.load_index();
+        self.records_read()?;
         let who_ = rec["who"].as_str().unwrap_or("").to_string();
         let who_ = who_.as_str();
         let view = std::cell::OnceCell::new();
@@ -321,27 +338,33 @@ impl Store {
     }
 
     /// Every item in `space`'s Bins (its own and its server folders'): name -> that Bin folder.
-    fn bin_items(&self, space: &str) -> HashMap<String, PathBuf> {
+    /// Card 514: a Bin folder that can't be listed is an error, never empty.
+    fn bin_items(&self, space: &str) -> io::Result<HashMap<String, PathBuf>> {
         let mut out = HashMap::new();
         for dir in self.bins_of(space) {
-            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            for e in Self::list_bin(&dir)?.into_iter().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if !n.starts_with('.') {
                     out.entry(n).or_insert_with(|| dir.clone());
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// One chunk of a restore-many job (under the store lock): every target name reserved and
     /// written to the record (`pending`) first, then the moves, then the records and ids saved
-    /// once each. Ok(false) = tests only: stopped dead after the moves.
-    fn restore_chunk(&self, id: &str, rec: &mut Value, names: &[String]) -> io::Result<bool> {
+    /// once each. Some = what could not be saved after items had moved; None = tests only: stopped
+    /// dead after the moves. An error = nothing moved.
+    fn restore_chunk(&self, id: &str, rec: &mut Value, names: &[String]) -> io::Result<Option<io::Result<()>>> {
         let space = s(rec, "space").to_string();
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-        let items = self.bin_items(&space);
+        let items = self.bin_items(&space)?;
+        // Card 514: the ids are read before anything moves too.
+        self.load_index();
+        self.load_folders();
+        self.records_read()?;
         // Card 381 B (data review r2): unreadable = an error, nothing moves (an empty read would
         // miss a leftover "forgetting" mark and the ids would never go back).
         let bins = self.try_load_json(&self.bin_index_path())?;
@@ -377,10 +400,20 @@ impl Store {
                 return Err(e);
             }
         }
+        #[cfg(test)]
+        after_planning(self);
         rec["pending"] = Value::Object(planned.iter().map(|(n, _, t)| (n.clone(), json!(t))).collect());
         rec["failed"] = Value::Object(failed.clone());
         rec["chunk"] = json!(true);
-        self.save_batch(id, rec)?;
+        // Card 514: read whole right before the first move: planning looks at the records too.
+        let ready = self.before(&self.load_index(), &["bin.json"]).and_then(|before| self.save_batch(id, rec).map(|()| before));
+        let before = match ready {
+            Ok(before) => before,
+            Err(e) => {
+                planned.iter().for_each(|(_, _, t)| self.free_reserved(t));
+                return Err(e);
+            }
+        };
         let mut back = Vec::new();
         for (name, dir, target) in planned {
             match self.move_back(&dir, &name, &target) {
@@ -393,14 +426,14 @@ impl Store {
         }
         #[cfg(test)]
         if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
-            return Ok(false);
+            return Ok(None);
         }
-        self.finish_restored(&space, &back, &mut results)?;
+        let late = self.finish_restored(&space, &back, &mut results, before);
         let restored: Vec<String> = back.iter().map(|(name, _)| format!("{space}/{name}")).collect();
         crate::drive_activity::note_items(self, s(rec, "who"), "restored", &restored);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
-        Ok(true)
+        Ok(Some(late))
     }
 
     /// A name reserved for a move that did not happen (an empty file) is freed again.
@@ -412,13 +445,19 @@ impl Store {
     }
 
     /// Items moved back to their targets: their ids go back in index.json and folders.json (one
-    /// pass each), then their Bin records go (bin.json last, so a stop in between redoes it all).
-    fn finish_restored(&self, space: &str, back: &[(String, String)], results: &mut Map<String, Value>) -> io::Result<()> {
+    /// pass each), then their Bin records go (bin.json last, and only once the ids are saved).
+    /// `before` = the ids, and the Bin's records.
+    fn finish_restored(
+        &self,
+        space: &str,
+        back: &[(String, String)],
+        results: &mut Map<String, Value>,
+        mut before: whole_change::Before,
+    ) -> io::Result<()> {
         if back.is_empty() {
             return Ok(());
         }
-        // Card 381 B: unreadable = an error (redone next time), never every record written over.
-        let mut bins = self.try_load_json(&self.bin_index_path())?;
+        let mut bins = before.others.pop().map(|(_, bins)| bins).unwrap_or_default();
         let (mut files, mut folders_back) = (Vec::new(), Vec::new());
         for (name, target) in back {
             let info = bins.remove(&self.bin_key(space, name)).unwrap_or(json!({}));
@@ -437,12 +476,13 @@ impl Store {
             map.retain(|_, p| !paths.contains(p.as_str()));
             map.extend(back);
         };
-        let (mut index, mut folders) = (self.load_index(), self.load_folders());
-        put(&mut index, files);
-        put(&mut folders, folders_back);
-        self.save_index(&index)?;
-        self.save_folders(&folders)?;
-        self.save_json(&self.bin_index_path(), &Value::Object(bins))
+        put(&mut before.index, files);
+        put(&mut before.folders, folders_back);
+        let index = self.save_whole(&self.index_path(), || self.save_index(&before.index));
+        let folders = self.save_whole(&self.folders_path(), || self.save_folders(&before.folders));
+        index.and(folders)?;
+        let bins = Value::Object(bins);
+        self.save_whole(&self.bin_index_path(), || self.save_json(&self.bin_index_path(), &bins))
     }
 
     /// File id -> (bin.json key, original path), for every file's own Bin record.
@@ -478,18 +518,21 @@ impl Store {
                 }
                 let step = {
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    let step = store.batch_step(&id).inspect_err(|e| {
-                        eprintln!("batch {id}: stopped: {e}");
-                        if let Some(rec) = store.batch_rec(&id) {
-                            let _ = store.close_batch(&id, rec, "failed", &format!("Something went wrong: {e}."));
-                        }
-                    });
+                    let step = store.batch_step(&id);
                     // Card 177: the job runs after its request is answered, so the kept file lists
                     // (everyone's) are dropped after every chunk and at its end (done, cancelled
                     // or failed), still under the lock, as the HTTP routes do (listcache.rs).
                     crate::listcache::changed();
                     step
                 };
+                if let Err(e) = &step {
+                    eprintln!("batch {id}: stopped: {e}");
+                    // Card 514: in a hold of its own: the step's still refuses a list that couldn't be read in it.
+                    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(rec) = store.batch_rec(&id) {
+                        let _ = store.close_batch(&id, rec, "failed", &format!("Something went wrong: {}.", e.to_string().trim_end_matches('.')));
+                    }
+                }
                 if !matches!(step, Ok(true)) {
                     break;
                 }
@@ -572,9 +615,25 @@ impl Store {
                 // Moved before the stop: ids and records finished now. Not moved: the reserved
                 // name is freed and the next step tries it again.
                 let space = s(&rec, "space").to_string();
-                let items = self.bin_items(&space);
+                let pending = rec["pending"].as_object().cloned().unwrap_or_default();
+                let listed = self.bin_items(&space).and_then(|items| {
+                    // The Bin a record names may be on a share that is away now.
+                    let before = self.before(&self.load_index(), &["bin.json"])?;
+                    let bins = &before.others[0].1;
+                    let mut named = pending.keys().filter_map(|name| bins.get(&self.bin_key(&space, name)));
+                    named.try_for_each(|info| fs::metadata(self.record_bin(&space, info)).map(|_| ()))?;
+                    Ok((items, before))
+                });
+                let (items, before) = match listed {
+                    Ok(read) => read,
+                    Err(e) => {
+                        // Card 514: which items are back is not known: left for the next start.
+                        eprintln!("batch {id}: its Bin or the records can't be read, left as it is: {e}");
+                        continue;
+                    }
+                };
                 let mut back = Vec::new();
-                for (name, t) in rec["pending"].as_object().cloned().unwrap_or_default() {
+                for (name, t) in pending {
                     let Some(t) = t.as_str() else { continue };
                     if items.contains_key(&name) {
                         self.free_reserved(t);
@@ -583,7 +642,7 @@ impl Store {
                     }
                 }
                 let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-                if let Err(e) = self.finish_restored(&space, &back, &mut results) {
+                if let Err(e) = self.finish_restored(&space, &back, &mut results, before) {
                     eprintln!("batch {id}: couldn't finish a cut-off chunk: {e}");
                 }
                 rec["results"] = Value::Object(results);

@@ -409,6 +409,7 @@ impl Live {
                         // Everything the server did not get goes (again) on top of what it has.
                         let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
                         self.act(app, typing_on, &heard);
+                        crate::opencell::arrived(app, shown.as_deref(), None, &heard);
                         let closed = heard.draft.and_then(|moved| close_draft(app, shown, moved));
                         if let Some((title, text)) = heard.says(closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
                             arrived::say(app, title, text, None);
@@ -428,9 +429,11 @@ impl Live {
                     self.people.iter().find(|p| p.client == client).map(|p| p.name.clone()).unwrap_or_else(|| "someone".into())
                 };
                 self.last_edit = Some(sync::LastEdit { by, at: (js_sys::Date::now() / 1000.0) as i64 });
-                let typing_on = typing_sheet(app);
+                let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                 let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
-                self.act(app, typing_on, &heard)
+                let changed = self.act(app, typing_on, &heard);
+                crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard);
+                changed
             }
             ToClient::Rejected { cseq, why } => {
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
@@ -456,6 +459,7 @@ impl Live {
                     let typing_on = typing_sheet(app);
                     let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
                     self.act(app, typing_on, &heard);
+                    crate::opencell::arrived(app, current.as_deref(), None, &heard);
                 }
                 true
             }
@@ -737,7 +741,7 @@ fn say_undone(app: &mut SheetApp, shown: Option<Arc<Workbook>>, undone: &Refusal
 /// throw the typing away as "the sheet was deleted". `act` puts the cell back on it.
 fn typing_sheet(app: &SheetApp) -> Option<String> {
     let e = app.editor.as_ref()?;
-    app.session.active().filter(|d| d.uid == e.doc).and_then(|d| d.wb.sheet(e.sheet)).map(|sh| sh.name.clone())
+    app.session.active().filter(|d| d.uid == e.doc).and_then(|d| d.wb.sheet(e.sheet_in(&d.wb)?)).map(|sh| sh.name.clone())
 }
 
 /// After a refusal: closes the cell being typed in when Enter would now type over something the
@@ -786,7 +790,7 @@ pub fn take_moved() -> Option<(String, String)> {
 fn keep_draft(app: &SheetApp, file: &str) {
     let Some(e) = app.editor.as_ref() else { return };
     let Some(s) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else { return };
-    let v = serde_json::json!({ "sheet": e.sheet, "row": e.cell.row, "col": e.cell.col, "text": e.text });
+    let v = serde_json::json!({ "sheet": e.sheet, "row": e.cell.row, "col": e.cell.col, "text": e.text, "lost": crate::opencell::lost(app) });
     let _ = s.set_item(&format!("starsheets_draft_{file}"), &v.to_string());
 }
 
@@ -796,6 +800,10 @@ fn restore_draft(app: &mut SheetApp, file: &str) {
     let key = format!("starsheets_draft_{file}");
     let Some(v) = s.get_item(&key).ok().flatten().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
     let _ = s.remove_item(&key);
+    if let Some(text) = v["lost"].as_str() {
+        app.message = Some((crate::messages::NOT_ENTERED.into(), text.into()));
+        return;
+    }
     let (sheet, row, col) = (v["sheet"].as_u64().unwrap_or(0), v["row"].as_u64().unwrap_or(0), v["col"].as_u64().unwrap_or(0));
     let cell = gridcraft_engine::core::CellRef { row: row as u32, col: col as u32 };
     let _ = app.run("sheet.activate", serde_json::json!({ "sheet": sheet }));

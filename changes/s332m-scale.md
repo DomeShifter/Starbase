@@ -1,2 +1,0 @@
-### Changed
-- Photos: on a big library, the start-up check that gives older People choices their line in the safe file now works in batches of 1,000, so the People page and other requests are never held up by it; choices waiting for a photo that is not found yet are tried again when that photo comes back (or once an hour), not re-checked every minute; a face whose saved identity now points to another face after a restore gets its own new identity, so changes to it are saved (card 332, slice S7 part 1).

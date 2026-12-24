@@ -303,7 +303,8 @@ pub fn list(store: &Store, username: &str, current: Option<&str>) -> Vec<Value> 
 
 fn remove_where(store: &Store, keep: impl Fn(&str, &Value) -> bool) -> std::io::Result<usize> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut devices = load(store);
+    // Card 514: unreadable is an error, never "no devices, so nothing to remove".
+    let mut devices = store.try_load_json(&path(store))?.get("devices").and_then(Value::as_object).cloned().unwrap_or_default();
     let before = devices.len();
     devices.retain(|h, d| keep(h, d));
     let gone = before - devices.len();
@@ -327,14 +328,14 @@ pub fn remove_token(store: &Store, token: &str) -> std::io::Result<bool> {
 }
 
 /// Removes `username`'s devices allowed from a single sign-on session.
-pub fn remove_sso(store: &Store, username: &str) {
-    let _ =
-        remove_where(store, |_, d| d.get("user").and_then(Value::as_str) != Some(username) || d.get("sso").and_then(Value::as_bool) != Some(true));
+pub fn remove_sso(store: &Store, username: &str) -> std::io::Result<()> {
+    remove_where(store, |_, d| d.get("user").and_then(Value::as_str) != Some(username) || d.get("sso").and_then(Value::as_bool) != Some(true))
+        .map(|_| ())
 }
 
 /// Removes every device of `username` (a new password, the account removed).
-pub fn remove_all(store: &Store, username: &str) {
-    let _ = remove_where(store, |_, d| d.get("user").and_then(Value::as_str) != Some(username));
+pub fn remove_all(store: &Store, username: &str) -> std::io::Result<()> {
+    remove_where(store, |_, d| d.get("user").and_then(Value::as_str) != Some(username)).map(|_| ())
 }
 
 #[cfg(test)]
@@ -419,11 +420,11 @@ mod tests {
         assert!(remove(&s, "ann", &id).unwrap());
         assert!(user_of(&s, &t).is_none());
         let t2 = new_token(&s, "ann", "Desk", false).unwrap();
-        remove_all(&s, "ann");
+        remove_all(&s, "ann").unwrap();
         assert!(user_of(&s, &t2).is_none());
         // Single sign-on: only the devices allowed from such a session go with it.
         let (plain, sso) = (new_token(&s, "ann", "A", false).unwrap(), new_token(&s, "ann", "B", true).unwrap());
-        remove_sso(&s, "ann");
+        remove_sso(&s, "ann").unwrap();
         assert!(user_of(&s, &plain).is_some() && user_of(&s, &sso).is_none());
         // Unused too long (90 days by default): removed.
         let old = new_token(&s, "ann", "Old", false).unwrap();

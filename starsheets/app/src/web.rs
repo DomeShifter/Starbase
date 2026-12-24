@@ -477,6 +477,8 @@ impl eframe::App for WebShell {
         let ctx = ui.ctx().clone();
         self.side_panels(&ctx);
         self.panels.ui(&mut self.app, ui);
+        // What was typed in a cell that lost its place (card 528), in our own words.
+        crate::opencell::say(&mut self.app);
         // Before GridCraft draws: its alerts are shown as house dialogs instead.
         self.messages.ui(&mut self.app, &ctx);
         self.spell.before(&ctx);
