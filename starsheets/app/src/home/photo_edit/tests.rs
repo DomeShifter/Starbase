@@ -960,6 +960,7 @@ fn the_panel_head_stays_when_the_panel_scrolls() {
         unit: egui::MouseWheelUnit::Point,
         delta: vec2(0.0, -200.0),
         phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
         modifiers: Modifiers::NONE,
     });
     h.run();
