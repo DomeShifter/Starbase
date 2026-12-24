@@ -533,12 +533,13 @@ fn it_covers_neither_the_tabs_nor_the_cell_in_use() {
     }
 }
 
+fn find(s: &egui::Shape, hit: &dyn Fn(&egui::Shape) -> bool) -> bool {
+    hit(s) || matches!(s, egui::Shape::Vec(v) if v.iter().any(|s| find(s, hit)))
+}
+
 /// Another person's cell under the bar: painted over the sheet, and under the bar.
 #[test]
 fn the_bar_is_painted_over_other_peoples_cells() {
-    fn find(s: &egui::Shape, hit: &dyn Fn(&egui::Shape) -> bool) -> bool {
-        hit(s) || matches!(s, egui::Shape::Vec(v) if v.iter().any(|s| find(s, hit)))
-    }
     let mut h = page();
     put(&mut h, "B1", "sheet text");
     arrives(&h, LATE);
