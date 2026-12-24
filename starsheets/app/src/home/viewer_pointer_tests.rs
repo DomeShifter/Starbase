@@ -17,6 +17,7 @@ fn s578_a_pictures_details_can_be_copied_and_only_links_show_a_hand() {
     h.run_steps(4);
     assert_eq!(over(&mut h, "Pixel 8"), egui::CursorIcon::Text);
     assert_eq!(over(&mut h, "At the lake"), egui::CursorIcon::Text);
+    assert_eq!(over(&mut h, "IMG_1.jpg"), egui::CursorIcon::Text);
     assert_eq!(over(&mut h, "Camera"), egui::CursorIcon::Default);
     assert_eq!(over(&mut h, "Trip"), egui::CursorIcon::PointingHand);
 }

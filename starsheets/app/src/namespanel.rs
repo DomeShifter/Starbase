@@ -73,6 +73,11 @@ fn selection(app: &SheetApp) -> String {
 }
 
 impl NamesPanel {
+    /// One is being filled in.
+    pub fn writing(&self) -> bool {
+        self.draft.is_some()
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.draft = None;

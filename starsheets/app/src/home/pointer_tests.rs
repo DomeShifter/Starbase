@@ -63,6 +63,11 @@ fn s578_a_previewed_files_words_can_be_copied() {
         let mut h = Harness::builder().with_size(vec2(900.0, 600.0)).build_ui(move |ui| textpreview::show(ui, name, text.as_bytes()));
         real_fonts(&h.ctx);
         h.run_steps(4);
+        // A JSON file opens as text; its tree is the other view.
+        if name == "a.json" {
+            egui_kittest::kittest::Queryable::get_by_label(&h, "Tree").click();
+            h.run_steps(4);
+        }
         for w in words {
             assert_eq!(over(&mut h, w), CursorIcon::Text, "{name}: {w}");
         }

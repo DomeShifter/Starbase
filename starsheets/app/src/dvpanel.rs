@@ -210,6 +210,11 @@ impl DvPanel {
         self.open = false;
     }
 
+    /// A rule is open in it.
+    pub fn writing(&self) -> bool {
+        self.draft.is_some()
+    }
+
     /// Takes over GridCraft's own Data Validation dialog, and Insert › Drop-down.
     pub fn intercept(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         self.just_opened = false;
