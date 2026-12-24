@@ -154,6 +154,8 @@ fn s546_the_bars_say_when_and_what_is_kept() {
     let day = 86_400.0;
     assert_eq!(unsent_words(at, at + 3600.0, 0), "Unsent changes found, up to today 14:05.");
     assert_eq!(unsent_words(at, at + day, 0), "Unsent changes found, up to yesterday 14:05.");
+    // The next morning: less than a day later, but no longer today.
+    assert_eq!(unsent_words(at, at + 20.0 * 3600.0, 0), "Unsent changes found, up to yesterday 14:05.");
     assert_eq!(unsent_words(at, at + 3.0 * day, 0), "Unsent changes found, up to 12 Nov 14:05.");
     // A clock that ran ahead: the date, never "today".
     assert_eq!(unsent_words(at, at - day, 0), "Unsent changes found, up to 12 Nov 14:05.");
