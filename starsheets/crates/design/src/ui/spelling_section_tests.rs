@@ -96,26 +96,30 @@ fn s574_an_answer_on_its_way_is_looked_for_again() {
     assert!(soon(&h));
 }
 
-/// In the Settings window the pane around the section scrolls: the list still shows three whole words.
+/// In the Settings window itself, in a low browser window: the list keeps its height (egui gave it
+/// only what was left of the pane: two rows). Rows in view and one more are drawn, so five here.
 #[test]
-fn s574_the_list_keeps_its_height_in_a_scrolling_pane() {
-    let words: Vec<String> = (0..6).map(|i| format!("word{i}")).collect();
-    let mut h = Harness::builder().with_size(vec2(700.0, 420.0)).build_ui(move |ui| {
+fn s574_the_list_keeps_its_height_in_the_settings_window() {
+    use crate::settings_catalogue::{App, Where};
+    use crate::ui::{Extra, FrameCfg, settings_frame};
+    let words: Vec<String> = (0..9).map(|i| format!("word{i}")).collect();
+    let mut h = Harness::builder().with_size(vec2(1200.0, 700.0)).build_ui(move |ui| {
         let parts = SpellingParts {
             look: Look::LIGHT,
             tick: |ui, on, l| crate::ui::tick_box(ui, &Look::LIGHT, on, l),
             language: |_, _, _| {},
-            target: |ctx, name, r| {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(name), r));
-            },
+            target: |_, _, _| {},
         };
-        form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
         let view =
             SpellingView { on: true, grammar: true, us: false, words: &words, kept: WordsKept::Account, error: None, can_retry: false, busy: false };
-        egui::ScrollArea::vertical().show(ui, |ui| spelling_section(ui, &parts, &mut SpellingForm::default(), &view));
+        let extra = Extra { id: "spelling", title: "Spelling", after: "appearance", words: SPELLING_WORDS };
+        let cfg = FrameCfg { here: App::Docs, owner: false, on: Where::Web, extras: &[extra], pending: &[] };
+        settings_frame(ui.ctx(), &Look::LIGHT, &cfg, "spelling", &mut String::new(), 0, |ui, _| {
+            form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
+            spelling_section(ui, &parts, &mut SpellingForm::default(), &view)
+        });
     });
     h.run();
-    // Only rows in view (and one more) are drawn: the fifth is there at the full height, not at two rows'.
-    let drawn = |name: &str| h.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(name))).is_some();
-    assert!(drawn("spell:remove:word0") && drawn("spell:remove:word4"), "the list is squeezed");
+    assert!(h.query_by_label("Remove word0").is_some(), "the list is there");
+    assert!(h.query_by_label("Remove word4").is_some(), "the list is squeezed");
 }
