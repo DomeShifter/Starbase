@@ -133,6 +133,10 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         _ => "My words (kept on your account, in every app)",
     };
     label(ui, title, "Words you added with Add to dictionary. They are never marked.");
+    if view.kept == WordsKept::Loading || view.busy {
+        // An answer does not redraw the window by itself: look again soon.
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
     if view.kept == WordsKept::Loading {
         note(ui, "Reading your words\u{2026}");
         return acts;

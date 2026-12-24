@@ -148,6 +148,9 @@ with session(browser=b, verify_theme=False) as s:
     if not xy: blind("the spreadsheet never opened", sorted(targets(p))[:40])
     p.mouse.click(xy[0], xy[1], button="right"); time.sleep(1)
     click(p, "settings:tab:This spreadsheet"); click(p, "settings:section:spelling")
+    if not wait(lambda: "spell:remove:qznew" in targets(p), 20): blind("Sheets shows no words", sorted(targets(p))[:40])
+    # The last rows are below the edge of the window: scroll as a person would, else the click meets Save.
+    p.mouse.move(700, 430); p.mouse.wheel(0, 1500); time.sleep(1)
     snap(s, p, f"c574-{b}-sheets")
     click(p, "spell:remove:qznew")
     check(wait(lambda: "qznew" not in words(ctx), 10), "(h) Sheets: removed on the server", words(ctx))

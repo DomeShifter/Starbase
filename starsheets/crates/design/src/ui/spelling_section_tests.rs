@@ -83,3 +83,15 @@ fn s574_a_long_list_draws_only_what_is_in_view_and_can_be_searched() {
     h.run();
     assert!(h.query_by_label("Remove word777").is_some() && h.query_by_label("Remove word000").is_none());
 }
+
+/// The words show (and Undo works) as soon as the answer is there, without moving the mouse.
+#[test]
+fn s574_an_answer_on_its_way_is_looked_for_again() {
+    let soon = |h: &Harness<'static, T>| h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay < std::time::Duration::from_secs(1);
+    assert!(soon(&harness(&[], WordsKept::Loading)));
+    let mut h = harness(&["kanban"], WordsKept::Account);
+    assert!(!soon(&h), "nothing to wait for");
+    h.state_mut().busy = true;
+    h.step();
+    assert!(soon(&h));
+}
