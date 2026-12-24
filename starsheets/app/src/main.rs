@@ -45,9 +45,6 @@ mod calcpreview;
 #[cfg(test)]
 mod cell_loss_tests;
 // The shared pointer check, by path: it is its crate's test code.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../../crates/design/src/ui/pointer_check.rs"]
-mod pointer_check;
 mod cfpanel;
 mod chartpanel;
 mod colourpicker;
@@ -60,6 +57,9 @@ mod hookgate;
 mod house_targets_tests;
 #[cfg(test)]
 mod house_words_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../crates/design/src/ui/pointer_check.rs"]
+mod pointer_check;
 #[cfg(any(target_arch = "wasm32", test))]
 mod restore_words;
 #[cfg(test)]

@@ -267,8 +267,7 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
     // "Pin" / "Unpin" in the card's top right corner while the pointer is over the card.
     if note.state == State::Active && ui.rect_contains_pointer(rect) {
         let spot = egui::Rect::from_min_size(egui::pos2(rect.right() - 54.0, rect.top() + house::XS), vec2(50.0, 22.0));
-        let pin =
-            ui.interact(spot, ui.scope_id().with(("notes_pin", &note.id)), egui::Sense::click());
+        let pin = ui.interact(spot, ui.scope_id().with(("notes_pin", &note.id)), egui::Sense::click());
         let back = if pin.hovered() { theme::hover() } else { fill.unwrap_or_else(theme::card) };
         ui.painter().rect_filled(spot, 11.0, back);
         let words = if note.pinned { "Unpin" } else { "Pin" };

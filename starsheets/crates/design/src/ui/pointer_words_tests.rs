@@ -47,7 +47,10 @@ fn s578_what_went_wrong_can_be_copied_and_a_warning_shows_the_arrow() {
     assert_eq!(over(&mut h, "The disk is full"), CursorIcon::Text);
     assert_eq!(over(&mut h, "Twelve pictures come off"), CursorIcon::Default);
     assert_eq!(over(&mut h, "The server said 500"), CursorIcon::Text);
-    assert!(pointer_check(&mut h, Rect::EVERYTHING, &["The disk is full", "The server said 500", "Couldn't open this"]).contains(&"Try again".to_string()));
+    assert!(
+        pointer_check(&mut h, Rect::EVERYTHING, &["The disk is full", "The server said 500", "Couldn't open this"])
+            .contains(&"Try again".to_string())
+    );
 }
 
 /// A message that stays until it is closed says what went wrong; one that goes by itself doesn't.

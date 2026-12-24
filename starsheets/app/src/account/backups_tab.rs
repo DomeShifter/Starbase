@@ -154,7 +154,11 @@ impl Backups {
                         let msg = last["message"].as_str().unwrap_or("");
                         let line =
                             if ok { format!("Last backup: {} · {msg}", when(w)) } else { format!("The last backup failed ({}): {msg}", when(w)) };
-                        ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR })));
+                        ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(if ok {
+                            house::GREEN
+                        } else {
+                            house::ERROR
+                        })));
                     } else {
                         house::text(ui, "No backup made yet.");
                     }

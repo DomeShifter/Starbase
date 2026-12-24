@@ -364,7 +364,8 @@ impl LinkCard {
                         ui.vertical(|ui| {
                             let heading = ok.map(|p| p.site.as_str()).filter(|s| !s.is_empty()).unwrap_or(&heading);
                             ui.add(egui::Label::new(RichText::new(heading).size(house::BODY).strong().color(theme::text())).truncate());
-                            let url = ui.add(starbase_design::ui::copyable(RichText::new(&shown_url).size(house::NOTE).color(theme::text_dim())).truncate());
+                            let url = ui
+                                .add(starbase_design::ui::copyable(RichText::new(&shown_url).size(house::NOTE).color(theme::text_dim())).truncate());
                             if !in_full {
                                 url.on_hover_text(&link.target);
                             }

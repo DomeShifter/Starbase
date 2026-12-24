@@ -78,11 +78,11 @@ mod notes;
 mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod pointer_tests;
 mod photos;
 #[cfg(test)]
 mod photos_first_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pointer_tests;
 mod share_notices;
 #[cfg(test)]
 mod sharedpage_tests;

@@ -3344,7 +3344,9 @@ impl Account {
                         }
                     }
                     ui.add_space(house::XS);
-                    ui.add(starbase_design::ui::copyable(RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text())));
+                    ui.add(starbase_design::ui::copyable(
+                        RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text()),
+                    ));
                     ui.add_space(house::S);
                     house::note(ui, "2. Type the 6-digit code it shows.");
                     let r = Self::field(ui, &mut self.code, "6-digit code", false);
