@@ -108,10 +108,12 @@ impl Room {
         let mut app = SheetApp::new(session(), Services::default());
         app.fonts_ready = true;
         let q = join(&mut app.session);
+        let mut dates = crate::datepicker::DatePicker::default();
         let mut ada = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
-            |ui, app: &mut SheetApp| {
+            move |ui, app: &mut SheetApp| {
                 crate::opencell::say(app);
                 app.ui(ui);
+                dates.ui(app, ui);
             },
             app,
         );
@@ -123,6 +125,10 @@ impl Room {
 
     fn click(&mut self, at: CellRef) {
         let pos = crate::linkcard::cell_rect(self.ada.state(), at).expect("on screen").center();
+        self.press(pos);
+    }
+
+    fn press(&mut self, pos: egui::Pos2) {
         self.ada.event(egui::Event::PointerMoved(pos));
         self.ada.run_steps(1);
         for pressed in [true, false] {
@@ -237,14 +243,21 @@ impl Room {
         self.ada.run_steps(2);
     }
 
-    /// Ada types on, the last letter in the same frame as Enter; what she did reaches the server.
-    fn enter(&mut self) {
-        self.keys("1");
+    /// Ada types on (`more`: two letters), the last letter in the same frame as Enter; what she did
+    /// reaches the server.
+    fn enter(&mut self, more: &str) {
+        let (first, last) = more.split_at(1);
+        self.keys(first);
         assert!(self.ada.state().editor.is_some(), "the cell stays open while she types");
-        self.ada.event(egui::Event::Text("2".into()));
+        self.ada.event(egui::Event::Text(last.into()));
         self.ada.key_press(egui::Key::Enter);
         self.ada.run_steps(3);
         assert!(self.ada.state().editor.is_none(), "Enter ended the typing");
+        self.sends();
+    }
+
+    /// What she did reaches the server.
+    fn sends(&mut self) {
         let app = self.ada.state_mut();
         let steps = app.session.sync_log.replace(Vec::new()).unwrap();
         let mut sent = Vec::new();
@@ -258,10 +271,15 @@ impl Room {
 
     /// Enter, then the rule of this file. `row`: the row she was in.
     fn enter_and_check(&mut self, what: &str, row: &str, draft: Draft, end: End) {
+        self.enter_more_and_check(what, row, if draft == Value { "hers" } else { "=C3*2" }, "12", end);
+    }
+
+    /// The same for any text: `typed`, and `more` typed just before Enter.
+    fn enter_more_and_check(&mut self, what: &str, row: &str, typed: &str, more: &str, end: End) {
         let before = cells(&wb(&self.server));
         let hers = place(&wb(&self.server), row, "Price").map(|(sheet, at)| (sheet, at.a1()));
-        let text = if draft == Value { "hers12" } else { "=C3*212" };
-        self.enter();
+        let text = &format!("{typed}{more}");
+        self.enter(more);
         self.said.extend(self.ada.state().message.clone().map(|(_, m)| m));
         let after = cells(&wb(&self.server));
         assert_eq!(after, cells(&wb(&self.ada.state().session)), "{what}: her screen and the file are the same");
@@ -272,8 +290,8 @@ impl Room {
             Parks => said.push(format!("Somebody changed the rows or columns while you were typing, so this was not entered:\n\n{text}")),
             Deleted => said.push(format!("The sheet was deleted while you were typing, so this was not entered:\n\n{text}")),
         }
-        assert_eq!(after, want, "{what} {draft:?}: the file");
-        assert_eq!(self.said, said, "{what} {draft:?}: what she is told");
+        assert_eq!(after, want, "{what} {text}: the file");
+        assert_eq!(self.said, said, "{what} {text}: what she is told");
     }
 }
 
@@ -621,4 +639,130 @@ fn what_is_kept_over_a_reload() {
     let ben = room.ben_does("home.insertRows", rows("2:2"));
     room.hears(&ben[0]);
     assert!(crate::opencell::lost(room.ada.state()).is_some_and(|t| t.ends_with(":\n\nhers")));
+}
+
+/// Card 533: Ada types `typed` in the price of r4 (B5), Ben does `ops`, which leave her cell where it
+/// is, and Ada types "+1" and Enter.
+fn while_pointing(typed: &str, setup: &[(&str, Json)], ops: &[(&str, Json)], end: End) {
+    let what = format!("{typed}, {ops:?}");
+    let mut room = Room::new(setup);
+    room.click(CellRef { row: 4, col: 1 });
+    room.keys(typed);
+    assert_eq!(room.ada.state().editor.as_ref().map(|e| (e.cell.a1(), e.text.clone())), Some(("B5".into(), typed.into())), "control: {what}");
+    for (id, p) in ops {
+        for change in room.ben_does(id, p.clone()) {
+            room.hears(&change);
+        }
+    }
+    room.enter_more_and_check(&what, "r4", typed, "+1", end);
+}
+
+/// One test per thing Ben does, with all the formulas it matters to.
+macro_rules! pointing {
+    ($(fn $name:ident(), [$($typed:expr),*], $setup:expr, $ops:expr, $end:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            for typed in [$($typed),*] {
+                while_pointing(typed, &$setup, &$ops, $end);
+            }
+        }
+    )*};
+}
+
+/// Ben inserts row 2 on the sheet "Two".
+fn row_on_two() -> [(&'static str, Json); 2] {
+    [("sheet.activate", json!({"sheet": 1})), ("home.insertRows", rows("2:2"))]
+}
+
+pointing! {
+    // What she points to moved, grew, shrank or is gone.
+    fn pointing_below_an_inserted_row(), ["=C9", "=$C$9", "=SUM(C6:C9)", "=SUM(C6:C9", "=SUM(9:9)", "+C9", "-C9", "=c9*2"], [], [("home.insertRows", rows("7:7"))], Parks;
+    fn pointing_below_a_deleted_row(), ["=C9", "=SUM(C6:C9)"], [], [("home.deleteRows", rows("7:7"))], Parks;
+    fn pointing_at_a_deleted_row(), ["=C9", "=SUM(C6:C9)"], [], [("home.deleteRows", rows("9:9"))], Parks;
+    fn pointing_right_of_an_inserted_column(), ["=C9", "=SUM(C6:C9)", "=SUM(C:C)"], [], [("home.insertColumns", cols("C:C"))], Parks;
+    fn pointing_at_a_deleted_column(), ["=C9", "=D9", "=SUM(C:D)"], [], [("home.deleteColumns", cols("C:C"))], Parks;
+    fn pointing_below_inserted_cells(), ["=C9"], [], [("home.insertCells", json!({"range": "C7", "shift": "down"}))], Parks;
+    fn pointing_at_another_sheet_with_a_new_row(), ["=Two!A5", "='Two'!A5", "=C9+two!A5"], two(), row_on_two(), Parks;
+    fn pointing_at_a_row_that_was_moved(), ["=C7", "=C8"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Parks;
+    // Half a text or a sheet's name can't be read yet; what stands before it can.
+    fn pointing_before_an_open_quote(), ["=C9&\"no", "=C9&'Tw", "=C9&'Two'"], [], [("home.insertRows", rows("7:7"))], Parks;
+    fn pointing_down_to_a_column_that_moved(), ["=SUM(C2:E)", "=SUM($C$2:$E)", "=SUM(E2:C)"], [], [("home.insertColumns", cols("D:D"))], Parks;
+    fn pointing_down_to_a_deleted_column(), ["=SUM(C2:E)"], [], [("home.deleteColumns", cols("E:E"))], Parks;
+
+    // It is where it was.
+    fn pointing_above_an_inserted_row(), ["=C9", "=SUM(C6:C9)", "=C9&\"no\"", "=SUM(9:9)"], [], [("home.insertRows", rows("12:12"))], Enters;
+    fn pointing_at_a_whole_column_with_a_new_row(), ["=SUM(C:C)", "=LOG10(100)", "=\"C9\""], [], [("home.insertRows", rows("7:7"))], Enters;
+    fn pointing_at_a_whole_column_with_a_row_less(), ["=SUM(C:C)"], [], [("home.deleteRows", rows("7:7"))], Enters;
+    fn pointing_at_a_whole_row_with_a_column_less(), ["=SUM(9:9)"], [], [("home.deleteColumns", cols("D:D"))], Enters;
+    fn pointing_down_a_column_with_a_new_row(), ["=SUM(C2:C)"], [], [("home.insertRows", rows("7:7"))], Enters;
+    fn pointing_down_a_column_with_a_row_less(), ["=SUM(C2:C)"], [], [("home.deleteRows", rows("7:7"))], Enters;
+    fn pointing_left_of_an_inserted_column(), ["=C9"], [], [("home.insertColumns", cols("D:D"))], Enters;
+    fn pointing_here_with_a_new_row_on_another_sheet(), ["=C9"], two(), row_on_two(), Enters;
+    fn pointing_at_another_sheet_with_a_new_row_here(), ["=Two!A9"], two(), [("home.insertRows", rows("7:7"))], Enters;
+    fn pointing_below_a_row_that_was_moved(), ["=C15"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Enters;
+    fn pointing_into_a_sorted_column(), ["=C9"], [], [("data.sort", json!({"range": "C7:C10", "header": false, "keys": [{"column": "C", "order": "desc"}]}))], Enters;
+    // No formula, though it reads like an address.
+    fn a_word_that_reads_like_an_address(), ["C9", "-don't use C9"], [], [("home.insertRows", rows("7:7"))], Enters;
+}
+
+/// She opens a formula with F2 and leaves it as it is: it follows its cells, and she is told nothing.
+#[test]
+fn a_formula_only_looked_at_follows() {
+    let mut room = Room::new(&[("cell.set", json!({"cell": "B5", "input": "=C9"}))]);
+    room.click(CellRef { row: 4, col: 1 });
+    room.ada.key_press(egui::Key::F2);
+    room.ada.run_steps(2);
+    assert_eq!(room.ada.state().editor.as_ref().map(|e| e.text.as_str()), Some("=C9"), "control");
+    let ben = room.ben_does("home.insertRows", rows("7:7"));
+    room.hears(&ben[0]);
+    room.ada.key_press(egui::Key::Enter);
+    room.ada.run_steps(3);
+    room.sends();
+    assert!(room.ada.state().editor.is_none() && room.ada.state().message.is_none());
+    for w in [wb(&room.server), wb(&room.ada.state().session)] {
+        assert_eq!(cells(&w).get(&("Sheet1".into(), "B5".into())).map(String::as_str), Some("=C10"));
+    }
+}
+
+/// Card 533: the calendar of B5 is open, Ben does `id`, and Ada clicks where "Today" is or was.
+fn with_the_calendar_open(id: &str, p: Json, writes: bool) {
+    use egui_kittest::kittest::Queryable;
+    let any_day = json!({"range": "B5", "type": "date", "operator": "between", "formula1": "1", "formula2": "2958465"});
+    let mut room = Room::new(&[("data.validation", any_day)]);
+    room.click(CellRef { row: 4, col: 1 });
+    room.ada.key_press(egui::Key::F2);
+    room.ada.run_steps(3);
+    let today = room.ada.get_by_label("Today").rect().center();
+    let ben = room.ben_does(id, p);
+    room.hears(&ben[0]);
+    let open = room.ada.query_by_label("Today").is_some();
+    let before = cells(&wb(&room.server));
+    room.press(today);
+    room.sends();
+    let after = cells(&wb(&room.server));
+    let changed: Vec<_> = after.iter().filter(|(at, text)| before.get(at) != Some(text)).map(|(at, _)| at.1.as_str()).collect();
+    assert_eq!(changed, if writes { vec!["B5"] } else { vec![] }, "{id}: written");
+    assert_eq!(before.len(), after.len(), "{id}: nothing emptied");
+    assert_eq!(open, writes, "{id}: the calendar was still open");
+    assert_eq!(room.ada.state().message, None, "{id}: she typed nothing");
+}
+
+#[test]
+fn a_day_picked_after_a_row_above() {
+    with_the_calendar_open("home.insertRows", rows("2:2"), false);
+}
+
+#[test]
+fn a_day_picked_after_her_row_is_deleted() {
+    with_the_calendar_open("home.deleteRows", rows("5:5"), false);
+}
+
+#[test]
+fn a_day_picked_after_a_column_left() {
+    with_the_calendar_open("home.insertColumns", cols("A:A"), false);
+}
+
+#[test]
+fn a_day_picked_after_a_row_below() {
+    with_the_calendar_open("home.insertRows", rows("8:8"), true);
 }
