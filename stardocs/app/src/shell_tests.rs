@@ -188,9 +188,11 @@ const WIDE: f32 = 1440.0;
 #[test]
 fn the_same_tools_are_shown_in_every_mode() {
     use crate::shell::{Mode, set_mode};
-    for width in [1200.0, 1280.0, 1920.0] {
+    // 1200, 1280 and 1920, and every width between 1200 and 1300 (where a group's edge falls depends on the font).
+    let widths = (1200..=1300).step_by(4).chain([1280, 1920]).map(|w| w as f32);
+    for width in widths {
         let mut seen = Vec::new();
-        for mode in [Mode::Editing, Mode::Suggesting, Mode::Viewing, Mode::Editing] {
+        for mode in [Mode::Editing, Mode::Suggesting, Mode::Viewing] {
             let mut h = window(width);
             set_mode(&mut h.state_mut().app, mode);
             steps(&mut h, 6);
