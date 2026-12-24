@@ -471,7 +471,10 @@ fn edited(store: &crate::store::Store, people: &[String], change: impl Fn(&mut V
         let path = albums::path_for(store, who);
         let mut all = crate::spaces::try_json_strict(store, &path)?;
         let Some(Value::Array(list)) = all.get_mut("albums") else { continue };
-        let changed = list.iter_mut().fold(false, |any, al| change(al) || any);
+        let mut changed = false;
+        for al in list.iter_mut() {
+            changed |= change(al);
+        }
         if changed {
             out.push((path, all));
         }
@@ -501,7 +504,11 @@ pub fn lists_without(store: &crate::store::Store, people: &[String], username: &
 
 /// Saves every one of `lists`; one that fails doesn't stop the others, the first error is returned.
 pub fn save_lists(store: &crate::store::Store, lists: Lists) -> std::io::Result<()> {
-    lists.into_iter().map(|(path, all)| store.save_json(&path, &Value::Object(all))).fold(Ok(()), |a, b| a.and(b))
+    let mut out = Ok(());
+    for (path, all) in lists {
+        out = out.and(store.save_json(&path, &Value::Object(all)));
+    }
+    out
 }
 
 /// After `username`'s account is removed: off every album's member list (and no longer the one
