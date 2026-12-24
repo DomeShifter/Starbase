@@ -324,6 +324,10 @@ fn kittest_card303_no_share_route_offers_share_for_a_drive_file() {
 
 // ---- Card 303 slice 5: members window, leave / delete, Last changed, Share in the bar ----
 
+fn asked_of(d: &DriveInfo) -> super::drives::AskedOf {
+    super::drives::AskedOf { id: d.id.clone(), name: d.name.clone(), members_no: 0 }
+}
+
 /// The server's real answers (words copied from crates/server/src/drives.rs).
 fn detail_json() -> Json {
     serde_json::json!({"id": "tp01", "name": "Team plans", "role": "manager", "version": 3, "members": [
@@ -343,15 +347,16 @@ fn open_members(role: &str) -> egui_kittest::Harness<'static, Home> {
     let ctx = egui::Context::default();
     home.open_drive_members(&ctx, &d);
     let is_manager = matches!(role, "owner");
+    // The first opening of the window is number 1.
     home.take_drive_detail(
-        &d.id,
+        1,
         if is_manager {
             detail_json()
         } else {
             serde_json::json!({"role": "viewer", "members": [{"username": "ann", "name": "Ann Price", "role": "manager"}]})
         },
     );
-    home.take_drive_users(users_json());
+    home.take_drive_users(1, users_json());
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {
             h.frame_for_test_with(ui, |h, ui| {
@@ -392,6 +397,7 @@ fn kittest_card303_leave_flows() {
     home.take_drive_answer(
         &ctx,
         super::drives::Step::Leave,
+        &asked_of(&d),
         409,
         &serde_json::json!({"error": "You're the only Manager and the drive still holds files. Make someone else a Manager first."}),
     );
@@ -412,6 +418,7 @@ fn kittest_card303_leave_flows() {
     home.take_drive_answer(
         &ctx,
         super::drives::Step::Leave,
+        &asked_of(&d),
         409,
         &serde_json::json!({"error": "You're the last Manager. Leaving deletes this empty shared drive.", "confirm": "delete"}),
     );
@@ -468,6 +475,7 @@ fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others(
     home.take_drive_answer(
         &ctx,
         super::drives::Step::Leave,
+        &asked_of(&solo),
         409,
         &serde_json::json!({"error": "Leaving deletes this empty shared drive.", "confirm": "delete"}),
     );

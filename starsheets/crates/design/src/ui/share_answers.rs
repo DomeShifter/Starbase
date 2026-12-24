@@ -1,7 +1,11 @@
 //! One opening of the Share window and the answers that come back to it (card 611).
 //!
-//! The app asks the server and hands every answer to [`ShareOpening::take`]. Nothing here talks to
-//! the server, so ordinary tests can let the answers come in any order.
+//! The app asks the server and hands every answer to [`ShareOpening::take`]. An answer to another
+//! opening of the window fills nothing and closes nothing. What was really saved or undone is said,
+//! with the item's name when it is not the one in the window. Nothing here talks to the server, so
+//! ordinary tests can let the answers come in any order.
+
+use std::collections::BTreeMap;
 
 use serde_json::Value as Json;
 
@@ -60,6 +64,8 @@ pub struct ShareOpening {
     pub dialog: Option<ShareDialog>,
     read: Option<ShareLoaded>,
     accounts: Option<Vec<SharePerson>>,
+    /// By item: the opening whose Save was sent last. An earlier one's Undo would undo that too.
+    last_save: BTreeMap<String, u64>,
 }
 
 impl ShareOpening {
@@ -87,33 +93,52 @@ impl ShareOpening {
     }
 
     /// Save was pressed: what to send, and what to hand back with the answer.
-    pub fn save(&self, save: &ShareEvent) -> Option<(ShareSent, Json)> {
+    pub fn save(&mut self, save: &ShareEvent) -> Option<(ShareSent, Json)> {
         let mut d = self.dialog.clone()?;
         let body = save.to_body(d.public_change(), false)?;
         let public = d.extras_undo();
         let (words, undo) = d.saved();
+        self.last_save.insert(self.url.clone(), self.no);
         Some((ShareSent { no: self.no, url: self.url.clone(), name: d.name, words, undo: undo.to_body(public, true) }, body))
+    }
+
+    /// The window, if it is still the opening `no`.
+    fn mine(&mut self, no: u64) -> Option<&mut ShareDialog> {
+        self.dialog.as_mut().filter(|_| self.no == no)
     }
 
     /// Takes one answer; what comes back is said in the message bar.
     pub fn take(&mut self, answer: ShareAnswer) -> Option<ShareSay> {
         let say = |words: String| Some(ShareSay { words, undo: None });
         match answer {
-            ShareAnswer::Read(_, l) => self.read = Some(l),
-            ShareAnswer::Accounts(_, a) => self.accounts = Some(a),
-            ShareAnswer::Saved(_) => {
-                let mut d = self.dialog.take()?;
-                let public = d.extras_undo();
-                let (words, undo) = d.saved();
-                let words = if words.is_empty() { "Sharing saved".to_string() } else { words };
-                let undo = undo.to_body(public, true).map(|body| ShareUndo { url: self.url.clone(), name: d.name, body });
+            ShareAnswer::Read(no, l) if no == self.no => self.read = Some(l),
+            ShareAnswer::Accounts(no, a) if no == self.no => self.accounts = Some(a),
+            ShareAnswer::Read(..) | ShareAnswer::Accounts(..) => {}
+            ShareAnswer::NotRead(no, e) => {
+                if let Some(d) = self.mine(no) {
+                    d.failed(&e);
+                }
+            }
+            ShareAnswer::Saved(ShareSent { no, url, name, words, undo }) => {
+                let own = self.mine(no).is_some();
+                if own {
+                    self.dialog = None;
+                }
+                let words = match (own, words.is_empty()) {
+                    (true, true) => "Sharing saved".to_string(),
+                    (true, false) => words,
+                    (false, true) => format!("Sharing saved for \"{name}\""),
+                    (false, false) => format!("Sharing saved for \"{name}\": {words}"),
+                };
+                let undo = undo.filter(|_| self.last_save.get(&url) == Some(&no)).map(|body| ShareUndo { url, name, body });
                 return Some(ShareSay { words, undo });
             }
-            ShareAnswer::Undone(_) => return say("Sharing restored".into()),
-            ShareAnswer::NotRead(_, e) | ShareAnswer::NotSaved(_, e) | ShareAnswer::NotUndone(_, e) => match self.dialog.as_mut() {
+            ShareAnswer::NotSaved(sent, e) => match self.mine(sent.no) {
                 Some(d) => d.failed(&e),
-                None => return say(e),
+                None => return say(format!("Sharing \"{}\": {e}", sent.name)),
             },
+            ShareAnswer::Undone(name) => return say(format!("Sharing restored for \"{name}\"")),
+            ShareAnswer::NotUndone(name, e) => return say(format!("Sharing \"{name}\": {e}")),
         }
         self.fill();
         None
