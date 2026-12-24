@@ -539,6 +539,13 @@ pub(crate) fn cell_bottom_left(app: &SheetApp, cell: CellRef) -> Option<egui::Po
     cell_rect(app, cell).map(|r| r.left_bottom())
 }
 
+/// The layer for what is painted into the cells from outside the grid: other people's markers (live.rs
+/// `draw`) and Smart Fill's grey preview. Over the sheet and under the bar of arrived.rs. Not in the
+/// bar's own order: egui paints a layer without an `Area` last there.
+pub fn over_cells() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Background, egui::Id::unique("starsheets_over_cells"))
+}
+
 /// Where a cell is on screen.
 pub(crate) fn cell_rect(app: &SheetApp, cell: CellRef) -> Option<egui::Rect> {
     let cells = app.grid.cells_rect?;
