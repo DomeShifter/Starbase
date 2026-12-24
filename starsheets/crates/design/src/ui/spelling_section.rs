@@ -190,8 +190,10 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
     if shown.is_empty() {
         note(ui, if view.words.is_empty() { "No words yet." } else { "None of your words match." });
     }
+    // Its full height also where the pane around it scrolls (egui would give it what is left there: two rows).
     // Only the rows in view are drawn: a dictionary may hold thousands of words.
-    let area = egui::ScrollArea::vertical().id_salt("spell_words").max_height(LIST_HEIGHT).auto_shrink([false, true]);
+    let area =
+        egui::ScrollArea::vertical().id_salt("spell_words").max_height(LIST_HEIGHT).min_scrolled_height(LIST_HEIGHT).auto_shrink([false, true]);
     area.show_rows(ui, size::BUTTON_HEIGHT, shown.len(), |ui, rows| {
         for w in &shown[rows] {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
