@@ -10,7 +10,7 @@ use super::{
 use crate::{
     files::{Method, enc, fetch},
     home::{
-        Home,
+        Home, appurl,
         header::{self, Workspace},
     },
     house, theme,
@@ -62,6 +62,11 @@ fn set_notes_url(id: Option<&str>, push: bool) {
         let null = wasm_bindgen::JsValue::NULL;
         let _ = if push { h.push_state_with_url(&null, "", Some(&url)) } else { h.replace_state_with_url(&null, "", Some(&url)) };
     }
+}
+
+/// The address names notebook `id`, in Notes.
+fn address_is_here(id: &str) -> bool {
+    query_notes().as_deref() == Some(id) && appurl::app_or_drive(&appurl::current_search()) == Workspace::Notes.slug()
 }
 
 thread_local! {
@@ -210,7 +215,7 @@ impl Notes {
             crate::account::wait_for_sign_in();
         }
         self.signed_in(crate::account::came_back());
-        let mut exit = self.leave.take();
+        let mut exit = None;
         let save = std::mem::take(&mut self.retry);
         let w = ctx.content_rect().width();
         let narrow = w < crate::foldertree::DRAWER_BELOW;
@@ -269,7 +274,11 @@ impl Notes {
         self.labels_ui(&ctx);
         self.new_book_ui(&ctx);
 
-        if let Some(destination) = self.hold_leave(&mut exit) {
+        let gone = self.hold_leave(&mut exit);
+        if std::mem::take(&mut self.address_back) {
+            self.name_in_address();
+        }
+        if let Some(destination) = gone {
             return Some(destination);
         }
         let (op, save_now) = self.next_send(save);
@@ -300,14 +309,22 @@ impl Notes {
                 });
             });
             if close || keep {
-                // After Back the address no longer names this notebook: put it back.
-                set_notes_url(Some(&self.id), true);
+                self.name_in_address();
             }
             if close || keep || exit.is_some() {
                 self.confirm_close = None;
             }
         }
         exit
+    }
+
+    /// After Back the address no longer names this notebook, or not even Notes: put it back. What still listens
+    /// for that Back then finds the page it is on.
+    fn name_in_address(&self) {
+        if !address_is_here(&self.id) {
+            appurl::write(Workspace::Notes.slug(), true);
+            set_notes_url(Some(&self.id), false);
+        }
     }
 
     /// For the test hook: which notebook is open, what the wall holds and what saving is doing.
@@ -380,6 +397,16 @@ impl Home {
         }
     }
 
+    /// Whether Back or Forward has to wait: the open notebook still has something typed that the server does
+    /// not hold (card 545). Every follower of the address waits with it, and runs once Notes lets go.
+    pub(in crate::home) fn notes_hold_address(&mut self) -> bool {
+        let Some(open) = self.notes.as_mut() else { return false };
+        let popped = POPPED.with(|p| p.replace(false));
+        let held = open.hold_address(popped, address_is_here(&open.id));
+        POPPED.with(|p| p.set(popped && !held));
+        held
+    }
+
     /// Back or Forward: show the notebook the address now names, or leave Notes when it names none.
     pub(in crate::home) fn follow_notes_history(&mut self, ctx: &egui::Context) {
         if !POPPED.with(|p| p.replace(false)) {
@@ -414,6 +441,9 @@ impl Home {
             let app = Notes::open(&ctx, &row, notes);
             set_notes_url(Some(&row.id), true);
             self.notes = Some(app);
+        } else if notes.pending_open.is_some() && !notes.pending && !notes.op_out {
+            // What was typed went into the notebook just now: the next frame sends it.
+            ctx.request_repaint();
         }
         match leave {
             Some(Leave::App(next)) => {
@@ -424,6 +454,15 @@ impl Home {
             }
             Some(Leave::Book(id)) => {
                 self.open_notes(&ctx, &id, true);
+            }
+            Some(Leave::Address) => {
+                // Nothing typed is left behind, or the person said to leave it: now go where the address says.
+                if query_notes().is_none() {
+                    self.notes = None;
+                }
+                POPPED.with(|p| p.set(true));
+                self.follow_address(&ctx);
+                self.refresh(&ctx);
             }
             Some(Leave::Drive) => {
                 self.notes = None;

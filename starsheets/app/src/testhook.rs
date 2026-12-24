@@ -455,6 +455,8 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx),
         // The message bar (card 430: a copy that failed).
         "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| m.text),
+        // Card 516: the oldest message that arrived by itself, in the bar inside the cells.
+        "arrived": crate::arrived::state(p.app),
         // Card 309: the Add rows line's look and painted colours (gridcraft add_rows_probe).
         "addRowsProbe": ctx.data(|m| m.get_temp::<String>(egui::Id::unique("gridcraft.add_rows_probe"))),
         "typing": starbase_design::typing::is_typing(ctx),
