@@ -482,7 +482,8 @@ async fn connection(
         crate::lockstat::spawn_blocking(move || {
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
-            let (mut file, mut role) = (file, live_role(&app, user.as_ref(), &file)?);
+            let mut file = file;
+            let mut role = live_role(&app, user.as_ref(), &file)?;
             if role == crate::sharing::Role::None {
                 // Card 303: a drive file one is not in (the server owner too) joins as a made-up id would.
                 file = crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &file);
