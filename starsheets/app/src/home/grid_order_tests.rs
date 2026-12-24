@@ -304,18 +304,21 @@ fn kittest_card570_copy_takes_what_was_ticked_when_it_was_pressed() {
 /// With the focus on p1 Space is one more click on it, and an arrow takes the focus to the next picture.
 #[test]
 fn kittest_card570_space_and_arrows_keep_their_place() {
-    let (space, right) = (K(Key::Space), K(Key::ArrowRight));
-    for (all, asked, ticked) in [
-        (&[DEL, space][..], &["bin p1"][..], &[][..]),
-        (&[space, DEL], &[], &[]),
-        (&[space, CTRL_A, DEL], &["bin p1", "bin p2", "bin p3", "bin p4"], &[]),
-        (&[CTRL_A, space], &[], &["p2", "p3", "p4"]),
-        (&[right, DEL], &["bin p1"], &[]),
-        (&[DEL, right], &["bin p1"], &[]),
-        (&[right, space], &[], &["p1", "p2"]),
-        (&[right, space, DEL], &["bin p1", "bin p2"], &[]),
-        (&[space, right, DEL], &[], &[]),
-    ] {
+    const SPACE: P = K(Key::Space);
+    const RIGHT: P = K(Key::ArrowRight);
+    type Case = (&'static [P], &'static [&'static str], &'static [&'static str]);
+    const CASES: [Case; 9] = [
+        (&[DEL, SPACE], &["bin p1"], &[]),
+        (&[SPACE, DEL], &[], &[]),
+        (&[SPACE, CTRL_A, DEL], &["bin p1", "bin p2", "bin p3", "bin p4"], &[]),
+        (&[CTRL_A, SPACE], &[], &["p2", "p3", "p4"]),
+        (&[RIGHT, DEL], &["bin p1"], &[]),
+        (&[DEL, RIGHT], &["bin p1"], &[]),
+        (&[RIGHT, SPACE], &[], &["p1", "p2"]),
+        (&[RIGHT, SPACE, DEL], &["bin p1", "bin p2"], &[]),
+        (&[SPACE, RIGHT, DEL], &[], &[]),
+    ];
+    for (all, asked, ticked) in CASES {
         for one_frame in [false, true] {
             alone(move || {
                 let mut t = grid(Tab::Favourites);
