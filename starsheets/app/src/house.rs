@@ -1238,13 +1238,7 @@ pub fn menu_inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// Returns true when the choice changed.
 pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str], dividers_after: &[usize]) -> bool {
     let shown = labels.get(*current).copied().unwrap_or_default();
-    let field = starbase_design::ui::Dropdown::new(shown, theme::text())
-        .frame(theme::card(), theme::edge())
-        .hover_fill(theme::hover())
-        .corner(FIELD_RADIUS)
-        .height(FIELD_HEIGHT)
-        .width(width);
-    let r = ui.add(field);
+    let r = ui.add(starbase_design::ui::Dropdown::field(theme::look(), shown, width));
     target(ui.ctx(), &format!("select:{id}"), r.rect);
     let mut changed = false;
     egui::Popup::menu(&r).id(egui::Id::unique(id)).show(|ui| {

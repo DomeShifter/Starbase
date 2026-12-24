@@ -137,6 +137,7 @@ fn month_menu(ui: &mut Ui, month: &mut i64, target: &mut dyn FnMut(&str, Rect)) 
     let response = egui::ComboBox::from_id_salt("date_picker_month")
         .selected_text(MONTHS[(*month - 1) as usize])
         .width(99.0)
+        .icon(|ui, r, v, _open| super::paint_dropdown_arrow(ui.painter(), r.center(), v.text_color()))
         .show_ui(ui, |ui| {
             for (i, name) in MONTHS.iter().enumerate() {
                 let value = i as i64 + 1;

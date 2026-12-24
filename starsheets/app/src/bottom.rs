@@ -358,7 +358,9 @@ impl Bottom {
             house::target(ui.ctx(), &format!("tab:{}", tab.name), name.rect);
             // The ▾ menu (rename, delete, move, colour) is the editor's; the public strip has none.
             let arrow = (!self.read_only).then(|| {
-                let arrow = ui.add(starbase_design::ui::Dropdown::new("", colour).name("Sheet menu").height(30.0)).on_hover_text("Sheet menu");
+                let arrow = ui
+                    .add(starbase_design::ui::Dropdown::quiet(theme::look(), "").colour(colour).name("Sheet menu").height(30.0))
+                    .on_hover_text("Sheet menu");
                 house::target(ui.ctx(), &format!("tab:menu:{}", tab.name), arrow.rect);
                 arrow
             });

@@ -374,21 +374,25 @@ impl Home {
                                     ui.label(RichText::new(role_word(r)).size(house::BODY).color(theme::text_dim()));
                                     return;
                                 }
-                                let m = starbase_design::ui::dropdown_menu(ui, starbase_design::ui::Dropdown::new(role_word(r), ACCENT), |ui| {
-                                    house::menu(ui, 220.0);
-                                    for role in ["view", "comment", "edit"] {
-                                        let icon = if role == r { "check" } else { "blank" };
-                                        if house::menu_row(ui, Some(icon), role_word(role), "", true) {
-                                            *act = Some(ShareAct::Role(u.clone(), role.to_string()));
+                                let m = starbase_design::ui::dropdown_menu(
+                                    ui,
+                                    starbase_design::ui::Dropdown::quiet(theme::look(), role_word(r)).colour(ACCENT),
+                                    |ui| {
+                                        house::menu(ui, 220.0);
+                                        for role in ["view", "comment", "edit"] {
+                                            let icon = if role == r { "check" } else { "blank" };
+                                            if house::menu_row(ui, Some(icon), role_word(role), "", true) {
+                                                *act = Some(ShareAct::Role(u.clone(), role.to_string()));
+                                                ui.close();
+                                            }
+                                        }
+                                        ui.separator();
+                                        if house::menu_row(ui, None, &format!("Remove from this {kind}"), "", true) {
+                                            *act = Some(ShareAct::Remove(u.clone()));
                                             ui.close();
                                         }
-                                    }
-                                    ui.separator();
-                                    if house::menu_row(ui, None, &format!("Remove from this {kind}"), "", true) {
-                                        *act = Some(ShareAct::Remove(u.clone()));
-                                        ui.close();
-                                    }
-                                });
+                                    },
+                                );
                                 house::target(ui.ctx(), &format!("sharing:role:{u}"), m.rect);
                             });
                         });

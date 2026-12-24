@@ -3117,9 +3117,8 @@ fn named(ui: &Ui, r: &egui::Response, name: &str) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
 }
 
-/// The drop-down arrow after Docs' zoom, style and font boxes: Material's `arrow_drop_down` at
-/// 20 px (a 10 × 5 triangle) in #444746.
-const ARROW: f32 = starbase_design::ui::ARROW_BOX;
+/// The square the drop-down arrow sits in, in Docs' zoom, style and font boxes.
+const ARROW: f32 = 20.0;
 
 /// A toolbar box of a fixed `width` showing `text` (cut short with "…" when too long) and a
 /// drop-down arrow that opens a menu, as Docs' zoom, style and font boxes do. The menu's rows

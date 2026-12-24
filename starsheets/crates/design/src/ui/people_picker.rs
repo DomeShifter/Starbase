@@ -243,6 +243,7 @@ impl PeoplePicker {
                                 let ink = if on { look.text } else { look.dim };
                                 let menu = egui::ComboBox::from_id_salt((id, "access", &p.username))
                                     .width(128.0)
+                                    .icon(move |ui, r, _v, _open| super::paint_dropdown_arrow(ui.painter(), r.center(), ink))
                                     .selected_text(RichText::new(access.label()).color(ink))
                                     .show_ui(ui, |ui| {
                                         for a in [Access::Change, Access::View] {

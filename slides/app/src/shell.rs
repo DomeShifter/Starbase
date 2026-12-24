@@ -1058,7 +1058,7 @@ impl Shell {
     fn tools_slide(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         for (label, sub) in [("Layout", "Apply layout"), ("Theme", "Change theme"), ("Transition", "Transition")] {
             let items = slide_sub(sub);
-            let b = starbase_design::ui::Dropdown::new(label, pal.text).hover_fill(pal.hover).height(28.0);
+            let b = starbase_design::ui::Dropdown::quiet(starbase_design::ui::Look::pick(pal.dark), label).height(28.0);
             let r = ui.add(b);
             egui::Popup::menu(&r).style(menu_style(*pal)).show(|ui| self.menu_items(app, ui, drive, items, pal));
         }

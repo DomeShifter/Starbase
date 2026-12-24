@@ -327,7 +327,9 @@ impl FilePreview {
                 if icon_button(ui, "white_download", "Download") {
                     act = Some(Act::Download(self.id.clone(), self.name.clone()));
                 }
-                let open_with = starbase_design::ui::dropdown_menu(ui, starbase_design::ui::Dropdown::new("Open with", house::VIEW_BAR_TEXT), |ui| {
+                // The bar is dark in both themes.
+                let open_with = starbase_design::ui::Dropdown::quiet(&starbase_design::ui::Look::DARK, "Open with").colour(house::VIEW_BAR_TEXT);
+                let open_with = starbase_design::ui::dropdown_menu(ui, open_with, |ui| {
                     house::menu(ui, 320.0);
                     if cfg!(target_arch = "wasm32") && house::menu_row(ui, None, "A new tab (the browser's own viewer)", "", true) {
                         act = Some(Act::NewTab(self.id.clone()));

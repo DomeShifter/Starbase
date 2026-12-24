@@ -42,7 +42,7 @@ mod view_bar;
 pub use view_bar::*;
 pub mod dropdown;
 pub mod section_head;
-pub use dropdown::{ARROW_BOX, Dropdown, dropdown_button, dropdown_menu, paint_dropdown_arrow};
+pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, paint_dropdown_arrow};
 pub mod size_box;
 pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
 pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box};
@@ -2316,7 +2316,7 @@ pub fn avatars_drawn() -> Vec<(String, String)> {
     AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
-/// The house dropdown (card 159 mockup): a rounded box with a thin outline, the choice and a chevron,
+/// The house dropdown (card 159 mockup): a rounded box with a thin outline, the choice and the arrow,
 /// one row high. `framed: false` shows the same menu as plain text + chevron (General access
 /// "Restricted"). The menu's choices are added by `add`.
 pub fn house_dropdown<R>(
@@ -2346,7 +2346,9 @@ pub fn house_dropdown<R>(
         w.inactive.bg_fill = w.inactive.weak_bg_fill;
         w.hovered.weak_bg_fill = look.hover;
         let ink = look.dim;
-        let mut c = egui::ComboBox::from_id_salt(id).selected_text(selected).icon(move |ui, r, _v, _open| chevron(ui, r, ink));
+        let mut c = egui::ComboBox::from_id_salt(id)
+            .selected_text(selected)
+            .icon(move |ui, r, _v, _open| paint_dropdown_arrow(ui.painter(), r.center(), ink));
         if framed {
             c = c.width(width);
         }
@@ -2355,8 +2357,8 @@ pub fn house_dropdown<R>(
     .inner
 }
 
-/// A small down-pointing chevron centred in `r` (the house dropdown's icon).
-pub fn chevron(ui: &Ui, r: Rect, c: Color32) {
+/// The fold arrow of an open [`drill_row`]: a small down-pointing chevron centred in `r`.
+fn chevron(ui: &Ui, r: Rect, c: Color32) {
     let s = r.width().min(r.height()).min(14.0) * 0.5;
     let m = r.center();
     let pts = vec![egui::pos2(m.x - s * 0.7, m.y - s * 0.35), egui::pos2(m.x, m.y + s * 0.35), egui::pos2(m.x + s * 0.7, m.y - s * 0.35)];

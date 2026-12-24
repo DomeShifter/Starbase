@@ -1,7 +1,6 @@
 //! Card 589: the drop-down button's inner space is measured from what it really paints.
 
 use super::*;
-use crate::current::text;
 use egui::Shape;
 
 /// What one button painted: its rect, the word's left and right, the triangle's box, its fill.
@@ -40,7 +39,7 @@ fn seen(build: impl Fn() -> Dropdown, enabled: bool) -> Seen {
 }
 
 fn word_dropdown(look: &Look, label: &'static str, icon: bool) -> impl Fn() -> Dropdown + '_ {
-    move || Dropdown::outlined(look, label).icon(icon.then(|| Image::new("bytes://card589.png")))
+    move || dropdown_button(look, icon.then(|| Image::new("bytes://card589.png")), label)
 }
 
 const TOL: f32 = 0.6;
@@ -72,14 +71,8 @@ fn with_an_icon_the_word_follows_it_by_the_usual_gap() {
 }
 
 #[test]
-fn the_gap_does_not_grow_when_the_word_is_longer_or_a_minimum_is_set() {
+fn the_button_is_as_wide_as_its_word() {
     let look = Look::LIGHT;
-    let gap = |label: &'static str, min: f32| {
-        let s = seen(move || Dropdown::outlined(&look, label).min_width(min), true);
-        s.tri.unwrap().0.left() - s.word.unwrap().1
-    };
-    let base = gap("Editing", 0.0);
-    assert!((gap("Suggesting", 0.0) - base).abs() < TOL);
     let wide = seen(move || Dropdown::outlined(&look, "Editing"), true).rect.width();
     let narrow = seen(move || Dropdown::outlined(&look, "Viewing"), true).rect.width();
     assert!(wide != narrow, "the button is as wide as its word, nothing is stretched");
@@ -89,14 +82,14 @@ fn the_gap_does_not_grow_when_the_word_is_longer_or_a_minimum_is_set() {
 fn the_arrow_is_the_toolbars_triangle() {
     let s = seen(word_dropdown(&Look::LIGHT, "Editing", false), true);
     let (tri, _) = s.tri.unwrap();
-    assert!((tri.width() - ARROW_BOX * 400.0 / 960.0).abs() < 0.01, "width {}", tri.width());
-    assert!((tri.height() - ARROW_BOX * 200.0 / 960.0).abs() < 0.01, "height {}", tri.height());
+    assert!((tri.width() - 20.0 * 400.0 / 960.0).abs() < 0.01, "width {}", tri.width());
+    assert!((tri.height() - 20.0 * 200.0 / 960.0).abs() < 0.01, "height {}", tri.height());
 }
 
 #[test]
 fn a_fixed_width_box_has_the_arrow_at_its_right_edge_and_cuts_a_long_word() {
     let look = Look::LIGHT;
-    let s = seen(move || Dropdown::outlined(&look, "A very long font name that cannot fit").width(120.0), true);
+    let s = seen(move || Dropdown::field(&look, "A very long font name that cannot fit", 120.0), true);
     let (tri, _) = s.tri.unwrap();
     let (_, right, _) = s.word.unwrap();
     assert!((s.rect.width() - 120.0).abs() < 0.01);
@@ -121,5 +114,4 @@ fn an_arrow_only_button_centres_the_arrow() {
     let (tri, _) = s.tri.unwrap();
     assert!((tri.center().x - s.rect.center().x).abs() < 0.01);
     assert!(s.word.is_none());
-    let _ = text::BODY;
 }

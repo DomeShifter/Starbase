@@ -83,7 +83,7 @@ pub fn menu_item(ui: &mut Ui, look: &BarLook, text: &str, dot: bool, min_width: 
 fn item(ui: &mut Ui, look: &BarLook, text: &str, selected: bool, dot: bool, min_width: f32, arrow: bool) -> Response {
     let g = galley(ui, text, look.text);
     let dot_w = if dot { 10.0 } else { 0.0 };
-    let arrow_w = if arrow { crate::ui::dropdown::arrow_after_word() } else { 0.0 };
+    let arrow_w = if arrow { crate::ui::dropdown::GAP + crate::ui::ARROW_W } else { 0.0 };
     let w = (g.size().x + dot_w + arrow_w + 2.0 * PAD.x).max(min_width);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 2.0 * PAD.y), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -107,7 +107,7 @@ fn item(ui: &mut Ui, look: &BarLook, text: &str, selected: bool, dot: bool, min_
         let text_end = x + g.size().x;
         ui.painter().galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, look.text);
         if arrow {
-            let centre = egui::pos2(text_end + arrow_w - crate::ui::ARROW_BOX / 2.0, rect.center().y);
+            let centre = egui::pos2(text_end + arrow_w - crate::ui::ARROW_W / 2.0, rect.center().y);
             crate::ui::paint_dropdown_arrow(ui.painter(), centre, look.text);
         }
     }
