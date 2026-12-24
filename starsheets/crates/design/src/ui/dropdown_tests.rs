@@ -138,7 +138,11 @@ fn width_with_is_the_width_the_button_has_with_that_word() {
 fn the_button_gives_no_hand_pointer() {
     let look = Look::LIGHT;
     let ctx = egui::Context::default();
-    let raw = |ev: Vec<egui::Event>| egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 100.0))), events: ev, ..Default::default() };
+    let raw = |ev: Vec<egui::Event>| egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 100.0))),
+        events: ev,
+        ..Default::default()
+    };
     let go = |ev| ctx.run_ui(raw(ev), |ui| drop(ui.add(Dropdown::outlined(&look, "Editing"))));
     go(vec![]);
     go(vec![egui::Event::PointerMoved(pos2(30.0, 20.0))]);
