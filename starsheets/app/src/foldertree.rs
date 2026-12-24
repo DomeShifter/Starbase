@@ -1408,7 +1408,7 @@ pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<u
                     }
                 }
                 Crumb::More(hidden) => {
-                    let r = ui.add(house::quiet("… ▾"));
+                    let r = ui.add(starbase_design::ui::Dropdown::quiet(crate::theme::look(), "…").name("More folders"));
                     house::target(ui.ctx(), &format!("{p}:crumb:more"), r.rect);
                     egui::Popup::menu(&r).show(|ui| {
                         house::menu(ui, 220.0);

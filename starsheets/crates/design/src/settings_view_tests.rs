@@ -430,7 +430,7 @@ fn s5b_view_clicks_while_loading_and_while_the_question_waits_survive_by_label()
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 600.0)).with_accessibility_check(false).build_ui(move |ui| {
             let mut pg = p.borrow_mut();
             let list = pg.list();
-            let (picked, _) = crate::ui::section_head::view_pill(ui, &crate::ui::Look::LIGHT, [None, None, None], if list { 0 } else { 1 }, true);
+            let (picked, _) = crate::ui::section_head::view_pill(ui, &crate::ui::Look::LIGHT, [None, None], if list { 0 } else { 1 }, true);
             if let Some(i) = picked {
                 pg.click(if i == 0 { "1" } else { "0" });
             }

@@ -72,15 +72,25 @@ pub fn text_item(ui: &mut Ui, look: &BarLook, text: &str) -> Response {
 /// move), a soft pill when `selected`, the hover fill under the pointer, and an optional accent
 /// dot before the text.
 pub fn button_item(ui: &mut Ui, look: &BarLook, text: &str, selected: bool, dot: bool, min_width: f32) -> Response {
+    item(ui, look, text, selected, dot, min_width, false)
+}
+
+/// A [`button_item`] that opens a menu: the one shared drop-down arrow after the text.
+pub fn menu_item(ui: &mut Ui, look: &BarLook, text: &str, dot: bool, min_width: f32) -> Response {
+    item(ui, look, text, false, dot, min_width, true)
+}
+
+fn item(ui: &mut Ui, look: &BarLook, text: &str, selected: bool, dot: bool, min_width: f32, arrow: bool) -> Response {
     let g = galley(ui, text, look.text);
     let dot_w = if dot { 10.0 } else { 0.0 };
-    let w = (g.size().x + dot_w + 2.0 * PAD.x).max(min_width);
+    let arrow_w = if arrow { crate::ui::dropdown::GAP + crate::ui::ARROW_W } else { 0.0 };
+    let w = (g.size().x + dot_w + arrow_w + 2.0 * PAD.x).max(min_width);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 2.0 * PAD.y), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     // Screen readers and tests find the item by its text.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
-        let pill = Rect::from_min_size(rect.min, vec2(g.size().x + dot_w + 2.0 * PAD.x, rect.height()));
+        let pill = Rect::from_min_size(rect.min, vec2(g.size().x + dot_w + arrow_w + 2.0 * PAD.x, rect.height()));
         // A reserved slot keeps its width, but the pill hugs the text, on the slot's left.
         let r = CornerRadius::same((rect.height() / 2.0) as u8);
         if selected {
@@ -94,7 +104,12 @@ pub fn button_item(ui: &mut Ui, look: &BarLook, text: &str, selected: bool, dot:
             ui.painter().circle_filled(egui::pos2(x + 3.0, rect.center().y), 3.0, look.dot);
             x += dot_w;
         }
+        let text_end = x + g.size().x;
         ui.painter().galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, look.text);
+        if arrow {
+            let centre = egui::pos2(text_end + arrow_w - crate::ui::ARROW_W / 2.0, rect.center().y);
+            crate::ui::paint_dropdown_arrow(ui.painter(), centre, look.text);
+        }
     }
     resp
 }

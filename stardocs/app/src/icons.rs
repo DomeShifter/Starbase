@@ -35,7 +35,6 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "format_clear",
     "add",
     "remove",
-    "arrow_drop_down",
     "format_paint",
     "edit",
     "rate_review",
