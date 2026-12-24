@@ -359,6 +359,7 @@ fn kittest_card570_a_key_after_a_click_acts_after_it() {
     check(&[Tick("p3"), ESC], &[], &[]);
     check(&[Tick("p3"), CTRL_A], &[], &["p1", "p2", "p3", "p4"]);
     check(&[Right("p3"), DEL], &["bin p3"], &[]);
+    check(&[Right("p3"), ESC], &[], &["p3"]);
     check(&[Tick("p3"), DEL, CTRL_Z], &["bin p1", "bin p3", "back p3", "back p1"], &[]);
     check(&[DEL, Tick("p3"), DEL], &["bin p1", "bin p3"], &[]);
     check(&[DEL, Tick("p3"), ESC, CTRL_A], &["bin p1"], &["p2", "p3", "p4"]);
@@ -558,6 +559,66 @@ fn kittest_card570_a_picture_coming_in_during_a_click_moves_no_click_to_its_neig
     t.send_together(vec![button(at, PointerButton::Primary, false)]);
     t.d.frames(4);
     assert_eq!((t.ticked(), t.open()), (vec!["p2".to_string()], None));
+}
+
+/// A named place on the screen (house::target).
+fn spot(t: &T, name: &str) -> Pos2 {
+    let c = house::targets(&t.d.h.ctx)[name].clone();
+    egui::pos2(c[0].as_f64().unwrap_or_else(|| panic!("{name} is drawn")) as f32, c[1].as_f64().expect("a place") as f32)
+}
+
+fn click_on(at: Pos2) -> Vec<Event> {
+    vec![Event::PointerMoved(at), button(at, PointerButton::Primary, true), button(at, PointerButton::Primary, false)]
+}
+
+/// Under days: the day whose circle was clicked is ticked, not the one that took its place.
+#[test]
+fn kittest_card570_delete_then_a_days_circle_ticks_that_day() {
+    let mut t = grid(Tab::Photos);
+    t.press(&[Tick("p1"), Tick("p2")], false);
+    assert_eq!(t.ticked(), ["p1", "p2"]);
+    t.rest();
+    let day = spot(&t, "photos:day:1");
+    let mut e = t.events(DEL);
+    e.extend(click_on(day));
+    t.send_together(e);
+    t.d.frames(6);
+    assert_eq!((t.asked(), t.ticked()), (vec!["bin p1".to_string(), "bin p2".to_string()], vec!["p3".to_string()]));
+}
+
+/// The Slideshow button starts with the first picture: R and Delete pressed before the click are not for it.
+#[test]
+fn kittest_card570_keys_before_the_slideshow_button_are_not_for_its_first_picture() {
+    let mut t = grid(Tab::Favourites);
+    let at = spot(&t, "photos:head:slideshow");
+    let mut e = t.events(DEL);
+    e.extend(t.events(K(Key::R)));
+    e.extend(click_on(at));
+    t.send_together(e);
+    t.d.frames(2);
+    assert_eq!(t.open().as_deref(), Some("p1"), "the slideshow is on");
+    assert_eq!(t.d.server.writes().len(), 0);
+}
+
+/// Delete and a click that goes to another page: what was ticked still goes, and no key acts on the grid from there.
+#[test]
+fn kittest_card570_delete_then_a_click_on_another_page() {
+    let mut t = grid(Tab::Favourites);
+    t.press(&[Tick("p1")], false);
+    t.rest();
+    let at = spot(&t, "photos:menu:view:albums");
+    let mut e = t.events(DEL);
+    e.extend(click_on(at));
+    e.extend(t.events(CTRL_A));
+    e.extend(t.events(DEL));
+    t.send_together(e);
+    t.d.frames(6);
+    assert!(t.d.home().photos.alb.tab == Tab::Albums, "Albums is open");
+    assert_eq!((t.asked(), t.ticked()), (vec!["bin p1".to_string()], Vec::new()));
+    t.press(&[CTRL_A, DEL], false);
+    assert_eq!((t.asked(), t.ticked()), (vec!["bin p1".to_string()], Vec::new()), "Albums has no grid");
+    t.press(&[CTRL_Z], false);
+    assert_eq!(t.asked(), ["bin p1", "back p1"], "Ctrl+Z is for the whole app");
 }
 
 /// Escape closes the menu that is open; the ticks stay. The next one is for them.
