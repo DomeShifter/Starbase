@@ -127,7 +127,8 @@ fn width_with_is_the_width_the_button_has_with_that_word() {
         let said = std::cell::Cell::new(0.0);
         let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 100.0))), ..Default::default() };
         for _ in 0..2 {
-            let _ = ctx.run_ui(raw(), |ui| said.set(Dropdown::outlined(&look, "x").width_with(ui, word)));
+            let mut out = ctx.run_ui(raw(), |ui| said.set(Dropdown::outlined(&look, "x").width_with(ui, word)));
+            out.textures_delta.clear();
         }
         assert!((real - said.get()).abs() < TOL, "{word}: drawn {real}, said {}", said.get());
     }
@@ -143,7 +144,11 @@ fn the_button_gives_no_hand_pointer() {
         events: ev,
         ..Default::default()
     };
-    let go = |ev| ctx.run_ui(raw(ev), |ui| drop(ui.add(Dropdown::outlined(&look, "Editing"))));
+    let go = |ev| {
+        let mut out = ctx.run_ui(raw(ev), |ui| drop(ui.add(Dropdown::outlined(&look, "Editing"))));
+        out.textures_delta.clear();
+        out
+    };
     go(vec![]);
     go(vec![egui::Event::PointerMoved(pos2(30.0, 20.0))]);
     let out = go(vec![]);
