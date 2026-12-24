@@ -232,15 +232,19 @@ fn estimate(width: f32, g: &LGroup) -> f32 {
 impl PhotoMode {
     /// Every group of one tab, inside the tab's scroll area. A group outside the visible part only
     /// takes its height (remembered from when it was drawn, else estimated): 100 groups cost what
-    /// is on screen, and only visible tiles ask for thumbnails.
-    pub(super) fn dup_groups(&mut self, ui: &mut Ui, store: &Backend, exact: bool, groups: &[LGroup]) -> Option<Act> {
-        let mut act = None;
+    /// is on screen, and only visible tiles ask for thumbnails. Also returns the groups on screen and
+    /// up to one screen below, top first: the ones whose Keep preview is worth asking for.
+    pub(super) fn dup_groups(&mut self, ui: &mut Ui, store: &Backend, exact: bool, groups: &[LGroup]) -> (Option<Act>, Vec<usize>) {
+        let (mut act, mut near) = (None, Vec::new());
         let clip = ui.clip_rect();
         for (gi, g) in groups.iter().enumerate() {
             let hid =
                 egui::Id::unique(("dupcard-h", exact, g.key.as_str(), g.pics.len(), g.preview.is_some(), self.dups.look.all_shown.contains(&g.key)));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or_else(|| estimate(ui.available_width(), g));
             let top = ui.cursor().top();
+            if top + h >= clip.top() && top <= clip.bottom() + clip.height() {
+                near.push(gi);
+            }
             if top > clip.bottom() || top + h < clip.top() {
                 ui.allocate_space(vec2(ui.available_width(), h));
             } else {
@@ -252,7 +256,7 @@ impl PhotoMode {
             }
             ui.add_space(house::M);
         }
-        act
+        (act, near)
     }
 
     /// One group: title, chips and actions; the details box when it has something to say; the tiles.
