@@ -703,6 +703,10 @@ mod decisions_s7_tests;
 mod decisions_s7b_tests;
 #[path = "describe_access_tests.rs"]
 mod describe_access_tests;
+#[path = "drive_faces_tests.rs"]
+mod drive_faces_tests;
+#[path = "drive_view_tests.rs"]
+mod drive_view_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
 #[path = "dups_page_tests.rs"]
