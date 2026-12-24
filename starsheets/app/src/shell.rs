@@ -2251,7 +2251,7 @@ mod tests {
         }
         // Zoom is the first drop-down to fold into "..." (the narrowest window).
         let mut h = window(260.0);
-        assert!(h.query_by_label("100%").is_some(), "control: Zoom is somewhere");
+        assert!(h.query_by_label("100%").is_none(), "control: Zoom is not in the bar at this width");
         toolbar_more(&h).click();
         steps(&mut h);
         h.get_by_label("100%").click();
