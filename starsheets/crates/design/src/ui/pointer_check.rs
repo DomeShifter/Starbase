@@ -20,15 +20,21 @@ pub fn pointer_at<S>(h: &mut Harness<'_, S>, at: Pos2) -> CursorIcon {
 /// a field, or a hand and is not a link.
 /// `copyable` names the words on this screen that are meant to be copied. Gives the names of the
 /// controls it looked at, so a test can say which ones it must have seen: a control that is
-/// scrolled away or lies under something else is not looked at.
+/// scrolled away or lies under something else is not looked at. Fails when it looked at nothing.
+#[must_use = "say which controls it must have looked at"]
 pub fn pointer_check<S>(h: &mut Harness<'_, S>, area: Rect, copyable: &[&str]) -> Vec<String> {
+    let mut unnamed = Vec::new();
     let controls: Vec<_> = h
         .query_all(By::new().predicate(|n| !n.is_disabled() && n.data().supports_action(Action::Click)))
         .filter_map(|n| {
             let n = n.accesskit_node();
             // Plain words carry their text as a value, not as a name.
             let name = n.label().or_else(|| if n.role() == Role::Label { n.value() } else { None });
-            Some((n.locate().0, n.role(), name.filter(|l| !l.trim().is_empty())?))
+            let Some(name) = name.filter(|l| !l.trim().is_empty()) else {
+                unnamed.push(n.role());
+                return None;
+            };
+            Some((n.locate().0, n.role(), name))
         })
         .collect();
     let mut seen = Vec::new();
@@ -60,22 +66,27 @@ pub fn pointer_check<S>(h: &mut Harness<'_, S>, area: Rect, copyable: &[&str]) -
     }
     h.event(Event::PointerGone);
     h.run_steps(1);
-    assert!(wrong.is_empty(), "wrong pointer: {}\nlooked at {seen:?}\nunder something else: {covered:?}", wrong.join("; "));
+    let rest = format!("under something else: {covered:?}\nwithout a name: {unnamed:?}");
+    assert!(wrong.is_empty(), "wrong pointer: {}\nlooked at {seen:?}\n{rest}", wrong.join("; "));
+    assert!(!seen.is_empty(), "the pointer check looked at nothing in {area:?}\n{rest}");
     seen
 }
 
 /// Every pointer shape in `area` other than the arrow, on a grid of `step` points, leaving out what
-/// lies in `fields`: a card or a panel must be all arrow between its controls too.
+/// lies in `fields`: a card or a panel must be all arrow between its controls too. Fails when there was
+/// no point to look at.
+#[must_use = "an empty list is what a test wants"]
 #[allow(dead_code, reason = "not every app that takes this file in has a card to look at")]
 pub fn not_arrow<S>(h: &mut Harness<'_, S>, area: Rect, fields: &[Rect], step: f32) -> Vec<(Pos2, CursorIcon)> {
     let area = area.shrink(2.0);
-    let mut out = Vec::new();
+    let (mut out, mut points) = (Vec::new(), 0);
     let mut y = area.top();
     while y <= area.bottom() {
         let mut x = area.left();
         while x <= area.right() {
             let at = egui::pos2(x, y);
             if !fields.iter().any(|f| f.expand(2.0).contains(at)) {
+                points += 1;
                 let icon = pointer_at(h, at);
                 if icon != CursorIcon::Default {
                     out.push((at, icon));
@@ -85,5 +96,6 @@ pub fn not_arrow<S>(h: &mut Harness<'_, S>, area: Rect, fields: &[Rect], step: f
         }
         y += step;
     }
+    assert!(points > 0, "no point to look at in {area:?}");
     out
 }
