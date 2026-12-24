@@ -177,8 +177,17 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
     mem.open = false;
     if let Some((at, query)) = typed.filter(|_| !picked && !escape && !rows.is_empty() && (r.has_focus() || on_list)) {
         mem.pick = mem.pick.min(rows.len() - 1);
-        let views: Vec<SuggestRow> =
-            rows.iter().map(|p| SuggestRow { label: p.name.clone(), detail: Some(p.username.clone()), lead: true, ..Default::default() }).collect();
+        let same = crate::people::SameNames::of_people(view.people.iter().map(|p| (p.name.as_str(), p.username.as_str())));
+        let views: Vec<SuggestRow> = rows
+            .iter()
+            .map(|p| SuggestRow {
+                label: p.name.clone(),
+                quiet: same.username_shown(&p.name, &p.username, &query).then(|| format!("({})", p.username)),
+                hint: Some(crate::people::user_hint(&p.username)),
+                lead: true,
+                ..Default::default()
+            })
+            .collect();
         let shown = suggest_list(ui.ctx(), look, &format!("{id:?}"), r.rect, &views, mem.pick, |ui, i, rect| {
             let p = rows[i];
             let fill = crate::people::fill(&super::account_css(&crate::comment_rule::signature(&p.name, &p.username)), &p.name);

@@ -714,7 +714,7 @@ fn twenty_five() -> ShareDialog {
 }
 
 #[test]
-fn twenty_five_people_keep_save_and_cancel_on_screen_and_every_row_has_its_own_name_and_username() {
+fn twenty_five_people_keep_save_and_cancel_on_screen_and_every_row_has_its_own_name_once() {
     for (w, hgt) in [(1280.0, 800.0), (360.0, 640.0)] {
         let h = harness(twenty_five(), vec2(w, hgt), &Look::LIGHT);
         let out = &h.state().1;
@@ -729,7 +729,7 @@ fn twenty_five_people_keep_save_and_cancel_on_screen_and_every_row_has_its_own_n
             assert!(seen.insert(u.clone()), "{u} appears once");
             let name = if u == "james" { "James (you)".to_string() } else { format!("Person{}", &u[6..]) };
             assert_eq!(h.query_all_by_label(&name).count(), 1, "the name {name} is shown once at {w}x{hgt}");
-            assert_eq!(h.query_all_by_label(u).count(), 1, "the username {u} is shown once at {w}x{hgt}");
+            assert_eq!(h.query_all_by_label(u).count(), 0, "the username {u} is not shown as well at {w}x{hgt}");
         }
         // Only the list scrolls: the rows run past the dialog's bottom, the bar does not.
         let last = out.rows.last().map(|r| r.1).unwrap_or(Rect::NOTHING);

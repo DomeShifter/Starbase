@@ -63,6 +63,57 @@ pub fn author_parts(author: &str) -> (&str, Option<&str>) {
     (a, None)
 }
 
+/// The words shown when the pointer rests on a person's name, in every list of people.
+pub fn user_hint(username: &str) -> String {
+    format!("user: {username}")
+}
+
+/// The name as "the same name" compares it (James, 24 Dec 2026: the same person must never look
+/// like two, nor two like one): invisible characters and the zero-width joiner dropped, every run
+/// of white space (no-break space included) one space, trimmed, lower case.
+pub fn fold(name: &str) -> String {
+    let kept: String = name.chars().filter(|&c| !crate::settings::invisible(c) && c != '\u{200D}').collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Who needs "(username)" behind the name in a list: the display names that more than one person
+/// has, and a name that is somebody else's username (James, 24 Dec 2026).
+#[derive(Clone, Debug, Default)]
+pub struct SameNames {
+    /// Folded names that two people have.
+    twice: std::collections::HashSet<String>,
+    /// Folded usernames.
+    users: std::collections::HashSet<String>,
+}
+
+impl SameNames {
+    /// `people`: everybody in the list as `(shown name, username)`, one entry per person.
+    pub fn of_people<'a>(people: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let (mut seen, mut twice, mut users) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
+        for (name, username) in people {
+            let n = fold(name);
+            if !seen.insert(n.clone()) {
+                twice.insert(n);
+            }
+            users.insert(fold(username));
+        }
+        SameNames { twice, users }
+    }
+
+    /// Whether `username` stands beside `name`: somebody else has the same name or has it as their
+    /// username, or `query` (what is typed in the list's search) found the person by username only.
+    /// Never when the name is empty: the username is then shown as the name.
+    pub fn username_shown(&self, name: &str, username: &str, query: &str) -> bool {
+        let (n, q) = (fold(name), fold(query));
+        if n.is_empty() {
+            return false;
+        }
+        self.twice.contains(&n)
+            || (self.users.contains(&n) && fold(username) != n)
+            || (!q.is_empty() && !n.contains(&q) && fold(username).contains(&q))
+    }
+}
+
 /// The first letter or digit of a name, upper case ("?" when there is none).
 pub fn initial(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
@@ -96,6 +147,45 @@ mod tests {
         assert_eq!(author_parts("ann"), ("ann", None));
         assert_eq!(author_parts("Ann (the boss)"), ("Ann (the boss)", None), "a name with brackets is no username");
         assert_eq!(author_parts("()"), ("()", None));
+    }
+
+    #[test]
+    fn username_only_for_a_shared_name_or_a_username_search() {
+        let same = SameNames::of_people([("James", "james"), ("james ", "james2"), ("Claude", "claude"), ("Ann", "zed9")]);
+        assert!(same.username_shown("James", "james", "") && same.username_shown("james", "james2", ""));
+        assert!(!same.username_shown("Claude", "claude", "") && !same.username_shown("Claude", "claude", "clau"));
+        assert!(same.username_shown("Ann", "zed9", "zed"), "found by username: say so");
+        assert!(!same.username_shown("Ann", "zed9", "an"));
+        assert!(!same.username_shown("", "james", "jam"), "no name: the username is the name already");
+        assert_eq!(user_hint("ann"), "user: ann");
+    }
+
+    #[test]
+    fn names_that_only_look_the_same_are_the_same_name() {
+        for (a, b) in [
+            ("James", "James\u{200B}"),
+            ("Ann Lee", "Ann  Lee"),
+            ("Ann Lee", "Ann\u{00A0}Lee"),
+            ("Ann Lee", " ANN\u{200E} lee "),
+            ("Zoe", "Zo\u{2060}e"),
+        ] {
+            assert_eq!(fold(a), fold(b), "{a:?} and {b:?}");
+            let same = SameNames::of_people([(a, "u1"), (b, "u2")]);
+            assert!(same.username_shown(a, "u1", "") && same.username_shown(b, "u2", ""), "{a:?} and {b:?} need their usernames");
+        }
+        assert_eq!(fold("Anna"), "anna");
+        assert_ne!(fold("Ann Lee"), fold("AnnLee"), "a space still separates");
+        assert_eq!(fold("Ann\u{200D}"), fold("Ann"), "the joiner is dropped too");
+    }
+
+    #[test]
+    fn a_name_that_is_anothers_username_is_taken() {
+        let same = SameNames::of_people([("ann", "eve"), ("Ann Lee", "ann"), ("Claude", "claude")]);
+        assert!(same.username_shown("ann", "eve", ""), "'ann' is the username of somebody else");
+        assert!(!same.username_shown("Ann Lee", "ann", ""));
+        assert!(!same.username_shown("Claude", "claude", ""), "a name equal to one's own username is not taken");
+        let same = SameNames::of_people([("ANN ", "eve"), ("Bob", "ann")]);
+        assert!(same.username_shown("ANN ", "eve", ""), "folded: case and spaces");
     }
 
     #[test]
