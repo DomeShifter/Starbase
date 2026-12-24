@@ -31,10 +31,10 @@ import starbase_ui as U
 from starbase_ui import Session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-GROUPS, SLOW = 100, 0.25
+GROUPS = 100
 
 LOG, LOCK, ONE = [], threading.Lock(), threading.Lock()
-STATE = {"out": 0, "most": 0}
+STATE = {"out": 0, "most": 0, "slow": 0.25}
 
 
 class Proxy(BaseHTTPRequestHandler):
@@ -64,7 +64,7 @@ class Proxy(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
         if preview:
             with ONE:
-                time.sleep(SLOW)
+                time.sleep(STATE["slow"])
         c = http.client.HTTPConnection(self.up.hostname, self.up.port, timeout=300)
         head = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "upgrade")}
         head["Host"] = self.headers["host"]
@@ -159,6 +159,8 @@ def one(browser, base, start):
             x, y = U.targets(s.pg)["photos:menu:view:all"][:2]
             s.pg.mouse.move(x, y)
             time.sleep(1)
+        with LOCK:
+            still = STATE["out"]
         click = time.time() * 1000
         s.pg.mouse.click(x, y)
         seen, end = [], time.time() + 60
@@ -179,14 +181,16 @@ def one(browser, base, start):
         full = next(t for i, (t, on, n) in enumerate(seen) if t > months[0] and all(o and m == k for _, o, m in seen[i:]))
         s.shot(f"q312-{browser}-{start}")
         return {"browser": browser, "from": start, "months_wait": round(months[0]), "full": round(full), "on_screen": k,
-                "out": STATE["most"], "before": sum(1 for t, p in log if t < click and "/preview" in p), "after": sum(1 for t, p in log if t >= click and "/preview" in p)}
+                "out": STATE["most"], "out_at_click": still, "before": sum(1 for t, p in log if t < click and "/preview" in p), "after": sum(1 for t, p in log if t >= click and "/preview" in p)}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=6)
     ap.add_argument("--label", default="")
+    ap.add_argument("--slow", type=float, default=0.25, help="seconds per preview; 6 keeps two out while All photos is clicked")
     a = ap.parse_args()
+    STATE["slow"] = a.slow
     browser = os.environ.get("SBK_BROWSER") or "chromium"
     Proxy.up = urlparse(os.environ["SBK_BASE"])
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
