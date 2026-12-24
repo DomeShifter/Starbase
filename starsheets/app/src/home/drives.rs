@@ -783,10 +783,12 @@ impl Home {
     /// everything as it was and says why. A window or question about something else stays as it is.
     pub(super) fn take_drive_answer(&mut self, ctx: &egui::Context, step: Step, of: &AskedOf, status: u16, v: &Json) {
         let words = crate::home::photos::said(v, status);
+        // 0 = no answer at all (the request failed): not a yes.
+        let yes = (200..400).contains(&status);
         match step {
             Step::Save => {
                 let own = self.drv.drive_members.as_mut().filter(|m| m.no == of.members_no);
-                if status < 400 {
+                if yes {
                     if own.is_some() {
                         self.drv.drive_members = None;
                         house::toast(ctx, "Members saved");
@@ -802,7 +804,7 @@ impl Home {
             }
             Step::Leave | Step::Delete => {
                 let own = self.drv.drive_ask.as_mut().filter(|a| a.step == step && a.id == of.id);
-                if status < 400 {
+                if yes {
                     let verb = if step == Step::Leave && v["left"] == true { "You left" } else { "Deleted" };
                     if own.is_some() {
                         self.drv.drive_ask = None;

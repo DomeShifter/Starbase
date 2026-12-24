@@ -251,3 +251,14 @@ fn kittest_drive_windows_leaving_one_drive_keeps_the_page_and_members_of_another
         assert_eq!(matches!(&t.h.state().view, Some(View::Drive(id, _)) if id == open), stays, "{open}'s page");
     }
 }
+
+/// A Leave that gets no answer at all is not a Leave: the question says so and nothing closes.
+#[test]
+fn kittest_drive_windows_a_leave_without_an_answer_is_not_a_leave() {
+    let mut t = T::new();
+    t.ask("ks03", Step::Leave);
+    t.click("drive:ask:go");
+    t.answer(Method::Post, "api/drives/ks03/leave", Err("The server didn't answer."));
+    assert_eq!((t.asked()["refused"].clone(), t.said()), (json!("The server didn't answer."), String::new()));
+    assert!(matches!(&t.h.state().view, Some(View::Drive(id, _)) if id == "ks03"), "the drive's page stays");
+}
