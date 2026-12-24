@@ -9,7 +9,8 @@ use super::{
     Home,
     header::{self, Workspace},
     items::is_board,
-    kanban_model::{self, Board, Card, CardPosition, Column, merge_notice, new_uid, remote_note, same_card, target},
+    kanban_model::{self, Board, Card, merge_notice, new_uid, remote_note, same_card, target},
+    kanban_open::{self, CardAt, ColumnAct, ColumnEditor, Renaming, own_ids, say},
     kanban_save,
 };
 
@@ -17,13 +18,6 @@ use crate::{
     files::{Method, TIMED_OUT, enc, fetch_with_timeout},
     house, theme,
 };
-
-struct ColumnEditor {
-    index: Option<usize>,
-    name: String,
-    limit: usize,
-    colour: Option<[u8; 3]>,
-}
 
 const COLUMN_COLOURS: [(&str, [u8; 3]); 7] = [
     ("Blue", [44, 104, 198]),
@@ -103,7 +97,11 @@ pub(super) struct Kanban {
     /// field-by-field merge when a newer board arrives (card 172). `None` for a new card.
     editor_base: Option<Card>,
     column: Option<ColumnEditor>,
-    dragging: Option<CardPosition>,
+    /// Card 536: the held card, the open rename and the column window know what they are about, and
+    /// `take_board` looks it up again in a newer board.
+    dragging: Option<CardAt>,
+    /// `take_board` ran and the board has not been drawn since: nobody has seen the new places yet.
+    unseen: bool,
     filter: String,
     confirm_close: Option<Workspace>,
     leave_after_save: Option<Workspace>,
@@ -124,7 +122,7 @@ pub(super) struct Kanban {
     /// Why a Bin action didn't happen, in plain words (review L4: never "deleted for good" unless
     /// the server said so with a 200).
     bin_note: Option<String>,
-    renaming: Option<(CardPosition, String)>,
+    renaming: Option<Renaming>,
     /// Bumped by every request this tab makes, so a poll that was already in flight is ignored.
     epoch: u32,
     poll_inbox: Rc<RefCell<Option<Polled>>>,
@@ -665,9 +663,12 @@ impl Kanban {
         if let Some(editor) = self.editor.take() {
             let placed = kanban_save::place_open_card(self.board.as_ref(), &board, editor, self.editor_base.as_ref());
             if let Some(title) = placed.clash {
-                self.notice = Some(format!(
-                    "Someone else changed the same lines of the card \"{title}\" while you had it open. Both versions are kept: see the [Clash] note in its description."
-                ));
+                say(
+                    &mut self.notice,
+                    format!(
+                        "Someone else changed the same lines of the card \"{title}\" while you had it open. Both versions are kept: see the [Clash] note in its description."
+                    ),
+                );
             }
             if let Some(base) = placed.base {
                 self.editor_base = base;
@@ -677,6 +678,20 @@ impl Kanban {
             }
             self.editor = placed.editor;
         }
+        // Card 536: what is open goes along with its own card or column, or closes and says so.
+        if let Some(Err(why)) = self.renaming.as_mut().map(|r| r.follow(&board)) {
+            self.renaming = None;
+            say(&mut self.notice, why);
+        }
+        if let Some(Err(why)) = self.dragging.as_mut().map(|card| kanban_open::follow_drag(card, &board)) {
+            self.dragging = None;
+            say(&mut self.notice, why);
+        }
+        if let Some(Err(why)) = self.column.as_mut().map(|c| c.follow(&board)) {
+            self.column = None;
+            say(&mut self.notice, why);
+        }
+        self.unseen = true;
         self.base = Some(board.clone());
         self.board = Some(board);
         self.version = version;
@@ -707,10 +722,11 @@ impl Kanban {
         let merged = kanban_model::merge::merge(&base, &mine, &theirs);
         if !merged.conflicts.is_empty() {
             let n = merged.conflicts.len();
-            self.notice = Some(format!(
+            let line = format!(
                 "Someone else changed the same lines of {} at the same time as you. Both versions are kept: see the [Clash] note in its description.",
                 if n == 1 { format!("the card \"{}\"", merged.conflicts[0]) } else { format!("{n} of the same cards") }
-            ));
+            );
+            say(&mut self.notice, line);
         }
         self.merges += 1;
         // The merge already holds the newer board: no "changed by someone else" banner any more.
@@ -790,8 +806,6 @@ impl Kanban {
     fn reload_remote(&mut self) {
         if let Some((board, version)) = self.remote.take() {
             self.column = None;
-            self.renaming = None;
-            self.dragging = None;
             self.error = None;
             if self.dirty {
                 // Unsaved board edits are merged in, not thrown away (card #112).
@@ -822,7 +836,7 @@ impl Kanban {
                 "checklist": c.checklist.iter().map(|(done, text)| serde_json::json!({"done": done, "text": text})).collect::<Vec<_>>(),
             })),
             "error": self.error, "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
-            "numbering": self.board.as_ref().map(|b| b.numbering), "columnEdit": self.column.is_some(), "archiveOpen": self.archive_open,
+            "numbering": self.board.as_ref().map(|b| b.numbering), "columnEdit": self.column.is_some(), "columnAt": self.column.as_ref().and_then(ColumnEditor::index), "renaming": self.renaming.as_ref().map(|r| r.text.clone()), "dragging": self.dragging.is_some(), "archiveOpen": self.archive_open,
             "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.forget_from_bin.is_some(), "confirmEmpty": self.empty_ask.is_some(), "emptyQueue": self.bin_run.queue.len(), "binOpen": self.bin_open, "binNote": self.bin_note,
             "bin": self.board.as_ref().map(|b| b.bin.iter().map(|c| serde_json::json!({"title": c.title, "uid": c.uid, "days": super::kanban_bin::bin_days_left(c, crate::datepicker::today_utc_serial()), "by": c.deleted_by})).collect::<Vec<_>>()), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
@@ -855,6 +869,12 @@ impl Kanban {
                 card.uid = new_uid();
             }
         }
+        if let Some(r) = &mut self.renaming {
+            r.learn_id(board);
+        }
+        if let Some(card) = &mut self.dragging {
+            card.learn_id(board);
+        }
         let Ok(bytes) = serde_json::to_vec(board) else { return };
         self.saving = Some(board.clone());
         self.request(ctx, Method::Put, format!("api/files/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
@@ -886,6 +906,7 @@ impl Kanban {
 
     fn draw_board(&mut self, ui: &mut Ui) {
         let writable = self.editable() && !self.pending;
+        let unseen = std::mem::take(&mut self.unseen);
         let Some(board) = self.board.as_mut() else { return };
         let query = self.filter.trim().to_lowercase();
         let pointer = ui.input(|input| input.pointer.interact_pos());
@@ -893,13 +914,15 @@ impl Kanban {
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.dragging = None;
         }
+        let ids = kanban_open::Ids::new(ui.scope_id(), board, self.reloads);
         let mut destination = None;
+        // Card 536: `Some(true)` = take the typed name, `Some(false)` = Escape.
         let mut rename = None;
         let width = ((ui.available_width() - 72.0) / 3.0).clamp(286.0, 380.0);
         // Drive's "+ New" pill (card 115), worded for the board; above the columns so it never
         // scrolls out of sight on a wide board.
         if writable && super::header::pill_button(ui, "kanban:new-column", "add", "New column").clicked() {
-            self.column = Some(ColumnEditor { index: None, name: String::new(), limit: 0, colour: None });
+            self.column = Some(ColumnEditor::default());
         }
         egui::ScrollArea::horizontal().id_salt("kanban_columns").show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -913,16 +936,14 @@ impl Kanban {
                                 ui.set_width(width);
                                 ui.horizontal(|ui| {
                                     if writable {
-                                        let gear = house::icon_button(ui, "settings", "Column settings", false);
+                                        let id = ids.column(column, index);
+                                        let (gear, add) = own_ids(ui, id, |ui| {
+                                            let gear = house::icon_button(ui, "settings", "Column settings", false);
+                                            (gear, house::icon_button(ui, "add", "Add card", false))
+                                        });
                                         if target(ui, &format!("kanban:column-edit:{index}"), gear) {
-                                            self.column = Some(ColumnEditor {
-                                                index: Some(index),
-                                                name: column.name.clone(),
-                                                limit: column.limit.unwrap_or_default(),
-                                                colour: column.colour,
-                                            });
+                                            self.column = Some(ColumnEditor::open(board, index));
                                         }
-                                        let add = house::icon_button(ui, "add", "Add card", false);
                                         if target(ui, &format!("kanban:add:{index}"), add) {
                                             self.editor = Some((index, None, index, Card::default()));
                                             self.editor_base = None;
@@ -954,120 +975,116 @@ impl Kanban {
                                     ui.set_width(width);
                                     ui.set_min_height(height);
                                     for (card_index, card) in column.cards.iter().enumerate() {
-                                        if !card.matches(&query) {
+                                        let position = (index, card_index);
+                                        // The open rename stays on screen, also when somebody else's change takes
+                                        // its card out of the search.
+                                        if !card.matches(&query) && !self.renaming.as_ref().is_some_and(|r| r.is_at(position)) {
                                             continue;
                                         }
-                                        let position = (index, card_index);
                                         let can_drag = writable && self.renaming.is_none();
-                                        let tile = ui
-                                            .push_id(card_index, |ui| {
-                                                egui::Frame::NONE
-                                                    .fill(theme::card())
-                                                    .corner_radius(8)
-                                                    .inner_margin(7)
-                                                    .show(ui, |ui| {
-                                                        ui.set_width(width - 14.0);
-                                                        ui.horizontal(|ui| {
-                                                            let grip = drag_grip(ui, can_drag);
-                                                            house::target(ui.ctx(), &format!("kanban:grip:{index}:{card_index}"), grip.rect);
-                                                            if can_drag && grip.drag_started() {
-                                                                self.dragging = Some(position);
+                                        let tile = own_ids(ui, ids.card(card, position), |ui| {
+                                            egui::Frame::NONE
+                                                .fill(theme::card())
+                                                .corner_radius(8)
+                                                .inner_margin(7)
+                                                .show(ui, |ui| {
+                                                    ui.set_width(width - 14.0);
+                                                    ui.horizontal(|ui| {
+                                                        let grip = drag_grip(ui, can_drag);
+                                                        house::target(ui.ctx(), &format!("kanban:grip:{index}:{card_index}"), grip.rect);
+                                                        if can_drag && grip.drag_started() {
+                                                            self.dragging = Some(CardAt::new(board, position));
+                                                        }
+                                                        let title_size = vec2((ui.available_width() - 42.0).max(38.0), 28.0);
+                                                        if let Some(r) = self.renaming.as_mut().filter(|r| r.is_at(position)) {
+                                                            let edit = ui.add_sized(title_size, egui::TextEdit::singleline(&mut r.text).id(r.id));
+                                                            house::target(ui.ctx(), "kanban:inline-title", edit.rect);
+                                                            if !edit.has_focus() && !edit.lost_focus() {
+                                                                edit.request_focus();
                                                             }
-                                                            let title_size = vec2((ui.available_width() - 42.0).max(38.0), 28.0);
-                                                            if let Some((editing, text)) = self.renaming.as_mut().filter(|(p, _)| *p == position) {
-                                                                let edit = ui.add_sized(title_size, egui::TextEdit::singleline(text));
-                                                                house::target(ui.ctx(), "kanban:inline-title", edit.rect);
-                                                                if !edit.has_focus() && !edit.lost_focus() {
-                                                                    edit.request_focus();
-                                                                }
-                                                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                                                    rename = Some((*editing, None));
-                                                                } else if edit.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                                                    rename = Some((*editing, Some(text.trim().to_string())));
-                                                                }
+                                                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                                                rename = Some(false);
+                                                            } else if edit.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                                                rename = Some(true);
+                                                            }
+                                                        } else {
+                                                            let title = if let Some(number) = card.number.filter(|_| board.numbering) {
+                                                                format!("#{number} {}", card.title)
                                                             } else {
-                                                                let title = if let Some(number) = card.number.filter(|_| board.numbering) {
-                                                                    format!("#{number} {}", card.title)
-                                                                } else {
-                                                                    card.title.clone()
-                                                                };
-                                                                let response = ui
-                                                                    .allocate_ui_with_layout(
-                                                                        title_size,
-                                                                        egui::Layout::left_to_right(egui::Align::Center),
-                                                                        |ui| ui.add(egui::Label::new(&title).truncate().sense(egui::Sense::click())),
-                                                                    )
-                                                                    .inner;
-                                                                house::target(ui.ctx(), &format!("kanban:card:{index}:{card_index}"), response.rect);
-                                                                if writable && response.double_clicked() {
-                                                                    self.renaming = Some((position, card.title.clone()));
-                                                                }
+                                                                card.title.clone()
+                                                            };
+                                                            let response = ui
+                                                                .allocate_ui_with_layout(
+                                                                    title_size,
+                                                                    egui::Layout::left_to_right(egui::Align::Center),
+                                                                    |ui| ui.add(egui::Label::new(&title).truncate().sense(egui::Sense::click())),
+                                                                )
+                                                                .inner;
+                                                            house::target(ui.ctx(), &format!("kanban:card:{index}:{card_index}"), response.rect);
+                                                            if writable && response.double_clicked() {
+                                                                self.renaming = Some(Renaming::new(board, position));
                                                             }
-                                                            let expand = house::icon_button(ui, "expand_more", "Expand card", false);
-                                                            if target(ui, &format!("kanban:expand:{index}:{card_index}"), expand) {
-                                                                self.editor = Some((index, Some(card_index), index, card.clone()));
-                                                                self.editor_base = Some(card.clone());
+                                                        }
+                                                        let expand = house::icon_button(ui, "expand_more", "Expand card", false);
+                                                        if target(ui, &format!("kanban:expand:{index}:{card_index}"), expand) {
+                                                            self.editor = Some((index, Some(card_index), index, card.clone()));
+                                                            self.editor_base = Some(card.clone());
+                                                        }
+                                                    });
+                                                    if !card.description.trim().is_empty() {
+                                                        // The note as plain lines, no Markdown marks (card 171): cached per text.
+                                                        let (face, more) = starbase_design::rich_note::face_lines(ui.ctx(), &card.description, 2);
+                                                        let mut preview = egui::text::LayoutJob::simple(
+                                                            face,
+                                                            egui::TextStyle::Body.resolve(ui.style()),
+                                                            theme::text_dim(),
+                                                            ui.available_width(),
+                                                        );
+                                                        preview.wrap.max_rows = 2;
+                                                        let galley = ui.fonts_mut(|fonts| fonts.layout_job(preview));
+                                                        let elided = galley.elided || more;
+                                                        let response = ui.label(galley);
+                                                        let kind = if elided { "description-elided" } else { "description" };
+                                                        house::target(ui.ctx(), &format!("kanban:{kind}:{index}:{card_index}"), response.rect);
+                                                    }
+                                                    if !card.label.is_empty() || !card.due.is_empty() || !card.checklist.is_empty() {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.spacing_mut().item_spacing =
+                                                                vec2(starbase_design::current::space::S, starbase_design::current::space::XS);
+                                                            let look = theme::look();
+                                                            let at = |ui: &Ui, part: &str, r: egui::Response| {
+                                                                house::target(ui.ctx(), &format!("kanban:chip-{part}:{index}:{card_index}"), r.rect);
+                                                            };
+                                                            if !card.label.is_empty() {
+                                                                let r = blocks::label_chip(ui, card.label.trim(), None);
+                                                                at(ui, "label", r);
+                                                            }
+                                                            let due = starbase_design::days::due(&card.due, crate::datepicker::today_serial());
+                                                            if let Some(r) = blocks::due_chip(ui, look, due.as_ref()) {
+                                                                at(ui, "due", r);
+                                                            }
+                                                            if !card.checklist.is_empty() {
+                                                                let words = format!(
+                                                                    "{}/{}",
+                                                                    card.checklist.iter().filter(|(done, _)| *done).count(),
+                                                                    card.checklist.len()
+                                                                );
+                                                                let r = blocks::icon_chip(
+                                                                    ui,
+                                                                    look,
+                                                                    blocks::ChipIcon::Check,
+                                                                    &words,
+                                                                    blocks::ChipTone::Plain,
+                                                                )
+                                                                .on_hover_text("Checklist items done");
+                                                                at(ui, "checklist", r);
                                                             }
                                                         });
-                                                        if !card.description.trim().is_empty() {
-                                                            // The note as plain lines, no Markdown marks (card 171): cached per text.
-                                                            let (face, more) = starbase_design::rich_note::face_lines(ui.ctx(), &card.description, 2);
-                                                            let mut preview = egui::text::LayoutJob::simple(
-                                                                face,
-                                                                egui::TextStyle::Body.resolve(ui.style()),
-                                                                theme::text_dim(),
-                                                                ui.available_width(),
-                                                            );
-                                                            preview.wrap.max_rows = 2;
-                                                            let galley = ui.fonts_mut(|fonts| fonts.layout_job(preview));
-                                                            let elided = galley.elided || more;
-                                                            let response = ui.label(galley);
-                                                            let kind = if elided { "description-elided" } else { "description" };
-                                                            house::target(ui.ctx(), &format!("kanban:{kind}:{index}:{card_index}"), response.rect);
-                                                        }
-                                                        if !card.label.is_empty() || !card.due.is_empty() || !card.checklist.is_empty() {
-                                                            ui.horizontal_wrapped(|ui| {
-                                                                ui.spacing_mut().item_spacing =
-                                                                    vec2(starbase_design::current::space::S, starbase_design::current::space::XS);
-                                                                let look = theme::look();
-                                                                let at = |ui: &Ui, part: &str, r: egui::Response| {
-                                                                    house::target(
-                                                                        ui.ctx(),
-                                                                        &format!("kanban:chip-{part}:{index}:{card_index}"),
-                                                                        r.rect,
-                                                                    );
-                                                                };
-                                                                if !card.label.is_empty() {
-                                                                    let r = blocks::label_chip(ui, card.label.trim(), None);
-                                                                    at(ui, "label", r);
-                                                                }
-                                                                let due = starbase_design::days::due(&card.due, crate::datepicker::today_serial());
-                                                                if let Some(r) = blocks::due_chip(ui, look, due.as_ref()) {
-                                                                    at(ui, "due", r);
-                                                                }
-                                                                if !card.checklist.is_empty() {
-                                                                    let words = format!(
-                                                                        "{}/{}",
-                                                                        card.checklist.iter().filter(|(done, _)| *done).count(),
-                                                                        card.checklist.len()
-                                                                    );
-                                                                    let r = blocks::icon_chip(
-                                                                        ui,
-                                                                        look,
-                                                                        blocks::ChipIcon::Check,
-                                                                        &words,
-                                                                        blocks::ChipTone::Plain,
-                                                                    )
-                                                                    .on_hover_text("Checklist items done");
-                                                                    at(ui, "checklist", r);
-                                                                }
-                                                            });
-                                                        }
-                                                    })
-                                                    .response
-                                                    .rect
-                                            })
-                                            .inner;
+                                                    }
+                                                })
+                                                .response
+                                                .rect
+                                        });
                                         let visible = tile.intersect(ui.clip_rect());
                                         house::target(ui.ctx(), &format!("kanban:tile:{index}:{card_index}"), visible);
                                         if pointer.is_some_and(|p| visible.contains(p)) {
@@ -1095,19 +1112,21 @@ impl Kanban {
             });
         });
         if released {
-            if let (Some(source), Some(target)) = (self.dragging.take(), destination) {
-                board.move_card(source, target);
-                self.dirty = true;
+            if let (Some(card), Some(target)) = (self.dragging.take(), destination) {
+                let (moved, why) = kanban_open::drop_card(&card, board, target, unseen);
+                self.dirty |= moved;
+                why.into_iter().for_each(|why| say(&mut self.notice, why));
             }
         } else if !ui.input(|input| input.pointer.primary_down()) {
             self.dragging = None;
         }
-        if let Some(((column, card), title)) = rename {
-            if let Some(title) = title.filter(|title| !title.is_empty()) {
-                board.columns[column].cards[card].title = title;
-                self.dirty = true;
-            }
-            self.renaming = None;
+        if let Some(keep) = rename
+            && let Some(renaming) = self.renaming.take()
+            && keep
+        {
+            let (changed, why) = renaming.finish(board);
+            self.dirty |= changed;
+            why.into_iter().for_each(|why| say(&mut self.notice, why));
         }
     }
 
@@ -1418,11 +1437,9 @@ impl Kanban {
     }
 
     fn column_ui(&mut self, ctx: &egui::Context) {
-        let (Some(board), Some(ColumnEditor { index, name, limit, colour })) = (&mut self.board, &mut self.column) else { return };
+        let (Some(board), Some(window)) = (&mut self.board, &mut self.column) else { return };
         let mut close = false;
-        let mut save = false;
-        let mut remove = false;
-        let mut shift = None;
+        let mut act = None;
         let has_remote = self.remote.is_some();
         let mut reload = false;
         house::dialog(ctx, "kanban_column", 360.0, "Column", Some(&mut close), |ui| {
@@ -1435,67 +1452,54 @@ impl Kanban {
                 ui.separator();
             }
             ui.label("Name");
-            house::text_box(ui, "kanban:column-name", name, "");
+            house::text_box(ui, "kanban:column-name", &mut window.name, "");
             ui.horizontal(|ui| {
                 ui.label("Work in progress limit");
-                ui.add(egui::DragValue::new(limit).range(0..=999));
+                ui.add(egui::DragValue::new(&mut window.limit).range(0..=999));
             });
             house::note(ui, "Use 0 for no limit.");
             ui.label("Column colour");
             ui.horizontal_wrapped(|ui| {
-                let default = ui.selectable_label(colour.is_none(), "Default");
+                let default = ui.selectable_label(window.colour.is_none(), "Default");
                 if target(ui, "kanban:colour:default", default) {
-                    *colour = None;
+                    window.colour = None;
                 }
                 for (label, rgb) in COLUMN_COLOURS {
                     let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                    let choice = ui.add(egui::Button::new(RichText::new("●").color(fill)).selected(*colour == Some(rgb))).on_hover_text(label);
+                    let choice = ui.add(egui::Button::new(RichText::new("●").color(fill)).selected(window.colour == Some(rgb))).on_hover_text(label);
                     if target(ui, &format!("kanban:colour:{label}"), choice) {
-                        *colour = Some(rgb);
+                        window.colour = Some(rgb);
                     }
                 }
             });
-            if let Some(i) = *index {
+            if let Some(i) = window.index() {
                 ui.horizontal(|ui| {
                     if ui.add_enabled(i > 0, house::quiet("Move left")).clicked() {
-                        shift = Some(i - 1);
+                        act = Some(ColumnAct::MoveTo(i - 1));
                     }
                     if ui.add_enabled(i + 1 < board.columns.len(), house::quiet("Move right")).clicked() {
-                        shift = Some(i + 1);
+                        act = Some(ColumnAct::MoveTo(i + 1));
                     }
-                    remove =
-                        ui.add_enabled(board.columns.len() > 1 && board.columns[i].cards.is_empty(), house::quiet("Remove empty column")).clicked();
+                    if ui.add_enabled(window.may_remove(board), house::quiet("Remove empty column")).clicked() {
+                        act = Some(ColumnAct::Remove);
+                    }
                 });
             }
             ui.add_space(house::M);
-            let hits = blocks::dialog_footer(ui, theme::look(), &["Apply column"], !name.trim().is_empty());
+            let hits = blocks::dialog_footer(ui, theme::look(), &["Apply column"], !window.name.trim().is_empty());
             house::target(ui.ctx(), "kanban:column-apply", hits[0].rect);
-            save = hits[0].clicked();
+            if hits[0].clicked() {
+                act = Some(ColumnAct::Apply);
+            }
         });
         if reload {
             self.reload_remote();
             return;
         }
-        if save {
-            let limit = (*limit != 0).then_some(*limit);
-            if let Some(i) = *index {
-                board.columns[i].name = name.trim().into();
-                board.columns[i].limit = limit;
-                board.columns[i].colour = *colour;
-            } else {
-                board.columns.push(Column { name: name.trim().into(), limit, colour: *colour, cards: Vec::new() });
-            }
+        if let Some(act) = act {
+            self.dirty |= window.act(board, act);
         }
-        if let Some(i) = *index {
-            if let Some(target) = shift {
-                board.columns.swap(i, target);
-            }
-            if remove {
-                board.columns.remove(i);
-            }
-        }
-        self.dirty |= save || remove || shift.is_some();
-        if close || save || remove || shift.is_some() || starbase_design::typing::escape_pressed(ctx) {
+        if close || act.is_some() || starbase_design::typing::escape_pressed(ctx) {
             self.column = None;
         }
     }

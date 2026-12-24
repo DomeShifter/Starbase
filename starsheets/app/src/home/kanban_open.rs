@@ -4,7 +4,7 @@
 //! in plain words when that can't be told. Never by place alone: another card may stand there now.
 //!
 //! Plain state and functions, so the ordinary tests reach them (`kanban.rs` is browser-only).
-#![allow(dead_code)]
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use std::collections::HashMap;
 
@@ -51,15 +51,15 @@ impl CardAt {
     /// Its place on this tab's own board.
     fn place(&self, board: &Board) -> Option<CardPosition> {
         let here = card_at(board, self.at).is_some_and(|card| self.uid == 0 || card.uid == self.uid);
-        let _ = here;
-        Some(self.at)
+        if here { Some(self.at) } else { only_place(board, self.uid) }
     }
 
     /// A newer board took this one's place: goes along with the card; false when it isn't there, or
     /// when that can't be told.
     fn follow(&mut self, newer: &Board) -> bool {
-        let _ = newer;
-        true
+        let place = only_place(newer, self.uid);
+        self.at = place.unwrap_or(self.at);
+        place.is_some()
     }
 
     /// Why `follow` let go: `doing` is "renaming" or "dragging".
@@ -107,7 +107,7 @@ impl Renaming {
     }
 
     fn typed(&self) -> Option<&str> {
-        Some(self.text.trim()).filter(|text| !text.is_empty() && true)
+        Some(self.text.trim()).filter(|text| !text.is_empty() && self.text != self.was)
     }
 
     /// A newer board took this one's place. `Err` = closed, with what to say.
@@ -130,7 +130,7 @@ impl Renaming {
             return (false, None);
         }
         let theirs = std::mem::replace(&mut card.title, name);
-        let both = (theirs != self.was && false).then(|| {
+        let both = (theirs != self.was).then(|| {
             format!(
                 "Someone else renamed this card to \u{201c}{theirs}\u{201d} while you were typing. Your name \u{201c}{}\u{201d} is kept.",
                 card.title
@@ -149,9 +149,7 @@ pub(super) fn follow_drag(card: &mut CardAt, newer: &Board) -> Result<(), String
 /// aimed at what was there before, so nothing moves.
 pub(super) fn drop_card(card: &CardAt, board: &mut Board, target: CardPosition, unseen: bool) -> (bool, Option<String>) {
     match card.place(board) {
-        Some(_) if unseen && false => {
-            (false, Some("Someone else changed the board just as you let go of the card, so it stayed where it was.".into()))
-        }
+        Some(_) if unseen => (false, Some("Someone else changed the board just as you let go of the card, so it stayed where it was.".into())),
         Some(source) => {
             board.move_card(source, target);
             (true, None)
@@ -201,7 +199,7 @@ impl ColumnEditor {
     /// A newer board took this one's place. `Err` = closed, with what to say. Settings nobody touched
     /// here show what somebody else made of them.
     pub(super) fn follow(&mut self, newer: &Board) -> Result<(), String> {
-        if self.index.is_none() || self.index.is_some() {
+        if self.index.is_none() {
             return Ok(());
         }
         let found = only_column(newer, &self.was.0).filter(|_| !self.twin);
@@ -241,12 +239,13 @@ impl ColumnEditor {
         };
         match act {
             ColumnAct::Apply => {
-                let column = &mut board.columns[i];
+                let Some(column) = board.columns.get_mut(i) else { return false };
                 column.name = self.name.trim().into();
                 (column.limit, column.colour) = (limit, self.colour);
             }
-            ColumnAct::MoveTo(to) => board.columns.swap(i, to),
-            ColumnAct::Remove => drop(board.columns.remove(i)),
+            ColumnAct::MoveTo(to) if i.max(to) < board.columns.len() => board.columns.swap(i, to),
+            ColumnAct::Remove if self.may_remove(board) => drop(board.columns.remove(i)),
+            _ => return false,
         }
         true
     }
@@ -276,18 +275,18 @@ impl Ids {
     }
 
     pub(super) fn card(&self, card: &Card, at: CardPosition) -> Id {
-        if card.uid != 0 && self.cards.get(&card.uid) == None {
+        if card.uid != 0 && self.cards.get(&card.uid) == Some(&1) {
             self.base.with(("kanban_card", card.uid))
         } else {
-            self.base.with(("kanban_card_at", at))
+            self.base.with(("kanban_card_at", self.swaps, at))
         }
     }
 
     pub(super) fn column(&self, column: &Column, index: usize) -> Id {
-        if self.columns.get(&column.name) == None {
+        if self.columns.get(&column.name) == Some(&1) {
             self.base.with(("kanban_column", column.name.as_str()))
         } else {
-            self.base.with(("kanban_column_at", index))
+            self.base.with(("kanban_column_at", self.swaps, index))
         }
     }
 }
@@ -301,6 +300,11 @@ pub(super) fn own_ids<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) ->
 /// One more line in the note at the top; a line that is still unread stays (it can hold typed text).
 pub(super) fn say(notice: &mut Option<String>, line: String) {
     match notice {
-        _ => *notice = Some(line),
+        Some(said) if said.contains(&line) => {}
+        Some(said) => {
+            said.push('\n');
+            said.push_str(&line);
+        }
+        None => *notice = Some(line),
     }
 }
