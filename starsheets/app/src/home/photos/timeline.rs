@@ -402,7 +402,7 @@ impl super::PhotoMode {
                         let row = Rect::from_min_size(pos2(area.min.x, top), vec2(width, DAY_H));
                         let circle = Rect::from_center_size(pos2(area.min.x + 11.0, row.center().y), vec2(20.0, 20.0));
                         let all = self.pics[g.start..g.end].iter().all(|p| self.alb.selected.contains(&p.id));
-                        let resp = ui.interact(circle.expand(4.0), ui.scope_id().with(("day_tick", *n)), Sense::click());
+                        let resp = ui.interact(circle.expand(4.0), ui.scope_id().with(("day_tick", g.day)), Sense::click());
                         if all || any || ui.rect_contains_pointer(row) {
                             day_tick(ui.painter(), circle, all, resp.hovered());
                         }
@@ -481,6 +481,7 @@ impl super::PhotoMode {
             }
         }
         if let Some(n) = tick {
+            self.cancel_select_all();
             let g = &d.groups[n];
             let ids: Vec<String> = self.pics[g.start..g.end].iter().map(|p| p.id.clone()).collect();
             if ids.iter().all(|id| self.alb.selected.contains(id)) {

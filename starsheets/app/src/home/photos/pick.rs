@@ -289,6 +289,8 @@ impl PhotoMode {
 
     /// A left click on square `i`: the selection logic, or the viewer.
     pub(super) fn clicked(&mut self, i: usize, on_box: bool, shift: bool, ctrl: bool) {
+        // Another choice than the Select all still waiting for the server (card 570).
+        self.cancel_select_all();
         let ids = self.ids();
         if click(&mut self.alb.selected, &mut self.pick.anchor, &ids, i, on_box, shift, ctrl) == Click::Open {
             self.viewer = Some(super::Viewer::new(i, self.pics.len()));
@@ -315,6 +317,11 @@ impl PhotoMode {
     pub(super) fn cancel_select_all(&mut self) {
         self.months.ids_wanted = false;
         self.months.ids_asked = None;
+    }
+
+    /// A Select all waits for the server.
+    pub(super) fn selecting_all(&self) -> bool {
+        self.months.ids_wanted || self.months.ids_asked.is_some()
     }
 
     /// The selected pictures in grid order.

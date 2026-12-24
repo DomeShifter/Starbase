@@ -301,15 +301,41 @@ fn kittest_card570_copy_takes_what_was_ticked_when_it_was_pressed() {
     check(&[C(Key::X), DEL], &["bin p1"], &[]);
 }
 
-/// p1 has the focus after the click that ticked it: Space is one more click on it, an arrow goes to the next.
+/// With the focus on p1 Space is one more click on it, and an arrow takes the focus to the next picture.
 #[test]
 fn kittest_card570_space_and_arrows_keep_their_place() {
-    check(&[DEL, K(Key::Space)], &["bin p1"], &[]);
-    check(&[K(Key::Space), DEL], &[], &[]);
-    check(&[K(Key::ArrowRight), DEL], &["bin p1"], &[]);
-    check(&[DEL, K(Key::ArrowRight)], &["bin p1"], &[]);
-    check(&[K(Key::ArrowRight), K(Key::Space), DEL], &["bin p1", "bin p2"], &[]);
-    check(&[K(Key::Space), K(Key::ArrowRight), DEL], &[], &[]);
+    let (space, right) = (K(Key::Space), K(Key::ArrowRight));
+    for (all, asked, ticked) in [
+        (&[DEL, space][..], &["bin p1"][..], &[][..]),
+        (&[space, DEL], &[], &[]),
+        (&[space, CTRL_A, DEL], &["bin p1", "bin p2", "bin p3", "bin p4"], &[]),
+        (&[CTRL_A, space], &[], &["p2", "p3", "p4"]),
+        (&[right, DEL], &["bin p1"], &[]),
+        (&[DEL, right], &["bin p1"], &[]),
+        (&[right, space], &[], &["p1", "p2"]),
+        (&[right, space, DEL], &["bin p1", "bin p2"], &[]),
+        (&[space, right, DEL], &[], &[]),
+    ] {
+        for one_frame in [false, true] {
+            alone(move || {
+                let mut t = grid(Tab::Favourites);
+                let e = t.events(Tick("p1"));
+                t.send_together(e);
+                let id = t.d.h.ctx.interaction_snapshot(|s| s.clicked).expect("p1 was clicked");
+                t.rest();
+                t.d.h.ctx.memory_mut(|m| m.request_focus(id));
+                t.d.frames(2);
+                assert_eq!((t.ticked(), t.d.h.ctx.memory(|m| m.focused())), (vec!["p1".to_string()], Some(id)), "the start");
+                t.press(all, one_frame);
+                let what = format!("{all:?}, one frame: {one_frame}");
+                assert_eq!(
+                    (t.asked(), t.ticked()),
+                    (asked.iter().map(|s| s.to_string()).collect(), ticked.iter().map(|s| s.to_string()).collect()),
+                    "{what}"
+                );
+            });
+        }
+    }
 }
 
 #[test]

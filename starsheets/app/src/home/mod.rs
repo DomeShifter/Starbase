@@ -51,6 +51,8 @@ mod filepreview;
 mod filters;
 mod folder_upload;
 mod folderwatch;
+#[cfg(test)]
+mod grid_order_tests;
 mod header;
 mod history;
 #[cfg(test)]
@@ -77,8 +79,6 @@ mod listing_tests;
 mod musicbar;
 mod newfile;
 mod notes;
-#[cfg(test)]
-mod grid_order_tests;
 #[cfg(test)]
 mod page_keys_tests;
 mod photo_edit;
@@ -2616,6 +2616,10 @@ impl Home {
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        // Card 570: the photo grid's keys pressed before this frame's click act before it, on the page as it was.
+        if self.photo_folder().is_some() && self.photos.keys_first(&ctx, &self.store) {
+            self.photo_outs(&ctx);
+        }
         self.commands_ui(&ctx);
         self.new_popup_ui(&ctx);
         self.new_drive_ui(&ctx);
