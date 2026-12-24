@@ -64,7 +64,7 @@ fn the_card_with_times_pictured_light_and_dark() {
         ctx.set_fonts(defs);
         crate::theme::install(&ctx);
         crate::theme::sync_dark(&ctx, dark);
-        let shot = starbase_design::shot::render(&ctx, vec2(700.0, 420.0), 4, |ui| comments.ui(&mut a, ui));
+        let shot = starbase_design::shot::render(&ctx, vec2(700.0, 420.0), 4, |ui| comments.ui(&mut a, ui, false));
         crate::theme::sync_dark(&ctx, false);
         let first = &shot.rgba[..4];
         assert!(shot.rgba.chunks(4).filter(|p| *p != first).count() > 2000, "dark={dark}: blank picture");
