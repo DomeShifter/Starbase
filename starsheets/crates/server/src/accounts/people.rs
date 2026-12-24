@@ -226,16 +226,8 @@ pub(crate) async fn route(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
-                    // Shared drives first (card 303 D13): the name is retired before anything else, so a
-                    // retired.json that can't be written stops the removal with the account still there.
-                    crate::drives::retire_name(&app.store, &who).map_err(|e| e.to_string())?;
-                    // Their notebooks come to the server owner first; if that can't finish, the account stays.
-                    // Card 303 1b: a later step that fails says the drive memberships are already gone.
-                    let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
-                    spaces::notes_to_owner(&app.store, &who).map_err(|e| after(e.to_string()))?;
-                    auth::remove(&app.store, &who).map_err(after)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
-                    let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
+                    let moved = spaces::remove_account(&app.store, &who)?;
                     app.rooms.recheck_access();
                     app.rooms.reread_imports();
                     if let Some(to) = &moved {
@@ -246,7 +238,7 @@ pub(crate) async fn route(
                     // A password set by the owner removes the person's single sign-on link: they
                     // link again themselves if they want it.
                     let u = auth::update_hashed(&app.store, &field(&json, "username"), None, None, hash)?;
-                    auth::drop_links(&app.store, &u.username)?;
+                    auth::sign_out_after_password(&app.store, &u.username, false)?;
                     Ok(u.json())
                 } else {
                     let hash = hash.unwrap_or_default();

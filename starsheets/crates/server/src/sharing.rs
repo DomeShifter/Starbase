@@ -8,14 +8,14 @@
 //! The server's owner (the first account, who runs the server) can open and manage everything.
 //! With sign-in off everyone may do everything, as before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use crate::auth::{self, User};
-use crate::store::{Store, now};
+use crate::store::{Store, now, whole_change::twice};
 
 static ACCESS_GEN: LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> = LazyLock::new(Default::default);
 
@@ -244,7 +244,8 @@ pub fn set(store: &Store, item: Item, share: &Share) -> std::io::Result<()> {
 /// Takes `username` off every file and folder share (their account was removed), so a new
 /// account with the same name gets nothing of theirs.
 pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
-    let mut all = load(store);
+    // Card 514: unreadable is an error, never "nothing to end".
+    let mut all = store.try_load_json(&path(store))?;
     let mut changed = false;
     for group in ["files", "folders", "notebooks"] {
         let Some(Value::Object(items)) = all.get_mut(group) else { continue };
@@ -319,7 +320,7 @@ pub fn forget_notebooks(store: &Store, owner: &str, ids: &[String]) -> std::io::
 /// re-keyed when the notebook got a new id, `moved` old -> new); `to` is never listed as a sharer;
 /// a record for a notebook that wasn't handed over is dropped. Nobody else gains or loses access.
 pub fn hand_over_notebooks(store: &Store, from: &str, to: &str, moved: &HashMap<String, String>) -> std::io::Result<()> {
-    let mut all = load(store);
+    let mut all = store.try_load_json(&path(store))?;
     let Some(Value::Object(group)) = all.get_mut("notebooks") else { return Ok(()) };
     let mine: Vec<String> = group.iter().filter(|(_, r)| r.get("owner").and_then(Value::as_str) == Some(from)).map(|(id, _)| id.clone()).collect();
     for id in mine {
@@ -340,9 +341,16 @@ pub fn hand_over_notebooks(store: &Store, from: &str, to: &str, moved: &HashMap<
 /// owner), so nothing reaches it through an old share again.
 pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
     let (files, folders) = ids_within(store, root);
-    let mut all = load(store);
+    // Card 514: ids or shares that could not be read are an error, never "nothing to end".
+    store.records_read()?;
+    forget_ids(store, &files, &folders)
+}
+
+/// [`forget_within`] for these files and folders.
+fn forget_ids(store: &Store, files: &HashSet<String>, folders: &HashSet<String>) -> std::io::Result<()> {
+    let mut all = store.try_load_json(&path(store))?;
     let mut changed = false;
-    for (group, ids) in [("files", &files), ("folders", &folders)] {
+    for (group, ids) in [("files", files), ("folders", folders)] {
         let Some(Value::Object(items)) = all.get_mut(group) else { continue };
         let before = items.len();
         items.retain(|id, _| !ids.contains(id));
@@ -583,6 +591,7 @@ impl Access {
         }
         // Read before the build: every id noted up to here is already in the id list it reads.
         let seen = new_ids(&store.root, key.4, usize::MAX).map_or(0, |(len, _)| len);
+        let failed = crate::store::failed_reads::count();
         let mut built = Self::build(store, auth, user, open);
         built.ids_seen = seen;
         let acc = Arc::new(built);
@@ -594,7 +603,8 @@ impl Access {
         if cache.keys().filter(|k| k.0 == store.root).count() >= MAX {
             cache.retain(|k, _| k.0 != store.root);
         }
-        if key.4 == now {
+        // Card 514: a view built while a read failed may lack files or rules: used once, not kept.
+        if key.4 == now && failed == crate::store::failed_reads::count() {
             cache.insert(key, (Instant::now(), acc.clone()));
         }
         acc
@@ -1502,11 +1512,31 @@ pub fn no_file_id(store: &Store, file: &str) -> String {
 /// lose access"). Out of a drive it ends any left over from a crashed earlier landing. Idempotent:
 /// nothing to end changes nothing, so a redo after a crash is safe.
 pub fn after_move_landed(store: &Store, from: &str, to: &str) -> std::io::Result<()> {
-    if crate::store::space_of(from) == crate::store::space_of(to) || !(in_a_drive(store, to) || in_a_drive(store, from)) {
+    if crosses_a_drive(store, from, to) { end_all_within(store, to) } else { Ok(()) }
+}
+
+fn crosses_a_drive(store: &Store, from: &str, to: &str) -> bool {
+    crate::store::space_of(from) != crate::store::space_of(to) && (in_a_drive(store, to) || in_a_drive(store, from))
+}
+
+/// Every share and public link of what is at or under `root` ends. One that can't doesn't stop the
+/// other (card 514): both are tried, twice at most, and the first error is returned.
+pub fn end_all_within(store: &Store, root: &str) -> std::io::Result<()> {
+    let shares = twice(|| forget_within(store, root));
+    let links = twice(|| crate::publiclink::forget_within(store, root));
+    shares.and(links)
+}
+
+/// [`after_move_landed`] for many files, each (id, from, to): in one go and by id, so no failed
+/// look at one of them leaves the others shared (card 514).
+pub fn after_files_landed(store: &Store, landed: &[(String, String, String)]) -> std::io::Result<()> {
+    let ids: HashSet<String> = landed.iter().filter(|(_, from, to)| crosses_a_drive(store, from, to)).map(|(id, ..)| id.clone()).collect();
+    if ids.is_empty() {
         return Ok(());
     }
-    forget_within(store, to)?;
-    crate::publiclink::forget_within(store, to)
+    let shares = twice(|| forget_ids(store, &ids, &HashSet::new()));
+    let links = twice(|| crate::publiclink::forget_files(store, &ids));
+    shares.and(links)
 }
 
 /// Card 356: the answer (404) for a folder someone can't see, the same as for one that doesn't exist.

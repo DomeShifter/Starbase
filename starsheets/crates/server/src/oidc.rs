@@ -648,8 +648,10 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
         && !in_group(&who.groups, g)
     {
         // Taken out of the allowed group: their sessions made through single sign-on end now.
-        if let Some(u) = auth::linked(store, &who.issuer, &who.subject) {
-            auth::end_sso_sessions(store, &u.username);
+        if let Some(u) = auth::linked(store, &who.issuer, &who.subject)
+            && let Err(e) = auth::end_sso_sessions(store, &u.username)
+        {
+            eprintln!("{:?} left the allowed group; their sign-ins could not be ended: {e}", u.username);
         }
         return Err("not-allowed");
     }
@@ -684,11 +686,11 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
     let user = auth::set_owner_by_group(store, &user.username, owner_member).map_err(|_| "failed")?;
     // Left the owner group: their other sessions end too (this sign-in makes a new one).
     if was_owner && !user.owner {
-        auth::end_all_sessions(store, &user.username);
+        auth::end_all_sessions(store, &user.username).map_err(|_| "failed")?;
     }
     Ok(user)
 }
 
 #[cfg(test)]
 #[path = "oidc_tests.rs"]
-mod tests;
+pub(crate) mod tests;
