@@ -143,8 +143,10 @@ def main():
         # ada, the server's owner, on bob's addresses: the list, a picture, and the page itself.
         top = "+" + drives["bob"]
         url = f"/api/photos?folder={quote(top, safe='')}&sub=1"
-        seen = req(bob, "get", url).json()["photos"]
-        control(len(seen) == 12, "the address gives bob 12 pictures", len(seen))
+        r = req(bob, "get", url, want=None)  # before card 585: 403, the red line
+        seen = r.json().get("photos") or []
+        if not check(r.status == 200 and len(seen) == 12, "the drive's address gives bob its 12 pictures", (r.status, r.text()[:200])):
+            print(f"{len(FAILS)} FAILED (the rest needs what bob may see)", flush=True); sys.exit(1)
         r = req(ada, "get", url, want=None); fake = req(ada, "get", "/api/photos?folder=%2Babcdef012345&sub=1", want=None)
         check(r.status == 403 and r.text() == fake.text() and "drive0" not in r.text(), "ada gets nothing on the drive's address, as for a made-up one", (r.status, r.text()[:200]))
         pic = f"/api/photos/thumb/{seen[0]['id']}/1024?v={seen[0]['v']}"

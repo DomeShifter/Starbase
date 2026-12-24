@@ -1523,16 +1523,17 @@ impl Photos {
         Self::library_ok(&self.libraries(), path)
     }
 
-    /// The pictures not read yet: (waiting to be read, hidden). Hidden ones sit outside every
-    /// folder Photos is on for, or outside every account's library (a folder taken out of
-    /// Settings > Photos after the scan found its pictures but before they were read, card 221).
-    /// The workers skip them on purpose; they are read when their folder is added back (the scan
-    /// queues every picture still not read). Counting them as waiting looked like a stuck queue.
+    /// [`Self::not_read_of`] every picture.
+    #[cfg(test)]
     pub fn not_read(&self) -> (u64, u64) {
         self.not_read_of(|_| true)
     }
 
-    /// [`Self::not_read`] of the pictures `which` says yes to.
+    /// The pictures `which` says yes to and not read yet: (waiting to be read, hidden). Hidden ones sit outside every
+    /// folder Photos is on for, or outside every account's library (a folder taken out of
+    /// Settings > Photos after the scan found its pictures but before they were read, card 221).
+    /// The workers skip them on purpose; they are read when their folder is added back (the scan
+    /// queues every picture still not read). Counting them as waiting looked like a stuck queue.
     fn not_read_of(&self, which: impl Fn(&str) -> bool) -> (u64, u64) {
         let mut paths = self.db().pending().unwrap_or_default();
         paths.retain(|p| which(p));
