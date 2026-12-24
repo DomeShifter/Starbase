@@ -109,6 +109,10 @@ impl Tool {
 /// The setting the open tool is remembered in (per person, like the panel's width).
 pub(super) const TOOL_SETTING: &str = "photo_edit_tool";
 
+/// The room inside a button of the panel's head, left and right of its icon and word.
+const HEAD_PAD: f32 = house::S;
+pub(super) static VARIANT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 impl Editor {
     /// What `tool` has changed, one entry each, for the rail's dot and its hover list.
     pub(super) fn changes(&self, tool: Tool) -> Vec<String> {
@@ -246,13 +250,63 @@ impl Editor {
         }
     }
 
-    /// The panel beside the rail: the open tool's title with its Reset, then its controls.
+    /// The panel's head (card 544): Undo and Redo at the left, Compare at the right, over a line
+    /// across the panel. It belongs to every tool, so it stands above the open tool's title and
+    /// outside the scrolling part. Icons and word stand on the edges of the controls under them;
+    /// a button's hover or lit shape reaches [`HEAD_PAD`] past that edge.
+    fn head_ui(&mut self, ui: &mut Ui) {
+        let inner = ui.max_rect();
+        let panel = inner.expand(house::L);
+        let row = Rect::from_min_max(
+            pos2(inner.left(), panel.top() + house::S),
+            pos2(inner.right() - house::SCROLL_ROOM, panel.top() + house::S + house::BUTTON_HEIGHT),
+        );
+        let line = row.bottom() + house::S;
+        ui.painter().hline(panel.x_range(), line, Stroke::new(1.0, theme::divider()));
+        let tile = VARIANT.load(std::sync::atomic::Ordering::Relaxed) == 1;
+        let third = (row.width() - 2.0 * house::S) / 3.0;
+        let high = vec2(if tile { third } else { house::BUTTON_HEIGHT }, house::BUTTON_HEIGHT);
+        let area = if tile { row } else { row.expand2(vec2(HEAD_PAD, 0.0)) };
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
+        r.spacing_mut().button_padding.x = HEAD_PAD;
+        r.spacing_mut().item_spacing.x = if tile { house::S } else { house::XS };
+        let quiet = |icon, word, on| {
+            let b = house::quiet_with(Some(icon), word, on).min_size(high);
+            if tile && !on { b.frame_when_inactive(true).fill(theme::menu_hover()) } else { b }
+        };
+        for (icon, tip, on, name) in [("undo", "Undo (Ctrl+Z)", self.can_undo(), "undo"), ("redo", "Redo (Ctrl+Shift+Z)", self.can_redo(), "redo")] {
+            let b = r.add_enabled(on, quiet(icon, "", false));
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
+            house::target(r.ctx(), &format!("photo_edit:{name}"), b.rect);
+            if b.on_hover_text(tip).clicked() {
+                if name == "undo" { self.do_undo() } else { self.do_redo() }
+            }
+        }
+        // Compare: a click keeps the original on screen until the next click; holding the
+        // button (or \\) shows it only while held (James, 4 Dec).
+        let layout = if tile { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) };
+        let cmp = r
+            .with_layout(layout, |ui| ui.add(quiet("visibility", "Compare", self.comparing).sense(Sense::click_and_drag())))
+            .inner
+            .on_hover_text("Click to see the original, click again to go back; or hold (\\)");
+        self.compare_button = cmp.is_pointer_button_down_on();
+        if cmp.clicked() {
+            self.compare_on = !self.compare_on;
+        }
+        house::target(ui.ctx(), "photo_edit:compare", cmp.rect);
+        house::target(ui.ctx(), "photo_edit:head", Rect::from_min_max(panel.left_top(), pos2(panel.right(), line)));
+        // The open tool starts as far under the line as the row stands above it.
+        ui.add_space(line + house::S - inner.top());
+    }
+
+    /// The panel beside the rail: its head, the open tool's title with its Reset, then its controls.
     pub(super) fn panel_ui(&mut self, ui: &mut Ui, area: Rect) {
         let look = starbase_design::ui::Look::DARK;
         let mut open = true;
         let tool = self.tab;
         let sp = starbase_design::ui::side_panel(ui, &look, PANEL_ID, "", area, &mut open, |ui| {
             house::form_style(ui);
+            self.head_ui(ui);
             let mut reset = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tool.title()).size(house::TITLE).color(theme::text()));

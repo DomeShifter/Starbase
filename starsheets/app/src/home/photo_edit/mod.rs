@@ -11,13 +11,14 @@
 //!   rendered at most once a frame and only when the edits change; while a slider is dragged and
 //!   a render takes longer than a frame, a half-size one stands in until the mouse is let go. The
 //!   texture is replaced in place ([`egui::TextureHandle::set`]), never uploaded every frame.
-//! - Its own undo history (Ctrl+Z, Ctrl+Shift+Z); hold \ (or the Compare button) to see the
+//! - Its own undo history (Ctrl+Z, Ctrl+Shift+Z); hold \ (or the panel's Compare button) to see the
 //!   original. While it is open, every key is the editor's: nothing reaches the viewer or the
 //!   Drive behind it.
-//! - One top bar holds every action (card 95, PR 2): ✕ (Esc) on the left with the title and an
-//!   "Unsaved" dot; Undo, Redo and Compare in the middle; Save copy (Ctrl+Shift+S) and Save
-//!   (Ctrl+S, the one filled button) on the right. Results and errors show in a one-line strip
-//!   under it. There is no bottom bar.
+//! - The top bar is about the picture as a whole (card 95, PR 2): ✕ (Esc), the title and the name
+//!   on the left; an "Unsaved" dot, Save copy (Ctrl+Shift+S), Save (Ctrl+S, the one filled button)
+//!   and ⋮ on the right. Results and errors show in a one-line strip under it. No bottom bar.
+//! - Undo, Redo and Compare are the first row of the editing panel (card 544), above the open
+//!   tool. The row never scrolls, and is there for every tool, Crop and 100 % included.
 
 use std::sync::{Arc, Mutex};
 
@@ -990,8 +991,7 @@ impl Editor {
         self.outcome.take().unwrap_or(Outcome::Open)
     }
 
-    /// The top bar: ✕, title, "Unsaved" on the left; Undo, Redo, Compare in the middle; ⋮, Save copy
-    /// and Save on the right.
+    /// The top bar: ✕, title and name on the left; "Unsaved", Save copy, Save and ⋮ on the right.
     fn top_ui(&mut self, ui: &mut Ui, top: Rect, ctx: &egui::Context, store: &Backend) {
         ui.painter().rect_filled(top, 0, theme::page());
         ui.painter().hline(top.x_range(), top.bottom(), Stroke::new(1.0, theme::divider()));
@@ -1009,36 +1009,8 @@ impl Editor {
         let name = bar.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::text_dim())).truncate());
         house::target(bar.ctx(), "photo_edit:title", name.rect);
 
-        // The middle group, centred on the stage (the picture), as in the mockup.
-        let mid_w = 2.0 * house::BUTTON_HEIGHT + 140.0;
-        let cx = ((top.left() + top.right() - starbase_design::ui::side_width(ctx, PANEL_ID, top.width())) / 2.0)
-            .max(name.rect.right() + mid_w / 2.0 + house::M);
-        let mid = Rect::from_center_size(pos2(cx, top.center().y), vec2(mid_w, top.height()));
-        let mut m = ui.new_child(egui::UiBuilder::new().max_rect(mid).layout(Layout::left_to_right(Align::Center)));
-        house::form_style(&mut m);
-        let undo = bar_icon(&mut m, "undo", "Undo (Ctrl+Z)", self.can_undo());
-        house::target(m.ctx(), "photo_edit:undo", undo.rect);
-        if undo.clicked() {
-            self.do_undo();
-        }
-        let redo = bar_icon(&mut m, "redo", "Redo (Ctrl+Shift+Z)", self.can_redo());
-        house::target(m.ctx(), "photo_edit:redo", redo.rect);
-        if redo.clicked() {
-            self.do_redo();
-        }
-        m.add_space(house::S);
-        // Compare: a click keeps the original on screen until the next click; holding the
-        // button (or \\) shows it only while held (James, 4 Dec).
-        let cmp = m
-            .add(house::quiet_with(Some("visibility"), "Compare", self.comparing).sense(Sense::click_and_drag()))
-            .on_hover_text("Click to see the original, click again to go back; or hold (\\)");
-        self.compare_button = cmp.is_pointer_button_down_on();
-        if cmp.clicked() {
-            self.compare_on = !self.compare_on;
-        }
-        house::target(m.ctx(), "photo_edit:compare", cmp.rect);
-
-        let right = Rect::from_min_max(pos2(mid.right(), inner.top()), inner.max);
+        // Right of the name: Undo, Redo and Compare are the editing panel's (card 544).
+        let right = Rect::from_min_max(pos2(name.rect.right() + house::M, inner.top()), inner.max);
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
         house::form_style(&mut r);
         r.spacing_mut().item_spacing.x = house::S;
@@ -1352,7 +1324,7 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (defaul
     (r.changed(), r.rect)
 }
 
-/// An icon button of the top bar (the shared one), greyed when not `enabled`, named by its tip.
+/// An icon button of the top bar and its strip (the shared one), greyed when not `enabled`, named by its tip.
 fn bar_icon(ui: &mut Ui, icon: &str, tip: &str, enabled: bool) -> egui::Response {
     let r = ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, icon, tip, false)).inner;
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
@@ -1533,7 +1505,7 @@ impl Editor {
                 "keys": { "rotate": "R", "flip": "H", "nudge": "arrows", "bigNudge": "Shift+arrows" },
                 "nudgeStep": NUDGE,
             },
-            // Card 95 PR 2: every action is in the top bar; these say what it shows.
+            // Card 95 PR 2: what the top bar shows (Undo, Redo and Compare are in the panel's head).
             "bar": {
                 "bottomBar": false,
                 "unsavedDot": self.unsaved(),
@@ -1594,6 +1566,7 @@ impl Editor {
                 let (Some(x), Some(y)) = (f("x"), f("y")) else { return Err("x and y (0..1 on the picture) needed".into()) };
                 self.pick_at(x, y).ok_or("no picture yet")?;
             }
+            "variant" => tools::VARIANT.store(params.get("v").and_then(Json::as_u64).unwrap_or(0) as u8, std::sync::atomic::Ordering::Relaxed),
             "undo" => self.do_undo(),
             "redo" => self.do_redo(),
             "reset" => self.reset(),

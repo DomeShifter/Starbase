@@ -689,7 +689,7 @@ fn crop_maths() {
 }
 
 #[test]
-fn every_action_is_in_the_top_bar_with_its_keys() {
+fn the_top_bar_and_the_panel_head_hold_every_action_with_its_keys() {
     let mut h = harness(reply(true, &[]));
     // The copy question's Size drop-down draws "\u{25BE}", which the app's own fonts have but the
     // test harness's default fonts don't.
@@ -703,9 +703,9 @@ fn every_action_is_in_the_top_bar_with_its_keys() {
     }
     assert!(h.query_by_label_contains("Unsaved").is_none(), "nothing changed yet");
     assert_eq!(h.state().ed.test_state()["bar"]["unsavedDot"], false);
-    // Every button sits in the top bar.
+    // Saving sits in the top bar (Undo, Redo and Compare: see the panel head's own tests).
     let bar_bottom = h.get_by_label("Close (Esc)").rect().max.y + 16.0;
-    for l in ["Undo (Ctrl+Z)", "Compare", "Save copy", "Save"] {
+    for l in ["Save copy", "Save"] {
         assert!(h.get_by_label(l).rect().max.y <= bar_bottom, "{l} is in the top bar");
     }
     // Save is right of Save copy, at the right edge.
@@ -715,10 +715,10 @@ fn every_action_is_in_the_top_bar_with_its_keys() {
     h.get_by_label_contains("Unsaved");
     h.get_by_label("Undo (Ctrl+Z)").click();
     h.run();
-    assert_eq!(h.state().ed.edits.tint, 0, "the top bar's Undo");
+    assert_eq!(h.state().ed.edits.tint, 0, "the panel's Undo");
     h.get_by_label("Redo (Ctrl+Shift+Z)").click();
     h.run();
-    assert_eq!(h.state().ed.edits.tint, 10, "the top bar's Redo");
+    assert_eq!(h.state().ed.edits.tint, 10, "the panel's Redo");
     // Ctrl+Shift+S: the copy's options; Esc puts the question away.
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
     h.run();
@@ -850,4 +850,123 @@ fn the_zoom_switch_and_header_sizes() {
     let jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 17, 8, 0x0F, 0xA0, 0x17, 0x70, 3, 0, 0, 0];
     assert_eq!(super::zoom::header_dims(&jpg), Some((6000, 4000)));
     assert_eq!(super::zoom::header_dims(b"GIF89a"), None);
+}
+
+/// Undo, Redo and Compare as they lie on the screen.
+fn head(h: &Harness<'static, St>) -> [Rect; 3] {
+    ["Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z)", "Compare"].map(|l| h.get_by_label(l).rect())
+}
+
+/// Where the panel is drawn: right of the picture, left of the tool rail, under the top bar.
+fn panel_rect(h: &Harness<'static, St>) -> Rect {
+    let screen = h.ctx.content_rect();
+    let rail = starbase_design::ui::tool_rail_width(screen.width());
+    let w = starbase_design::ui::side_width(&h.ctx, PANEL_ID, screen.width() - rail);
+    Rect::from_min_max(pos2(screen.right() - rail - w, screen.top() + TOP), pos2(screen.right() - rail, screen.bottom()))
+}
+
+#[test]
+fn undo_redo_and_compare_are_the_panels_first_row_for_every_tool_and_work_there() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    let panel = panel_rect(&h);
+    let at = head(&h);
+    for tool in Tool::ALL {
+        h.state_mut().ed.tab = tool;
+        h.run();
+        for (r, l) in head(&h).iter().zip(["Undo", "Redo", "Compare"]) {
+            assert!(panel.contains_rect(*r), "{l} is inside the panel ({tool:?}): {r:?} in {panel:?}");
+            assert!((r.center().y - at[0].center().y).abs() < 0.5, "{l} is on the one row");
+            assert_eq!(r.height(), house::BUTTON_HEIGHT, "{l} is as high as the panel's other rows");
+        }
+        assert_eq!(head(&h), at, "the row doesn't move with the tool ({tool:?})");
+        // Above the open tool: its Reset is on the title row.
+        assert!(h.get_by_label(tool.reset_label()).rect().top() >= at[0].bottom() + house::S, "above the tool's title ({tool:?})");
+        assert!(at[2].left() > at[1].right() && at[1].left() >= at[0].right(), "Undo, Redo, Compare from left to right");
+    }
+    // 100 %: the panel stays, and so does the row.
+    h.state_mut().ed.tab = Tool::Light;
+    h.state().fake.hold_raw.set(true);
+    h.get_by_label("100 %").click();
+    h.run();
+    assert_eq!((h.state().ed.test_state()["zoom"].as_str(), head(&h)), (Some("100"), at), "there at 100 % too");
+    h.get_by_label("Fit").click();
+    h.run();
+    // Greyed with nothing to undo; then a click on each does its work.
+    assert!(h.get_by_label("Undo (Ctrl+Z)").accesskit_node().is_disabled() && h.get_by_label("Redo (Ctrl+Shift+Z)").accesskit_node().is_disabled());
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "tint", "value": 10})).unwrap();
+    h.run();
+    h.get_by_label("Undo (Ctrl+Z)").click();
+    h.run();
+    assert_eq!(h.state().ed.edits.tint, 0, "Undo");
+    h.get_by_label("Redo (Ctrl+Shift+Z)").click();
+    h.run();
+    assert_eq!(h.state().ed.edits.tint, 10, "Redo");
+    // Holding Compare shows the original only while held.
+    press(&mut h, at[2].center(), true);
+    h.run();
+    assert!(h.state().ed.comparing, "held");
+    // Longer than a click, so letting go is not one.
+    for _ in 0..90 {
+        h.step();
+    }
+    press(&mut h, at[2].center(), false);
+    h.run();
+    assert!(!h.state().ed.comparing && !h.state().ed.compare_on, "let go");
+}
+
+#[test]
+fn the_panel_head_lines_up_with_the_controls_under_it() {
+    use egui::accesskit::Role;
+    for width in [960.0, 1280.0, 1920.0] {
+        let mut h = harness(reply(true, &[]));
+        h.set_size(vec2(width, 800.0));
+        h.state_mut().ed.tab = Tool::Light;
+        h.run();
+        let slider = h.get_by_role_and_label(Role::Slider, "Contrast").rect();
+        let [undo, _, compare] = head(&h);
+        // The icon and the word stand on the controls' edges; the button's shape reaches out by its padding.
+        assert!((undo.left() + house::S - slider.left()).abs() < 1.0, "left edge at {width}: {undo:?} over {slider:?}");
+        assert!((compare.right() - house::S - slider.right()).abs() < 1.0, "right edge at {width}: {compare:?} over {slider:?}");
+        // As much room above the row as under it (the line is there).
+        let panel = panel_rect(&h);
+        assert_eq!(undo.top() - panel.top(), house::S, "room above");
+        let title = h.get_by_label("Reset Light").rect();
+        assert!(title.top() >= undo.bottom() + 2.0 * house::S - 0.5, "room under, line, room: {undo:?} {title:?}");
+    }
+}
+
+#[test]
+fn the_panel_head_stays_when_the_panel_scrolls() {
+    use egui::accesskit::Role;
+    let mut h = harness(reply(true, &[]));
+    h.set_size(vec2(1280.0, 420.0));
+    h.state_mut().ed.tab = Tool::Light;
+    h.run();
+    assert!(h.state().ed.panel_overflow > 50.0, "this window makes Light scroll: {}", h.state().ed.panel_overflow);
+    let before = (head(&h), h.get_by_role_and_label(Role::Slider, "Contrast").rect());
+    h.event(egui::Event::PointerMoved(before.1.center()));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -200.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    h.run();
+    assert!(h.get_by_role_and_label(Role::Slider, "Contrast").rect().top() < before.1.top() - 20.0, "the sliders scrolled");
+    assert_eq!(head(&h), before.0, "the row stayed");
+    h.get_by_label("Compare").click();
+    h.run();
+    assert!(h.state().ed.compare_on, "and still works");
+}
+
+#[test]
+fn the_top_bar_has_no_undo_redo_or_compare() {
+    let h = harness(reply(true, &[]));
+    for l in ["Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z)", "Compare"] {
+        let all: Vec<Rect> = h.get_all_by_label(l).map(|n| n.rect()).collect();
+        assert_eq!(all.len(), 1, "one {l}");
+        assert!(all[0].top() >= TOP, "{l} is under the top bar: {:?}", all[0]);
+    }
 }
