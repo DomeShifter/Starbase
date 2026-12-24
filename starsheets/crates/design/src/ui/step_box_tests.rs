@@ -3,7 +3,8 @@
 use super::Look;
 use super::step_box::{StepBox, step_box, step_parse, step_text};
 use egui::{Event, Key, Modifiers};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 /// The present value, everything handed over, and the undo asked for.
 #[derive(Default)]
