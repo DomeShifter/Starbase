@@ -289,6 +289,7 @@ fn s546_words_just_typed_are_not_called_kept() {
     let all = |p: &mut Kept, at: f64, typing| p.bar(at, typing, false, 0).unwrap().starts_with("Offline. Your changes are kept in this browser.");
     assert!(all(&mut p, T, false));
     assert!(!all(&mut p, T + 1.0, true), "at once");
+    assert!(!all(&mut p, T + 1990.0, true), "the bar is drawn all along");
     fails(&mut p, &store, "one two", T + 2000.0);
     assert!(!all(&mut p, T + 2000.0, false));
     assert!(!all(&mut p, T + 2900.0, true), "typing goes on: no blink in between");
