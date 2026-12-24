@@ -712,7 +712,6 @@ impl Home {
             sort: icon("sort"),
             list: icon("view_list"),
             grid: icon("grid_view"),
-            more: icon("arrow_drop_down"),
             folder: icon("folder"),
             play: None,
             menus: Vec::new(),

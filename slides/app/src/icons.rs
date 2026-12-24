@@ -33,7 +33,6 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "link",
     "add_comment",
     "comment",
-    "arrow_drop_down",
     "arrow_right",
     "check",
     "more_vert",
