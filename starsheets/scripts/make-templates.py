@@ -48,7 +48,7 @@ def heading(t):
     return para(t, size=28, bold=True, before=240, after=80, colour="1F4E79")
 
 
-# The styles of a new document in Docs (card 499): Roboto 11 for the text and the headings, as
+# The styles of a new document in Docs (card 499): Roboto 12 for the text (the template's own paragraphs keep their 11) and the headings, as
 # `docs_look` in stardocs/app/src/shell.rs gives its own (card 143). Printed by Docs' own writer:
 # the ignored test `print_the_styles` in stardocs/app/src/new_file_tests.rs.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs-styles.xml"), encoding="utf-8") as f:
