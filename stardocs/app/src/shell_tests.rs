@@ -130,6 +130,9 @@ fn mode_box_switches_to_suggesting() {
     assert_eq!(h.state_mut().state()["mode"], "editing");
     h.get(By::new().label_contains("Editing")).click();
     steps(&mut h, 3);
+    // Card 575: the menu is as wide as its words need, not as the window.
+    let row = h.get(By::new().label_contains("Edits become suggestions")).rect();
+    assert!((280.0..340.0).contains(&row.width()), "a menu row is {row:?}");
     click_containing(&mut h, "Edits become suggestions");
     assert!(h.state().app.session.doc.settings.track_changes);
     assert_eq!(h.state_mut().state()["mode"], "suggesting");
