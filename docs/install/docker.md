@@ -260,7 +260,7 @@ shared drives don't come back that way.)
 
 ## Updating
 
-Coming from 0.4.0 or older: first close every open spreadsheet and wait until it says Saved. From 0.5.0
+Coming from 0.4.0 or older: first wait until every open spreadsheet says Saved, then close it. From 0.5.0
 on, Starbase saves open spreadsheets itself when it is stopped.
 
 ```sh
@@ -289,7 +289,15 @@ pages) and set:
   works too). Then the limit on sign-in tries counts each visitor on their own.
 
 The proxy must pass the `Host` name and WebSockets (live editing) through. Caddy does both by itself; nginx needs
-`proxy_set_header Host $host;` and the usual `Upgrade` and `Connection` headers. More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
+these lines, and the usual `Upgrade` and `Connection` headers:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+ More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
 
 ## Other settings
 

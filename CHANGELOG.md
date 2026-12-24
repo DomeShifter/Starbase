@@ -42,7 +42,7 @@ two people in one file, a restart, a sign-in that ran out. What you will notice 
 
 What this version can't do yet is listed under [Known limits](https://github.com/DomeShifter/Starbase/blob/v0.5.0/README.md#known-limits) in the README.
 
-Updating from 0.4.0: first close every open spreadsheet and wait until it says Saved (0.4.0 can lose the last thing typed when it is stopped; from 0.5.0 on, Starbase saves open spreadsheets itself). Then pull the new image and start it with the same command. Your settings and folders stay as they are.
+Updating from 0.4.0: first wait until every open spreadsheet says Saved, then close it (0.4.0 can lose the last thing typed when it is stopped; from 0.5.0 on, Starbase saves open spreadsheets itself). Then pull the new image and start it with the same command. Your settings and folders stay as they are.
 
 ### Added
 - Docs: `.doc` (Word 97-2003) and `.rtf` files open from Drive. They are never written over: the first Save makes a `.docx` beside the original (or in your own files when you can't add to that folder), and you can rename it or pick its folder first.
