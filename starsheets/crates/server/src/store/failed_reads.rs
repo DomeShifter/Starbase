@@ -71,14 +71,23 @@ thread_local! {
     static HERE: RefCell<BTreeMap<PathBuf, bool>> = const { RefCell::new(BTreeMap::new()) };
     /// Store locks this thread holds now.
     static HELD: Cell<u32> = const { Cell::new(0) };
+    /// Reads of records files that failed on this thread.
+    static FAILED_HERE: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Reads of records files that failed since the start.
 static FAILED: AtomicU64 = AtomicU64::new(0);
 
 /// A read failed just now, whoever made it.
-pub(super) fn count_one() {
+pub(crate) fn count_one() {
     FAILED.fetch_add(1, Relaxed);
+    FAILED_HERE.set(FAILED_HERE.get() + 1);
+}
+
+/// As [`count`], for the reads this thread made: whoever worked something out here can tell
+/// whether a read failed meanwhile, whatever goes wrong elsewhere (card 518).
+pub(crate) fn count_here() -> u64 {
+    FAILED_HERE.get()
 }
 
 /// Moves on with every failed read: what was worked out while it moved is used once, never kept

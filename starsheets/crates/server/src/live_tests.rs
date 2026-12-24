@@ -30,7 +30,7 @@ pub(crate) struct Tab {
     name: String,
     pub(crate) rx: UnboundedReceiver<String>,
     pub(crate) session: Session,
-    seq: u64,
+    pub(crate) seq: u64,
     cseq: u64,
     /// What the Welcome said became of its changes.
     done: sync::taken::Done,
@@ -66,6 +66,17 @@ fn app_named(auth: bool, file_name: &str) -> (Shared, String, std::path::PathBuf
     let id = store.synced_index().unwrap().keys().next().unwrap().clone();
     let app = Arc::new(App::for_test(store).base(dir.clone()).location(String::new()).auth(auth).build());
     (app, id, dir)
+}
+
+/// [`next`] without "saved": the room says that on its own clock (SAVE_IDLE), so on a busy machine it
+/// comes before whatever a test waits for.
+pub(crate) fn next_but_saved(t: &mut Tab) -> ToClient {
+    loop {
+        match next(t) {
+            ToClient::Saved { .. } => {}
+            m => return m,
+        }
+    }
 }
 
 pub(crate) fn next(t: &mut Tab) -> ToClient {

@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::live::tests::{Tab, edit, join_as, next};
+use crate::live::tests::{Tab, edit, join_as, next_but_saved as next};
 use crate::tests::{cookie_of, owned, post, send};
 use starsheets_sync::ToClient;
 
@@ -38,7 +38,7 @@ fn join_role(app: &Shared, name: &str, file: &str) -> sharing::Role {
     let u = user(app, name);
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
     let seen = sharing::seen_id(&app.store, true, Some(&u), file);
-    live::live_role(app, Some(&u), &seen)
+    live::live_role(app, Some(&u), &seen).expect("everything can be read")
 }
 
 /// Joins as the live socket does: the role from `live_role`, can_edit from that.
@@ -202,7 +202,8 @@ async fn a_read_error_in_a_recheck_keeps_the_editor() {
     live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = false;
     set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "viewer"]])).await;
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "A2", "input": "y"}));
-    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }), "a removal still cuts off");
+    let m = next(&mut b);
+    assert!(matches!(m, ToClient::NoAccess { .. }), "a removal still cuts off, got {m:?}");
     assert!(ended(&mut b));
 }
 

@@ -207,7 +207,7 @@ thread_local! {
 
 /// Tests: a server that just started (no missing.json read yet).
 #[cfg(test)]
-fn forget_missing(path: &Path) {
+pub(crate) fn forget_missing(path: &Path) {
     MISSING_LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
 }
 
@@ -1177,7 +1177,7 @@ pub(crate) fn short_reads(path: &Path, n: usize, keep: usize) {
 static FAIL_ANYWHERE: std::sync::Mutex<BTreeMap<PathBuf, usize>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// Tests: the read of `path` after the next `ok` ones fails once, whichever thread makes it (a
-/// route reads on blocking threads).
+/// route reads on blocking threads). `usize::MAX`: every read fails, until [`end_fail_anywhere`].
 #[cfg(test)]
 pub(crate) fn fail_read_anywhere(path: &Path, ok: usize) {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), ok);
@@ -1217,7 +1217,7 @@ pub(crate) fn forget_kept(path: &Path) {
 }
 
 /// `fs::read`, with the test hooks above.
-fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(test)]
     if tests::UNREACHABLE.with(|f| f.borrow().iter().any(|p| p == path)) {
         return Err(io::Error::other("injected: unreachable (NAS hiccup)"));
@@ -1257,6 +1257,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
         let fail = fail
             || match anywhere.get_mut(path) {
                 Some(0) => anywhere.remove(path).is_some(),
+                Some(&mut usize::MAX) => true,
                 Some(n) => {
                     *n -= 1;
                     false
@@ -1743,6 +1744,8 @@ impl Store {
     /// sign-up change, by Starbase or by hand, is read on the very next call. A read that failed
     /// or was refused is never kept.
     pub(crate) fn load_json_kept(&self, path: &Path) -> std::sync::Arc<Map<String, Value>> {
+        #[cfg(test)]
+        drop_if_unkept(path);
         snap::DOCS.get_if(path, || {
             let loaded = self.load_full(path);
             let keep = !loaded.refused;
@@ -2497,6 +2500,7 @@ impl Store {
     /// without acting on the read. Never written; the caller may not write the record.
     fn missing_unreadable(&self, path: &Path, main: &Strict, copy: &Strict, e: &io::Error) -> Map<String, Value> {
         READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+        failed_reads::count_one();
         let mut keys = last_good_missing(path);
         let from = if keys.is_some() { "the last good record in memory" } else { "EVERY id (just started, no good record yet)" };
         let mut out = keys.take().unwrap_or_default();

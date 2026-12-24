@@ -276,7 +276,7 @@ async fn an_open_sheet_of_a_second_copy_closes_for_an_owner_taken_out_of_the_dri
     let boss = w.user(&w.boss_is);
     let role = |id: &str| {
         let _g = w.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-        crate::live::live_role(&w.app, Some(&boss), id)
+        crate::live::live_role(&w.app, Some(&boss), id).expect("everything can be read")
     };
     let (secret, plain) = (id_at(&w, &format!("{copy}/Copied.csv")), id_at(&w, "Elsewhere/ann/Box/Plain.csv"));
     let join = |id: &str| crate::live::tests::join_as(&w.app, id, "boss", id, Some(boss.clone()), true);
