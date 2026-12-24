@@ -104,6 +104,9 @@ mod copy_name_tests;
 // Card 524: a comment inside a field stays on its words.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod field_comments_tests;
+// Card 619: the line spacing menu, in the toolbar and in Format.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod line_spacing_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
