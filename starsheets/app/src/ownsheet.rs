@@ -32,6 +32,8 @@ pub enum Where {
     FileGone,
     /// The sheet is in front, but the comment was deleted or another one is in its place.
     CommentGone,
+    /// The person may no longer write here.
+    ViewOnly,
 }
 
 impl Where {
@@ -100,6 +102,7 @@ impl At {
         let cell = self.cell.a1();
         let why = match why {
             Where::FileGone => "Another file was opened".to_string(),
+            Where::ViewOnly => "You can only view this file now".to_string(),
             Where::CommentGone => "The comment there was deleted or changed".to_string(),
             _ => format!("The sheet \"{}\" is no longer there", self.sheet.name),
         };

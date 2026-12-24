@@ -56,6 +56,8 @@ pub struct Notes {
     /// The card shown last frame (cell, rect): it stays while the pointer is over it, so it can be
     /// clicked, scrolled or resized after leaving the cell.
     last: Option<(CellRef, Rect)>,
+    /// The file is being moved (web.rs): nobody may write until that ends.
+    pub moving: bool,
     /// Comment threads, drawn as their own cards.
     comments: comments::Comments,
 }
@@ -148,7 +150,7 @@ impl Notes {
         self.settle(app, ui.ctx());
         // A note asked for while a comment is being written has the place; then the comment is back.
         if self.editing.is_none() {
-            self.comments.ui(app, ui);
+            self.comments.ui(app, ui, self.moving);
         }
         if !waiting && app.message.is_some() {
             // Messages are drawn before this, so on the next frame.
@@ -180,8 +182,8 @@ impl Notes {
         }
         let in_view = |r: &Rect| app.grid.cells_rect.is_none_or(|cells| cells.intersects(*r));
         let Some(cell_rect) = crate::linkcard::cell_rect(app, cell).filter(in_view) else {
-            // Scrolled out of view: any press is one outside the card.
-            if editing.is_some() && ui.input(|i| i.pointer.any_pressed()) {
+            // Scrolled out of view: any press is one outside the card (not one on a message, as below).
+            if editing.is_some() && !starbase_design::ui::message_bar::on_notice_bar(ui.ctx()) && ui.input(|i| i.pointer.any_pressed()) {
                 self.save(app);
             }
             return;

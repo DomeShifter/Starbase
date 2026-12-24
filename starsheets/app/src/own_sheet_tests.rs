@@ -591,6 +591,20 @@ fn own_sheet_comment_and_the_right_to_edit_goes() {
     }
 }
 
+/// While the file is being moved nobody may write: the box waits and is there again.
+#[test]
+fn own_sheet_comment_while_the_file_is_moved() {
+    let mut h = remark("a long thought");
+    for on in [true, false] {
+        h.state_mut().notes.moving = on;
+        h.state_mut().app.session.read_only = on;
+        h.run_steps(4);
+        assert!(h.query_by_label("Not entered").is_none() && h.state().notes.typed(), "moving {on}");
+    }
+    button(&mut h, "Comment");
+    assert_eq!(text(&h, "One", "D3").as_deref(), Some("a long thought"));
+}
+
 /// An empty box does not come back.
 #[test]
 fn own_sheet_comment_empty_box_goes() {
