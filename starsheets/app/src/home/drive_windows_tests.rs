@@ -48,7 +48,11 @@ fn drive(id: &str) -> DriveInfo {
 
 /// Ann and Bob are in Team plans, Ann and Cat in Kids' school.
 fn detail(id: &str) -> Json {
-    let other = if id == "tp01" { json!({"username": "bob", "name": "Bob", "role": "editor"}) } else { json!({"username": "cat", "name": "Cat", "role": "editor"}) };
+    let other = if id == "tp01" {
+        json!({"username": "bob", "name": "Bob", "role": "editor"})
+    } else {
+        json!({"username": "cat", "name": "Cat", "role": "editor"})
+    };
     json!({"id": id, "name": drive(id).name, "role": "manager", "version": 3, "members": [
         {"username": "me", "name": "Me", "role": "manager"}, {"username": "ann", "name": "Ann", "role": "viewer"}, other]})
 }
