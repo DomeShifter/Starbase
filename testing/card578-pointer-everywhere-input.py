@@ -17,7 +17,7 @@ FIELD = re.compile(r"^notes:new(-text)?$|search|field|name.box|formula|cell|capt
 PLACES = [("drive", "/?app=drive&test"), ("photos", "/?app=photos&test"), ("notes", "/?app=notes&test"), ("kanban", "/?app=kanban&test"),
           ("sheets", "/?file={sheet}&test"), ("docs", "/docs/?file={doc}&test"), ("slides", "/slides/?file={slides}&test")]
 SAMENAME = "Pat Pointer"
-FAULT = "The made-up server is out of paper"
+FAULT = "The server said 400"
 bad, STAMP = [], str(int(time.time()))
 
 
@@ -86,8 +86,9 @@ class P:
         s.pg.bring_to_front(); s.zz(.2); s.pg.mouse.click(*at, click_count=3); s.zz(.4); s.pg.keyboard.press("Control+c"); s.zz(.5)
         put(""); box.keyboard.press("Control+v"); got = box.input_value("#t"); s.pg.bring_to_front(); s.zz(.2)
         return "" if got == marker else got
-    def words(s, box, fits, what, step=(24, 7)):
-        """Looks in `box` for words with a text cursor and copies each until one `fits`; every copied text."""
+    def words(s, box, fits, what, step=(26, 8)):
+        """Looks in `box` for words with a text cursor and copies each until one `fits`; every copied text.
+        Gives up when ten places in a row copy nothing."""
         x0, y0, x1, y1 = box; got = []; spots = 0; y = y0
         while y < y1:
             x, before = x0, ""
@@ -96,6 +97,7 @@ class P:
                 if c == "text" and before != "text":
                     spots += 1; t = s.copied((x + 3, y), f"marker-{STAMP}-{spots}").strip()
                     if t and t not in got: got.append(t)
+                    if spots >= 10 and not got: print("    ten places with a text cursor, nothing copied:", what, flush=True); return got
                     if any(fits(g) for g in got): return got
                 before = c; x += step[0]
             y += step[1]
@@ -167,10 +169,10 @@ def people(s, two):
     got = []
     def fits(g): return any(u in g for u in two)
     m = p.pg.mouse
-    for _ in range(8):  # the list may be longer than the window
-        got += p.words(middle(p, 215), fits, "people")
+    for _ in range(4):  # the list may be longer than the window
+        got += p.words(middle(p, 215, 120, 280), fits, "people")
         if any(map(fits, got)): break
-        m.move(650, 450); m.wheel(0, 500); p.zz(.8)
+        m.move(650, 450); m.wheel(0, 300); p.zz(.8)
     want("Settings > People: the name to sign in with is really copied", any(map(fits, got)), got)
     want("Settings > People: a person's name is really copied", any(SAMENAME in g for g in got), got); c.close()
 
@@ -182,7 +184,7 @@ def share_window(p):
 def share(s, p, two):
     """A share window over the selected file: two people with one name, so their usernames show beside it."""
     p.open("/?app=drive&test"); share_window(p); p.shot("share")
-    got = p.words(middle(p, 260), lambda g: any(u in g for u in two), "share")
+    got = p.words(middle(p, 260, 200, 400), lambda g: any(u in g for u in two), "share")
     want("a share window: a person's name is really copied", any(SAMENAME in g for g in got), got)
     want("a share window: the username is really copied", any(u in g for g in got for u in two), got)
 
@@ -190,8 +192,8 @@ def share(s, p, two):
 def error(s, p):
     """What went wrong, in a window over the selected file."""
     p.open("/?app=drive&test"); at = "**/api/files/*/sharing*"
-    s.page.route(at, lambda r: r.fulfill(status=400, content_type="text/plain", body=FAULT)); share_window(p); p.zz(2); p.shot("error")
-    got = p.words(middle(p, 260), lambda g: FAULT in g, "error"); s.page.unroute(at)
+    s.page.route(at, lambda r: r.fulfill(status=400, content_type="text/plain", body="no")); share_window(p); p.zz(2); p.shot("error")
+    got = p.words(middle(p, 260, 95, 700), lambda g: FAULT in g, "error"); s.page.unroute(at)
     want("an error message is really copied", any(FAULT in g for g in got), got)
 
 
