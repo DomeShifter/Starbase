@@ -2569,7 +2569,8 @@ fn card_567_normal_text_is_12_in_new_documents_only() {
     crate::shell::docs_defaults(&mut b);
     assert_eq!(b.styles.get("Normal").and_then(|s| s.chr.size), Some(14.0), "a chosen size stays");
     // Saved heading sizes (here the old 20) are kept as saved.
-    let mut old_h1 = mine.clone();
+    let mut old_h1 = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_look(&mut old_h1);
     std::sync::Arc::make_mut(&mut old_h1.styles).get_mut("Heading1").unwrap().chr.size = Some(20.0);
     crate::shell::store::set("stardocs.myStyles", &ours(&old_h1, None));
     let mut c = wordcraft_engine::blank_document(&Default::default());
