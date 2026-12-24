@@ -3,7 +3,7 @@ use super::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_
 use starbase_design::save::Reply;
 
 fn save(text: &str, base: &str) -> Save {
-    Save { bytes: text.as_bytes().to_vec(), base: base.into() }
+    Save { bytes: text.as_bytes().to_vec(), base: base.into(), made: Default::default() }
 }
 
 fn failed() -> Answer {

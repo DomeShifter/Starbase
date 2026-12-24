@@ -18,7 +18,7 @@ pub enum SaveKind {
     /// Everything is saved.
     #[default]
     Saved,
-    /// Not connected (changes are kept and sent later).
+    /// Not connected (nothing is saved until it is back).
     Offline,
     /// Not saved: an error, or no access any more.
     Problem,
@@ -254,7 +254,7 @@ mod tests {
                 SaveInfo { when: Some("2 min ago".into()), version: v.clone(), ..info(SaveKind::Saved) },
                 ["Saved · 2 min ago", "Version 14 · by James", CLICK],
             ),
-            (info(SaveKind::Offline), ["Offline", "Changes are kept and will sync", CLICK]),
+            (info(SaveKind::Offline), ["Offline", "Your changes are only in this tab. Keep it open.", CLICK]),
             (SaveInfo { detail: "No access".into(), ..info(SaveKind::Problem) }, ["Not saved", "No access", CLICK]),
             (SaveInfo { version: v.clone(), ..info(SaveKind::ViewOnly) }, ["View only", "Version 14 · by James", CLICK]),
             // Desktop: a file on this computer, no versions, no history.

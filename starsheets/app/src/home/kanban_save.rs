@@ -498,7 +498,7 @@ mod tests {
         for status in [502, 503, 504] {
             let (k, words) = kind(status, "");
             assert_eq!(k, Failure::Offline, "{status}");
-            assert!(words.contains("offline"), "{status}: {words}");
+            assert!(words.contains("offline") && words.contains("only in this tab"), "{status}: {words}");
         }
         let (k, words) = kind(500, "");
         assert_eq!(k, Failure::Server);

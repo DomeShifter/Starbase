@@ -147,12 +147,13 @@ mod web {
 
     /// Removes every key starting with `prefix`.
     pub fn remove_prefixed(prefix: &str) {
-        let Some(s) = storage() else { return };
+        keys_prefixed(prefix).iter().for_each(|k| remove(k));
+    }
+
+    pub fn keys_prefixed(prefix: &str) -> Vec<String> {
+        let Some(s) = storage() else { return Vec::new() };
         let n = s.length().unwrap_or(0);
-        let keys: Vec<String> = (0..n).filter_map(|i| s.key(i).ok().flatten()).filter(|k| k.starts_with(prefix)).collect();
-        for k in keys {
-            let _ = s.remove_item(&k);
-        }
+        (0..n).filter_map(|i| s.key(i).ok().flatten()).filter(|k| k.starts_with(prefix)).collect()
     }
 }
 
@@ -251,6 +252,27 @@ pub fn keep_compact_here(app: &str, on: bool) {
     web::set(&compact_key(app), compact_word(on));
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (app, on);
+}
+
+/// The keys of every unsent copy in this browser, of all apps and people (card 546).
+pub fn unsent_keys() -> Vec<String> {
+    #[cfg(target_arch = "wasm32")]
+    return web::keys_prefixed(crate::save::UNSENT_PREFIX);
+    #[cfg(not(target_arch = "wasm32"))]
+    Vec::new()
+}
+
+/// A name for this page load that no other tab has (card 546).
+pub fn visit_id() -> String {
+    #[cfg(target_arch = "wasm32")]
+    let random = || (js_sys::Math::random() * 4_294_967_296.0) as u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let random = || {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    };
+    format!("{:08x}{:08x}", random(), random())
 }
 
 /// Unsent changes kept in this browser (`save::Unsent`, card 174): the text under `key`.
