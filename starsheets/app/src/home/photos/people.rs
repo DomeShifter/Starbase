@@ -103,7 +103,7 @@ pub(in crate::home) struct People {
     /// it that is still out was sent (egui time).
     sum: u64,
     read_at: Option<f64>,
-    text: String,
+    pub(super) text: String,
     /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
     pub merge: merge::Merge,
     /// Changes shown before the server answers (card 257, people_instant.rs).
@@ -149,7 +149,7 @@ pub(in crate::home) struct People {
     pub selected: BTreeSet<i64>,
     /// The list's select mode (Select → tick cards → Merge into one / Hide).
     pub many: select::Many,
-    confirm: Option<Vec<i64>>,
+    pub(super) confirm: Option<Vec<i64>>,
     /// Card 240: Shift+click, "Not Sam…" with a name, Undo (people_fix.rs).
     pub fix: fix::Fix,
     /// "Not this person" (person page ⋮): clicking a face selects it, to take the selected ones
