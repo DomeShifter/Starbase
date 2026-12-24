@@ -1287,7 +1287,7 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         for (f, n) in shared {
             *folders.entry(f).or_default() += n;
         }
-        Some(Ok(json!({"folders": folders, "favourites": fav, "total": total, "gen": stamp, "waiting": waiting(&svc), "shared_folders": apart})))
+        Some(Ok(json!({"folders": folders, "favourites": fav, "total": total, "gen": stamp, "waiting": waiting(&svc), "shared_folders": apart, "drive_folders": drive_counts(&a, me.as_ref())})))
     })
     .await;
     match got {
@@ -1376,6 +1376,29 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> R
         *out.entry(p.folder.to_string()).or_default() += 1;
     }
     Ok(out)
+}
+
+/// How many pictures each folder of the shared drives I'm in holds (card 585), for their rows in the
+/// side menu: never in All photos' numbers. From the file list, which holds only drives I'm in, so a
+/// drive nobody has opened in Photos yet has its number too and no picture is read for it.
+pub(super) fn drive_counts(a: &App, me: Option<&auth::User>) -> HashMap<String, u64> {
+    let who = sharing::Access::cached(&a.store, a.auth, me, false);
+    let mut dirs: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
+    for p in who.file_paths.values().filter(|p| who.in_drive(p) && !p.split('/').any(|s| s.starts_with('.'))) {
+        if let Some((media, _)) = super::media_of(p) {
+            dirs.entry(crate::store::parent_of(p)).or_default().push((p, media));
+        }
+    }
+    let rows = |dir: &str, pics: &[(&str, &str)]| {
+        if !pics.iter().any(|(_, m)| *m == "image/x-raw") {
+            return pics.len();
+        }
+        // A RAW beside its JPEG is one picture, as in the list.
+        let pics: Vec<Pic> =
+            pics.iter().map(|(p, m)| Pic::new(p.to_string(), &json!({"name": p.rsplit('/').next(), "folder": dir, "media": m}))).collect();
+        pics.len() - stacked(&pics.iter().collect::<Vec<_>>()).1.len()
+    };
+    dirs.iter().map(|(dir, pics)| (dir.clone(), rows(dir, pics) as u64)).collect()
 }
 
 /// Card 344 S5 test hook: per store folder, run once at the end of a shared-counts build's picture

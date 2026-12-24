@@ -12,7 +12,7 @@ fn photomode_starting_values_are_unchanged() {
         relist_until, listed_at, list_request, list_gen, months, poll_out, inbox, library_inbox, tex, asking, disp, ready,
         drawn_now, drawn_prev, hashtiles, looks, looks_shown, last_wanted, uploads_per_frame, retry_at, ratios, ratios_gen,
         flat, flat_builds, turning, failed, frame, viewer, reveal, info_faces, info_detail, info_edit, image_requests, stats,
-        tile_heights, editor, alb, shared, map, dups, pick, lk, dated, folder_chip, ftree, counts, shared_counts,
+        tile_heights, editor, alb, shared, map, dups, pick, lk, dated, folder_chip, ftree, counts, shared_counts, drive_counts,
         counts_asked, header_count, slideshow_in_menu, bg, bg_asked, bar_count, tree_side, up, shell, out, bg_open,
         keys_free, more_open, suggest_open, paste_keys, can_paste,
     } = PhotoMode::default();
@@ -100,6 +100,7 @@ fn photomode_starting_values_are_unchanged() {
         ("folder_chip", folder_chip.is_none()),
         ("counts", counts.is_none()),
         ("shared_counts", shared_counts.is_empty()),
+        ("drive_counts", drive_counts.is_none()),
         ("header_count", header_count.is_none()),
         ("bg", bg.is_null()),
         ("bar_count", bar_count.is_none()),

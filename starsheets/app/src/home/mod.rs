@@ -669,6 +669,7 @@ struct PhotoTreeKey {
     drives: Option<Vec<drives::DriveInfo>>,
     counts: Option<std::collections::BTreeMap<String, u64>>,
     shared_counts: std::collections::BTreeMap<String, u64>,
+    drive_counts: Option<std::collections::BTreeMap<String, u64>>,
 }
 
 /// What `contents()` gives: the folders and files shown, shared with the memo (card 337: they

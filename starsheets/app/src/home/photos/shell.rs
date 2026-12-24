@@ -673,6 +673,7 @@ impl Home {
             drives: self.drv.drives.clone(),
             counts: self.photos.counts.clone(),
             shared_counts: self.photos.shared_counts.clone(),
+            drive_counts: self.photos.drive_counts.clone(),
         }
     }
 
@@ -688,7 +689,8 @@ impl Home {
             && k.shared_roles == self.shared_roles
             && k.drives == self.drv.drives
             && k.counts == self.photos.counts
-            && k.shared_counts == self.photos.shared_counts)
+            && k.shared_counts == self.photos.shared_counts
+            && k.drive_counts == self.photos.drive_counts)
     }
 
     fn build_photo_tree(&mut self, root: &str) {
@@ -743,11 +745,7 @@ impl Home {
         } else {
             self.photo_folder()
         };
-        // A folder shared with me is a row `s:<path>` (card 316).
-        let selected = selected.map(|p| {
-            let shared = format!("s:{p}");
-            if self.photos.ftree.node(&p).is_none() && self.photos.ftree.node(&shared).is_some() { shared } else { p }
-        });
+        let selected = selected.map(|p| self.photo_row_id(&p));
         // A folder opened from anywhere (crumbs, a link) opens the tree down to it (D5).
         if let Some(id) = selected.as_deref()
             && self.photos.ftree.selected.as_deref() != Some(id)
@@ -755,6 +753,14 @@ impl Home {
             self.photos.ftree.reveal(id);
         }
         self.photos.ftree.selected = selected;
+    }
+
+    /// The menu row that stands for the folder `path`: its own (My files, an added folder), else the
+    /// one with a part's mark: `s:` shared with me (card 316), `d:` a shared drive, `e:` Everyone's.
+    fn photo_row_id(&self, path: &str) -> String {
+        let row = |id: &String| self.photos.ftree.node(id).is_some();
+        let marked = ["", "s:", "d:", "e:"].iter().map(|mark| format!("{mark}{path}")).find(row);
+        marked.filter(|_| !path.is_empty()).unwrap_or_else(|| path.to_string())
     }
 
     /// The rows after My files and the added folders, built by the same module as Drive's
@@ -765,6 +771,10 @@ impl Home {
         // Folders shared with me count from their own map (card 292); All photos never sees it.
         let shared = &self.photos.shared_counts;
         let total = |p: &str| counts.map(|c| c.iter().chain(shared).filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
+        // A drive's row has its own number (card 585), and no number while that isn't known. My library
+        // holds nobody else's pictures (card 548), so an account's row has none rather than 0.
+        let drives = self.photos.drive_counts.as_ref();
+        let in_drive = |p: &str| drives.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
         let shared = self
             .shared_folders
             .iter()
@@ -783,7 +793,8 @@ impl Home {
             .folders
             .iter()
             .map(|f| f.path.as_str())
-            .filter(|p| !p.is_empty() && !p.contains('/'))
+            // A drive has its row under Shared drives, not here too (as in Drive's tree).
+            .filter(|p| !p.is_empty() && !p.contains('/') && crate::home::drives::drive_id_of(p).is_none())
             .map(|p| (p.to_string(), self.person(p)))
             .collect();
         spaces.sort();
@@ -795,7 +806,11 @@ impl Home {
             kind,
             owner: None,
             access: self.access_of(path),
-            count: total(path),
+            count: match kind {
+                Kind::Drives => in_drive(path),
+                Kind::Everyone => total(path).filter(|n| *n > 0),
+                _ => total(path),
+            },
             load: foldertree::Load::Ready,
             has_children: !self.folder_children(path).is_empty(),
             colour: self.folder(path).and_then(|f| f.colour),
@@ -803,14 +818,7 @@ impl Home {
         foldertree::sources::source_nodes(&foldertree::sources::Sources {
             shared,
             shared_extra: 0,
-            drives: self.drive_nodes(&folder_node).map(|v| {
-                v.into_iter()
-                    .map(|mut n| {
-                        n.count = None;
-                        n
-                    })
-                    .collect()
-            }),
+            drives: self.drive_nodes(&folder_node),
             spaces,
             me: &self.space,
             admin: self.admin,
@@ -830,8 +838,7 @@ impl Home {
         let scope = grid_scope(false, self.photos.tree_scope(&self.store));
         self.photos.shell.scope = scope;
         self.photos.sub.0 = scope == Scope::Sub;
-        let shared = format!("s:{path}");
-        let id = if self.photos.ftree.node(path).is_none() && self.photos.ftree.node(&shared).is_some() { shared } else { path.to_string() };
+        let id = self.photo_row_id(path);
         self.photos.ftree.reveal(&id);
         self.photos.ftree.selected = Some(id);
     }
@@ -841,9 +848,9 @@ impl Home {
     /// The selection bar's actions in a Photos folder: Share takes several pictures here; Move
     /// and Move to bin follow the guest and Locked rules of Photos' own menu.
     fn photo_sel_rules(&self) -> Vec<(crate::home::items::SelAct, bool, Option<&'static str>)> {
-        use super::pick::{Act, guest_may};
+        use super::pick::Act;
         use crate::home::items::SelAct;
-        let may = |act: Act| self.photos.guest().is_none_or(|edit| guest_may(act, edit));
+        let may = |act: Act| self.photos.may(act);
         let edit = may(Act::Delete);
         let why = (!edit).then_some(crate::home::actions::VIEW_ONLY);
         vec![
@@ -935,16 +942,19 @@ impl Home {
         let side = self.photos.tree_scope(&self.store);
         // Both numbers, the switch's side first; one when there are no subfolders. Counts not
         // loaded yet (opened straight into a folder): the grid's own number, "counting subfolders…".
-        let counts = self.photos.counts.as_ref();
+        let in_drive = self.accounts && crate::home::drives::drive_id_of(&current).is_some();
+        let counts = if in_drive { self.photos.drive_counts.as_ref() } else { self.photos.counts.as_ref() };
         let here = counts.map_or(self.photos.pics.len() as u64, |c| c.get(&current).copied().unwrap_or(0));
         let all = counts.map(|c| c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum::<u64>());
         // A shared/Everyone's row's folder is not in my library's counts: no number rather than a
         // wrong "Empty" (its pictures are there, just not counted for me).
-        let counted = row.is_none() || counts.is_some_and(|c| c.keys().any(|k| under(k, &current)));
+        let counted = row.is_none() || counts.is_some_and(|c| in_drive || c.keys().any(|k| under(k, &current)));
         // A folder I can only view names its owner (count line and note), as in Drive.
         let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
-        let subfolders = counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current)));
+        // Without a number of its own (someone else's folder), the folder list says whether it has any.
+        let subfolders = counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current)))
+            || (!counted && !self.folder_children(&current).is_empty());
         // Card 312 P3: by months, the tiles shown are every month's rows (most not here yet).
         let shown = if self.photos.months.on { self.photos.months.list.iter().map(|m| m.1).sum::<u64>() as usize } else { self.photos.pics.len() };
         let count = if self.photos.shell.filtering() {
