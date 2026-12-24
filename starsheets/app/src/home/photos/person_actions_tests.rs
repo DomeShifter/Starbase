@@ -520,3 +520,25 @@ fn a_read_sent_after_the_click_but_before_the_bin_was_answered_never_brings_the_
     d.frames(4);
     assert_eq!(listed(&d), ["b", "c", "d"]);
 }
+
+#[test]
+fn a_read_from_before_undo_never_takes_the_put_back_picture_off_again() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(2);
+    // A read goes out now (the server has the picture in the bin) and its answer is late.
+    w.hold.set(true);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(2);
+    let Reply::Json(_, stale) = w.person() else { unreachable!() };
+    assert_eq!(stale["photos"].as_array().unwrap().len(), 3, "it has no a");
+    w.hold.set(false);
+    press(&mut d, "message-bar:action");
+    d.frames(80);
+    assert_eq!(listed(&d), ["a", "b", "c", "d"], "Undo brought a back");
+    assert!(w.server.answer_held("api/photos/people/p1", |_| Reply::Json(200, stale.clone())) >= 1, "the late answer lands now");
+    d.frames(4);
+    assert_eq!(listed(&d), ["a", "b", "c", "d"], "and changes nothing");
+}
