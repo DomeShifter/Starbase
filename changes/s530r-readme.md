@@ -1,5 +1,5 @@
 ### Changed
-- The README and the Docker guide describe 0.5.0, with a list of known limits.
+- The README and the guides describe 0.5.0: known limits, updating and going back, running behind a proxy, and where backups must be mounted.
 
-Can now: read on the project's page what 0.5.0 does and what it can't do yet
+Can now: read in the guides how to update from 0.4.0 without losing the last thing typed
 Area: Server
