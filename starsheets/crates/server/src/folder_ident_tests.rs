@@ -176,6 +176,80 @@ async fn a_list_gives_the_ids_of_the_folders_it_shows() {
     assert_eq!(v["folder_info"]["ann/Team/Trip"]["id"], "idofthelist", "{v}");
 }
 
+const LINKED: &str = "boss/starbase-mounts/Archive";
+
+/// A server folder linked in Settings (read one level at a time, never walked) with Set and Keep,
+/// whose ids are `set` and `keep`: (the app, the address, the owner's cookie).
+async fn linked(set: &str, keep: &str) -> (Shared, String, String) {
+    let (app, ip, boss) = owned().await;
+    for d in ["Set", "Keep"] {
+        std::fs::create_dir_all(app.store.full(&format!("{LINKED}/{d}"))).unwrap();
+    }
+    let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "boss").unwrap();
+    let key = crate::mounts::account_key(&app.store, &me).unwrap();
+    app.store.save_json(&app.store.meta().join("mounts.json"), &json!({ key: { "archive": LINKED } })).unwrap();
+    crate::mounts::fake_mount(&app.store, LINKED);
+    let body = json!({"path": LINKED}).to_string().into_bytes();
+    let r = send(&app, &ip, "POST", "/api/library-paths/drive", &boss, &[("Content-Type", "application/json")], body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    put_ids(&app, &[(set, "Set"), (keep, "Keep")]);
+    (app, ip, boss)
+}
+
+/// Adds these ids for folders in the linked folder to the record.
+fn put_ids(app: &Shared, ids: &[(&str, &str)]) {
+    let record = app.store.meta().join("folders.json");
+    let mut all = app.store.load_json(&record);
+    for (id, name) in ids {
+        all.insert((*id).into(), json!(format!("{LINKED}/{name}")));
+    }
+    app.store.save_json(&record, &Value::Object(all)).unwrap();
+    crate::store::forget_kept(&record);
+}
+
+/// The id the linked folder's listing gives for `name`.
+async fn linked_id(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
+    let list = send(app, ip, "GET", &format!("/api/files?folder={}", enc(LINKED)), boss, &[], vec![]).await.json;
+    list["folder_info"][format!("{LINKED}/{name}")]["id"].as_str().unwrap_or("").to_string()
+}
+
+/// A folder there that went outside Starbase leaves its id in the record. Where two ids have one
+/// path, the id the list gives works: else that folder could never be changed again.
+#[tokio::test]
+async fn a_linked_folder_with_an_old_id_left_at_its_path_can_still_be_changed() {
+    for left in ["00left", "zzleft"] {
+        for k in 0..4 {
+            let (app, ip, boss) = linked("set1", "keep1").await;
+            put_ids(&app, &[(left, "Set")]);
+            let id = linked_id(&app, &ip, &boss, "Set").await;
+            assert!(["set1", left].contains(&id.as_str()), "control: one of the two: {id}");
+            let (method, url) = actions(&format!("{LINKED}/Set"), &format!("{LINKED}/Keep"))[k].clone();
+            let r = send(&app, &ip, method, &format!("{url}&id={id}"), &boss, &[], vec![]).await;
+            assert_eq!(r.status, 200, "{left}: {method} {url} with the listed id {id}: {}", r.json);
+        }
+    }
+}
+
+/// Set goes outside Starbase and Keep is renamed to Set: the old Set's id is not Keep's, and Undo
+/// of the rename still finds Keep.
+#[tokio::test]
+async fn a_folder_renamed_to_a_gone_ones_name_keeps_only_its_own_id() {
+    for (set, keep) in [("00set", "zzkeep"), ("zzset", "00keep")] {
+        let (app, ip, boss) = linked(set, keep).await;
+        std::fs::remove_dir(app.store.full(&format!("{LINKED}/Set"))).unwrap();
+        let ask = async |method: &str, uri: &str| send(&app, &ip, method, uri, &boss, &[], vec![]).await;
+        let r = ask("POST", &format!("/api/folders/rename?path={}&name=Set&id={keep}", enc(&format!("{LINKED}/Keep")))).await;
+        assert_eq!((r.status, &r.json["id"]), (200, &json!(keep)), "{}", r.json);
+        assert_eq!(linked_id(&app, &ip, &boss, "Set").await, keep);
+        let now = enc(&format!("{LINKED}/Set"));
+        let r = ask("DELETE", &format!("/api/folders?path={now}&id={set}")).await;
+        assert_eq!(r.status, 409, "the gone folder's id: {}", r.json);
+        assert!(app.store.full(&format!("{LINKED}/Set")).is_dir(), "nothing went");
+        let r = ask("POST", &format!("/api/folders/rename?path={now}&name=Keep&exact=1&id={keep}")).await;
+        assert_eq!(r.status, 200, "Undo: {}", r.json);
+    }
+}
+
 /// Inside a server folder linked in Settings (read one level at a time, never walked) the id the
 /// listing gives works for every action, and so does none; another folder's id is refused.
 #[tokio::test]
