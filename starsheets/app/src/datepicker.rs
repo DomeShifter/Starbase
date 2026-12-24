@@ -33,6 +33,10 @@ impl DatePicker {
         if app.view_key() != Some((ed.doc, ed.sheet)) {
             return;
         }
+        // Card 533: a cell that lost its place (opencell.rs) has none to write the day to.
+        if app.session.active().is_none_or(|d| ed.sheet_in(&d.wb).is_none()) {
+            return;
+        }
         let cell = ed.cell;
         let target = (ed.doc, ed.sheet, cell);
         let already_open = previously_shown.filter(|(key, ..)| *key == target);
