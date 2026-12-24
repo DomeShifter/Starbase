@@ -198,6 +198,29 @@ async fn binning_a_card_never_covers_a_change_from_outside() {
     assert_eq!(g.status, 409, "{:?}", g.json);
 }
 
+/// The hourly emptying of a board's Bin: the same instant.
+#[tokio::test]
+async fn emptying_old_cards_never_covers_a_change_from_outside() {
+    let d = Desk::new().await;
+    let old_card = json!({"columns": [], "bin": [
+        {"uid": 1, "title": "old", "description": "", "label": "", "due": "", "checklist": [], "binned": "2020-01-01T00:00:00Z", "from": "To do"}
+    ]})
+    .to_string();
+    let (id, _) = d.make("Plan.kanban", old_card.as_bytes()).await;
+    let file = d.at(&id);
+    // A board written in the last minutes waits for the next pass.
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let set_old = || std::fs::File::options().write(true).open(&file).unwrap().set_modified(hours_ago).unwrap();
+    set_old();
+    let ran = theirs_in_the_gap(&file);
+    assert_eq!(kanbanbin::purge_boards(&d.app.store, store::now() as i64), 0, "nothing was emptied");
+    assert_theirs_stands(&file, &ran);
+    // Undisturbed it empties.
+    std::fs::write(&file, &old_card).unwrap();
+    set_old();
+    assert_eq!(kanbanbin::purge_boards(&d.app.store, store::now() as i64), 1);
+}
+
 /// Nothing changes for saves nobody disturbs: one after the other, sent twice, and by two people.
 #[tokio::test]
 async fn undisturbed_saves_are_neither_refused_nor_doubled() {
