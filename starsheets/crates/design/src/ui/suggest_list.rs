@@ -28,6 +28,10 @@ const PAD_Y: f32 = 6.0;
 pub struct SuggestRow {
     pub label: String,
     pub detail: Option<String>,
+    /// Quiet words behind the name on the same line ("(ann2)" when two people are called Ann).
+    pub quiet: Option<String>,
+    /// What resting the pointer on the row says; it also names the row.
+    pub hint: Option<String>,
     pub tag: Option<String>,
     pub lead: bool,
 }
@@ -151,11 +155,16 @@ pub fn suggest_list(
                     p.galley(egui::pos2(right - w, r.center().y - g.size().y / 2.0), g, look.accent);
                     w + space::S
                 });
-                let max = (right - tag_w - x).max(0.0);
+                let quiet = row.quiet.as_ref().map(|q| p.layout_no_wrap(q.clone(), egui::FontId::proportional(crate::current::text::BODY), look.dim));
+                let quiet_w = quiet.as_ref().map_or(0.0, |g| g.size().x + space::XS);
+                let max = (right - tag_w - quiet_w - x).max(0.0);
                 let name = RichText::new(&row.label).size(crate::current::text::BODY).color(look.text);
                 let g = egui::WidgetText::from(name).into_galley(ui, Some(egui::TextWrapMode::Truncate), max, egui::TextStyle::Body);
                 let lines = if row.detail.is_some() { g.size().y + 16.0 } else { g.size().y };
                 let y = r.center().y - lines / 2.0;
+                if let Some(q) = quiet {
+                    p.galley(egui::pos2(x + g.size().x + space::XS, y), q, look.dim);
+                }
                 p.galley(egui::pos2(x, y), g, look.text);
                 if let Some(d) = &row.detail {
                     let d = RichText::new(d).size(crate::current::text::NOTE).color(look.dim);
@@ -166,6 +175,11 @@ pub fn suggest_list(
                     out.picked = Some(i);
                 }
                 out.rows.push(r);
+                if let Some(h) = &row.hint {
+                    let named = row.quiet.as_ref().map_or_else(|| row.label.clone(), |q| format!("{} {q}", row.label));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &named));
+                    resp.on_hover_text(h);
+                }
             }
         });
     });

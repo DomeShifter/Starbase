@@ -2383,6 +2383,7 @@ impl Tools<'_> {
 /// or a fixed "Viewing" for someone who may only view the document ("Commenting" for someone
 /// who may comment on it: WordCraft's `view.commenting`, fork change StarDocs 0010).
 fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
+    use starbase_design::ui::{MenuChoice, menu_choices};
     let commenting = app.session.view.commenting;
     let mode = if may_edit { Mode::of(app) } else { Mode::Viewing };
     let (icon, label) = match mode {
@@ -2408,22 +2409,20 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
     };
     let r = r.on_hover_text(tip);
     egui::Popup::menu(&r).show(|ui| {
-        ui.set_min_width(300.0);
-        for (to, icon, title, about) in [
+        ui.set_width(300.0);
+        let modes = [
             (Mode::Editing, "edit", "Editing", "Edit the document directly"),
             (Mode::Suggesting, "rate_review", "Suggesting", "Edits become suggestions"),
             (Mode::Viewing, "visibility", "Viewing", "Read or print the final document"),
-        ] {
-            let text = RichText::new(format!("{title}\n{about}")).size(14.0).color(chrome_palette().text);
-            let item = match icons::icon(icon) {
-                Some(img) => Button::image_and_text(img, text),
-                None => Button::new(text),
-            };
-            let row = ui.add(item.selected(to == mode).min_size(vec2(300.0, 44.0)));
+        ];
+        let rows = modes
+            .iter()
+            .map(|(to, icon, title, about)| MenuChoice { icon: icons::icon(icon), ..MenuChoice::new(title, about, *to == mode) })
+            .collect();
+        for (row, (to, _, title, _)) in menu_choices(ui, look, rows).into_iter().zip(modes) {
             target(ui.ctx(), &format!("mode:{title}"), row.rect);
             if row.clicked() {
                 set_mode(app, to);
-                ui.close();
             }
         }
     });

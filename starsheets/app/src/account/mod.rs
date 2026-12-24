@@ -3593,61 +3593,66 @@ impl Account {
             house::note(ui, "Everyone with an account on this server. Each person sees only their own files and the ones shared with them.");
             house::gap(ui);
             for Person { me: p, link: linked, password, two_step } in self.people.clone() {
-                ui.horizontal(|ui| {
+                let who = starbase_design::ui::PersonName::listed(&p.name, &p.username);
+                let picture = |ui: &mut Ui| {
                     crate::avatar::show(ui, &p.username, &p.name, &p.colour, 28.0);
-                    ui.add_space(house::S);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));
-                        ui.horizontal(|ui| {
-                            house::note(ui, &if p.owner { format!("{} · owner", p.username) } else { p.username.clone() });
-                            if ui.add(house::link("Devices")).on_hover_text("The desktop apps connected to this account").clicked() {
-                                devices_of = Some(p.username.clone());
-                            }
-                        });
-                        if two_step {
-                            ui.horizontal(|ui| {
-                                house::note(ui, "Two-step sign-in is on");
-                                if p.username != me.username {
-                                    let off = ui.add(house::link("Turn off")).on_hover_text("For someone who lost their phone");
-                                    house::target(ctx, &format!("people:2fa-off:{}", p.username), off.rect);
-                                    if off.clicked() {
-                                        two_off = Some(p.username.clone());
-                                    }
-                                }
-                            });
-                        }
-                        if let Some((shown, ids)) = &linked {
-                            ui.horizontal(|ui| {
-                                house::note_with_tip(ui, &format!("Single sign-on: {shown}"), ids);
-                                // No password: removing the link would lock them out (the
-                                // server refuses); a password set here removes it instead.
-                                if password {
-                                    if ui.add(house::link("Remove link")).clicked() {
-                                        unlink = Some(p.username.clone());
-                                    }
-                                } else {
-                                    house::note_with_tip(
-                                        ui,
-                                        "· no password",
-                                        "They sign in only through single sign-on, so the link stays until they set a password themselves (their picture › Sign-in and security).",
-                                    );
-                                }
-                            });
-                        }
-                    });
+                };
+                // One line: picture, name, Owner, Devices, Remove. What only some people have stands below it.
+                starbase_design::ui::person_line(ui, crate::theme::look(), who, picture, |ui| {
                     if !p.owner && p.username != me.username {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let armed = self.remove_armed.as_deref() == Some(p.username.as_str());
-                            if ui.add(house::link(if armed { "Click again to remove" } else { "Remove" })).clicked() {
-                                if armed {
-                                    remove = Some(p.username.clone());
-                                } else {
-                                    self.remove_armed = Some(p.username.clone());
+                        let armed = self.remove_armed.as_deref() == Some(p.username.as_str());
+                        if ui.add(house::link(if armed { "Click again to remove" } else { "Remove" })).clicked() {
+                            if armed {
+                                remove = Some(p.username.clone());
+                            } else {
+                                self.remove_armed = Some(p.username.clone());
+                            }
+                        }
+                    }
+                    if ui.add(house::link("Devices")).on_hover_text("The desktop apps connected to this account").clicked() {
+                        devices_of = Some(p.username.clone());
+                    }
+                    if p.owner {
+                        house::note(ui, "Owner");
+                    }
+                });
+                if two_step || linked.is_some() {
+                    ui.horizontal(|ui| {
+                    ui.add_space(28.0 + house::M - ui.spacing().item_spacing.x);
+                    ui.vertical(|ui| {
+                    if two_step {
+                        ui.horizontal(|ui| {
+                            house::note(ui, "Two-step sign-in is on");
+                            if p.username != me.username {
+                                let off = ui.add(house::link("Turn off")).on_hover_text("For someone who lost their phone");
+                                house::target(ctx, &format!("people:2fa-off:{}", p.username), off.rect);
+                                if off.clicked() {
+                                    two_off = Some(p.username.clone());
                                 }
                             }
                         });
                     }
+                    if let Some((shown, ids)) = &linked {
+                        ui.horizontal(|ui| {
+                            house::note_with_tip(ui, &format!("Single sign-on: {shown}"), ids);
+                            // No password: removing the link would lock them out (the
+                            // server refuses); a password set here removes it instead.
+                            if password {
+                                if ui.add(house::link("Remove link")).clicked() {
+                                    unlink = Some(p.username.clone());
+                                }
+                            } else {
+                                house::note_with_tip(
+                                    ui,
+                                    "· no password",
+                                    "They sign in only through single sign-on, so the link stays until they set a password themselves (their picture › Sign-in and security).",
+                                );
+                            }
+                        });
+                    }
+                    });
                 });
+                }
                 ui.add_space(house::XS);
             }
             house::gap(ui);
