@@ -110,7 +110,6 @@ Updating from 0.4.0 needs no changes to your settings or folders: pull the new i
 - Settings > Backups: one Cancel and one Save for the folder, the daily switch and the time. The question before a backup is deleted can be read whole.
 - Symbols such as the close cross, ticks and "more" dots no longer show as empty boxes on computers without a symbol font, and Docs' emoji picker offers only emoji it can draw.
 - Server: the line it writes in its log when it starts names the version you installed.
-- Server: addresses are read in one way.
 - Docker Compose guide: it now makes the `photos-cache` folder too, so Photos starts. If Photos can't write there, the owner is told why.
 - Privacy page: it now lists the model downloads, map tiles and grammar service the server can use.
 

@@ -144,7 +144,7 @@ last 7 days, 4 weeks and 12 months.
    ```sh
    mkdir -p /mnt/backup-disk/starbase-backups
    sudo chown 1000:1000 /mnt/backup-disk/starbase-backups
-   docker rm -f starbase
+   docker stop -t 30 starbase && docker rm starbase
    docker run -d --name starbase --restart unless-stopped -p 8080:8080 \
      --memory 1536m --memory-swap 1536m \
      -v ~/starbase/data:/data -v /mnt/backup-disk/starbase-backups:/backups \
@@ -258,7 +258,8 @@ shared drives don't come back that way.)
 
 ```sh
 docker pull ghcr.io/domeshifter/starbase:latest
-docker rm -f starbase   # your files stay in the data folder
+docker stop -t 30 starbase   # gives Starbase time to save open spreadsheets
+docker rm starbase           # your files stay in the data folder
 # then the same docker run as above
 ```
 
