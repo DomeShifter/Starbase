@@ -50,8 +50,6 @@ pub fn green_ink() -> Color32 {
 pub const BLUE: Color32 = rgb(d::house::BLUE);
 /// The scroll bar handle (and egui's resting widget fill outside forms).
 pub const SCROLL_HANDLE: Color32 = rgb(d::house::SCROLL_HANDLE);
-/// The resting widget fill (scroll handle, tick box) for a look: light grey, or dark grey in the dark look.
-pub use starbase_design::ui::scroll_handle;
 /// Error text.
 pub const ERROR: Color32 = rgb(d::house::ERROR);
 
@@ -1430,7 +1428,7 @@ mod tests {
             let r = ratio(w.fg_stroke.color, w.bg_fill);
             assert!(r >= 3.0, "tick on resting box {r:.2}:1, dark={dark}");
             super::keep(&ctx);
-            assert_eq!(ctx.global_style().visuals.widgets.inactive.bg_fill, super::scroll_handle(&v), "keep() leaves it, dark={dark}");
+            assert_eq!(ctx.global_style().visuals.widgets.inactive.bg_fill, starbase_design::ui::scroll_handle(&v), "keep() leaves it, dark={dark}");
         }
         crate::theme::set_photo_dark(false);
     }
