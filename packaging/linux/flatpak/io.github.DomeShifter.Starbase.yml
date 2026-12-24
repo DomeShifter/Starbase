@@ -99,7 +99,7 @@ modules:
       # starsheets/scripts/fetch-upstream.sh fetches). pin-engines.sh keeps the two equal.
       - type: git
         url: https://github.com/DomeShifter/gridcraft.git
-        commit: 1cd5bbb172f5fc27a3806d2bb2e189d932324d11
+        commit: 44e64d7e3db5cc03253128f93997c092e623e015
         dest: starsheets/upstream/gridcraft
       - cargo-sources-starsheets.json
 
