@@ -521,7 +521,9 @@ fn doing(what: &str) -> Sheets {
     }
     let mut typed = "ab";
     match what {
-        "a note" => h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::notes::REQUEST), true)),
+        "a note" => {
+            h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::notes::REQUEST), true));
+        }
         "a comment" => h.state_mut().app.open_dialog("comment", json!({})),
         "an empty comment" | "an empty reply" => {
             h.state_mut().app.open_dialog("comment", json!({}));
