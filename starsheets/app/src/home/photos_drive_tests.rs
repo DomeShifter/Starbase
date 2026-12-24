@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::driver::{Driver, FakeServer, Reply};
+use super::driver::{Driver, FakeServer, Reply, Req};
 use crate::store::Method;
 
 const TOP: &str = "+0d5e8a41c2b7";
@@ -37,17 +37,22 @@ fn photos() -> (std::rc::Rc<FakeServer>, Driver) {
     s.on(Method::Get, "api/files", files());
     s.on(Method::Get, "api/drives", json!({"drives": [{"id": &TOP[1..], "name": "Team", "role": "editor", "members": 3}], "notices": []}));
     s.on_fn(Method::Get, "api/photos", |r| {
-        let drive = r.query("folder").is_some_and(|f| f.starts_with('+'));
-        if drive { Reply::Hold } else { Reply::Json(200, json!({"enabled": true, "role": "owner", "photos": [], "waiting": 0})) }
+        if drive_asked(r).is_some() { Reply::Hold } else { Reply::Json(200, json!({"enabled": true, "role": "owner", "photos": [], "waiting": 0})) }
     });
     let mut d = Driver::photos(&s);
     d.frames(4);
     (s, d)
 }
 
+/// The folder a picture list asks for, when it lies in a drive.
+fn drive_asked(r: &Req) -> Option<String> {
+    let folder = r.query("folder")?.replace("%2B", "+").replace("%2F", "/");
+    folder.starts_with('+').then_some(folder)
+}
+
 /// The folders asked for so far that lie in a drive.
 fn asked(s: &FakeServer) -> Vec<String> {
-    s.sent(Method::Get, "api/photos").iter().filter_map(|r| r.query("folder")).filter(|f| f.starts_with('+')).collect()
+    s.sent(Method::Get, "api/photos").iter().filter_map(drive_asked).collect()
 }
 
 fn open_drive(s: &FakeServer, d: &mut Driver) {
