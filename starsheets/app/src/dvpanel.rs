@@ -529,7 +529,7 @@ fn chip_colour(ui: &mut Ui, i: usize, colour: &mut Option<u32>) {
     let dot = r.left_center() + vec2(14.0, 0.0);
     p.circle(dot, 9.0, c32(colour.unwrap_or(CHIP_LIGHT[0])), Stroke::new(1.0, theme::edge()));
     let a = r.right_center() + vec2(-11.0, 0.0);
-    p.add(egui::Shape::convex_polygon(vec![a + vec2(-4.0, -2.0), a + vec2(4.0, -2.0), a + vec2(0.0, 3.0)], theme::text(), Stroke::NONE));
+    starbase_design::ui::paint_dropdown_arrow(p, a, theme::text());
     let resp = resp.on_hover_text("Colour");
     egui::Popup::menu(&resp).id(egui::Id::unique(("dv_chip", i))).show(|ui| {
         for row in [&CHIP_LIGHT, &CHIP_DARK] {

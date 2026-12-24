@@ -47,7 +47,6 @@ pub struct HeadIcons {
     pub sort: Option<egui::Image<'static>>,
     pub list: Option<egui::Image<'static>>,
     pub grid: Option<egui::Image<'static>>,
-    pub more: Option<egui::Image<'static>>,
     pub folder: Option<egui::Image<'static>>,
     /// Slideshow's play icon.
     pub play: Option<egui::Image<'static>>,
@@ -248,19 +247,10 @@ fn body() -> egui::FontId {
 
 /// The width of a [`sort_pill`] with `label`.
 pub fn sort_pill_width(ui: &Ui, label: &str) -> f32 {
-    PILL_PAD * 2.0 + super::ICON_SIZE + space::S + text_w(ui, label, &body()) + space::S + CHEVRON
+    PILL_PAD * 2.0 + super::ICON_SIZE + space::S + text_w(ui, label, &body()) + space::S + super::ARROW_W
 }
 
-const CHEVRON: f32 = 10.0;
-
-/// A small down chevron (the "opens a menu" mark), painted so it needs no font glyph.
-pub fn paint_chevron(painter: &egui::Painter, centre: egui::Pos2, colour: Color32) {
-    let h = CHEVRON / 2.0;
-    let pts = vec![centre + vec2(-h, -h / 2.0), centre + vec2(0.0, h / 2.0), centre + vec2(h, -h / 2.0)];
-    painter.add(egui::Shape::line(pts, Stroke::new(1.6, colour)));
-}
-
-/// The Sort pill: sort icon, "Sort: Name" and a chevron, 36 px, outlined like a dropdown button.
+/// The Sort pill: sort icon, "Sort: Name" and the arrow, 36 px, outlined like a dropdown button.
 /// Open the menu from the response.
 pub fn sort_pill(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'static>>, label: &str) -> Response {
     let w = sort_pill_width(ui, label);
@@ -278,7 +268,7 @@ pub fn sort_pill(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'static>>, l
     let g = p.layout_no_wrap(label.to_string(), body(), look.text);
     let gw = g.size().x;
     p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, look.text);
-    paint_chevron(p, pos2(x + gw + space::S + CHEVRON / 2.0, rect.center().y), look.text);
+    super::paint_dropdown_arrow(p, pos2(x + gw + space::S + super::ARROW_W / 2.0, rect.center().y), look.text);
     r
 }
 
@@ -292,7 +282,7 @@ pub fn view_pill_width(ui: &Ui, chosen: usize, words: bool) -> f32 {
 /// James's view pill: [List │ Grid │ ▾]. The chosen half is filled and keeps its word (icons
 /// only when `words` is false, still filled); ▾ opens the chosen view's settings. Returns the
 /// half clicked, the three responses (list, grid, ▾).
-pub fn view_pill(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'static>>; 3], chosen: usize, words: bool) -> (Option<usize>, [Response; 3]) {
+pub fn view_pill(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'static>>; 2], chosen: usize, words: bool) -> (Option<usize>, [Response; 3]) {
     let font = body();
     let word = |i: usize| if i == 0 { "List" } else { "Grid" };
     let half = |i: usize| if i == chosen && words { PILL_PAD * 2.0 + super::ICON_SIZE + space::XS + text_w(ui, word(i), &font) } else { NAV + 4.0 };
@@ -301,8 +291,7 @@ pub fn view_pill(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'static>>;
     let painter = ui.painter().clone();
     let mut x = rect.left();
     let mut picked = None;
-    let [li, gi, mi] = icons;
-    let mut imgs = [li, gi, mi];
+    let mut icons = icons.into_iter();
     let mut resps = Vec::new();
     for (i, w) in ws.iter().enumerate() {
         let part = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
@@ -322,10 +311,10 @@ pub fn view_pill(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'static>>;
         let content = super::ICON_SIZE + label.as_ref().map_or(0.0, |g| space::XS + g.size().x);
         let start = part.center().x - content / 2.0;
         let at = Rect::from_min_size(pos2(start, part.center().y - super::ICON_SIZE / 2.0), vec2(super::ICON_SIZE, super::ICON_SIZE));
-        match imgs[i].take() {
+        match icons.next().flatten() {
             Some(img) => img.tint(colour).paint_at(ui, at),
+            None if i == 2 => super::paint_dropdown_arrow(&painter, at.center(), colour),
             // No icon set: painted shapes (no font glyphs needed).
-            None if i == 2 => paint_chevron(&painter, at.center(), colour),
             None if i == 0 => {
                 for k in 0..3 {
                     let y = at.top() + 5.0 + 5.0 * k as f32;
@@ -415,7 +404,7 @@ fn group_widths(ui: &Ui, head: &SectionHead, level: usize) -> (f32, f32) {
 pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHead, lead: impl FnOnce(&mut Ui)) -> SectionHeadOut {
     let mut out = SectionHeadOut::default();
     let mut targets: Vec<(String, Rect)> = Vec::new();
-    let HeadIcons { back, forward, up, clear, share, sort, list, grid, more, folder, play: _, menus: menu_icons } = icons;
+    let HeadIcons { back, forward, up, clear, share, sort, list, grid, folder, play: _, menus: menu_icons } = icons;
     let sel_clear_icon = clear.clone();
     let full_w = ui.available_width();
     // ---- row 1
@@ -581,7 +570,7 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
             out.sort = Some(r);
         }
         if let Some(c) = head.view {
-            let (p, [l, g, m]) = view_pill(ui, look, [list.clone(), grid.clone(), more.clone()], c, level < 5);
+            let (p, [l, g, m]) = view_pill(ui, look, [list.clone(), grid.clone()], c, level < 5);
             targets.push(("view:list".into(), l.rect));
             targets.push(("view:grid".into(), g.rect));
             targets.push(("view:more".into(), m.rect));

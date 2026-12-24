@@ -1058,14 +1058,10 @@ impl Shell {
     /// Google Slides' text buttons for the slide as a whole: Layout, Theme, Transition.
     fn tools_slide(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         for (label, sub) in [("Layout", "Apply layout"), ("Theme", "Change theme"), ("Transition", "Transition")] {
-            let config = egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
             let items = slide_sub(sub);
-            let text = RichText::new(label).size(14.0).color(pal.text);
-            let b = match icons::icon_px("arrow_drop_down", 20.0, pal.icon) {
-                Some(arrow) => Button::new((text, arrow)),
-                None => Button::new(text),
-            };
-            let _ = egui::containers::menu::MenuButton::from_button(b).config(config).ui(ui, |ui| self.menu_items(app, ui, drive, items, pal));
+            let b = starbase_design::ui::Dropdown::quiet(starbase_design::ui::Look::pick(pal.dark), label).height(28.0);
+            let r = ui.add(b);
+            starbase_design::ui::menu_below(ui, &r, Some(menu_style(*pal)), |ui| self.menu_items(app, ui, drive, items, pal));
         }
     }
     fn menu_items(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, items: &[Item], pal: &Palette) {
