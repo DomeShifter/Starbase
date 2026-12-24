@@ -101,7 +101,8 @@ impl Call {
 /// each person's access as it was.
 pub fn remove_all(row: &ServerRow) -> (Vec<Call>, Vec<Call>) {
     let off = row.people.iter().map(|(u, _)| Call { give: false, path: row.path.clone(), who: u.clone(), access: "change", missing: true }).collect();
-    let back = row.people.iter().map(|(u, a)| Call { give: true, path: row.path.clone(), who: u.clone(), access: a.word(), missing: false }).collect();
+    let back =
+        row.people.iter().map(|(u, a)| Call { give: true, path: row.path.clone(), who: u.clone(), access: a.word(), missing: false }).collect();
     (off, back)
 }
 
@@ -162,7 +163,8 @@ pub fn list_ui(ui: &mut Ui, rows: &[ServerRow], who: Faces, enabled: bool, askin
 fn remove_question(ui: &mut Ui, row: &ServerRow, enabled: bool) -> Option<RowAct> {
     let t = format!("settings:folders:server:row:{}", row.path);
     let question = format!("Remove \u{201c}{}\u{201d} from everyone?", row.name);
-    let line = "Everything shared from it stops being shared, and its public links end. Undo doesn't bring those back. The files stay where they are.";
+    let line =
+        "Everything shared from it stops being shared, and its public links end. Undo doesn't bring those back. The files stay where they are.";
     let answer = ui.add_enabled_ui(enabled, |ui| house::confirm_inline(ui, &t, &question, line, "Remove")).inner;
     answer.map(|yes| if yes { RowAct::RemoveAll(row.path.clone()) } else { RowAct::KeepIt })
 }
@@ -344,7 +346,11 @@ mod tests {
         let (off, back) = remove_all(&r[4]);
         assert_eq!(off.len(), 2);
         assert!(off.iter().all(|c| !c.give && c.path == "old"));
-        assert_eq!(off[0].body(), json!({"path": "old", "from": "james", "access": "change", "missing": true}), "the server is told the row said Missing");
+        assert_eq!(
+            off[0].body(),
+            json!({"path": "old", "from": "james", "access": "change", "missing": true}),
+            "the server is told the row said Missing"
+        );
         assert_eq!(back.iter().map(|c| (c.who.as_str(), c.access)).collect::<Vec<_>>(), [("james", "change"), ("jo", "view")]);
         assert_eq!(back[1].body(), json!({"path": "old", "to": "jo", "access": "view"}));
     }

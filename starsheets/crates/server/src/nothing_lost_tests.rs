@@ -43,7 +43,8 @@ pub(crate) fn theirs_in_the_gap(file: &Path) -> Arc<std::sync::atomic::AtomicBoo
 pub(crate) fn assert_theirs_stands(file: &Path, ran: &std::sync::atomic::AtomicBool) {
     assert!(ran.load(std::sync::atomic::Ordering::SeqCst), "the outside write never happened: this test saw nothing");
     assert_eq!(std::fs::read(file).unwrap(), THEIRS, "the change from outside is still the file");
-    let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "tmp")).collect();
+    let left: Vec<_> =
+        std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "tmp")).collect();
     assert!(left.is_empty(), "nothing half-made is left: {left:?}");
 }
 
@@ -202,7 +203,10 @@ async fn binning_a_card_never_covers_a_change_from_outside() {
 async fn undisturbed_saves_are_neither_refused_nor_doubled() {
     let d = Desk::new().await;
     for u in ["ann", "bob"] {
-        assert_eq!(post(&d.app, &d.ip, "/api/users", &d.boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await.status, 200);
+        assert_eq!(
+            post(&d.app, &d.ip, "/api/users", &d.boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await.status,
+            200
+        );
     }
     let bob = cookie_of(&post(&d.app, &d.ip, "/api/login", "", json!({"username": "bob", "password": "bobpassword1"})).await);
     for (name, versions) in [("Doc.docx", true), ("Plan.kanban", false)] {

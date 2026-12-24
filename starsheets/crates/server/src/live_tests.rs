@@ -400,9 +400,7 @@ fn a_room_save_never_covers_a_change_from_outside_in_its_last_instant() {
     take_applied(&mut a);
     app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
     wait_until(|| ran.load(std::sync::atomic::Ordering::SeqCst));
-    let copy = || {
-        std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains("Starbase Sheets copy"))
-    };
+    let copy = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains("Starbase Sheets copy"));
     wait_until(|| copy().is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)));
     crate::nothing_lost_tests::assert_theirs_stands(&at, &ran);
     let _ = std::fs::remove_dir_all(dir);
