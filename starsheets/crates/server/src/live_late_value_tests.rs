@@ -486,7 +486,7 @@ fn late_value_after_her_own_undo() {
         a.settle(&app, &file);
         assert_eq!(holds(&app, &file, "B4"), if lands { "777" } else { "4" }, "{first:?}");
         assert_eq!(a.said.is_empty(), lands, "{:?}", a.said);
-        assert!(lands || a.said.concat().contains("Not put in: B4 (\u{201c}777\u{201d})"), "{:?}", a.said);
+        assert!(lands || a.said.concat().contains("Not put in: B4 on Sheet1 (\u{201c}777\u{201d})"), "{:?}", a.said);
     }
 }
 
@@ -577,7 +577,7 @@ fn late_value_typed_before_joining() {
     c.does(&vec![set("B3", "777")]);
     c.joins(&app, &file, "cyd");
     assert_eq!(holds(&app, &file, "B3"), "2");
-    assert!(c.said.concat().contains("Not put in: B3 (\u{201c}777\u{201d})"), "{:?}", c.said);
+    assert!(c.said.concat().contains("Not put in: B3 on Sheet1 (\u{201c}777\u{201d})"), "{:?}", c.said);
 }
 
 /// Thirty values typed offline over others and in empty cells: every one is in or named.
@@ -594,7 +594,7 @@ fn late_value_thirty_of_them() {
     a.joins(&app, &file, "ada");
     let said = a.said.concat();
     for c in &cells {
-        assert_eq!(said.matches(&format!("Not put in: {c} (\u{201c}new {c}\u{201d})")).count(), 1, "{c}: {said}");
+        assert_eq!(said.matches(&format!("Not put in: {c} on Sheet1 (\u{201c}new {c}\u{201d})")).count(), 1, "{c}: {said}");
     }
     assert!(!shows(&app.rooms.live_workbook(&file).unwrap()).values().any(|v| v.starts_with("new")));
 }
