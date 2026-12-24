@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use deckcraft_engine::Session;
 use deckcraft_ui_egui::{Inbox, InboxEvent, InboxFile, Services, SlideApp};
+use starbase_design::browser_file::query_param;
 use wasm_bindgen::JsCast as _;
 
 use crate::server::Link;
@@ -166,10 +167,6 @@ fn watch_appearance(ctx: &egui::Context) -> Rc<Cell<bool>> {
 
 fn query() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
-}
-
-fn query_param(key: &str) -> Option<String> {
-    web_sys::UrlSearchParams::new_with_str(&query()).ok()?.get(key)
 }
 
 /// Whether the URL has the flag `key` (a whole parameter, never a substring).
