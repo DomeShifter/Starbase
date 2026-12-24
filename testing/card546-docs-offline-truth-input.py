@@ -21,7 +21,7 @@ Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args:
 import base64, io, json, os, re, secrets, socket, struct, sys, time, traceback, zipfile, zlib
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-from starbase_ui import Session  # noqa: E402
+from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 CASES = ["big", "full", "closing", "tabs", "question", "hang", "sentelsewhere", "oldcopy", "dotted", "noinfo", "pictures"]
@@ -93,6 +93,7 @@ class Doc:
         """The document in a new tab (a page that was there stays open)."""
         s = self.s
         s.pg = pg = s.ctx.new_page()
+        pg.bring_to_front()  # a tab behind another one draws nothing in Chromium
         pg.on("dialog", lambda d: d.accept())
         if before:
             before(pg)
@@ -312,6 +313,8 @@ def sentelsewhere(s, d, res):
 
 
 def plant(d, user, words):
+    """The copy a version before this one kept for `user`, of this document."""
+    d.s.pg.goto(d.s.base + "/")
     text = "\n".join(["v1", str(time.time() - 3600), '"none"', "Plan.docx", base64.b64encode(word_file(text=words)).decode()])
     key = f"starbase.unsent.docs.{user}.{d.fid}"
     d.s.pg.evaluate("([k,t])=>localStorage.setItem(k,t)", [key, text])
@@ -345,9 +348,8 @@ def dotted(s, d, res):
         s.need(len(keys) == 1 and d.user in keys[0], "one copy", keys)
         d.close(pg)
         s.pg = s.ctx.new_page()
-        s.pg.goto(s.base + "/")
-        s.pg.evaluate("([k,n])=>{localStorage.setItem(n,localStorage.getItem(k));localStorage.removeItem(k)}", [keys[0], keys[0].replace(d.user, d.user + ".b")])
         plant(d, d.user + ".b", "oldwords")
+        s.pg.evaluate("([k,n])=>{localStorage.setItem(n,localStorage.getItem(k));localStorage.removeItem(k)}", [keys[0], keys[0].replace(d.user, d.user + ".b")])
         d.open()
     res["nothing offered"] = not d.asks()
     res["nothing taken"] = len(d.copies()) == 2
@@ -419,7 +421,7 @@ def main():
     pos = [x for x in sys.argv[1:] if not x.startswith("--")]
     br = pos[0] if pos and pos[0] in ("chromium", "firefox") else os.environ.get("SBK_BROWSER", "chromium")
     asked = [x for x in pos if x not in ("chromium", "firefox")]
-    fails = 0
+    fails = blind = 0
     for case in asked[0].split(",") if asked else CASES:
         res = {}
         try:
@@ -432,11 +434,16 @@ def main():
             traceback.print_exc()
             res["error"] = False
             print(f"  [{br}] {case}: {type(e).__name__}: {str(e)[:300]}", flush=True)
+        except SetupError as e:
+            blind += 1
+            print(f"INVALID: [{br}] {case}: {str(e)[:300]}", flush=True)
+            Session._open = False
+            continue
         ok = bool(res) and all(res.values())
         print(f"{'PASS' if ok else 'FAIL'} [{br}] {case} {res}", flush=True)
         fails += not ok
         time.sleep(1)
-    sys.exit(1 if fails else 0)
+    sys.exit(1 if fails else 3 if blind else 0)
 
 
 if __name__ == "__main__":
