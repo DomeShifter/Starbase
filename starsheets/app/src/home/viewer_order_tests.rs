@@ -52,7 +52,8 @@ struct T {
 /// `n` pictures p0, p1, .. with number `at` open.
 fn viewer(n: usize, at: usize) -> T {
     let rec = Rc::new(Rec::default());
-    let mut pm = PhotoMode { on: true, ..Default::default() };
+    let mut pm = PhotoMode::default();
+    pm.on = true;
     pm.pics = (0..n).map(|i| pic(&format!("p{i}"))).collect();
     pm.viewer = Some(Viewer::new(at, n));
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.05).build_ui_state(
