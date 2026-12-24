@@ -386,6 +386,8 @@ fn kittest_card303_a_viewer_reads_the_list_and_cannot_change_it() {
 fn s578_a_members_name_can_be_copied() {
     use crate::pointer_check::over;
     let mut h = open_members("view");
+    starbase_design::ui::arrow_over_words(&h.ctx);
+    h.run_steps(2);
     assert_eq!(over(&mut h, "Ann Price"), egui::CursorIcon::Text);
     assert_eq!(over(&mut h, "Manager"), egui::CursorIcon::Default);
 }

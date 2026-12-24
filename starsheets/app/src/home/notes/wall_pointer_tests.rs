@@ -15,7 +15,7 @@ fn s578_the_wall_shows_the_arrow_and_its_error_can_be_copied() {
     assert_eq!(over(&mut h, "The server said 500"), egui::CursorIcon::Text);
     assert_eq!(over(&mut h, "Shopping"), egui::CursorIcon::Default);
     let seen = pointer_check(&mut h, egui::Rect::EVERYTHING, &["The server said 500"]);
-    for name in ["Shopping", "Dismiss"] {
+    for name in ["Share", "Show as a list", "New checklist"] {
         assert!(seen.iter().any(|s| s.contains(name)), "{name} was looked at: {seen:?}");
     }
 }

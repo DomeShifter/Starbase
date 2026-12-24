@@ -1020,11 +1020,18 @@ fn kittest_compare_shows_no_save_time() {
 /// Card 578: a copy's folder and name can be copied, the headings show the arrow.
 #[test]
 fn s578_compare_folders_and_names_can_be_copied() {
-    use crate::pointer_check::over;
+    use crate::pointer_check::{over, pointer_at};
     let (mut h, _) = open(1280.0);
     let m = Model::build(&scene(), false).unwrap();
     let file = m.files.as_ref().and_then(|f| f.first()).expect("the scene lists its files").clone();
-    assert_eq!(over(&mut h, &file.folder), egui::CursorIcon::Text, "{}", file.folder);
-    assert_eq!(over(&mut h, &file.name), egui::CursorIcon::Text, "{}", file.name);
+    // The list of files is at the bottom of the window: scrolled to, as a person does.
+    for words in [&file.folder, &file.name] {
+        h.get_all_by_label(words).last().unwrap().scroll_to_me();
+        h.run_steps(20);
+        let at = h.get_all_by_label(words).last().unwrap().rect().center();
+        assert_eq!(pointer_at(&mut h, at), egui::CursorIcon::Text, "{words}");
+    }
+    h.get_by_label("1 \u{b7} Why this one is kept").scroll_to_me();
+    h.run_steps(20);
     assert_eq!(over(&mut h, "1 \u{b7} Why this one is kept"), egui::CursorIcon::Default);
 }

@@ -146,21 +146,23 @@ fn middle<S>(h: &Harness<'_, S>, words: &str) -> egui::Pos2 {
 #[test]
 fn s578_ctrl_c_copies_marked_words_and_otherwise_the_files() {
     const WORDS: &str = "The server said 500";
-    let mut d = world();
     let file = Item::File("a1".into());
-    d.home_mut().error = Some(WORDS.into());
-    d.home_mut().selected = vec![file.clone()];
-    d.frames(3);
-    let at = middle(&d.h, WORDS);
+    let open = || {
+        let mut d = world();
+        d.home_mut().error = Some(WORDS.into());
+        d.home_mut().selected = vec![file.clone()];
+        d.frames(3);
+        d
+    };
     for key in [egui::Key::C, egui::Key::X] {
-        d.home_mut().clipboard = None;
+        let mut d = open();
         mark(&mut d.h, WORDS);
         d.home_mut().selected = vec![file.clone()];
         assert_eq!(press_copy(&mut d.h, key).as_deref(), Some(WORDS), "{key:?}: the marked words are copied");
         assert!(d.home().clipboard.is_none(), "{key:?}: the file behind them is not");
-        d.key(egui::Key::Escape);
-        d.frames(60);
     }
+    let mut d = open();
+    let at = middle(&d.h, WORDS);
     d.home_mut().selected = vec![file.clone()];
     d.frames(2);
     assert_eq!(press_copy(&mut d.h, egui::Key::C), None);
@@ -193,8 +195,8 @@ fn s578_ctrl_c_in_a_text_box_copies_its_text_and_no_file() {
 /// The same choice for Photos, which reads the keys through the same function.
 #[test]
 fn s578_the_copy_keys_leave_marked_words_alone() {
-    let ctx = egui::Context::default();
     for words in [false, true] {
+        let ctx = egui::Context::default();
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
         let events =
             vec![key(egui::Key::C), egui::Event::Copy, key(egui::Key::X), egui::Event::Cut, key(egui::Key::V), egui::Event::Paste("x".into())];
