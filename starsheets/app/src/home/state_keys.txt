@@ -733,6 +733,7 @@ home photos.pick.note
 home photos.pick.picker
 home photos.pick.recent
 home photos.query
+home photos.reading
 home photos.repaired
 home photos.requests
 home photos.requests.gap_ms_max
@@ -1280,6 +1281,7 @@ photomode pick.note
 photomode pick.picker
 photomode pick.recent
 photomode query
+photomode reading
 photomode repaired
 photomode requests
 photomode requests.gap_ms_max

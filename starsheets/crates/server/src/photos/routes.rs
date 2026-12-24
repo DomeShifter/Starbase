@@ -191,6 +191,10 @@ async fn switch(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User
     let checked = blocking(app, move |a| -> Result<String, Response<Body>> {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let (folder, role, _) = folder_of(a, &acc, &q)?;
+        // Card 585: a shared drive has no switch of its own, it is on for its members.
+        if acc.in_drive(&folder) {
+            return Err(error(403, "Photos is always on in a shared drive."));
+        }
         if on && role < sharing::Role::Edit {
             return Err(error(403, "Only people who can edit this folder can turn on Photos for it."));
         }
@@ -256,8 +260,9 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 
 /// A folder checked for a listing: its path, the store's ids of the files in it (path → id), my
 /// role there, whether that role is mine by name (not through a link), whether I was given it to
-/// view, whether that came from a share (not a server folder), and who chose all of My files.
-type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, bool, Option<String>);
+/// view, whether that came from a share (not a server folder), who chose all of My files, and the
+/// top folder of the shared drive it lies in (card 585).
+type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, bool, Option<String>, Option<String>);
 
 async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let deep = q.get("sub").is_some_and(|v| v == "1" || v == "true");
@@ -306,21 +311,29 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         let by_share = given_view && !acc.view_only(&folder);
         // My files under "all of My files" (Settings > Folders) is chosen already: no asking (card 170).
         let chosen = me.as_ref().filter(|u| crate::mounts::photos_whole_space(&a.store, u, &folder)).map(|u| u.username.clone());
-        Ok((folder, ids, role, named, given_view, by_share, chosen))
+        let drive = acc.in_drive(&folder).then(|| store::space_of(&folder).to_string());
+        Ok((folder, ids, role, named, given_view, by_share, chosen, drive))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named, given_view, by_share, chosen) = match checked {
+    let (folder, ids, role, named, given_view, by_share, chosen, drive) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
     let a = app.clone();
     let f2 = folder.clone();
+    let in_drive = drive.is_some();
     let got = off(move || {
         let svc = service(&a.store)?;
+        // Card 585: a shared drive is switched on when the first member opens it, always as a
+        // whole. Its Manager's role is Owner, but the drive is nobody's own: no "Turn on" there.
+        let opened = drive.as_deref().filter(|top| !svc.covers(top));
+        if let Some(top) = opened {
+            svc.open_drive(top).ok()?;
+        }
         // The owner's own view of a folder she shared is as without the share (card 292): a
         // switch made only for the share is not hers, and her own choice takes it over.
-        let owner = role >= sharing::Role::Owner;
+        let owner = role >= sharing::Role::Owner && drive.is_none();
         let covered = |svc: &super::Photos| if owner { svc.covers_own(&f2) } else { svc.covers(&f2) };
         if !covered(&svc) && given_view {
             // Previews only: the pictures themselves don't change, so a viewer needn't ask.
@@ -332,7 +345,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
             svc.enable(&f2, by).ok()?;
         }
         if !svc.covers(&f2) || (owner && !svc.covers_own(&f2)) {
-            return Some((false, Vec::new(), 0));
+            return Some((false, Vec::new(), 0, false));
         }
         // Rescanned by the scanner thread; one folder is waited for (briefly), a whole tree not.
         if let Some(ticket) = svc.look_at(&f2, deep)
@@ -340,15 +353,22 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         {
             svc.wait_scan(ticket, Duration::from_millis(1500));
         }
+        // Asked before the rows are read, so a scan that ends in between only means one more look.
+        let (first, scanning) = drive.as_deref().map_or((false, false), |top| (svc.first_look(top), svc.scan_waits()));
         let (queued, working) = svc.queued();
         let mut rows = svc.rows(&f2, deep);
+        // Card 585: a drive being looked through for the first time (or, after a restart, one with
+        // no pictures yet while a scan runs) says so: "no pictures" is not known yet, and the page
+        // asks again only while something waits. The request that switched it on read the file list
+        // before the scan gave new files their ids, so it always asks for one more look.
+        let reading = opened.is_some() || first || (scanning && rows.is_empty());
         // Videos' length and shoot date: kept in the index once read from the file's header.
         rows.iter_mut().for_each(|r| svc.video_fields(r));
-        Some((true, rows, queued + working))
+        Some((true, rows, (queued + working).max(usize::from(reading)), reading))
     })
     .await
     .flatten();
-    let Some((enabled, rows, waiting)) = got else { return error(503, super::not_set_up()) };
+    let Some((enabled, rows, waiting, reading)) = got else { return error(503, super::not_set_up()) };
     // Where pictures were taken: for people who may edit, through their account (not a link).
     let places = role >= sharing::Role::Edit && named;
     let mut items: Vec<(String, Value)> = rows
@@ -376,8 +396,8 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     send_json(
         &json!({
             "folder": folder, "sub": deep, "role": role.name(), "enabled": enabled,
-            "can_enable": role >= sharing::Role::Edit, "can_disable": role >= sharing::Role::Owner,
-            "photos": photos, "waiting": waiting, "repaired": super::repair_note(&app.store),
+            "can_enable": role >= sharing::Role::Edit && !in_drive, "can_disable": role >= sharing::Role::Owner && !in_drive,
+            "photos": photos, "waiting": waiting, "reading": reading, "repaired": super::repair_note(&app.store),
         }),
         200,
     )

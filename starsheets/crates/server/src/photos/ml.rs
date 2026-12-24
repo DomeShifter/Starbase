@@ -406,6 +406,47 @@ impl Photos {
         Ok(())
     }
 
+    /// Thumbnails the face worker leaves alone: those that lie only in shared drives (card 585).
+    fn faceless(&self) -> rusqlite::Result<std::collections::HashSet<String>> {
+        if !self.store.spaces {
+            return Ok(Default::default());
+        }
+        self.with_db(faces::only_in_drives)
+    }
+
+    /// The next (at most 16) thumbnails to look for faces in, with their model, and whether they
+    /// are re-checks. `active`: [`Self::active_face_libraries`]. Only this choice leaves the
+    /// drives' pictures out, never the regrouping: a confirmed face whose picture was moved into a
+    /// drive still names the same person's other faces. What lies in a drive can't be read: no
+    /// work this round.
+    pub(super) fn face_jobs(
+        &self,
+        active: Option<&std::collections::HashMap<String, std::collections::HashSet<String>>>,
+        model: &str,
+    ) -> (bool, Vec<(String, String)>) {
+        const AT_ONCE: usize = 16;
+        let Ok(skip) = self.faceless() else { return Default::default() };
+        if let Some(active) = active {
+            return self.with_db(|ix| faces::scoped_jobs(ix, active, &skip, AT_ONCE)).unwrap_or_default();
+        }
+        // Asked for as many more as may be left out, so those never hide what comes after them.
+        let pick = |jobs: rusqlite::Result<Vec<String>>| -> Vec<(String, String)> {
+            jobs.unwrap_or_default().into_iter().filter(|t| !skip.contains(t)).take(AT_ONCE).map(|t| (t, model.to_string())).collect()
+        };
+        let n = AT_ONCE + skip.len();
+        let fresh = pick(self.with_db(|ix| faces::todo(ix, model, n)));
+        if fresh.is_empty() { (true, pick(self.with_db(|ix| faces::recheck_todo(ix, model, n)))) } else { (false, fresh) }
+    }
+
+    /// (looked at, all, faces) of the whole server ([`faces::progress`]), without the pictures the
+    /// worker leaves alone: counted, they would look like work that never ends.
+    pub(super) fn face_progress(&self, model: &str) -> (u64, u64, u64) {
+        let skip = self.faceless().map_or(0, |s| s.len() as u64);
+        let (done, all, faces) = self.with_db(|ix| faces::progress(ix, model));
+        let all = all.saturating_sub(skip);
+        (done.min(all), all, faces)
+    }
+
     /// The face worker thread.
     pub(super) fn active_face_libraries(&self, engine: &str) -> Option<std::collections::HashMap<String, std::collections::HashSet<String>>> {
         use std::collections::{HashMap, HashSet};
@@ -505,16 +546,7 @@ impl Photos {
             }
             // New pictures first; then, once, pictures an older face finder looked at
             // (faces::DETECT_VERSION): only faces it missed are added, nothing is changed.
-            let (recheck, todo) = if let Some(active) = &active {
-                self.with_db(|ix| faces::scoped_jobs(ix, active, 16)).unwrap_or_default()
-            } else {
-                let mut jobs = self.with_db(|ix| faces::todo(ix, &model, 16).unwrap_or_default());
-                let recheck = jobs.is_empty();
-                if recheck {
-                    jobs = self.with_db(|ix| faces::recheck_todo(ix, &model, 16).unwrap_or_default());
-                }
-                (recheck, jobs.into_iter().map(|thumb| (thumb, model.clone())).collect())
-            };
+            let (recheck, todo) = self.face_jobs(active.as_ref(), &model);
             if todo.is_empty() {
                 self.ml.say("Up to date.");
                 // Faces are done: AI tags get the thread (and the memory: the face models are
