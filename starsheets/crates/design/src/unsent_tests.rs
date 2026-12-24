@@ -80,7 +80,8 @@ fn fails(p: &mut Kept, store: &Fake, text: &str, at_ms: f64) -> Made {
 /// `ann` opens the file at `now` (ms).
 fn opens(store: &Fake, now: f64) -> Kept {
     let mut p = Kept::default();
-    p.look(store, &whose("ann"), now / 1000.0);
+    p.look(store, &whose("ann"));
+    p.bar(now, false, false, 0);
     p
 }
 
@@ -193,7 +194,7 @@ fn s546_a_name_with_a_dot_is_another_person() {
     other(whose("ann.b"));
     assert_eq!(offered(&opens(&store, T)), None);
     let mut dotted = Kept::default();
-    dotted.look(&store, &whose("ann.b"), T / 1000.0);
+    dotted.look(&store, &whose("ann.b"));
     assert!(dotted.offered.is_some());
     // Nor anything else that begins the same.
     for (user, file) in [("ann", "f12"), ("ann2", "f1"), ("an", "f1")] {
@@ -225,13 +226,12 @@ fn s546_copies_of_earlier_versions_are_offered_once() {
     assert_eq!(store.get(&old), None);
 }
 
-/// What can't be read, or is too old to offer, is left; a wrong clock deletes nobody's words.
+/// What can't be read is left; what can is offered, however old: only Discard and Send clear it.
 #[test]
 fn s546_looking_deletes_nothing() {
     for (text, shown) in [
         ("v9\nfrom a newer version".to_string(), false),
-        (copy("fifteen days old", T - 15.0 * DAY).to_text(), false),
-        (copy("thirteen days old", T - 13.0 * DAY).to_text(), true),
+        (copy("a year old", T - 365.0 * DAY).to_text(), true),
         (copy("the clock ran ahead", T + 40.0 * DAY).to_text(), true),
     ] {
         for key in [unsent_key("docs", "ann", "f1"), "starbase.unsent.docs/ann/f1/abc".to_string()] {
@@ -242,6 +242,8 @@ fn s546_looking_deletes_nothing() {
             let made = p.made(T);
             p.confirmed(&store, made.turn);
             assert_eq!(store.get(&key).as_ref(), Some(&text), "{key}");
+            p.discard(&store);
+            assert_eq!(store.get(&key).is_none(), shown, "{key}: {text}");
         }
     }
 }
@@ -338,10 +340,10 @@ fn s546_a_page_is_not_asked_about_its_own_copy() {
     let store = Fake::new();
     let mut p = Kept::default();
     let made = fails(&mut p, &store, "mine", T);
-    p.look(&store, &whose("ann"), T / 1000.0);
+    p.look(&store, &whose("ann"));
     assert_eq!(offered(&p), None);
     fails(&mut opens(&store, T), &store, "from b", T);
-    p.look(&store, &whose("ann"), T / 1000.0);
+    p.look(&store, &whose("ann"));
     assert_eq!(offered(&p), None);
     p.confirmed(&store, made.turn);
     assert_eq!(store.words(), ["from b"]);
@@ -378,7 +380,8 @@ fn s546_a_sent_copy_goes_once_it_is_on_the_server() {
     p.on_page();
     assert!(p.sending());
     let made = fails(&mut p, &store, "second and more", T + DAY);
-    assert_eq!(store.words(), ["first", "second", "second and more"], "the server has none of it yet");
+    assert_eq!(store.words(), ["first", "second and more"], "still kept, and once");
+    assert!(p.sending());
     p.confirmed(&store, made.turn);
     assert_eq!(store.words(), ["first"]);
     assert_eq!(offered(&p).as_deref(), Some("first"));
@@ -400,6 +403,66 @@ fn s546_newer_words_in_another_tabs_copy_are_never_deleted() {
     fails(&mut a, &store, "one two three", T + 2.0 * MINUTE);
     p.confirmed(&store, made.turn);
     assert_eq!(store.words(), ["one two three"]);
+}
+
+/// Sent, and the server can't be reached: this visit's copy holds the words now. Not when that was
+/// refused, nor what the copy's own tab has kept there since.
+#[test]
+fn s546_a_send_that_was_cut_off_leaves_one_copy() {
+    let sent = |room, newer: bool| {
+        let store = Fake { room, ..Fake::new() };
+        let mut a = opens(&store, T);
+        fails(&mut a, &store, "one", T);
+        let mut p = opens(&store, T);
+        p.take(&store);
+        p.on_page();
+        if newer {
+            fails(&mut a, &store, "one two", T + MINUTE);
+        }
+        fails(&mut p, &store, "one", T);
+        store.words()
+    };
+    assert_eq!(sent(1000, false), ["one"]);
+    assert_eq!(sent(1000, true), ["one", "one two"]);
+    assert_eq!(sent(120, false), ["one"], "no room for a second one: the first stays");
+}
+
+/// Everything is on the server, though no save was answered: a copy beside the file was made.
+#[test]
+fn s546_the_offline_bar_goes_when_all_is_saved() {
+    let store = Fake::new();
+    let mut p = opens(&store, T);
+    let made = fails(&mut p, &store, "one", T);
+    p.put_aside(made.turn);
+    p.confirmed(&store, made.turn);
+    assert_eq!(p.bar(T, false, false, 0), None);
+    assert!(store.words().is_empty());
+}
+
+/// After a Restore the words typed offline are to become a copy beside the file, which fails: they stay
+/// kept, whatever is typed, kept and saved meanwhile, until that copy is made.
+#[test]
+fn s546_words_put_aside_stay_kept_until_their_copy_is_made() {
+    let store = Fake::new();
+    let mut p = opens(&store, T);
+    let old = fails(&mut p, &store, "before the restore", T);
+    p.put_aside(old.turn);
+    let made = fails(&mut p, &store, "after it", T + MINUTE);
+    assert_eq!(store.words(), ["after it", "before the restore"]);
+    p.confirmed(&store, made.turn);
+    assert_eq!(store.words(), ["before the restore"]);
+    p.confirmed(&store, old.turn);
+    assert!(store.words().is_empty());
+    // The same for a copy of an earlier visit, sent just before.
+    fails(&mut opens(&store, T), &store, "earlier", T);
+    let mut p = opens(&store, T);
+    p.take(&store);
+    p.on_page();
+    let old = p.made(T);
+    p.put_aside(old.turn);
+    let made = p.made(T + MINUTE);
+    p.confirmed(&store, made.turn);
+    assert_eq!(store.words(), ["earlier"]);
 }
 
 /// The tab a copy came from has sent it itself: the question goes, and Send finds nothing.

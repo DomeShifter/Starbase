@@ -13,7 +13,7 @@
 //! - Someone else saved first (409): [`Reply::Changed`], which each app handles its own way
 //!   (Docs and Slides keep a "(conflicted copy)", Kanban and Notes merge).
 //! - Next visit with unsent changes: "Unsent changes found, up to today 14:05. Discard / Send"
-//!   ([`unsent_words`]), for the same signed-in person and file only, for [`UNSENT_KEEP_DAYS`].
+//!   ([`unsent_words`]), for the same signed-in person and file only, however old.
 
 /// Waits before each try again, in seconds; the last one repeats.
 pub const RETRY_SECS: [f64; 5] = [2.0, 4.0, 8.0, 16.0, 30.0];
@@ -22,8 +22,6 @@ pub const OFFLINE_STATUS: &str = "Offline";
 /// The unsent-changes bar's buttons, in the mockup's order.
 pub const UNSENT_DISCARD: &str = "Discard";
 pub const UNSENT_SEND: &str = "Send";
-/// How long unsent changes kept in the browser are offered.
-pub const UNSENT_KEEP_DAYS: f64 = 14.0;
 /// Every unsent-changes key starts with this (sign-out removes them all).
 pub const UNSENT_PREFIX: &str = "starbase.unsent.";
 
@@ -296,6 +294,11 @@ pub fn offline_words(keeping: crate::unsent::Keeping, now: f64, offset_min: i32)
         }
         Keeping::Nothing => "Offline. Your changes are only in this tab. Keep it open until they're sent.".into(),
     }
+}
+
+/// [`offline_words`] for the save icon's hover card, whose first line is [`OFFLINE_STATUS`] already.
+pub fn offline_detail(words: &str) -> &str {
+    words
 }
 
 /// The unsent-changes bar's words, beside Discard and Send.

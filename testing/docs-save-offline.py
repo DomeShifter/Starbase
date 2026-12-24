@@ -26,7 +26,7 @@ base = next(a for a in args if a.startswith("http")); br = args[args.index("--br
 W = int(args[args.index("--width") + 1]) if "--width" in args else 1280
 H = 800
 fails = []
-OFFLINE_WORDS = "Offline. Your changes are kept in this browser. Leave this tab open to send them."
+OFFLINE_WORDS = "Offline. Your changes are kept in this browser. Keep this tab open to send them."
 
 
 def check(n, ok, d=""):

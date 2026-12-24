@@ -12,6 +12,11 @@ changes are kept.
   question : an earlier copy waits for its answer and the page goes offline. WANTED: the bar says offline; back
              online the question is asked again; Discard takes the earlier copy only.
   hang     : offline, then a server that takes the save and never answers. WANTED: what is typed then is kept too.
+  waited   : a save hangs, the next one waits; the first fails and the next hangs too. WANTED: the next is kept.
+  restored : offline, back, and an older version is restored before the next try. WANTED: her words are in a copy
+             beside the file, and the bar goes though nothing else was saved.
+  aside    : the same, but that copy can't be made; she types on, and that is saved. WANTED: her words stay in the
+             browser until the copy is made.
   sentelsewhere : tab B asks about tab A's copy; A comes back and sends it. WANTED: the question goes.
   oldcopy  : a copy as versions before this one kept it. WANTED: offered, still there after a save, gone with Discard.
   dotted   : `NAME` opens a file `NAME.b` has a copy of. WANTED: nothing offered.
@@ -24,7 +29,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["big", "full", "closing", "tabs", "question", "hang", "sentelsewhere", "oldcopy", "dotted", "noinfo"]  # pictures: only when asked for
+CASES = ["big", "full", "closing", "tabs", "question", "hang", "waited", "restored", "aside", "sentelsewhere", "oldcopy", "dotted", "noinfo"]  # pictures: only when asked for
 J = {"content-type": "application/json"}
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -141,6 +146,10 @@ class Doc:
     def kept(self, word):
         return any(word in c[2] for c in self.copies())
 
+    def versions(self):
+        got = self.api.get(f"{self.s.base}/api/files/{self.fid}/versions").json()
+        return got["versions"] if isinstance(got, dict) else got
+
     def server(self):
         return body(self.api.get(f"{self.s.base}/api/files/{self.fid}").body())
 
@@ -186,7 +195,7 @@ def full(s, d, res):
         s.ctx.set_offline(True)
         d.goes_offline(a)
         s.need(s.wait_for(lambda: d.kept(a), 20), "kept")
-    res["kept, and says so"] = s.wait_for(lambda: d.bar() == "Offline. Your changes are kept in this browser. Leave this tab open to send them.", 10)
+    res["kept, and says so"] = s.wait_for(lambda: d.bar() == "Offline. Your changes are kept in this browser. Keep this tab open to send them.", 10)
     with s.setup():
         why = pg.evaluate(FILL)
         s.need("uota" in why, "the store is really full", why)
@@ -294,6 +303,74 @@ def hang(s, d, res):
     res["the bar stays"] = bool(d.bar())
     for r in held:
         r.abort()
+
+
+def waited(s, d, res):
+    a, b, held = word(), word(), []
+    with s.setup():
+        pg = d.open()
+        pg.route("**/api/files/*", lambda r: held.append(r) if r.request.method == "PUT" else r.continue_())
+        d.type(a)
+        s.need(s.wait_for(lambda: held, 30), "the first save hangs")
+        pg.keyboard.type(b + " ", delay=10)
+        pg.wait_for_timeout(4000)
+        held[0].abort()
+        s.need(s.wait_for(lambda: len(held) == 2, 10, 0.2), "the next one hangs too")
+    res["the one that waited is kept"] = s.wait_for(lambda: d.kept(b), 8)
+    res["no answer came"] = len(held) == 2
+    held[1].abort()
+
+
+def restore_before_the_next_try(s, d, a):
+    """Offline with `a`, four tries; the next is 16 s away when the server is back and she restores."""
+    tries = []
+
+    def refuse(r):
+        if r.request.method != "PUT":
+            return r.continue_()
+        tries.append(1)
+        r.abort()
+
+    pg = d.open()
+    d.type(word())
+    s.need(s.wait_for(lambda: d.shell().get("saved") == "saved" and len(d.versions()) > 0, 60), "an older version")
+    pg.route("**/api/files/*", refuse)
+    d.goes_offline(a)
+    s.need(s.wait_for(lambda: len(tries) >= 4, 60, 0.2) and d.kept(a), "four tries, kept")
+    pg.unroute("**/api/files/*")
+    s.click_text("save-icon")
+    rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
+    s.need(s.wait_for(rows, 10, 0.2), "older versions in the panel")
+    s.click_text(rows()[-1])
+    s.need(s.wait_for(lambda: d.shell().get("page") == "older", 10, 0.2), "the older version is shown")
+    s.need(a not in d.server(), "not sent yet")
+    return pg
+
+
+def restored(s, d, res):
+    a = word()
+    with s.setup():
+        restore_before_the_next_try(s, d, a)
+    s.click_text("history:restore")
+    res["a copy beside the file"] = s.wait_for(lambda: "(conflicted copy)" in (d.shell().get("notice") or ""), 30)
+    res["the bar goes"] = s.wait_for(lambda: d.shell().get("page") == "live" and not d.bar(), 10)
+    res["nothing left in the browser"] = not d.copies()
+
+
+def aside(s, d, res):
+    a, b = word(), word()
+    with s.setup():
+        pg = restore_before_the_next_try(s, d, a)
+        pg.route("**/api/files?*", lambda r: r.abort() if r.request.method == "POST" else r.continue_())
+        s.click_text("history:restore")
+        s.need(s.wait_for(lambda: d.shell().get("page") == "live" and a not in (s.snapshot("text") or ""), 30), "restored")
+        d.type(b)
+        s.need(s.wait_for(lambda: b in d.server(), 60), "typed on, and saved")
+        pg.wait_for_timeout(1500)
+    res["the words stay kept"] = d.kept(a)
+    pg.unroute("**/api/files?*")
+    res["the copy is made"] = s.wait_for(lambda: "(conflicted copy)" in (d.shell().get("notice") or ""), 60)
+    res["then it goes"] = s.wait_for(lambda: not d.copies(), 10)
 
 
 def sentelsewhere(s, d, res):

@@ -61,12 +61,10 @@ use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use starbase_design::ui::version_client as vc;
-use starbase_design::unsent::{Browser, Kept, Whose, person};
+use starbase_design::unsent::{Browser, GONE, Kept, Whose, person};
 
 /// How long after a failed read of the file it is read again (milliseconds).
 const REREAD_MS: f64 = 5_000.0;
-/// Send was pressed, but another tab has sent or discarded that copy.
-const ALREADY_SENT: &str = "Already sent";
 const TRYING: &str = "Trying again by itself; keep this tab open.";
 /// Who says on the message bar that something is not saved (card 495).
 const SAVE_BAR: &str = "docs-save";
@@ -820,7 +818,7 @@ impl Link {
                     s.unsent_send = false;
                     let u = s.kept.take(&Browser);
                     if u.is_none() {
-                        s.news.push(ALREADY_SENT.into());
+                        s.news.push(GONE.into());
                     }
                     (u, s.cycle)
                 }
@@ -1580,7 +1578,7 @@ impl Link {
         let changed = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
             let mut s = link.state.borrow_mut();
             if s.kept.changed(&Browser) && std::mem::take(&mut s.unsent_send) {
-                s.news.push(ALREADY_SENT.into());
+                s.news.push(GONE.into());
             }
             drop(s);
             link.ctx.request_repaint();
@@ -1826,7 +1824,7 @@ impl Link {
             return;
         }
         if let Some(whose) = s.whose() {
-            s.kept.look(&Browser, &whose, now() / 1000.0);
+            s.kept.look(&Browser, &whose);
         }
     }
 

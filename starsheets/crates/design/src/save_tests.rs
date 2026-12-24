@@ -163,7 +163,10 @@ fn s546_the_bars_say_when_and_what_is_kept() {
     assert_eq!(unsent_words(at, at + day, 600), "Unsent changes found, up to yesterday 00:05.");
     assert_eq!(unsent_words(at, at + day, -900), "Unsent changes found, up to yesterday 23:05.");
 
-    assert_eq!(offline_words(Keeping::All, at, 0), "Offline. Your changes are kept in this browser. Leave this tab open to send them.");
+    assert_eq!(offline_words(Keeping::All, at, 0), "Offline. Your changes are kept in this browser. Keep this tab open to send them.");
+    // The hover card's first line says "Offline" already.
+    assert_eq!(offline_detail(&offline_words(Keeping::Nothing, at, 0)), "Your changes are only in this tab. Keep it open until they're sent.");
+    assert_eq!(crate::unsent::GONE, "Already sent or discarded in another tab.");
     let older = |now| offline_words(Keeping::UpTo(at), now, 0);
     assert_eq!(older(at + 60.0), "Offline. Changes up to 14:05 are kept in this browser, newer ones only in this tab. Keep it open.");
     assert_eq!(older(at + day), "Offline. Changes up to yesterday 14:05 are kept in this browser, newer ones only in this tab. Keep it open.");

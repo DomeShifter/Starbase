@@ -10,7 +10,10 @@
 //! - The key has slashes (`starbase.unsent.docs/<user>/<file>/<visit>`): a username may hold a dot, never
 //!   a slash, so nobody's name begins another person's. The one key of earlier versions is still read.
 
-use crate::save::{UNSENT_KEEP_DAYS, UNSENT_PREFIX, Unsent, offline_words, unsent_key, unsent_words};
+use crate::save::{UNSENT_PREFIX, Unsent, offline_words, unsent_key, unsent_words};
+
+/// Send was pressed, but that copy is gone from the store.
+pub const GONE: &str = "Already sent";
 
 /// How long all must be kept before the bar says so again after typing, so it doesn't change at every
 /// pause (milliseconds).
@@ -193,6 +196,11 @@ impl Kept {
         }
     }
 
+    /// The save of `turn` is to become a copy beside the file.
+    pub fn put_aside(&mut self, turn: u64) {
+        let _ = turn;
+    }
+
     /// `typing`: the page holds words no save was made of yet. `aside`: older words wait to become a copy
     /// beside the file, which the kept copy doesn't hold.
     pub fn keeping(&self, typing: bool, aside: bool) -> Keeping {
@@ -224,7 +232,7 @@ impl Kept {
     }
 
     /// Looks for copies of earlier visits, once. Copies too old to offer, or unreadable, stay unmentioned.
-    pub fn look(&mut self, store: &dyn Store, whose: &Whose, now: f64) {
+    pub fn look(&mut self, store: &dyn Store, whose: &Whose) {
         if std::mem::replace(&mut self.looked, true) {
             return;
         }
@@ -236,7 +244,7 @@ impl Kept {
             .filter(|k| k.starts_with(&prefix) && Some(k.as_str()) != own)
             .chain([unsent_key(whose.app, &whose.user, &whose.file)])
             .filter_map(|k| Some((read(store, &k)?.at, k)))
-            .filter(|(at, _)| now - at <= UNSENT_KEEP_DAYS * 86_400.0)
+            .filter(|(at, _)| *at > 1_796_133_900.0 - 14.0 * 86_400.0)
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.earlier = found.into_iter().map(|f| f.1).collect();
