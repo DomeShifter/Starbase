@@ -78,9 +78,14 @@ pub enum ToServer {
     },
     /// A change made on top of the server's revision `base`. `cseq`: its number, above every one
     /// the server knows of (`Done::upto`), and the same when it is sent again.
+    /// `made`: the revision on screen when the person did it, never a newer one, also when it is
+    /// sent again (card 529). None: a tab from before this was sent. One that can't be read is 0,
+    /// which no room can place, so the change is refused.
     Change {
         cseq: u64,
         base: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "revision_made")]
+        made: Option<u64>,
         change: Change,
     },
     /// Undo or redo this person's latest change here. `cseq`: a number like a change's. `heard`:
@@ -202,6 +207,10 @@ pub enum ToClient {
 
 fn yes() -> bool {
     true
+}
+
+fn revision_made<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(Some(Json::deserialize(d)?.as_u64().unwrap_or(0)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -351,6 +360,10 @@ pub fn server_allows(id: &str) -> bool {
 /// adding an undo step or a sync step here. This tab's own sheet, selection, locale and history
 /// come back afterwards.
 pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, params: &Json, locale: &InputLocale) -> Result<(), String> {
+    // Card 529: never on another sheet instead.
+    if s.active().is_some_and(|d| d.wb.sheet(sheet).is_none()) {
+        return Err(NO_SHEET.into());
+    }
     let log = s.sync_log.take();
     let requests = s.ui_requests.len();
     let Some(d) = s.active_mut() else {
@@ -360,7 +373,7 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
     let (view_sheet, view_sel, undo, redo) = (d.wb.active_sheet(), d.selection.clone(), d.undo.clone(), d.redo.clone());
     // This tab's sheet by identity: someone else's new sheet before it moves it along.
     let view_uid = d.wb.sheets.get(view_sheet).map(|sh| sh.uid.get());
-    d.wb.set_active_sheet(sheet.min(d.wb.sheets.len().saturating_sub(1)));
+    d.wb.set_active_sheet(sheet);
     d.selection = sel.clone();
     let own = InputLocale::current();
     let switch = own != *locale;
@@ -909,12 +922,20 @@ pub const LATE_OTHERS: &str =
     "Someone else changed this spreadsheet just as you did this, so it was undone here to keep their work. Please do it again.";
 pub const LATE: &str = "This spreadsheet changed just as you did this, so it was undone here to keep those changes. Please do it again.";
 
+/// Card 529: why the server refused a change to cells that may be other ones now: someone else put
+/// rows, columns or cells in, took them out or sorted them, or something did (your own undo).
+pub const MOVED_OTHERS: &str = "Someone else moved rows, columns or cells just as you did this. It could have landed in the wrong place, so it was not put in. Please look where it belongs now and do it again.";
+pub const MOVED: &str = "Rows, columns or cells may have moved since you did this. It could have landed in the wrong place, so it was not put in. Please look where it belongs now and do it again.";
+
 /// Why the server refused a change made before the tab heard that an earlier one was refused, when
 /// that earlier refusal had words of its own ("those cells aren't empty").
 pub const AFTER_REFUSED: &str = "Something you did just before this wasn't saved, so this was undone too. Please do it again.";
 /// The same for an undo or redo.
 pub const UNDO_AFTER_REFUSED: &str =
     "Something you did just before this was already undone here, so nothing more was undone. Undo again to go back another step.";
+
+/// Why a change on a sheet that was deleted meanwhile is refused.
+pub const NO_SHEET: &str = "The sheet you did this on was deleted, so it was undone here.";
 
 /// Whether this change is a person typing into one cell.
 pub fn is_typing(change: &Change) -> bool {
@@ -982,6 +1003,56 @@ const STAY_PUT: &[&str] = &[
     "review.replyComment",
     "formulas.calculateNow",
     "formulas.calculateSheet",
+    // Card 529: looks, notes, filters and views. Not merging: a cell can end up hidden under it.
+    "home.alignLeft",
+    "home.alignCenter",
+    "home.alignRight",
+    "home.justify",
+    "home.alignTop",
+    "home.alignMiddle",
+    "home.alignBottom",
+    "home.increaseIndent",
+    "home.decreaseIndent",
+    "home.orientation",
+    "home.shrinkToFit",
+    "home.increaseFontSize",
+    "home.decreaseFontSize",
+    "home.doubleUnderline",
+    "home.subscript",
+    "home.superscript",
+    "home.accounting",
+    "home.percent",
+    "home.comma",
+    "home.increaseDecimal",
+    "home.decreaseDecimal",
+    "home.cellStyle",
+    "home.conditionalFormat",
+    "home.clearRules",
+    "home.manageRules",
+    "home.lockCell",
+    "home.defaultWidth",
+    "home.hideRows",
+    "home.unhideRows",
+    "home.hideColumns",
+    "home.unhideColumns",
+    "data.filter",
+    "data.filterBy",
+    "data.clearFilter",
+    "data.reapply",
+    "data.createFilterView",
+    "data.updateFilterView",
+    "data.deleteFilterView",
+    "data.validation",
+    "insert.checkbox",
+    "review.newNote",
+    "review.deleteComment",
+    "review.resolveComment",
+    "sheet.tabColor",
+    "view.freezePanes",
+    "view.freezeTopRow",
+    "view.freezeFirstColumn",
+    "view.unfreezePanes",
+    "view.gridlines",
 ];
 
 /// Card 401: whether a cell may have another address, or its sheet another number, after `change`

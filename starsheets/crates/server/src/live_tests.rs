@@ -142,7 +142,7 @@ pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_jso
             sync::state_change(&st.id, &st.before, &st.after)
         };
         t.cseq += 1;
-        app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg: ToServer::Change { cseq: t.cseq, base: t.seq, change } });
+        app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg: ToServer::Change { cseq: t.cseq, base: t.seq, made: Some(t.seq), change } });
     }
 }
 
@@ -543,7 +543,7 @@ fn a_wrong_replay_asks_for_the_finished_state() {
         locale: sync::InputLocale::current(),
         fp: "not the right one".into(),
     };
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change } });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, made: Some(a.seq), change } });
     assert!(matches!(next(&mut a), ToClient::NeedState { cseq: 1 }));
     // Until the state comes, its next change is dropped; the state is accepted.
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "B9", "input": "later"}));
@@ -552,7 +552,7 @@ fn a_wrong_replay_asks_for_the_finished_state() {
     app.rooms.send(
         &app,
         &file,
-        RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change: Change::State { patch } } },
+        RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, made: Some(a.seq), change: Change::State { patch } } },
     );
     assert_eq!(take_applied(&mut a), ("a".into(), 1));
     let _ = std::fs::remove_dir_all(dir);

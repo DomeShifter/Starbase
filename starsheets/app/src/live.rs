@@ -732,7 +732,7 @@ fn say_undone(app: &mut SheetApp, shown: Option<Arc<Workbook>>, undone: &Refusal
     let place = place.and_then(|(shown, now)| arrived::cells_changed(shown, &now));
     let closed = undone.draft.and_then(|moved| close_draft(app, shown, moved)).is_some();
     if let Some(text) = undone.text(why, closed) {
-        arrived::say(app, "Change not saved", text, place);
+        arrived::refused(app, why, text, place);
     }
 }
 

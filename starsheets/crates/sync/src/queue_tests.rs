@@ -70,7 +70,7 @@ impl Server {
 
     /// Takes Ada's change, made on the newest revision; its number and what everyone hears of it.
     fn take(&mut self, m: &ToServer) -> (u64, Change) {
-        let ToServer::Change { cseq, base, change } = serde_json::from_str(&serde_json::to_string(m).unwrap()).unwrap() else {
+        let ToServer::Change { cseq, base, change, .. } = serde_json::from_str(&serde_json::to_string(m).unwrap()).unwrap() else {
             panic!("not a change: {m:?}")
         };
         assert_eq!(base, self.seq, "made on the newest revision");
@@ -134,7 +134,7 @@ impl Ada {
 fn sent(ms: &[ToServer]) -> Vec<(u64, u64, bool)> {
     ms.iter()
         .map(|m| match m {
-            ToServer::Change { cseq, base, change } => (*cseq, *base, matches!(change, Change::State { .. })),
+            ToServer::Change { cseq, base, change, .. } => (*cseq, *base, matches!(change, Change::State { .. })),
             m => panic!("not a change: {m:?}"),
         })
         .collect()
@@ -180,7 +180,7 @@ fn queue_sends_what_waited_again_after_a_reconnect() {
     assert!(!a.q.is_empty(), "sent is not confirmed");
     for (m, base) in h.send.iter().zip(12..) {
         let ToServer::Change { cseq, change, .. } = m.clone() else { unreachable!() };
-        let answer = server.take(&ToServer::Change { cseq, base, change });
+        let answer = server.take(&ToServer::Change { cseq, base, made: Some(base), change });
         a.confirmed(base + 1, answer);
     }
     assert!(a.q.is_empty() && !a.q.unsaved());
@@ -199,7 +199,7 @@ fn queue_puts_waiting_changes_on_a_replaced_file() {
     assert_eq!(["B1", "C1"].map(|c| cell(&a.s, c)), ["one", "replaced"]);
     assert!(!a.q.is_empty());
     let ToServer::Change { cseq, change, .. } = out[0].clone() else { unreachable!() };
-    let answer = server.take(&ToServer::Change { cseq, base: 11, change });
+    let answer = server.take(&ToServer::Change { cseq, base: 11, made: Some(11), change });
     a.confirmed(12, answer);
     assert!(a.q.is_empty());
     assert_eq!(sent(&a.run("cell.set", typed("B2", "two"), true)), [(2, 12, false)]);
@@ -222,7 +222,7 @@ fn queue_keeps_the_first_of_several_when_it_is_confirmed() {
     let ToServer::Change { cseq, .. } = second[0] else { unreachable!() };
     // As the server answers: on its copy, with Ben's change in it.
     let change = a.q.pending[0].change.clone();
-    let answer = server.take(&ToServer::Change { cseq, base: 12, change });
+    let answer = server.take(&ToServer::Change { cseq, base: 12, made: Some(12), change });
     a.confirmed(13, answer);
     assert!(a.q.is_empty());
     // Nothing waits: Ben's next one goes straight on, and again on a later rebuild.
@@ -473,7 +473,7 @@ fn queue_sends_the_finished_state_when_asked_then_the_rest_again() {
     assert!(!h.changed && !h.rebuilt);
     assert_eq!(sent(&h.send), [(2, 10, true), (3, 10, false)], "made before her first was confirmed, which only she changed");
     let ToServer::Change { cseq, change, .. } = h.send[0].clone() else { unreachable!() };
-    let (_, state) = server.take(&ToServer::Change { cseq, base: 11, change });
+    let (_, state) = server.take(&ToServer::Change { cseq, base: 11, made: Some(11), change });
     assert!(matches!(state, Change::State { patch } if patch.by == "cell.set"), "it names its command");
     assert_eq!(["B1", "B2", "B3"].map(|c| cell(&server.s, c)), ["one", "two", ""], "its own finished state, no later one's");
     assert!(matches!(a.q.need_state(9).send[..], [ToServer::Dropped { cseq: 9 }]), "not waiting here: nothing");

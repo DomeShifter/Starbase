@@ -48,7 +48,7 @@ fn made(t: &mut Tab, id: &str, p: serde_json::Value) -> ToServer {
     let fp = sync::change_fingerprint(&st.before, &st.after);
     let change = Change::Cmd { sheet: st.sheet, sel: st.selection, id: st.id, params: st.params, locale: sync::InputLocale::current(), fp };
     t.cseq += 1;
-    ToServer::Change { cseq: t.cseq, base: t.seq, change }
+    ToServer::Change { cseq: t.cseq, base: t.seq, made: Some(t.seq), change }
 }
 
 fn row(t: &mut Tab) -> ToServer {
