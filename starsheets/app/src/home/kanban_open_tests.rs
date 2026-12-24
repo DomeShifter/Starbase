@@ -13,7 +13,7 @@ fn card(uid: u64, title: &str) -> Card {
 }
 
 fn board(columns: &[(&str, &[Card])]) -> Board {
-    let columns = columns.iter().map(|(name, cards)| Column { name: (*name).into(), limit: None, colour: None, cards: cards.to_vec() });
+    let columns = columns.iter().map(|(name, cards)| Column { name: (*name).into(), cards: cards.to_vec(), ..Column::default() });
     Board { columns: columns.collect(), ..Board::default() }
 }
 

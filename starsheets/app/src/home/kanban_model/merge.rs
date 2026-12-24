@@ -6,8 +6,10 @@
 //! date, checklist items, and the description line by line. Only a real clash (both changed the
 //! same line or field differently) keeps both, as a note inside the description: no twin cards.
 
-use super::{Board, Card, Column, same_card};
-use starsheets_sync::textmerge::{merge_lines, merge_seq};
+use super::fields::{self, Folded, merged_order};
+use super::{Board, Card, Column, same_text, unchanged};
+use starsheets_sync::boardfields::{FIELDS, STAMPS};
+use starsheets_sync::textmerge::merge_lines;
 
 /// Where a card sits: `Some(column)` or `None` for the archive, then its index.
 type Place = (Option<usize>, usize);
@@ -16,11 +18,15 @@ pub(in crate::home) struct Merged {
     pub(in crate::home) board: Board,
     /// Titles of cards where both people changed the same line or field: each holds a clash note.
     pub(in crate::home) conflicts: Vec<String>,
+    /// What else has to be said: a name of mine that was not used, a field somebody deleted.
+    pub(in crate::home) notes: Vec<String>,
+    /// Tags both made under one name (card 595): what is open goes along.
+    pub(in crate::home) folded: Folded,
 }
 
 /// The same card in two boards: by its id when both have one, else (older boards) by content.
 fn same_id(a: &Card, b: &Card) -> bool {
-    starsheets_sync::clash::same_card(a.uid, b.uid, a.number, b.number, || same_card(a, b))
+    starsheets_sync::clash::same_card(a.uid, b.uid, a.number, b.number, || same_text(a, b))
 }
 
 fn cards(board: &Board) -> impl Iterator<Item = (Place, &Card)> {
@@ -53,76 +59,150 @@ fn insert(board: &mut Board, (column, i): Place, card: Card) {
     list.insert(i, card);
 }
 
-fn column_props_equal(a: &Column, b: &Column) -> bool {
-    a.name == b.name && a.limit == b.limit && a.colour == b.colour
+/// Which column of `to` is column `i` of `from`. Columns have no id: by name when only one has it on
+/// both sides, else the one in the same place, unless its name belongs to another column of `from`.
+/// (`kanban_open::same_column` answers "none" where it can't be sure, for what a person has open. A
+/// merge has to put every column somewhere, so it goes on to the place.)
+fn column_there(from: &Board, i: usize, to: &Board) -> Option<usize> {
+    let only = |board: &Board, name: &str| {
+        let mut places = board.columns.iter().enumerate().filter(|(_, c)| c.name == name).map(|(i, _)| i);
+        places.next().filter(|_| places.next().is_none())
+    };
+    let name = &from.columns.get(i)?.name;
+    if only(from, name).is_some()
+        && let Some(place) = only(to, name)
+    {
+        return Some(place);
+    }
+    let there = &to.columns.get(i)?.name;
+    (only(from, there).is_none() || only(to, there).is_none()).then_some(i)
+}
+
+/// [`column_there`] for every column of `from`; no two get the same one.
+fn same_columns(from: &Board, to: &Board) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = Vec::new();
+    for i in 0..from.columns.len() {
+        let place = column_there(from, i, to).filter(|p| !out.contains(&Some(*p)));
+        out.push(place);
+    }
+    out
+}
+
+/// My changes to one column's settings, each on its own (card 595). What both changed stays as saved.
+fn merge_column(base: &Column, mine: &Column, theirs: &mut Column, notes: &mut Vec<String>) {
+    if mine.name != base.name && theirs.name != mine.name {
+        if theirs.name == base.name {
+            theirs.name.clone_from(&mine.name);
+        } else {
+            notes.push(format!(
+                "Someone else renamed the column \u{201c}{}\u{201d} to \u{201c}{}\u{201d} at the same time as you. Your name \u{201c}{}\u{201d} was not used.",
+                base.name, theirs.name, mine.name
+            ));
+        }
+    }
+    if theirs.limit == base.limit {
+        theirs.limit = mine.limit;
+    }
+    if theirs.colour == base.colour {
+        theirs.colour = mine.colour;
+    }
+    theirs.extra = fields::merge_keys(&base.extra, &mine.extra, &theirs.extra, fields::keep_theirs);
 }
 
 pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merged {
     let mut out = theirs.clone();
     let mut conflicts = Vec::new();
+    let mut notes = Vec::new();
 
-    // Columns: my renames/limits/colours win where they left the column alone; my new columns are added.
+    // The board's own fields first: a card's values are read with both people's tags at hand.
+    let (merged_fields, folded) = fields::merge_fields(base.extra.get(FIELDS), mine.extra.get(FIELDS), theirs.extra.get(FIELDS), &mut notes);
+    out.extra = fields::merge_keys(&base.extra, &mine.extra, &theirs.extra, fields::keep_theirs);
+    match merged_fields {
+        Some(list) => out.extra.insert(FIELDS.into(), list),
+        None => out.extra.remove(FIELDS),
+    };
+    let all_fields = fields::fields(&out).to_vec();
+
+    // Columns: my settings go to the same column of theirs; my new columns are added.
+    let mine_to_base = same_columns(mine, base);
+    let base_to_out = same_columns(base, theirs);
     let mut column_map = Vec::with_capacity(mine.columns.len());
-    for (i, column) in mine.columns.iter().enumerate() {
-        match base.columns.get(i) {
-            Some(old) => {
-                if !column_props_equal(column, old)
-                    && let Some(target) = out.columns.get_mut(i)
-                    && column_props_equal(target, old)
-                {
-                    target.name.clone_from(&column.name);
-                    target.limit = column.limit;
-                    target.colour = column.colour;
+    for (column, was) in mine.columns.iter().zip(&mine_to_base) {
+        let to = match *was {
+            Some(b) => match (base_to_out[b], out.columns.len()) {
+                (Some(to), _) => {
+                    merge_column(&base.columns[b], column, &mut out.columns[to], &mut notes);
+                    to
                 }
-                column_map.push(i.min(out.columns.len().saturating_sub(1)));
-            }
+                (None, columns) => columns.saturating_sub(1),
+            },
             None => {
-                out.columns.push(Column { name: column.name.clone(), limit: column.limit, colour: column.colour, cards: Vec::new() });
-                column_map.push(out.columns.len() - 1);
+                // The same new column on both sides (my own save whose answer was lost, too).
+                let new = |i: &usize| !base_to_out.contains(&Some(*i)) && !column_map.contains(i) && out.columns[*i].name == column.name;
+                (0..theirs.columns.len()).find(new).unwrap_or_else(|| {
+                    out.columns.push(Column { cards: Vec::new(), ..column.clone() });
+                    out.columns.len() - 1
+                })
             }
-        }
+        };
+        column_map.push(to);
     }
     let map = |(column, i): Place| (column.and_then(|c| column_map.get(c).copied()), i);
+    // The same place, seen from the board both started from.
+    let in_base = |(column, i): Place| (column.map(|c| mine_to_base.get(c).copied().flatten()), i);
+    let left_there =
+        |now: Option<usize>, was: Option<usize>| now == was.and_then(|b| base_to_out.get(b).copied().flatten()) && now.is_some() == was.is_some();
 
     // Cards I deleted: gone, unless they changed that card meanwhile.
     for (_, old) in cards(base) {
         if find(mine, old).is_none()
             && let Some(place) = find(&out, old)
-            && same_card(get(&mut out, place), old)
+            && unchanged(get(&mut out, place), old)
         {
             remove(&mut out, place);
         }
     }
 
     // Cards I added, changed or moved.
-    let mine_cards: Vec<(Place, Card)> = cards(mine).map(|(place, card)| (place, card.clone())).collect();
+    let mine_cards: Vec<(Place, Card)> = cards(mine)
+        .map(|(place, card)| {
+            let mut card = card.clone();
+            folded.apply(&mut card);
+            (place, card)
+        })
+        .collect();
     for (my_place, card) in mine_cards {
         if out.columns.is_empty() && my_place.0.is_some() {
-            out.columns.push(Column { name: "To do".into(), limit: None, colour: None, cards: Vec::new() });
+            out.columns.push(Column { name: "To do".into(), ..Column::default() });
         }
         let base_place = find(base, &card);
+        let old = base_place.and_then(|at| cards(base).find(|(p, _)| *p == at)).map(|(_, c)| c.clone()).unwrap_or_default();
+        if !all_fields.is_empty() {
+            fields::say_deleted(&old, &card, fields::fields(base), &all_fields, &mut notes);
+        }
         let Some(base_place) = base_place else {
             if find(&out, &card).is_none() {
                 insert(&mut out, map(my_place), card);
             }
             continue;
         };
-        let old = cards(base).find(|(p, _)| *p == base_place).map(|(_, c)| c.clone()).unwrap_or_default();
         let Some(mut place) = find(&out, &card) else {
-            if !same_card(&card, &old) {
+            if !unchanged(&card, &old) {
                 // They deleted it, I changed it: keep my version.
                 insert(&mut out, map(my_place), card);
             }
             continue;
         };
-        if !same_card(&card, &old) {
+        if !unchanged(&card, &old) {
             let current = get(&mut out, place);
-            if same_card(current, &old) {
-                let number = current.number;
-                *current = card.clone();
-                current.number = current.number.or(number);
-            } else if !same_card(current, &card) {
-                let (merged, clash) = merge_card(&old, &card, current);
+            if unchanged(current, &old) {
+                let was = std::mem::replace(current, card.clone());
+                current.number = current.number.or(was.number);
+                // The server's stamps are never mine to say.
+                current.extra.retain(|k, _| !STAMPS.contains(&k.as_str()));
+                current.extra.extend(was.extra.into_iter().filter(|(k, _)| STAMPS.contains(&k.as_str())));
+            } else if !unchanged(current, &card) {
+                let (merged, clash) = merge_card(&old, &card, current, &all_fields);
                 if clash {
                     conflicts.push(merged.title.clone());
                 }
@@ -132,12 +212,31 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
             }
         }
         // My move wins when they left the card where it was.
-        if my_place != base_place && place.0 == base_place.0 {
+        if in_base(my_place) != (base_place.0.map(Some), base_place.1) && left_there(place.0, base_place.0) {
             let moved = remove(&mut out, place);
             place = map(my_place);
             insert(&mut out, place, moved);
         }
     }
+
+    // A column I took away, empty by now and as it was, goes; so does my new order, if they left theirs.
+    let keys = |board: &Board, of: &dyn Fn(usize) -> Option<usize>| (0..board.columns.len()).map(of).collect::<Vec<_>>();
+    let out_to_base = |i: usize| base_to_out.iter().position(|t| *t == Some(i));
+    let base_order: Vec<Option<usize>> = (0..base.columns.len()).map(Some).collect();
+    let out_order = keys(&out, &out_to_base);
+    let order = merged_order(&base_order, &mine_to_base, &keys(theirs, &out_to_base), &out_order);
+    let removed = |b: usize, column: &Column| {
+        let was = &base.columns[b];
+        !mine_to_base.contains(&Some(b))
+            && column.cards.is_empty()
+            && (&column.name, column.limit, column.colour, &column.extra) == (&was.name, was.limit, was.colour, &was.extra)
+    };
+    let mut columns: Vec<Option<Column>> = std::mem::take(&mut out.columns).into_iter().map(Some).collect();
+    let sorted: Vec<_> = order.into_iter().filter_map(|i| Some((columns.get_mut(i)?.take()?, out_order[i]))).collect();
+    let goes = |(column, was): &(Column, Option<usize>)| was.is_some_and(|b| removed(b, column));
+    // A board always keeps a column.
+    let some_stay = sorted.iter().any(|c| !goes(c));
+    out.columns = sorted.iter().filter(|c| !some_stay || !goes(c)).map(|(column, _)| column.clone()).collect();
 
     // Card 148 step 2e: merge keeps binned cards. Theirs are already in `out`; mine that they
     // haven't got are added, unless they changed that card meanwhile (it is still on the board,
@@ -149,7 +248,9 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
         let forgotten = card.uid != 0 && gone.contains(&card.uid);
         let dropped = base.bin.iter().any(|b| same_id(b, card) && b.binned == card.binned) && !theirs.bin.iter().any(|b| same_id(b, card));
         if !forgotten && !dropped && find(&out, card).is_none() && !out.bin.iter().any(|b| same_id(b, card)) {
-            out.bin.push(card.clone());
+            let mut card = card.clone();
+            folded.apply(&mut card);
+            out.bin.push(card);
         }
     }
     let live: Vec<Card> = cards(&out).map(|(_, c)| c.clone()).collect();
@@ -168,7 +269,12 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
         }
     }
     out.normalize_numbering();
-    Merged { board: out, conflicts }
+    Merged { board: out, conflicts, notes, folded }
+}
+
+/// The line in the card's text that keeps the other person's version.
+pub(super) fn clash_line(name: &str, mine: &str, theirs: &str) -> String {
+    format!("[Clash] {name}: someone else changed it to \"{theirs}\" at the same time. Yours (\"{mine}\") is kept.")
 }
 
 /// One field both people may have changed: the changed side wins; when both changed it
@@ -179,32 +285,22 @@ fn merge_field(name: &str, base: &str, mine: &str, theirs: &str, notes: &mut Vec
     } else if theirs == base {
         mine.to_string()
     } else {
-        notes.push(format!("[Clash] {name}: someone else changed it to \"{theirs}\" at the same time. Yours (\"{mine}\") is kept."));
+        notes.push(clash_line(name, mine, theirs));
         mine.to_string()
     }
 }
 
 /// Combines two people's edits to one card (card 172): title, label and due date field by field,
 /// checklist items lined up by their text (a tick and a rename of another item both stay), the
-/// description line by line. Returns the card and whether a real clash wrote a note.
-pub(in crate::home) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (Card, bool) {
+/// description line by line, the board's own fields one by one (card 595; `fields` = the board's).
+/// Returns the card and whether a real clash wrote a note.
+pub(in crate::home) fn merge_card(base: &Card, mine: &Card, theirs: &Card, fields: &[serde_json::Value]) -> (Card, bool) {
     let mut notes = Vec::new();
     let title = merge_field("Title", &base.title, &mine.title, &theirs.title, &mut notes);
     let label = merge_field("Label", &base.label, &mine.label, &theirs.label, &mut notes);
     let due = merge_field("Due date", &base.due, &mine.due, &theirs.due, &mut notes);
-    let checklist = merge_seq(
-        &base.checklist,
-        &mine.checklist,
-        &theirs.checklist,
-        &|a, b| a.1 == b.1,
-        &|a, b| a == b,
-        &mut |b, m, t| (if m.0 == b.0 { t.0 } else { m.0 }, m.1.clone()),
-        // Both rewrote the same items: keep their items and any of mine they don't have.
-        &mut |t, m, out| {
-            out.extend_from_slice(t);
-            out.extend(m.iter().filter(|item| !t.contains(item)).cloned());
-        },
-    );
+    let extra = fields::merge_extra(base, mine, theirs, fields, &mut notes);
+    let (checklist, checklist_clash) = fields::merge_checklist(&base.checklist, &mine.checklist, &theirs.checklist);
     let (mut description, clashes) = merge_lines(&base.description, &mine.description, &theirs.description);
     if !notes.is_empty() {
         if !description.is_empty() {
@@ -212,9 +308,9 @@ pub(in crate::home) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (C
         }
         description.push_str(&notes.join("\n"));
     }
-    let clash = clashes > 0 || !notes.is_empty() || checklist.clashes > 0;
+    let clash = clashes > 0 || !notes.is_empty() || checklist_clash;
     let uid = if theirs.uid != 0 { theirs.uid } else { mine.uid };
-    (Card { uid, title, number: theirs.number.or(mine.number), description, label, due, checklist: checklist.items, ..theirs.clone() }, clash)
+    (Card { uid, title, number: theirs.number.or(mine.number), description, label, due, checklist, extra, ..theirs.clone() }, clash)
 }
 
 /// Where an open card panel `(from, index, to)` belongs once `new` replaces `old`: the same card
@@ -246,7 +342,7 @@ mod tests {
         let mut b = Board::default();
         b.columns.truncate(0);
         for (i, cards) in columns.iter().enumerate() {
-            b.columns.push(Column { name: format!("C{i}"), limit: None, colour: None, cards: cards.to_vec() });
+            b.columns.push(Column { name: format!("C{i}"), cards: cards.to_vec(), ..Column::default() });
         }
         b
     }
@@ -315,7 +411,7 @@ mod tests {
         let open = Card { uid: 1, title: "T".into(), description: "one\ntwo\nthree".into(), ..Card::default() };
         let ada = Card { description: "ONE\ntwo\nthree".into(), label: "red".into(), ..open.clone() };
         let ben = Card { description: "one\ntwo\nTHREE".into(), due: "2026-12-24".into(), ..open.clone() };
-        let (card, clash) = merge_card(&open, &ada, &ben);
+        let (card, clash) = merge_card(&open, &ada, &ben, &[]);
         assert!(!clash);
         assert_eq!((card.description.as_str(), card.label.as_str(), card.due.as_str()), ("ONE\ntwo\nTHREE", "red", "2026-12-24"));
     }

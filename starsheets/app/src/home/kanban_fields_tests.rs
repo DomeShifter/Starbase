@@ -367,3 +367,93 @@ fn a_board_without_fields_is_saved_as_before() {
     assert_eq!(serde_json::to_string(&b).unwrap(), text);
     assert_eq!(serde_json::to_string(&merge(&b, &b, &b).board).unwrap(), text);
 }
+
+fn notes(base: &Value, mine: &Value, theirs: &Value) -> Vec<String> {
+    merge(&read(base), &read(mine), &read(theirs)).notes
+}
+
+/// Undo on "Changes saved" takes back what was changed in the window and leaves what somebody else
+/// changed on the card since: a value, a tag among mine, a line of text, a tick.
+#[test]
+fn undo_takes_back_my_change_only() {
+    let card_of = |v: Value| -> Card { serde_json::from_value(v).unwrap() };
+    let mut before = card(1, "a", json!({"stage": ["s1"], "place": ["p1"]}));
+    before["description"] = json!("one\n\ntwo");
+    before["checklist"] = json!([[false, "x"], [false, "y"]]);
+    let mut after = before.clone();
+    after["title"] = json!("a, better");
+    after["values"] = json!({"stage": ["s1"], "place": ["p1", "p2"], "size": 3});
+    after["description"] = json!("one, mine\n\ntwo");
+    after["checklist"] = json!([[true, "x"], [false, "y"]]);
+    let mut now = after.clone();
+    now["values"] = json!({"stage": ["s2"], "place": ["p1", "p2", "p3"], "size": 3});
+    now["description"] = json!("one, mine\n\ntwo, theirs");
+    now["changed"] = json!({"by": "ben"});
+    let mut b = one("a", json!({}));
+    b["columns"][0]["cards"][0] = now;
+    let mut b = read(&b);
+    let undo = |after: &Value| kanban_save::CardUndo { uid: 1, before: Some(card_of(before.clone())), after: card_of(after.clone()) };
+    assert!(kanban_save::undo_card(&mut b, undo(&after)));
+    let got = serde_json::to_value(&b.columns[0].cards[0]).unwrap();
+    assert_eq!((&got["title"], &got["description"]), (&json!("a"), &json!("one\n\ntwo, theirs")));
+    assert_eq!(got["values"], json!({"stage": ["s2"], "place": ["p1", "p3"]}));
+    assert_eq!((&got["checklist"], &got["changed"]["by"]), (&before["checklist"], &json!("ben")));
+    // They changed the title I had changed: theirs stays.
+    b.columns[0].cards[0].title = "theirs".into();
+    assert!(kanban_save::undo_card(&mut b, undo(&after)));
+    assert_eq!(b.columns[0].cards[0].title, "theirs");
+    // Nobody else touched it: exactly as it was.
+    let mut alone = one("a", json!({}));
+    alone["columns"][0]["cards"][0] = after.clone();
+    let mut b = read(&alone);
+    assert!(kanban_save::undo_card(&mut b, undo(&after)));
+    assert_eq!(serde_json::to_value(&b.columns[0].cards[0]).unwrap(), before);
+}
+
+/// What was not used, or was used on something deleted, is said by name. Nothing else is.
+#[test]
+fn a_name_not_used_and_a_deleted_field_are_said() {
+    let base = board(json!([["A", [card(1, "a", json!({}))]], ["B", []]]));
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut b = base.clone();
+        change(&mut b);
+        b
+    };
+    let named = |name: &str| {
+        with(&|b| {
+            b["fields"][0]["name"] = json!(name);
+            b["fields"][1]["options"][0]["name"] = json!(name);
+            b["columns"][1]["name"] = json!(name);
+        })
+    };
+    let said = notes(&base, &named("Mine"), &named("Theirs")).join("|");
+    for (what, was) in [("field", "Stage"), ("tag", "Drive"), ("column", "B")] {
+        assert!(
+            said.contains(&format!("the {what} \u{201c}{was}\u{201d} to \u{201c}Theirs\u{201d}"))
+                && said.contains("Your name \u{201c}Mine\u{201d} was not used."),
+            "{what}: {said}"
+        );
+    }
+    assert!(notes(&base, &named("Same"), &named("Same")).is_empty() && notes(&base, &named("Mine"), &base).is_empty());
+    let used = with(&|b| b["columns"][0]["cards"][0]["values"] = json!({"note": "x", "place": ["p2"]}));
+    let gone = with(&|b| {
+        b["fields"][2]["deleted"] = json!("2026-12-24T10:00:00Z");
+        b["fields"][1]["options"][1]["deleted"] = json!("2026-12-24T10:00:00Z");
+    });
+    let said = notes(&base, &used, &gone).join("|");
+    assert!(said.contains("deleted the field \u{201c}Note\u{201d}") && said.contains("deleted the tag \u{201c}Docs\u{201d}"), "{said}");
+    assert!(notes(&base, &gone, &used).is_empty() && notes(&base, &with(&|b| b["columns"][0]["cards"][0]["title"] = json!("b")), &gone).is_empty());
+}
+
+/// The card that is open goes along when a tag both made becomes one.
+#[test]
+fn an_open_card_follows_a_folded_tag() {
+    let base = one("a", json!({}));
+    let (mut mine, mut theirs) = (base.clone(), base.clone());
+    mine["fields"][1]["options"].as_array_mut().unwrap().push(json!({"id": "m1", "name": "Slides"}));
+    theirs["fields"][1]["options"].as_array_mut().unwrap().push(json!({"id": "t1", "name": "Slides"}));
+    let m = merge(&read(&base), &read(&mine), &read(&theirs));
+    let mut open: Card = serde_json::from_value(card(1, "a", json!({"place": ["t1", "m1", "p1"], "note": "m1"}))).unwrap();
+    m.folded.apply(&mut open);
+    assert_eq!(open.extra["values"], json!({"place": ["t1", "p1"], "note": "m1"}));
+}
