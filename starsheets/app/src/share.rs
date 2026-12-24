@@ -7,7 +7,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::{Value as Json, json};
-use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
+use starbase_design::ui::share_answers::{ShareAnswer, ShareOpening, ShareUndo};
+use starbase_design::ui::share_dialog::{Kind, ShareEvent, ShareOut};
 use starbase_design::ui::share_wire::{ShareLoaded, share_person};
 
 use crate::files::{Method, fetch};
@@ -44,26 +45,13 @@ pub fn can_share() -> bool {
     SHAREABLE.with(Cell::get)
 }
 
-enum Reply {
-    Loaded(ShareLoaded),
-    Users(Vec<SharePerson>),
-    Saved,
-    Undone,
-    Error(String),
-}
-
 #[derive(Default)]
 pub struct Share {
-    inbox: Rc<RefCell<Vec<Reply>>>,
-    /// Where its sharing is read and saved, and the link people are given ("?file=…").
-    url: String,
-    page: String,
-    kind: Option<Kind>,
-    dialog: Option<ShareDialog>,
-    users: Option<Vec<SharePerson>>,
-    loaded: Option<ShareLoaded>,
-    undo: Option<Json>,
-    undo_url: String,
+    inbox: Rc<RefCell<Vec<ShareAnswer>>>,
+    /// The window and whose answers it takes.
+    open: ShareOpening,
+    /// What the message bar's Undo does.
+    undo: Option<ShareUndo>,
     out: ShareOut,
     /// Share was pressed on a spreadsheet not saved yet: it is being saved, and the dialog opens
     /// once it is on the server.
@@ -73,23 +61,23 @@ pub struct Share {
 }
 
 fn call(
-    inbox: &Rc<RefCell<Vec<Reply>>>,
+    inbox: &Rc<RefCell<Vec<ShareAnswer>>>,
     ctx: &egui::Context,
     method: Method,
     url: String,
     body: Option<Json>,
-    then: impl FnOnce(Json) -> Reply + 'static,
+    then: impl FnOnce(Result<Json, String>) -> ShareAnswer + 'static,
 ) {
     let (inbox, ctx) = (inbox.clone(), ctx.clone());
     wasm_bindgen_futures::spawn_local(async move {
         let reply = match fetch(method, &url, body.map(|b| serde_json::to_vec(&b).unwrap_or_default()), None).await {
             Ok((s, _, bytes)) => {
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                if s < 400 { then(v) } else { Reply::Error(crate::home::said(&v, s)) }
+                if s < 400 { Ok(v) } else { Err(crate::home::said(&v, s)) }
             }
-            Err(e) => Reply::Error(e),
+            Err(e) => Err(e),
         };
-        inbox.borrow_mut().push(reply);
+        inbox.borrow_mut().push(then(reply));
         ctx.request_repaint();
     });
 }
@@ -98,8 +86,10 @@ fn origin() -> String {
     web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()
 }
 
-fn loaded(v: Json, me: &str, folder: bool) -> Reply {
-    Reply::Loaded(ShareLoaded::from_reply(&v, me, &origin(), folder))
+/// The address people open an item with: this page's own, with `page` ("?file=…") behind it.
+fn link_url(page: &str) -> String {
+    let base = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
+    format!("{}{page}", base.split(['?', '#']).next().unwrap_or(""))
 }
 
 impl Share {
@@ -136,80 +126,48 @@ impl Share {
             _ => None,
         };
         if let Some((url, page, name, kind)) = target {
-            self.url = url;
-            self.page = page;
-            self.kind = Some(kind);
-            let mut d = ShareDialog::new(kind, &name);
-            d.link_url = self.link_url();
-            self.dialog = Some(d);
+            self.open.open(&url, kind, &name, &link_url(&page));
             self.fetch(ctx);
         }
-        let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
-        for r in replies {
-            match r {
-                Reply::Loaded(l) => self.loaded = Some(l),
-                Reply::Users(u) => self.users = Some(u),
-                Reply::Saved => {
-                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
-                    if let Some(mut d) = self.dialog.take() {
-                        let public = d.extras_undo();
-                        let (words, undo) = d.saved();
-                        self.undo = undo.to_body(public, true);
-                        self.undo_url = self.url.clone();
-                        let words = if words.is_empty() { "Sharing saved".to_string() } else { words };
-                        starbase_design::ui::message_bar::say(ctx, BAR, &words, Some("Undo"));
-                    }
-                }
-                Reply::Undone => {
-                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
-                    starbase_design::ui::message_bar::say(ctx, BAR, "Sharing restored", None);
-                }
-                Reply::Error(e) => match self.dialog.as_mut() {
-                    Some(d) => d.failed(&e),
-                    None => starbase_design::ui::message_bar::say(ctx, BAR, &e, None),
-                },
+        for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
+            if matches!(r, ShareAnswer::Saved(_) | ShareAnswer::Undone(_)) {
+                ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
             }
-        }
-        if let Some(d) = self.dialog.as_mut()
-            && !d.loaded
-            && self.users.is_some()
-            && self.loaded.is_some()
-            && let (Some(users), Some(l)) = (self.users.clone(), self.loaded.take())
-        {
-            d.load(l.people, users, l.link, l.you);
-            d.load_extras(l.public);
+            if let Some(say) = self.open.take(r) {
+                starbase_design::ui::message_bar::say(ctx, BAR, &say.words, say.undo.is_some().then_some("Undo"));
+                self.undo = say.undo;
+            }
         }
     }
 
-    fn fetch(&mut self, ctx: &egui::Context) {
-        self.users = None;
-        self.loaded = None;
+    /// Asks who has the item in the window, and for every account.
+    fn fetch(&self, ctx: &egui::Context) {
         let me = crate::account::me().map(|m| m.username).unwrap_or_default();
         let me2 = me.clone();
-        let folder = self.kind == Some(Kind::Folder);
-        call(&self.inbox, ctx, Method::Get, self.url.clone(), None, move |v| loaded(v, &me, folder));
-        call(&self.inbox, ctx, Method::Get, "api/users".into(), None, move |v| {
-            Reply::Users(
+        let (no, url) = self.open.asked();
+        let folder = url.contains("/folders/");
+        call(&self.inbox, ctx, Method::Get, url.to_string(), None, move |r| match r {
+            Ok(v) => ShareAnswer::Read(no, ShareLoaded::from_reply(&v, &me, &origin(), folder)),
+            Err(e) => ShareAnswer::NotRead(no, e),
+        });
+        call(&self.inbox, ctx, Method::Get, "api/users".into(), None, move |r| match r {
+            Ok(v) => ShareAnswer::Accounts(
+                no,
                 v.as_array()
                     .into_iter()
                     .flatten()
                     .map(|p| share_person(&json!({"role": null, "username": p["username"], "name": p["name"], "colour": p["colour"]}), &me2))
                     .collect(),
-            )
+            ),
+            Err(e) => ShareAnswer::NotRead(no, e),
         });
-    }
-
-    fn link_url(&self) -> String {
-        let base = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
-        let base = base.split(['?', '#']).next().unwrap_or("").to_string();
-        format!("{base}{}", self.page)
     }
 
     /// For the test hook: what the window shows.
     pub fn state(&self) -> Json {
-        let Some(d) = &self.dialog else { return Json::Null };
+        let Some(d) = &self.open.dialog else { return Json::Null };
         json!({
-            "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
+            "name": d.name, "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
             "kind": format!("{:?}", d.kind), "you": d.you.word(), "summary": d.summary(), "status": d.status().text,
             "general": starbase_design::ui::share_dialog::link_word(d.link),
             "public": d.public.as_ref().map(|p| json!({"on": p.now.on, "expires": p.now.expires, "no_download": p.now.no_download, "has_password": p.start.has_password, "url": p.now.url})),
@@ -240,12 +198,14 @@ impl Share {
     pub fn ui(&mut self, ctx: &egui::Context) {
         house::show_toast(ctx);
         if starbase_design::ui::message_bar::take_action(ctx, BAR)
-            && let Some(b) = self.undo.take()
+            && let Some(ShareUndo { url, name, body }) = self.undo.take()
         {
-            call(&self.inbox, ctx, Method::Post, self.undo_url.clone(), Some(b), |_| Reply::Undone);
+            call(&self.inbox, ctx, Method::Post, url, Some(body), |r| match r {
+                Ok(_) => ShareAnswer::Undone(name),
+                Err(e) => ShareAnswer::NotUndone(name, e),
+            });
         }
-        let link = self.link_url();
-        let Some(d) = self.dialog.as_mut() else { return };
+        let Some(d) = self.open.dialog.as_mut() else { return };
         self.out = d.show(ctx, crate::theme::look(), "starsheets_share");
         let o = &self.out;
         let x = &o.extras;
@@ -285,30 +245,24 @@ impl Share {
         for (w, r) in &o.general_options {
             house::target(ctx, &format!("share: general {w}"), *r);
         }
-        let mut retry = false;
         match o.event.clone() {
-            Some(ShareEvent::Close) => {
-                self.dialog = None;
-                return;
+            Some(ShareEvent::Close) => self.open.dialog = None,
+            Some(ShareEvent::Retry) => {
+                self.open.again();
+                self.fetch(ctx);
             }
-            Some(ShareEvent::Retry) => retry = true,
             Some(ShareEvent::CopyLink) => {
                 starbase_design::copy_out::button(ctx, "link", &d.link_url);
             }
             Some(save @ ShareEvent::Save { .. }) => {
-                if let Some(b) = save.to_body(d.public_change(), false) {
-                    call(&self.inbox, ctx, Method::Post, self.url.clone(), Some(b), |_| Reply::Saved);
+                if let Some((sent, body)) = self.open.save(&save) {
+                    call(&self.inbox, ctx, Method::Post, sent.url.clone(), Some(body), |r| match r {
+                        Ok(_) => ShareAnswer::Saved(sent),
+                        Err(e) => ShareAnswer::NotSaved(sent, e),
+                    });
                 }
             }
             None => {}
-        }
-        if retry {
-            if let Some(k) = self.kind {
-                let name = d.name.clone();
-                *d = ShareDialog::new(k, &name);
-                d.link_url = link;
-            }
-            self.fetch(ctx);
         }
     }
 }
