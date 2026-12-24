@@ -54,7 +54,8 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
     let (ada, ben) = (owner(&app.store.root, "ada"), owner(&app.store.root, "ben"));
     // Positive controls: each person's page shows what it should.
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "ben's own pair is a stack");
-    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "the owner sees ben's b.jpg");
+    // Card 548 (James, 24 Dec: "Just show my photos."): the server's owner has her own only.
+    assert!(bens(&page(&app, "ada", 0).await).is_empty(), "ben's pictures are not in the owner's library");
     let pushed = || super::vis_cache::PUSHED_OUT.load(std::sync::atomic::Ordering::SeqCst);
     // Everything the kept set is checked against (`AllowedKept::fresh`) that can move on its own
     // while the round runs: the visibility count, the listing count, the shared cache being
@@ -87,7 +88,7 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
             let j = page(&app, "ada", (i % 2) * 20).await;
             let k = page(&app, "ben", (i % 2) * 20).await;
             if i % 2 == 0 {
-                assert_eq!(bens(&j), ["b.jpg"], "ada's page {i}: {j}");
+                assert!(bens(&j).is_empty(), "ada's page {i}: {j}");
                 assert_eq!(names(&k, false), ["a.jpg", "b.jpg"], "ben's page {i}: {k}");
             }
         }

@@ -240,6 +240,10 @@ fn kittest_card585_an_unknown_number_is_not_zero() {
     let (_s, d) = owners_photos("manager", v);
     assert_eq!(count_of(&d, "ada"), Some(2), "control: the numbers are here");
     assert_eq!(count_of(&d, &format!("d:{TOP}")), None);
+}
+
+#[test]
+fn kittest_card585_a_drive_known_to_be_empty_says_zero() {
     let (_s, d) = owners_photos("manager", numbers(json!({})));
     assert_eq!(count_of(&d, &format!("d:{TOP}")), Some(0), "known to be empty");
 }
@@ -273,24 +277,70 @@ fn kittest_card585_include_subfolders_works_in_a_drive() {
 /// S3: somebody who can only view a drive is offered nothing the server would refuse: no Move to
 /// bin, Move, Share or turning, by the bar, the menu or a key. Looking and downloading stay. An
 /// Editor has them all, and so does the Viewer again in a folder of their own.
+fn changes_offered(role: &str, may: bool) {
+    let (s, mut d) = owners_photos(role, numbers(json!({ TOP: 2 })));
+    open_folder(&mut d, TOP);
+    assert_eq!(d.home().photos.pics.len(), 2, "control");
+    select_all(&mut d);
+    let offered = d.home().head_shown["selection"].clone();
+    assert_eq!(offered["count"], json!(2), "{role}: {offered}");
+    for a in offered["actions"].as_array().expect("actions") {
+        let want = may || a["name"].as_str().is_some_and(|n| n.to_lowercase().contains("download"));
+        assert_eq!(a["enabled"], json!(want), "{role}: {a}");
+    }
+    d.key(egui::Key::Delete);
+    d.frames(3);
+    assert_eq!(d.home().photos.pics.len(), if may { 0 } else { 2 }, "{role}: Delete");
+    assert_eq!(!s.writes().is_empty(), may, "{role}: what was sent");
+}
+
 #[test]
 fn kittest_card585_a_viewer_of_a_drive_is_offered_no_changes() {
-    for (role, may) in [("viewer", false), ("editor", true)] {
-        let (s, mut d) = owners_photos(role, numbers(json!({ TOP: 2 })));
-        open_folder(&mut d, TOP);
-        assert_eq!(d.home().photos.pics.len(), 2, "control");
-        select_all(&mut d);
-        let offered = d.home().head_shown["selection"].clone();
-        assert_eq!(offered["count"], json!(2), "{role}: {offered}");
-        for a in offered["actions"].as_array().expect("actions") {
-            let want = may || a["name"].as_str().is_some_and(|n| n.to_lowercase().contains("download"));
-            assert_eq!(a["enabled"], json!(want), "{role}: {a}");
-        }
-        d.key(egui::Key::Delete);
-        d.frames(3);
-        assert_eq!(d.home().photos.pics.len(), if may { 0 } else { 2 }, "{role}: Delete");
-        assert_eq!(!s.writes().is_empty(), may, "{role}: what was sent");
+    changes_offered("viewer", false);
+}
+
+/// The control: an Editor has them all.
+#[test]
+fn kittest_card585_an_editor_of_a_drive_is_offered_the_changes() {
+    changes_offered("editor", true);
+}
+
+/// The open picture too: a Viewer's bar has no Edit, Share or bin and its menu no turning, and the
+/// keys for them do nothing. Download stays.
+fn changes_in_the_open_picture(role: &str, may: bool) {
+    let (s, mut d) = owners_photos(role, numbers(json!({ TOP: 2 })));
+    open_folder(&mut d, TOP);
+    let ctx = d.h.ctx.clone();
+    let Home { photos, store, .. } = d.home_mut();
+    photos.act(&ctx, store, crate::home::photos::Act::Open, vec!["a.jpg".into()], Some(0));
+    d.frames(3);
+    let drawn = |d: &Driver, name: &str| crate::house::targets(&d.h.ctx).get(name).is_some();
+    for key in ["viewer:edit", "viewer:share", "viewer:bin"] {
+        assert_eq!(drawn(&d, key), may, "{role}: {key}");
     }
+    d.home_mut().photos.viewer.as_mut().expect("the picture is open").menu = true;
+    d.frames(3);
+    assert!(drawn(&d, "viewer:more:slideshow"), "{role}: control: the menu is open");
+    for key in ["viewer:more:rotate-left", "viewer:more:rotate-right"] {
+        assert_eq!(drawn(&d, key), may, "{role}: {key}");
+    }
+    d.home_mut().photos.viewer.as_mut().expect("the picture is open").menu = false;
+    d.frames(2);
+    d.key(egui::Key::R);
+    d.key(egui::Key::Delete);
+    d.frames(3);
+    assert_eq!(!s.writes().is_empty(), may, "{role}: what the keys sent");
+}
+
+#[test]
+fn kittest_card585_a_viewers_open_picture_has_no_changes() {
+    changes_in_the_open_picture("viewer", false);
+}
+
+/// The control: an Editor has them all.
+#[test]
+fn kittest_card585_an_editors_open_picture_has_the_changes() {
+    changes_in_the_open_picture("editor", true);
 }
 
 fn select_all(d: &mut Driver) {

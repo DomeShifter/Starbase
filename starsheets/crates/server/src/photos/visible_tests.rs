@@ -635,8 +635,15 @@ async fn openable_is_wider_than_library_only_by_shared_by_name_and_albums() {
             // Shared by name: its folder, or the file itself (slice 2b).
             let file_named = w.ids.get(p).is_some_and(|id| acc.given_file_role(id) > crate::sharing::Role::None);
             assert!(
-                acc.shared_with_me_by_name(p) || file_named || share_only(p) || !shows(p) || acc.in_drive(p),
-                "{who}: {p} opens but is neither shared by name, share-only, outside what Photos shows nor in a drive"
+                // Card 548 (James, 24 Dec: "Just show my photos."): the server's owner opens every
+                // account's pictures, and her library holds her own.
+                acc.shared_with_me_by_name(p)
+                    || file_named
+                    || share_only(p)
+                    || !shows(p)
+                    || acc.in_drive(p)
+                    || (who == "ada" && !p.starts_with("ada/")),
+                "{who}: {p} opens but is neither shared by name, share-only, outside what Photos shows, in a drive nor another account's"
             );
         }
         // Positive controls: the difference is really there for each role (slice 2 adds the
@@ -647,7 +654,8 @@ async fn openable_is_wider_than_library_only_by_shared_by_name_and_albums() {
             "bob" => five("ada/Pics").into_iter().chain([SHARED_ONE.to_string()]).collect(),
             "cara" => five("ada/ForCara").into_iter().collect(),
             // The owner: her folder on only for cara's share, and her picture Photos is off for.
-            _ => five("ada/ForCara").into_iter().chain([OFF.to_string()]).collect(),
+            // Card 548: and what is bob's and cara's.
+            _ => ["ada/ForCara", "bob/Pics", "cara/Pics"].iter().flat_map(|f| five(f)).chain([OFF.to_string()]).collect(),
         };
         assert_eq!(extra, want, "{who}: openable minus library");
     }

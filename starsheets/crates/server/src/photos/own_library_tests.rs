@@ -66,7 +66,8 @@ fn store(what: &str, paths: &[&str]) -> Store {
 
 async fn app_with(s: Store, on: &[(&str, &str)]) -> Shared {
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App::for_test(s).build());
+    let accounts = !auth::users(&s).is_empty();
+    let app: Shared = Arc::new(crate::App::for_test(s).auth(accounts).build());
     let svc = service(&app.store).unwrap();
     for (folder, who) in on {
         svc.enable(folder, who).unwrap();
@@ -140,9 +141,12 @@ async fn an_unreadable_account_record_makes_nothing_mine() {
             .await;
     assert_eq!(all(&app, Some("ada")).await, set(&["mine.jpg", "old.jpg"]), "control");
     let record = app.store.meta().join("retired.json");
+    // Written by hand, so what was kept (30 s at most) is put away as a request would.
     std::fs::write(&record, "{ broken").unwrap();
+    crate::listcache::changed();
     assert_eq!(all(&app, Some("ada")).await, set(&["mine.jpg"]));
     std::fs::write(&record, "{}").unwrap();
+    crate::listcache::changed();
     assert_eq!(all(&app, Some("ada")).await, set(&["mine.jpg", "old.jpg"]));
 }
 
