@@ -255,7 +255,7 @@ fn queue_paste_the_server_takes_after_all_comes_on_screen() {
     let ben = server.ben("cell.set", typed("C1", "import"));
     a.hears(11, &ben);
     assert_eq!(["C1", "D4"].map(|c| cell(&a.s, c)), ["import", ""], "off the screen until the server has judged");
-    let ToServer::Change { cseq, base: 10, change } = m[0].clone() else { panic!("{m:?}") };
+    let ToServer::Change { cseq, base: 10, change, .. } = m[0].clone() else { panic!("{m:?}") };
     let h = a.confirmed(12, (cseq, change));
     assert!(h.changed && h.rebuilt && a.q.is_empty());
     assert_eq!(cell(&a.s, "D4"), "x");
