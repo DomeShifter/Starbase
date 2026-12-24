@@ -14,6 +14,9 @@ const STILL: f32 = 3.0;
 pub(super) struct Marks {
     pressed_at: Option<Pos2>,
     marked: bool,
+    /// What this pass copied, as it stood when the marked words were handed out.
+    #[cfg(test)]
+    pub(super) copied: Option<String>,
 }
 
 impl egui::Plugin for Marks {
@@ -35,6 +38,15 @@ impl egui::Plugin for Marks {
             }
             self.marked |= p.button_double_clicked(PointerButton::Primary) || p.button_triple_clicked(PointerButton::Primary);
         });
+    }
+
+    /// Comes after the drawing library's own part, which copies the marked words as the pass ends.
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        #[cfg(test)]
+        ui.ctx().output(|o| {
+            self.copied = o.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None });
+        });
+        crate::copy_out::marked_words(ui.ctx());
     }
 }
 

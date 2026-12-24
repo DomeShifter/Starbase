@@ -187,3 +187,13 @@ pub fn end_frame(ctx: &Context, rich: Option<(String, String)>, taken: Taken) {
     });
     deliver(ctx, rich, taken, starbase_clipboard::copy, write);
 }
+
+/// Hands out the words marked on the screen that this pass copied: the drawing library adds them when the
+/// pass ends, after the app's own [`end_frame`]. Left there they reached the clipboard on https only (card 578).
+/// Runs inside the browser's copy event like the rest. Off the web the drawing library's own way does it.
+pub(crate) fn marked_words(ctx: &Context) {
+    #[cfg(target_arch = "wasm32")]
+    end_frame(ctx, None, Taken::Copy);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = ctx;
+}

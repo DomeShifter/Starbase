@@ -122,6 +122,11 @@ fn s578_words_are_selected_after_a_drag_or_a_double_click_not_after_a_click() {
     h.run_steps(1);
     mouse(&mut h, r.center(), false);
     assert!(on(&h), "a drag marks them");
+    // The browser's way to the clipboard runs as the pass ends, and must find them there.
+    h.event(egui::Event::Copy);
+    h.step();
+    let copied = h.ctx.plugin::<super::marked_words::Marks>().lock().copied.clone();
+    assert!(copied.is_some_and(|t| t.starts_with("ABC-123")), "the copied words are there to hand out");
 }
 
 /// What an upload, a copy or a move says about itself, and each file it left out and why.
