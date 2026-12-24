@@ -14,8 +14,8 @@ use wasm_bindgen::JsCast;
 use crate::account_backups::{self as backups, Backups};
 use crate::account_paths::{Folders, PathEditor, PathUndo};
 use crate::account_pure::{
-    PathAnswer, SettingsDraft, ago, list_key, overlay_tags, settings_labels, settings_scroll, storage_children, storage_folders,
-    storage_has_files, stored_line,
+    PathAnswer, SettingsDraft, ago, list_key, overlay_tags, settings_labels, settings_scroll, storage_children, storage_folders, storage_has_files,
+    stored_line,
 };
 use crate::files::{Method, fetch};
 use crate::house;
