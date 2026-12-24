@@ -12,6 +12,7 @@ use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
 use crate::account_backups::{self as backups, Backups};
+use crate::account_paths::{Folders, PathEditor, PathUndo};
 use crate::account_pure::{
     FolderRow, PathAnswer, SettingsDraft, ago, list_key, overlay_tags, settings_labels, settings_scroll, storage_children, storage_folders,
     storage_has_files, stored_line,
@@ -709,9 +710,6 @@ enum Dialog {
     Security,
 }
 
-/// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
-/// shared picker (card #71) whose places are "" = your own My files, otherwise the id of an
-/// assigned folder.
 /// Card 170: a folder chosen in the picker, waiting on the inline card for Save (frames S1, S2).
 #[derive(Clone)]
 struct PendingAdd {
@@ -724,23 +722,6 @@ struct PendingAdd {
     /// Which check the answer must belong to.
     seq: u64,
     answer: Option<PathAnswer>,
-}
-
-struct PathEditor {
-    kind: &'static str,
-    id: Option<String>,
-    pick: crate::folderpick::FolderPick,
-}
-
-/// What the snackbar's Undo puts back after a Settings > Folders change: an added folder comes off
-/// the list again (`id` None: found by `path`), a changed one gets its old `path` back.
-#[derive(Clone, Debug, PartialEq)]
-struct PathUndo {
-    kind: &'static str,
-    id: Option<String>,
-    path: String,
-    /// Card 170: folders the change took off the list (`{id, path, label, at}`); Undo puts them back.
-    removed: Vec<Json>,
 }
 
 /// Shown in Settings > Folders and > Photos until the lists arrive.
@@ -849,39 +830,14 @@ pub struct Account {
     /// The open "Delete all face data / AI tags?" dialog: kind ("faces"/"tags") and "for everyone".
     forget_ask: Option<(&'static str, bool)>,
     forget_said: Option<String>,
-    /// Settings > Folders: the lists, the assigned folders you may pick from, the open picker.
-    paths: Option<Json>,
-    /// The Folders lists were asked for since Settings opened (so "Loading folders…" can ask again if nothing was sent).
-    paths_asked: std::cell::Cell<bool>,
-    mounts: std::collections::BTreeMap<String, String>,
-    path_editor: Option<PathEditor>,
-    /// The row of Settings > Folders asking "Take … off this list?": (list, folder id).
-    remove_ask: Option<(&'static str, String)>,
-    /// Settings > Folders scrolling (card 116): where a jump link asked to go, each section's top
-    /// (inside the scroll area, last frame), how far it is scrolled, and "scroll the open editor in".
-    folders_jump: Option<f32>,
-    folder_tops: [f32; 3],
-    folders_offset: f32,
-    folders_reveal: bool,
-    /// Undo for the folder change on its way to the server, then for the snackbar showing it.
-    undo_next: Option<PathUndo>,
-    /// Card 170: further folder calls of one Undo, sent one after another.
-    path_queue: std::collections::VecDeque<(Method, String, Option<Json>)>,
-    /// Card 170: the inline "Add folder" card's folder, and the number of the latest check.
+    /// The folder lists of Settings > Folders and > Photos (card 348, slice A3).
+    folders: Folders,
+    /// Card 170: the inline "Add folder" card's folder.
     pending: Option<PendingAdd>,
-    check_seq: u64,
-    path_undo: Option<PathUndo>,
     /// Card 142 slice 3b: what Undo puts back after "Reset my settings to the defaults" (this
     /// tab only, while its snackbar shows; review r1 M1/S1).
     reset_wait: starbase_design::scheme::ResetWait,
-    /// Card 116: `GET api/server-folders` (owner), the folder to give again on Undo, notes for me.
-    server_folders: Option<Json>,
-    /// Card 118: the calls Undo makes (give a removed folder back to each person), the calls
-    /// still to send (one change per request, in order), and the open people picker (folder path).
-    server_undo: Option<Vec<crate::server_folders::Call>>,
-    server_undo_next: Option<Vec<crate::server_folders::Call>>,
-    server_queue: std::collections::VecDeque<crate::server_folders::Call>,
-    server_picker: Option<(String, starbase_design::ui::people_picker::PeoplePicker)>,
+    /// Card 116: notes for me.
     shared_notes: Vec<String>,
     /// The Backups tab's state (card 348, slice A2a).
     backups: Backups,
@@ -1260,11 +1216,11 @@ impl Account {
                     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
                 }
                 Reply::LibraryRoots(value) => {
-                    self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default();
+                    self.folders.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default();
                     // Card 116: a picker opened before the list arrived (e.g. just after the owner's
                     // Add) offers the new folders too, not only My files.
                     let places = self.mount_places();
-                    if let Some(editor) = &mut self.path_editor {
+                    if let Some(editor) = &mut self.folders.path_editor {
                         editor.pick.set_places(places);
                     }
                 }
@@ -1274,25 +1230,25 @@ impl Account {
                         p.answer = Some(PathAnswer::from_reply(status, &v, &into));
                     }
                 }
-                Reply::Paths(value, said) if !self.path_queue.is_empty() => {
-                    self.paths = Some(value);
-                    if let Some((method, url, body)) = self.path_queue.pop_front() {
+                Reply::Paths(value, said) if !self.folders.path_queue.is_empty() => {
+                    self.folders.paths = Some(value);
+                    if let Some((method, url, body)) = self.folders.path_queue.pop_front() {
                         self.busy = true;
                         call(&self.inbox, ctx, method, &url, body, move |value| Reply::Paths(value, said));
                     }
                 }
                 Reply::Paths(value, said) => {
                     let removed = value["removed"].as_array().cloned().unwrap_or_default();
-                    self.paths = Some(value);
+                    self.folders.paths = Some(value);
                     if let Some(said) = said {
-                        self.path_editor = None;
+                        self.folders.path_editor = None;
                         self.pending = None;
-                        self.remove_ask = None;
-                        self.path_undo = self.undo_next.take().map(|mut u| {
+                        self.folders.remove_ask = None;
+                        self.folders.path_undo = self.folders.undo_next.take().map(|mut u| {
                             u.removed = removed;
                             u
                         });
-                        house::snackbar(ctx, &said, self.path_undo.is_some().then_some("Undo"));
+                        house::snackbar(ctx, &said, self.folders.path_undo.is_some().then_some("Undo"));
                         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LIBRARY_SETTINGS_CHANGED), true));
                     }
                 }
@@ -1300,21 +1256,21 @@ impl Account {
                     if notes {
                         self.shared_notes = serde_json::from_value(value["folders"].clone()).unwrap_or_default();
                     } else {
-                        self.server_folders = Some(value);
+                        self.folders.server_folders = Some(value);
                         self.busy = false;
-                        if let Some(next) = self.server_queue.pop_front() {
+                        if let Some(next) = self.folders.server_queue.pop_front() {
                             // More changes from the same click: send the next, say it once at the end.
                             self.send_server(ctx, next, said.unwrap_or_default());
                         } else if let Some(said) = said {
-                            self.server_undo = self.server_undo_next.take();
-                            house::snackbar(ctx, &said, self.server_undo.is_some().then_some("Undo"));
+                            self.folders.server_undo = self.folders.server_undo_next.take();
+                            house::snackbar(ctx, &said, self.folders.server_undo.is_some().then_some("Undo"));
                             // The account's own lists see the new folder at once.
                             self.load_paths(ctx);
                         }
                     }
                 }
                 Reply::PathFolders(root, at, children) => {
-                    if let Some(editor) = self.path_editor.as_mut() {
+                    if let Some(editor) = self.folders.path_editor.as_mut() {
                         let folders = children.into_iter().map(crate::folderpick::Folder::named).collect();
                         editor.pick.set_folders(&root, &at, folders);
                     }
@@ -1358,7 +1314,7 @@ impl Account {
                 }
                 Reply::Error(e) => {
                     self.error = Some(e);
-                    self.server_queue.clear();
+                    self.folders.server_queue.clear();
                     // A failed save must not leave a switch (Backups > Extra folders) in the new position.
                     if self.backups.settings.is_some() {
                         self.ask_backup_settings(ctx);
@@ -1416,9 +1372,9 @@ impl Account {
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
                     self.tag_settings = None;
                     call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
-                    self.paths = None;
-                    self.paths_asked.set(false);
-                    self.path_editor = None;
+                    self.folders.paths = None;
+                    self.folders.paths_asked.set(false);
+                    self.folders.path_editor = None;
                     if self.settings_tab == 2 {
                         self.load_paths(ctx);
                     }
@@ -1763,7 +1719,7 @@ impl Account {
             Some(Ask::Use { at, .. }) => {
                 self.storage_use = storage_has_files(v, &at);
                 self.storage_pick = Some(at);
-                self.folders_reveal = true;
+                self.folders.folders_reveal = true;
                 self.storage_picker = None;
             }
         }
@@ -1824,10 +1780,10 @@ impl Account {
         }
         let act = house::actions(ui, &["Cancel", "Use this folder"]);
         let bar = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), ui.cursor().top()));
-        if self.folders_reveal {
+        if self.folders.folders_reveal {
             // Opened editors scroll to the top of the area (card 116 A3).
             ui.scroll_to_rect(bar, Some(egui::Align::TOP));
-            self.folders_reveal = false;
+            self.folders.folders_reveal = false;
         }
         self.storage_act(ctx, act);
         Some(bar)
@@ -2182,7 +2138,7 @@ impl Account {
         }
         if me().is_some() {
             call(&self.inbox, ctx, Method::Get, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
-            self.paths_asked.set(true);
+            self.folders.paths_asked.set(true);
             call(&self.inbox, ctx, Method::Get, "api/library-roots", None, Reply::LibraryRoots);
             call(&self.inbox, ctx, Method::Get, "api/library-paths", None, |value| Reply::Paths(value, None));
         }
@@ -2201,19 +2157,19 @@ impl Account {
         self.busy = true;
         self.error = None;
         self.done = None;
-        self.undo_next = undo;
+        self.folders.undo_next = undo;
         call(&self.inbox, ctx, method, &url, body, move |value| Reply::Paths(value, Some(said.to_string())));
     }
 
     /// The snackbar's Undo for the last folder change: takes an added folder off again, or gives a
     /// changed one its old path back.
     fn undo_path(&mut self, ctx: &egui::Context) {
-        let Some(undo) = self.path_undo.take() else { return };
+        let Some(undo) = self.folders.path_undo.take() else { return };
         let kind = undo.kind;
         let first = match undo.id {
             Some(id) => Some((Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": undo.path})))),
             None => {
-                let lists = self.paths.clone().unwrap_or_default();
+                let lists = self.folders.paths.clone().unwrap_or_default();
                 let found = lists[list_key(kind)].as_array().and_then(|l| l.iter().find(|e| e["path"].as_str() == Some(undo.path.as_str())).cloned());
                 found.as_ref().and_then(|e| e["id"].as_str()).map(|id| (Method::Delete, format!("api/library-paths/{kind}/{id}"), None))
             }
@@ -2221,7 +2177,7 @@ impl Account {
         // Card 170: then the folders the change took off come back, in their old places.
         let mut back = undo.removed;
         back.sort_by_key(|e| e["at"].as_u64());
-        self.path_queue = back
+        self.folders.path_queue = back
             .iter()
             .map(|e| {
                 (
@@ -2231,10 +2187,10 @@ impl Account {
                 )
             })
             .collect();
-        let said = if self.path_queue.is_empty() { "Change undone." } else { "Change undone. Folders put back." };
-        match first.or_else(|| self.path_queue.pop_front()) {
+        let said = if self.folders.path_queue.is_empty() { "Change undone." } else { "Change undone. Folders put back." };
+        match first.or_else(|| self.folders.path_queue.pop_front()) {
             Some((method, url, body)) => self.path_call(ctx, method, url, body, said, None),
-            None => self.path_queue.clear(),
+            None => self.folders.path_queue.clear(),
         }
     }
 
@@ -2242,9 +2198,9 @@ impl Account {
     /// rows (pencil = change folder, ✕ = take off the list after an in-row "Are you sure?"), with
     /// "+ Add folder" under it. Done messages are a bottom-left snackbar with Undo.
     fn folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(paths) = self.paths.clone() else {
+        let Some(paths) = self.folders.paths.clone() else {
             // Never wait forever: if no request went out (sign-in details not there yet when the tab opened), ask now.
-            if !self.paths_asked.get() {
+            if !self.folders.paths_asked.get() {
                 self.load_paths(ctx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
@@ -2264,11 +2220,11 @@ impl Account {
         // the current section highlighted, Back to top once scrolled. As wide as the list (not the
         // scroll bar), with its own opaque background so nothing scrolls into view behind it.
         let strip_h = if owner { 44.0 } else { 0.0 };
-        let current = (0..sections.len()).rev().find(|&i| self.folder_tops[i] <= self.folders_offset + 4.0).unwrap_or(0);
+        let current = (0..sections.len()).rev().find(|&i| self.folders.folder_tops[i] <= self.folders.folders_offset + 4.0).unwrap_or(0);
         let strip_w = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
         // Room for the strip; it is drawn after the list (below), so its background covers whatever scrolls under it.
         let strip_rect = ui.allocate_space(egui::vec2(strip_w, strip_h)).1;
-        state["strip"] = json!({"shown": owner, "section": sections[current], "back_to_top": owner && self.folders_offset > 1.0});
+        state["strip"] = json!({"shown": owner, "section": sections[current], "back_to_top": owner && self.folders.folders_offset > 1.0});
         let pending = owner && self.storage_pending();
         let bar_h = if pending { 44.0 } else { 0.0 };
         // One scroll area under the fixed title and tabs; it leaves room for the sticky Save bar.
@@ -2278,7 +2234,7 @@ impl Account {
             .max_height(room)
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
-        if let Some(y) = self.folders_jump.take() {
+        if let Some(y) = self.folders.folders_jump.take() {
             area = area.vertical_scroll_offset(y);
         }
         let mut tops = [0.0f32; 3];
@@ -2331,7 +2287,7 @@ impl Account {
             }
             ui.add_space(24.0);
         });
-        self.folder_tops = tops;
+        self.folders.folder_tops = tops;
         house::target(ctx, "settings:folders:list", out.inner_rect);
         if owner {
             // Card 118: the jump bar is always there, pinned under the tabs; opaque down to the list
@@ -2339,13 +2295,13 @@ impl Account {
             let fill = ui.visuals().window_fill();
             let cover = egui::Rect::from_min_max(strip_rect.min, egui::pos2(strip_rect.max.x, out.inner_rect.top().max(strip_rect.bottom())));
             ui.painter().rect_filled(cover, 0.0, fill);
-            match crate::server_folders::jump_bar(ui, strip_rect, sections, current, self.folders_offset > 1.0) {
-                Some(Some(i)) => self.folders_jump = Some(self.folder_tops[i]),
-                Some(None) => self.folders_jump = Some(0.0),
+            match crate::server_folders::jump_bar(ui, strip_rect, sections, current, self.folders.folders_offset > 1.0) {
+                Some(Some(i)) => self.folders.folders_jump = Some(self.folders.folder_tops[i]),
+                Some(None) => self.folders.folders_jump = Some(0.0),
                 None => {}
             }
         }
-        self.folders_offset = out.state.clamped_offset().y;
+        self.folders.folders_offset = out.state.clamped_offset().y;
         // Sticky Save bar: while the storage choice is open and its own bar is out of view.
         let bar_seen = own_bar.is_some_and(|r| out.inner_rect.contains_rect(r));
         let mut sticky = false;
@@ -2359,13 +2315,13 @@ impl Account {
         }
         state["sticky_save"] = json!(sticky);
         state["storage_pending"] = json!(pending);
-        state["scroll"] = json!(self.folders_offset);
+        state["scroll"] = json!(self.folders.folders_offset);
         if owner {
             self.storage_picker_ui(ctx);
         }
         // The reset's message has its own name, so its Undo never fires here (review r1 S1).
         if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
-            if let Some(calls) = self.server_undo.take() {
+            if let Some(calls) = self.folders.server_undo.take() {
                 self.server_run(ctx, calls, "Folder given back.", None);
             } else {
                 self.undo_path(ctx);
@@ -2374,12 +2330,12 @@ impl Account {
         // Card 339: the folders snapshot is built only while a test or kit is attached.
         let snapping = crate::hookgate::on();
         if snapping {
-            state["server"] = self.server_folders.as_ref().map_or(Json::Null, |v| v["folders"].clone());
+            state["server"] = self.folders.server_folders.as_ref().map_or(Json::Null, |v| v["folders"].clone());
             state["notes"] = json!(self.shared_notes);
-            state["server_undo"] = json!(self.server_undo.as_ref().and_then(|c| c.first()).map(|c| &c.path));
-            state["server_undo_from"] = json!(self.server_undo.as_ref().map(|c| c.iter().map(|c| &c.who).collect::<Vec<_>>()));
-            state["server_rows"] = json!(self.server_folders.as_ref().map_or(0, |v| crate::server_folders::rows(v).len()));
-            state["picker"] = self.server_picker.as_ref().map_or(Json::Null, |(path, p)| {
+            state["server_undo"] = json!(self.folders.server_undo.as_ref().and_then(|c| c.first()).map(|c| &c.path));
+            state["server_undo_from"] = json!(self.folders.server_undo.as_ref().map(|c| c.iter().map(|c| &c.who).collect::<Vec<_>>()));
+            state["server_rows"] = json!(self.folders.server_folders.as_ref().map_or(0, |v| crate::server_folders::rows(v).len()));
+            state["picker"] = self.folders.server_picker.as_ref().map_or(Json::Null, |(path, p)| {
                 let order: Vec<&str> = p.order().iter().map(|&i| p.people[i].username.as_str()).collect();
                 json!({"path": path, "count": p.count_line(), "search": p.search, "order": order,
                        "chosen": p.chosen.iter().map(|(u, a)| (u.clone(), a.word())).collect::<std::collections::BTreeMap<_, _>>()})
@@ -2387,15 +2343,19 @@ impl Account {
         }
         self.picker_ui(ctx, &username);
         if snapping {
-            if let Some(e) = &self.path_editor {
+            if let Some(e) = &self.folders.path_editor {
                 let mut editor = e.pick.snapshot();
                 editor["kind"] = json!(e.kind);
                 editor["editing"] = json!(e.id.is_some());
                 editor["root"] = editor["place"].clone();
                 state["editor"] = editor;
             }
-            state["undo"] =
-                json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()})));
+            state["undo"] = json!(
+                self.folders
+                    .path_undo
+                    .as_ref()
+                    .map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()}))
+            );
             crate::hookgate::built();
             FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
         }
@@ -2415,7 +2375,7 @@ impl Account {
                 let row = FolderRow::new(username, &path, label, available);
                 shown.push(json!({"path": path, "label": label, "available": entry["available"], "name": row.name, "detail": row.detail}));
                 let t = format!("settings:folders:{kind}:row:{path}");
-                if self.remove_ask.as_ref().is_some_and(|(k, i)| *k == kind && *i == id) {
+                if self.folders.remove_ask.as_ref().is_some_and(|(k, i)| *k == kind && *i == id) {
                     state["confirm"] = json!({"kind": kind, "path": path, "name": row.name});
                     let question = format!("Take \u{201c}{}\u{201d} off this list?", row.name);
                     let answer = ui
@@ -2429,7 +2389,7 @@ impl Account {
                     }
                     match answer {
                         Some(true) => self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None),
-                        Some(false) => self.remove_ask = None,
+                        Some(false) => self.folders.remove_ask = None,
                         None => {}
                     }
                     continue;
@@ -2452,10 +2412,10 @@ impl Account {
                 }
                 match clicked {
                     Some(house::Action::Edit) => {
-                        let (root, at) = crate::folderlist::split_root(username, &self.mounts, &path);
+                        let (root, at) = crate::folderlist::split_root(username, &self.folders.mounts, &path);
                         self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
                     }
-                    Some(house::Action::Remove) => self.remove_ask = Some((kind, id.clone())),
+                    Some(house::Action::Remove) => self.folders.remove_ask = Some((kind, id.clone())),
                     _ => {}
                 }
             }
@@ -2478,10 +2438,10 @@ impl Account {
             state[list_key(kind)] = json!(shown);
             return;
         }
-        let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::add_button("Add folder"));
+        let add = ui.add_enabled(!self.busy && self.folders.path_editor.is_none(), house::add_button("Add folder"));
         house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
         if add.clicked() {
-            self.remove_ask = None;
+            self.folders.remove_ask = None;
             self.open_picker(ctx, kind, None, "", "");
         }
         state[list_key(kind)] = json!(shown);
@@ -2511,9 +2471,9 @@ impl Account {
         said: &str,
         undo: Option<Vec<crate::server_folders::Call>>,
     ) {
-        self.server_queue = calls.into();
-        self.server_undo_next = undo;
-        if let Some(first) = self.server_queue.pop_front() {
+        self.folders.server_queue = calls.into();
+        self.folders.server_undo_next = undo;
+        if let Some(first) = self.folders.server_queue.pop_front() {
             self.send_server(ctx, first, said.to_string());
         }
     }
@@ -2539,7 +2499,7 @@ impl Account {
     fn server_folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         use crate::server_folders as sf;
         let help = "Folders the server was given to share (set up in the server's setup file). Share\u{2026} picks who sees each one. Taking someone off never deletes the folder.";
-        let rows = self.server_folders.as_ref().map(sf::rows).unwrap_or_default();
+        let rows = self.folders.server_folders.as_ref().map(sf::rows).unwrap_or_default();
         let all = self.everyone();
         let who = |u: &str| {
             all.iter()
@@ -2558,7 +2518,7 @@ impl Account {
                         sf::pick_people(&all, &me),
                         has,
                     );
-                    self.server_picker = Some((path, picker));
+                    self.folders.server_picker = Some((path, picker));
                 }
             }
             Some(sf::RowAct::RemoveAll(path)) => {
@@ -2576,7 +2536,7 @@ impl Account {
     /// The open Share… dialog; Done sends what changed.
     fn server_picker_ui(&mut self, ctx: &egui::Context) {
         use starbase_design::ui::people_picker::Answer;
-        let Some((path, picker)) = self.server_picker.as_mut() else { return };
+        let Some((path, picker)) = self.folders.server_picker.as_mut() else { return };
         let out = picker.show(ctx, &house::look_in(house::BLUE), "settings:folders:share");
         if let Some(r) = out.dialog {
             house::target(ctx, "settings:folders:share:dialog", r);
@@ -2596,10 +2556,10 @@ impl Account {
         }
         match out.answer {
             Answer::Open => {}
-            Answer::Cancel => self.server_picker = None,
+            Answer::Cancel => self.folders.server_picker = None,
             Answer::Done => {
                 let calls = crate::server_folders::share_calls(path, &picker.changes());
-                self.server_picker = None;
+                self.folders.server_picker = None;
                 if !calls.is_empty() {
                     self.server_run(ctx, calls, "Sharing saved.", None);
                 }
@@ -2611,7 +2571,7 @@ impl Account {
     /// My files after them.
     fn mount_places(&self) -> Vec<crate::folderpick::Place> {
         use crate::folderpick::Place;
-        let mut places: Vec<Place> = self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
+        let mut places: Vec<Place> = self.folders.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
         places.push(Place { id: String::new(), label: crate::folderlist::MY_SPACE.into() });
         places
     }
@@ -2631,30 +2591,30 @@ impl Account {
             Self::browse_path(&self.inbox, ctx, &place, &at);
         }
         self.pending = None;
-        self.path_editor = Some(PathEditor { kind, id, pick });
+        self.folders.path_editor = Some(PathEditor { kind, id, pick });
     }
 
     /// The open folder picker: browse, cancel, or save the chosen folder to the list.
     fn picker_ui(&mut self, ctx: &egui::Context, username: &str) {
         use crate::folderpick::Ask;
-        let Some(editor) = self.path_editor.as_mut() else { return };
+        let Some(editor) = self.folders.path_editor.as_mut() else { return };
         match editor.pick.show(ctx) {
             None => {}
             Some(Ask::Browse { place, at }) => Self::browse_path(&self.inbox, ctx, &place, &at),
-            Some(Ask::Cancel) => self.path_editor = None,
+            Some(Ask::Cancel) => self.folders.path_editor = None,
             Some(Ask::Use { place, at }) => {
                 // Card 170 (frames S1, S2): the picker only chooses; back in Settings an inline
                 // card shows the folder, the server's answer, and Cancel / Save.
                 let (kind, id) = (editor.kind, editor.id.clone());
                 let place_label = editor.pick.crumbs().first().cloned().unwrap_or_default();
-                let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
+                let Some(path) = crate::folderlist::join_root(username, &self.folders.mounts, &place, &at) else { return };
                 let shown = std::iter::once(place_label)
                     .chain(at.split('/').filter(|p| !p.is_empty()).map(str::to_string))
                     .collect::<Vec<_>>()
                     .join(" \u{203a} ");
-                self.path_editor = None;
-                self.check_seq += 1;
-                self.pending = Some(PendingAdd { kind, id, path, shown, seq: self.check_seq, answer: None });
+                self.folders.path_editor = None;
+                self.folders.check_seq += 1;
+                self.pending = Some(PendingAdd { kind, id, path, shown, seq: self.folders.check_seq, answer: None });
                 self.send_check(ctx);
             }
         }
@@ -2753,6 +2713,7 @@ impl Account {
         match p.id {
             Some(id) => {
                 let old = self
+                    .folders
                     .paths
                     .as_ref()
                     .and_then(|v| v[list_key(kind)].as_array())
@@ -2774,8 +2735,8 @@ impl Account {
     /// Settings > Photos, card 170 (frame S3): "Look for pictures in" all of My files or only the
     /// listed folders inside it, then "Other folders" outside My files that Photos also shows.
     fn photos_look_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(paths) = self.paths.clone() else {
-            if !self.paths_asked.get() {
+        let Some(paths) = self.folders.paths.clone() else {
+            if !self.folders.paths_asked.get() {
                 self.load_paths(ctx);
             }
             house::note(ui, LOADING_FOLDERS);
@@ -2815,9 +2776,9 @@ impl Account {
             self.path_list_ui(ui, ctx, "photos", &paths, &username, &mut state);
         });
         state["mode"] = json!(if only { "only" } else { "all" });
-        state["undo"] = json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "removed": u.removed.len()})));
+        state["undo"] = json!(self.folders.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "removed": u.removed.len()})));
         self.picker_ui(ctx, &username);
-        if let Some(e) = &self.path_editor {
+        if let Some(e) = &self.folders.path_editor {
             let mut editor = e.pick.snapshot();
             editor["kind"] = json!(e.kind);
             state["editor"] = editor;
@@ -3745,10 +3706,10 @@ mod folders_strip_tests {
     fn strip_names(owner: bool, width: f32) -> (Option<egui::Rect>, egui::Rect, Vec<(String, usize)>) {
         ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner, ..Me::default() }));
         let mut acc = Account::default();
-        acc.paths = Some(json!({"drive": [], "photos": []}));
+        acc.folders.paths = Some(json!({"drive": [], "photos": []}));
         let mut h = Harness::builder().with_size(egui::vec2(width, 600.0)).build_ui_state(
             |ui, (acc, strip, list): &mut (Account, Option<egui::Rect>, Option<egui::Rect>)| {
-                acc.folders_offset = 50.0;
+                acc.folders.folders_offset = 50.0;
                 acc.folders_ui(ui, &ui.ctx().clone());
                 *strip = house::target_rect(ui.ctx(), "settings:folders:strip");
                 *list = house::target_rect(ui.ctx(), "settings:folders:list");
@@ -3796,7 +3757,7 @@ mod card170_settings_tests {
     fn folders_with_answer(shown: &str, status: u16, reply: Json) -> (Json, Vec<String>, bool) {
         ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
         let mut acc = Account::default();
-        acc.paths =
+        acc.folders.paths =
             Some(json!({"drive": [{"id": "m1", "path": "srv/media/Music", "label": ""}], "photos": [], "photos_mode": "all", "photos_only": []}));
         let answer = Some(PathAnswer::from_reply(status, &reply, "2019"));
         acc.pending = Some(PendingAdd { kind: "drive", id: None, path: "srv/family/2019".into(), shown: shown.into(), seq: 1, answer });
@@ -3841,7 +3802,8 @@ mod card170_settings_tests {
     fn photos_only_list_shows_its_own_card() {
         ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
         let mut acc = Account::default();
-        acc.paths = Some(json!({"drive": [], "photos": [], "photos_mode": "only", "photos_only": [{"id": "p1", "path": "ada/t/Trip", "label": ""}]}));
+        acc.folders.paths =
+            Some(json!({"drive": [], "photos": [], "photos_mode": "only", "photos_only": [{"id": "p1", "path": "ada/t/Trip", "label": ""}]}));
         let answer = Some(PathAnswer::from_reply(400, &json!({"error": "This is already in Photos, inside Trip."}), "Day1"));
         acc.pending = Some(PendingAdd {
             kind: "photos-only",
@@ -3866,7 +3828,7 @@ mod card170_settings_tests {
     fn s3_photos_look_for_pictures_in_only_these_folders() {
         ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
         let mut acc = Account::default();
-        acc.paths = Some(json!({
+        acc.folders.paths = Some(json!({
             "drive": [], "photos_mode": "only",
             "photos_only": [{"id": "p1", "path": "ada/Pictures", "label": ""}, {"id": "p2", "path": "ada/Phone/Camera uploads", "label": ""}],
             "photos": [{"id": "o1", "path": "srv/family", "label": "Family archive"}],

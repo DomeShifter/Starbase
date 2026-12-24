@@ -36,7 +36,7 @@ avatar › People. Starbase Docs is at `/docs/`.
 
 Fill in the *Backups* path (container already made without it? Docker › starbase › **Edit**, fill
 it in, **Apply**: Unraid recreates the container and your files stay put). Then in the app:
-avatar › Backups…, choose the hour, **Set up backups**. The first backup runs straight away, then
+avatar › Settings… › Backups, choose the hour, **Set up backups**. The first backup runs straight away, then
 daily at that hour, in the time zone Unraid passes to its containers (the dialog shows which).
 They are encrypted: keep the recovery key somewhere other than the server. The *Files* folder can
 also be copied by your usual Unraid backup (for example the Appdata Backup plugin, if it lives in
