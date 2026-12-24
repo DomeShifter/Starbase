@@ -10,6 +10,9 @@ In SBK_BROWSER (chromium or firefox), each case with a new person and two notebo
  draft    words in the Take-a-note box, Back: a note with them is on the server.
  refused  the save does not get through, Back: asked. "Keep editing": the address names the notebook again and the
           words are on the page; once the server answers, "Try again" puts them there.
+ click    as out, but the save is slow and while Back waits the person clicks Alpha: the address names Notes again at
+          once, nothing opens under it, the words are saved and Alpha shows.
+"The words are on the server" = in the note that was open (draft: in one new note), and no other note was made.
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import json, os, secrets, sys, time
 from pathlib import Path
@@ -20,7 +23,7 @@ from starbase_ui import Session, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "done,in,out,forward,draft,refused").split(",")
+CASES = (ARGS[0] if ARGS else "done,in,out,forward,draft,refused,click").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 res = []
 
@@ -52,10 +55,21 @@ def run(case):
             t = "2026-12-24T06:00:00Z"
             body = {**r.json(), "notes": [{"id": "n1", "title": "One", "text": "start one", "state": "active", "created": t, "modified": t}]}
             js(rq.put(f"{s.base}/api/notes/{B}", data=json.dumps(body), headers={**H, "If-Match": r.headers["etag"].strip('"')}))
-            stored = lambda: json.dumps(js(rq.get(f"{s.base}/api/notes/{B}"))["notes"]).count(w)
-            if case in ("out", "forward"):
+
+            def stored():
+                """0: the words are nowhere; 1: where they belong and nothing else changed; else what is there."""
+                got = [(n["id"], n["state"], n["text"]) for n in js(rq.get(f"{s.base}/api/notes/{B}"))["notes"]]
+                if w not in json.dumps(got):
+                    return 0
+                if case == "draft":
+                    new = [n[1:] for n in got if n[0] != "n1"]
+                    return 1 if new == [("active", w)] and ("n1", "active", "start one") in got else got
+                return 1 if got == [("n1", "active", "start one " + w)] else got
+
+            if case in ("out", "forward", "click"):
                 s.open("drive")
                 s.need_text("bar:logo")
+                first = pg.evaluate("history.length")
                 s.click_text("bar:logo")
                 s.click_text("Notes")
                 assert s.wait_for(lambda: dig(notes(), "open"), 30), "Notes shows"
@@ -80,11 +94,28 @@ def run(case):
                 assert dig(notes(), "noteDialog") == "n1", "the note is open"
             assert stored() == 0, "not on the server yet"
             s.shot(f"{BR}-{case}-typed")
+            held = []
+            if case == "click":
+                pg.route("**/api/notes/*", lambda x: held.append(x) if x.request.method == "PUT" else x.continue_())
             if case == "refused":
                 pg.route("**/api/notes/*", lambda x: x.abort() if x.request.method == "PUT" else x.continue_())
         if case == "done":
             s.click_text("notes:note-done")
             rec("the words are on the server", s.wait_for(lambda: stored() == 1, 25), stored())
+            return
+        if case == "click":
+            with s.setup():
+                pg.evaluate("n => history.go(-n)", pg.evaluate("history.length") - first)
+                assert s.wait_for(lambda: held and "notes" not in pg.url and not dig(notes(), "noteDialog"), 25), (pg.url, len(held))
+                assert stored() == 0, "the save is still on its way"
+            s.click_text("Alpha")
+            rec("the address names Notes again", s.wait_for(lambda: f"notes={B}" in pg.url and "app=notes" in pg.url, 10), pg.url.split("?")[-1])
+            pg.unroute("**/api/notes/*")
+            for x in held:
+                x.continue_()
+            rec("the words are on the server, in that note", s.wait_for(lambda: stored() == 1, 25), stored())
+            rec("Alpha shows, in Notes", s.wait_for(lambda: dig(notes(), "id") == A and dig(notes(), "open") and f"notes={A}" in pg.url and "app=notes" in pg.url, 30), pg.url.split("?")[-1])
+            s.shot(f"{BR}-{case}")
             return
         pg.go_back(wait_until="commit")
         if case == "refused":

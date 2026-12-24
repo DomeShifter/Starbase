@@ -4,7 +4,7 @@
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::book::{Notebook, State};
-use super::state::{Editor, Leave, Notes, Response, ShelfRow};
+use super::state::{Editor, ItemOp, Leave, Notes, Response, ShelfRow};
 
 const TYPED: &str = "words typed just now";
 
@@ -28,12 +28,28 @@ fn type_into(n: &mut Notes, id: &str) {
     n.editor = Some(e);
 }
 
-/// The bytes that go to the server now hold the text, once.
-fn sends_it(n: &mut Notes) {
+/// A save goes out now: the ids of the notes in it, and of those that hold the text.
+fn sent(n: &mut Notes) -> (Vec<String>, Vec<String>) {
     assert_eq!(n.next_send(false), (None, true), "a save goes");
-    let sent = String::from_utf8(n.begin_save().unwrap()).unwrap();
-    assert_eq!(sent.matches(TYPED).count(), 1, "{sent}");
+    let v: serde_json::Value = serde_json::from_slice(&n.begin_save().unwrap()).unwrap();
     (n.pending, n.error) = (true, None);
+    let ids = |typed: bool| {
+        let notes = v["notes"].as_array().unwrap().iter().filter(|x| !typed || x["text"] == TYPED);
+        notes.map(|x| x["id"].as_str().unwrap().to_string()).collect()
+    };
+    (ids(false), ids(true))
+}
+
+/// The save carries the text in the note that was open, and no note more than there was.
+fn sends_it(n: &mut Notes) {
+    assert_eq!(sent(n), (vec!["a".to_string()], vec!["a".to_string()]));
+}
+
+/// The save carries the text in one note that is not "a"; `all`: how many notes there are.
+fn sends_a_new_note(n: &mut Notes, all: usize) {
+    let (ids, typed) = sent(n);
+    assert_eq!((ids.len(), typed.len()), (all, 1), "{ids:?} {typed:?}");
+    assert_ne!(typed[0], "a");
 }
 
 fn answer(n: &mut Notes, r: Response) {
@@ -106,7 +122,7 @@ fn notes_leave_the_take_a_note_box_is_added_first() {
     n.draft_text = TYPED.into();
     assert!(!leave(&mut n, Leave::Drive));
     assert!(n.draft_text.is_empty());
-    sends_it(&mut n);
+    sends_a_new_note(&mut n, 2);
 }
 
 /// Nothing typed: leaving is at once and nothing is saved.
@@ -163,10 +179,12 @@ fn notes_leave_a_note_removed_meanwhile_is_kept_as_a_new_one() {
             } else {
                 assert!(!leave(&mut n, Leave::Drive));
             }
-            assert!(n.editor.is_none() && n.said.is_some());
+            assert!(n.editor.is_none());
+            let said = n.said.clone().unwrap();
+            assert!(said.contains("isn't saved yet") && said.contains("copy it"), "true before the server answered, and after it refused: {said}");
             let new: Vec<_> = n.book.as_ref().unwrap().notes.iter().filter(|x| x.id != "a").collect();
             assert_eq!(new.iter().map(|x| (x.title.as_str(), x.text.as_str(), x.state)).collect::<Vec<_>>(), [("Milk", TYPED, State::Active)]);
-            sends_it(&mut n);
+            sends_a_new_note(&mut n, if gone { 1 } else { 2 });
         }
         // Nothing typed: no new note, nothing to say or save.
         let mut n = typing();
@@ -244,4 +262,99 @@ fn notes_leave_a_full_notebook_keeps_the_words() {
     assert!(n.book.as_mut().unwrap().bin("a", "t2"));
     assert!(!leave(&mut n, Leave::Drive) && n.confirm_close.is_some());
     assert_eq!(n.editor.as_ref().map(|e| e.text.as_str()), Some(TYPED));
+}
+
+fn op(n: &mut Notes, status: u16, v: serde_json::Value) {
+    n.take_answers(vec![("f1".into(), Response::Reply("item", status, v))]);
+}
+
+/// Delete, Undo, open the note again and type: the note is only in the Bin here until the restore is answered,
+/// so the text goes into that note, not into a second one. Done, and leaving.
+#[test]
+fn notes_leave_a_note_being_put_back_is_the_same_note() {
+    for done in [true, false] {
+        let mut n = typing();
+        n.editor = None;
+        assert!(n.book.as_mut().unwrap().bin("a", "t2"));
+        n.queue_op("a", "bin");
+        assert_eq!(n.next_op().map(|o| o.what), Some("bin"));
+        assert!(n.book.as_mut().unwrap().restore("a", "t3"));
+        n.queue_op("a", "restore");
+        type_into(&mut n, "a");
+        op(&mut n, 200, serde_json::json!({ "was": "v1", "etag": "v2", "note": { "id": "a", "state": "binned", "binned": "t2" } }));
+        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("t2".into()) }));
+        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned, "the restore is on its way");
+        if done {
+            n = press_done(n);
+        } else {
+            assert!(!leave(&mut n, Leave::Drive));
+        }
+        assert!(n.editor.is_none() && n.said.is_none());
+        op(&mut n, 200, serde_json::json!({ "was": "v2", "etag": "v3", "note": { "id": "a", "state": "active" } }));
+        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Active);
+        sends_it(&mut n);
+    }
+}
+
+/// Back waits for the save and the person clicks another notebook: the click counts, the address is put back
+/// (`address_back`) and Back is over. Also when both come in the same frame, or Back came after a refused save.
+#[test]
+fn notes_leave_a_click_while_back_waits_puts_the_address_back() {
+    let clicked = |n: &mut Notes| {
+        let mut exit = Some(Leave::Book("f2".into()));
+        assert!(n.hold_leave(&mut exit).is_none() && exit.is_none());
+        assert!(std::mem::take(&mut n.address_back), "the address is put back");
+        assert!(!n.hold_address(false, true), "Back waits no more");
+    };
+    // The save is on its way.
+    let mut n = typing();
+    assert!(n.hold_address(true, false));
+    assert!(n.hold_leave(&mut None).is_none());
+    assert!(!n.address_back && matches!(n.leave_after_save, Some(Leave::Address)), "Back alone leaves the address");
+    sends_it(&mut n);
+    clicked(&mut n);
+    answer(&mut n, Response::Saved("v2".into()));
+    assert!(matches!(n.hold_leave(&mut None), Some(Leave::Book(id)) if id == "f2"));
+    assert!(!n.address_back);
+    // Both in one frame.
+    let mut n = typing();
+    assert!(n.hold_address(true, false));
+    clicked(&mut n);
+    assert!(matches!(n.leave_after_save, Some(Leave::Book(_))) && n.leave.is_none());
+    // While being asked.
+    let mut n = typing();
+    n.confirm_close = Some(Leave::Address);
+    clicked(&mut n);
+    // A click alone: nothing to put back.
+    let mut n = typing();
+    assert!(!leave(&mut n, Leave::Drive) && !n.address_back);
+}
+
+/// A delete that could not be sent waits for "Try again". Leaving asks, also after something else (a rename that
+/// worked) took the error away; it never waits for an answer that can't come.
+#[test]
+fn notes_leave_a_held_delete_asks_even_without_an_error() {
+    let held = || {
+        let mut n = typing();
+        n.editor = None;
+        n.queue_op("a", "bin");
+        n
+    };
+    let fail = |n: &mut Notes| {
+        assert!(n.next_op().is_some());
+        op(n, 0, serde_json::Value::Null);
+        n.error = None;
+        assert!(n.op_held);
+    };
+    let mut n = held();
+    fail(&mut n);
+    assert!(!leave(&mut n, Leave::Drive) && n.confirm_close.is_some() && n.leave_after_save.is_none(), "asked at once");
+    let mut n = held();
+    assert!(!leave(&mut n, Leave::Drive) && n.leave_after_save.is_some());
+    fail(&mut n);
+    assert!(n.hold_leave(&mut None).is_none() && n.confirm_close.is_some(), "asked when it fails while leaving");
+    let mut n = held();
+    fail(&mut n);
+    n.pending_open = Some(row("f2"));
+    assert!(n.take_open().is_none() && n.pending_open.is_none(), "no other notebook over it, now or later");
 }

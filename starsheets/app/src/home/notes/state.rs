@@ -358,6 +358,9 @@ pub(in crate::home) struct Notes {
     /// Card 148 M1: a restore met a delete made in another tab, and text typed here since could not be saved.
     /// The notebook on screen keeps it (never replaced), stays unsaved and sends no save (its version is stale).
     pub(super) typed_lost: bool,
+    /// Another way out was chosen while Back or Forward waited (card 545): the address names this notebook again
+    /// (`app.rs` writes it), so nothing follows the one Back left.
+    pub(super) address_back: bool,
 }
 
 /// What a note says (title, text, rows, colour, labels, pinned): what typing can change.
