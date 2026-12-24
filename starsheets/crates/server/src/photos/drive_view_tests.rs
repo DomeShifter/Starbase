@@ -168,6 +168,17 @@ async fn a_folder_inside_switches_the_whole_drive_on() {
     assert!(svc.covers(&w.top()) && !svc.covers_own(&w.top()), "the drive's top is on, for nobody in particular");
 }
 
+/// Put in by hand (not through Starbase), a picture has no id until the drive is walked: the first
+/// answer can't show it yet, so it says busy even when the scan is over by then.
+#[tokio::test]
+async fn a_picture_put_in_by_hand_shows_too() {
+    let w = world("by-hand").await;
+    std::fs::write(w.app.store.full(&format!("{}/{MARK}-hand.jpg", w.top())), jpeg(&halves(50, 50))).unwrap();
+    let g = get(&w.app, &w.url("", ""), Some("cem"), &[]).await;
+    assert_eq!((g.status, &g.json["reading"]), (200, &json!(true)), "{}", g.json);
+    assert_eq!(names(&until_quiet(&w, &w.url("", ""), "cem").await), [format!("{MARK}-hand.jpg"), format!("{MARK}-top.jpg")]);
+}
+
 /// After a restart in the middle of the first reading nobody remembers it was the first; the
 /// drive has no pictures yet and a scan runs: still "busy". An empty drive ends in "nothing".
 #[tokio::test]

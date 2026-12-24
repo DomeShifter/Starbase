@@ -1315,9 +1315,7 @@ impl PhotoMode {
                                     self.error = None;
                                 }
                                 self.take_list(&v);
-                                if !self.reading {
-                                    self.look_below(ctx, store);
-                                }
+                                self.look_below(ctx, store);
                             }
                             Err(e) => {
                                 self.loading = false;

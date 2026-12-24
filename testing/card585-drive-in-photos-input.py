@@ -128,6 +128,11 @@ def main():
                 p.mouse.move(800, 500); p.mouse.wheel(0, 300); time.sleep(0.5)
                 p.mouse.wheel(0, -600); time.sleep(0.5)
                 check(field(p, "folder") == top and field(p, "count") == 12, "bob: scrolling the pictures changes nothing", field(p, "folder"))
+                if click(p, "photo-search"):
+                    p.keyboard.type("drive0-01", delay=40)
+                    check(wait(lambda: field(p, "query") == "drive0-01", 10), "bob: typing in the search box arrives", field(p, "query"))
+                    p.keyboard.press("Control+a"); p.keyboard.press("Delete")
+                    check(wait(lambda: not field(p, "query") and field(p, "folder") == top and field(p, "count") == 12, 10), "bob: the search emptied, the drive is still open", (field(p, "query"), field(p, "folder")))
             if click(p, "photos:tile:0", double=True):
                 check(wait(lambda: field(p, "viewer")), f"{n}: a picture opens big", field(p, "viewer"))
                 check(wait(lambda: field(p, "viewer")["showing"] not in ("none", "256")), f"{n}: the big picture arrived", (field(p, "viewer") or {}).get("showing"))
