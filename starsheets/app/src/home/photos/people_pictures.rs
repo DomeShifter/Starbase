@@ -133,8 +133,8 @@ impl PhotoMode {
             Box::new(move |a| {
                 let r = match a {
                     Ok((200, b)) => serde_json::from_slice::<Json>(&b).map_err(|_| "The server's answer couldn't be read.".to_string()),
-                    // Their last picture is in the bin: the page stays open, empty, for Undo.
-                    Ok((404, _)) => Ok(json!({"faces": [], "photos": []})),
+                    // Whether that is an empty page depends on what is on it: see take_person_again.
+                    Ok((404, b)) => Ok(json!({"none": super::super::said(&serde_json::from_slice(&b).unwrap_or_default(), 404)})),
                     Ok((s, b)) => Err(super::super::said(&serde_json::from_slice(&b).unwrap_or_default(), s)),
                     Err(e) => Err(e),
                 };
@@ -143,9 +143,17 @@ impl PhotoMode {
         );
     }
 
-    /// The answer to [`Self::person_read`]. One that can't be read changes nothing on the page.
+    /// The answer to [`Self::person_read`]. One that can't be read changes nothing on the page; so does "no
+    /// such person" while pictures are listed here.
     pub(in crate::home::photos) fn take_person_again(&mut self, key: &str, poll: bool, r: Result<Json, String>) {
         self.alb.ppl.read_at = None;
+        let r = r.and_then(|v| match v["none"].as_str() {
+            // Their last picture is in the bin: the page stays open, empty, for Undo.
+            Some(_) if self.alb.ppl.pages.photos_total == 0 => Ok(json!({"faces": [], "photos": []})),
+            // Pictures are still listed here: "no such person" doesn't mean they are gone.
+            Some(e) => Err(e.to_string()),
+            None => Ok(v),
+        });
         match r {
             Ok(v) if poll && person_sum(&v) == self.alb.ppl.sum => {}
             Ok(v) => {

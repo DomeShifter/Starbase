@@ -16,11 +16,27 @@ use crate::house;
 use crate::store::Method;
 
 /// The person's pictures, newest first, with the faces in them: two of the faces are in `a`.
-const PICS: [(&str, &[i64]); 4] = [("a", &[11, 12]), ("b", &[13]), ("c", &[14]), ("d", &[15])];
+const PICS: [Pic; 4] = [("a", &[11, 12]), ("b", &[13]), ("c", &[14]), ("d", &[15])];
+
+/// A picture's id and the faces of one person in it.
+type Pic = (&'static str, &'static [i64]);
+
+/// The second person of [`two_people`]: `a` is a picture of both.
+const BOB: [Pic; 2] = [("a", &[21]), ("x", &[22])];
 
 struct World {
     /// The page's key: a named person ("p1") or a group ("g7").
     key: &'static str,
+    /// The pictures of the page's person, and of Bob ("p2"; none: he isn't there).
+    pics: Vec<Pic>,
+    bob: Vec<Pic>,
+    /// Faces of the page's person still to check.
+    to_check: Cell<usize>,
+    /// The server knows no such person now, whatever is in the bin.
+    lost: Cell<bool>,
+    /// The many-file job: what it does, which ids it takes, and the one picture it refuses.
+    job: RefCell<(String, Vec<String>)>,
+    refuse_one: Cell<&'static str>,
     binned: RefCell<BTreeSet<String>>,
     starred: RefCell<BTreeSet<String>>,
     /// Pictures put back that the server hasn't indexed yet, and the reads until it has.
@@ -36,28 +52,37 @@ struct World {
 }
 
 impl World {
-    fn name(&self) -> &'static str {
-        if self.key.starts_with('p') { "Ann" } else { "" }
+    fn name(&self, key: &str) -> &'static str {
+        match key {
+            "p2" => "Bob",
+            k if k.starts_with('p') => "Ann",
+            _ => "",
+        }
     }
 
-    fn here(&self) -> Vec<(&'static str, &'static [i64])> {
-        PICS.into_iter().filter(|(id, _)| !self.binned.borrow().contains(*id) && !self.late.borrow().contains(*id)).collect()
+    fn here(&self, key: &str) -> Vec<Pic> {
+        let all = if key == self.key { &self.pics } else { &self.bob };
+        all.iter().copied().filter(|(id, _)| !self.binned.borrow().contains(*id) && !self.late.borrow().contains(*id)).collect()
     }
 
-    fn faces(&self) -> Vec<Value> {
+    fn faces(&self, key: &str) -> Vec<Value> {
         let face = |id: &str, f: i64| json!({"face": f, "id": id, "v": format!("v{id}"), "box": [0.1, 0.1, 0.2, 0.2], "suggest": null, "grp": null});
-        self.here().into_iter().flat_map(|(id, fs)| fs.iter().map(move |f| face(id, *f))).collect()
+        self.here(key).into_iter().flat_map(|(id, fs)| fs.iter().map(move |f| face(id, *f))).collect()
     }
 
-    /// `GET people/ID`.
+    /// `GET people/ID` of the page's person.
     fn person(&self) -> Reply {
+        self.person_of(self.key)
+    }
+
+    fn person_of(&self, key: &str) -> Reply {
         if self.late_reads.get() > 0 {
             self.late_reads.set(self.late_reads.get() - 1);
         } else {
             self.late.borrow_mut().clear();
         }
-        let here = self.here();
-        if here.is_empty() {
+        let here = self.here(key);
+        if here.is_empty() || self.lost.get() {
             return Reply::Json(404, json!({"error": "No such person or group."}));
         }
         let photos: Vec<Value> = here
@@ -68,17 +93,39 @@ impl World {
                     "v": format!("v{id}"), "taken": "2024-05-01T10:00:00", "width": 300, "height": 200, "starred": self.starred.borrow().contains(*id)})
             })
             .collect();
-        let faces = self.faces();
+        let faces = self.faces(key);
         Reply::Json(
             200,
-            json!({"id": self.key, "name": self.name(), "waiting": 0, "faces_total": faces.len(), "photos_total": photos.len(), "to_check": 0,
+            json!({"id": key, "name": self.name(key), "waiting": 0, "faces_total": faces.len(), "photos_total": photos.len(), "to_check": self.to_check.get(),
                 "sure_line": 60, "version": format!("{:?}", here), "cover": faces[0], "faces": faces, "photos": photos}),
         )
     }
 
+    /// The server works through a many-file job at once: `GET api/files/batch/j1` when it is done.
+    fn job_done(&self) -> Value {
+        let (op, ids) = self.job.borrow().clone();
+        let (no, yes): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| op == "bin" && id == self.refuse_one.get());
+        let results: Vec<Value> = yes
+            .iter()
+            .map(|id| {
+                if op == "bin" { json!({"id": id, "bin": id, "original": format!("ada/Trips/{id}.jpg"), "space": "ada"}) } else { json!({"bin": id}) }
+            })
+            .collect();
+        for id in yes {
+            if op == "bin" {
+                self.binned.borrow_mut().insert(id);
+            } else if self.binned.borrow_mut().remove(&id) {
+                self.late.borrow_mut().insert(id);
+                self.late_reads.set(3);
+            }
+        }
+        let failed: Vec<Value> = no.iter().map(|id| json!({"id": id, "why": "You can only look at this file."})).collect();
+        json!({"job": "j1", "op": op, "state": "done", "total": results.len() + failed.len(), "done": results.len() + failed.len(), "results": results, "failed": failed})
+    }
+
     fn people(&self) -> Value {
-        let n = self.here().len();
-        let card = json!([{"id": self.key, "name": self.name(), "count": n, "cover": self.faces().first()}]);
+        let card = |key: &str| json!({"id": key, "name": self.name(key), "count": self.here(key).len(), "cover": self.faces(key).first()});
+        let card = if self.bob.is_empty() { json!([card(self.key)]) } else { json!([card(self.key), card("p2")]) };
         let (people, groups) = if self.key.starts_with('p') { (card, json!([])) } else { (json!([]), card) };
         json!({"on": true, "can_toggle": true, "missing": [], "progress": {"done": 4, "all": 4, "faces": 5}, "people": people, "groups": groups,
             "groups_total": 1, "questions": [], "questions_total": 0, "ignored": [], "notfaces": []})
@@ -95,9 +142,24 @@ fn body(r: &Req) -> Value {
 
 /// Ada looking at the page of `key` (the list first, then a click on the card).
 fn page_of(key: &'static str) -> (Rc<World>, Driver) {
+    page_with(key, PICS.to_vec(), Vec::new())
+}
+
+/// Ann's page, and Bob, who is with her in picture `a`.
+fn two_people() -> (Rc<World>, Driver) {
+    page_with("p1", PICS.to_vec(), BOB.to_vec())
+}
+
+fn page_with(key: &'static str, pics: Vec<Pic>, bob: Vec<Pic>) -> (Rc<World>, Driver) {
     let server = FakeServer::new();
     let w = Rc::new(World {
         key,
+        pics,
+        bob,
+        to_check: Default::default(),
+        lost: Default::default(),
+        job: Default::default(),
+        refuse_one: Default::default(),
         binned: Default::default(),
         starred: Default::default(),
         late: Default::default(),
@@ -120,14 +182,32 @@ fn page_of(key: &'static str) -> (Rc<World>, Driver) {
     server.on(Method::Get, "api/photos/albums", json!({"albums": []}));
     let x = w.clone();
     server.on_fn(Method::Get, "api/photos/people", move |_| Reply::Json(200, x.people()));
+    for key in [key, "p2"] {
+        let x = w.clone();
+        server.on_fn(Method::Get, &format!("api/photos/people/{key}"), move |_| if x.hold.get() { Reply::Hold } else { x.person_of(key) });
+        let x = w.clone();
+        server.on_fn(Method::Get, &format!("api/photos/people/{key}/faces"), move |_| {
+            let f = x.faces(key);
+            Reply::Json(200, json!({"total": f.len(), "from": 0, "sort": "sure", "version": "f", "faces": f}))
+        });
+    }
+    server.on(Method::Get, "api/files/batch", json!([]));
     let x = w.clone();
-    server.on_fn(Method::Get, &format!("api/photos/people/{key}"), move |_| if x.hold.get() { Reply::Hold } else { x.person() });
-    let x = w.clone();
-    server.on_fn(Method::Get, &format!("api/photos/people/{key}/faces"), move |_| {
-        let f = x.faces();
-        Reply::Json(200, json!({"total": f.len(), "from": 0, "sort": "sure", "version": "f", "faces": f}))
+    server.on_fn(Method::Post, "api/files/batch", move |r| {
+        let v = body(r);
+        let ids = if v["op"] == "bin" {
+            v["ids"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect()
+        } else {
+            v["items"].as_array().unwrap().iter().map(|i| i["bin"].as_str().unwrap().to_string()).collect()
+        };
+        *x.job.borrow_mut() = (v["op"].as_str().unwrap().to_string(), ids);
+        let total = x.job.borrow().1.len();
+        Reply::Json(200, json!({"job": "j1", "op": v["op"], "state": "running", "total": total, "done": 0}))
     });
-    for (id, _) in PICS {
+    let x = w.clone();
+    server.on_fn(Method::Get, "api/files/batch/j1", move |_| Reply::Json(200, x.job_done()));
+    let all: BTreeSet<&'static str> = w.pics.iter().chain(&w.bob).map(|p| p.0).collect();
+    for id in all {
         let x = w.clone();
         server.on_fn(Method::Delete, &format!("api/files/{id}"), move |_| {
             if x.hold_bin.get() {
@@ -163,7 +243,7 @@ fn page_of(key: &'static str) -> (Rc<World>, Driver) {
     d.frames(4);
     press(&mut d, "person:0");
     d.frames(4);
-    assert_eq!(listed(&d), ["a", "b", "c", "d"], "the page is open");
+    assert_eq!(listed(&d), w.pics.iter().map(|p| p.0).collect::<Vec<_>>(), "the page is open");
     (w, d)
 }
 
@@ -449,13 +529,20 @@ fn one_message_at_a_time_and_the_newest_one_shows() {
     let state = || d.home().photos.alb.ppl.test_state()["fix"].clone();
     assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "first: {}", state());
     // A new Photos message now comes first, and the fix's one waits behind it, then comes back.
+    let stars = w.starred.borrow().clone();
     tick(&mut d, &[0]);
     press(&mut d, "photos:sel:favourite");
     assert!(d.home().photos.pick.note.is_some());
     d.expect_no_text("Took Ann out of 1 picture.");
-    press(&mut d, "message-bar:close");
-    d.frames(10);
+    press(&mut d, "message-bar:action");
+    // "Undone: …" is the newest now, alone; then the fix's one comes back.
+    d.frames(4);
     assert!(d.home().photos.pick.note.is_none());
+    says(&d, "Undone: Favourite");
+    d.expect_no_text("Took Ann out of 1 picture.");
+    assert_eq!(*w.starred.borrow(), stars, "the second Favourite is undone");
+    d.frames(30);
+    d.expect_no_text("Undone: Favourite");
     assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "second: {}", d.home().photos.alb.ppl.test_state()["fix"]);
 }
 
@@ -541,4 +628,173 @@ fn a_read_from_before_undo_never_takes_the_put_back_picture_off_again() {
     assert!(w.server.answer_held("api/photos/people/p1", |_| Reply::Json(200, stale.clone())) >= 1, "the late answer lands now");
     d.frames(4);
     assert_eq!(listed(&d), ["a", "b", "c", "d"], "and changes nothing");
+}
+
+fn ticked(d: &Driver) -> Vec<String> {
+    d.home().photos.alb.selected.iter().cloned().collect()
+}
+
+/// Bob is open and nothing is ticked: no selection bar, and Delete bins nothing.
+fn nothing_ticked_on_bobs_page(w: &World, d: &mut Driver) {
+    d.frames(4);
+    assert_eq!(listed(d), ["a", "x"], "Bob's page is open");
+    assert_eq!(ticked(d), [""; 0], "nothing is ticked on it");
+    assert!(!on_screen(d, "photos:sel:move-to-bin"));
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(w), [""; 0], "Delete takes nothing");
+    assert_eq!(listed(d), ["a", "x"]);
+}
+
+fn bobs_card() -> super::albums::Card {
+    super::albums::Card { id: "p2".into(), name: "Bob".into(), ..Default::default() }
+}
+
+#[test]
+fn a_picture_ticked_on_anns_page_is_not_ticked_on_bobs() {
+    let (w, mut d) = two_people();
+    tick(&mut d, &[0]); // a: both are in it
+    assert_eq!(ticked(&d), ["a"]);
+    press(&mut d, "people:back");
+    press(&mut d, "person:1");
+    nothing_ticked_on_bobs_page(&w, &mut d);
+    // The same key does bin what is ticked here.
+    tick(&mut d, &[1]);
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), ["api/files/x"]);
+}
+
+#[test]
+fn back_to_the_list_leaves_nothing_ticked() {
+    let (_, mut d) = two_people();
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "people:back");
+    assert_eq!(ticked(&d), [""; 0]);
+}
+
+#[test]
+fn going_from_anns_page_straight_to_bobs_leaves_nothing_ticked() {
+    let (w, mut d) = two_people();
+    tick(&mut d, &[0]);
+    // As the photo viewer does it: a click on Bob's face there.
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_open(&ctx, &store, bobs_card());
+    nothing_ticked_on_bobs_page(&w, &mut d);
+}
+
+#[test]
+fn a_merge_that_makes_the_page_another_person_leaves_nothing_ticked() {
+    let (w, mut d) = two_people();
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    tick(&mut d, &[0]);
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(4);
+    assert_eq!(ticked(&d), ["a"], "the same person read again keeps the ticks");
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p2".into()));
+    nothing_ticked_on_bobs_page(&w, &mut d);
+}
+
+#[test]
+fn ticks_stay_on_their_own_tab() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0]);
+    faces_ticked(&mut d, &[1]);
+    assert_eq!(ticked(&d), [""; 0], "the picture's tick is gone on the Faces tab");
+    press(&mut d, "tab:Photos 4");
+    assert!(d.home().photos.alb.ppl.selected.is_empty(), "and the face's on the Photos tab");
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0]);
+}
+
+/// Ann's page with two faces still to check, a picture ticked.
+fn with_faces_to_check() -> Driver {
+    let (w, mut d) = page_of("p1");
+    w.to_check.set(2);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(4);
+    tick(&mut d, &[0]);
+    d
+}
+
+#[test]
+fn n_to_check_leaves_no_picture_ticked() {
+    let mut d = with_faces_to_check();
+    press(&mut d, "people:to-check");
+    assert_eq!(ticked(&d), [""; 0]);
+}
+
+#[test]
+fn check_faces_in_the_menu_leaves_no_picture_ticked() {
+    let mut d = with_faces_to_check();
+    press(&mut d, "people:more");
+    press(&mut d, "people:menu-not");
+    assert_eq!(ticked(&d), [""; 0]);
+}
+
+#[test]
+fn a_big_bin_job_and_its_undo_leave_on_the_page_exactly_what_the_server_has() {
+    let ids: Vec<&'static str> = (0..23).map(|i| &*format!("k{i:02}").leak()).collect();
+    let faces = |i: usize| -> &'static [i64] { vec![100 + i as i64].leak() };
+    let (w, mut d) = page_with("p1", ids.iter().enumerate().map(|(i, id)| (*id, faces(i))).collect(), Vec::new());
+    w.refuse_one.set("k05");
+    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.frames(2);
+    press(&mut d, "photos:tile:0"); // all but the first: 22, more than BATCH_FROM
+    press(&mut d, "photos:sel:move-to-bin");
+    let sent = w.server.sent(Method::Post, "api/files/batch");
+    assert_eq!(sent.iter().map(|r| body(r)["ids"].as_array().unwrap().len()).collect::<Vec<_>>(), [22], "one job");
+    assert_eq!(binned(&w), [""; 0], "and no picture by itself");
+    d.frames(20);
+    assert_eq!(w.binned.borrow().len(), 21, "the server binned all but the refused one");
+    assert_eq!((listed(&d), counts(&d)), (vec!["k00".into(), "k05".into()], (2, 2)), "the refused one is on the page again");
+    let gone: Vec<String> = w.binned.borrow().iter().cloned().collect();
+    press(&mut d, "job-bar:undo");
+    d.frames(80);
+    let sent = w.server.sent(Method::Post, "api/files/batch");
+    let mut back: Vec<String> = body(&sent[1])["items"].as_array().unwrap().iter().map(|i| i["bin"].as_str().unwrap().to_string()).collect();
+    back.sort();
+    assert_eq!((sent.len(), back), (2, gone), "Undo puts back exactly what the server reported binned");
+    assert_eq!((listed(&d), counts(&d)), (ids.iter().map(|i| i.to_string()).collect(), (23, 23)));
+}
+
+#[test]
+fn no_such_person_while_pictures_are_listed_is_an_error_and_not_an_empty_page() {
+    let (w, mut d) = page_of("p1");
+    w.lost.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(6);
+    assert_eq!((listed(&d), counts(&d)), (vec!["b".into(), "c".into(), "d".into()], (3, 3)));
+    assert_eq!(d.home().photos.error.as_deref(), Some("No such person or group."));
+}
+
+#[test]
+fn the_bins_message_and_photos_own_never_share_the_spot() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:favourite");
+    assert!(d.home().photos.pick.note.is_some());
+    tick(&mut d, &[1]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(2);
+    assert!(d.home().undo.note.is_some() && d.home().photos.pick.note.is_none(), "the bin's is the newest");
+    tick(&mut d, &[1]);
+    press(&mut d, "photos:sel:favourite");
+    d.frames(2);
+    assert!(d.home().undo.note.is_none() && d.home().photos.pick.note.is_some(), "now Photos' is");
+    w.server.on(Method::Post, "api/photos/people/p1/remove", json!({"id": "p1", "faces": [11]}));
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(2);
+    assert!(d.home().undo.note.is_some());
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    press(&mut d, "people:remove-yes");
+    d.frames(2);
+    assert!(d.home().undo.note.is_none(), "a fix of faces is newer than the bin's");
+    d.expect_text("Took Ann out of 1 picture.");
 }

@@ -166,6 +166,8 @@ pub(super) struct Undo {
     /// Requests of the undo running now still to be answered, and what went wrong so far.
     pub(super) undoing: Option<(usize, Vec<String>, String)>,
     pub(super) note: Option<Note>,
+    /// `note` was said since the last look (see [`Home::newest_message`]).
+    fresh: bool,
     next: u64,
     /// Card 271: Undo was asked while the last change was still being answered; it runs once
     /// that is done (never dropped silently).
@@ -252,6 +254,7 @@ impl Undo {
         }
         if w.note {
             self.note = Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true) });
+            self.fresh = true;
         }
     }
 
@@ -305,6 +308,7 @@ impl Undo {
 
     fn say(&mut self, text: String, now: f64) {
         self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
+        self.fresh = true;
     }
 }
 
@@ -434,6 +438,21 @@ impl Home {
                 self.photos.list(ctx, &self.store, &f);
             }
         }
+    }
+
+    /// Before Photos is drawn: this note and Photos' own share one spot, so the older one goes when
+    /// a newer one is said (card 607). Its action stays on Ctrl+Z.
+    pub(super) fn newest_message(&mut self) {
+        if !self.photos.on {
+            return;
+        }
+        let photos = std::mem::take(&mut self.photos.pick.fresh);
+        if std::mem::take(&mut self.undo.fresh) {
+            self.photos.pick.note = None;
+        } else if photos {
+            self.undo.note = None;
+        }
+        self.photos.pick.wait = self.undo.note.is_some();
     }
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".

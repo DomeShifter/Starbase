@@ -273,6 +273,10 @@ pub(in crate::home) struct Pick {
     pub dialog: Option<Dialog>,
     pub picker: Option<Picker>,
     pub note: Option<Note>,
+    /// A message of Photos (this note, or a fix of faces) was said since the last look.
+    pub fresh: bool,
+    /// Home's own message ("Moved to the Bin", "Undone") has the spot: a fix's one waits.
+    pub wait: bool,
     /// Albums added to lately, most recent first (RECENT_KEY).
     pub recent: Option<Vec<String>>,
 }
@@ -333,6 +337,7 @@ impl PhotoMode {
     pub(in crate::home) fn say(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
         let until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", album.as_ref().map(|_| "Open album")).until;
         self.pick.note = Some(Note { text, album, undo: false, until });
+        self.pick.fresh = true;
         ctx.request_repaint();
     }
 

@@ -193,6 +193,7 @@ impl PhotoMode {
         if what.is_some() {
             self.instant_begin();
             self.pick.note = None; // this fix's own message, with Undo, is the newest one
+            self.pick.fresh = true;
         }
         let (inbox, ctx2, gone, url2, body2) =
             (self.library_inbox.clone(), ctx.clone(), self.alb.ppl.fix.gone.clone(), url.to_string(), body.clone());
@@ -227,8 +228,8 @@ impl PhotoMode {
 
     /// The Undo bar after a fix: Undo gives every face back to the person.
     pub(super) fn fix_note(&mut self, ctx: &egui::Context, store: &Backend) {
-        // One message at a time: Photos' own ("Added 3 to Trip") first, then this one again.
-        if self.pick.note.is_some() {
+        // One message at a time: Photos' own ("Added 3 to Trip") or Home's ("Undone") first, then this one again.
+        if self.pick.note.is_some() || self.pick.wait {
             return;
         }
         let Some((text, undo, until)) = self.alb.ppl.fix.note.clone() else { return };
