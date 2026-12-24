@@ -135,6 +135,7 @@ impl Comments {
     }
 
     /// Whether closing the page would lose something.
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn typed(&self) -> bool {
         self.drafts.iter().any(Draft::typed)
     }

@@ -115,6 +115,7 @@ impl Notes {
     }
 
     /// Whether closing the page would lose a note or a comment.
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn typed(&self) -> bool {
         self.editing.as_ref().is_some_and(Writing::typed) || self.comments.typed()
     }
