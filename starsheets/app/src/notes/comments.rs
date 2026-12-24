@@ -17,6 +17,7 @@ use starbase_design::ui::comment_thread::{Anchor, Entry, ThreadAction, ThreadVie
 
 use starbase_design::ui::version_client;
 
+use crate::ownsheet::{At, Lost, OwnSheet, Where, say_lost};
 use crate::{house, theme};
 
 /// Asks for a new comment on the active cell (Insert › Comment, Ctrl+Alt+M), through egui's memory.
@@ -34,10 +35,29 @@ enum Writing {
     Reply,
 }
 
+/// A box being written in.
+struct Draft {
+    at: At,
+    what: Writing,
+    text: String,
+    /// The text the box opened with (⋮ › Edit).
+    was: String,
+    /// Where its sheet is: the box shows only on that sheet.
+    now: Where,
+}
+
+impl Draft {
+    /// Whether closing it would lose something.
+    fn typed(&self) -> bool {
+        !self.text.trim().is_empty() && self.text != self.was
+    }
+}
+
 #[derive(Default)]
 pub struct Comments {
-    /// The text being written: (document, cell, what for, text).
-    draft: Option<(u64, CellRef, Writing, String)>,
+    /// What is being written. Each stays with its sheet and cell (card 554): the last one of the
+    /// sheet in front shows, those of other sheets wait until the person is back there.
+    drafts: Vec<Draft>,
     focus: bool,
     /// The card shown last frame (cell, rect): it stays while the pointer is over it, so its
     /// buttons and Reply box can be reached after leaving the cell.
@@ -91,25 +111,59 @@ impl Comments {
         if !may_write(role(app), if has { Writing::Reply } else { Writing::New }) {
             return;
         }
-        self.draft = Some((d.uid, at, if has { Writing::Reply } else { Writing::New }, String::new()));
+        let Some(at) = At::in_front(app, at) else { return };
+        self.open(at, if has { Writing::Reply } else { Writing::New }, String::new());
+    }
+
+    /// Opens a box, or the one already open there for the same thing with what was typed in it.
+    fn open(&mut self, at: At, what: Writing, text: String) {
+        self.drafts.retain(Draft::typed);
+        let same = |d: &Draft| d.now == Where::InFront && d.at.cell == at.cell && d.what == what;
+        let d = match self.drafts.iter().position(same) {
+            Some(i) => self.drafts.remove(i),
+            None => Draft { at, what, was: text.clone(), text, now: Where::InFront },
+        };
+        self.drafts.push(d);
         self.focus = true;
     }
 
-    /// True while a comment is being written (the note card then stays away).
+    /// The box that shows: the last one opened on the sheet in front.
+    fn shown(&self) -> Option<usize> {
+        self.drafts.iter().rposition(|d| d.now == Where::InFront)
+    }
+
+    /// Finds each draft's own sheet. One whose sheet is gone is shown in a box and dropped; one with
+    /// nothing typed in it goes when its sheet does.
+    fn settle(&mut self, app: &mut SheetApp) {
+        for d in &mut self.drafts {
+            d.now = d.at.sheet.look(app);
+        }
+        self.drafts.retain(|d| d.now == Where::InFront || d.typed());
+        let lost: Vec<Lost> =
+            self.drafts.iter().filter(|d| d.now.gone()).map(|d| Lost { at: &d.at, why: d.now, what: "comment", text: &d.text }).collect();
+        if say_lost(app, &lost) {
+            self.drafts.retain(|d| !d.now.gone());
+        }
+    }
+
+    /// True while a comment is being written on this sheet (the note card then stays away).
     pub fn writing(&self) -> bool {
-        self.draft.is_some()
+        self.shown().is_some()
     }
 
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
+        self.settle(app);
+        let Some(here) = OwnSheet::in_front(app) else { return };
         let Some(d) = app.session.active() else { return };
         let uid = d.uid;
         let Some(sh) = d.wb.active() else { return };
         let has = |c: &CellRef| sh.comments.get(c).is_some_and(is_comment);
-        // A draft for another file or sheet's cell that is gone is dropped.
-        if self.draft.as_ref().is_some_and(|(doc, c, w, _)| *doc != uid || (*w != Writing::New && !has(c))) {
-            self.draft = None;
-        }
-        let drafting = self.draft.as_ref().map(|(_, c, ..)| *c);
+        // An edit or a reply whose thread is gone is dropped.
+        self.drafts.retain(|d| d.now != Where::InFront || d.what == Writing::New || has(&d.at.cell));
+        let shown = self.shown();
+        let drafting = shown.map(|i| self.drafts[i].at.cell);
+        // The box's widgets keep their ids while it is open, also when its sheet comes again as a new one.
+        let id = shown.map_or(here.id(), |i| self.drafts[i].at.sheet.id());
         let pointer = ui.ctx().pointer_hover_pos();
         let over_card = self.last.filter(|(c, r)| has(c) && pointer.is_some_and(|p| r.contains(p))).map(|l| l.0);
         self.last = None;
@@ -126,6 +180,7 @@ impl Comments {
             return;
         }
         let Some(cell) = drafting.or(over_card).or(hovered).or(selected) else { return };
+        let own = At { sheet: here, cell };
         let from_selection = drafting.is_none() && cell == d.selection.active;
         let thread = sh.comments.get(&cell).filter(|c| is_comment(c)).cloned();
         let Some(cell_rect) = crate::linkcard::cell_rect(app, cell) else { return };
@@ -136,7 +191,7 @@ impl Comments {
         let mut start: Option<(Writing, String)> = None;
         let mut cancel = false;
         let role = role(app);
-        let editing = self.draft.as_ref().is_some_and(|(_, dc, w, _)| *dc == cell && *w == Writing::Edit);
+        let editing = shown.is_some_and(|i| self.drafts[i].what == Writing::Edit);
         let view = view_of(thread.as_ref(), cell, &sh.name, editing, from_selection, &mine);
         let at = cell_rect.right_top() + vec2(6.0, 0.0);
         let area = egui::Area::new(egui::Id::unique("starsheets_comment_card"))
@@ -147,9 +202,9 @@ impl Comments {
             .show(ui.ctx(), |ui| {
                 // The house's fields: a thin grey outline, 2 px blue while typing.
                 house::form_style(ui);
-                let out = thread_card(ui, theme::look(), egui::Id::unique(("starsheets_comment_thread", uid, cell)), &view, role, WIDTH, |ui| {
+                let out = thread_card(ui, theme::look(), egui::Id::unique(("starsheets_comment_thread", id, cell)), &view, role, WIDTH, |ui| {
                     // The box: a new comment, an edit of the first entry, or a reply (none for a viewer).
-                    let what = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|(_, _, w, _)| *w);
+                    let what = shown.map(|i| self.drafts[i].what);
                     let what_now = what.unwrap_or(if thread.is_some() { Writing::Reply } else { Writing::New });
                     if !may_write(role, what_now) {
                         return;
@@ -157,7 +212,7 @@ impl Comments {
                     if thread.is_none() {
                         ui.horizontal(|ui| entry_head(ui, theme::look(), &my_name().unwrap_or_default(), None));
                     }
-                    self.reply_box(ui, uid, cell, what, what_now, &mut action, &mut cancel);
+                    self.reply_box(ui, &own, id, what, what_now, &mut action, &mut cancel);
                 });
                 for (name, rect) in &out.targets {
                     house::target(ui.ctx(), name, *rect);
@@ -171,12 +226,11 @@ impl Comments {
         let card = area.response.rect;
         self.last = Some((cell, card.expand(8.0)));
         if let Some((w, text)) = start {
-            self.draft = Some((uid, cell, w, text));
-            self.focus = true;
+            self.open(own, w, text);
         }
         // A press outside the card drops an empty draft; one with text in it stays, as in Sheets.
         let pressed_away = ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p)));
-        if pressed_away && self.draft.as_ref().is_some_and(|d| d.3.trim().is_empty()) {
+        if pressed_away && self.shown().is_some_and(|i| self.drafts[i].text.trim().is_empty()) {
             cancel = true;
         }
         // Esc, or a click away from both the card and its cell, closes a card shown because its
@@ -184,14 +238,15 @@ impl Comments {
         let away = |p: egui::Pos2| !card.contains(p) && !cell_rect.contains(p);
         let away_from_cell = ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(away));
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if from_selection && self.draft.is_none() && (escape || away_from_cell) {
+        if from_selection && !self.writing() && (escape || away_from_cell) {
             self.dismissed = Some((uid, cell));
         }
-        if cancel {
-            self.draft = None;
+        if (cancel || action.is_some())
+            && let Some(i) = self.shown()
+        {
+            self.drafts.remove(i);
         }
         if let Some((cmd, p)) = action {
-            self.draft = None;
             app.run_or_alert(cmd, p);
         }
     }
@@ -202,31 +257,36 @@ impl Comments {
     fn reply_box(
         &mut self,
         ui: &mut Ui,
-        uid: u64,
-        cell: CellRef,
+        own: &At,
+        id: (u64, u64),
         writing: Option<Writing>,
         what: Writing,
         action: &mut Option<(&'static str, serde_json::Value)>,
         cancel: &mut bool,
     ) {
-        let mut text = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|d| d.3.clone()).unwrap_or_default();
+        let mut text = self.shown().map(|i| self.drafts[i].text.clone()).unwrap_or_default();
         let people = super::mentions::people();
         let view = composer_view(what, writing.is_some() || what == Writing::New, self.focus && writing.is_some(), &people);
         if view.focus {
             self.focus = false;
         }
         // The shared box: "@" lists the people who can be mentioned; Ctrl+Enter sends, Escape drops the draft.
-        let out = comment_composer(ui, theme::look(), egui::Id::unique(("starsheets_comment_box", uid, cell)), &mut text, &view);
+        let out = comment_composer(ui, theme::look(), egui::Id::unique(("starsheets_comment_box", id, own.cell)), &mut text, &view);
         super::mentions::set_shown(out.list.clone());
         for (name, rect) in &out.targets {
             house::target(ui.ctx(), name, *rect);
         }
         if out.changed || (out.has_focus && writing.is_none()) {
-            self.draft = Some((uid, cell, what, text.clone()));
+            match self.shown() {
+                Some(i) => self.drafts[i].text.clone_from(&text),
+                None => {
+                    self.drafts.push(Draft { at: own.clone(), what, text: text.clone(), was: String::new(), now: Where::InFront });
+                }
+            }
         }
         match out.event {
             Some(ComposerEvent::Cancelled) => *cancel = true,
-            Some(ComposerEvent::Sent { text, named }) => *action = Some(sent(what, cell, &text, named).0),
+            Some(ComposerEvent::Sent { text, named }) => *action = Some(sent(what, own.cell, &text, named).0),
             None => {}
         }
     }

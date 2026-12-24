@@ -10,6 +10,7 @@ use crate::cfpanel::CfPanel;
 use crate::chartpanel::ChartPanel;
 use crate::dvpanel::DvPanel;
 use crate::namespanel::NamesPanel;
+use crate::ownsheet::{OwnSheet, Where};
 use crate::pivotpanel::PivotPanel;
 use crate::protectpanel::ProtectPanel;
 
@@ -47,6 +48,9 @@ pub trait SidePanel {
     /// Whether this frame's `intercept` opened it.
     fn just_opened(&self) -> bool;
     fn close(&mut self, app: &mut SheetApp);
+    /// Another sheet came in front (card 554): what the panel has open belongs to the one before,
+    /// so it closes and what was applied there stays.
+    fn leave_sheet(&mut self) {}
     fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui);
 }
 
@@ -62,14 +66,17 @@ impl SidePanel for CfPanel {
     fn close(&mut self, app: &mut SheetApp) {
         CfPanel::close(self, app);
     }
+    fn leave_sheet(&mut self) {
+        CfPanel::leave_sheet(self);
+    }
     fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         CfPanel::ui(self, app, ui);
     }
 }
 
-/// The panels whose `close` needs nothing from the app.
+/// The panels whose `close` needs nothing from the app. `$leave`: their `leave_sheet`.
 macro_rules! side_panel {
-    ($t:ty, $intercept:expr) => {
+    ($t:ty, $intercept:expr, $leave:expr) => {
         impl SidePanel for $t {
             fn intercept(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
                 let f: fn(&mut $t, &mut SheetApp, &egui::Context) = $intercept;
@@ -81,6 +88,10 @@ macro_rules! side_panel {
             fn close(&mut self, _app: &mut SheetApp) {
                 <$t>::close(self);
             }
+            fn leave_sheet(&mut self) {
+                let f: fn(&mut $t) = $leave;
+                f(self);
+            }
             fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
                 <$t>::ui(self, app, ui);
             }
@@ -88,12 +99,14 @@ macro_rules! side_panel {
     };
 }
 
-side_panel!(DvPanel, |p, app, ctx| p.intercept(app, ctx));
-side_panel!(ChartPanel, |p, app, ctx| p.intercept(app, ctx));
-side_panel!(NamesPanel, |p, app, _| p.intercept(app));
-side_panel!(ProtectPanel, |p, app, ctx| p.intercept(app, ctx));
-side_panel!(AltColoursPanel, |p, app, ctx| p.intercept(app, ctx));
-side_panel!(PivotPanel, |p, app, ctx| p.intercept(app, ctx));
+side_panel!(DvPanel, |p, app, ctx| p.intercept(app, ctx), DvPanel::leave_sheet);
+side_panel!(ChartPanel, |p, app, ctx| p.intercept(app, ctx), ChartPanel::close);
+// These two name the sheet in the box, and write only on Done.
+side_panel!(NamesPanel, |p, app, _| p.intercept(app), |_| {});
+side_panel!(ProtectPanel, |p, app, ctx| p.intercept(app, ctx), |_| {});
+side_panel!(AltColoursPanel, |p, app, ctx| p.intercept(app, ctx), AltColoursPanel::close);
+// Shows the pivot table under the active cell, so it follows by itself.
+side_panel!(PivotPanel, |p, app, ctx| p.intercept(app, ctx), |_| {});
 
 /// All the side panels.
 #[derive(Default)]
@@ -105,6 +118,8 @@ pub struct SidePanels {
     pub protect: ProtectPanel,
     pub alternating: AltColoursPanel,
     pub pivot: PivotPanel,
+    /// The sheet they were last drawn on: what is open in them belongs to it.
+    on: Option<OwnSheet>,
 }
 
 impl SidePanels {
@@ -118,6 +133,7 @@ impl SidePanels {
     /// alternating colours, data validation, conditional formatting and the pivot table editor
     /// (it opens by itself when the active cell is in a pivot table).
     pub fn intercept(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        self.own_sheet(app);
         for p in self.all() {
             p.intercept(app, ctx);
         }
@@ -131,7 +147,22 @@ impl SidePanels {
         }
     }
 
+    /// Before anything of theirs runs: closes what was open on another sheet.
+    fn own_sheet(&mut self, app: &SheetApp) {
+        let here = self.on.as_mut().map(|on| on.look(app) == Where::InFront);
+        if here == Some(true) {
+            return;
+        }
+        if here == Some(false) {
+            for p in self.all() {
+                p.leave_sheet();
+            }
+        }
+        self.on = OwnSheet::in_front(app);
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
+        self.own_sheet(app);
         for p in self.all() {
             p.ui(app, ui);
         }

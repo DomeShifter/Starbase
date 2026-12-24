@@ -10,6 +10,8 @@ use gridcraft_engine::model::{NoteBox, NoteCorner};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
+use crate::ownsheet::{At, Lost, OwnSheet, Where, say_lost};
+
 mod comments;
 pub(crate) mod mentions;
 
@@ -24,12 +26,21 @@ const DEFAULT: (f32, f32) = (230.0, 100.0);
 const MIN: (f32, f32) = (120.0, 48.0);
 const TEXT: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
 
+/// A note being written.
+#[derive(Clone, Debug, PartialEq)]
+struct Writing {
+    at: At,
+    text: String,
+    /// The note as the box opened with it.
+    was: String,
+}
+
 #[derive(Default)]
 pub struct Notes {
-    /// The note being written: (document, cell, text).
-    editing: Option<(u64, CellRef, String)>,
+    /// The note being written.
+    editing: Option<Writing>,
     /// A size being dragged with the grip: (cell, width, height).
-    resizing: Option<(CellRef, f32, f32)>,
+    resizing: Option<(At, f32, f32)>,
     /// Where that drag began: (pointer, width, height). Sizes come from this, not from per-frame
     /// deltas, which egui can apply twice when a frame is laid out twice.
     drag_start: Option<(Pos2, f32, f32)>,
@@ -60,53 +71,107 @@ impl Notes {
             // A note request refused there keeps the person's unsaved note draft on another cell
             // (card 400): the note box shows it again once the reply box closes.
             if comment {
-                self.editing = None;
+                self.save(app);
             }
             self.comments.start(app);
             return;
         }
+        if asked || dialog {
+            // The one still open (scrolled out of view, or this is a shortcut) is saved first.
+            self.save(app);
+        }
         if (asked || dialog)
+            && self.editing.is_none()
             && let Some(d) = app.session.active()
         {
             let at = d.selection.active;
             // Only a note's text is edited here (a thread's cell went to its reply box above).
             let text =
                 d.wb.active().and_then(|sh| sh.comments.get(&at)).filter(|c| !comments::is_comment(c)).map(|c| c.text.clone()).unwrap_or_default();
-            self.editing = Some((d.uid, at, text));
+            self.editing = At::in_front(app, at).map(|at| Writing { at, was: text.clone(), text });
             self.focus = true;
         }
     }
 
+    /// Another sheet came in front: the note being written is saved to its own. When that is gone,
+    /// a box shows the text.
+    fn settle(&mut self, app: &mut SheetApp) {
+        if self.resizing.as_mut().is_some_and(|r| r.0.sheet.look(app) != Where::InFront) {
+            (self.resizing, self.drag_start) = (None, None);
+        }
+        let Some(w) = &mut self.editing else { return };
+        match w.at.sheet.look(app) {
+            Where::InFront => {}
+            Where::Behind => self.save(app),
+            why => {
+                let typed = !w.text.trim().is_empty() && w.text != w.was;
+                if !typed || say_lost(app, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
+                    self.editing = None;
+                }
+            }
+        }
+    }
+
+    /// Saves the note being written, if any, to its own sheet and cell; an emptied one is deleted.
+    fn save(&mut self, app: &mut SheetApp) {
+        let Some(w) = &mut self.editing else { return };
+        if w.at.sheet.look(app).gone() {
+            return; // `settle` shows it
+        }
+        let Some(Writing { mut at, text, .. }) = self.editing.take() else { return };
+        let now = at.sheet.of(app).and_then(|sh| sh.comments.get(&at.cell));
+        let (delete, same) = (emptied_note_deletes(now), now.is_some_and(|n| n.text == text));
+        let mut p = at.params(app);
+        if text.trim().is_empty() {
+            if delete {
+                app.run_or_alert("review.deleteComment", p);
+            }
+        } else if !same {
+            p["text"] = json!(text);
+            app.run_or_alert("review.newNote", p);
+        }
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut egui::Ui) {
+        let waiting = app.message.is_some();
+        self.settle(app);
         self.comments.ui(app, ui);
+        if !waiting && app.message.is_some() {
+            // Messages are drawn before this, so on the next frame.
+            ui.ctx().request_repaint();
+        }
         if self.comments.writing() {
             return;
         }
+        let Some(own) = OwnSheet::in_front(app) else { return };
         let Some(d) = app.session.active() else { return };
-        let uid = d.uid;
         let Some(sh) = d.wb.active() else { return };
         // Which note shows: the one being written, else the hovered cell's, else the selected one's.
-        let editing = self.editing.as_ref().filter(|(doc, ..)| *doc == uid).map(|(_, c, _)| *c);
+        let editing = self.editing.as_ref().map(|w| w.at.cell);
         let is_note = |c: &CellRef| sh.comments.get(c).is_some_and(|n| !comments::is_comment(n));
         let hovered = app.grid.hover_cell.filter(&is_note);
         let selected = Some(d.selection.active).filter(|c| is_note(c) && app.editor.is_none());
         let pointer = ui.ctx().pointer_hover_pos();
         let over_card = self.last.filter(|(c, r)| is_note(c) && pointer.is_some_and(|p| r.contains(p))).map(|l| l.0);
         self.last = None;
-        let Some(cell) = editing.or(self.resizing.map(|r| r.0)).or(over_card).or(hovered).or(selected) else { return };
+        let Some(cell) = editing.or(self.resizing.as_ref().map(|r| r.0.cell)).or(over_card).or(hovered).or(selected) else { return };
         let note = sh.comments.get(&cell);
         let text = note.map(|n| n.text.clone()).unwrap_or_default();
         let (mut w, mut h) =
             note.and_then(|n| n.note_box.as_ref()).and_then(|b| b.size_pt).map_or(DEFAULT, |(w, h)| ((w / 0.75) as f32, (h / 0.75) as f32));
-        if let Some((c, rw, rh)) = self.resizing
-            && c == cell
+        if let Some((at, rw, rh)) = &self.resizing
+            && at.cell == cell
         {
-            (w, h) = (rw, rh);
+            (w, h) = (*rw, *rh);
         }
-        let Some(cell_rect) = crate::linkcard::cell_rect(app, cell) else { return };
-        if app.grid.cells_rect.is_some_and(|r| !r.intersects(cell_rect)) {
+        let in_view = |r: &Rect| app.grid.cells_rect.is_none_or(|cells| cells.intersects(*r));
+        let Some(cell_rect) = crate::linkcard::cell_rect(app, cell).filter(in_view) else {
+            // Scrolled out of view: any press is one outside the card.
+            if editing.is_some() && ui.input(|i| i.pointer.any_pressed()) {
+                self.save(app);
+            }
             return;
-        }
+        };
         let at = cell_rect.right_top() + vec2(6.0, 0.0);
         let mut commit = false;
         let mut start_edit = false;
@@ -117,13 +182,13 @@ impl Notes {
             .pivot(Align2::LEFT_TOP)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
-                let writing = self.editing.as_ref().is_some_and(|(doc, c, _)| *doc == uid && *c == cell);
+                let writing = editing.is_some();
                 let frame = crate::house::card_frame().inner_margin(egui::Margin::same(crate::house::M as i8)).show(ui, |ui| {
                     ui.set_min_size(vec2(w - 24.0, h - 24.0));
                     ui.set_max_size(vec2(w - 24.0, h - 24.0));
-                    if let Some((_, _, draft)) = self.editing.as_mut().filter(|(doc, c, _)| *doc == uid && *c == cell) {
+                    if let Some(w) = self.editing.as_mut() {
                         let r = ui.add(
-                            egui::TextEdit::multiline(draft)
+                            egui::TextEdit::multiline(&mut w.text)
                                 .frame(egui::Frame::NONE)
                                 .text_color(TEXT)
                                 .desired_width(w - 24.0)
@@ -168,38 +233,24 @@ impl Notes {
         let (dragging, stopped, pointer) = area.inner;
         if dragging && let Some(p) = pointer {
             let (from, sw, sh) = *self.drag_start.get_or_insert((p, w, h));
-            self.resizing = Some((cell, (sw + p.x - from.x).max(MIN.0), (sh + p.y - from.y).max(MIN.1)));
+            self.resizing = Some((At { sheet: own.clone(), cell }, (sw + p.x - from.x).max(MIN.0), (sh + p.y - from.y).max(MIN.1)));
         }
         if stopped {
             self.drag_start = None;
-            if let Some((c, rw, rh)) = self.resizing.take() {
-                new_size = Some((c, rw, rh));
-            }
+            new_size = self.resizing.take();
         }
         // A press outside the card while writing saves the note.
         if self.editing.is_some() && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p))) {
             commit = true;
         }
         if start_edit {
-            self.editing = Some((uid, cell, text.clone()));
+            self.editing = Some(Writing { at: At { sheet: own, cell }, was: text.clone(), text });
             self.focus = true;
         }
-        if commit
-            && let Some((doc, c, draft)) = self.editing.take()
-            && doc == uid
-        {
-            let now = app.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.comments.get(&c));
-            let delete = emptied_note_deletes(now);
-            let old = now.map(|n| n.text.clone());
-            if draft.trim().is_empty() {
-                if delete {
-                    app.run_or_alert("review.deleteComment", json!({ "cell": c.a1() }));
-                }
-            } else if old.as_deref() != Some(draft.as_str()) {
-                app.run_or_alert("review.newNote", json!({ "cell": c.a1(), "text": draft }));
-            }
+        if commit {
+            self.save(app);
         }
-        if let Some((c, rw, rh)) = new_size
+        if let Some((At { cell: c, .. }, rw, rh)) = new_size
             && let Some(d) = app.session.active_mut()
         {
             let si = d.wb.active_sheet();

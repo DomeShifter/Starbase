@@ -34,9 +34,9 @@ fn insert_note_on_a_thread_opens_its_reply_box_not_a_note() {
     let before = thread(&a);
     // Positive controls: a note's cell opens its note with the text, an empty cell an empty box.
     let n = on(&mut a, "D2");
-    assert_eq!(n.editing.as_ref().map(|e| e.2.as_str()), Some("a note"));
+    assert_eq!(n.editing.as_ref().map(|e| e.text.as_str()), Some("a note"));
     let n = on(&mut a, "C5");
-    assert_eq!(n.editing.as_ref().map(|e| e.2.as_str()), Some(""));
+    assert_eq!(n.editing.as_ref().map(|e| e.text.as_str()), Some(""));
     // The thread's cell: no note box; the thread's reply box opens.
     let n = on(&mut a, "B2");
     assert!(n.editing.is_none(), "no note box on a thread's cell");
@@ -49,8 +49,8 @@ fn insert_note_on_a_thread_opens_its_reply_box_not_a_note() {
 #[test]
 fn a_refused_note_request_keeps_the_unsaved_draft() {
     let mut a = app();
-    let uid = a.session.active().unwrap().uid;
-    let draft = Some((uid, CellRef::new(1, 3), "half-written".to_string()));
+    let at = |a: &SheetApp, cell| At::in_front(a, cell).unwrap();
+    let draft = Some(Writing { at: at(&a, CellRef::new(1, 3)), text: "half-written".into(), was: "a note".into() });
     let ask = |a: &mut SheetApp, notes: &mut Notes, cell: &str| {
         a.session.execute("selection.set", json!({ "range": cell })).unwrap();
         let ctx = egui::Context::default();
@@ -60,7 +60,7 @@ fn a_refused_note_request_keeps_the_unsaved_draft() {
     // Positive control for the read: a request on a plain cell moves the note box there.
     let mut n = Notes { editing: draft.clone(), ..Default::default() };
     ask(&mut a, &mut n, "C5");
-    assert_eq!(n.editing, Some((uid, CellRef::new(4, 2), String::new())));
+    assert_eq!(n.editing, Some(Writing { at: at(&a, CellRef::new(4, 2)), text: String::new(), was: String::new() }));
     // On the thread's cell the request is refused (the reply box opens) and the draft stays.
     let mut n = Notes { editing: draft.clone(), ..Default::default() };
     ask(&mut a, &mut n, "B2");

@@ -151,6 +151,7 @@ mod open_cell_moves_tests;
 mod opencell;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod own_sheet_tests;
+mod ownsheet;
 mod panels;
 mod pasteprompt;
 mod pivotpanel;
