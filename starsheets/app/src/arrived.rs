@@ -1,0 +1,195 @@
+//! Messages that arrive by themselves (card 516): a change the server refused, "Couldn't save",
+//! something another person did. They wait here, oldest first, and show in a bar inside the cells.
+//! The bar takes no keys, so what is being typed goes on into its cell and Enter never closes a
+//! message unread: only its Close does. Escape has nothing to do with it.
+//!
+//! What answers the person's own key or click stays a box (`SheetApp::message`, messages.rs), and
+//! so do, until the next slice, the messages after which nothing is saved here any more.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use gridcraft_engine::model::{Cell, Workbook};
+use gridcraft_ui_egui::SheetApp;
+
+use crate::house;
+
+struct Arrived {
+    title: String,
+    text: String,
+    /// The spreadsheet it is about (its document here) and that one's name.
+    doc: Option<u64>,
+    file: String,
+    /// The cells it is about, where known ("D3").
+    place: Option<String>,
+    /// When it came last, and how often.
+    at: String,
+    times: u32,
+    /// "Couldn't save": gone once saving works again.
+    not_saved: bool,
+}
+
+thread_local! {
+    static WAITING: RefCell<Vec<Arrived>> = const { RefCell::new(Vec::new()) };
+}
+
+fn file(app: &SheetApp) -> (Option<u64>, String) {
+    app.session.active().map(|d| (Some(d.uid), d.display_title())).unwrap_or_default()
+}
+
+/// The time on the person's clock, "14:03".
+fn clock() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new_0();
+        format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    chrono::Local::now().format("%H:%M").to_string()
+}
+
+fn add(app: &SheetApp, title: &str, text: String, place: Option<String>, not_saved: bool) {
+    let (doc, file) = file(app);
+    WAITING.with_borrow_mut(|all| {
+        // The same words about the same cells, or saving that still fails: one message, counted.
+        let same =
+            |m: &&mut Arrived| m.doc == doc && m.not_saved == not_saved && (not_saved || (m.title == title && m.text == text && m.place == place));
+        if let Some(m) = all.iter_mut().find(same) {
+            (m.text, m.at, m.times) = (text, clock(), m.times + 1);
+        } else {
+            all.push(Arrived { title: title.into(), text, doc, file, place, at: clock(), times: 1, not_saved });
+        }
+    });
+}
+
+/// A message about the open spreadsheet, and the cells it is about where known (`cells_changed`).
+pub fn say(app: &SheetApp, title: &str, text: String, place: Option<String>) {
+    add(app, title, text, place, false);
+}
+
+/// The open spreadsheet couldn't be saved.
+pub fn not_saved(app: &SheetApp, why: &str) {
+    add(app, "Starbase Sheets", format!("Couldn't save: {why}"), None, true);
+}
+
+/// Saving the open spreadsheet works again: "Couldn't save" is no longer true.
+pub fn save_works(app: &SheetApp) {
+    let (doc, _) = file(app);
+    WAITING.with_borrow_mut(|all| all.retain(|m| !(m.not_saved && m.doc == doc)));
+}
+
+/// The cells whose content differs between two copies of a workbook, in words: "D3", "D3:E5", "D3
+/// and 4 more cells". None when there are none, or on more than one sheet.
+pub fn cells_changed(before: &Workbook, now: &Workbook) -> Option<String> {
+    // A formula's result and a cell's looks are not what the person put in.
+    fn content(c: Option<&Cell>) -> Option<&Cell> {
+        c.filter(|c| c.has_content())
+    }
+    fn same(a: Option<&Cell>, b: Option<&Cell>) -> bool {
+        match (content(a), content(b)) {
+            (Some(a), Some(b)) => a.formula == b.formula && a.py == b.py && (a.formula.is_some() || a.value == b.value),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+    let mut said = None;
+    for sheet in &now.sheets {
+        let Some(was) = before.sheets.iter().find(|s| s.name == sheet.name).filter(|s| !Arc::ptr_eq(s, sheet)) else { continue };
+        let mut cells = was.cells.diff(&sheet.cells);
+        cells.retain(|c| !same(was.cell(*c), sheet.cell(*c)));
+        let Some(first) = cells.iter().min_by_key(|c| (c.row, c.col)).copied() else { continue };
+        if said.is_some() {
+            return None;
+        }
+        let (rows, cols) = (cells.iter().map(|c| c.row), cells.iter().map(|c| c.col));
+        let (bottom, left, right) = (rows.max()?, cols.clone().min()?, cols.max()?);
+        let block = (bottom - first.row + 1) as usize * (right - left + 1) as usize;
+        let place = match cells.len() {
+            1 => first.a1(),
+            n if n == block => format!("{}:{}", first.a1(), gridcraft_engine::core::CellRef { row: bottom, col: right }.a1()),
+            2 => format!("{} and 1 more cell", first.a1()),
+            n => format!("{} and {} more cells", first.a1(), n - 1),
+        };
+        said = Some(if now.sheets.len() > 1 { format!("{place} on {}", sheet.name) } else { place });
+    }
+    said
+}
+
+/// The line under a message: which spreadsheet (when another one is open now), which cells, when
+/// and how often it came, and which of how many it is.
+fn foot(m: &Arrived, open: Option<u64>, of: usize) -> String {
+    let file = (m.doc != open && !m.file.is_empty()).then(|| m.file.clone());
+    let at = if m.times > 1 { format!("{} times, last at {}", m.times, m.at) } else { m.at.clone() };
+    let count = (of > 1).then(|| format!("1 of {of}"));
+    [file, m.place.clone(), Some(at), count].into_iter().flatten().collect::<Vec<_>>().join(" \u{00B7} ")
+}
+
+/// What waits, for the test hook: the oldest one's words, and how many there are.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn state(app: &SheetApp) -> serde_json::Value {
+    WAITING.with_borrow(|all| {
+        all.first().map_or(
+            serde_json::Value::Null,
+            |m| serde_json::json!({ "title": m.title, "text": m.text, "foot": foot(m, file(app).0, all.len()), "count": all.len() }),
+        )
+    })
+}
+
+#[derive(Default)]
+pub struct Bar {
+    /// What had the keyboard when no click was on the bar.
+    focus: Option<egui::Id>,
+    /// What was typed in GridCraft's Name Box then: it forgets that when it loses the keyboard.
+    name_box: Option<String>,
+}
+
+impl Bar {
+    /// The oldest message, inside the sheet's cells and never over the cell in use. `inside`: where,
+    /// when no cells are on screen.
+    pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context, inside: Option<egui::Rect>) {
+        let doc = file(app).0;
+        let Some((title, text, foot)) = WAITING.with_borrow(|all| all.first().map(|m| (m.title.clone(), m.text.clone(), foot(m, doc, all.len()))))
+        else {
+            self.focus = None;
+            return;
+        };
+        let cells = app.grid.cells_rect.filter(|_| inside.is_none());
+        // By the cell itself, not by what is typed in it: the bar never jumps while someone types.
+        let low = |cells: egui::Rect| {
+            let active = app.editor.as_ref().map(|e| e.cell).or(app.session.active().map(|d| d.selection.active))?;
+            Some(crate::linkcard::cell_rect(app, active)?.center().y > cells.center().y)
+        };
+        let top = cells.and_then(low).unwrap_or(false);
+        let inside = cells.or(inside).unwrap_or(ctx.content_rect());
+        let out = starbase_design::ui::message_bar::notice_bar(ctx, crate::theme::look(), [&title, &text, &foot], inside, top);
+        for (name, rect) in [("arrived", out.bar), ("arrived:close", out.close)] {
+            if let Some(rect) = rect {
+                house::target(ctx, name, rect);
+            }
+        }
+        // A click on the bar leaves the keyboard where it was: a text field lets go of it on any
+        // click beside it, and what is typed next would go elsewhere, or nowhere. A click on a card or
+        // dialog over the bar is theirs.
+        let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down() || i.pointer.any_released());
+        let on_bar = starbase_design::ui::message_bar::on_notice_bar(ctx);
+        let now = ctx.memory(|m| m.focused());
+        match self.focus {
+            Some(id) if clicking && on_bar && now != Some(id) => {
+                ctx.memory_mut(|m| m.request_focus(id));
+                if id == egui::Id::unique("gridcraft.name_box") {
+                    app.name_box = self.name_box.clone();
+                }
+            }
+            _ => (self.focus, self.name_box) = (now, app.name_box.clone()),
+        }
+        if out.closed {
+            WAITING.with_borrow_mut(|all| all.remove(0));
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Tests can share a thread, and with it what waits.
+#[cfg(test)]
+pub fn empty() {
+    WAITING.with_borrow_mut(Vec::clear);
+}
