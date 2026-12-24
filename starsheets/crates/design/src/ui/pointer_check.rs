@@ -16,7 +16,7 @@ pub fn pointer_at<S>(h: &mut Harness<'_, S>, at: Pos2) -> CursorIcon {
 }
 
 /// The pointer's shape over the words `text`, which must be on screen.
-#[allow(dead_code, reason = "not every app that takes this file in asks for one text")]
+#[allow(dead_code, clippy::panic, reason = "test code only; not every app that takes this file in asks for one text")]
 pub fn over<S>(h: &mut Harness<'_, S>, text: &str) -> CursorIcon {
     let at = h.query_all(By::new().label(text)).next().unwrap_or_else(|| panic!("{text:?} is not on screen")).rect().center();
     h.event(Event::PointerGone);
