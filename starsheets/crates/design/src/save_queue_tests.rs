@@ -7,7 +7,7 @@ use crate::save_queue::{Answer, Saves};
 use crate::save_rules::Save;
 
 fn save() -> Save {
-    Save { bytes: b"a".to_vec(), base: "v1".into() }
+    Save { bytes: b"a".to_vec(), base: "v1".into(), made: Default::default() }
 }
 
 /// Each app's waits, try after try; a save that got through starts them again.
