@@ -590,6 +590,33 @@ mod tests {
         assert_eq!(h.query_all_by_label_contains("Link ends").count(), 0);
     }
 
+    /// Card 575: picture, name and role menu on one centre line; the username only for two of one name.
+    #[test]
+    fn kittest_sharing_tab_people_stand_on_one_line_with_one_name() {
+        use egui_kittest::kittest::Queryable;
+        let person = |n: &str| super::super::Person { name: n.into() };
+        let mut home = Home::default();
+        home.people = [("ann".to_string(), person("Ann")), ("bob".to_string(), person("Bob")), ("bob2".to_string(), person("Bob"))].into();
+        let who = ["ann", "bob", "bob2"].map(|u| (u.to_string(), "view".to_string())).to_vec();
+        let share = MyShare { people: who, since: [("bob".to_string(), 1607083200.0)].into(), ..share() };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 700.0)).build_ui_state(
+            move |ui, home: &mut Home| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                home.sharing_tab(ui, &Item::File("f1".into()), "f1", &share, true, &mut None);
+            },
+            home,
+        );
+        h.run();
+        let (picture, name) = (h.get_by_label("Avatar Ann").rect(), h.get_by_label("Ann").rect());
+        assert!((picture.center().y - name.center().y).abs() <= 1.0, "{picture:?} vs {name:?}");
+        assert!(h.query_by_label_contains("(ann)").is_none(), "one Ann");
+        assert!(h.query_by_label("(bob)").is_some() && h.query_by_label("(bob2)").is_some(), "two Bobs are told apart");
+        // With a date under the name, the two lines together are centred.
+        let pictures: Vec<_> = h.get_all_by_label("Avatar Bob").map(|n| n.rect()).collect();
+        let (top, date) = (h.get_by_label("(bob)").rect(), h.get_by_label("Shared 4 Dec 2020").rect());
+        assert!((pictures[0].center().y - (top.top() + date.bottom()) / 2.0).abs() <= 1.0);
+    }
+
     #[test]
     fn remove_and_link_off_touch_only_their_own_key() {
         let (body, back) = change_bodies(&share(), &ShareAct::Remove("ann".into())).unwrap();

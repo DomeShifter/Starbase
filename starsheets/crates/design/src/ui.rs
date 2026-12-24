@@ -85,6 +85,8 @@ pub mod share_dialog;
 pub mod share_notice;
 pub mod share_notice_editor;
 pub mod share_public;
+#[cfg(test)]
+mod share_rows_tests;
 pub mod share_wire;
 pub mod slider;
 pub mod swatch_row;

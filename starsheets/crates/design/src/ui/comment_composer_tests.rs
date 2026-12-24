@@ -60,7 +60,10 @@ struct State {
 }
 
 fn harness(text: &str) -> Harness<'static, State> {
-    let people = vec![person("priya", "Priya"), person("tom", "Tom"), person("sam", "Sam Ode")];
+    harness_with(text, vec![person("priya", "Priya"), person("tom", "Tom"), person("sam", "Sam Ode")])
+}
+
+fn harness_with(text: &str, people: Vec<Person>) -> Harness<'static, State> {
     let mut h = Harness::builder().with_size(vec2(600.0, 500.0)).build_ui_state(
         move |ui, st: &mut State| {
             let view = ComposerView {
@@ -173,4 +176,22 @@ fn arrows_and_click_pick_a_row() {
     h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
     h.run_steps(3);
     assert_eq!(h.state().text, "@Tom and @Sam Ode ");
+}
+
+/// Card 575: the "@" list shows a name once; "(username)" only for two of one name or when the
+/// username is what matched; resting on the row says "user: ...".
+#[test]
+fn at_list_shows_the_username_only_when_needed() {
+    let people = vec![person("ann", "Ann"), person("bob", "Bob"), person("bob2", "Bob"), person("zed9", "Cat")];
+    let mut h = harness_with("", people);
+    type_text(&mut h, "@");
+    for row in ["Ann", "Bob (bob)", "Bob (bob2)", "Cat"] {
+        assert_eq!(h.query_all_by_label(row).count(), 1, "{row}");
+    }
+    let at = h.get_by_label("Ann").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(40);
+    assert!(h.query_by_label("user: ann").is_some());
+    type_text(&mut h, "zed");
+    assert_eq!(h.query_all_by_label("Cat (zed9)").count(), 1, "found by username");
 }
