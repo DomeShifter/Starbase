@@ -373,13 +373,12 @@ fn dragging_the_scroll_bar_leaves_the_open_cell_open() {
 
 // ---- cards and dialogs over the bar ----
 
-/// The text fields inside the cells' place, top to bottom: where they are and what they hold.
+/// The text fields under the toolbar and left of the side panel, top to bottom: where they are and what they hold.
 fn fields(h: &Sheets) -> Vec<(egui::Rect, String)> {
-    let cells = h.state().app.grid.cells_rect.unwrap();
     let mut all: Vec<_> = [egui::accesskit::Role::TextInput, egui::accesskit::Role::MultilineTextInput]
         .into_iter()
         .flat_map(|r| h.query_all_by_role(r).map(|n| (n.rect(), n.accesskit_node().value().unwrap_or_default().to_string())).collect::<Vec<_>>())
-        .filter(|(r, _)| cells.contains(r.center()))
+        .filter(|(r, _)| r.top() > 100.0 && r.left() > 300.0 && r.right() < 1000.0)
         .collect();
     all.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
     all
