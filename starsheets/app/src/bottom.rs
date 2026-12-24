@@ -359,7 +359,7 @@ impl Bottom {
             // The ▾ menu (rename, delete, move, colour) is the editor's; the public strip has none.
             let arrow = (!self.read_only).then(|| {
                 let arrow = ui
-                    .add(Button::new(RichText::new("▾").size(12.0).color(colour)).frame(false).min_size(vec2(20.0, 30.0)))
+                    .add(starbase_design::ui::Dropdown::quiet(theme::look(), "").colour(colour).name("Sheet menu").height(30.0))
                     .on_hover_text("Sheet menu");
                 house::target(ui.ctx(), &format!("tab:menu:{}", tab.name), arrow.rect);
                 arrow
@@ -648,16 +648,17 @@ impl Bottom {
         };
         // A text-only selection shows Count, as Sheets does.
         let shown = if st.numeric == 0 { QuickSum::Count } else { self.quick };
-        let label = RichText::new(format!("{}: {}  ▾", shown.label(), value(shown))).size(13.0).color(theme::text());
+        let label = format!("{}: {}", shown.label(), value(shown));
+        let button = starbase_design::ui::Dropdown::outlined(theme::look(), label).corner(crate::house::FIELD_RADIUS).height(24.0);
         let mut picked = None;
-        let out = ui.menu_button(label, |ui| {
+        let out = starbase_design::ui::dropdown_menu(ui, button, |ui| {
             let labels: Vec<String> = QuickSum::ALL.iter().map(|q| format!("{}: {}", q.label(), value(*q))).collect();
             picked = sum_menu(ui, &labels, shown);
         });
         if let Some(q) = picked {
             self.quick = q;
         }
-        out.response.rect.width()
+        out.rect.width()
     }
 }
 
@@ -681,14 +682,14 @@ mod sum_menu_tests {
         let labels: Vec<String> = ["Sum: 500", "Average: 100", "Min: 1", "Max: 200", "Count: 5", "Count numbers: 5"].map(String::from).to_vec();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui(
             move |ui| {
-                ui.menu_button("Sum: 500  ▾", |ui| {
+                starbase_design::ui::dropdown_menu(ui, starbase_design::ui::Dropdown::quiet(crate::theme::look(), "Sum: 500"), |ui| {
                     sum_menu(ui, &labels, QuickSum::Sum);
                 });
             },
         );
         crate::theme::sync_dark(&h.ctx, dark);
         h.run_steps(4);
-        h.get_by_label_contains("Sum: 500  ▾").click();
+        h.get_by_label("Sum: 500").click();
         h.run_steps(6);
         let mut fills = Vec::new();
         let mut ticks = 0;
