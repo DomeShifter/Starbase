@@ -186,9 +186,9 @@ impl Notes {
                 let frame = crate::house::card_frame().inner_margin(egui::Margin::same(crate::house::M as i8)).show(ui, |ui| {
                     ui.set_min_size(vec2(w - 24.0, h - 24.0));
                     ui.set_max_size(vec2(w - 24.0, h - 24.0));
-                    if let Some(w) = self.editing.as_mut() {
+                    if let Some(note) = self.editing.as_mut() {
                         let r = ui.add(
-                            egui::TextEdit::multiline(&mut w.text)
+                            egui::TextEdit::multiline(&mut note.text)
                                 .frame(egui::Frame::NONE)
                                 .text_color(TEXT)
                                 .desired_width(w - 24.0)
