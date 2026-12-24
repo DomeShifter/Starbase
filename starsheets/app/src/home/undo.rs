@@ -430,7 +430,9 @@ impl Home {
             self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
             // Pictures this undo put back may be ones the timeline's months were told to keep out.
             self.photos.months.fresh = true;
-            self.photos.list(ctx, &self.store, &f);
+            if !self.photos.person_files_changed(ctx, &self.store, true) {
+                self.photos.list(ctx, &self.store, &f);
+            }
         }
     }
 

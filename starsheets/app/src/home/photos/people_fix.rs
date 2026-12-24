@@ -4,13 +4,13 @@
 //! "Not Sam…" asks first, with an optional "Who are they?" name (empty = Not named yet, as
 //! before; a name moves the faces there in one step); Hide and Not a face go at once. Every job
 //! goes in chunks of at most [`CHUNK`] and ends with the shared message bar's Undo, which gives
-//! the faces back (`POST people/ID/take`). On the Photos tab, selected pictures get "Sam isn't
-//! in these…" (only this person's face leaves the pictures).
+//! the faces back (`POST people/ID/take`). On the Photos tab, the selection bar's More has "Sam
+//! isn't in these…" (only this person's face leaves the pictures).
 
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value as Json, json};
-use starbase_design::ui::{SelectionAction, plural, selection_bar};
+use starbase_design::ui::plural;
 
 use super::super::albums::Card;
 use super::super::{Got, PhotoMode};
@@ -192,6 +192,7 @@ impl PhotoMode {
     fn fix_post(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json, what: Option<&'static str>) {
         if what.is_some() {
             self.instant_begin();
+            self.pick.note = None; // this fix's own message, with Undo, is the newest one
         }
         let (inbox, ctx2, gone, url2, body2) =
             (self.library_inbox.clone(), ctx.clone(), self.alb.ppl.fix.gone.clone(), url.to_string(), body.clone());
@@ -226,6 +227,10 @@ impl PhotoMode {
 
     /// The Undo bar after a fix: Undo gives every face back to the person.
     pub(super) fn fix_note(&mut self, ctx: &egui::Context, store: &Backend) {
+        // One message at a time: Photos' own ("Added 3 to Trip") first, then this one again.
+        if self.pick.note.is_some() {
+            return;
+        }
         let Some((text, undo, until)) = self.alb.ppl.fix.note.clone() else { return };
         let mut msg = Some(starbase_design::ui::Message {
             second: None,
@@ -253,28 +258,18 @@ impl PhotoMode {
         }
     }
 
-    /// The Photos tab's bar while pictures are selected: "2 pictures selected · Sam isn't in
-    /// these… · Cancel".
-    pub(super) fn photos_fix_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, c: &Card) {
-        let n = self.alb.selected.len();
-        if n == 0 {
-            return;
-        }
-        let not = format!("{} isn't in these…", who_label(&c.name));
-        let acts = [SelectionAction::main(&not, true), SelectionAction::plain("Cancel", true)];
-        let (bar, b) = selection_bar(ui, theme::look(), &plural(n as u64, "picture selected", "pictures selected"), &acts);
-        house::target(ctx, "people:photos-bar", bar.rect);
-        house::target(ctx, "people:photos-not", b[0].rect);
-        house::target(ctx, "people:photos-cancel", b[1].rect);
-        if b[0].clicked() {
-            let mut pics: Vec<String> = self.alb.selected.iter().cloned().collect();
-            pics.sort();
-            self.alb.ppl.fix.name.clear();
-            self.alb.ppl.fix.photos = Some(pics);
-        } else if b[1].clicked() {
-            self.clear_selection();
-        }
-        ui.add_space(house::S);
+    /// The Photos tab's extra row under More in the selection bar: "Sam isn't in these…". None
+    /// when no person's page is open.
+    pub(in crate::home::photos) fn not_in_these(&self) -> Option<String> {
+        self.person_open().map(|c| format!("{} isn't in these…", who_label(&c.name)))
+    }
+
+    /// That row was clicked: the question is about the selected pictures.
+    pub(in crate::home::photos) fn ask_not_in_these(&mut self) {
+        let mut pics: Vec<String> = self.alb.selected.iter().cloned().collect();
+        pics.sort();
+        self.alb.ppl.fix.name.clear();
+        self.alb.ppl.fix.photos = Some(pics);
     }
 
     /// "Not Sam…" (faces) or "Sam isn't in these…" (pictures): says where the faces go, with the

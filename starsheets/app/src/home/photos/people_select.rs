@@ -163,7 +163,8 @@ impl PhotoMode {
     }
 
     /// A person page's face bar (frame 2.3): "2 faces selected · Not Sam · Cancel", in place of
-    /// the "Faces 214" heading while choosing. Not Sam asks first (the existing remove).
+    /// the "Faces 214" heading while choosing. Not Sam asks first (the existing remove). "Their
+    /// pictures" (card 607, people_pictures.rs) acts on the pictures the faces are in.
     pub(super) fn faces_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let n = self.alb.ppl.selected.len();
         let not = format!("Not {}…", who_label(&c.name));
@@ -173,6 +174,7 @@ impl PhotoMode {
             SelectionAction::plain(&yes, n >= 1).short("Yes"),
             SelectionAction::plain("Not a face", n >= 1),
             SelectionAction::plain("Hide", n >= 1),
+            SelectionAction::plain("Their pictures ▾", n >= 1).short("Pictures ▾"),
             SelectionAction::plain("Select all shown", true).short("All shown"),
             SelectionAction::plain("Next 100", true),
             SelectionAction::plain("Cancel", true),
@@ -184,12 +186,16 @@ impl PhotoMode {
             "people:confirm-selected",
             "people:notface-selected",
             "people:hide-selected",
+            "people:faces-pictures",
             "people:select-shown",
             "people:select-next",
             "people:select-cancel",
         ]) {
             house::target(ctx, t, r.rect);
         }
+        // Esc belongs to what is open over the page first: this menu, Add to album, Share.
+        let over = egui::Popup::is_any_open(ctx) || self.pick_busy() || self.alb.share.is_open();
+        self.pictures_menu(ctx, store, &b[4]);
         let ids: Vec<i64> = self.alb.ppl.selected.iter().copied().collect();
         let ppl = &mut self.alb.ppl;
         let (lo, hi) = ppl.pages.shown;
@@ -201,13 +207,13 @@ impl PhotoMode {
         } else if b[2].clicked() || b[3].clicked() {
             let job = if b[2].clicked() { super::fix::Job::NotFace } else { super::fix::Job::Hide };
             self.fix_faces(ctx, store, c, job, ids, "");
-        } else if b[4].clicked() {
-            ppl.selected.extend(super::fix::shown_ids(&ppl.pages, lo..hi));
         } else if b[5].clicked() {
+            ppl.selected.extend(super::fix::shown_ids(&ppl.pages, lo..hi));
+        } else if b[6].clicked() {
             let next = super::fix::next_ids(&ppl.pages, ppl.fix.anchor, super::fix::NEXT);
             ppl.fix.anchor = next.last().and_then(|l| (0..ppl.pages.total).find(|&i| ppl.pages.face(i).is_some_and(|f| f.face == *l)));
             ppl.selected.extend(next);
-        } else if b[6].clicked() || (self.alb.ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
+        } else if b[7].clicked() || (!over && self.alb.ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
             self.alb.ppl.selected.clear();
             self.alb.ppl.picking = false;
         }

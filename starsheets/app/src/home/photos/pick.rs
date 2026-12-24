@@ -425,6 +425,7 @@ impl PhotoMode {
                 self.pics.retain(|p| !ids.contains(&p.id));
                 self.shell.full.retain(|p| !ids.contains(&p.id));
                 self.months.forget(&ids);
+                self.person_lost(&ids, n);
                 if let Some(v) = &mut self.viewer {
                     v.fit_list(self.pics.len());
                 }
@@ -571,11 +572,19 @@ impl PhotoMode {
                 }
                 let more = house::icon_button(ui, "more_vert", "More", false);
                 house::target(&ctx, "photos:sel:more", more.rect);
+                // Card 607: on a person's page also "Sam isn't in these…".
+                let not_in = self.not_in_these();
                 egui::Popup::menu(&more).show(|ui| {
-                    house::menu(ui, 220.0);
+                    house::menu(ui, house::fit_width(ui, not_in.as_deref(), true).max(220.0));
                     for &(act, icon, label, _) in rows.iter().filter(|r| !r.3) {
                         if house::menu_row(ui, Some(icon), label, "", true) {
                             chosen = Some(Some(act));
+                        }
+                    }
+                    if let Some(label) = &not_in {
+                        house::menu_sep(ui);
+                        if super::people::menu_row_at(ui, &ctx, "close", label, "people:photos-not") {
+                            self.ask_not_in_these();
                         }
                     }
                 });

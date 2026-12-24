@@ -353,6 +353,9 @@ pub(super) enum Got {
     /// A People read tagged with the change count when it was sent (people_instant.rs): dropped
     /// if a change came after it.
     PeopleRead(u32, Box<Got>),
+    /// The open person's page read again after files were binned or put back (people_pictures.rs):
+    /// the person, whether it was one of the follow-up reads, and the answer.
+    PersonAgain(String, bool, Result<Json, String>),
     /// Every picture with a position, for the Places map (map.rs).
     Map(Json),
     /// A person's pictures, for their search chip (search.rs).
@@ -1186,6 +1189,7 @@ impl PhotoMode {
             match g {
                 Got::Background(v) => self.bg = v,
                 Got::PeopleRead(..) => {} // unwrapped above
+                Got::PersonAgain(key, poll, r) => self.take_person_again(&key, poll, r),
                 Got::Cards(albums::Tab::People, _) if self.alb.ppl.instant.busy() => {}
                 Got::Cards(t, v) => {
                     self.alb.take_cards(t, &v);
@@ -1405,6 +1409,7 @@ impl PhotoMode {
                 self.list(ctx, store, f);
             }
         }
+        self.person_poll(ctx, store, now);
         // Card 312 P3: the Type filter or a chip needs every picture (the whole list); a typed search asks its own months.
         if self.months.on
             && !self.loading

@@ -78,6 +78,8 @@ mod instant;
 mod merge;
 #[path = "people_naming.rs"]
 mod naming;
+#[path = "people_pictures.rs"]
+mod pictures;
 #[path = "people_select.rs"]
 mod select;
 
@@ -97,6 +99,10 @@ pub(in crate::home) struct People {
     pub faces: Vec<FaceCard>,
     /// A person's page: its tab and the Faces tab's pages of faces (card 240, people_faces.rs).
     pub pages: faces::Pages,
+    /// Card 607 (people_pictures.rs): what the open page's last answer showed, and when a read of
+    /// it that is still out was sent (egui time).
+    sum: u64,
+    read_at: Option<f64>,
     text: String,
     /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
     pub merge: merge::Merge,
@@ -217,6 +223,7 @@ impl People {
         let have: HashSet<i64> = self.faces.iter().map(|f| f.face).collect();
         self.selected.retain(|f| have.contains(f));
         self.pages.take_person(v);
+        self.sum = pictures::person_sum(v);
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -753,6 +760,7 @@ impl PhotoMode {
             self.error = None;
             self.people_send(&ctx, store, &url, body, Some(what));
         }
+        self.alb.share.ui(&ctx, store, &self.library_inbox);
         self.merge_ui(&ctx, store);
         self.exists_ui(&ctx, store);
         if let Some(c) = self.alb.open.clone() {
@@ -1300,7 +1308,11 @@ impl PhotoMode {
                 house::target(ctx, "people:no-photos", r.rect);
             }
         } else {
-            self.photos_fix_bar(ui, ctx, c);
+            // Card 607: the same bar as in All photos, with "Sam isn't in these…" under More.
+            if !self.alb.selected.is_empty() {
+                self.sel_bar_ui(ui, store);
+                ui.add_space(house::S);
+            }
             self.grid(ui, store);
         }
         self.not_dialog(ctx, store, c);
@@ -1377,7 +1389,7 @@ fn mark_rows(ui: &mut Ui, ctx: &egui::Context) -> Option<&'static str> {
 }
 
 /// A menu row with house target `target` over the whole row.
-fn menu_row_at(ui: &mut Ui, ctx: &egui::Context, icon: &str, label: &str, target: &str) -> bool {
+pub(super) fn menu_row_at(ui: &mut Ui, ctx: &egui::Context, icon: &str, label: &str, target: &str) -> bool {
     let y = ui.cursor().min.y;
     let hit = house::menu_row(ui, Some(icon), label, "", true);
     let row = Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(ui.max_rect().max.x, ui.cursor().min.y.max(y + 32.0)));
