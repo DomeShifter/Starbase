@@ -49,8 +49,8 @@ def check(browser, testn):
         has = lambda: next((f["accounts"] for f in call("GET", "api/server-folders", None)[1]["folders"] if f["path"] == PATH), [])  # noqa: E731
         row = f"settings:folders:server:row:{PATH}"
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
-        s.click_text("tab:Folders"); time.sleep(1.5)
+        assert s.wait_for(lambda: tg().get("appearance:now"), secs=15), ("Settings did not open", sorted(tg())[:60], s.shot(f"{browser}-stuck"))
+        s.click_text("Folders"); time.sleep(1.5)
         s.click_text("settings:folders:jump:1"); time.sleep(1)
         assert asked[0] and s.wait_for(lambda: tg().get(f"{row}:remove"), secs=8), "the row does not say Missing: this run sees nothing"
         s.click_text(f"{row}:remove"); time.sleep(1.5)
