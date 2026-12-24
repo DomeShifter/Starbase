@@ -94,9 +94,9 @@ def run(case):
                 assert dig(notes(), "noteDialog") == "n1", "the note is open"
             assert stored() == 0, "not on the server yet"
             s.shot(f"{BR}-{case}-typed")
-            held = []
+            held, slow = [], [True]
             if case == "click":
-                pg.route("**/api/notes/*", lambda x: held.append(x) if x.request.method == "PUT" else x.continue_())
+                pg.route("**/api/notes/*", lambda x: held.append(x) if slow and x.request.method == "PUT" else x.continue_())
             if case == "refused":
                 pg.route("**/api/notes/*", lambda x: x.abort() if x.request.method == "PUT" else x.continue_())
         if case == "done":
@@ -110,7 +110,7 @@ def run(case):
                 assert stored() == 0, "the save is still on its way"
             s.click_text("Alpha")
             rec("the address names Notes again", s.wait_for(lambda: f"notes={B}" in pg.url and "app=notes" in pg.url, 10), pg.url.split("?")[-1])
-            pg.unroute("**/api/notes/*")
+            slow.clear()
             for x in held:
                 x.continue_()
             rec("the words are on the server, in that note", s.wait_for(lambda: stored() == 1, 25), stored())

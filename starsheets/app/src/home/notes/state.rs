@@ -598,7 +598,8 @@ pub(super) const MOVING_KEEPS_OPEN: &str = "This notebook is being moved. Your n
 pub(super) const FULL: &str = "This notebook is full. Your text is still here: make room, or copy it to another notebook.";
 
 /// Card 545: the note that was open is gone (another tab, another person); what was typed is a new note.
-pub(super) const TYPED_IS_NEW: &str = "That note was deleted meanwhile. What you typed is now a new note.";
+pub(super) const TYPED_IS_NEW: &str =
+    "That note was deleted meanwhile. What you typed is in a new note that isn't saved yet: copy it before you reload the page.";
 
 /// What the confirm dialog is asking about.
 #[derive(Clone, Debug, PartialEq)]
@@ -674,7 +675,7 @@ impl Notes {
     /// Dropped if the save failed: the person is looking at that error and did not ask for the switch any more.
     pub(super) fn take_open(&mut self) -> Option<ShelfRow> {
         self.pending_open.as_ref()?;
-        if !self.settle_typed() || (self.unsent() && self.error.is_some()) {
+        if !self.settle_typed() || self.stuck() {
             self.pending_open = None;
             return None;
         }
@@ -682,6 +683,12 @@ impl Notes {
             return None;
         }
         self.pending_open.take()
+    }
+
+    /// Something unsent goes nowhere by itself: a save failed, or a Bin op is held for "Try again" (also when
+    /// something else that worked took the error away since).
+    fn stuck(&self) -> bool {
+        self.unsent() && (self.error.is_some() || self.op_held)
     }
 
     /// Something here the server hasn't taken yet: typing, or a Bin op queued, out or held for "Try again".
@@ -714,9 +721,20 @@ impl Notes {
     /// Leaving the app (`exit`, taken here): what was typed goes into the notebook first. At once if nothing
     /// is unsent; else after the save and the Bin ops are answered, or the "Unsaved notes" question if one of
     /// them failed or the typing can't go into the notebook now.
+    ///
+    /// A way out clicked now (`exit`) replaces a Back that is still waiting: the address is then put back
+    /// (`address_back`), so that nothing follows it while these notes are being saved.
     pub(super) fn hold_leave(&mut self, exit: &mut Option<Leave>) -> Option<Leave> {
+        let mut back = self.leave.take();
+        if exit.is_none() {
+            *exit = back;
+        } else if !matches!(exit, Some(Leave::Address)) {
+            for wait in [&mut back, &mut self.leave_after_save, &mut self.confirm_close] {
+                self.address_back |= wait.take_if(|to| matches!(to, Leave::Address)).is_some();
+            }
+        }
         if let Some(destination) = exit.take() {
-            if !self.settle_typed() || (self.unsent() && self.error.is_some()) {
+            if !self.settle_typed() || self.stuck() {
                 self.confirm_close = Some(destination);
             } else if self.unsent() {
                 self.leave_after_save = Some(destination);
@@ -733,7 +751,7 @@ impl Notes {
             if settled && !self.unsent() {
                 return Some(destination);
             }
-            if !settled || self.error.is_some() {
+            if !settled || self.stuck() {
                 self.confirm_close = Some(destination);
             } else {
                 self.leave_after_save = Some(destination);

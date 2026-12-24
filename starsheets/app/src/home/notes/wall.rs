@@ -1371,7 +1371,10 @@ impl Notes {
         }
         let items = if editor.list { book::tidy(&editor.items) } else { Vec::new() };
         let mut added = false;
-        if book.get(&editor.id).is_none_or(|n| n.state == State::Binned) {
+        // Undone here a moment ago: the server's answer to the delete shows it in the Bin until the restore is
+        // answered. It is the same note still (a refused restore makes its own copy: `keep_typed`).
+        let coming_back = self.ops.iter().any(|o| o.what == "restore" && o.note == editor.id);
+        if book.get(&editor.id).is_none_or(|n| n.state == State::Binned && !coming_back) {
             // Deleted meanwhile (another tab, another person): what was typed goes on as a new note.
             let empty = editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty();
             if delete || !typed || empty {

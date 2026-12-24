@@ -215,7 +215,7 @@ impl Notes {
             crate::account::wait_for_sign_in();
         }
         self.signed_in(crate::account::came_back());
-        let mut exit = self.leave.take();
+        let mut exit = None;
         let save = std::mem::take(&mut self.retry);
         let w = ctx.content_rect().width();
         let narrow = w < crate::foldertree::DRAWER_BELOW;
@@ -274,7 +274,11 @@ impl Notes {
         self.labels_ui(&ctx);
         self.new_book_ui(&ctx);
 
-        if let Some(destination) = self.hold_leave(&mut exit) {
+        let gone = self.hold_leave(&mut exit);
+        if std::mem::take(&mut self.address_back) {
+            self.name_in_address();
+        }
+        if let Some(destination) = gone {
             return Some(destination);
         }
         let (op, save_now) = self.next_send(save);
@@ -305,17 +309,22 @@ impl Notes {
                 });
             });
             if close || keep {
-                // After Back the address no longer names this notebook, or not even Notes: put it back.
-                if !address_is_here(&self.id) {
-                    appurl::write(Workspace::Notes.slug(), true);
-                    set_notes_url(Some(&self.id), false);
-                }
+                self.name_in_address();
             }
             if close || keep || exit.is_some() {
                 self.confirm_close = None;
             }
         }
         exit
+    }
+
+    /// After Back the address no longer names this notebook, or not even Notes: put it back. What still listens
+    /// for that Back then finds the page it is on.
+    fn name_in_address(&self) {
+        if !address_is_here(&self.id) {
+            appurl::write(Workspace::Notes.slug(), true);
+            set_notes_url(Some(&self.id), false);
+        }
     }
 
     /// For the test hook: which notebook is open, what the wall holds and what saving is doing.
