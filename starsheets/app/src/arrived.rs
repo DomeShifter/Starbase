@@ -138,8 +138,6 @@ pub fn state(app: &SheetApp) -> serde_json::Value {
 pub struct Bar {
     /// What had the keyboard when no click was on the bar.
     focus: Option<egui::Id>,
-    /// The click or drag going on began on the bar.
-    held: bool,
 }
 
 impl Bar {
@@ -167,16 +165,12 @@ impl Bar {
             }
         }
         // A click on the bar leaves the keyboard where it was: a text field lets go of it on any
-        // click beside it, and what is typed next would go elsewhere, or nowhere. A drag of the bar's
-        // scroll bar may end beside the bar.
-        let (pressed, clicking) =
-            ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_pressed() || i.pointer.any_down() || i.pointer.any_released()));
-        if pressed {
-            self.held = ctx.pointer_interact_pos().is_some_and(|at| out.bar.is_some_and(|bar| bar.contains(at)));
-        }
+        // click beside it, and what is typed next would go elsewhere, or nowhere.
+        let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down() || i.pointer.any_released());
+        let on_bar = ctx.pointer_interact_pos().is_some_and(|at| out.bar.is_some_and(|bar| bar.contains(at)));
         let now = ctx.memory(|m| m.focused());
         match self.focus {
-            Some(id) if clicking && self.held && now != Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
+            Some(id) if clicking && on_bar && now != Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
             _ => self.focus = now,
         }
         if out.closed {

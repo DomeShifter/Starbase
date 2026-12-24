@@ -282,7 +282,8 @@ fn longest() -> String {
 
 #[test]
 fn close_is_on_screen_however_long_the_text_is() {
-    for at in ["B2", "B9", "B14"] {
+    // In a column under the bar, above, near and below the middle.
+    for at in ["E2", "E9", "E10", "E14"] {
         let mut h = page_sized(1200.0, 600.0);
         select(&mut h, at);
         arrived::say(&h.state().app, "Change not saved", longest(), None);
