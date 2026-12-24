@@ -80,6 +80,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         got = [trial(speed, gap) for _ in range(12)]
         together += sum(1 for k in KEYS if len(k) == 2 and k[0][1] == k[1][1]); bad += [f"{speed}: {g}" for g in got if g != "right"]
         print(f"561 {B} [{speed}] F, {int(gap*1000)} ms, Right: " + ", ".join(f"{k}={got.count(k)}" for k in dict.fromkeys(got)) + f" | both keys in one frame: {sum(1 for k in KEYS if len(k) == 2 and k[0][1] == k[1][1])} of {len(KEYS)}, e.g. {KEYS[-1]}", flush=True); KEYS.clear()
+        if all(g == "right" for g in got): print(f"PASS [{B}] F then Right, {speed}: 12 of 12 on the picture looked at", flush=True)
         if speed.startswith("CONTROL") and got.count("right") < 12: print("INVALID: control failed", got); sys.exit(3)
     if cdp: cdp.send("Emulation.setCPUThrottlingRate", {"rate": 1})
     # Delete, for real, while the page is busy: what is in the Bin? Then the other way round.
@@ -91,6 +92,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         together += len(k) == 2 and k[0][1] == k[1][1]
         print(f"561 {B} Delete on {before.get(v.get('id'))} then Right on a busy page: gone = {gone}, keys {k}", flush=True)
         if gone != [before.get(v.get("id"))]: bad.append(f"Delete on {before.get(v.get('id'))}: gone {gone}")
+        else: print(f"PASS [{B}] Delete then Right, try {n + 1}: only the picture looked at went", flush=True)
         p.keyboard.press("Escape"); time.sleep(0.5)
     # Delete twice: in one frame only the picture looked at goes; in two frames the second one was on screen.
     twice = 0
@@ -101,6 +103,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         twice += one; name = before.get(v.get("id"))
         print(f"561 {B} Delete twice on {name}, one frame: {one}: gone = {gone}, keys {k}", flush=True)
         if len(k) != 2 or name not in gone or len(gone) > (1 if one else 2): bad.append(f"Delete twice on {name}, one frame {one}: gone {gone}")
+        else: print(f"PASS [{B}] Delete twice, try {n + 1}: no picture went unseen", flush=True)
         p.keyboard.press("Escape"); time.sleep(0.5)
     if not twice: print("INVALID: two Deletes never met in one frame"); sys.exit(3)
     # A slow click on the Bin button that is down just when the slideshow (every 3 s) is due. egui counts a press
@@ -125,10 +128,12 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         around += ok
         print(f"561 {B} slow click on Bin at {name}, down {down:.2f} s, up {up:.2f} s, counts: {ok}: gone = {gone}", flush=True)
         if gone != [name] if ok else gone not in ([], [name]): bad.append(f"slow click on {name}: gone {gone}")
+        elif ok: print(f"PASS [{B}] slow click on Bin, try {n + 1}: the picture it began on went", flush=True)
         p.keyboard.press("Escape"); time.sleep(0.3); p.keyboard.press("Escape"); time.sleep(0.5)
     if not around: print("INVALID: no click was down while the slideshow was due"); sys.exit(3)
     s.shot("after-delete")
     print(f"561 {B}: {together} tries had both keys in one frame, {len(bad)} went wrong", bad[:6])
     if not together: print("INVALID: the keys never met in one frame"); sys.exit(3)
-    if bad: print("FAIL"); sys.exit(1)
-    print("PASS")
+    if bad:
+        for b in bad: print(f"FAIL [{B}] {b}")
+        sys.exit(1)
