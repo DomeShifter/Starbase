@@ -45,6 +45,8 @@ fn app() -> H {
     }
     let mut app = SheetApp::new(s, Services::default());
     app.fonts_ready = true;
+    // As the shell does: a click on a link shows its card.
+    app.ui.sheets_keys = true;
     let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
         |ui, a: &mut App| {
             let ctx = ui.ctx().clone();
@@ -395,15 +397,15 @@ fn own_sheet_comments_whose_sheet_was_deleted() {
     two_is_untouched(&h);
 }
 
-/// Another message is open: the text waits for its turn.
+/// Another message is open: the text waits for its turn. A message handed over meanwhile would be
+/// thrown away by the next command (`SheetApp::run` clears it).
 #[test]
 fn own_sheet_lost_text_waits_for_the_message_before_it() {
     let mut h = remark("a long thought");
     h.state_mut().app.message = Some(("First".into(), "one".into()));
     h.run_steps(2);
-    h.state_mut().app.message = Some(("Second".into(), "two".into()));
     run(&mut h, "home.deleteSheet", json!({"sheet": "One"}));
-    close_message(&mut h);
+    run(&mut h, "cell.set", json!({"cell": "K1", "input": "x"}));
     close_message(&mut h);
     says(&h, &["a long thought"]);
 }

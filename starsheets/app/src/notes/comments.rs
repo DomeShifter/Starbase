@@ -134,14 +134,14 @@ impl Comments {
 
     /// Finds each draft's own sheet. One whose sheet is gone is shown in a box and dropped; one with
     /// nothing typed in it goes when its sheet does.
-    fn settle(&mut self, app: &mut SheetApp) {
+    fn settle(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         for d in &mut self.drafts {
             d.now = d.at.sheet.look(app);
         }
         self.drafts.retain(|d| d.now == Where::InFront || d.typed());
         let lost: Vec<Lost> =
             self.drafts.iter().filter(|d| d.now.gone()).map(|d| Lost { at: &d.at, why: d.now, what: "comment", text: &d.text }).collect();
-        if say_lost(app, &lost) {
+        if say_lost(app, ctx, &lost) {
             self.drafts.retain(|d| !d.now.gone());
         }
     }
@@ -152,7 +152,7 @@ impl Comments {
     }
 
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
-        self.settle(app);
+        self.settle(app, ui.ctx());
         let Some(here) = OwnSheet::in_front(app) else { return };
         let Some(d) = app.session.active() else { return };
         let uid = d.uid;

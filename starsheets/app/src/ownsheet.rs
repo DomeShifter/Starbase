@@ -112,11 +112,16 @@ pub struct Lost<'a> {
     pub text: &'a str,
 }
 
-/// Shows them all in one box "Not entered", as card 528 does for a cell. False: another message
-/// still waits to be shown, so ask again on the next frame and keep the text until then.
-pub fn say_lost(app: &mut SheetApp, lost: &[Lost]) -> bool {
-    if lost.is_empty() || app.message.is_some() {
-        return lost.is_empty();
+/// Shows them all in one box "Not entered", as card 528 does for a cell. False: a dialog is open or
+/// another message waits, so ask again on the next frame and keep the text until then (a message
+/// that waits is thrown away by the next command that succeeds).
+pub fn say_lost(app: &mut SheetApp, ctx: &egui::Context, lost: &[Lost]) -> bool {
+    if lost.is_empty() {
+        return true;
+    }
+    if app.message.is_some() || crate::input::modal_showing(ctx) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        return false;
     }
     let all: Vec<String> = lost.iter().map(|l| l.at.lost(l.why, l.what, l.text)).collect();
     app.message = Some((NOT_ENTERED.into(), all.join("\n\n")));

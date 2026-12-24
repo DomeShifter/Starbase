@@ -95,7 +95,7 @@ impl Notes {
 
     /// Another sheet came in front: the note being written is saved to its own. When that is gone,
     /// a box shows the text.
-    fn settle(&mut self, app: &mut SheetApp) {
+    fn settle(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         if self.resizing.as_mut().is_some_and(|r| r.0.sheet.look(app) != Where::InFront) {
             (self.resizing, self.drag_start) = (None, None);
         }
@@ -105,7 +105,7 @@ impl Notes {
             Where::Behind => self.save(app),
             why => {
                 let typed = !w.text.trim().is_empty() && w.text != w.was;
-                if !typed || say_lost(app, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
+                if !typed || say_lost(app, ctx, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
                     self.editing = None;
                 }
             }
@@ -134,7 +134,7 @@ impl Notes {
 
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut egui::Ui) {
         let waiting = app.message.is_some();
-        self.settle(app);
+        self.settle(app, ui.ctx());
         self.comments.ui(app, ui);
         if !waiting && app.message.is_some() {
             // Messages are drawn before this, so on the next frame.
