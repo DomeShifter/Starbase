@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Card 561: Delete or F and then the right arrow, quickly, in the opened picture: the picture looked at is hit,
 never the next one. Made-up pictures, own account, real key events (xdotool). Counts per kind of page speed; the
-server is asked which picture got the star or went to the Bin. SBK_BROWSER=chromium|firefox.
+server is asked which picture got the star or went to the Bin. Also Delete twice, and a slow click on the Bin button
+while the slideshow is due. SBK_BROWSER=chromium|firefox.
 INVALID when no try had both keys in one drawn frame (nothing was tested then)."""
 import io, json, os, random, subprocess, sys, time
 from starbase_browser import session
@@ -51,10 +52,10 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     # Real keys from the system (xdotool): the second never waits for the page to have handled the first.
     p.evaluate("""() => { window.__k = []; window.__f = 0; const r = () => { window.__f++; requestAnimationFrame(r); }; requestAnimationFrame(r);
         document.addEventListener('keydown', e => window.__k.push([e.key, window.__f, Math.round(performance.now()), e.isTrusted]), true); }""")
-    def fast(key, gap, busy):
+    def fast(key, gap, busy, then="Right"):
         p.evaluate("() => { window.__k = []; }")
         if busy: p.evaluate("() => { setTimeout(() => { const t = performance.now(); while (performance.now() - t < 500); }, 60) }"); time.sleep(0.12)
-        subprocess.run(["xdotool", "key", "--delay", str(int(gap * 1000)), key, "Right"], check=True); time.sleep(0.5)
+        subprocess.run(["xdotool", "key", "--delay", str(int(gap * 1000)), key, then], check=True); time.sleep(0.5)
         KEYS.append(p.evaluate("() => window.__k"))
     KEYS = []
     js("run('home:photos:open', {index: 1})"); time.sleep(1); subprocess.run(["xdotool", "mousemove", "600", "980", "click", "1"]); time.sleep(0.5)  # focus: the black edge of the open picture
@@ -91,6 +92,29 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         print(f"561 {B} Delete on {before.get(v.get('id'))} then Right on a busy page: gone = {gone}, keys {k}", flush=True)
         if gone != [before.get(v.get("id"))]: bad.append(f"Delete on {before.get(v.get('id'))}: gone {gone}")
         p.keyboard.press("Escape"); time.sleep(0.5)
+    # Delete twice: in one frame only the picture looked at goes; in two frames the second one was on screen.
+    twice = 0
+    for n in range(5):
+        before = listed(); js("run('home:photos:open', {index: 3})"); time.sleep(1); v = photos()["viewer"]
+        fast("Delete", 0.06, True, "Delete"); time.sleep(3)
+        k, after = KEYS[-1], listed(); gone = [before[i] for i in before if i not in after]; one = len(k) == 2 and k[0][1] == k[1][1]
+        twice += one; name = before.get(v.get("id"))
+        print(f"561 {B} Delete twice on {name}, one frame: {one}: gone = {gone}, keys {k}", flush=True)
+        if len(k) != 2 or name not in gone or len(gone) > (1 if one else 2): bad.append(f"Delete twice on {name}, one frame {one}: gone {gone}")
+        p.keyboard.press("Escape"); time.sleep(0.5)
+    if not twice: print("INVALID: two Deletes never met in one frame"); sys.exit(3)
+    # A slow click on the Bin button, with the slideshow due (every 3 s) while the mouse button is down.
+    for n in range(3):
+        before = listed(); js("run('home:photos:open', {index: 3})"); time.sleep(1)
+        at = (js("state()").get("targets") or {}).get("viewer:bin")
+        if not at: print("INVALID: no Bin button in the state"); sys.exit(3)
+        p.mouse.move(at[0], at[1]); time.sleep(0.3)
+        js("run('home:photos:slideshow', {every: 3, play: true})"); time.sleep(0.5); v = photos()["viewer"]
+        p.mouse.down(); time.sleep(4.5); held = (photos().get("viewer") or {}).get("id"); p.mouse.up(); time.sleep(2)
+        after = listed(); gone = [before[i] for i in before if i not in after]; name = before.get(v.get("id"))
+        print(f"561 {B} slow click on Bin at {name}, shown when let go: {before.get(held)}: gone = {gone}", flush=True)
+        if gone != [name]: bad.append(f"slow click on {name}: gone {gone}")
+        p.keyboard.press("Escape"); time.sleep(0.3); p.keyboard.press("Escape"); time.sleep(0.5)
     s.shot("after-delete")
     print(f"561 {B}: {together} tries had both keys in one frame, {len(bad)} went wrong", bad[:6])
     if not together: print("INVALID: the keys never met in one frame"); sys.exit(3)

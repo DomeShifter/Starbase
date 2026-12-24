@@ -72,8 +72,22 @@ pub(super) struct Viewer {
     here: Option<String>,
     /// The id of the picture drawn last (a film's player is on the page only from then on).
     drawn: Option<String>,
-    /// Keys that came after a click in the same frame: their turn is the next frame, after the click's.
-    later: Vec<(Modifiers, Key)>,
+    /// What came after a click in the same frame: its turn is the next frame, after the click's.
+    later: Vec<Input>,
+    /// The open picture took the place of one that left, and wasn't on screen yet: no key or click is for it.
+    unseen: bool,
+    /// The same for what waits in [`Self::later`], pressed before the picture came on screen.
+    later_unseen: bool,
+    /// Where the mouse button went down: the picture open then (None inside: none a click may be for).
+    pressed: Option<Option<String>>,
+}
+
+/// What the viewer takes from a frame's events, in order.
+#[derive(Clone, Copy)]
+enum Input {
+    Key(Modifiers, Key),
+    /// The mouse button went down.
+    Down,
 }
 
 /// What a key does in the viewer.
@@ -126,22 +140,30 @@ fn key_does(m: Modifiers, k: Key, in_library: bool) -> Option<Does> {
     })
 }
 
-/// Takes the viewer's keys out of `events`, in the order they were pressed: first the ones left from
-/// the last frame (`later`), then this frame's. The ones after a click go into `later`: a button
-/// acts while the viewer is drawn, so they wait until it has. A key held down counts once a frame.
-fn take_keys(later: &mut Vec<(Modifiers, Key)>, events: &mut Vec<egui::Event>, in_library: bool) -> Vec<(Modifiers, Key)> {
-    let mut now = std::mem::take(later);
+/// Takes the viewer's keys (`keys`: false while a text box has them) and the mouse button going down
+/// out of `events`, in order: first what is left from the last frame (`later`; true beside it), then
+/// this frame's. What comes after a click goes into `later`: a button acts while the viewer is drawn,
+/// so it waits until that is done. A key held down counts once a frame; Delete and L once a press.
+fn take_input(later: &mut Vec<Input>, events: &mut Vec<egui::Event>, keys: bool, in_library: bool) -> Vec<(Input, bool)> {
+    let mut now: Vec<(Input, bool)> = std::mem::take(later).into_iter().filter(|x| keys || matches!(x, Input::Down)).map(|x| (x, true)).collect();
     let mut clicked = false;
     events.retain(|e| match e {
-        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => {
-            clicked = true;
+        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => {
+            if !pressed {
+                clicked = true;
+            } else if clicked {
+                later.push(Input::Down);
+            } else {
+                now.push((Input::Down, false));
+            }
             true
         }
-        egui::Event::Key { key, modifiers, pressed: true, repeat, .. } if key_does(*modifiers, *key, in_library).is_some() => {
-            let held = *repeat && now.iter().chain(later.iter()).any(|x| x.1 == *key);
+        egui::Event::Key { key, modifiers, pressed: true, repeat, .. } if keys && key_does(*modifiers, *key, in_library).is_some() => {
+            let same = |x: &Input| matches!(x, Input::Key(_, k) if k == key);
+            let held = *repeat && (matches!(key, Key::Delete | Key::L) || now.iter().any(|x| same(&x.0)) || later.iter().any(same));
             if !held {
-                let list = if clicked { &mut *later } else { &mut now };
-                list.push((*modifiers, *key));
+                let it = Input::Key(*modifiers, *key);
+                if clicked { later.push(it) } else { now.push((it, false)) }
             }
             false
         }
@@ -213,6 +235,9 @@ impl Viewer {
             here: None,
             drawn: None,
             later: Vec::new(),
+            unseen: false,
+            later_unseen: false,
+            pressed: None,
         }
     }
 
@@ -268,6 +293,7 @@ impl Viewer {
         }
         self.pos = (self.pos as i64 + by as i64).rem_euclid(n) as usize;
         self.here = None;
+        (self.unseen, self.later_unseen) = (false, false);
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.raw = false;
@@ -443,16 +469,17 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     if pm.editor.is_some() {
         if let Some(v) = &mut pm.viewer {
             v.later.clear();
+            v.pressed = None;
         }
         super::video::hide();
         super::photo_edit::ui(pm, ctx, store);
         return true;
     }
     let Some(mut v) = pm.viewer.take() else { return false };
+    // The open picture has left the list, or the Bin button took it at the end of the last frame.
     let gone = v.follow(&pm.pics);
-    if gone {
-        (v.menu, v.with, v.drag) = (false, false, 0.0);
-    }
+    let mut unseen = std::mem::take(&mut v.unseen) || gone;
+    let mut later_unseen = std::mem::take(&mut v.later_unseen);
     if !v.info_restored {
         v.info_restored = true;
         v.info = house::side_state(ctx, INFO_PANEL).open;
@@ -475,17 +502,15 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let typing = typing(ctx, pm.pick_busy(), v.info && pm.info_edit.is_some());
     // Keys first, so nothing behind the viewer gets them: one after the other, each on the picture
     // open at that moment (card 561: Delete and then Right in one frame binned the next one).
-    let mut keys = Vec::new();
-    if typing {
-        v.later.clear();
-    } else {
-        let in_library = pm.in_library();
-        keys = ctx.input_mut(|i| take_keys(&mut v.later, &mut i.events, in_library));
-    }
-    let mut keys = keys.into_iter();
-    // The picture they were for has left the list: nothing is done to the one in its place.
-    let mut lost = gone;
-    while let Some((m, k)) = keys.next() {
+    // One that took the place of another counts only once it has been on screen or an arrow asked for it.
+    let in_library = pm.in_library();
+    let mut inputs = ctx.input_mut(|i| take_input(&mut v.later, &mut i.events, !typing, in_library)).into_iter();
+    while let Some((input, waited)) = inputs.next() {
+        let lost = unseen || (waited && later_unseen);
+        let Input::Key(m, k) = input else {
+            v.pressed = Some(v.here.clone().filter(|_| !lost));
+            continue;
+        };
         // Closed, in the editor or in an album picker: the rest was not for a picture in the viewer.
         if !open || edit || pm.pick_busy() || pm.pics.is_empty() {
             break;
@@ -496,7 +521,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 if let Some(id) = v.here.clone() {
                     pm.act(ctx, store, act, vec![id], None);
                     // A picture binned or taken out of the album: the next one takes its place.
-                    v.follow(&pm.pics);
+                    unseen |= v.follow(&pm.pics);
                 }
             }
             Some(Does::Raw) => {
@@ -509,7 +534,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             Some(Does::Step(by)) => {
                 v.step(by);
                 v.next_at = now + v.every;
-                lost = false;
+                (unseen, later_unseen) = (false, false);
             }
             Some(Does::Space) => {
                 if !pm.pics.get(v.index()).is_some_and(|p| p.is_video()) {
@@ -520,7 +545,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 } else {
                     // Its player only comes with this frame: Space and what follows wait for it.
                     let after = std::mem::take(&mut v.later);
-                    v.later = std::iter::once((m, k)).chain(keys.by_ref()).chain(after).collect();
+                    v.later = std::iter::once(input).chain(inputs.by_ref().map(|x| x.0)).chain(after).collect();
                 }
             }
             Some(Does::Zoom(by)) => v.zoom_by(by),
@@ -532,11 +557,11 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             Some(Does::Edit) => edit = pm.guest().is_none() && !is_moving(pm, &v, ctx),
             Some(Does::First) => {
                 v.pos = 0;
-                lost = false;
+                (unseen, later_unseen) = (false, false);
             }
             Some(Does::Last) => {
                 v.pos = v.order.len() - 1;
-                lost = false;
+                (unseen, later_unseen) = (false, false);
             }
             None => {}
         }
@@ -551,12 +576,14 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         v.later.clear();
     }
     if !v.later.is_empty() {
+        v.later_unseen = unseen || later_unseen;
         ctx.request_repaint();
     }
     let moving = is_moving(pm, &v, ctx);
-    // Not in a frame with a click, a waiting key or Edit: those are for the picture shown until now.
-    let clicked = ctx.input(|i| i.pointer.primary_released());
-    if !clicked && !edit && v.later.is_empty() && v.tick(now) {
+    // Not while the mouse button is down, nor in a frame with a click, a waiting key or Edit: those
+    // are for the picture shown until now.
+    let (clicked, down) = ctx.input(|i| (i.pointer.primary_released(), i.pointer.primary_down()));
+    if !clicked && !down && !edit && v.later.is_empty() && v.tick(now) {
         ctx.request_repaint();
     }
     if v.playing {
@@ -566,6 +593,11 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let i = v.index();
     let shown = pm.pics.get(i).map(|p| p.id.clone());
     v.drawn.clone_from(&shown);
+    // The mouse button went down on another picture than the one open now: its click is for none.
+    let dead = clicked && v.pressed.take().is_some_and(|p| p != shown);
+    if gone || dead {
+        (v.menu, v.with, v.drag) = (false, false, 0.0);
+    }
     // Ask for this picture, then its neighbours (the slideshow's next first).
     pm.want(ctx, store, i, LARGE);
     let raw_file = pm.pics.get(i).and_then(|p| p.stack.first().cloned());
@@ -582,8 +614,8 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
     }
     egui::Area::new(egui::Id::unique("photo_viewer")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-        if gone && clicked {
-            // The click was for a picture that has left the list: no button takes it.
+        if dead {
+            // No button takes it.
             ui.disable();
         }
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
@@ -1038,8 +1070,11 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         for act in acts {
             pm.act(ctx, store, act, vec![id.clone()], None);
         }
-        // As above: the next one takes its place.
-        v.follow(&pm.pics);
+        // As above: the next one takes its place; it is drawn in the next frame.
+        if v.follow(&pm.pics) {
+            v.unseen = true;
+            ctx.request_repaint();
+        }
     }
     v.mark(&pm.pics);
     if open {
