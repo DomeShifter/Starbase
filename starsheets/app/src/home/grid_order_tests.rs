@@ -621,6 +621,20 @@ fn kittest_card570_delete_then_a_click_on_another_page() {
     assert_eq!(t.asked(), ["bin p1", "back p1"], "Ctrl+Z is for the whole app");
 }
 
+/// A page without the grid that still has pictures and ticks behind it (as a person's Faces tab has): the keys
+/// take nothing that is not on the screen.
+#[test]
+fn kittest_card570_ticks_that_are_not_on_the_screen_are_out_of_reach() {
+    let mut t = grid(Tab::Favourites);
+    t.press(&[Tick("p1")], false);
+    t.rest();
+    t.d.home_mut().photos.alb.tab = Tab::Albums;
+    t.d.frames(3);
+    assert_eq!((t.ticked(), t.listed().len()), (vec!["p1".to_string()], 4), "the ticks and pictures are still there");
+    t.press(&[C(Key::C), DEL, CTRL_A], true);
+    assert_eq!((t.asked(), t.ticked(), t.copied()), (Vec::new(), vec!["p1".to_string()], Vec::new()));
+}
+
 /// Escape closes the menu that is open; the ticks stay. The next one is for them.
 #[test]
 fn kittest_card570_escape_closes_an_open_menu_before_it_clears_the_ticks() {
