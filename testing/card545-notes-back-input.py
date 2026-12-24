@@ -6,7 +6,8 @@ In SBK_BROWSER (chromium or firefox), each case with a new person and two notebo
  done     control: type, Done: the words are in the notebook on the server.
  in       notebook Alpha, then Beta, type in Beta's note, Back: the words are on the server and Alpha shows.
  out      Drive, Notes, type in the note, Back until Notes is left: the words are on the server and Drive shows.
- forward  as out, and Forward straight after Back: the words are on the server and the notebook shows.
+ forward  as out, and Forward straight after Back: the notebook shows. Both presses can come before the page draws once:
+          then the note was never left and is still open; Done must put the words on the server.
  draft    words in the Take-a-note box, Back: a note with them is on the server.
  refused  the save does not get through, Back: asked. "Keep editing": the address names the notebook again and the
           words are on the page; once the server answers, "Try again" puts them there.
@@ -132,6 +133,10 @@ def run(case):
             return
         if case == "forward":
             pg.go_forward(wait_until="commit")
+            time.sleep(3)
+            if dig(notes(), "noteDialog"):
+                print(f"[{BR}] forward: the note is still open, Done", flush=True)
+                s.click_text("notes:note-done")
         rec("the words are on the server, once", s.wait_for(lambda: stored() == 1, 25), stored())
         if case == "forward":
             rec("the notebook shows", s.wait_for(lambda: dig(notes(), "id") == B and dig(notes(), "open") and f"notes={B}" in pg.url, 30), pg.url.split("?")[-1])
