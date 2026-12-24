@@ -67,7 +67,8 @@ fn with_an_icon_the_word_follows_it_by_the_usual_gap() {
     let look = Look::LIGHT;
     let s = seen(word_dropdown(&look, "Editing", true), true);
     let (left, _, _) = s.word.expect("word");
-    let want = PAD + super::super::ICON_SIZE + GAP;
+    // A Material icon fills 20 of its 24 units.
+    let want = PAD + super::super::ICON_SIZE * 20.0 / 24.0 + GAP;
     assert!((left - s.rect.left() - want).abs() < TOL, "the word starts {} after the edge (want {want})", left - s.rect.left());
 }
 

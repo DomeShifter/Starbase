@@ -649,8 +649,9 @@ impl Bottom {
         // A text-only selection shows Count, as Sheets does.
         let shown = if st.numeric == 0 { QuickSum::Count } else { self.quick };
         let label = format!("{}: {}", shown.label(), value(shown));
+        let button = starbase_design::ui::Dropdown::outlined(theme::look(), label).corner(crate::house::FIELD_RADIUS).height(24.0);
         let mut picked = None;
-        let out = starbase_design::ui::dropdown_menu(ui, starbase_design::ui::Dropdown::quiet(theme::look(), label), |ui| {
+        let out = starbase_design::ui::dropdown_menu(ui, button, |ui| {
             let labels: Vec<String> = QuickSum::ALL.iter().map(|q| format!("{}: {}", q.label(), value(*q))).collect();
             picked = sum_menu(ui, &labels, shown);
         });

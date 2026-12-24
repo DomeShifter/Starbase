@@ -5,7 +5,7 @@
 //! triangle or load `arrow_drop_down` anywhere else: `blocks_check.rs` refuses it. Variations are
 //! decided case by case, and are listed in that check with a reason.
 //!
-//! [`Dropdown`] is the button: `[icon] word arrow` with an even [`PAD`] left and right and the
+//! [`Dropdown`] is the button: `[icon] word arrow` with the same space left and right and the
 //! usual [`GAP`] between icon, word and triangle. It is as wide as its content; only a form field
 //! gives a [`Dropdown::width`], and then a long word is cut short and the arrow is at the right.
 
@@ -16,12 +16,17 @@ use egui::{Color32, CornerRadius, Image, Painter, Pos2, Rect, Response, RichText
 /// The triangle: Material's `arrow_drop_down` (400 × 200 of a 960 grid) at the toolbar's 20 px.
 pub const ARROW_W: f32 = 20.0 * 400.0 / 960.0;
 const ARROW_H: f32 = ARROW_W / 2.0;
-/// Space between the button's edge and the first or last thing in it.
+/// Space between an outlined button's edge and the first or last thing in it.
 const PAD: f32 = space::M;
+/// The same without an outline, as in Docs' zoom and style boxes: nothing shows where it ends.
+const QUIET_PAD: f32 = 6.0;
+/// The empty edge inside a Material icon's square (2 of 24), left out so that what the eye sees is
+/// evenly spaced.
+const ICON_EDGE: f32 = ICON_SIZE * 2.0 / 24.0;
 /// Space between the icon, the word and the triangle.
 pub const GAP: f32 = space::S;
 /// The width of a button that is only the arrow, beside the part it belongs to.
-const ARROW_ONLY_W: f32 = 24.0;
+const ARROW_ONLY_W: f32 = 20.0;
 
 /// Paints the drop-down arrow in the middle of `centre`.
 pub fn paint_dropdown_arrow(painter: &Painter, centre: Pos2, colour: Color32) {
@@ -41,6 +46,7 @@ pub struct Dropdown {
     text_size: f32,
     frame: Option<(Color32, Color32)>,
     hover: Color32,
+    pad: f32,
     width: Option<f32>,
     height: f32,
     corner: u8,
@@ -58,6 +64,7 @@ impl Dropdown {
             text_size: text::BODY,
             frame: None,
             hover: look.hover,
+            pad: QUIET_PAD,
             width: None,
             height: size::ROW_HEIGHT,
             corner: radius::BUTTON,
@@ -65,7 +72,7 @@ impl Dropdown {
     }
     /// Card fill and an edge line.
     pub fn outlined(look: &Look, label: impl Into<String>) -> Self {
-        Self { frame: Some((look.card, look.edge)), ..Self::quiet(look, label) }
+        Self { frame: Some((look.card, look.edge)), pad: PAD, ..Self::quiet(look, label) }
     }
     /// A form field: outlined, `width` wide, square like the text fields beside it.
     pub fn field(look: &Look, label: impl Into<String>, width: f32) -> Self {
@@ -90,6 +97,11 @@ impl Dropdown {
         self.text_size = size;
         self
     }
+    /// Corners less round than a button's.
+    pub fn corner(mut self, corner: u8) -> Self {
+        self.corner = corner;
+        self
+    }
     pub fn height(mut self, h: f32) -> Self {
         self.height = h;
         self
@@ -98,8 +110,8 @@ impl Dropdown {
 
 impl Widget for Dropdown {
     fn ui(self, ui: &mut Ui) -> Response {
-        let icon_w = if self.icon.is_some() { ICON_SIZE + GAP } else { 0.0 };
-        let around = PAD + icon_w + GAP + ARROW_W + PAD;
+        let icon_w = if self.icon.is_some() { ICON_SIZE - 2.0 * ICON_EDGE + GAP } else { 0.0 };
+        let around = 2.0 * self.pad + icon_w + GAP + ARROW_W;
         let (wrap, room) = match self.width {
             Some(w) => (egui::TextWrapMode::Truncate, (w - around).max(0.0)),
             None => (egui::TextWrapMode::Extend, f32::INFINITY),
@@ -121,14 +133,14 @@ impl Widget for Dropdown {
             if let Some((_, edge)) = self.frame {
                 p.rect_stroke(rect, corner, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
             }
-            let x = rect.left() + PAD;
+            let x = rect.left() + self.pad;
             if let Some(img) = self.icon {
-                img.tint(self.colour).paint_at(ui, Rect::from_center_size(pos2(x + ICON_SIZE / 2.0, mid), vec2(ICON_SIZE, ICON_SIZE)));
+                img.paint_at(ui, Rect::from_center_size(pos2(x + ICON_SIZE / 2.0 - ICON_EDGE, mid), vec2(ICON_SIZE, ICON_SIZE)));
             }
             if !arrow_only {
                 p.galley(pos2(x + icon_w, mid - word.size().y / 2.0), word, self.colour);
             }
-            let arrow_x = if arrow_only { rect.center().x } else { rect.right() - PAD - ARROW_W / 2.0 };
+            let arrow_x = if arrow_only { rect.center().x } else { rect.right() - self.pad - ARROW_W / 2.0 };
             paint_dropdown_arrow(p, pos2(arrow_x, mid), self.colour);
         }
         r.on_hover_cursor(egui::CursorIcon::PointingHand)
