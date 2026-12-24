@@ -7,9 +7,11 @@ changes are kept.
              the older copy is still there; opened again it is offered with that time, and Send saves it.
   closing  : offline, kept, then more typed and the tab closed at once. WANTED: what the bar claimed last is in the
              store when the document is opened again.
-  tabs     : tab A keeps words offline and is closed; tab B, open all along, saves. WANTED: A's words are offered.
+  tabs     : tab A keeps words offline and is closed; tab B, open all along, saves. WANTED: A's words are offered; sent,
+             they are in a copy beside the file, and nobody else is blamed.
   question : an earlier copy waits for its answer and the page goes offline. WANTED: the bar says offline; back
              online the question is asked again; Discard takes the earlier copy only.
+  hang     : offline, then a server that takes the save and never answers. WANTED: what is typed then is kept too.
   sentelsewhere : tab B asks about tab A's copy; A comes back and sends it. WANTED: the question goes.
   oldcopy  : a copy as versions before this one kept it. WANTED: offered, still there after a save, gone with Discard.
   dotted   : `NAME` opens a file `NAME.b` has a copy of. WANTED: nothing offered.
@@ -22,7 +24,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["big", "full", "closing", "tabs", "question", "sentelsewhere", "oldcopy", "dotted", "noinfo", "pictures"]
+CASES = ["big", "full", "closing", "tabs", "question", "hang", "sentelsewhere", "oldcopy", "dotted", "noinfo", "pictures"]
 J = {"content-type": "application/json"}
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -244,7 +246,10 @@ def tabs(s, d, res):
     if d.asks():
         s.click_text("save:unsent-send")
         res["sent"] = s.wait_for(lambda: a in (s.snapshot("text") or "") and d.shell().get("saved") == "saved" and not d.copies(), 60)
-        res["the other tab's words stand"] = b in d.server()
+        res["the other tab's words stand"] = b in d.server() and a not in d.server()
+        said = d.shell().get("notice") or ""
+        print("  said:", said, flush=True)
+        res["said"] = said.startswith("The document has changed since, so these changes are in ") and "(conflicted copy)" in said
 
 
 def question(s, d, res):
@@ -268,6 +273,26 @@ def question(s, d, res):
     res["the earlier one is still kept"] = d.kept(a)
     s.click_text("save:unsent-discard")
     res["Discard"] = s.wait_for(lambda: not d.asks() and not d.copies(), 10)
+
+
+def hang(s, d, res):
+    a, b = word(), word()
+    with s.setup():
+        pg = d.open()
+        cut(pg)
+        d.goes_offline(a)
+        uncut(pg)
+        held = []
+        pg.route("**/api/files/*", lambda r: held.append(r) if r.request.method == "PUT" else r.continue_())
+        s.need(s.wait_for(lambda: held, 60), "the next try hangs")
+    bar = d.bar()
+    pg.keyboard.type(b + " ", delay=10)
+    res["the bar stays meanwhile"] = bool(bar)
+    res["the newest words are kept"] = s.wait_for(lambda: d.kept(b), 15)
+    res["no answer came"] = len(held) == 1
+    res["the bar stays"] = bool(d.bar())
+    for r in held:
+        r.abort()
 
 
 def sentelsewhere(s, d, res):

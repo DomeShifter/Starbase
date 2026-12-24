@@ -262,12 +262,13 @@ impl Kept {
     pub fn discard(&mut self, store: &dyn Store) {
         let Some((key, shown)) = self.offered.take() else { return };
         match read(store, &key) {
-            // Its own tab has kept newer words there since it was shown.
-            Some(newer) if newer != shown => self.offered = Some((key, newer)),
-            _ => {
+            Some(now) if now == shown => {
                 store.remove(&key);
                 self.offer_next(store);
             }
+            // Its own tab has kept newer words there since it was shown.
+            Some(newer) => self.offered = Some((key, newer)),
+            None => self.offer_next(store),
         }
     }
 

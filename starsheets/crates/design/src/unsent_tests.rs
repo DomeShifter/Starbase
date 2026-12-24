@@ -327,6 +327,35 @@ fn s546_a_clock_set_back_changes_nothing() {
     assert_eq!((store.words(), p.keeping(false, false)), (vec!["one two".to_string()], Keeping::All));
     p.confirmed(&store, first.turn);
     assert_eq!(store.words(), ["one two"]);
+    p.bar(T, true, false, 0);
+    assert!(p.bar(T - 60.0 * MINUTE, false, false, 0).unwrap().contains("Your changes are kept"), "not for an hour");
+}
+
+/// What this visit kept is not an earlier visit's, however late the page looks; it looks once.
+#[test]
+fn s546_a_page_is_not_asked_about_its_own_copy() {
+    let store = Fake::new();
+    let mut p = Kept::default();
+    let made = fails(&mut p, &store, "mine", T);
+    p.look(&store, &whose("ann"), T / 1000.0);
+    assert_eq!(offered(&p), None);
+    fails(&mut opens(&store, T), &store, "from b", T);
+    p.look(&store, &whose("ann"), T / 1000.0);
+    assert_eq!(offered(&p), None);
+    p.confirmed(&store, made.turn);
+    assert_eq!(store.words(), ["from b"]);
+}
+
+/// A newer version of Starbase wrote over the copy shown: Discard leaves what it can't read.
+#[test]
+fn s546_discard_leaves_what_it_did_not_show() {
+    let store = Fake::new();
+    fails(&mut opens(&store, T), &store, "earlier", T);
+    let mut p = opens(&store, T);
+    let key = store.keys().remove(0);
+    store.set(&key, "v9\nfrom a newer version");
+    p.discard(&store);
+    assert_eq!((store.get(&key).unwrap().as_str(), offered(&p)), ("v9\nfrom a newer version", None));
 }
 
 /// Send: the copy goes only once the server has it. Could not be opened: offered again.
