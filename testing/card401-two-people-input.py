@@ -191,11 +191,26 @@ def main():
 
         def corner(p): p.bring_to_front(); return p.screenshot(clip={"x": 1040, "y": 694, "width": 8, "height": 6})
 
+        def bar(p): return state(p).get("arrived") or {}
+
+        def read(p, name):
+            """The messages in the bar (card 516), oldest first, each closed with its Close; the page behind is never dimmed, and
+            closing one never closes two. A bar that is said to be there but isn't drawn, or won't close, is a FAIL."""
+            texts = []; clear = None
+            for _ in range(12):
+                m = bar(p)
+                if not m: break
+                at_ = (state(p).get("targets") or {}).get("arrived:close"); dim = corner(p); texts.append(m["text"])
+                if not check(at_, f"{b} {name}: the bar is on screen with a Close", m): break
+                p.mouse.click(*at_); p.mouse.move(600, 300); time.sleep(0.8); left = bar(p).get("count", 0); clear = corner(p)
+                if not check(left == m["count"] - 1 and dim == clear, f"{b} {name}: Close closed that one message, and nothing was dimmed", [m, left, dim == clear]): break
+            return texts
+
         def box(p, n):
-            """The refusal box is on screen: an empty corner of the sheet is dimmed until it is closed (and a picture)."""
+            """The refusal is on screen: in the bar, with its words, until its Close is clicked (and a picture)."""
             if not wait(lambda: heard(p, "rejected") > n, 20): invalid(f"no refusal was provoked; Ada's connection last: {p.evaluate('window.__log.slice(-8).map(m => [m.way, m.t, m.cseq, Math.round(m.n)])')}")
-            time.sleep(0.6); shot(p, f"box{n}"); dim = corner(p); p.keyboard.press("Escape"); time.sleep(0.8)
-            clear = corner(p); check(dim != clear and clear == corner(p), f"{b} box {n}: it was on screen, Escape closed it")
+            time.sleep(0.6); shot(p, f"box{n}"); why = p.evaluate("window.__log.filter(m => m.way == 'got' && m.t == 'rejected').at(-1).why")
+            told = read(p, f"box {n}"); check(why and any(why in t for t in told), f"{b} box {n}: the refusal and its reason were on screen", [why, told])
 
         def shot(p, n): p.bring_to_front(); p.screenshot(path=os.path.join(s.shots, f"{b}-{n}.png"))
 
@@ -231,8 +246,9 @@ def main():
             pa, pb = openp(ca), openp(cb); want.clear()
 
         def a_box(p, name):
-            """Whether a box is on screen (it dims an empty corner until it is closed); it is closed then."""
-            time.sleep(1); shot(p, name); dim = corner(p); p.keyboard.press("Escape"); time.sleep(0.8); return dim != corner(p)
+            """Whether something is said on screen, in the bar or (Saved as a copy, a tab of the old release) in a box, which dims
+            an empty corner until it is closed; all of it is closed then."""
+            time.sleep(1); shot(p, name); told = read(p, name); dim = corner(p); p.keyboard.press("Escape"); time.sleep(0.8); return bool(told) or dim != corner(p)
 
         def line(p): return state(p).get("saveStatus", "")
 
@@ -251,21 +267,11 @@ def main():
             if not wait(lambda: heard(pb, "welcome") > v, 90): invalid("Ben did not come back")
             pa.evaluate("window.__down = false")
             if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
-            time.sleep(1); shot(pa, f"9-{kind}-back"); can_copy(kind)
+            time.sleep(1); shot(pa, f"9-{kind}-back")
             told = a_box(pa, f"9-{kind}-box")
             if kind == "csv": check(told, f"{b} 9 csv: Ada is told that it can't be known whether her changes arrived")
             else: check(not told, f"{b} 9 xlsx: Ada is told nothing, the server knows")
             settles(f"9 {kind}, answer lost and a restart: Ada's row and Ben's newer value", dict(want), {})
-
-        def can_copy(kind):
-            """Whether the words in the box can be selected with the mouse and copied (said, not judged)."""
-            if kind != "csv": return
-            pa.evaluate("""window.__copied = window.__wrote = null; if (!navigator.clipboard.__was) { const c = navigator.clipboard, w = c.writeText.bind(c); c.__was = w;
-                c.writeText = t => { window.__wrote = t; return w(t); }; }""")
-            pa.mouse.move(420, 385); pa.mouse.down(); pa.mouse.move(600, 400, steps=5); pa.mouse.move(780, 440, steps=5); pa.mouse.up(); drawn(pa); shot(pa, "9-csv-selected")
-            key(pa, "Control+c"); time.sleep(0.5)
-            print(f"NOTE {b} copied from the box: {pa.evaluate('window.__wrote || window.__copied')!r}", flush=True)
-            if b == "chromium": print(f"NOTE {b} on the clipboard then: {pa.evaluate('navigator.clipboard.readText()')!r}", flush=True)
 
         def restart_while_typing(kind):
             seen = [heard(p, "welcome") for p in (pa, pb)]; done = None

@@ -2270,11 +2270,9 @@ impl Home {
             self.open_app = None;
         }
         #[cfg(target_arch = "wasm32")]
-        self.follow_app_history(ctx);
-        #[cfg(target_arch = "wasm32")]
-        self.follow_history(ctx);
-        #[cfg(target_arch = "wasm32")]
-        self.follow_notes_history(ctx);
+        if !self.notes_hold_address() {
+            self.follow_address(ctx);
+        }
         self.ask_text_matches(ctx);
         self.lazy_tick(ctx);
         self.folder_watch_tick(ctx);
@@ -2818,6 +2816,14 @@ impl Home {
             let _ = js_sys::Reflect::set(&w, &"__ssAtTop".into(), &true.into());
         }
         ctx.request_repaint();
+    }
+
+    /// Back/Forward: the app, the board and the notebook the address now names.
+    #[cfg(target_arch = "wasm32")]
+    fn follow_address(&mut self, ctx: &egui::Context) {
+        self.follow_app_history(ctx);
+        self.follow_history(ctx);
+        self.follow_notes_history(ctx);
     }
 
     /// Back/Forward: show the app the address now names (card 295). Compared with the app whose

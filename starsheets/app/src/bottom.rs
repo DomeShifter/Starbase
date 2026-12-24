@@ -309,7 +309,11 @@ impl Bottom {
             let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             // Enter keeps the name, Esc cancels, a click elsewhere keeps it (as in Sheets). Focus is
             // only asked for while the box doesn't have it, or it could never be left.
-            if r.lost_focus() || enter || esc {
+            // Not a click on a message that came by itself: its bar gives the keyboard back. (A field
+            // gives it up on the release; a pointer that only rests on the bar counts for nothing.)
+            let clicking = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+            let on_bar = clicking && starbase_design::ui::message_bar::on_notice_bar(ui.ctx());
+            if (r.lost_focus() && !on_bar) || enter || esc {
                 // The Enter is used up here, or the grid would read it as its own.
                 ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, .. })));
                 let name = draft.trim().to_string();
@@ -318,7 +322,7 @@ impl Bottom {
                 }
                 self.renaming = None;
                 ui.memory_mut(|m| m.surrender_focus(r.id));
-            } else if !r.has_focus() {
+            } else if !r.has_focus() && !on_bar {
                 r.request_focus();
                 // The whole name starts selected, so typing replaces it.
                 if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
