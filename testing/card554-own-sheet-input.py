@@ -6,7 +6,9 @@ comment: written on D3 of the first sheet, click tab Two (box gone, Two's note t
   text), button Comment -> it lands on the first sheet; the same after a reload.
 note: written on D3, scrolled out of view, click tab Two, click a cell -> on the first sheet, Two unchanged, also
   after a reload.
-panel: a drop-down typed for B2:B9, click tab Two -> the panel is closed, more typing leaves Two's rule alone.
+panel: a drop-down typed for B2:B9, click tab Two -> the panel is not there and Two's rule stays; back -> it is there
+  again and typing goes on in it.
+closing: with everything saved the page asks nothing; with a comment typed (also while it waits) it asks.
 Run: starbase-browser-kit run JOB testing/card554-own-sheet-input.py [firefox]"""
 import os
 import sys
@@ -77,11 +79,16 @@ def run(browser, base):
         # A comment.
         with s.setup():
             first = new_file()
+        asks = lambda: s.pg.evaluate("""() => { const e = document.createEvent('BeforeUnloadEvent');
+            e.initEvent('beforeunload', false, true); return !window.dispatchEvent(e); }""")  # noqa: E731
+        s.need(s.wait_for(lambda: not asks(), secs=30), "everything is saved")
         s.key("ctrl+alt+m")
         s.need(s.wait_for(lambda: "Cancel" in targets(), secs=5), "the comment box is open", sorted(targets())[:40])
         s.pg.keyboard.type("remark for one", delay=40)
         s.need(s.wait_for(lambda: "Comment" in targets(), secs=5), "the comment can be sent", sorted(targets())[:40])
+        ok("closing: asks while a comment is typed", asks())
         tab("Two")
+        ok("closing: asks while the comment waits", asks())
         ok("comment: the box is not on Two", "Comment" not in targets())
         s.shot(f"{browser}-c554-comment-on-two")
         if "Comment" in targets():  # before card 554
@@ -130,12 +137,20 @@ def run(browser, base):
         s.pg.keyboard.type("Yes", delay=60)
         time.sleep(0.6)
         tab("Two")
-        ok("panel: it is closed on Two", "dv:item:0" not in targets())
+        ok("panel: it is not on Two", "dv:item:0" not in targets())
         s.shot(f"{browser}-c554-panel-on-two")
         if "dv:item:0" in targets():  # before card 554
             s.click_xy(*targets()["dv:item:0"])
             s.pg.keyboard.type("x", delay=60)
             time.sleep(1)
+        else:
+            tab(first)
+            ok("panel: it is there again", s.wait_for(lambda: "dv:item:0" in targets(), secs=5))
+            s.click_xy(*targets()["dv:item:0"])
+            s.key("End")
+            s.pg.keyboard.type("terday", delay=60)
+            time.sleep(1)
+            ok("panel: typing goes on in it", "Yesterday" in str(cell(first, "B3").get("validation")), s.snapshot("cell"))
         ok("panel: Two keeps its rule", cell("Two", "B3").get("validation") == two, (s.snapshot("cell"), two))
         ok("panel: the first sheet keeps the drop-down", cell(first, "B3").get("validation") not in (None, two), s.snapshot("cell"))
         print(f"SBK browser: {browser}", flush=True)

@@ -3,7 +3,7 @@
 //! a note on D3 ("precious"), a number rule on B2:B9 and a colour rule; none of that ever changes.
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{Comment, Sheet};
@@ -370,11 +370,11 @@ fn own_sheet_edit_meets_another_thread() {
         let mut h = app();
         run(&mut h, "review.newComment", json!({"cell": "D3", "text": "old", "author": crate::localstore::os_user_name()}));
         press(&mut h, "comment:more");
-        let before = format!("{:?} {}", h.query_all_by_label("Edit").map(|n| n.rect()).collect::<Vec<_>>(), crate::house::targets(&h.ctx));
-        button(&mut h, "Edit");
-        let after = crate::house::targets(&h.ctx).to_string();
+        // Its left end: the menu is wider than the card, and a press outside the card closes it.
+        let row = h.query_all_by_label("Edit").last().expect("the menu").rect();
+        click(&mut h, row.left_center() + vec2(12.0, 0.0));
         typing(&mut h, "a long thought");
-        assert!(h.query_by_label("Save").is_some(), "the comment is being changed: BEFORE {before} AFTER {after}");
+        assert!(h.query_by_label("Save").is_some(), "the comment is being changed");
         other(&mut h, "review.deleteComment", json!({"cell": "D3"}));
         other(&mut h, "review.newComment", json!({"cell": "D3", "text": theirs, "author": "Ben"}));
         says(&h, &["your comment on D3", "a long thought"]);
@@ -596,10 +596,11 @@ fn own_sheet_a_half_made_rule_waits() {
     let mut h = dropdown();
     press(&mut h, "dv:range");
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
     typing(&mut h, "half");
     tab(&mut h, "Two");
     tab(&mut h, "One");
-    assert!(h.query_all_by_value("half").next().is_some(), "the range as it was typed: {:?}", h.query_all(egui_kittest::kittest::By::new()).filter_map(|n| n.accesskit_node().value()).collect::<Vec<_>>());
+    assert!(h.query_all_by_value("half").next().is_some(), "the range as it was typed");
     two_is_untouched(&h);
 }
 
