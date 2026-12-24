@@ -1,13 +1,18 @@
 //! Card 528: the cell being typed in while somebody else changes the sheet. It stays open where it
 //! is as long as that is the same place. When it can't be told that it is, it is parked: typing goes
 //! on, but Enter writes nothing and a box shows what was typed. Native, so that tests reach it.
+//! Card 533: a formula is also parked when what it points to moved, although its own cell did not.
 //!
 //! Parked is `sheet_uid` 0, which GridCraft never enters anywhere (`dropped_draft` hands it back).
 //! A cell whose sheet is gone keeps its sheet's number, so the box can say which it was.
 use crate::messages::NOT_ENTERED;
+use gridcraft_engine::core::CellRef;
+use gridcraft_engine::formula::adjust::{Edit, adjust};
+use gridcraft_engine::formula::lexer::tokenize;
+use gridcraft_engine::formula::{Anchor, Expr, RefKind, Reference, SheetSel};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
-use gridcraft_ui_egui::editor::{EditState, sheet_order};
+use gridcraft_ui_egui::editor::{EditState, formula_refs, sheet_order};
 use starsheets_sync::queue::Heard;
 use starsheets_sync::{self as sync, Change};
 
@@ -30,13 +35,45 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
         return;
     };
     let Some(sheet) = d.wb.sheet(i) else { return };
-    if !heard.own_waits && sync::cell_still_there(was, sheet, e.cell, change, &heard.edits) {
+    let same_place = !heard.own_waits && sync::cell_still_there(was, sheet, e.cell, change, &heard.edits);
+    if same_place && !points_elsewhere(e, &was.name, &heard.edits) {
         if e.sheet_uid != sheet.uid.get() {
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));
         }
     } else {
         (e.sheet, e.sheet_uid) = (i, 0);
     }
+}
+
+/// Whether an entered formula with this text, in a cell of `sheet`, would read otherwise after
+/// `edits`. Without edits it would not: a sort leaves formulas as they are.
+fn points_elsewhere(e: &EditState, sheet: &str, edits: &[(String, Edit)]) -> bool {
+    if !e.is_formula() {
+        return false;
+    }
+    let anchor = |c: CellRef| Anchor { row: c.row, col: c.col, row_abs: false, col_abs: false };
+    formula_refs(readable(&e.text)).into_iter().any(|(_, _, r, on, _)| {
+        let on = on.as_deref().unwrap_or(sheet);
+        let kind = if r.is_full_cols() {
+            RefKind::Cols(r.start.col, false, r.end.col, false)
+        } else if r.is_full_rows() {
+            RefKind::Rows(r.start.row, false, r.end.row, false)
+        } else {
+            RefKind::Range(anchor(r.start), anchor(r.end))
+        };
+        let was = Expr::Ref(Reference { sheet: SheetSel::Current, kind });
+        edits.iter().fold(was.clone(), |now, (target, edit)| adjust(now, on, target, edit)) != was
+    })
+}
+
+/// A half-typed formula up to a quote that is still open: `formula_refs` finds nothing in a text
+/// with one.
+fn readable(mut text: &str) -> &str {
+    while let Err(e) = tokenize(text) {
+        let last = text.char_indices().next_back().map_or(0, |(i, _)| i);
+        text = text.get(..e.pos.min(last)).unwrap_or("");
+    }
+    text
 }
 
 /// Which sheet of `now` is sheet `i` of `shown`, come again as a new one: the one with its name or,
