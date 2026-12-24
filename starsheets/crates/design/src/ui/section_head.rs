@@ -47,6 +47,7 @@ pub struct HeadIcons {
     pub sort: Option<egui::Image<'static>>,
     pub list: Option<egui::Image<'static>>,
     pub grid: Option<egui::Image<'static>>,
+    /// Not used any more: the view pill's arrow is the one shared drop-down arrow, painted.
     pub more: Option<egui::Image<'static>>,
     pub folder: Option<egui::Image<'static>>,
     /// Slideshow's play icon.
@@ -253,11 +254,9 @@ pub fn sort_pill_width(ui: &Ui, label: &str) -> f32 {
 
 const CHEVRON: f32 = 10.0;
 
-/// A small down chevron (the "opens a menu" mark), painted so it needs no font glyph.
+/// The "opens a menu" mark: the one shared drop-down arrow ([`super::dropdown`]).
 pub fn paint_chevron(painter: &egui::Painter, centre: egui::Pos2, colour: Color32) {
-    let h = CHEVRON / 2.0;
-    let pts = vec![centre + vec2(-h, -h / 2.0), centre + vec2(0.0, h / 2.0), centre + vec2(h, -h / 2.0)];
-    painter.add(egui::Shape::line(pts, Stroke::new(1.6, colour)));
+    super::paint_dropdown_arrow(painter, centre, colour);
 }
 
 /// The Sort pill: sort icon, "Sort: Name" and a chevron, 36 px, outlined like a dropdown button.
@@ -415,7 +414,7 @@ fn group_widths(ui: &Ui, head: &SectionHead, level: usize) -> (f32, f32) {
 pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHead, lead: impl FnOnce(&mut Ui)) -> SectionHeadOut {
     let mut out = SectionHeadOut::default();
     let mut targets: Vec<(String, Rect)> = Vec::new();
-    let HeadIcons { back, forward, up, clear, share, sort, list, grid, more, folder, play: _, menus: menu_icons } = icons;
+    let HeadIcons { back, forward, up, clear, share, sort, list, grid, more: _, folder, play: _, menus: menu_icons } = icons;
     let sel_clear_icon = clear.clone();
     let full_w = ui.available_width();
     // ---- row 1
@@ -581,7 +580,7 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
             out.sort = Some(r);
         }
         if let Some(c) = head.view {
-            let (p, [l, g, m]) = view_pill(ui, look, [list.clone(), grid.clone(), more.clone()], c, level < 5);
+            let (p, [l, g, m]) = view_pill(ui, look, [list.clone(), grid.clone(), None], c, level < 5);
             targets.push(("view:list".into(), l.rect));
             targets.push(("view:grid".into(), g.rect));
             targets.push(("view:more".into(), m.rect));

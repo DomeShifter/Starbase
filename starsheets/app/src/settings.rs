@@ -618,12 +618,12 @@ fn toolbar_colour(ui: &mut egui::Ui, d: &mut Prefs) {
         Some(_) => house::hex(now),
         None => "Default (pale blue)".to_string(),
     };
-    let field = egui::Button::new(egui::RichText::new(format!("      {shown}")).size(house::BODY).color(crate::theme::text()))
-        .right_text(egui::RichText::new("▾").size(house::BODY).color(crate::theme::text_dim()))
-        .fill(crate::theme::card())
-        .stroke(egui::Stroke::new(1.0, crate::theme::edge()))
-        .corner_radius(egui::CornerRadius::same(house::FIELD_RADIUS))
-        .min_size(egui::vec2(240.0, house::FIELD_HEIGHT));
+    let field = starbase_design::ui::Dropdown::new(format!("      {shown}"), crate::theme::text())
+        .frame(crate::theme::card(), crate::theme::edge())
+        .hover_fill(crate::theme::hover())
+        .corner(house::FIELD_RADIUS)
+        .height(house::FIELD_HEIGHT)
+        .width(240.0);
     let r = ui.add(field);
     let swatch = egui::Rect::from_center_size(r.rect.left_center() + egui::vec2(house::M + 9.0, 0.0), egui::vec2(18.0, 18.0));
     ui.painter().rect_filled(swatch, 4, now);

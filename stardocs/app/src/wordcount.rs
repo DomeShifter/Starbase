@@ -133,9 +133,9 @@ impl WordCount {
                     open_count = r.clicked();
                 },
                 |ui| {
-                    let label = format!("Spelling: {} ⌄", lang.map_or("Not checked", Language::label));
+                    let label = format!("Spelling: {}", lang.map_or("Not checked", Language::label));
                     let differs = lang.is_some_and(|l| l != usual);
-                    let r = bar::button_item(ui, &look, &label, false, differs, 0.0);
+                    let r = bar::menu_item(ui, &look, &label, differs, 0.0);
                     crate::shell::target(ui.ctx(), "details bar: language", r.rect);
                     egui::Popup::menu(&r).show(|ui| {
                         ui.label(egui::RichText::new("Spelling language for this document").strong());

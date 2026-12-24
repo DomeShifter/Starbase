@@ -846,8 +846,7 @@ impl Shell {
             }
             Borders => self.borders(app, ui),
             Font => {
-                let label = RichText::new(format!("{}  ▾", cur.font)).size(13.0).color(theme::text());
-                ui.menu_button(label, |ui| {
+                let r = starbase_design::ui::dropdown_menu(ui, starbase_design::ui::Dropdown::quiet(theme::look(), cur.font.to_string()), |ui| {
                     // Sheets' font menu: each name in its own font, a ✓ by the current one.
                     menu_style_width(ui, 220.0);
                     ui.spacing_mut().button_padding.x = 44.0;
@@ -885,21 +884,20 @@ impl Shell {
                             }
                         }
                     });
-                })
-                .response
-                .on_hover_text("Font");
+                });
+                r.on_hover_text("Font");
             }
             FontSize => self.font_size(app, ui, cur.size),
             Zoom => {
-                ui.menu_button(RichText::new(format!("{}%  ▾", cur.zoom)).size(13.0).color(theme::text()), |ui| {
+                let button = starbase_design::ui::Dropdown::quiet(theme::look(), format!("{}%", cur.zoom));
+                let r = starbase_design::ui::dropdown_menu(ui, button, |ui| {
                     let labels: Vec<String> = ZOOMS.iter().map(|z| format!("{z}%")).collect();
                     let now = ZOOMS.iter().position(|z| *z == u32::from(cur.zoom));
                     if let Some(i) = pick_rows(ui, 120.0, &labels, now) {
                         app.run_or_alert("view.zoom", json!({ "percent": ZOOMS[i] }));
                     }
-                })
-                .response
-                .on_hover_text("Zoom");
+                });
+                r.on_hover_text("Zoom");
             }
             Gap => {
                 ui.add_space(4.0);
@@ -1047,13 +1045,12 @@ impl Shell {
                             .align(egui::Align2::CENTER_CENTER),
                     );
                     let mut picked = None;
-                    ui.spacing_mut().button_padding.x = 3.0;
-                    ui.menu_button(RichText::new("▾").size(11.0).color(theme::text_dim()), |ui| {
+                    let arrow = starbase_design::ui::Dropdown::quiet(theme::look(), "").name("Font sizes").colour(theme::text_dim()).height(24.0);
+                    starbase_design::ui::dropdown_menu(ui, arrow, |ui| {
                         let labels: Vec<String> = FONT_SIZES.iter().map(u32::to_string).collect();
                         let now = FONT_SIZES.iter().position(|s| f64::from(*s) == f64::from(size));
                         picked = pick_rows(ui, 96.0, &labels, now).map(|i| FONT_SIZES[i]);
                     })
-                    .response
                     .on_hover_text("Font sizes");
                     (r, picked)
                 })

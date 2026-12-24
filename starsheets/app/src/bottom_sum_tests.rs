@@ -48,7 +48,7 @@ fn run(h: &mut Sheets, cmd: &str, p: Value) {
 
 #[track_caller]
 fn assert_shows(h: &Sheets, sum: &str) {
-    let want = format!("Sum: {sum}  ▾");
+    let want = format!("Sum: {sum}");
     let seen = h.query_all_by_label_contains("Sum: ").count();
     assert!(h.query_by_label(&want).is_some(), "the bar should show {want:?} ({seen} other sums on screen)");
 }

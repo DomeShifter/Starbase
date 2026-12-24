@@ -374,7 +374,7 @@ impl Home {
                                     ui.label(RichText::new(role_word(r)).size(house::BODY).color(theme::text_dim()));
                                     return;
                                 }
-                                let m = ui.menu_button(RichText::new(format!("{} ▾", role_word(r))).size(house::BODY).color(ACCENT), |ui| {
+                                let m = starbase_design::ui::dropdown_menu(ui, starbase_design::ui::Dropdown::new(role_word(r), ACCENT), |ui| {
                                     house::menu(ui, 220.0);
                                     for role in ["view", "comment", "edit"] {
                                         let icon = if role == r { "check" } else { "blank" };
@@ -389,7 +389,7 @@ impl Home {
                                         ui.close();
                                     }
                                 });
-                                house::target(ui.ctx(), &format!("sharing:role:{u}"), m.response.rect);
+                                house::target(ui.ctx(), &format!("sharing:role:{u}"), m.rect);
                             });
                         });
                         ui.add_space(house::XS);

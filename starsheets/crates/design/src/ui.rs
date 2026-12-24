@@ -41,6 +41,8 @@ pub use selection_bar::*;
 mod view_bar;
 pub use view_bar::*;
 pub mod section_head;
+pub mod dropdown;
+pub use dropdown::{ARROW_BOX, Dropdown, dropdown_button, dropdown_menu, paint_dropdown_arrow};
 pub mod size_box;
 pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
 pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box};
@@ -1238,28 +1240,6 @@ pub fn quiet_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str
     let b = b.frame_when_inactive(on).corner_radius(CornerRadius::same(radius::BUTTON)).min_size(vec2(size::ROW_HEIGHT, size::ROW_HEIGHT));
     if on { b.fill(look.selected) } else { b }
 }
-
-/// A dropdown button: a normal outlined button in the normal text colour (never dim, so it does
-/// not look like a label), an optional icon, the current choice as its word and a small arrow at
-/// the right showing that it opens a menu. Open the menu from the response with
-/// `egui::Popup::menu(&r)`. `enabled` false = greyed (a viewer who may not change the choice).
-/// Docs' Editing / Suggesting / Viewing is its first user.
-#[must_use = "add it with ui.add(…) and open its menu from the response"]
-pub fn dropdown_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str, min_width: f32) -> egui::Button<'static> {
-    let t = RichText::new(label.to_string()).size(text::BODY).color(look.text);
-    let b = match icon.map(|i| i.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE))) {
-        Some(img) => egui::Button::image_and_text(img, t),
-        None => egui::Button::new(t),
-    };
-    b.shortcut_text(RichText::new(DROPDOWN_ARROW).size(text::BODY).color(look.text))
-        .fill(look.card)
-        .stroke(Stroke::new(1.0, look.edge))
-        .corner_radius(CornerRadius::same(radius::BUTTON))
-        .min_size(vec2(min_width, size::ROW_HEIGHT))
-}
-
-/// The arrow [`dropdown_button`] ends with.
-pub const DROPDOWN_ARROW: &str = "\u{25be}";
 
 // ---------------------------------------------------------------- shared text and tick box (card 294)
 

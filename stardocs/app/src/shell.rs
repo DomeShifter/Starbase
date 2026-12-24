@@ -2383,7 +2383,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         Mode::Editing => ("edit", "Editing"),
     };
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-    let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label, 116.0);
+    let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label);
     if !may_edit {
         let why = if commenting { "You can comment on this document but not change it" } else { "You can view this document but not change it" };
         let r = ui.add_enabled(false, button).on_disabled_hover_text(why);
@@ -3081,9 +3081,11 @@ const NUMBER_STYLES: &[(&str, &str)] = &[
 fn list_styles(app: &mut WordApp, ui: &mut Ui, tip: &str, id: &str, styles: &[(&str, &str)]) {
     // Narrow, so the arrow reads as part of the list button before it.
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = vec2(0.0, 4.0);
         ui.spacing_mut().item_spacing.x = 0.0;
-        icon_menu(ui, "arrow_drop_down", tip, |ui| {
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let arrow = starbase_design::ui::Dropdown::quiet(look, "").name(tip).colour(chrome_palette().text_dim).height(28.0);
+        let r = ui.add(arrow).on_hover_text(tip);
+        egui::Popup::menu(&r).show(|ui| {
             egui::Grid::new(tip).spacing(vec2(4.0, 4.0)).show(ui, |ui| {
                 for (i, (label, kind)) in styles.iter().enumerate() {
                     if ui.add(Button::new(RichText::new(*label).size(15.0)).min_size(vec2(64.0, 36.0))).on_hover_text(*label).clicked() {
@@ -3117,7 +3119,7 @@ fn named(ui: &Ui, r: &egui::Response, name: &str) {
 
 /// The drop-down arrow after Docs' zoom, style and font boxes: Material's `arrow_drop_down` at
 /// 20 px (a 10 × 5 triangle) in #444746.
-const ARROW: f32 = 20.0;
+const ARROW: f32 = starbase_design::ui::ARROW_BOX;
 
 /// A toolbar box of a fixed `width` showing `text` (cut short with "…" when too long) and a
 /// drop-down arrow that opens a menu, as Docs' zoom, style and font boxes do. The menu's rows
@@ -3140,10 +3142,8 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
             egui::TextStyle::Button,
         );
         p.galley(egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0), galley, chrome_palette().text_dim);
-        if let Some(arrow) = icons::icon_px("arrow_drop_down", ARROW) {
-            let at = egui::Rect::from_center_size(egui::pos2(rect.right() - 2.0 - ARROW / 2.0, rect.center().y), vec2(ARROW, ARROW));
-            arrow.paint_at(ui, at);
-        }
+        let centre = egui::pos2(rect.right() - 2.0 - ARROW / 2.0, rect.center().y);
+        starbase_design::ui::paint_dropdown_arrow(ui.painter(), centre, chrome_palette().text_dim);
     }
     egui::Popup::menu(&resp).style(docs_menu_style()).show(|ui| {
         menu_look(ui);

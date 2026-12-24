@@ -322,3 +322,70 @@ fn no_app_defines_its_own_sharing_roles() {
     }
     assert!(bad.is_empty(), "own sharing role lists; use starbase_design::share_rule / ui::share_dialog::Kind (card 159):\n{}", bad.join("\n"));
 }
+
+/// Card 589: one drop-down arrow. A menu that drops down shows `starbase_design::ui::Dropdown` /
+/// `paint_dropdown_arrow` (the toolbar's Material triangle, painted, in the caller's colour). A typed
+/// "▾", a hand-painted triangle or the `arrow_drop_down` icon in app or design code fails here.
+const ARROW_NEEDLES: [&str; 5] = ["▾", "\\u{25be}", "\\u{25BE}", "⌄", "\"arrow_drop_down\""];
+const TRIANGLE_NEEDLES: [&str; 1] = ["Shape::convex_polygon("];
+
+/// Files allowed to keep a mark of this kind, each with the reason. A drop-down arrow is never an
+/// exception; these are other marks (a fold arrow that opens a SECTION, a play badge, a photo).
+const ARROW_EXCEPTIONS: [(&str, &str); 7] = [
+    ("starsheets/app/src/chartpanel.rs", "fold arrow of a Customise section (opens a section, not a menu): kind 1 of 4 fold-arrow kinds"),
+    ("starsheets/crates/design/src/ui/version_history.rs", "fold arrow of a version group and a painted marker: kind 2 of 4 fold-arrow kinds"),
+    ("starsheets/crates/design/src/ui/fold_row.rs", "painted fold arrow of a folded list row: kind 3 of 4 fold-arrow kinds"),
+    ("starsheets/crates/design/src/ui.rs", "side-menu tree row's fold arrow (kind 4 of 4) and the avatar figure"),
+    ("starsheets/crates/design/src/ui/photo_stack.rs", "the stacked-photos picture, not an arrow"),
+    ("starsheets/app/src/home/photos.rs", "the play triangle on a video badge, not an arrow"),
+    ("starsheets/crates/design/src/ui/dropdown.rs", "the one drop-down arrow itself"),
+];
+
+fn arrow_marks(line: &str) -> usize {
+    let code = line.split(" // ").next().unwrap_or(line);
+    ARROW_NEEDLES.iter().chain(TRIANGLE_NEEDLES.iter()).map(|n| code.matches(n).count()).sum()
+}
+
+#[test]
+fn arrow_marks_are_counted() {
+    assert_eq!(arrow_marks(r#"RichText::new("Open with  ▾")"#), 1);
+    assert_eq!(arrow_marks(r#"icon("arrow_drop_down")"#), 1);
+    assert_eq!(arrow_marks(r#"const A: &str = "\u{25be}";"#), 1);
+    assert_eq!(arrow_marks("p.add(Shape::convex_polygon(pts, c, Stroke::NONE));"), 1);
+    assert_eq!(arrow_marks(r#"icon("arrow_drop_down_circle")"#), 0);
+    assert_eq!(arrow_marks("let x = 1; // a ▾ in a comment"), 0);
+    assert_eq!(arrow_marks("dropdown_menu(ui, Dropdown::quiet(look, \"Zoom\"), |ui| {})"), 0);
+}
+
+#[test]
+fn one_drop_down_arrow() {
+    let root = repo_root();
+    let mut bad = Vec::new();
+    let mut dirs: Vec<&str> = APP_DIRS.to_vec();
+    dirs.push("starsheets/crates/design/src");
+    for dir in dirs {
+        let mut files = Vec::new();
+        rust_files(&root.join(dir), &mut files);
+        for f in files {
+            let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+            if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || rel.ends_with("blocks_check.rs") || ARROW_EXCEPTIONS.iter().any(|(p, _)| *p == rel) {
+                continue;
+            }
+            let src = std::fs::read_to_string(&f).unwrap_or_default();
+            for (n, line) in src.lines().enumerate() {
+                if !line.trim_start().starts_with("//") && arrow_marks(line) > 0 {
+                    bad.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    for (path, reason) in ARROW_EXCEPTIONS {
+        assert!(!reason.is_empty() && root.join(path).is_file(), "ARROW_EXCEPTIONS: {path} needs a reason and must exist");
+    }
+    assert!(
+        bad.is_empty(),
+        "A hand-made drop-down arrow (card 589). Use starbase_design::ui::Dropdown / dropdown_menu / paint_dropdown_arrow; \
+         a real exception goes in ARROW_EXCEPTIONS with its reason:\n  {}",
+        bad.join("\n  ")
+    );
+}
