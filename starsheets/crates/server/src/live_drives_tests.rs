@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::live::tests::{Tab, edit, join_as, next};
+use crate::live::tests::{Tab, edit, join_as, next_but_saved as next};
 use crate::tests::{cookie_of, owned, post, send};
 use starsheets_sync::ToClient;
 
@@ -202,7 +202,8 @@ async fn a_read_error_in_a_recheck_keeps_the_editor() {
     live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = false;
     set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "viewer"]])).await;
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "A2", "input": "y"}));
-    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }), "a removal still cuts off");
+    let m = next(&mut b);
+    assert!(matches!(m, ToClient::NoAccess { .. }), "a removal still cuts off, got {m:?}");
     assert!(ended(&mut b));
 }
 

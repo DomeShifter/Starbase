@@ -68,6 +68,17 @@ fn app_named(auth: bool, file_name: &str) -> (Shared, String, std::path::PathBuf
     (app, id, dir)
 }
 
+/// [`next`] without "saved": the room says that on its own clock (SAVE_IDLE), so on a busy machine it
+/// comes before whatever a test waits for.
+pub(crate) fn next_but_saved(t: &mut Tab) -> ToClient {
+    loop {
+        match next(t) {
+            ToClient::Saved { .. } => {}
+            m => return m,
+        }
+    }
+}
+
 pub(crate) fn next(t: &mut Tab) -> ToClient {
     // Card 185: a generous cap (only a real hang hits it); a busy machine is just slower.
     let end = Instant::now() + Duration::from_secs(60);
