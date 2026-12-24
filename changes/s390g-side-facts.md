@@ -1,5 +1,0 @@
-### Changed
-- Look-alikes: each picture's details file (sidecar), when it is 16 KB or smaller, is now kept in the photos index as its bytes (a new table, no index version change), so a Look-alikes build after the first, also right after a server restart or update, no longer reads those details files again from the share (card 390, slice 3b). A kept copy is used only while the picture's row still records the same details-file size and modified time; changing, moving or removing a picture or its details file forgets it at once, and a refused Keep forgets the copies of its group. What a build concludes from a details file (typed date, edits, rating, Keep people) is still worked out from the bytes every time, and Keep still checks every details file fresh from the disk. The answer is the same, byte for byte; the `lookalikes stages` log line now counts `G_stored`, `G_stored_new`, `G_stale`, `G_live` and `G_misses`.
-
-Can now: Look-alikes opens faster after the first time, also right after a restart
-Area: photos

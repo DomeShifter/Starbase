@@ -1,5 +1,0 @@
-### Fixed
-- Shared drives, part 3a of card 407: when an old second copy of the files lies among the ones in use, someone outside a shared drive, the server's owner too, no longer gets that drive's part of it: not in a zip download, the search in file contents, the lists and notices of what is shared with them, or their own old jobs. They can't open its files or take them into their own files, and a sheet of it they still have open closes when they are taken out of the drive. A folder that only looks like a drive's stays readable after its owner's account was removed. Errors about a disk that can't be read no longer name the folder. What stays readable by design: a second copy that lies inside someone's own space, or in a server folder linked to an account, belongs to the people who can open that place.
-
-Can now: keep an old second copy of the files outside everyone's own space without its lists, search, Photos, links and downloads showing a shared drive's files or names to people who are not in that drive. Not covered yet: a new account with the same name as the copy's top folder still takes that folder over.
-Area: server
