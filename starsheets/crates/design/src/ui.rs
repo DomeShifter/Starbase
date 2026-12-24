@@ -89,6 +89,7 @@ pub mod mini_map;
 mod pointer_check;
 #[cfg(test)]
 mod pointer_check_tests;
+pub mod share_answers;
 pub mod share_dialog;
 pub mod share_notice;
 pub mod share_notice_editor;
