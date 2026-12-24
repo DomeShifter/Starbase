@@ -57,6 +57,8 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
             r = api.post(f"{base}/api/bin/restore?name={quote(x['name'])}&expect={quote(x['original'])}")
             assert r.status == 200, (r.status, r.text()[:200])
         assert not binned()
+        # The server finds what came back a moment later; the page reads its list once.
+        assert wait(lambda: ready() and len(api.get(f"{base}/api/photos?folder={me}&sub=1").json().get("photos") or []) == N, 60), "not all listed again"
         s.goto("/?app=photos&test")
         # My files, not All photos: there Ctrl+A waits for the server, and Delete came first by luck.
         U.click_target(p, f"photos:tree:row:{me}", settle=1.0)
@@ -69,11 +71,16 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         time.sleep(0.6)
         return listed()
 
+    def ready():
+        rows = api.get(f"{base}/api/photos?all=1").json().get("photos") or []
+        return sum(x.get("state") == "ready" for x in rows) >= N
+
     def spot(i, part):
         """Picture i on the screen (x, y): its middle or its tick circle."""
-        c = U.targets(p)[f"photos:tile:{i}"]
-        x, y, w, h = c[:4]
-        return (x, y) if part == "middle" else (x - w / 2 + 16, y - h / 2 + 16)
+        t = U.targets(p)
+        (x, y), (sx, sy) = t[f"photos:tile:{i}"][:2], t[f"photos:tile-star:{i}"][:2]
+        # The star is 18 in from the bottom left corner, the circle 16 in from the top left one.
+        return (x, y) if part == "middle" else (sx - 2, 2 * y - (sy + 18) + 16)
 
     def run(keys, busy):
         """`keys` ('Delete', 'ctrl+a', 'click') sent by the system; True when all came in one drawn frame."""
@@ -99,7 +106,6 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
             assert r.status in (200, 201), (r.status, r.text()[:200])
         r = api.post(f"{base}/api/photos/enable?folder={me}")
         print("enable", r.status, r.text()[:120])
-        ready = lambda: sum(x.get("state") == "ready" for x in api.get(f"{base}/api/photos?all=1").json().get("photos") or []) >= N
         assert wait(ready, 120), "the pictures never got ready"
         order = back()
         print("grid", order, "tile", U.targets(p)["photos:tile:0"], flush=True)
