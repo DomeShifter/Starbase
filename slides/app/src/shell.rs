@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::icons;
 use crate::theme::{Mode, Palette};
+use crate::waiting::{NOT_OPEN, NoFile, works_without};
 
 /// What the title row says about saving.
 // Saving and Failed come from the server link, which only the browser build has.
@@ -40,6 +41,12 @@ pub trait Drive {
     fn notice(&self) -> Option<String>;
     /// The signed-in person may only look at this presentation.
     fn view_only(&self) -> bool;
+    /// Card 429: the slides on the page are not the file, which is being read or can't be opened.
+    fn no_file(&self) -> Option<NoFile> {
+        None
+    }
+    /// Something was typed or asked for then: said, as it goes nowhere.
+    fn say_not_open(&self) {}
     /// Card 303: why it is read-only, inside a shared drive ("You are a Viewer in Team").
     fn view_reason(&self) -> Option<String> {
         None
@@ -793,7 +800,8 @@ impl Shell {
     }
 
     fn toolbar(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        let may_edit = !drive.is_some_and(|d| d.view_only());
+        // Not grey while the file is simply on its way: that would only flash. `command` refuses then.
+        let may_edit = !drive.is_some_and(|d| d.view_only() || matches!(d.no_file(), Some(NoFile::Failed(_))));
         let look = starbase_design::ui::Look::pick(pal.dark);
         let compact = self.compact;
         let mut flip = false;
@@ -1155,6 +1163,9 @@ impl Shell {
     /// Whether a menu entry can be used now: DeckCraft's own check for its commands; nothing that
     /// changes the presentation for someone who may only view it.
     pub(crate) fn allowed(&self, app: &SlideApp, drive: Option<&dyn Drive>, id: &str) -> bool {
+        if drive.is_some_and(|d| d.no_file().is_some()) && !works_without(id) {
+            return false;
+        }
         if drive.is_some_and(|d| d.view_only())
             && !READ_ONLY_OK.contains(&id)
             && !matches!(id, "slides.share" | "slides.print" | "slides.home")
@@ -1198,6 +1209,10 @@ impl Shell {
 
     /// One command: ours (`slides.*`) or DeckCraft's. The answer is what the test hook reports.
     pub fn command(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) -> Result<Value, String> {
+        if let Some(d) = drive.filter(|d| d.no_file().is_some() && !works_without(id)) {
+            d.say_not_open();
+            return Err(NOT_OPEN.into());
+        }
         match id.strip_prefix("slides.") {
             Some(own) => self.own(app, drive, own, p),
             None => app.run(id, p),
@@ -1334,6 +1349,7 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
     use starbase_savestate::{SaveInfo, SaveKind};
     let dirty = app.session.documents().iter().any(|doc| doc.is_dirty());
     let (kind, detail) = match d.saved() {
+        _ if matches!(d.no_file(), Some(NoFile::Opening { slow: true })) => (SaveKind::Opening, String::new()),
         _ if d.view_only() => (SaveKind::ViewOnly, d.view_reason().unwrap_or_default()),
         Saved::Failed(why) => (SaveKind::Problem, why),
         Saved::Saving => (SaveKind::Saving, String::new()),
