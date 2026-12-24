@@ -25,7 +25,7 @@ fn s578_slides_save_problem_can_be_copied() {
 #[test]
 fn s578_what_slides_says_at_the_bottom_can_be_copied() {
     let mut h = harness();
-    h.state_mut().0.notify("Couldn't open missing.pptx");
+    h.state_mut().app.notify("Couldn't open missing.pptx");
     h.run_steps(3);
     assert_eq!(over(&mut h, "Couldn't open missing.pptx"), CursorIcon::Text);
 }

@@ -91,15 +91,16 @@ class P:
         Gives up when ten places in a row copy nothing."""
         x0, y0, x1, y1 = box; got = []; spots = 0; y = y0
         while y < y1:
-            x, before = x0, ""
+            x, last = x0, None
             while x < x1:
                 c = s.quick(x, y)
-                if c == "text" and before != "text":
-                    spots += 1; t = s.copied((x + 3, y), f"marker-{STAMP}-{spots}").strip()
+                if c != "text": last = None
+                elif last is None or x - last >= 78:  # a name and the username behind it stand close together
+                    last = x; spots += 1; t = s.copied((x + 3, y), f"marker-{STAMP}-{spots}").strip()
                     if t and t not in got: got.append(t)
                     if spots >= 10 and not got: print("    ten places with a text cursor, nothing copied:", what, flush=True); return got
                     if any(fits(g) for g in got): return got
-                before = c; x += step[0]
+                x += step[0]
             y += step[1]
         s.shot("words-" + re.sub(r"\W+", "-", what)); return got
 
