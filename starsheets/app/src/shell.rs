@@ -2229,22 +2229,29 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use gridcraft_engine::Session;
         use gridcraft_ui_egui::Services;
-        let mut app = SheetApp::new(Session::new(), Services::default());
-        app.session.execute("file.new", serde_json::json!({})).unwrap();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(vec2(480.0, 600.0))
-            .allow_missing_glyphs()
-            .build_ui_state(|ui, (app, shell): &mut (SheetApp, Shell)| shell.ui(app, ui), (app, Shell { started: true, ..Default::default() }));
-        let steps = |h: &mut egui_kittest::Harness<'_, (SheetApp, Shell)>| {
+        type H<'a> = egui_kittest::Harness<'a, (SheetApp, Shell)>;
+        fn window(width: f32) -> H<'static> {
+            let mut app = SheetApp::new(Session::new(), Services::default());
+            app.session.execute("file.new", serde_json::json!({})).unwrap();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(width, 600.0))
+                .allow_missing_glyphs()
+                .build_ui_state(|ui, (app, shell): &mut (SheetApp, Shell)| shell.ui(app, ui), (app, Shell { started: true, ..Default::default() }));
+            steps(&mut h);
+            h
+        }
+        fn steps(h: &mut H<'_>) {
             for _ in 0..6 {
                 h.step();
             }
-        };
-        steps(&mut h);
-        // The menu bar folds its own "More" at this width, above the toolbar's.
-        fn toolbar_more<'a>(h: &'a egui_kittest::Harness<'_, (SheetApp, Shell)>) -> egui_kittest::Node<'a> {
+        }
+        // The menu bar folds its own "More" at these widths, above the toolbar's.
+        fn toolbar_more<'a>(h: &'a H<'_>) -> egui_kittest::Node<'a> {
             h.query_all_by_role_and_label(egui::Role::Button, "More").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("a More button")
         }
+        // Zoom is the first drop-down to fold into "..." (the narrowest window).
+        let mut h = window(260.0);
+        assert!(h.query_by_label("100%").is_some(), "control: Zoom is somewhere");
         toolbar_more(&h).click();
         steps(&mut h);
         h.get_by_label("100%").click();
@@ -2253,6 +2260,7 @@ mod tests {
         steps(&mut h);
         let zoom = h.state().0.session.active().and_then(|d| d.wb.active().map(|s| s.zoom));
         assert_eq!(zoom, Some(50), "Zoom's list opened from the More menu and applied its pick");
+        let mut h = window(480.0);
         toolbar_more(&h).click();
         steps(&mut h);
         h.get_by_label("Font sizes").click();
