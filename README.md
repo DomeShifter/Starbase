@@ -95,8 +95,8 @@ Coming from 0.4.0? Pull the new image and start it with the same command: no set
 
 - **Sheets, several people in one file:** when somebody else inserts, deletes or sorts rows or columns while you are
   typing in a cell, Sheets may not be able to tell where your text belongs. It then shows it to you instead of
-  entering it. A value you entered while offline or on a slow connection can still land in the wrong row or
-  column, so check those afterwards.
+  entering it. A value you entered while offline or on a slow connection, or a cell that was still open when the
+  page was reloaded, can still land in the wrong row or column, so check those afterwards.
 - **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
   something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
 - **Docs, Word's own reference tool:** a bibliography or index made by Word becomes plain text when Docs saves the
