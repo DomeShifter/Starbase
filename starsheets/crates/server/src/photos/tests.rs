@@ -771,6 +771,8 @@ mod lookalike_fill_tests;
 mod lookalike_giver_followup_tests;
 #[path = "lookalike_giver_tests.rs"]
 mod lookalike_giver_tests;
+#[path = "drive_view_tests.rs"]
+mod drive_view_tests;
 #[path = "lookalike_keep_moves_tests.rs"]
 mod lookalike_keep_moves_tests;
 #[path = "lookalike_keep_one_tests.rs"]
