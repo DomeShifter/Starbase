@@ -183,3 +183,65 @@ fn notes_leave_a_note_removed_meanwhile_is_kept_as_a_new_one() {
         assert!(n.book.as_ref().unwrap().notes.iter().all(|x| x.id == "a"));
     }
 }
+
+/// Back or Forward: while something typed is not on the server, nothing else follows the address.
+#[test]
+fn notes_leave_back_holds_the_address_until_the_text_is_saved() {
+    let mut n = typing();
+    assert!(!n.hold_address(false, true), "no Back pressed");
+    assert!(n.hold_address(true, false), "Back: held");
+    let mut exit = n.leave.take();
+    assert!(matches!(exit, Some(Leave::Address)));
+    assert!(n.hold_leave(&mut exit).is_none() && exit.is_none());
+    sends_it(&mut n);
+    assert!(n.hold_address(false, false) && n.hold_address(true, false), "held while the save is out, a second Back too");
+    answer(&mut n, Response::Saved("v2".into()));
+    assert!(matches!(n.hold_leave(&mut None), Some(Leave::Address)), "saved: goes where the address says");
+    assert!(!n.hold_address(true, false), "and nothing is held any more");
+    // Nothing typed: never held.
+    n.editor = Some(Editor::of(n.book.as_ref().unwrap().get("a").unwrap()));
+    assert!(!n.hold_address(true, false));
+}
+
+/// Forward again before the save is through: the person is back, and stays. The same while being asked.
+#[test]
+fn notes_leave_forward_again_stays() {
+    for refused in [false, true] {
+        let mut n = typing();
+        assert!(n.hold_address(true, false));
+        let mut exit = n.leave.take();
+        assert!(n.hold_leave(&mut exit).is_none());
+        sends_it(&mut n);
+        if refused {
+            answer(&mut n, Response::Failed("The server said 500.".into()));
+            assert!(n.hold_leave(&mut None).is_none() && n.confirm_close.is_some());
+        }
+        assert!(!n.hold_address(true, true), "the address is right again");
+        assert!(n.leave_after_save.is_none() && n.confirm_close.is_none());
+        answer(&mut n, Response::Saved("v2".into()));
+        assert!(n.hold_leave(&mut None).is_none(), "stays");
+    }
+}
+
+/// A full notebook takes no new note: the words stay where they were typed, and leaving asks.
+#[test]
+fn notes_leave_a_full_notebook_keeps_the_words() {
+    let full = || {
+        let mut n = typing();
+        let book = n.book.as_mut().unwrap();
+        while book.notes.len() < super::book::MAX_NOTES {
+            let id = format!("x{}", book.notes.len());
+            assert!(book.add(&id, "x", "", "t1"));
+        }
+        n
+    };
+    let mut n = full();
+    n.editor = None;
+    n.draft_text = TYPED.into();
+    assert!(!leave(&mut n, Leave::Drive) && n.confirm_close.is_some());
+    assert_eq!(n.draft_text, TYPED);
+    let mut n = full();
+    assert!(n.book.as_mut().unwrap().bin("a", "t2"));
+    assert!(!leave(&mut n, Leave::Drive) && n.confirm_close.is_some());
+    assert_eq!(n.editor.as_ref().map(|e| e.text.as_str()), Some(TYPED));
+}

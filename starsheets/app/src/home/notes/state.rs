@@ -188,6 +188,8 @@ pub(in crate::home) enum Leave {
     App(Workspace),
     Book(String),
     Drive,
+    /// Back or Forward was pressed: whatever the address names by then (card 545).
+    Address,
 }
 
 /// The note open in the dialog: a copy, written back to the notebook when the dialog closes.
@@ -210,6 +212,8 @@ pub(super) struct Editor {
     pub new_label: String,
     pub created: Vec<String>,
     pub archived: bool,
+    /// The note as it was when opened: what counts as typed once the note itself is gone (card 545).
+    pub was: Content,
 }
 
 impl Editor {
@@ -228,7 +232,17 @@ impl Editor {
             new_label: String::new(),
             created: Vec::new(),
             archived: note.state == State::Archived,
+            was: content(note),
         }
+    }
+
+    /// Something typed here that `book` does not hold: compared with the note, or with how it was when
+    /// opened once the note is gone from the notebook or in its Bin.
+    pub(super) fn typed(&self, book: Option<&Notebook>) -> bool {
+        let words = |s: &str| !s.trim().is_empty();
+        let now = (self.title.clone(), self.text.clone(), self.items.clone(), self.colour.clone(), self.labels.clone(), self.pinned);
+        let kept = book.and_then(|b| b.get(&self.id)).filter(|n| n.state != State::Binned).map(content);
+        kept.unwrap_or_else(|| self.was.clone()) != now || words(&self.new_item) || words(&self.new_label)
     }
 }
 
@@ -564,6 +578,25 @@ impl Notes {
 /// What a notebook says when the server could not be reached (never "empty").
 pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your notebooks are safe.";
 
+/// How the open note is closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Closing {
+    /// Done, ✕, Esc, or leaving.
+    Done,
+    /// "Archive" / "Unarchive".
+    Archive,
+    Delete,
+}
+
+/// Card 545: Done while the notebook's folder is being moved: the note stays open, nothing is dropped.
+pub(super) const MOVING_KEEPS_OPEN: &str = "This notebook is being moved. Your note stays open: press Done again when the move has ended.";
+
+/// Card 545: the notebook holds as many notes as it can.
+pub(super) const FULL: &str = "This notebook is full. Your text is still here: make room, or copy it to another notebook.";
+
+/// Card 545: the note that was open is gone (another tab, another person); what was typed is a new note.
+pub(super) const TYPED_IS_NEW: &str = "That note was deleted meanwhile. What you typed is now a new note.";
+
 /// What the confirm dialog is asking about.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Sure {
@@ -637,7 +670,8 @@ impl Notes {
     /// The notebook the list chose, once nothing typed here is unsaved or in flight (the same rule as leaving by the side menu).
     /// Dropped if the save failed: the person is looking at that error and did not ask for the switch any more.
     pub(super) fn take_open(&mut self) -> Option<ShelfRow> {
-        if self.pending_open.is_some() && self.unsent() && self.error.is_some() {
+        self.pending_open.as_ref()?;
+        if !self.settle_typed() || (self.unsent() && self.error.is_some()) {
             self.pending_open = None;
             return None;
         }
@@ -658,12 +692,7 @@ impl Notes {
     pub(in crate::home) fn unsaved_work(&self) -> bool {
         let words = |s: &str| !s.trim().is_empty();
         // Not `can_edit`: words typed before the notebook's folder began to move are still only here.
-        let open = self.writable
-            && self.editor.as_ref().is_some_and(|e| {
-                let now = (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned);
-                let kept = self.book.as_ref().and_then(|b| b.get(&e.id)).map(content);
-                kept.as_ref() != Some(&now) || words(&e.new_item) || words(&e.new_label)
-            });
+        let open = self.writable && self.editor.as_ref().is_some_and(|e| e.typed(self.book.as_ref()));
         self.unsent() || open || words(&self.draft_title) || words(&self.draft_text)
     }
 
@@ -673,32 +702,60 @@ impl Notes {
         !self.op_out && self.ops.is_empty()
     }
 
-    /// Leaving the app (`exit`, taken here): at once if nothing is unsent; else after the save and the
-    /// Bin ops are answered, or the "Unsaved notes" question if one of them failed.
+    /// Before leaving: words in the Take-a-note box and in the open note go into the notebook, as Add note
+    /// and Done do (card 545). False if they can't now: they are still where they were typed.
+    fn settle_typed(&mut self) -> bool {
+        self.commit_draft() && self.close_note(Closing::Done)
+    }
+
+    /// Leaving the app (`exit`, taken here): what was typed goes into the notebook first. At once if nothing
+    /// is unsent; else after the save and the Bin ops are answered, or the "Unsaved notes" question if one of
+    /// them failed or the typing can't go into the notebook now.
     pub(super) fn hold_leave(&mut self, exit: &mut Option<Leave>) -> Option<Leave> {
-        if self.unsent()
-            && let Some(destination) = exit.take()
-        {
-            if self.error.is_none() {
+        if let Some(destination) = exit.take() {
+            if !self.settle_typed() || (self.unsent() && self.error.is_some()) {
+                self.confirm_close = Some(destination);
+            } else if self.unsent() {
                 self.leave_after_save = Some(destination);
             } else {
-                self.confirm_close = Some(destination);
+                *exit = Some(destination);
             }
         }
         if !self.pending
             && !self.op_out
             && let Some(destination) = self.leave_after_save.take()
         {
-            if !self.unsent() {
+            // A note may have been opened and typed in while the save was on its way.
+            let settled = self.settle_typed();
+            if settled && !self.unsent() {
                 return Some(destination);
             }
-            if self.error.is_some() {
+            if !settled || self.error.is_some() {
                 self.confirm_close = Some(destination);
             } else {
                 self.leave_after_save = Some(destination);
             }
         }
         None
+    }
+
+    /// Back or Forward (`popped`), and whether the address still (or again) names this notebook (`here`): true
+    /// while Notes keeps the page for what was typed here. Nothing else may follow the address until then: an
+    /// app or a notebook put on the page now would take the place of these notes (card 545).
+    pub(super) fn hold_address(&mut self, popped: bool, here: bool) -> bool {
+        let mut waits = [&mut self.leave, &mut self.leave_after_save, &mut self.confirm_close];
+        if popped && here {
+            // Back to this notebook before it was left: stay.
+            for w in &mut waits {
+                w.take_if(|to| matches!(to, Leave::Address));
+            }
+        }
+        let held = waits.iter().any(|w| matches!(w, Some(Leave::Address)));
+        if !held && popped && !here && self.unsaved_work() {
+            self.leave = Some(Leave::Address);
+            return true;
+        }
+        held
     }
 
     /// The page's own person is signed in again (`times` goes up): what was refused for that is sent
