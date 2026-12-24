@@ -4,8 +4,8 @@ the sheet. Enter then enters her text in her own cell or, when that cell's place
 her whole text, which can be copied. One line per case; both screens hold the same at the end.
 `reconnect` cuts Ada's connection while Ben works; `whole file again` keeps his change from her and then asks the server for
 the file, as the app does when its copy differs.
-Known (slice A): when her whole sheet is deleted the box comes at once and what she types after it is lost. That case checks that
-the box shows what she had typed and that nothing is written, and says NOTE.
+When her whole sheet is deleted the page itself looks different: that case takes the corner anew (`GONE`). A box that came too
+early would be closed by her own Enter and then miss, so it still fails.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card528-open-cell-two-people-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken (a control that fails, no live connection)."""
 import json, os, re, secrets, sys, time
@@ -155,27 +155,22 @@ def main():
                     pb.wait_for_timeout(1500)
             if not wait(lambda: (pa.wait_for_timeout(100), pa.applied > heard)[1], 20): invalid(f"{name}: Ada's tab never heard of it")
             time.sleep(1.5); before = cells(pb)
-            pa.bring_to_front(); time.sleep(0.6); early = corner(pa) != clear
+            pa.bring_to_front(); time.sleep(0.6); clear = corner(pa) if enters is GONE else clear
+            early = corner(pa) != clear
             pa.screenshot(path=os.path.join(s.shots, shot + "-0heard.png"))
-            # The deleted sheet itself changes the corner looked at, a moment before the box is drawn: ask again, at most three times.
-            clip = None
-            for _ in range(3 if early else 0):
-                clip = copied(pa)
-                if clip != "nothing copied": break
-                time.sleep(1)
             pa.keyboard.type("12"); time.sleep(0.5)
-            if not early: whole += "12"
+            whole += "12"
             pa.screenshot(path=os.path.join(s.shots, shot + "-1typing-on.png"))
             pa.keyboard.press("Enter"); time.sleep(2)
             pa.screenshot(path=os.path.join(s.shots, shot + "-2entered.png")); box = not early and corner(pa) != clear
             after = cells(pb)
+            clip = None
             if box: clip = copied(pa); pa.keyboard.press("Escape"); time.sleep(0.8)
             same = wait(lambda: cells(pa) == cells(pb), 15)
             moved = {k: (before.get(k), after.get(k)) for k in sorted({*before, *after}) if before.get(k) != after.get(k)}
             want = {hers: ("Price r4", whole)} if enters else {}
             text = clip is not None and "so this was not entered" in clip and clip.rstrip().endswith("\n" + whole)
-            ok = moved == want and same and (text if not enters else clip is None) and (enters is GONE or not early)
-            if enters is GONE and early: print(f"NOTE {B} | {name} | the box came at once; the '12' typed after it is lost", flush=True)
+            ok = moved == want and same and (text if not enters else clip is None) and not early
             wrong = {k: v for k, v in moved.items() if k not in want}; lost = not text and hers not in moved
             if wrong: WRONG.append(name)
             if lost: LOST.append(name)
