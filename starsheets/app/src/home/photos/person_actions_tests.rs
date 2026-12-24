@@ -845,3 +845,22 @@ fn the_bins_message_and_photos_own_never_share_the_spot() {
     assert_eq!(up(&d), (false, false), "a fix of faces is newer");
     assert!(painted(&d, "Took Ann out of 1 picture."));
 }
+
+#[test]
+fn with_the_question_open_delete_bins_nothing() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    assert!(on_screen(&d, "people:remove-yes"), "the question is open");
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0], "the ticked pictures behind it stay");
+    assert_eq!((listed(&d).len(), ticked(&d)), (4, vec!["a".to_string(), "b".into()]));
+    // Without the question the same key does bin them.
+    press(&mut d, "people:remove-cancel");
+    d.frames(2);
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
+}
