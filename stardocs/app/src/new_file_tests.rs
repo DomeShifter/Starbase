@@ -12,7 +12,13 @@ fn read(name: &str, file: &[u8]) -> Document {
 fn own(lang: &str) -> Document {
     let mut d = wordcraft_engine::blank_document(&Default::default());
     crate::shell::docs_look(&mut d);
-    std::sync::Arc::make_mut(&mut d.styles).default_chr.lang = Some(lang.into());
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    styles.default_chr.lang = Some(lang.into());
+    // Card 567: Docs' new blank document is 12, but the templates stay wholly as they were: 11, and the old heading sizes.
+    styles.default_chr.size = Some(11.0);
+    for (id, size) in [("Heading1", 20.0), ("Heading2", 16.0), ("Heading3", 14.0), ("Heading4", 12.0), ("Heading5", 12.0), ("Heading6", 12.0)] {
+        styles.get_mut(id).expect("a heading").chr.size = Some(size);
+    }
     d
 }
 
