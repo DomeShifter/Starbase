@@ -204,7 +204,11 @@ fn card561_right_then_space_plays_the_film_that_came() {
     let mut t = viewer(5, 1);
     t.pm().pics[2].media = "video/mp4".into();
     let before = super::super::video::toggles();
-    t.keys(&[Key::ArrowRight, Key::Space], true);
+    t.send(press(Key::ArrowRight, false));
+    t.send(press(Key::Space, false));
+    t.h.step();
+    assert_eq!(super::super::video::toggles(), before, "its player only comes with this frame");
+    t.h.run_steps(3);
     assert_eq!(super::super::video::toggles() - before, 1, "the film is played or paused once");
     let v = t.pm().viewer.as_ref().expect("still open");
     assert!(!v.show && !v.playing, "no slideshow");
