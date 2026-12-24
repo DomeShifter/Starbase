@@ -337,6 +337,7 @@ impl Editor {
             });
             // How far the panel's content runs past its height (> 0 = it scrolls), for the test hook.
             self.panel_overflow = so.content_size.y - so.inner_rect.height();
+            house::target(ui.ctx(), "photo_edit:scroll", so.inner_rect);
         });
         house::target(ui.ctx(), "photo_edit:panel", sp.rect);
         let _ = open;

@@ -1020,9 +1020,10 @@ fn every_tool_has_one_right_edge_and_the_scroll_bar_lies_outside_it() {
                 for (i, r) in rects.iter().enumerate() {
                     assert!((r.right() - edge).abs() < 1.0, "{tool:?} at {width}x{height}, item {i}: ends at {} not at {edge}", r.right());
                 }
-                // The bar's own width fits between that edge and the panel's side.
-                let bar = h.ctx.global_style().spacing.scroll;
-                assert!(panel_rect(&h).right() - bar.bar_width - bar.bar_outer_margin >= edge, "the bar lies outside the content");
+                // The bar takes its room right of what scrolls, and that reaches the edge with or without it.
+                let scrolls = target(&h, "photo_edit:scroll");
+                assert!(scrolls.right() >= edge, "{tool:?} at {width}x{height}: the bar lies over the content: {scrolls:?}, edge {edge}");
+                assert!(scrolls.right() < panel_rect(&h).right() || height > 400.0, "{tool:?}: the bar is there in the low window");
                 seen.push(rects);
             }
             for (a, b) in seen[0].iter().zip(&seen[1]) {
