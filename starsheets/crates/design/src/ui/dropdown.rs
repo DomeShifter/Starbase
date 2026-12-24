@@ -78,9 +78,9 @@ impl Dropdown {
     pub fn field(look: &Look, label: impl Into<String>, width: f32) -> Self {
         Self { width: Some(width), height: size::FIELD_HEIGHT, corner: radius::FIELD, ..Self::outlined(look, label) }
     }
-    /// Another fill for an outlined button (a filter chip that is on).
+    /// A fill of its own (a filter chip that is on, a button on the dark preview bar).
     pub fn fill(mut self, fill: Color32) -> Self {
-        self.frame = self.frame.map(|(_, edge)| (fill, edge));
+        self.frame = Some((fill, self.frame.map_or(Color32::TRANSPARENT, |(_, edge)| edge)));
         self
     }
     /// What the tests and screen readers call it when that is not its word.

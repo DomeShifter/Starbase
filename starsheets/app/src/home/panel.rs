@@ -376,7 +376,10 @@ impl Home {
                                 }
                                 let m = starbase_design::ui::dropdown_menu(
                                     ui,
-                                    starbase_design::ui::Dropdown::quiet(theme::look(), role_word(r)).colour(ACCENT),
+                                    starbase_design::ui::Dropdown::outlined(theme::look(), role_word(r))
+                                        .colour(ACCENT)
+                                        .corner(house::FIELD_RADIUS)
+                                        .height(28.0),
                                     |ui| {
                                         house::menu(ui, 220.0);
                                         for role in ["view", "comment", "edit"] {
