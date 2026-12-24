@@ -273,6 +273,10 @@ pub(in crate::home) struct Pick {
     pub dialog: Option<Dialog>,
     pub picker: Option<Picker>,
     pub note: Option<Note>,
+    /// A message of Photos (this note, or a fix of faces) was said since the last look.
+    pub fresh: bool,
+    /// Home's own message ("Moved to the Bin", "Undone") has the spot: a fix's one waits.
+    pub wait: bool,
     /// Albums added to lately, most recent first (RECENT_KEY).
     pub recent: Option<Vec<String>>,
 }
@@ -333,6 +337,7 @@ impl PhotoMode {
     pub(in crate::home) fn say(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
         let until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", album.as_ref().map(|_| "Open album")).until;
         self.pick.note = Some(Note { text, album, undo: false, until });
+        self.pick.fresh = true;
         ctx.request_repaint();
     }
 
@@ -425,6 +430,7 @@ impl PhotoMode {
                 self.pics.retain(|p| !ids.contains(&p.id));
                 self.shell.full.retain(|p| !ids.contains(&p.id));
                 self.months.forget(&ids);
+                self.person_lost(&ids, n);
                 if let Some(v) = &mut self.viewer {
                     v.fit_list(self.pics.len());
                 }
@@ -571,11 +577,19 @@ impl PhotoMode {
                 }
                 let more = house::icon_button(ui, "more_vert", "More", false);
                 house::target(&ctx, "photos:sel:more", more.rect);
+                // Card 607: on a person's page also "Sam isn't in these…".
+                let not_in = self.not_in_these();
                 egui::Popup::menu(&more).show(|ui| {
-                    house::menu(ui, 220.0);
+                    house::menu(ui, house::fit_width(ui, not_in.as_deref(), true).max(220.0));
                     for &(act, icon, label, _) in rows.iter().filter(|r| !r.3) {
                         if house::menu_row(ui, Some(icon), label, "", true) {
                             chosen = Some(Some(act));
+                        }
+                    }
+                    if let Some(label) = &not_in {
+                        house::menu_sep(ui);
+                        if super::people::menu_row_at(ui, &ctx, "close", label, "people:photos-not") {
+                            self.ask_not_in_these();
                         }
                     }
                 });

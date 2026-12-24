@@ -2651,6 +2651,7 @@ impl Home {
         {
             self.music = None;
         }
+        self.newest_message();
         let page =
             egui::CentralPanel::default()
                 .frame(

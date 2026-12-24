@@ -361,10 +361,17 @@ impl PhotoMode {
         });
         house::target(ctx, "people:tabs", row.response.rect);
         ui.add_space(house::L);
+        // Card 607: ticks of faces and of pictures stay on their own tab.
+        if self.alb.ppl.pages.tab != tab {
+            self.alb.ppl.selected.clear();
+            self.clear_selection();
+        }
         let pg = &mut self.alb.ppl.pages;
         pg.tab = tab;
         if check {
             pg.open_to_check();
+            self.alb.ppl.selected.clear();
+            self.clear_selection();
         }
     }
 
