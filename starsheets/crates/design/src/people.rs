@@ -80,6 +80,12 @@ impl SameNames {
         SameNames(names.into_iter().map(|n| n.trim().to_lowercase()).filter(|n| !seen.insert(n.clone())).collect())
     }
 
+    /// Like [`SameNames::of`], from every person's `(name, username)`: a name that is somebody
+    /// else's username counts as taken too.
+    pub fn of_people<'a>(people: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        Self::of(people.into_iter().map(|p| p.0))
+    }
+
     /// Whether `username` stands beside `name`: somebody else has the same name, or `query` (what
     /// is typed in the list's search) found the person by username only. Never when the name is
     /// empty: the username is then shown as the name.
@@ -90,6 +96,11 @@ impl SameNames {
         }
         self.0.contains(&n) || (!q.is_empty() && !n.contains(&q) && username.to_lowercase().contains(&q))
     }
+}
+
+/// The name as "the same name" compares it: stub.
+pub fn fold(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 /// The first letter or digit of a name, upper case ("?" when there is none).
@@ -136,6 +147,28 @@ mod tests {
         assert!(!same.username_shown("Ann", "zed9", "an"));
         assert!(!same.username_shown("", "james", "jam"), "no name: the username is the name already");
         assert_eq!(user_hint("ann"), "user: ann");
+    }
+
+    #[test]
+    fn names_that_only_look_the_same_are_the_same_name() {
+        for (a, b) in [("James", "James\u{200B}"), ("Ann Lee", "Ann  Lee"), ("Ann Lee", "Ann\u{00A0}Lee"), ("Ann Lee", " ANN\u{200E} lee "), ("Zoe", "Zo\u{2060}e")] {
+            assert_eq!(fold(a), fold(b), "{a:?} and {b:?}");
+            let same = SameNames::of_people([(a, "u1"), (b, "u2")]);
+            assert!(same.username_shown(a, "u1", "") && same.username_shown(b, "u2", ""), "{a:?} and {b:?} need their usernames");
+        }
+        assert_eq!(fold("Anna"), "anna");
+        assert_ne!(fold("Ann Lee"), fold("AnnLee"), "a space still separates");
+        assert_eq!(fold("Ann\u{200D}"), fold("Ann"), "the joiner is dropped too");
+    }
+
+    #[test]
+    fn a_name_that_is_anothers_username_is_taken() {
+        let same = SameNames::of_people([("ann", "eve"), ("Ann Lee", "ann"), ("Claude", "claude")]);
+        assert!(same.username_shown("ann", "eve", ""), "'ann' is the username of somebody else");
+        assert!(!same.username_shown("Ann Lee", "ann", ""));
+        assert!(!same.username_shown("Claude", "claude", ""), "a name equal to one's own username is not taken");
+        let same = SameNames::of_people([("ANN ", "eve"), ("Bob", "ann")]);
+        assert!(same.username_shown("ANN ", "eve", ""), "folded: case and spaces");
     }
 
     #[test]

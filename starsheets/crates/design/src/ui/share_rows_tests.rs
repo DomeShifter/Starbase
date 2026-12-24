@@ -316,3 +316,61 @@ fn a_plain_list_line_is_centred_and_cuts_a_long_name() {
         assert!(n.right() <= d.left(), "{n:?} runs under {d:?}");
     }
 }
+
+#[test]
+fn a_name_that_is_cut_short_shows_its_username_too() {
+    let long = "Maximiliana Alexandra Konstantinopolous-Featherstonehaugh of Lower";
+    for w in [360.0, 1280.0] {
+        let others = vec![person("max", &format!("{long} One"), None), person("max2", &format!("{long} Two"), None)];
+        let h = window(vec![james()], others, "", w, &Look::LIGHT);
+        let cut = w < 600.0;
+        assert_eq!(h.query_by_label("(max)").is_some(), cut, "at {w}: a cut name needs its username, a whole one does not");
+        assert_eq!(h.query_by_label("(max2)").is_some(), cut, "at {w}");
+    }
+}
+
+#[test]
+fn a_name_equal_to_anothers_username_shows_the_username() {
+    let h = window(vec![james()], vec![person("eve", "ann", None), person("ann", "Ann Lee", None)], "", 1280.0, &Look::LIGHT);
+    assert!(h.query_by_label("(eve)").is_some(), "'ann' is somebody else's username");
+    assert_eq!(h.query_all_by_label_contains("(ann)").count(), 0, "the real Ann is not confused");
+}
+
+#[test]
+fn two_names_that_differ_only_by_unseen_marks_show_their_usernames() {
+    let others = vec![person("jz", "James\u{200B}", None), person("an1", "Ann  Lee", None), person("an2", "Ann\u{00A0}Lee", None)];
+    let h = window(vec![james()], others, "", 1280.0, &Look::LIGHT);
+    for u in ["(james)", "(jz)", "(an1)", "(an2)"] {
+        assert!(h.query_by_label(u).is_some(), "{u} is shown");
+    }
+}
+
+#[test]
+fn remove_access_in_the_open_menu_marks_the_row_and_keep_takes_it_back() {
+    let mut h = menu(&Look::LIGHT);
+    let at = painted(&h, "Remove access").center();
+    click(&mut h, at);
+    assert!(h.state().1.options.is_empty(), "the menu closed");
+    assert_eq!(role(&h), None, "marked for removal");
+    assert!(h.query_by_label("Will be removed").is_some(), "the row says so");
+    let keep = h.get_by_label("Keep").rect().center();
+    click(&mut h, keep);
+    assert_eq!(role(&h), Some(Role::Commenter), "Keep: as before");
+    assert!(h.query_by_label("Will be removed").is_none() && h.query_by_label("Keep").is_none());
+}
+
+#[test]
+fn the_share_window_keeps_a_unique_names_username_out() {
+    let h = window(vec![james()], vec![person("clara", "Clara", None)], "", 1280.0, &Look::LIGHT);
+    assert!(h.query_by_label("Clara").is_some());
+    assert_eq!(h.query_all_by_label_contains("(clara)").count(), 0, "only Settings > People always shows it");
+}
+
+#[test]
+fn settings_people_always_shows_the_username_behind_a_unique_name() {
+    let mut h = Harness::builder().with_size(vec2(600.0, 100.0)).build_ui(|ui| {
+        person_name(ui, &Look::LIGHT, PersonName::listed("Clara", "clara"), 400.0);
+    });
+    h.run();
+    assert!(h.query_by_label("Clara").is_some() && h.query_by_label("(clara)").is_some(), "one Clara, and the username is still there");
+}

@@ -21,6 +21,21 @@ pub struct PersonName<'a> {
     pub gone: bool,
 }
 
+impl<'a> PersonName<'a> {
+    /// A line of Settings > People: the username always stands behind the name. Stub.
+    pub fn listed(name: &'a str, username: &'a str) -> Self {
+        PersonName { name, username, ..Default::default() }
+    }
+}
+
+/// How the room of one line is shared: `(name, tag)` widths from the full width of the name and of
+/// the "(username)" and the gap between. Stub.
+pub(crate) fn share_room(name_w: f32, tag_w: f32, gap: f32, room: f32) -> (f32, f32) {
+    let tag = tag_w.min(room * 0.45);
+    let _ = (name_w, gap);
+    (room - tag - gap, tag)
+}
+
 /// Draws the name on one line, at most `room` wide: a long name is cut with "\u{2026}" (the whole
 /// name then shows on hover too), the username behind it keeps its place.
 pub fn person_name(ui: &mut Ui, look: &Look, p: PersonName<'_>, room: f32) -> Response {
@@ -64,4 +79,19 @@ pub fn person_line(ui: &mut Ui, look: &Look, who: PersonName<'_>, picture: impl 
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| person_name(ui, look, who, room));
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_username_gets_the_room_a_short_name_leaves() {
+        let (n, t) = share_room(30.0, 400.0, 4.0, 300.0);
+        assert!((n - 30.0).abs() < 0.5 && (t - 266.0).abs() < 0.5, "a short name keeps its width: {n} {t}");
+        let (n, t) = share_room(400.0, 400.0, 4.0, 300.0);
+        assert!(n >= 150.0 && t >= 100.0 && n + t + 4.0 <= 300.5, "two long ones both get room: {n} {t}");
+        let (n, t) = share_room(100.0, 50.0, 4.0, 300.0);
+        assert_eq!((n, t), (100.0, 50.0), "both fit: neither is cut");
+    }
 }

@@ -626,6 +626,25 @@ mod tests {
     }
 
     #[test]
+    fn kittest_sharing_tab_names_a_person_as_the_share_window_does() {
+        use egui_kittest::kittest::Queryable;
+        let person = |n: &str| super::super::Person { name: n.into() };
+        let mut home = Home::default();
+        home.people = [("ann".to_string(), person("Ann")), ("bob".to_string(), person("Bob")), ("bob2".to_string(), person("Bob"))].into();
+        // Shared with one Bob only: he is still told from the other Bob, as in the Share window.
+        let share = MyShare { people: ["ann", "bob2"].map(|u| (u.to_string(), "view".to_string())).to_vec(), ..share() };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 700.0)).build_ui_state(
+            move |ui, home: &mut Home| {
+                home.sharing_tab(ui, &Item::File("f1".into()), "f1", &share, true, &mut None);
+            },
+            home,
+        );
+        h.run();
+        assert!(h.query_by_label("(bob2)").is_some(), "the other Bob is not in this share, yet this one is told apart");
+        assert!(h.query_by_label_contains("(ann)").is_none());
+    }
+
+    #[test]
     fn remove_and_link_off_touch_only_their_own_key() {
         let (body, back) = change_bodies(&share(), &ShareAct::Remove("ann".into())).unwrap();
         assert_eq!((body, back), (json!({ "people": { "ann": "remove" } }), json!({ "people": { "ann": "view" } })));
