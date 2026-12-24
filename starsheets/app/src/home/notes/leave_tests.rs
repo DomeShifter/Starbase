@@ -181,7 +181,7 @@ fn notes_leave_a_note_removed_meanwhile_is_kept_as_a_new_one() {
             }
             assert!(n.editor.is_none());
             let said = n.said.clone().unwrap();
-            assert!(said.contains("isn't saved yet") && said.contains("copy it"), "true before the server answered, and after it refused: {said}");
+            assert!(said.contains("If saving it fails, copy it"), "true before the server answered, after it saved and after it refused: {said}");
             let new: Vec<_> = n.book.as_ref().unwrap().notes.iter().filter(|x| x.id != "a").collect();
             assert_eq!(new.iter().map(|x| (x.title.as_str(), x.text.as_str(), x.state)).collect::<Vec<_>>(), [("Milk", TYPED, State::Active)]);
             sends_a_new_note(&mut n, if gone { 1 } else { 2 });
@@ -357,4 +357,216 @@ fn notes_leave_a_held_delete_asks_even_without_an_error() {
     fail(&mut n);
     n.pending_open = Some(row("f2"));
     assert!(n.take_open().is_none() && n.pending_open.is_none(), "no other notebook over it, now or later");
+}
+
+/// Note "a" deleted while the server can't be reached, then brought back with Undo: both ops wait for "Try again".
+fn undone_offline() -> Notes {
+    let mut n = typing();
+    n.editor = None;
+    n.dirty = true;
+    assert!(n.book.as_mut().unwrap().bin("a", "t2"));
+    n.queue_op("a", "bin");
+    assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
+    op(&mut n, 0, serde_json::Value::Null);
+    undo(&mut n);
+    assert!(n.op_held && n.error.is_some());
+    n
+}
+
+fn undo(n: &mut Notes) {
+    assert!(n.book.as_mut().unwrap().restore("a", "t3"));
+    n.queue_op("a", "restore");
+}
+
+fn gone() -> serde_json::Value {
+    serde_json::json!({ "error": "That note was deleted for good." })
+}
+
+/// "Try again" was clicked, once: the op that goes out.
+fn try_again(n: &mut Notes) -> Option<&'static str> {
+    let (op, save) = n.next_send(true);
+    assert!(!save, "the ops first");
+    op.map(|o| o.what)
+}
+
+/// Card 576: the server never had the note (its first save failed too), so the delete is answered "gone" while the
+/// Undo waits behind it. The note stays, and the same "Try again" saves it. Also typed in since, and still open.
+#[test]
+fn notes_kept_a_delete_answered_gone_keeps_the_note_that_was_undone() {
+    for case in ["not typed in", "typed, Done", "still open"] {
+        let mut n = undone_offline();
+        if case != "not typed in" {
+            type_into(&mut n, "a");
+        }
+        if case == "typed, Done" {
+            n = press_done(n);
+        }
+        assert_eq!(try_again(&mut n), Some("bin"), "{case}");
+        op(&mut n, 404, gone());
+        let a = n.book.as_ref().unwrap().get("a").unwrap_or_else(|| panic!("{case}: the note went"));
+        assert_eq!(a.state, State::Active, "{case}");
+        assert!(n.ops.is_empty() && n.said.is_none(), "{case}: nothing was deleted: {:?} {:?}", n.ops, n.said);
+        if case == "still open" {
+            n = press_done(n);
+        }
+        if case == "not typed in" {
+            let (ids, _) = sent(&mut n);
+            assert_eq!(ids, ["a"]);
+        } else {
+            sends_it(&mut n);
+        }
+    }
+    // Deleted once more after the Undo: the person's last word was the delete.
+    let mut n = undone_offline();
+    assert!(n.book.as_mut().unwrap().bin("a", "t4"));
+    n.queue_op("a", "bin");
+    assert_eq!(try_again(&mut n), Some("bin"));
+    op(&mut n, 404, gone());
+    assert!(n.book.as_ref().unwrap().get("a").is_none());
+}
+
+/// Note "a" (from the Archive if `archived`) deleted on the server, its Undo held: "Try again" sends the restore.
+fn restore_held(archived: bool) -> Notes {
+    let mut n = typing();
+    n.editor = None;
+    assert!(n.book.as_mut().unwrap().bin("a", "t2"));
+    n.queue_op("a", "bin");
+    assert!(n.next_op().is_some());
+    undo(&mut n);
+    let from = if archived { "archived" } else { "active" };
+    op(&mut n, 200, serde_json::json!({ "was": "v1", "etag": "v2", "note": { "id": "a", "state": "binned", "binned": "t2", "from_state": from } }));
+    assert_eq!(n.next_op().map(|o| o.what), Some("restore"));
+    op(&mut n, 0, serde_json::Value::Null);
+    n
+}
+
+/// Card 576: the restore is answered "gone" (deleted for good by somebody else) after the person typed in the note:
+/// it stays, where it was before the delete, and the next save carries it.
+#[test]
+fn notes_kept_a_restore_answered_gone_keeps_what_was_typed() {
+    for archived in [false, true] {
+        let mut n = restore_held(archived);
+        type_into(&mut n, "a");
+        let mut n = press_done(n);
+        assert_eq!(try_again(&mut n), Some("restore"));
+        op(&mut n, 404, gone());
+        let a = n.book.as_ref().unwrap().get("a").expect("the note stays");
+        assert_eq!((a.text.as_str(), a.state), (TYPED, if archived { State::Archived } else { State::Active }));
+        assert!(!a.extra.contains_key("binned") && !a.extra.contains_key("from_state"), "{a:?}");
+        let said = n.said.clone().unwrap();
+        assert!(said.contains("still here") && said.contains("copy it"), "{said}");
+        sends_it(&mut n);
+    }
+    // Nothing typed: it goes, and that is said.
+    let mut n = restore_held(false);
+    assert_eq!(try_again(&mut n), Some("restore"));
+    op(&mut n, 404, gone());
+    assert!(n.book.as_ref().unwrap().get("a").is_none());
+    assert_eq!(n.said.as_deref(), Some("That note was deleted for good."));
+}
+
+/// Card 576: the same with the words still in the open note: Done makes them a new note, and it is saved without a
+/// second "Try again".
+#[test]
+fn notes_kept_a_restore_answered_gone_while_the_note_is_open() {
+    let mut n = restore_held(false);
+    type_into(&mut n, "a");
+    assert_eq!(try_again(&mut n), Some("restore"));
+    op(&mut n, 404, gone());
+    assert_eq!(n.editor.as_ref().map(|e| e.text.as_str()), Some(TYPED), "still open");
+    assert!(n.unsaved_work());
+    let mut n = press_done(n);
+    sends_a_new_note(&mut n, 1);
+}
+
+/// Card 576: Undo, Delete and Undo again: the answer to the first Undo doesn't forget what the second one restored,
+/// so words typed since are still noticed.
+#[test]
+fn notes_kept_the_second_undo_still_knows_what_it_restored() {
+    let mut n = restore_held(false);
+    assert_eq!(try_again(&mut n), Some("restore"));
+    assert!(n.book.as_mut().unwrap().restore("a", "t3") && n.book.as_mut().unwrap().bin("a", "t4"));
+    n.queue_op("a", "bin");
+    undo(&mut n);
+    type_into(&mut n, "a");
+    let mut n = press_done(n);
+    op(&mut n, 200, serde_json::json!({ "was": "v2", "etag": "v3", "note": { "id": "a", "state": "active" } }));
+    assert_eq!(n.next_op().map(|o| o.what), Some("bin"));
+    op(&mut n, 200, serde_json::json!({ "was": "v3", "etag": "v4", "note": { "id": "a", "state": "binned", "binned": "t4" } }));
+    assert_eq!(n.next_op().map(|o| o.what), Some("restore"));
+    op(&mut n, 404, gone());
+    assert_eq!(n.book.as_ref().unwrap().get("a").map(|a| a.text.as_str()), Some(TYPED));
+}
+
+/// Card 576: the restore meets another refusal after typing and Done. 409: the words stay on the page, and what is
+/// said is true whether the note was deleted again or the first answer got lost. 500: held; one "Try again" sends all.
+#[test]
+fn notes_kept_a_restore_refused_after_typing() {
+    let again = serde_json::json!({ "error": "Deleted again.", "note": { "id": "a", "state": "binned", "binned": "t9" } });
+    for v in [again, serde_json::json!({ "error": "That isn't in the Bin any more." })] {
+        let mut n = restore_held(false);
+        type_into(&mut n, "a");
+        let mut n = press_done(n);
+        assert_eq!(try_again(&mut n), Some("restore"));
+        op(&mut n, 409, v);
+        assert!(n.book.as_ref().unwrap().notes.iter().any(|x| x.text == TYPED && x.state == State::Active));
+        let words = n.error.clone().unwrap();
+        assert!(words.contains("not saved") && words.contains("Copy it") && !words.contains("deleted"), "{words}");
+        // Something else that worked takes the error away: nothing typed here is saved any more, so it is still said.
+        renamed(&mut n);
+        body(n).get_by_label(&words);
+    }
+    let mut n = restore_held(false);
+    type_into(&mut n, "a");
+    let mut n = press_done(n);
+    assert_eq!(try_again(&mut n), Some("restore"));
+    op(&mut n, 500, serde_json::json!({ "error": "The server's disk is full." }));
+    assert_eq!(try_again(&mut n), Some("restore"));
+    op(&mut n, 200, serde_json::json!({ "was": "v2", "etag": "v3", "note": { "id": "a", "state": "active" } }));
+    sends_it(&mut n);
+}
+
+fn renamed(n: &mut Notes) {
+    n.take_answers(vec![("f1".into(), Response::Reply("rename", 200, serde_json::json!({ "name": "New name" })))]);
+    assert!(n.error.is_none(), "the rename took the error away");
+}
+
+fn body(n: Notes) -> Harness<'static, Notes> {
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, n: &mut Notes| {
+            n.body(ui, &[], true, false);
+        },
+        n,
+    );
+    h.run_steps(3);
+    h
+}
+
+/// Card 576: a delete is held, then a rename works and takes the error away. The bar with "Try again" stays, also
+/// after typing, and one click sends the delete and then what was typed.
+#[test]
+fn notes_kept_a_held_delete_keeps_its_bar_and_one_try_again_sends_everything() {
+    let mut n = typing();
+    n.editor = None;
+    assert!(n.book.as_mut().unwrap().add("b", "Eggs", "", "t1") && n.book.as_mut().unwrap().bin("b", "t2"));
+    n.queue_op("b", "bin");
+    assert!(n.next_op().is_some());
+    op(&mut n, 0, serde_json::Value::Null);
+    renamed(&mut n);
+    type_into(&mut n, "a");
+    let mut n = press_done(n);
+    assert_eq!(n.next_send(false), (None, false), "nothing goes by itself");
+    let mut h = body(n);
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    let mut n = h.into_state();
+    assert!(std::mem::take(&mut n.retry));
+    assert_eq!(try_again(&mut n), Some("bin"));
+    op(&mut n, 200, serde_json::json!({ "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
+    let (ids, typed) = sent(&mut n);
+    assert_eq!((ids.len(), typed), (2, vec!["a".to_string()]));
+    // All sent: no bar.
+    n.pending = false;
+    n.dirty = false;
+    assert!(body(n).query_by_label("Try again").is_none());
 }
