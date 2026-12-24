@@ -355,8 +355,10 @@ impl Home {
                     if !share.people.is_empty() {
                         heading(ui, &format!("People ({})", share.people.len()));
                     }
-                    let names: Vec<String> = share.people.iter().map(|(u, _)| self.person(u)).collect();
-                    let same = starbase_design::people::SameNames::of(names.iter().map(String::as_str));
+                    // Compared with everybody, so a person is called the same here as in the Share window.
+                    let all: Vec<(String, &str)> =
+                        self.people.keys().map(String::as_str).chain(share.people.iter().map(|(u, _)| u.as_str()).filter(|u| !self.people.contains_key(*u))).map(|u| (self.person(u), u)).collect();
+                    let same = starbase_design::people::SameNames::of_people(all.iter().map(|(n, u)| (n.as_str(), *u)));
                     for (u, r) in &share.people {
                         let name = self.person(u);
                         let on = shared_on(share.since.get(u).copied());

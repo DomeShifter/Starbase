@@ -243,7 +243,7 @@ impl ShareDialog {
             let note = if self.kind == Kind::Drive { DRIVE_SHARED_NOTE } else { SHARED_NOTE };
             out.note = Some(ui.label(RichText::new(note).size(text::NOTE).color(look.dim)).rect);
         }
-        let same = SameNames::of(self.people.iter().map(SharePerson::shown));
+        let same = SameNames::of_people(self.people.iter().map(|p| (p.shown(), p.username.as_str())));
         let mut first_new = true;
         for i in has {
             let p = self.people[i].clone();

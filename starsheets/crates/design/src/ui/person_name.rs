@@ -21,23 +21,22 @@ pub struct PersonName<'a> {
     pub gone: bool,
 }
 
-impl<'a> PersonName<'a> {
-    /// A line of Settings > People: the username always stands behind the name. Stub.
-    pub fn listed(name: &'a str, username: &'a str) -> Self {
-        PersonName { name, username, ..Default::default() }
-    }
-}
-
 /// How the room of one line is shared: `(name, tag)` widths from the full width of the name and of
-/// the "(username)" and the gap between. Stub.
+/// the "(username)" and the gap between. Both whole when they fit; otherwise the username gets the
+/// room a short name leaves, but at least two fifths, so a long name does not squeeze it to nothing
+/// and two long usernames are not cut at the same place.
 pub(crate) fn share_room(name_w: f32, tag_w: f32, gap: f32, room: f32) -> (f32, f32) {
-    let tag = tag_w.min(room * 0.45);
-    let _ = (name_w, gap);
-    (room - tag - gap, tag)
+    let avail = (room - gap).max(0.0);
+    if name_w + tag_w <= avail {
+        return (name_w, tag_w);
+    }
+    let tag = tag_w.min((avail - name_w).max(avail * 0.4));
+    (avail - tag, tag)
 }
 
 /// Draws the name on one line, at most `room` wide: a long name is cut with "\u{2026}" (the whole
-/// name then shows on hover too), the username behind it keeps its place.
+/// name then shows on hover too) and then the username stands behind it, so two long names that
+/// differ only after the cut are still told apart.
 pub fn person_name(ui: &mut Ui, look: &Look, p: PersonName<'_>, room: f32) -> Response {
     let shown = if p.name.trim().is_empty() { p.username } else { p.name.trim() };
     let words = if p.you { format!("{shown} (you)") } else { shown.to_string() };
@@ -46,10 +45,17 @@ pub fn person_name(ui: &mut Ui, look: &Look, p: PersonName<'_>, room: f32) -> Re
     if p.gone {
         name = name.strikethrough();
     }
-    let cut = |ui: &Ui, t: RichText, w: f32| WidgetText::from(t).into_galley(ui, Some(TextWrapMode::Truncate), w.max(0.0), TextStyle::Body);
-    let tag = (p.tag && shown != p.username).then(|| cut(ui, style(&format!("({})", p.username), look.dim), room * 0.45));
+    let galley = |ui: &Ui, t: RichText, mode, w: f32| WidgetText::from(t).into_galley(ui, Some(mode), w.max(0.0), TextStyle::Body);
+    let whole = galley(ui, name.clone(), TextWrapMode::Extend, f32::INFINITY).size().x;
+    let tag_text = style(&format!("({})", p.username), look.dim);
+    let (name, tag) = if shown != p.username && (p.tag || whole > room) {
+        let tag_whole = galley(ui, tag_text.clone(), TextWrapMode::Extend, f32::INFINITY).size().x;
+        let (nw, tw) = share_room(whole, tag_whole, space::XS, room);
+        (galley(ui, name, TextWrapMode::Truncate, nw + 0.01), Some(galley(ui, tag_text, TextWrapMode::Truncate, tw + 0.01)))
+    } else {
+        (galley(ui, name, TextWrapMode::Truncate, room), None)
+    };
     let tag_w = tag.as_ref().map_or(0.0, |g| g.size().x + space::XS);
-    let name = cut(ui, name, room - tag_w);
     let elided = name.elided;
     let size = vec2(name.size().x + tag_w, name.size().y);
     let r = ui

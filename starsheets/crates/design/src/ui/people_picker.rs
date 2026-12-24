@@ -209,7 +209,7 @@ impl PeoplePicker {
             });
             ui.add_space(space::S);
             let order = self.order();
-            let same = crate::people::SameNames::of(self.people.iter().map(PickPerson::shown));
+            let same = crate::people::SameNames::of_people(self.people.iter().map(|p| (p.shown(), p.username.as_str())));
             let mut toggle = None;
             let mut options = Vec::new();
             let mut set = None;

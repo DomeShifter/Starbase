@@ -68,39 +68,48 @@ pub fn user_hint(username: &str) -> String {
     format!("user: {username}")
 }
 
-/// The display names that more than one person in a list has: only these need "(username)"
-/// behind them (James, 24 Dec 2026).
+/// The name as "the same name" compares it (James, 24 Dec 2026: the same person must never look
+/// like two, nor two like one): invisible characters and the zero-width joiner dropped, every run
+/// of white space (no-break space included) one space, trimmed, lower case.
+pub fn fold(name: &str) -> String {
+    let kept: String = name.chars().filter(|&c| !crate::settings::invisible(c) && c != '\u{200D}').collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Who needs "(username)" behind the name in a list: the display names that more than one person
+/// has, and a name that is somebody else's username (James, 24 Dec 2026).
 #[derive(Clone, Debug, Default)]
-pub struct SameNames(std::collections::HashSet<String>);
+pub struct SameNames {
+    /// Folded names that two people have.
+    twice: std::collections::HashSet<String>,
+    /// Folded usernames.
+    users: std::collections::HashSet<String>,
+}
 
 impl SameNames {
-    /// `names`: every person's shown name, one entry per person.
-    pub fn of<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut seen = std::collections::HashSet::new();
-        SameNames(names.into_iter().map(|n| n.trim().to_lowercase()).filter(|n| !seen.insert(n.clone())).collect())
-    }
-
-    /// Like [`SameNames::of`], from every person's `(name, username)`: a name that is somebody
-    /// else's username counts as taken too.
+    /// `people`: everybody in the list as `(shown name, username)`, one entry per person.
     pub fn of_people<'a>(people: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
-        Self::of(people.into_iter().map(|p| p.0))
+        let (mut seen, mut twice, mut users) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
+        for (name, username) in people {
+            let n = fold(name);
+            if !seen.insert(n.clone()) {
+                twice.insert(n);
+            }
+            users.insert(fold(username));
+        }
+        SameNames { twice, users }
     }
 
-    /// Whether `username` stands beside `name`: somebody else has the same name, or `query` (what
-    /// is typed in the list's search) found the person by username only. Never when the name is
-    /// empty: the username is then shown as the name.
+    /// Whether `username` stands beside `name`: somebody else has the same name or has it as their
+    /// username, or `query` (what is typed in the list's search) found the person by username only.
+    /// Never when the name is empty: the username is then shown as the name.
     pub fn username_shown(&self, name: &str, username: &str, query: &str) -> bool {
-        let (n, q) = (name.trim().to_lowercase(), query.trim().to_lowercase());
+        let (n, q) = (fold(name), fold(query));
         if n.is_empty() {
             return false;
         }
-        self.0.contains(&n) || (!q.is_empty() && !n.contains(&q) && username.to_lowercase().contains(&q))
+        self.twice.contains(&n) || (self.users.contains(&n) && fold(username) != n) || (!q.is_empty() && !n.contains(&q) && fold(username).contains(&q))
     }
-}
-
-/// The name as "the same name" compares it: stub.
-pub fn fold(name: &str) -> String {
-    name.trim().to_lowercase()
 }
 
 /// The first letter or digit of a name, upper case ("?" when there is none).
@@ -140,7 +149,7 @@ mod tests {
 
     #[test]
     fn username_only_for_a_shared_name_or_a_username_search() {
-        let same = SameNames::of(["James", "james ", "Claude", "Ann"]);
+        let same = SameNames::of_people([("James", "james"), ("james ", "james2"), ("Claude", "claude"), ("Ann", "zed9")]);
         assert!(same.username_shown("James", "james", "") && same.username_shown("james", "james2", ""));
         assert!(!same.username_shown("Claude", "claude", "") && !same.username_shown("Claude", "claude", "clau"));
         assert!(same.username_shown("Ann", "zed9", "zed"), "found by username: say so");

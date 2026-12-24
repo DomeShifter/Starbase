@@ -177,7 +177,7 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
     mem.open = false;
     if let Some((at, query)) = typed.filter(|_| !picked && !escape && !rows.is_empty() && (r.has_focus() || on_list)) {
         mem.pick = mem.pick.min(rows.len() - 1);
-        let same = crate::people::SameNames::of(view.people.iter().map(|p| p.name.as_str()));
+        let same = crate::people::SameNames::of_people(view.people.iter().map(|p| (p.name.as_str(), p.username.as_str())));
         let views: Vec<SuggestRow> = rows
             .iter()
             .map(|p| SuggestRow {
