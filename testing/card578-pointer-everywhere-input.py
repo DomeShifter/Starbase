@@ -4,7 +4,7 @@ marked with the mouse, copied with Ctrl+C and read back by pasting them into a b
   starbase-browser-kit run JOB testing/card578-pointer-everywhere-input.py     (SBK_BROWSER=firefox for the other browser)
   --only codes,details,people,share,error,viewer,board,apps   runs only those parts
 Exit 3 = INVALID: the script could not look, which is neither a pass nor a fault in the product."""
-import base64, hashlib, hmac, json, os, re, struct, sys, time
+import base64, hashlib, hmac, json, os, re, socket, struct, sys, time
 from starbase_browser import session, _login
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 ONLY = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else []
@@ -102,6 +102,14 @@ class P:
                 before = c; x += step[0]
             y += step[1]
         s.shot("words-" + re.sub(r"\W+", "-", what)); return got
+
+
+def plain_http(s):
+    """The same server by this machine's own address: a browser takes localhost for a secure page, and there copying
+    goes another way than on the plain http people use."""
+    k = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); k.connect(("192.0.2.1", 9)); own = k.getsockname()[0]; k.close()
+    s.base = f"http://{own}:{s.base.rsplit(':', 1)[1]}"; _login(s.ctx, s.base, s.user, s.password); s.goto("/?app=drive&test")
+    if s.page.evaluate("window.isSecureContext"): invalid("this must run on plain http")
 
 
 def middle(p, half, top=90, bottom=60):
@@ -225,8 +233,7 @@ def viewer(s, id, who, password):
 with session(headless=True) as s:
     part = lambda n: not ONLY or n in ONLY
     p, rq, made = P(s, s.page), s.ctx.request, {}
-    if not s.page.evaluate("location.protocol === 'http:' && (location.hostname === 'localhost' || !window.isSecureContext)"): invalid("this must run on plain http")
-    print("secure page:", s.page.evaluate("window.isSecureContext"), flush=True)
+    plain_http(s)
     own = s.owner_ctx(); two = [f"c578a{STAMP}{BR[0]}", f"c578b{STAMP}{BR[0]}"]; password = "made-up-" + STAMP
     try:
         for u in two:
