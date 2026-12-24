@@ -384,10 +384,16 @@ pub(super) struct ItemOp {
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
 pub(super) const GONE_FOR_GOOD: &str = "That note was deleted for good.";
 
-/// Card 148 M1: a restore met a delete made in another tab since, and what was typed here is not saved
-/// (the tab's version is stale). It stays on screen to copy by hand; nothing claims it was kept.
-pub(super) const TYPED_NOT_SAVED: &str =
-    "This note was deleted again in another tab, so what you typed was not saved. Copy it somewhere safe, then reload the page.";
+/// Card 576: said after the server's words when such a note stays, because the person had typed in it.
+pub(super) const KEPT_HERE: &str = "The note is still here. If saving it fails, copy it before you reload the page.";
+
+/// Card 148 M1: a restore was refused (409) and what was typed here is not saved (the tab's version is stale).
+/// It stays on screen to copy by hand; nothing claims it was kept. No reason is given: the note was deleted
+/// again, or an earlier try did restore it and only its answer got lost (card 576).
+pub(super) const TYPED_NOT_SAVED: &str = "What you typed in this note was not saved. Copy it somewhere safe, then reload the page.";
+
+/// Card 576: a Bin op is held for "Try again" and something else that worked took its error away.
+pub(super) const HELD: &str = "Your last changes aren't saved yet.";
 
 /// The Bin fields the server owns on each note (mirrors the server's list).
 const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
@@ -599,7 +605,7 @@ pub(super) const FULL: &str = "This notebook is full. Your text is still here: m
 
 /// Card 545: the note that was open is gone (another tab, another person); what was typed is a new note.
 pub(super) const TYPED_IS_NEW: &str =
-    "That note was deleted meanwhile. What you typed is in a new note that isn't saved yet: copy it before you reload the page.";
+    "That note was deleted meanwhile. What you typed is in a new note. If saving it fails, copy it before you reload the page.";
 
 /// What the confirm dialog is asking about.
 #[derive(Clone, Debug, PartialEq)]
@@ -683,6 +689,13 @@ impl Notes {
             return None;
         }
         self.pending_open.take()
+    }
+
+    /// The save-problem bar's words. While something waits for the person it never goes, whatever took the error
+    /// away since (card 576).
+    pub(super) fn problem(&self) -> Option<&str> {
+        let waits = if self.typed_lost { Some(TYPED_NOT_SAVED) } else { self.op_held.then_some(HELD) };
+        self.error.as_deref().or(waits)
     }
 
     /// Something unsent goes nowhere by itself: a save failed, or a Bin op is held for "Try again" (also when
@@ -792,6 +805,10 @@ impl Notes {
     pub(super) fn next_send(&mut self, retry: bool) -> (Option<ItemOp>, bool) {
         if retry {
             self.op_held = false;
+            // What failed is being tried again: an old error must not stop the save that follows the ops.
+            if !self.typed_lost {
+                self.error = None;
+            }
         }
         let op = self.next_op();
         // M1: never a save from the stale version once typed text met a delete from another tab ("Try again" too).
@@ -883,6 +900,27 @@ impl Notes {
         true
     }
 
+    /// Card 576: the server doesn't have the note of `op` (any more). It stays here if the person brought it back
+    /// after that (its Undo is the last thing still queued for it) or typed in it since the restore: as the Undo
+    /// left it, unsaved, so the next save carries it (or is refused as out of date, with the text on screen).
+    fn keep_undone(&mut self, op: &ItemOp) -> bool {
+        let Some(book) = &mut self.book else { return false };
+        let Some(note) = book.get(&op.note) else { return false };
+        let undone = match self.ops.iter().rfind(|o| o.note == op.note) {
+            Some(last) => last.what == "restore",
+            None => op.what == "restore" && self.restored_as.iter().any(|(id, was)| *id == op.note && *was != content(note)),
+        };
+        if undone {
+            book.restore(&op.note, &now());
+            if let Some(n) = book.notes.iter_mut().find(|n| n.id == op.note) {
+                n.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
+            }
+            self.ops.retain(|o| o.note != op.note);
+            self.dirty = true;
+        }
+        undone
+    }
+
     /// The server answered the first queued op.
     fn took_op(&mut self, status: u16, v: &serde_json::Value) {
         self.op_out = false;
@@ -896,7 +934,9 @@ impl Notes {
             return;
         }
         let op = self.ops.remove(0);
-        if op.what == "restore" && matches!(status, 200 | 404) {
+        let kept = status == 404 && op.what != "forget" && self.keep_undone(&op);
+        // A second Undo still queued needs what it restored.
+        if op.what == "restore" && matches!(status, 200 | 404) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
             self.restored_as.retain(|(n, _)| *n != op.note);
         }
         match status {
@@ -922,6 +962,9 @@ impl Notes {
                 }
             }
             404 if op.what == "forget" => {}
+            // A delete that had been undone: nothing to say.
+            404 if kept && op.what == "bin" => {}
+            404 if kept => self.said = Some(format!("{} {KEPT_HERE}", v["error"].as_str().unwrap_or(GONE_FOR_GOOD))),
             404 => {
                 // Forgotten on the server (another tab, or 30 days passed): it can't come back from here.
                 if let Some(book) = &mut self.book {
