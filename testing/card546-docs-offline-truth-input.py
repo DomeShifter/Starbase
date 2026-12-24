@@ -16,7 +16,7 @@ changes are kept.
   oldcopy  : a copy as versions before this one kept it. WANTED: offered, still there after a save, gone with Discard.
   dotted   : `NAME` opens a file `NAME.b` has a copy of. WANTED: nothing offered.
   noinfo   : `api/info` never answers. WANTED: kept all the same, and offered next time.
-  pictures (only when asked for): every bar in light and dark, 1200 and 1920 wide.
+  pictures, picturesdark (only when asked for): every bar, 1200 and 1920 wide.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import base64, io, json, os, re, secrets, socket, struct, sys, time, traceback, zipfile, zlib
 
@@ -373,15 +373,16 @@ def pictures(s, d, res):
     """Look at them: nothing here says that they are right."""
     a = word()
     pg = d.open()
-    sizes = [(theme, w) for theme in ("light", "dark") for w in (1200, 1920)]
+    theme = s.theme
 
     def shots(name):
-        for theme, w in sizes:
+        for w in (1200, 1920):
             pg.set_viewport_size({"width": w, "height": 800})
-            s.ensure_theme(theme == "dark")
             pg.wait_for_timeout(1500)
             s.shot(f"{name}-{theme}-{w}")
-            print(f"  {name} {theme} {w}:", d.bar() or d.asks(), flush=True)
+            words = d.bar() or d.asks()
+            print(f"  {name} {theme} {w}:", words, flush=True)
+            res[f"{name} {w}"] = bool(words)
 
     s.ctx.set_offline(True)
     d.goes_offline(a)
@@ -407,7 +408,9 @@ def pictures(s, d, res):
     d.close(pg)
     pg = d.open()
     shots("question")
-    res["taken"] = True
+
+
+picturesdark = pictures
 
 
 def over_http(base):
@@ -425,7 +428,7 @@ def main():
     for case in asked[0].split(",") if asked else CASES:
         res = {}
         try:
-            with Session(br, base=os.environ.get("SBK_BASE"), outdir=os.environ.get("SBK_SHOTS", "shots"), theme="light") as s:
+            with Session(br, base=os.environ.get("SBK_BASE"), outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark" if case == "picturesdark" else "light") as s:
                 with s.setup():
                     s.base = over_http(os.environ["SBK_BASE"])
                     d = Doc(s, case, size=1300 if case == "big" else 0)
