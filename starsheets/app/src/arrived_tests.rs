@@ -3,7 +3,7 @@
 
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::{Services, SheetApp};
@@ -25,6 +25,9 @@ struct Page {
     field: Option<String>,
     /// Another person's cell, painted as live.rs `draw` does.
     marker: Option<egui::Rect>,
+    /// Two of the cards and dialogs that are drawn over the bar.
+    notes: crate::notes::Notes,
+    find: crate::findreplace::FindReplace,
 }
 
 type Sheets = Harness<'static, Page>;
@@ -49,6 +52,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         arrived: Default::default(),
         field: None,
         marker: None,
+        notes: Default::default(),
+        find: Default::default(),
     };
     let mut h =
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
@@ -63,6 +68,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 }
                 crate::opencell::say(&mut p.app);
                 p.messages.ui(&mut p.app, &ctx);
+                p.find.keys(&p.app, &ctx);
                 p.input.before_grid(&ctx, focus);
                 p.app.ui(ui);
                 p.messages.wake(&p.app, &ctx);
@@ -70,6 +76,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 if let Some(at) = p.marker {
                     ctx.layer_painter(arrived::markers()).rect_filled(at, 0.0, MARKER);
                 }
+                p.notes.ui(&mut p.app, ui);
+                p.find.ui(&mut p.app, &ctx);
                 p.arrived.ui(&p.app, &ctx, None);
                 p.input.end_frame(&ctx);
             },
@@ -363,6 +371,118 @@ fn dragging_the_scroll_bar_leaves_the_open_cell_open() {
     assert_eq!(column(&h, 3), ["", "abcd", ""], "typing went on in the open cell");
 }
 
+// ---- cards and dialogs over the bar ----
+
+/// The text fields inside the cells' place, top to bottom: where they are and what they hold.
+fn fields(h: &Sheets) -> Vec<(egui::Rect, String)> {
+    let cells = h.state().app.grid.cells_rect.unwrap();
+    let mut all: Vec<_> = [egui::accesskit::Role::TextInput, egui::accesskit::Role::MultilineTextInput]
+        .into_iter()
+        .flat_map(|r| h.query_all_by_role(r).map(|n| (n.rect(), n.accesskit_node().value().unwrap_or_default().to_string())).collect::<Vec<_>>())
+        .filter(|(r, _)| cells.contains(r.center()))
+        .collect();
+    all.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+    all
+}
+
+/// A cell with a comment of four lines, selected: its card shows, over the bar if `with` one.
+fn with_comment(at: &str, with: bool) -> (Sheets, egui::Rect) {
+    let mut h = page();
+    put(&mut h, at, "kept");
+    select(&mut h, at);
+    let text = "Is this the figure from the March report, or the one Anna sent last week? The two differ by a few hundred and I would like \
+                to know which one we show to the board on Friday. If it is the old one, please say where it comes from.";
+    h.state_mut().app.run("review.newComment", json!({"cell": at, "text": text, "author": "Ben"})).unwrap();
+    if with {
+        arrives(&h, LATE);
+    }
+    h.run_steps(4);
+    let reply = fields(&h).last().expect("the card has a Reply field").0;
+    if with {
+        assert!(spot(&h, "arrived").unwrap().contains(reply.center()), "{at}: control, Reply {reply:?} is over the bar");
+    }
+    (h, reply)
+}
+
+#[test]
+fn a_reply_in_a_comment_card_over_the_bar_stays_in_the_card() {
+    for (at, with) in [("E12", true), ("E13", true), ("E14", true), ("E13", false)] {
+        let (mut h, reply) = with_comment(at, with);
+        click(&mut h, reply.center());
+        h.run_steps(2);
+        type_text(&mut h, "thanks");
+        h.run_steps(2);
+        assert_eq!(h.state().app.editor.as_ref().map(|e| e.text.clone()), None, "{at}, bar {with}: no cell was opened");
+        assert_eq!(fields(&h).last().map(|f| f.1.as_str()), Some("thanks"), "{at}, bar {with}: it is in the Reply field");
+        assert_eq!((cell(&h, at).as_str(), waiting(&h)), ("kept", with as u64), "{at}");
+    }
+}
+
+#[test]
+fn both_fields_of_a_dialog_over_the_bar_can_be_typed_in() {
+    for with in [true, false] {
+        let mut h = page_sized(1200.0, 600.0);
+        select(&mut h, "E14");
+        if with {
+            arrives(&h, LATE);
+        }
+        h.run_steps(3);
+        push(&mut h, Key::H, Modifiers::COMMAND);
+        h.run_steps(3);
+        type_text(&mut h, "old");
+        let second = fields(&h)[1].0.center();
+        if with {
+            assert!(spot(&h, "arrived").unwrap().contains(second), "control, the second field {second:?} is over the bar");
+        }
+        click(&mut h, second);
+        h.run_steps(2);
+        type_text(&mut h, "new");
+        h.run_steps(2);
+        let held: Vec<String> = fields(&h).into_iter().map(|f| f.1).collect();
+        assert_eq!(held, ["old", "new"], "bar {with}");
+    }
+}
+
+/// The button goes down at `from` and comes up at `to`.
+fn drag(h: &mut Sheets, from: egui::Pos2, to: egui::Pos2) {
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(from), button(from, true)]);
+    h.step();
+    for i in 1..=5 {
+        h.input_mut().events.push(Event::PointerMoved(from + (to - from) * (i as f32 / 5.0)));
+        h.step();
+    }
+    h.input_mut().events.push(button(to, false));
+    h.run_steps(3);
+}
+
+/// Pressed on one and let go on the other: the keyboard goes by where the button went down.
+#[test]
+fn a_drag_between_a_card_and_the_bar() {
+    let (mut h, reply) = with_comment("E13", true);
+    let bar = spot(&h, "arrived").unwrap();
+    let on_bar = egui::pos2(bar.left() + 6.0, bar.center().y);
+    assert!(!reply.expand(20.0).contains(on_bar), "control: beside the card, {bar:?} {reply:?}");
+    drag(&mut h, reply.center(), on_bar);
+    type_text(&mut h, "thanks");
+    h.run_steps(2);
+    assert_eq!(fields(&h).last().map(|f| f.1.as_str()), Some("thanks"), "from the field to the bar: the field has it");
+    assert!(h.state().app.editor.is_none());
+
+    // And the other way: a field in the side panel has the keyboard, and keeps it.
+    let (mut h, _) = with_comment("E13", true);
+    h.state_mut().field = Some(String::new());
+    h.run_steps(3);
+    let field = h.get_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).find(|r| r.left() >= 1000.0 && r.top() > 100.0);
+    click(&mut h, field.expect("the field in the side panel").center());
+    h.run_steps(2);
+    let (bar, card) = (spot(&h, "arrived").unwrap(), fields(&h).last().map(|f| f.0));
+    let to = card.map_or(bar.center_top() - vec2(0.0, 40.0), |r| r.center());
+    drag(&mut h, egui::pos2(bar.left() + 6.0, bar.center().y), to);
+    type_text(&mut h, "ab");
+    assert_eq!(h.state().field.as_deref(), Some("ab"), "from the bar to the card: nothing was clicked");
+}
+
 // ---- the boxes that stay ----
 
 #[test]
@@ -556,6 +676,28 @@ fn the_bar_is_painted_over_other_peoples_cells() {
     let text = at("the bar", &|s| words(s, LATE));
     assert!(sheet < marker, "the marker {marker} is over the sheet {sheet}");
     assert!(marker < text, "the bar {text} is over the marker {marker}");
+}
+
+/// Smart Fill's grey preview, each value in its own cell: over the sheet, and under the bar.
+#[test]
+fn the_bar_is_painted_over_the_smart_fill_preview() {
+    let mut h = page();
+    for (i, name) in ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Edsger Dijkstra", "Mary Shelley"].into_iter().enumerate() {
+        put(&mut h, &format!("A{}", i + 1), name);
+    }
+    put(&mut h, "B1", "Ada");
+    put(&mut h, "B2", "Alan");
+    select(&mut h, "B3");
+    arrives(&h, LATE);
+    h.run_steps(3);
+    let at = |what: &str, text: &str| {
+        let words = |s: &egui::Shape| matches!(s, egui::Shape::Text(x) if x.galley.job.text == text);
+        h.output().shapes.iter().position(|c| find(&c.shape, &words)).unwrap_or_else(|| panic!("{what} is painted"))
+    };
+    // The first one painted: the card names it too, over everything.
+    let (sheet, preview, bar) = (at("the sheet", "Mary Shelley"), at("the preview", "Mary"), at("the bar", LATE));
+    assert!(sheet < preview, "the preview {preview} is over the sheet {sheet}");
+    assert!(preview < bar, "the bar {bar} is over the preview {preview}");
 }
 
 #[test]
