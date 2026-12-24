@@ -11,6 +11,18 @@
 //!
 //! - The save must name the version it was made from (`If-Match`) and that must still be the
 //!   server's, else 409: comments are matched by id, which only holds for the same version.
+//! - Never answered "saved" in silence for what was left out (cards 482 and 495). A change to somebody
+//!   else's comment and nothing to keep: 403, and the page keeps it, unsaved. Else 200, with `"left_out"`
+//!   when something was: `{"text": true, "deleted": [], "changed": [], "resolved": []}`: whether the
+//!   document's text differed (it is never taken, and never refuses a comment), and the comments (by the
+//!   ids sent) whose deletion, change or resolving was not taken. `"no_place"`: the new comments (by the
+//!   ids sent) that were kept but whose place in the text could not be told.
+//! - `X-Docs-Mode` says how the page was open: `edit` (it may hold text or formatting its person
+//!   typed as an editor) is refused before anything is read. A page from before the header doesn't send
+//!   it, and doesn't read `"left_out"`: when its text or objects differ from the server's, 403 (a date
+//!   Docs brought up to today doesn't count). What can't be told there, and is lost unsaid: blank paragraphs,
+//!   spaces, formatting, one picture or symbol put in another's stead, notes, headers and text boxes. In
+//!   `comment` mode only other text is named, so pictures, blank paragraphs and spaces are not either.
 //! - What is sent may be at most 4 times the server's file plus 1 MB.
 //! - The file is read and rebuilt outside the server's store lock (a big document doesn't hold
 //!   up everyone else's files); the version is checked again under the lock before writing.
@@ -41,6 +53,7 @@ use axum::body::{Body, Bytes};
 use axum::http::Response;
 use serde_json::{Value, json};
 
+use crate::docx_comments::LeftOut;
 use crate::sharing::Role;
 use crate::{Shared, auth, error, send_json, sharing, spaces, store};
 
@@ -49,6 +62,9 @@ const COALESCE_SECS: u64 = 600;
 
 /// Commenter saves rebuilt at the same time, at most.
 const AT_ONCE: usize = 2;
+
+/// The answer to a page that doesn't say how it was open and sent more than comments.
+const OLD_PAGE: &str = "This page is from before an update, or you can only comment now. Copy what you typed, then load the page again.";
 
 /// One rebuild under way (see [`AT_ONCE`]); done when dropped.
 struct Turn<'a>(&'a AtomicUsize);
@@ -108,6 +124,7 @@ pub(crate) async fn put(
     file: String,
     if_match: Option<String>,
     ids: Option<String>,
+    mode: Option<String>,
     body: Bytes,
 ) -> Option<Response<Body>> {
     if !app.auth {
@@ -115,6 +132,7 @@ pub(crate) async fn put(
     }
     let me = me?;
     let (me2, file2) = (me.clone(), file.clone());
+    let old_page = mode.is_none();
     let first = crate::blocking(app, move |a| {
         let role = sharing::file_role(&a.store, a.auth, Some(&me2), &file2);
         if role != Role::Comment {
@@ -123,6 +141,9 @@ pub(crate) async fn put(
         let Some(path) = sharing::Access::path_for(&a.store, a.auth, Some(&me2), &file2) else { return First::Answer(error(404, "no such file")) };
         if !path.to_lowercase().ends_with(".docx") {
             return First::Answer(error(403, "You can only view that."));
+        }
+        if mode.is_some_and(|m| m != "comment") {
+            return First::Answer(error(403, "You can only comment on this document now, so changes to it can't be saved."));
         }
         let fpath = a.store.full(&path);
         let Ok(version) = a.store.version_of(&fpath) else { return First::Answer(error(404, "no such file")) };
@@ -162,11 +183,19 @@ pub(crate) async fn put(
     };
     let who =
         crate::docx_comments::Me { initials: initials(&name), name, date: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(), own, alias };
-    let merged = crate::lockstat::spawn_blocking(move || crate::docx_comments::merge(&old, &body, &who)).await;
+    let merged = crate::lockstat::spawn_blocking(move || {
+        let (text, any) = crate::docx_comments::other_text(&old, &body);
+        if old_page && any {
+            return Err(OLD_PAGE.to_string());
+        }
+        let merged = crate::docx_comments::merge(&old, &body, &who).map_err(|why| format!("Only your comments can be saved ({why})."))?;
+        Ok((merged, text))
+    })
+    .await;
     drop(turn);
-    let merged = match merged {
+    let (merged, text) = match merged {
         Ok(Ok(m)) => m,
-        Ok(Err(why)) => return Some(error(403, &format!("Only your comments can be saved ({why})."))),
+        Ok(Err(why)) => return Some(error(403, &why)),
         Err(_) => return Some(error(500, "server error")),
     };
     let r = crate::blocking(app, move |a| {
@@ -181,9 +210,19 @@ pub(crate) async fn put(
         if now_version != version {
             return send_json(&json!({"error": "changed elsewhere", "name": name}), 409);
         }
+        let answer = |version: String, left: LeftOut, more: [(&str, Value); 2]| {
+            let mut answer = json!({"version": version, "name": name, "folder": folder});
+            if text || left != LeftOut::default() {
+                answer["left_out"] = json!({"text": text, "deleted": left.deleted, "changed": left.changed, "resolved": left.resolved});
+            }
+            for (what, list) in more.into_iter().filter(|(_, list)| *list != json!({}) && *list != json!([])) {
+                answer[what] = list;
+            }
+            send_json(&answer, 200)
+        };
         let Some(merged) = merged else {
             // No comment changes: nothing written.
-            return send_json(&json!({"version": now_version, "name": name, "folder": folder}), 200);
+            return answer(now_version, LeftOut::default(), [("ids", json!({})), ("no_place", json!([]))]);
         };
         let log = log_path(a);
         let mut all = a.store.load_json(&log);
@@ -211,11 +250,7 @@ pub(crate) async fn put(
         all.insert("owned".into(), Value::Object(owned));
         let _ = a.store.save_json(&log, &Value::Object(all));
         let _ = spaces::note_changed(&a.store, &file, &me.username);
-        if !merged.ids.is_empty() {
-            let ids: serde_json::Map<String, Value> = merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect();
-            return send_json(&json!({"version": version, "name": name, "folder": folder, "ids": ids}), 200);
-        }
-        send_json(&json!({"version": version, "name": name, "folder": folder}), 200)
+        answer(version, merged.left_out, [("ids", json!(merged.ids)), ("no_place", json!(merged.no_place))])
     })
     .await;
     Some(r.unwrap_or_else(|| error(500, "server error")))

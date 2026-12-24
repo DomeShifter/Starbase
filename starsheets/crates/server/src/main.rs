@@ -24,6 +24,8 @@ mod activity;
 #[cfg(test)]
 mod activity_tests;
 #[cfg(test)]
+mod address_tests;
+#[cfg(test)]
 mod api_listing_tests;
 #[cfg(test)]
 mod as_it_came_tests;
@@ -72,6 +74,14 @@ mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
 mod driveview;
+#[cfg(test)]
+mod failed_read_drive_tests;
+#[cfg(test)]
+mod failed_read_moves_tests;
+#[cfg(test)]
+mod failed_read_names_tests;
+#[cfg(test)]
+mod failed_read_tests;
 mod findpath;
 #[cfg(test)]
 mod folder_leak_tests;
@@ -375,6 +385,7 @@ pub(crate) async fn slow<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stat
 fn session_reply(app: &App, user: &auth::User, secure: bool) -> Response<Body> {
     match auth::new_session(&app.store, &user.username) {
         Ok(t) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": user.json() }), secure),
+        Err(e) if store::failed_reads::is_not_saved(&e) => error(503, store::failed_reads::NOT_SAVED),
         Err(_) => error(500, "storage error"),
     }
 }
@@ -1141,6 +1152,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             p[1].clone(),
             headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string),
             headers.get("x-comment-ids").and_then(|v| v.to_str().ok()).map(str::to_string),
+            headers.get("x-docs-mode").map(|v| v.to_str().unwrap_or("?").to_string()),
             body.clone(),
         )
         .await

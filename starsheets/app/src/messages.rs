@@ -6,6 +6,9 @@ use gridcraft_ui_egui::SheetApp;
 
 use crate::house;
 
+/// Title of the box with what was typed in a cell that lost its place (card 528).
+pub const NOT_ENTERED: &str = "Not entered";
+
 #[derive(Default)]
 pub struct Messages {
     showing: Option<(String, String)>,
@@ -64,6 +67,10 @@ pub fn plain_error(text: &str) -> String {
 
 /// Sheets' words for the messages people meet most.
 fn reword(title: &str, text: &str) -> (String, String) {
+    // Our own words around what the person typed: that is shown as it was typed.
+    if title == NOT_ENTERED {
+        return (title.into(), text.into());
+    }
     // Menu Paste with nothing StarSheets knows of (after a reload, or copied in another app).
     if text.trim_end_matches('.') == "Nothing to paste" {
         return ("Copying and pasting in this browser".into(), crate::editmenu::PASTE_NOTE.into());
