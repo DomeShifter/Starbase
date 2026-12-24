@@ -184,7 +184,7 @@ fn font_size(h: &mut Harness<'static, Win>) -> Value {
 #[test]
 fn typing_in_the_font_size_box_sets_the_size() {
     let mut h = window(1400.0);
-    assert_eq!(font_size(&mut h), json!(11.0));
+    assert_eq!(font_size(&mut h), json!(12.0));
     h.get(By::new().label("Font size")).focus();
     steps(&mut h, 3);
     assert!(h.query(By::new().label("14")).is_some(), "the size list opens under the box");
@@ -376,13 +376,13 @@ fn format_text_size_and_capitalisation() {
     menu(&mut h, &["Format", "Text", "Capitalisation", "Title Case"]);
     assert!(body_text(&mut h).contains("Hello World"), "{}", body_text(&mut h));
     menu(&mut h, &["Format", "Text", "Size", "Increase font size"]);
-    assert_eq!(font_size(&mut h), json!(12.0));
+    assert_eq!(font_size(&mut h), json!(13.0));
     // Docs' keys: one point at a time.
     keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Period);
-    assert_eq!(font_size(&mut h), json!(13.0));
+    assert_eq!(font_size(&mut h), json!(14.0));
     keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Comma);
     keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Comma);
-    assert_eq!(font_size(&mut h), json!(11.0));
+    assert_eq!(font_size(&mut h), json!(12.0));
 }
 
 #[test]
@@ -2524,4 +2524,49 @@ fn the_page_scrolls_to_the_chosen_match() {
     steps(&mut h, 6);
     assert_eq!(current(&h), 0);
     assert!(h.state().app.canvas.scroll_offset.y < down - 500.0, "clicking its row scrolled back up");
+}
+
+/// Card 567: Normal text is 12 in a new blank document; documents that already exist (and files
+/// from Word) keep their own size; a person's saved default styles keep a size they chose and
+/// otherwise follow the new 12.
+#[test]
+fn card_567_normal_text_is_12_in_new_documents_only() {
+    let default_size = |d: &wordcraft_doc::Document| d.styles.default_chr.size;
+    // New: Docs' look, with and without my default styles.
+    let mut fresh = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut fresh);
+    assert_eq!(default_size(&fresh), Some(12.0), "a new blank document");
+    // A file saved at 11 reads back at 11.
+    let mut old = wordcraft_engine::blank_document(&Default::default());
+    std::sync::Arc::make_mut(&mut old.styles).default_chr.size = Some(11.0);
+    let bytes = wordcraft_engine::io::save_bytes("old.docx", &old).unwrap();
+    let back = wordcraft_engine::io::open_bytes("old.docx", &bytes).unwrap();
+    assert_eq!(default_size(&back), Some(11.0), "an existing document keeps 11");
+    // Saved default styles from before (Normal has no size of its own): the new document is 12.
+    let mut mine = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_look(&mut mine);
+    let ours = |d: &wordcraft_doc::Document, normal: Option<f64>| {
+        let mut v: Vec<_> = d.styles.styles.iter().filter(|s| starbase_design::settings::DOCS_STYLES.contains(&s.id.as_str())).cloned().collect();
+        for s in &mut v {
+            if s.id == "Normal" {
+                s.chr.size = normal;
+            }
+        }
+        serde_json::to_string(&v).unwrap()
+    };
+    crate::shell::store::set("stardocs.myStyles", &ours(&mine, None));
+    let mut a = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut a);
+    assert_eq!(default_size(&a), Some(12.0), "saved styles without a Normal size follow the default");
+    assert_eq!(a.styles.get("Normal").and_then(|s| s.chr.size), None);
+    // A size somebody chose on purpose for Normal text stays.
+    crate::shell::store::set("stardocs.myStyles", &ours(&mine, Some(14.0)));
+    let mut b = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut b);
+    assert_eq!(b.styles.get("Normal").and_then(|s| s.chr.size), Some(14.0), "a chosen size stays");
+    crate::shell::store::set("stardocs.myStyles", "[]");
+    // Reset styles in a new document leaves Normal text at 12.
+    let mut h = window(1400.0);
+    menu(&mut h, &["Format", "Paragraph styles", "Options", "Reset styles"]);
+    assert_eq!(font_size(&mut h), json!(12.0));
 }
