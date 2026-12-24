@@ -201,6 +201,7 @@ async fn a_failed_switching_on_says_so_and_the_next_try_works() {
     sql("ALTER TABLE folders_away RENAME TO folders");
     assert_eq!(g.status, 503, "{}", g.json);
     assert!(g.json["error"].is_string() && !w.svc().covers(&w.top()));
+    assert!(!w.svc().first_look(&w.top()), "no scan was asked for: nothing is being read");
     assert_eq!(names(&until_quiet(&w, &w.url("", "&sub=1"), "dora").await).len(), 2);
 }
 
@@ -268,6 +269,14 @@ async fn nobody_else_learns_anything_of_a_drive() {
     let after = get(&w.app, "/api/photos/status", Some("ada"), &[]).await.json;
     assert_eq!(after["pictures"], before["pictures"], "the owner's totals don't move with a drive");
     assert_eq!(after["last_rescan"]["files"], json!(1), "bob's one picture, not the drive's: {after}");
+    // Nor do the pictures still to be read: one of the drive's is not counted, bob's own is.
+    for (which, pending) in [("path LIKE '+%'", 0), ("path = 'bob/Pics/own.jpg'", 1)] {
+        let set = |state: u8, only: &str| w.svc().db().conn().execute(&format!("UPDATE photos SET state = {state} WHERE {only}"), []).unwrap();
+        assert!(set(0, which) >= 1, "control: {which}");
+        let said = w.svc().status()["pictures"].clone();
+        set(1, which);
+        assert_eq!((&said["pending"], &said["hidden"]), (&json!(pending), &json!(0)), "{which}: {said}");
+    }
 
     // Its members see it only in the drive itself.
     for who in ["bob", "dora", "cem"] {

@@ -64,10 +64,13 @@ fn open_drive(s: &FakeServer, d: &mut Driver) {
     d.frames(3);
 }
 
+/// `secs` go by on the page's own clock (egui's, moved by each frame; `Driver::at_time` moves only
+/// the retrying store's).
 fn pause(d: &mut Driver, secs: f64) {
-    let t = d.now() + secs;
-    d.at_time(t);
-    d.frames(3);
+    let until = d.h.ctx.input(|i| i.time) + secs;
+    while d.h.ctx.input(|i| i.time) < until {
+        d.frames(1);
+    }
 }
 
 /// M1: the drive's row opens the drive, not My files; a folder inside it too.

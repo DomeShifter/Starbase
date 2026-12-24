@@ -971,7 +971,10 @@ impl Photos {
     /// its pictures stay out of every library.
     pub(super) fn open_drive(&self, top: &str) -> Result<(), String> {
         self.scans.lock().unwrap_or_else(|e| e.into_inner()).first.insert(top.to_string());
-        self.enable(top, index::SHARE_ON)
+        self.enable(top, index::SHARE_ON).inspect_err(|_| {
+            // No scan was asked for, so none would take the mark away.
+            self.scans.lock().unwrap_or_else(|e| e.into_inner()).first.remove(top);
+        })
     }
 
     /// Whether the drive `top` is still being looked through for the first time.
