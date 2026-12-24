@@ -150,7 +150,7 @@ impl Home {
                 #[cfg(target_arch = "wasm32")]
                 {
                     let (folder, key) = match item {
-                        Item::Folder(p) => (true, p.clone()),
+                        Item::Folder(p) => (true, p.to_string()),
                         Item::File(id) => (false, id.clone()),
                     };
                     crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &name);
@@ -200,7 +200,8 @@ impl Home {
         let share = self.share_of(&item, access.as_ref());
         let may = self.may_share_item(&item);
         let key = match &item {
-            Item::File(k) | Item::Folder(k) => k.clone(),
+            Item::File(k) => k.clone(),
+            Item::Folder(k) => k.to_string(),
         };
         let mut open = true;
         let mut act: Option<ShareAct> = None;

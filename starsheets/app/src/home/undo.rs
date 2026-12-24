@@ -120,7 +120,7 @@ pub(super) fn rotate_body(left: bool) -> Vec<u8> {
 }
 
 /// `&id=…` for a folder's undo, when the server gave its id.
-fn id_q(id: &str) -> String {
+pub(super) fn id_q(id: &str) -> String {
     if id.is_empty() { String::new() } else { format!("&id={}", enc(id)) }
 }
 
@@ -317,7 +317,7 @@ impl Home {
         // list of who loses access come first (card 303 D8); unreadable = Undo does nothing.
         if let Some((drive, froms)) = self.undo_into_drive(&action) {
             let to = format!("+{drive}");
-            return self.ask_drive(ctx, vec![Item::Folder(froms[0].clone())], Vec::new(), &to, drive, froms, Some(action));
+            return self.ask_drive(ctx, vec![Item::Folder(froms[0].as_str().into())], Vec::new(), &to, drive, froms, Some(action));
         }
         self.run_undo(ctx, action)
     }

@@ -4605,11 +4605,19 @@ impl Store {
             // Card 187: no walk per request, so the new folder gets its id now (write-through).
             let mut ids = self.load_folders();
             // A held id at that path is not this new folder's (card 177 r3): it gets its own.
-            if !ids.iter().any(|(id, p)| *p == made && !self.held('d', id)) {
-                ids.insert(random_hex(8), made.clone());
-                self.save_folders(&ids)?;
-            }
-            return Ok(Reply::Json(json!({"path": made}), 201));
+            let known = ids.iter().find(|(id, p)| **p == made && !self.held('d', id)).map(|(id, _)| id.clone());
+            let id = match known {
+                Some(id) => id,
+                None => {
+                    let id = random_hex(8);
+                    ids.insert(id.clone(), made.clone());
+                    self.save_folders(&ids)?;
+                    id
+                }
+            };
+            // Card 535: its id, as the file list gives it (only with accounts), so what is done
+            // to it next names this very folder.
+            return Ok(Reply::Json(if self.spaces { json!({"path": made, "id": id}) } else { json!({"path": made}) }, 201));
         }
         let path = rel(qs(q, "path"))?;
         if path.is_empty() {
