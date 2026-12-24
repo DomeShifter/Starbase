@@ -1,8 +1,9 @@
 """Card 578 in a real browser, on plain http: an arrow over the controls of every app, and words that are meant to
 be copied (backup codes, a file's details, people's names, what went wrong, a card somebody may only look at) are
-marked with the mouse, copied with Ctrl+C and read back by pasting them into a box.
+marked with the mouse, copied with Ctrl+C and read back by pasting them into a box. Ctrl+X on a comment's words in
+Slides copies them and leaves the chosen shape where it is.
   starbase-browser-kit run JOB testing/card578-pointer-everywhere-input.py     (SBK_BROWSER=firefox for the other browser)
-  --only codes,details,people,share,error,viewer,board,apps   runs only those parts
+  --only codes,details,people,share,error,viewer,board,slides,apps   runs only those parts
 Exit 3 = INVALID: the script could not look, which is neither a pass nor a fault in the product."""
 import base64, hashlib, hmac, json, os, re, socket, struct, sys, time
 from starbase_browser import session, _login
@@ -73,8 +74,17 @@ class P:
             c = s.cur(x, y); n += 1; texts += c == "text"
             if c == "pointer" or (c == "text" and not FIELD.search(k)): wrong.append((k, c))
         s.shot(name); return n, wrong, texts
-    def copied(s, at, marker):
-        """Marks the line of words at `at` (a triple click), presses Ctrl+C and reads the clipboard by pasting it into a
+    def mark(s, at, to=None):
+        if to: s.pg.mouse.move(*at); s.pg.mouse.down(); s.pg.mouse.move(*to, steps=8); s.zz(.2); s.pg.mouse.up()
+        else: s.pg.mouse.click(*at, click_count=3)
+        s.zz(.4)
+    def run(s, id, **params):
+        """Runs a command of the open app through the test hook."""
+        h = s.pg.evaluate(HOOKS); r = json.loads(s.pg.evaluate(f"([id, p]) => {h}.wait({h}.run(id, p))", [id, params]))
+        if "err" in r: invalid(f"{id}: {r['err']}")
+        s.zz(.5); return r["ok"]
+    def copied(s, at, marker, key="c", to=None):
+        """Marks the line of words at `at` (a triple click, or a drag to `to`), presses Ctrl+C (or `key`) and reads the clipboard by pasting it into a
         plain box in a tab of its own. The box puts `marker` there first: an old copy can't pass for a new one."""
         box = getattr(s, "box", None)
         if box is None:
@@ -83,7 +93,7 @@ class P:
         put(marker); box.keyboard.press("Control+a"); box.keyboard.press("Control+c")
         put(""); box.keyboard.press("Control+v"); seen = box.input_value("#t")
         if seen != marker: invalid(f"the clipboard can't be read in this browser: {seen!r}")
-        s.pg.bring_to_front(); s.zz(.2); s.pg.mouse.click(*at, click_count=3); s.zz(.4); s.pg.keyboard.press("Control+c"); s.zz(.5)
+        s.pg.bring_to_front(); s.zz(.2); s.mark(at, to); s.pg.keyboard.press("Control+" + key); s.zz(.5)
         put(""); box.keyboard.press("Control+v"); got = box.input_value("#t"); s.pg.bring_to_front(); s.zz(.2)
         return "" if got == marker else got
     def words(s, box, fits, what, step=(26, 8)):
@@ -147,7 +157,7 @@ def codes(s, p):
     got = p.copied(row, f"marker-{STAMP}-code") if row else ""
     off = s.page.evaluate("c => fetch('/api/me/2fa/off', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({code: c})}).then(r => r.status)", cap["codes"][-1])
     if off != 200: invalid(f"two-step could not be turned off again: {off}")
-    want("a backup code is really copied", bool(got.strip()) and any(got.strip() in c or c in got for c in cap["codes"]), repr(got[:12]))
+    want("a whole backup code is really copied", got.strip() in cap["codes"], repr(got[:12]))
 
 
 def details(s, p):
@@ -221,6 +231,34 @@ def board(s, p, id):
     want(f"open board: arrow at {pts} points under the top bar", not odd, {c: (len(v), v[:6]) for c, v in odd.items()})
 
 
+def slides(p, id):
+    """A shape chosen on the slide and a comment's words marked beside it: Ctrl+X copies the words and the shape stays.
+    With nothing marked, before and after, it cuts the shape."""
+    words = "Is this the newest picture?"; k = p.pg.keyboard
+    p.open(f"/slides/?file={id}&test"); p.run("comment.add", text=words); p.run("view.pane", pane="comments"); p.zz(1)
+    w, h = p.pg.evaluate("[innerWidth,innerHeight]"); shapes = lambda: p.state().get("shapeCount")
+    x = w - 200; line = next((y for y in range(110, h - 60, 4) if p.cur(x, y) == "text"), None)
+    p.shot("slides")
+    if line is None: invalid("the comment's words are not in the pane, see the picture slides")
+    line += 5; left = x
+    while p.quick(left - 6, line) == "text": left -= 6
+    def chosen(why):
+        """Puts a new shape on the slide, which is then the chosen one: how many there are."""
+        p.run("insert.textBox", rect=[60, 380, 400, 60], text="Precious"); n = shapes()
+        sel = p.run("document.inspect")["selection"]
+        if not sel.get("shapes"): invalid(f"{why}: no shape is chosen: {sel}")
+        return n
+    p.pg.mouse.click(x, h - 120); p.zz(.4)  # the empty part of the pane: the page has the keys
+    n = chosen("nothing marked"); k.press("Control+x"); p.zz(.8); want("Slides, nothing marked: Ctrl+X cuts the shape", shapes() == n - 1, (n, shapes()))
+    n = chosen("words marked"); got = p.copied((left + 1, line), f"marker-{STAMP}-cut", key="x", to=(w - 20, line)); p.shot("slides-marked")
+    sel = p.run("document.inspect")["selection"]
+    if not sel.get("shapes") and shapes() == n: invalid(f"marking the words let the shape go: {sel}")
+    want("Slides, a comment's words marked: Ctrl+X leaves the shape", shapes() == n, (n, shapes()))
+    want("Slides, a comment's words marked: the clipboard holds them", got.strip() == words, repr(got))
+    p.run("view.pane", pane="comments", toggle=True); k.press("Control+x"); p.zz(.8)
+    want("Slides, the comments closed with their words marked: Ctrl+X cuts the shape", shapes() == n - 1, (n, shapes()))
+
+
 def viewer(s, id, who, password):
     """A Kanban card somebody may only look at: its title."""
     r = s.ctx.request.post(f"{s.base}/api/files/{id}/sharing", headers=J, data=json.dumps({"people": {who: "view"}}))
@@ -256,6 +294,7 @@ with session(headless=True) as s:
         if part("board") or part("viewer"): board(s, p, made["board"])
         if part("viewer"): viewer(s, made["board"], two[0], password)
         if part("details"): details(s, p)
+        if part("slides"): slides(p, made["slides"])
         if part("share"): share(s, p, two)
         if part("error"): error(s, p)
         if part("people"): people(s, two)

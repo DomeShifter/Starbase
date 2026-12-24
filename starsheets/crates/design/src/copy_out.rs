@@ -124,7 +124,7 @@ pub fn begin(ctx: &Context, events: &mut Vec<egui::Event>) {
 
 /// Makes a Cut a Copy. The key press the browser sends with it goes: Docs cuts by the key when no Cut came along.
 /// Shift+Delete is a cut only when the browser says so; alone it stays what the app makes of it.
-fn copy_not_cut(events: &mut Vec<egui::Event>) {
+pub(crate) fn copy_not_cut(events: &mut Vec<egui::Event>) {
     use egui::{Event, Key};
     let cut = events.contains(&Event::Cut);
     events.retain(|e| match e {
