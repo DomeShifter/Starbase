@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 
 use super::albums::{Seen, seen};
 use super::faces::{self, Face, Who};
-use super::routes::{photo_json, tag};
+use super::routes::tag;
 use super::service;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 
@@ -482,7 +482,7 @@ fn open(a: &App, me: Option<auth::User>, id: &str, lists: bool) -> Answer {
     if lists {
         // The old whole answer, until the app pages with `people/ID/faces` and `/photos`.
         out["faces"] = mine.iter().filter_map(|f| face_json(f, &vis)).collect();
-        out["photos"] = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
+        out["photos"] = json!(super::people_page::listed(a, &me, &rows));
     }
     Ok(out)
 }
