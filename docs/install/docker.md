@@ -151,9 +151,13 @@ last 7 days, 4 weeks and 12 months.
      ghcr.io/domeshifter/starbase:latest
    ```
 
-   With Compose: remove the `#` in front of the `/backups` line in `compose.yml`, then
+   With Compose: make the folder and give it to user 1000 (the first two commands above), remove the
+   `#` in front of the `/backups` line in `compose.yml` and put your folder there, then
    `docker compose up -d`.
-2. **As the owner:** avatar › Backups…, check the folder (`/backups` is filled in), pick the hour
+
+   Don't skip this step: without a mounted folder the backups are written inside the container, and they
+   are gone after the next update.
+2. **As the owner:** avatar › Settings… › Backups, check the folder (`/backups` is filled in), pick the hour
    and press **Set up backups**. The first backup starts straight away (within a minute); after
    that it runs daily at the hour you chose.
 3. **Keep the recovery key** (Show recovery key › Copy or Download) somewhere other than this
@@ -248,13 +252,16 @@ accounts, passwords and files come back.
 3. Start Starbase with the same `docker run` as in the Quick start (same `/backups` folder). The
    log says `Sign-in is on (N accounts)`; sign in with your old username and password.
 4. The backup settings and recovery key are not part of the backup, so set backups up again:
-   avatar › Backups…, same folder, tick **That folder has backups from before: use my recovery
+   avatar › Settings… › Backups, same folder, tick **That folder has backups from before: use my recovery
    key**, type the key, **Set up backups**. New backups join the old ones.
 
 (Don't set up a fresh owner on an empty server and use Restore in the app for this: accounts and
 shared drives don't come back that way.)
 
 ## Updating
+
+Coming from 0.4.0 or older: first close every open spreadsheet and wait until it says Saved. From 0.5.0
+on, Starbase saves open spreadsheets itself when it is stopped.
 
 ```sh
 docker pull ghcr.io/domeshifter/starbase:latest
@@ -267,11 +274,22 @@ With Compose: `docker compose pull && docker compose up -d`.
 
 To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` instead of `latest`.
 
+To go back to an earlier version, make a backup first (**Back up now** in Settings › Backups), then do the same
+steps with the older tag. Going back from 0.5.0 to 0.4.0 keeps accounts, files, sharing and backups.
+
 ## From outside your home
 
 Put it behind your reverse proxy with HTTPS (browsers only allow full clipboard use on secure
-pages) and set `STARBASE_PUBLIC_URL=https://office.example.com`. The proxy must pass WebSockets
-through for live editing. Settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
+pages) and set:
+
+- `STARBASE_PUBLIC_URL=https://office.example.com`: the address people use from outside. From then on Starbase
+  answers only to that name and to IP addresses.
+- `STARBASE_ALLOWED_HOSTS=nas,nas.lan`: the other names you use for it at home, if any.
+- `STARBASE_TRUSTED_PROXY=172.17.0.1`: your proxy's address as Starbase sees it (a range such as `172.16.0.0/12`
+  works too). Then the limit on sign-in tries counts each visitor on their own.
+
+The proxy must pass the `Host` name and WebSockets (live editing) through. Caddy does both by itself; nginx needs
+`proxy_set_header Host $host;` and the usual `Upgrade` and `Connection` headers. More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
 
 ## Other settings
 

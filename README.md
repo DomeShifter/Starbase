@@ -88,7 +88,8 @@ file, or the server restarts.
 - **Backups:** one Save button, and a restore of everyone's files leaves out shared drives you are not in.
 
 The full list is in the [0.5.0 release notes](https://github.com/DomeShifter/Starbase/releases/tag/v0.5.0).
-Coming from 0.4.0? Pull the new image and start it with the same command: no settings to change
+Coming from 0.4.0? Close every open spreadsheet first and wait until it says Saved (from 0.5.0 on, Starbase does
+that itself). Then pull the new image and start it with the same command: no settings to change
 ([Updating](docs/install/docker.md#updating)).
 
 ### Standout features

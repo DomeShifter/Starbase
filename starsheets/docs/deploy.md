@@ -19,7 +19,7 @@ without them):
 
 | Setting | What it does |
 |---|---|
-| `STARBASE_PUBLIC_URL` | The address people use, e.g. `https://sheets.example.com`. Requests whose `Origin` is this address are accepted even when a proxy changes the `Host` header, and the server then only answers to this name, IP addresses, `localhost` and `STARBASE_ALLOWED_HOSTS` (against DNS rebinding) |
+| `STARBASE_PUBLIC_URL` | The address people use, e.g. `https://sheets.example.com`. Requests whose `Origin` is this address are accepted, and the server then only answers to this name, IP addresses, `localhost` and `STARBASE_ALLOWED_HOSTS` (against DNS rebinding) |
 | `STARBASE_ALLOWED_HOSTS` | More names the server answers to (comma-separated). Setting it also turns the name check on |
 | `STARBASE_TRUSTED_PROXY` | Addresses (or ranges like `172.16.0.0/12`) of your reverse proxy. Only from these are `X-Forwarded-For` (who is asking, for the limits on sign-in tries), `X-Forwarded-Proto` (HTTPS: the sign-in cookie is then marked Secure) and `X-Forwarded-Host` believed |
 | `STARBASE_SECURE_COOKIE=1` | Always mark the sign-in cookie Secure (only for servers used through HTTPS only) |
@@ -28,7 +28,8 @@ What the server does by itself: a request that changes something (and the live-e
 connection) must come from a page of this server: when the browser says where it came from
 (`Origin`), that must match the address it was sent to (or `STARBASE_PUBLIC_URL`), so other
 web sites can't act for a signed-in person. A proxy should pass the original `Host` header on
-(nginx: `proxy_set_header Host $host;`) or you set `STARBASE_PUBLIC_URL`. Sign-in, sign-up and
+(nginx: `proxy_set_header Host $host;`); with `STARBASE_PUBLIC_URL` set, a request under another name is
+refused (error 421). Sign-in, sign-up and
 setup-code tries are limited per address and per username; nothing is read from a request
 before its sender is known to be signed in, apart from small account requests (1 MB at most).
 
@@ -44,7 +45,7 @@ to `/data/.starsheets-root` and **restarts itself**, so run the container with a
 mount a bigger folder as `/data`.
 
 **Backups.** Mount a second disk or share as `/backups` (for example
-`- /mnt/usb-disk/starbase-backups:/backups` in compose), then the owner chooses avatar › Backups…
+`- /mnt/usb-disk/starbase-backups:/backups` in compose), then the owner chooses avatar › Settings… › Backups
 and sets it up. Once a day, at the hour chosen, the server copies every file, version, bin and
 account there, encrypted with a recovery key. It keeps the last 7 days, 4 weeks and 12 months.
 The settings and the key are kept in `/data/.starsheets-backup.json`. **Keep a copy of the key

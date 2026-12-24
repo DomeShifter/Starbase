@@ -7,7 +7,7 @@ services:
       - "8080:8080"
     volumes:
       - ./spreadsheets:/data
-      # Backups (avatar › Backups…): best on another disk or share than the files themselves.
+      # Backups (avatar › Settings… › Backups): best on another disk or share than the files themselves.
       # - /mnt/backup-disk/starbase:/backups
     environment:
       # The first visit makes the owner's account with a setup code. By default a random one is
