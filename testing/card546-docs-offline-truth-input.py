@@ -16,7 +16,7 @@ changes are kept.
   oldcopy  : a copy as versions before this one kept it. WANTED: offered, still there after a save, gone with Discard.
   dotted   : `NAME` opens a file `NAME.b` has a copy of. WANTED: nothing offered.
   noinfo   : `api/info` never answers. WANTED: kept all the same, and offered next time.
-  pictures : every bar in light and dark, 1200 and 1920 wide.
+  pictures (only when asked for): every bar in light and dark, 1200 and 1920 wide.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import base64, io, json, os, re, secrets, socket, struct, sys, time, traceback, zipfile, zlib
 
@@ -24,7 +24,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["big", "full", "closing", "tabs", "question", "hang", "sentelsewhere", "oldcopy", "dotted", "noinfo", "pictures"]
+CASES = ["big", "full", "closing", "tabs", "question", "hang", "sentelsewhere", "oldcopy", "dotted", "noinfo"]  # pictures: only when asked for
 J = {"content-type": "application/json"}
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
