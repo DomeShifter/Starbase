@@ -21,6 +21,14 @@ pub struct PersonName<'a> {
     pub gone: bool,
 }
 
+impl<'a> PersonName<'a> {
+    /// A line of Settings > People: the username always stands behind the name, because that list
+    /// is where a sign-in name is looked up (James, 24 Dec 2026).
+    pub fn listed(name: &'a str, username: &'a str) -> Self {
+        PersonName { name, username, tag: true, ..Default::default() }
+    }
+}
+
 /// How the room of one line is shared: `(name, tag)` widths from the full width of the name and of
 /// the "(username)" and the gap between. Both whole when they fit; otherwise the username gets the
 /// room a short name leaves, but at least two fifths, so a long name does not squeeze it to nothing

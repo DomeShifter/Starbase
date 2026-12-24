@@ -3590,10 +3590,8 @@ impl Account {
         house::dialog(ctx, "starsheets_people", 460.0, "People", Some(&mut close), |ui| {
             house::note(ui, "Everyone with an account on this server. Each person sees only their own files and the ones shared with them.");
             house::gap(ui);
-            let same = starbase_design::people::SameNames::of(self.people.iter().map(|p| p.me.name.as_str()));
             for Person { me: p, link: linked, password, two_step } in self.people.clone() {
-                let tag = same.username_shown(&p.name, &p.username, "");
-                let who = starbase_design::ui::PersonName { name: &p.name, username: &p.username, tag, ..Default::default() };
+                let who = starbase_design::ui::PersonName::listed(&p.name, &p.username);
                 let picture = |ui: &mut Ui| {
                     crate::avatar::show(ui, &p.username, &p.name, &p.colour, 28.0);
                 };

@@ -108,7 +108,9 @@ impl SameNames {
         if n.is_empty() {
             return false;
         }
-        self.twice.contains(&n) || (self.users.contains(&n) && fold(username) != n) || (!q.is_empty() && !n.contains(&q) && fold(username).contains(&q))
+        self.twice.contains(&n)
+            || (self.users.contains(&n) && fold(username) != n)
+            || (!q.is_empty() && !n.contains(&q) && fold(username).contains(&q))
     }
 }
 
@@ -160,7 +162,13 @@ mod tests {
 
     #[test]
     fn names_that_only_look_the_same_are_the_same_name() {
-        for (a, b) in [("James", "James\u{200B}"), ("Ann Lee", "Ann  Lee"), ("Ann Lee", "Ann\u{00A0}Lee"), ("Ann Lee", " ANN\u{200E} lee "), ("Zoe", "Zo\u{2060}e")] {
+        for (a, b) in [
+            ("James", "James\u{200B}"),
+            ("Ann Lee", "Ann  Lee"),
+            ("Ann Lee", "Ann\u{00A0}Lee"),
+            ("Ann Lee", " ANN\u{200E} lee "),
+            ("Zoe", "Zo\u{2060}e"),
+        ] {
             assert_eq!(fold(a), fold(b), "{a:?} and {b:?}");
             let same = SameNames::of_people([(a, "u1"), (b, "u2")]);
             assert!(same.username_shown(a, "u1", "") && same.username_shown(b, "u2", ""), "{a:?} and {b:?} need their usernames");
