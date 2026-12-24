@@ -750,7 +750,7 @@ impl UploadBatch {
             for u in self.items.iter().filter(|u| matches!(u.status, Status::Failed(_))).take(FAILED_SHOWN) {
                 let Status::Failed(e) = &u.status else { continue };
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&u.name).size(house::NOTE).color(theme::text()));
+                    ui.add(starbase_design::ui::copyable(RichText::new(&u.name).size(house::NOTE).color(theme::text())));
                     ui.add(starbase_design::ui::copyable(RichText::new(format!("failed ({e})")).size(house::NOTE).color(house::ERROR)));
                     if ui.add(house::link("Retry")).clicked() {
                         retry = Some(u.id);
@@ -765,7 +765,7 @@ impl UploadBatch {
                 ui.add(starbase_design::ui::copyable(RichText::new(words).size(house::NOTE).color(house::ERROR)));
             }
             if self.drop_failed {
-                ui.label(RichText::new(DROP_FAILED).size(house::NOTE).color(house::ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(DROP_FAILED).size(house::NOTE).color(house::ERROR)));
             }
             if resumable > 0 {
                 let words = if resumable == 1 {

@@ -248,7 +248,7 @@ impl ShareDialog {
                 } else {
                     "Everyone who matches already has access".to_string()
                 };
-                ui.label(RichText::new(words).size(text::BODY).color(look.dim));
+                crate::ui::dim_sentence(ui, look, &words);
             } else if self.can_add() {
                 ui.label(
                     RichText::new(format!("Click or Enter adds the first as {}", self.kind.label(self.add_as))).size(text::NOTE).color(look.dim),
@@ -512,7 +512,7 @@ impl ShareDialog {
         // What Save will do sits on its own line above the buttons, wrapped, never cut.
         if !summary.is_empty() {
             let warn = crate::ui::access::warn_colours(look).1;
-            ui.add(egui::Label::new(RichText::new(&summary).size(text::NOTE).color(warn)).wrap());
+            ui.add(crate::ui::copyable(RichText::new(&summary).size(text::NOTE).color(warn)).wrap());
             ui.add_space(space::S);
         }
         if stacked {

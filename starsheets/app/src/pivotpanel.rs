@@ -304,7 +304,7 @@ impl PivotPanel {
                         self.calc_editor(app, ui, pivot);
                     } else {
                         ui.horizontal(|ui| {
-                            house::note(ui, &formula);
+                            ui.add(starbase_design::ui::copyable(RichText::new(&formula).size(house::NOTE).color(theme::text_dim())));
                             if ui.add(house::link("Edit")).clicked() {
                                 self.calc = Some((Some(field.clone()), field.clone(), formula.clone()));
                             }

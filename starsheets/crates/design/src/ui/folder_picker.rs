@@ -131,7 +131,7 @@ pub fn folder_picker(
             if let Some(err) = view.error {
                 ui.add_space(space::L);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(err).size(text::BODY).color(look.text));
+                    super::sentence(ui, look, err);
                     let again = ui.add(secondary_button(look, "Try again"));
                     out.targets.push(("picker:retry".into(), again.rect));
                     if again.clicked() {

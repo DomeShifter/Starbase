@@ -116,9 +116,9 @@ impl ConnectDialog {
             ui.add_space(8.0);
             match &self.stage {
                 Some(Stage::Address(why)) => {
-                    ui.label(
+                    ui.add(starbase_design::ui::copyable(
                         RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(palette().text_dim),
-                    );
+                    ));
                     ui.add_space(6.0);
                     let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text("https://files.example.org").desired_width(f32::INFINITY));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Server address"));
@@ -130,11 +130,11 @@ impl ConnectDialog {
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if self.address.trim().to_lowercase().starts_with("http://") {
                         ui.add_space(6.0);
-                        ui.label(
+                        ui.add(starbase_design::ui::copyable(
                             RichText::new("http:// isn't encrypted: it works only for a server on your own network, never one on the internet.")
                                 .size(13.0)
                                 .color(palette().text_dim),
-                        );
+                        ));
                     }
                     if let Some(why) = why {
                         ui.add_space(6.0);
@@ -153,7 +153,7 @@ impl ConnectDialog {
                     start = go && !self.address.trim().is_empty();
                 }
                 Some(Stage::Starting) => {
-                    ui.label(RichText::new("Asking the server…").size(14.0).color(palette().text_dim));
+                    ui.add(starbase_design::ui::copyable(RichText::new("Asking the server…").size(14.0).color(palette().text_dim)));
                     ui.add_space(10.0);
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -164,7 +164,7 @@ impl ConnectDialog {
                         None => "We opened your browser. Sign in there if it asks, type this code, and allow Starbase Docs.",
                         Some(_) => "Open this address in your browser, sign in if it asks, type this code, and allow Starbase Docs.",
                     };
-                    ui.label(RichText::new(text).size(14.0).color(palette().text_dim));
+                    ui.add(starbase_design::ui::copyable(RichText::new(text).size(14.0).color(palette().text_dim)));
                     ui.add_space(10.0);
                     ui.vertical_centered(|ui| {
                         ui.add(starbase_design::ui::copyable(RichText::new(code.as_str()).size(30.0).monospace().color(palette().text)))
@@ -181,11 +181,11 @@ impl ConnectDialog {
                     }
                 }
                 Some(Stage::Done(name)) => {
-                    ui.label(
+                    ui.add(starbase_design::ui::copyable(
                         RichText::new(format!("Connected as {name}. Documents from the server's Drive now open here."))
                             .size(14.0)
                             .color(palette().text_dim),
-                    );
+                    ));
                     ui.add_space(10.0);
                     if ui.add(Button::new(RichText::new("Done").color(Color32::WHITE)).fill(BLUE)).clicked() {
                         close = true;

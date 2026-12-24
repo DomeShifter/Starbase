@@ -1083,8 +1083,15 @@ pub fn caps(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).size(CAPS).strong().color(theme::text_dim()));
 }
 
-/// Body text.
+/// A sentence in a window: a message, an explanation, an error. Copyable without being marked
+/// (`ui::sentence`, card 578); words that only name something are [`plain_words`], [`label`] or [`note`].
 pub fn text(ui: &mut Ui, text: &str) {
+    ui.add(ui::copyable(RichText::new(text).size(BODY).color(theme::text())));
+}
+
+/// Words that name what stands beside them (a switch, a list), in the size of [`text`]: not copyable.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn plain_words(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(BODY).color(theme::text()));
 }
 

@@ -37,7 +37,7 @@ fn s578_the_rule_holds_in_the_dark_look_too() {
 }
 
 #[test]
-fn s578_what_went_wrong_can_be_copied_and_a_warning_shows_the_arrow() {
+fn s578_what_went_wrong_and_a_warning_can_be_copied() {
     use super::inline_message::{MessageTone, inline_message};
     let mut h = show(|ui| {
         inline_message(ui, &Look::LIGHT, MessageTone::Problem, "The disk is full");
@@ -45,10 +45,10 @@ fn s578_what_went_wrong_can_be_copied_and_a_warning_shows_the_arrow() {
         super::pages::error_page(ui, &Look::LIGHT, None, "Couldn't open this", "The server said 500", None);
     });
     assert_eq!(over(&mut h, "The disk is full"), CursorIcon::Text);
-    assert_eq!(over(&mut h, "Twelve pictures come off"), CursorIcon::Default);
+    assert_eq!(over(&mut h, "Twelve pictures come off"), CursorIcon::Text);
     assert_eq!(over(&mut h, "The server said 500"), CursorIcon::Text);
     assert!(
-        pointer_check(&mut h, Rect::EVERYTHING, &["The disk is full", "The server said 500", "Couldn't open this"])
+        pointer_check(&mut h, Rect::EVERYTHING, &["The disk is full", "Twelve pictures come off", "The server said 500", "Couldn't open this"])
             .contains(&"Try again".to_string())
     );
 }
@@ -62,4 +62,105 @@ fn s578_a_message_that_stays_can_be_copied() {
         assert_eq!(over(&mut h, "Couldn't save the file"), icon, "until {until}");
         assert!(pointer_check(&mut h, Rect::EVERYTHING, &["Couldn't save the file"]).contains(&"Undo".to_string()));
     }
+}
+
+/// Sentences can be copied without being marked; titles, labels and notes show the arrow.
+#[test]
+fn s578_sentences_can_be_copied_and_titles_labels_and_notes_not() {
+    let mut h = show(|ui| {
+        let look = &Look::LIGHT;
+        super::page_title(ui, look, "Backups");
+        super::section_title(ui, look, "Kept copies");
+        super::sentence(ui, look, "The disk is full, so nothing was saved.");
+        super::notice_strip(ui, look, None, "You can view this folder.");
+    });
+    for title in ["Backups", "Kept copies"] {
+        assert_eq!(over(&mut h, title), CursorIcon::Default, "{title}");
+    }
+    for words in ["The disk is full, so nothing was saved.", "You can view this folder."] {
+        assert_eq!(over(&mut h, words), CursorIcon::Text, "{words}");
+    }
+}
+
+#[test]
+fn s578_a_questions_sentence_can_be_copied_and_its_title_not() {
+    let mut h = show(|ui| {
+        super::confirm_dialog(ui.ctx(), &Look::LIGHT, "t", "Delete forever?", "Two files go for good.", "Delete");
+    });
+    assert_eq!(over(&mut h, "Two files go for good."), CursorIcon::Text);
+    assert_eq!(over(&mut h, "Delete forever?"), CursorIcon::Default);
+}
+
+fn mouse(h: &mut Harness<'_>, at: egui::Pos2, pressed: bool) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+}
+
+/// A click on words marks nothing; a drag or a double click does, and a click beside them ends it.
+#[test]
+fn s578_words_are_selected_after_a_drag_or_a_double_click_not_after_a_click() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = show(|ui| {
+        ui.add(copyable("ABC-123 and some more words"));
+    });
+    let r = h.get_by_label("ABC-123 and some more words").rect();
+    let on = |h: &Harness<'_>| super::words_selected(&h.ctx);
+    assert!(!on(&h));
+    mouse(&mut h, r.center(), true);
+    mouse(&mut h, r.center(), false);
+    assert!(!on(&h), "a click only points");
+    mouse(&mut h, r.center(), true);
+    mouse(&mut h, r.center(), false);
+    assert!(on(&h), "a double click marks a word");
+    mouse(&mut h, r.right_bottom() + vec2(100.0, 100.0), true);
+    mouse(&mut h, r.right_bottom() + vec2(100.0, 100.0), false);
+    h.run_steps(2);
+    assert!(!on(&h), "a click beside them ends it");
+    mouse(&mut h, r.left_center() + vec2(1.0, 0.0), true);
+    h.event(egui::Event::PointerMoved(r.center()));
+    h.run_steps(1);
+    mouse(&mut h, r.center(), false);
+    assert!(on(&h), "a drag marks them");
+}
+
+/// What an upload, a copy or a move says about itself, and each file it left out and why.
+#[test]
+fn s578_a_jobs_words_and_what_it_refused_can_be_copied() {
+    use super::job_bar::{JobBar, JobRow, job_bar_in};
+    let bar = JobBar {
+        title: "Moved 3 of 4".into(),
+        detail: Some("One could not be moved".into()),
+        rows: vec![JobRow { label: "Big to Games".into(), status: "Waiting to move".into(), action: Some("Cancel".into()) }],
+        refused: vec![("notes.txt".into(), "It is open elsewhere".into())],
+        ..Default::default()
+    };
+    let mut h = show(move |ui| drop(job_bar_in(ui, 480.0, &bar)));
+    for words in ["One could not be moved", "Big to Games", "Waiting to move", "notes.txt", "It is open elsewhere"] {
+        assert_eq!(over(&mut h, words), CursorIcon::Text, "{words}");
+    }
+    assert_eq!(over(&mut h, "Cancel"), CursorIcon::Default);
+}
+
+#[test]
+fn s578_why_the_folders_did_not_load_can_be_copied() {
+    use super::folder_picker::{PickView, folder_picker};
+    let mut search = String::new();
+    let mut h = show(move |ui| {
+        let view = PickView {
+            title: "Move",
+            now_in: "My files",
+            here: "My files",
+            can_back: false,
+            rows: &[],
+            loading: false,
+            main: "Move here",
+            main_on: false,
+            new_folder: false,
+            error: Some("The server said 500"),
+        };
+        folder_picker(ui.ctx(), &Look::LIGHT, &mut search, &view, &|_, _| None);
+    });
+    assert_eq!(over(&mut h, "The server said 500"), CursorIcon::Text);
+    assert_eq!(over(&mut h, "Try again"), CursorIcon::Default);
 }

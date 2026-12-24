@@ -568,7 +568,7 @@ fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, li
     if list && !st.can_restore {
         ui.add_space(space::S);
         // Full text colour: the dim grey failed 4.5:1 on the dark card.
-        let note = ui.label(egui::RichText::new(VIEWER_NOTE).size(text::BODY).color(look.text));
+        let note = super::sentence(ui, look, VIEWER_NOTE);
         out.target("history:viewer-note", note.rect);
     }
     ui.add_space(space::S);

@@ -1746,7 +1746,7 @@ impl Account {
         // Card #145: where this account's My files really is, by the data folder's own name (never a host path).
         let username = me().map(|m| m.username).unwrap_or_default();
         let stored = stored_line(location, &username);
-        let line = ui.label(RichText::new(&stored).small().color(theme::text_dim()));
+        let line = ui.add(starbase_design::ui::copyable(RichText::new(&stored).small().color(theme::text_dim())));
         house::target(ctx, "settings:storage:stored", line.rect);
         STORAGE_STORED.with(|s| *s.borrow_mut() = stored);
         house::gap(ui);

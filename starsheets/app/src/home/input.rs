@@ -107,7 +107,8 @@ impl Home {
         }
         // In Photo Mode the Photos grid handles Ctrl+C/X/V itself (photos.rs): not twice.
         if self.photo_folder().is_none() {
-            let (copy, cut, paste) = ctx.input_mut(clip_keys);
+            let words = starbase_design::ui::words_selected(ctx);
+            let (copy, cut, paste) = ctx.input_mut(|i| clip_keys(i, words));
             if (copy || cut) && !self.selected.is_empty() {
                 self.set_clipboard(ctx, self.selected.clone(), cut);
             }
@@ -152,8 +153,9 @@ impl Home {
 /// Read from the KEYS, not the browser's copy/paste events: Firefox fires no "paste" event on a page
 /// with nothing editable focused, and eframe sends none when the computer's clipboard holds no text,
 /// so a file copied inside Starbase never pasted (card #36). The browser's clipboard events for the
-/// same keys are dropped here, so nothing acts twice.
-pub(super) fn clip_keys(i: &mut egui::InputState) -> (bool, bool, bool) {
+/// same keys are dropped here, so nothing acts twice. Words selected in a window or a panel on top
+/// (`words`) come first: then Copy and Cut are theirs, and no file is copied or cut.
+pub(super) fn clip_keys(i: &mut egui::InputState, words: bool) -> (bool, bool, bool) {
     let mut out = (false, false, false);
     for e in &i.events {
         if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e
@@ -161,13 +163,17 @@ pub(super) fn clip_keys(i: &mut egui::InputState) -> (bool, bool, bool) {
             && !modifiers.alt
         {
             match key {
-                egui::Key::C => out.0 = true,
-                egui::Key::X => out.1 = true,
+                egui::Key::C => out.0 = !words,
+                egui::Key::X => out.1 = !words,
                 egui::Key::V => out.2 = true,
                 _ => {}
             }
         }
     }
-    i.events.retain(|e| !matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
+    i.events.retain(|e| match e {
+        egui::Event::Copy | egui::Event::Cut => words,
+        egui::Event::Paste(_) => false,
+        _ => true,
+    });
     out
 }

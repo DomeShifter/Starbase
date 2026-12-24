@@ -1247,7 +1247,7 @@ impl Kanban {
                     // A viewer sees the title as words with a "View only" badge beside it (frame r2-6).
                     ui.horizontal(|ui| {
                         ui.add_space(house::M);
-                        let title = ui.add(egui::Label::new(RichText::new(f.card.title.as_str()).size(house::TITLE).color(look.text)).truncate());
+                        let title = ui.add(starbase_design::ui::copyable(RichText::new(f.card.title.as_str()).size(house::TITLE).color(look.text)).truncate());
                         house::target(ui.ctx(), "kanban:card-title", title.rect);
                         let badge = blocks::icon_chip(ui, look, blocks::ChipIcon::None, "View only", blocks::ChipTone::Plain);
                         house::target(ui.ctx(), "kanban:view-only", badge.rect);

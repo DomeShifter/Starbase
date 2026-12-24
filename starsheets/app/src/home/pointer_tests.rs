@@ -28,7 +28,9 @@ fn world() -> Driver {
 fn s578_drive_shows_the_arrow_over_every_control() {
     let mut d = world();
     let seen = pointer_check(&mut d.h, Rect::EVERYTHING, &[]);
-    assert!(seen.len() > 10, "the side menu, the bar and the list: {seen:?}");
+    for name in ["My files", "Bin", "New"] {
+        assert!(seen.iter().any(|s| s == name), "{name} was looked at: {seen:?}");
+    }
 }
 
 #[test]
@@ -74,9 +76,9 @@ fn s578_a_previewed_files_words_can_be_copied() {
     }
 }
 
-/// Sheets: the arrow over its bars, tabs and buttons; its message window's words can be copied.
+/// Sheets: the arrow over its bars, tabs and buttons.
 #[test]
-fn s578_sheets_shows_the_arrow_and_its_message_can_be_copied() {
+fn s578_sheets_shows_the_arrow_over_its_controls() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
     let app = gridcraft_ui_egui::SheetApp::new(session, Default::default());
@@ -91,8 +93,153 @@ fn s578_sheets_shows_the_arrow_and_its_message_can_be_copied() {
     h.run_steps(4);
     let seen = pointer_check(&mut h, Rect::EVERYTHING, &[]);
     assert!(seen.len() > 10, "{seen:?}");
-    h.state_mut().message = Some(("Couldn't open".into(), "The file is damaged".into()));
+}
+
+/// The text this frame copied, if any.
+fn copied<S>(h: &Harness<'_, S>) -> Option<String> {
+    h.output().platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None })
+}
+
+/// Ctrl+C (or X), as the browser sends it: the key and its clipboard event in one frame. What it copied.
+fn press_copy<S>(h: &mut Harness<'_, S>, key: egui::Key) -> Option<String> {
+    let event = if key == egui::Key::X { egui::Event::Cut } else { egui::Event::Copy };
+    h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    h.event(event);
+    h.step();
+    copied(h)
+}
+
+fn click<S>(h: &mut Harness<'_, S>, at: egui::Pos2, times: usize) {
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    for _ in 0..times {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+    }
+}
+
+fn middle<S>(h: &Harness<'_, S>, words: &str) -> egui::Pos2 {
+    egui_kittest::kittest::Queryable::get_by_label(h, words).rect().center()
+}
+
+/// Drive and Photos: with a file selected and an error's words marked, Ctrl+C and Ctrl+X take the words
+/// and leave the files; after a mere click on the words, and without them, the files, as always.
+#[test]
+fn s578_ctrl_c_copies_marked_words_and_otherwise_the_files() {
+    const WORDS: &str = "The server said 500";
+    let mut d = world();
+    let file = Item::File("a1".into());
+    d.home_mut().error = Some(WORDS.into());
+    d.home_mut().selected = vec![file.clone()];
+    d.frames(3);
+    let at = middle(&d.h, WORDS);
+    for key in [egui::Key::C, egui::Key::X] {
+        d.home_mut().clipboard = None;
+        click(&mut d.h, at, 3);
+        d.home_mut().selected = vec![file.clone()];
+        assert_eq!(press_copy(&mut d.h, key).as_deref(), Some(WORDS), "{key:?}: the marked words are copied");
+        assert!(d.home().clipboard.is_none(), "{key:?}: the file behind them is not");
+        d.key(egui::Key::Escape);
+        d.frames(60);
+    }
+    d.home_mut().selected = vec![file.clone()];
+    d.frames(2);
+    assert_eq!(press_copy(&mut d.h, egui::Key::C), None);
+    assert_eq!(d.home().clipboard, Some((vec![file.clone()], false)), "nothing marked: the file is copied");
+    d.home_mut().clipboard = None;
+    click(&mut d.h, at, 1);
+    d.home_mut().selected = vec![file.clone()];
+    press_copy(&mut d.h, egui::Key::C);
+    assert_eq!(d.home().clipboard, Some((vec![file], false)), "a click on words marks nothing: the file is copied");
+}
+
+/// With the cursor in a text box Ctrl+C is the box's, whatever files are selected.
+#[test]
+fn s578_ctrl_c_in_a_text_box_copies_its_text_and_no_file() {
+    let mut d = world();
+    d.home_mut().selected = vec![Item::File("a1".into())];
+    d.h.event(egui::Event::Key { key: egui::Key::Slash, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    d.frames(2);
+    let search = d.h.query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::TextInput)).next().expect("Drive's search box").rect().center();
+    click(&mut d.h, search, 1);
+    d.type_text("zebra");
+    d.frames(2);
+    d.home_mut().selected = vec![Item::File("a1".into())];
+    d.h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    d.frames(1);
+    assert_eq!(press_copy(&mut d.h, egui::Key::C).as_deref(), Some("zebra"));
+    assert!(d.home().clipboard.is_none(), "no file is copied");
+}
+
+/// The same choice for Photos, which reads the keys through the same function.
+#[test]
+fn s578_the_copy_keys_leave_marked_words_alone() {
+    let ctx = egui::Context::default();
+    for words in [false, true] {
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        let events = vec![key(egui::Key::C), egui::Event::Copy, key(egui::Key::X), egui::Event::Cut, key(egui::Key::V), egui::Event::Paste("x".into())];
+        let mut got = None;
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            got = Some(ui.ctx().input_mut(|i| {
+                let keys = super::input::clip_keys(i, words);
+                (keys, i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)).count(), i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+            }));
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(got, Some(if words { ((false, false, true), 2, false) } else { ((true, true, true), 0, false) }), "words marked: {words}");
+    }
+}
+
+/// Sheets' own message window, as people see it (`Messages`, not the engine's box): its words can be
+/// marked and copied, its title and button show the arrow.
+#[test]
+fn s578_a_sheets_message_can_be_copied() {
+    const WORDS: &str = "The file is damaged";
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    let app = gridcraft_ui_egui::SheetApp::new(session, Default::default());
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
+        |ui, (app, messages, router): &mut (gridcraft_ui_egui::SheetApp, crate::messages::Messages, crate::input::Router)| {
+            // The order of web.rs: the message window, then the grid without the window's keys.
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            messages.ui(app, &ctx);
+            router.before_grid(&ctx, None);
+            app.ui(ui);
+            router.after_grid(&ctx);
+            router.end_frame(&ctx);
+        },
+        (app, crate::messages::Messages::default(), crate::input::Router::default()),
+    );
+    real_fonts(&h.ctx);
+    h.run_steps(4);
+    h.state_mut().0.message = Some(("Couldn't open".into(), WORDS.into()));
     h.run_steps(3);
-    assert_eq!(over(&mut h, "The file is damaged"), CursorIcon::Text);
+    assert!(h.state().0.message.is_none(), "Starbase's own window took the message");
+    assert_eq!(over(&mut h, WORDS), CursorIcon::Text);
     assert_eq!(over(&mut h, "Couldn't open"), CursorIcon::Default);
+    assert_eq!(over(&mut h, "Close"), CursorIcon::Default);
+    let at = middle(&h, WORDS);
+    click(&mut h, at, 3);
+    assert_eq!(press_copy(&mut h, egui::Key::C).as_deref(), Some(WORDS));
+}
+
+/// Words that name something in a window show the arrow, a sentence can be copied.
+#[test]
+fn s578_house_sentences_can_be_copied_and_labels_not() {
+    let mut h = Harness::builder().with_size(vec2(600.0, 300.0)).build_ui(|ui| {
+        crate::house::text(ui, "Your files were not saved.");
+        crate::house::plain_words(ui, "Backups on");
+        crate::house::note(ui, "The last 7 days.");
+        crate::house::label(ui, "Size", "");
+    });
+    real_fonts(&h.ctx);
+    h.run_steps(3);
+    assert_eq!(over(&mut h, "Your files were not saved."), CursorIcon::Text);
+    for words in ["Backups on", "The last 7 days.", "Size"] {
+        assert_eq!(over(&mut h, words), CursorIcon::Default, "{words}");
+    }
 }

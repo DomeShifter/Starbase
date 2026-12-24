@@ -127,7 +127,7 @@ impl Backups {
                         act.master = Some(!enabled);
                     }
                 });
-                house::text(ui, if enabled { "Backups on" } else { "Backups off" });
+                house::plain_words(ui, if enabled { "Backups on" } else { "Backups off" });
             });
             if !enabled {
                 house::note(ui, "Scheduled and manual backups are off.");
@@ -275,7 +275,7 @@ impl Backups {
                 ui.add_space(house::S);
                 if whose.len() > 1 {
                     ui.horizontal(|ui| {
-                        house::text(ui, "Whose files");
+                        house::plain_words(ui, "Whose files");
                         let labels: Vec<&str> = whose.iter().map(|(l, _)| l.as_str()).collect();
                         house::select(ui, "backup_whose", 260.0, &mut self.whose, &labels, &[0, labels.len() - 2]);
                     });

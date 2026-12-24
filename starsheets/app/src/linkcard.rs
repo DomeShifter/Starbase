@@ -378,7 +378,7 @@ impl LinkCard {
                             ui.multiply_opacity(fade);
                             if !p.title.is_empty() {
                                 ui.add_space(house::XS);
-                                let r = ui.add(egui::Label::new(RichText::new(&p.title).size(house::BODY).color(theme::text())).wrap());
+                                let r = ui.add(starbase_design::ui::copyable(RichText::new(&p.title).size(house::BODY).color(theme::text())).wrap());
                                 house::target(ui.ctx(), "linkcard:title", r.rect);
                             }
                             if let Some(tex) = &p.picture {
@@ -392,7 +392,7 @@ impl LinkCard {
                     }
                     if let LinkKind::Refused(why) = &kind {
                         ui.add_space(house::XS);
-                        ui.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::text_dim())).wrap());
+                        ui.add(starbase_design::ui::copyable(RichText::new(why).size(house::NOTE).color(theme::text_dim())).wrap());
                     }
                     ui.add_space(house::XS);
                     ui.horizontal(|ui| {

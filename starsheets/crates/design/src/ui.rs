@@ -53,6 +53,7 @@ pub mod new_button;
 pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
+mod marked_words;
 pub mod inline_message;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
 pub mod job_bar;
@@ -112,6 +113,7 @@ pub mod comment_thread;
 mod comment_thread_tests;
 pub mod version_history;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub use marked_words::words_selected;
 pub use info_card::{NoteCardOut, info_card, note_card};
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
@@ -225,10 +227,12 @@ pub const DIALOG_RADIUS: u8 = 12;
 /// Size of the icon at the start of a menu row or quiet button.
 pub const ICON_SIZE: f32 = 20.0;
 
-/// The pointer rule (James, 24 Dec 2026, card 578): plain words (titles, field names, explanations) show
-/// the arrow and cannot be selected. Every app calls this with its look; what is meant to be copied is
-/// marked with [`copyable`]. Costs one look at the style when it is already so.
+/// The pointer rule (James, 24 Dec 2026, card 578): titles, labels, notes, headings and buttons show the
+/// arrow and cannot be selected. Every app calls this with its look, at least once. Sentences (messages,
+/// explanations, errors) are drawn with [`sentence`] and can be copied, as can what is marked with
+/// [`copyable`]. Costs one look at the style when it is already so.
 pub fn arrow_over_words(ctx: &egui::Context) {
+    ctx.plugin_or_default::<marked_words::Marks>();
     if ctx.global_style().interaction.selectable_labels {
         ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
     }
@@ -238,6 +242,17 @@ pub fn arrow_over_words(ctx: &egui::Context) {
 /// text cursor and can be selected.
 pub fn copyable(words: impl Into<egui::WidgetText>) -> egui::Label {
     egui::Label::new(words).selectable(true)
+}
+
+/// A sentence in a window: a message, an explanation, an error. Copyable without being marked, so nobody
+/// has to remember it; a title, a label, a note or a heading has its own part and is not.
+pub fn sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
+    ui.add(copyable(RichText::new(words).size(text::BODY).color(look.text)))
+}
+
+/// [`sentence`] in the dim colour, under a dialog's title.
+fn dim_sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
+    ui.add(copyable(RichText::new(words).size(text::BODY).color(look.dim)))
 }
 
 /// The title of a page: one per page, top left, [`PAGE_TITLE`] size.
@@ -1218,7 +1233,7 @@ fn status_body(ui: &mut Ui, look: &Look, icon: Option<impl FnOnce(&mut Ui)>, hea
         }
         if !line.is_empty() {
             ui.add_space(space::XS);
-            ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+            dim_sentence(ui, look, line);
         }
         if buttons.is_empty() {
             return;
@@ -1548,7 +1563,7 @@ pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, wor
                 if let Some(img) = icon {
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
-                ui.add(egui::Label::new(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
             });
         })
         .response
@@ -1922,7 +1937,7 @@ fn question_dialog_parts(
         ui.set_width(width);
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
-        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        dim_sentence(ui, look, line);
         extra(ui);
         dialog_footer(ui, look, &[keep, action], true)
     });
@@ -1972,7 +1987,7 @@ pub fn confirm_dialog_with(
         ui.set_width(360.0);
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
-        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        dim_sentence(ui, look, line);
         extra(ui);
         let labels = ["Cancel", action];
         footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
