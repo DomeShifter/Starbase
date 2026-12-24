@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 
+use super::Home;
 use super::driver::{Driver, FakeServer, Reply, Req};
 use crate::store::Method;
 
@@ -163,4 +164,138 @@ fn kittest_card585_an_answer_that_never_comes_blocks_nothing() {
     s.answer_held("api/photos", |_| Reply::Json(200, listing(&["a.jpg"], 0, false)));
     d.frames(3);
     assert_eq!(d.home().photos.pics.len(), 1);
+}
+
+/// Photos for ada, who owns the server and is in the drive as `role`: her own two pictures in the
+/// library, three in the drive (two in its Trip folder), and bob's space, which she may open.
+fn owners_photos(role: &str, counts: Value) -> (std::rc::Rc<FakeServer>, Driver) {
+    let s = FakeServer::new();
+    let folders = json!(["ada", "bob", "bob/Pics", TOP, format!("{TOP}/Trip"), format!("{TOP}/Trip/Day 1")]);
+    let files = json!({
+        "files": [], "folders": folders, "folder_info": {}, "admin": true, "space": "ada",
+        "shared": {"roles": {}, "folders": [], "files": []}, "people": [], "moving": {}, "extra_folders": [],
+    });
+    s.on(Method::Get, "api/files", files);
+    s.on(Method::Get, "api/drives", json!({"drives": [{"id": &TOP[1..], "name": "Team", "role": role, "members": 3}], "notices": []}));
+    let list_role = if role == "viewer" { "view" } else { "edit" };
+    s.on_fn(Method::Get, "api/photos", move |r| {
+        if r.query("counts").is_some() {
+            return Reply::Json(200, counts.clone());
+        }
+        if drive_asked(r).is_some() {
+            let mut v = listing(&["a.jpg", "b.jpg"], 0, false);
+            v["role"] = json!(list_role);
+            return Reply::Json(200, v);
+        }
+        Reply::Json(200, json!({"enabled": true, "role": "owner", "photos": [], "waiting": 0}))
+    });
+    s.on_fn(Method::Get, "api/photos/thumb/*", |_| Reply::Hold);
+    let mut d = Driver::photos(&s);
+    d.frames(4);
+    (s, d)
+}
+
+/// `GET api/photos?counts=1` as the server says it.
+fn numbers(drives: Value) -> Value {
+    json!({"folders": {"ada": 2}, "favourites": 0, "total": 2, "gen": "1.1.1", "waiting": 0, "shared_folders": {}, "drive_folders": drives})
+}
+
+fn count_of(d: &Driver, row: &str) -> Option<u64> {
+    d.home().photos.ftree.node(row).unwrap_or_else(|| panic!("no row {row}")).count
+}
+
+/// The one row drawn as open.
+fn chosen(d: &Driver) -> Option<String> {
+    d.home().photos.ftree.selected.clone()
+}
+
+/// Opens a folder as a click on its row does.
+fn open_folder(d: &mut Driver, path: &str) {
+    let ctx = egui::Context::default();
+    d.home_mut().photo_nav.tree_open = true;
+    d.home_mut().photo_open_tree_folder(&ctx, path);
+    d.frames(4);
+}
+
+/// Card 585b: the drive's rows have their numbers, folders inside included; All photos and My files
+/// don't count them; the drive is one row, not another one under Everyone's files; and an account's
+/// row, whose pictures the library no longer holds (card 548), says no number, never 0.
+#[test]
+fn kittest_card585_a_drives_row_has_its_number() {
+    let trip = format!("{TOP}/Trip");
+    let (_s, d) = owners_photos("manager", numbers(json!({ TOP: 1, (trip.as_str()): 2 })));
+    assert_eq!((count_of(&d, &format!("d:{TOP}")), count_of(&d, &format!("d:{trip}"))), (Some(3), Some(2)));
+    assert_eq!(count_of(&d, "ada"), Some(2), "My files counts its own only");
+    assert_eq!(d.home().photos.counts.iter().flatten().map(|(_, n)| n).sum::<u64>(), 2, "All photos too");
+    let everyones: Vec<&str> = d.home().photos.ftree.nodes.iter().map(|n| n.id.as_str()).filter(|id| id.starts_with("e:")).collect();
+    assert_eq!(everyones, ["e:", "e:bob", "e:bob/Pics"], "no second row for the drive");
+    assert_eq!((count_of(&d, "e:bob"), count_of(&d, "e:")), (None, None));
+}
+
+/// A server that doesn't say (or hasn't yet): no number on the drive's row, never 0.
+#[test]
+fn kittest_card585_an_unknown_number_is_not_zero() {
+    let mut v = numbers(json!({}));
+    v.as_object_mut().unwrap().remove("drive_folders");
+    let (_s, d) = owners_photos("manager", v);
+    assert_eq!(count_of(&d, "ada"), Some(2), "control: the numbers are here");
+    assert_eq!(count_of(&d, &format!("d:{TOP}")), None);
+    let (_s, d) = owners_photos("manager", numbers(json!({})));
+    assert_eq!(count_of(&d, &format!("d:{TOP}")), Some(0), "known to be empty");
+}
+
+/// The open folder is the chosen row, in a drive and under Everyone's files too, and the choice
+/// moves along to the next folder and back to My files.
+#[test]
+fn kittest_card585_the_open_drive_is_the_chosen_row() {
+    let trip = format!("{TOP}/Trip");
+    let (_s, mut d) = owners_photos("manager", numbers(json!({ TOP: 1, (trip.as_str()): 2 })));
+    for (path, row) in [(TOP, format!("d:{TOP}")), (trip.as_str(), format!("d:{trip}")), ("bob/Pics", "e:bob/Pics".into()), ("ada", "ada".into())] {
+        open_folder(&mut d, path);
+        assert_eq!(chosen(&d), Some(row), "{path} is open");
+    }
+}
+
+/// "Include subfolders" works in a drive that has folders with pictures, and in somebody else's
+/// folder; in a drive's folder without any it stays off and says why.
+#[test]
+fn kittest_card585_include_subfolders_works_in_a_drive() {
+    let trip = format!("{TOP}/Trip");
+    let (_s, mut d) = owners_photos("manager", numbers(json!({ TOP: 1, (trip.as_str()): 2 })));
+    for (path, works) in [(TOP, true), (trip.as_str(), false), ("bob", true), ("bob/Pics", false)] {
+        open_folder(&mut d, path);
+        assert_eq!(d.home().head_shown["switch"]["enabled"], json!(works), "{path}: {}", d.home().head_shown);
+    }
+    open_folder(&mut d, TOP);
+    d.expect_text("3 pictures");
+}
+
+/// S3: somebody who can only view a drive is offered nothing the server would refuse: no Move to
+/// bin, Move, Share or turning, by the bar, the menu or a key. Looking and downloading stay. An
+/// Editor has them all, and so does the Viewer again in a folder of their own.
+#[test]
+fn kittest_card585_a_viewer_of_a_drive_is_offered_no_changes() {
+    for (role, may) in [("viewer", false), ("editor", true)] {
+        let (s, mut d) = owners_photos(role, numbers(json!({ TOP: 2 })));
+        open_folder(&mut d, TOP);
+        assert_eq!(d.home().photos.pics.len(), 2, "control");
+        select_all(&mut d);
+        let offered = d.home().head_shown["selection"].clone();
+        assert_eq!(offered["count"], json!(2), "{role}: {offered}");
+        for a in offered["actions"].as_array().expect("actions") {
+            let want = may || a["name"].as_str().is_some_and(|n| n.to_lowercase().contains("download"));
+            assert_eq!(a["enabled"], json!(want), "{role}: {a}");
+        }
+        d.key(egui::Key::Delete);
+        d.frames(3);
+        assert_eq!(d.home().photos.pics.len(), if may { 0 } else { 2 }, "{role}: Delete");
+        assert_eq!(!s.writes().is_empty(), may, "{role}: what was sent");
+    }
+}
+
+fn select_all(d: &mut Driver) {
+    let ctx = egui::Context::default();
+    let Home { photos, store, .. } = d.home_mut();
+    photos.act(&ctx, store, crate::home::photos::Act::SelectAll, Vec::new(), None);
+    d.frames(2);
 }

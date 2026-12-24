@@ -663,3 +663,6 @@ async fn openable_is_wider_than_library_only_by_shared_by_name_and_albums() {
     assert!(!w.paths_in(&ok(&w.app, "/api/photos?all=1", "bob").await["photos"]).contains("ada/Pics/u1.jpg"), "All photos leaves it out");
     let _ = std::fs::remove_dir_all(&w.root);
 }
+
+#[path = "own_library_tests.rs"]
+mod own_library;
