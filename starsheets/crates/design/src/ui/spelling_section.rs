@@ -1,0 +1,222 @@
+//! Card 574: the Spelling section of the ONE Settings window, drawn the same in Sheets and in Docs:
+//! spelling on or off, the language, and the person's own words (see, find, add, remove, import).
+//! It draws a [`SpellingView`] and gives back what was asked for ([`SpellingAct`]); each app keeps
+//! the words its own way and asks the server itself. Nothing here waits for Save.
+
+use super::{Look, secondary_button, text_button};
+use crate::current::{radius, size, space, text};
+use egui::{Align, Color32, CornerRadius, Layout, Rect, Response, RichText, Stroke, Ui, vec2};
+
+/// What the search box in Settings finds this section by.
+pub const SPELLING_WORDS: &[&str] = &["dictionary", "my words", "spelling", "spell check", "grammar", "language", "misspelt", "personal words"];
+
+/// A list longer than this gets a "Find a word" box.
+const FIND_FROM: usize = 8;
+const LIST_HEIGHT: f32 = 150.0;
+
+/// Where the words shown come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordsKept {
+    /// Asked for, no answer yet.
+    Loading,
+    Account,
+    ThisBrowser,
+    /// Not signed in: gone when the page closes.
+    ThisVisit,
+    /// The account's list could not be read: that is not an empty list, and nothing may change it.
+    Unread,
+}
+
+pub struct SpellingView<'a> {
+    pub on: bool,
+    pub grammar: bool,
+    /// American English (else British).
+    pub us: bool,
+    /// Sorted.
+    pub words: &'a [String],
+    pub kept: WordsKept,
+    /// What went wrong last, in words.
+    pub error: Option<&'a str>,
+    /// Trying again would do something ([`SpellingAct::TryAgain`]).
+    pub can_retry: bool,
+    /// A change is still on its way to the server: Undo waits, so the two can't arrive swapped.
+    pub busy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpellingAct {
+    Choices { on: bool, grammar: bool, us: bool },
+    Add(String),
+    Remove(String),
+    Import(String),
+    TryAgain,
+}
+
+/// What is typed in the section while the window is open.
+#[derive(Default)]
+pub struct SpellingForm {
+    new_word: String,
+    import: String,
+    find: String,
+    /// The word just removed: "Undo" puts it back.
+    removed: Option<String>,
+}
+
+/// The controls each app has its own look for.
+pub struct SpellingParts {
+    pub look: Look,
+    pub tick: fn(&mut Ui, &mut bool, &str) -> Response,
+    /// The language (0 British, 1 American).
+    pub language: fn(&mut Ui, &mut usize, &[&str]),
+    pub target: fn(&egui::Context, &str, Rect),
+}
+
+/// Fields and buttons of a form in a dialog: the house sizes and outlines (`active` outlines the
+/// field being typed in).
+pub fn form_style(ui: &mut Ui, look: &Look, active: Color32) {
+    let st = ui.style_mut();
+    st.spacing.item_spacing = vec2(space::S, space::S);
+    st.spacing.button_padding = vec2(space::M, space::S);
+    st.spacing.interact_size.y = size::FIELD_HEIGHT;
+    st.spacing.combo_height = 320.0;
+    for ts in [egui::TextStyle::Body, egui::TextStyle::Button] {
+        st.text_styles.insert(ts, egui::FontId::proportional(text::BODY));
+    }
+    let w = &mut st.visuals.widgets;
+    for (state, stroke) in [(&mut w.inactive, look.edge), (&mut w.hovered, look.text), (&mut w.active, active), (&mut w.open, active)] {
+        state.bg_fill = look.card;
+        state.weak_bg_fill = look.card;
+        state.bg_stroke = Stroke::new(1.0, stroke);
+        state.corner_radius = CornerRadius::same(radius::FIELD);
+        state.expansion = 0.0;
+    }
+    st.visuals.selection.stroke = Stroke::new(2.0, active);
+}
+
+fn field(value: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(value).font(egui::FontId::proportional(text::BODY)).align(egui::Align2::LEFT_CENTER).margin(vec2(space::S, space::XS))
+}
+
+/// Draws the section (call [`form_style`] first) and gives back what was asked for.
+pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingForm, view: &SpellingView) -> Vec<SpellingAct> {
+    let (look, ctx, mut acts) = (&parts.look, ui.ctx().clone(), Vec::new());
+    let target = |name: &str, r: &Response| (parts.target)(&ctx, name, r.rect);
+    let note = |ui: &mut Ui, words: &str| ui.label(RichText::new(words).size(text::NOTE).color(look.dim));
+    let label = |ui: &mut Ui, words: &str, hint: &str| {
+        ui.label(RichText::new(words).size(text::LABEL).strong().color(look.text));
+        note(ui, hint);
+    };
+    let gap = |ui: &mut Ui| ui.add_space(space::L);
+
+    note(ui, "Misspelt words are underlined while you type. These choices apply straight away.");
+    gap(ui);
+    let (mut on, mut grammar, mut us) = (view.on, view.grammar, usize::from(view.us));
+    target("spell:on", &(parts.tick)(ui, &mut on, "Check spelling while typing"));
+    // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
+    let r = ui.add_enabled_ui(on, |ui| (parts.tick)(ui, &mut grammar, "Grammar check (Docs)")).inner;
+    target("spell:grammar", &r);
+    gap(ui);
+    label(
+        ui,
+        "Language for new documents",
+        "British English is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.",
+    );
+    (parts.language)(ui, &mut us, &["British English (UK)", "American English (US)"]);
+    if (on, grammar, us == 1) != (view.on, view.grammar, view.us) {
+        acts.push(SpellingAct::Choices { on, grammar, us: us == 1 });
+    }
+    gap(ui);
+
+    let title = match view.kept {
+        WordsKept::ThisBrowser => "My words (kept in this browser: you are not signed in)",
+        WordsKept::ThisVisit => "My words (kept until you close this page: you are not signed in)",
+        _ => "My words (kept on your account, in every app)",
+    };
+    label(ui, title, "Words you added with Add to dictionary. They are never marked.");
+    if view.kept == WordsKept::Loading {
+        note(ui, "Reading your words\u{2026}");
+        return acts;
+    }
+    if view.kept == WordsKept::Unread {
+        note(ui, "Your words could not be read, so they can't be shown or changed now. Nothing in your dictionary was changed.");
+    }
+    if let Some(e) = view.error {
+        note(ui, e);
+    }
+    if view.can_retry {
+        let r = ui.add(secondary_button(look, "Try again"));
+        target("spell:retry", &r);
+        if r.clicked() {
+            acts.push(SpellingAct::TryAgain);
+        }
+    }
+    if view.kept == WordsKept::Unread {
+        return acts;
+    }
+    ui.horizontal(|ui| {
+        let r = ui.add(field(&mut form.new_word).desired_width(ui.available_width() - 120.0).hint_text("Add a word"));
+        target("spell:new", &r);
+        let b = ui.add(secondary_button(look, "Add"));
+        target("spell:add", &b);
+        let go = b.clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        if go && !form.new_word.trim().is_empty() {
+            acts.push(SpellingAct::Add(std::mem::take(&mut form.new_word)));
+            form.removed = None;
+        }
+    });
+    if view.words.len() > FIND_FROM {
+        let r = ui.add(field(&mut form.find).desired_width(ui.available_width() - 120.0).hint_text("Find a word"));
+        target("spell:find", &r);
+    } else {
+        form.find.clear();
+    }
+    if let Some(w) = form.removed.clone() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Removed \u{201c}{w}\u{201d}.")).size(text::BODY).color(look.text));
+            let r = ui.add_enabled(!view.busy, text_button(look, "Undo"));
+            target("spell:undo", &r);
+            if r.clicked() {
+                acts.push(SpellingAct::Add(w));
+                form.removed = None;
+            }
+        });
+    }
+    let needle = form.find.trim().to_lowercase();
+    let shown: Vec<&String> = view.words.iter().filter(|w| w.contains(&needle)).collect();
+    if shown.is_empty() {
+        note(ui, if view.words.is_empty() { "No words yet." } else { "None of your words match." });
+    }
+    // Only the rows in view are drawn: a dictionary may hold thousands of words.
+    let area = egui::ScrollArea::vertical().id_salt("spell_words").max_height(LIST_HEIGHT).auto_shrink([false, true]);
+    area.show_rows(ui, size::BUTTON_HEIGHT, shown.len(), |ui, rows| {
+        for w in &shown[rows] {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new(w.as_str()).size(text::BODY));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let r = ui.add(secondary_button(look, "Remove"));
+                    target(&format!("spell:remove:{w}"), &r);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {w}")));
+                    if r.clicked() {
+                        form.removed = Some((*w).clone());
+                        acts.push(SpellingAct::Remove((*w).clone()));
+                    }
+                });
+            });
+        }
+    });
+    gap(ui);
+    label(ui, "Import words", "Paste words, one per line (or separated by commas), and press Import.");
+    let r = ui.add(egui::TextEdit::multiline(&mut form.import).desired_rows(3).desired_width(f32::INFINITY).hint_text("kanban\nstarbase"));
+    target("spell:import-text", &r);
+    let b = ui.add(secondary_button(look, "Import"));
+    target("spell:import", &b);
+    if b.clicked() && !form.import.trim().is_empty() {
+        acts.push(SpellingAct::Import(std::mem::take(&mut form.import)));
+        form.removed = None;
+    }
+    acts
+}
+
+#[cfg(test)]
+#[path = "spelling_section_tests.rs"]
+mod tests;

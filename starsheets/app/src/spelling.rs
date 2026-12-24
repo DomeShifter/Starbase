@@ -40,6 +40,8 @@ pub struct State {
     pub source: Source,
     /// The last words-list problem, in words for the Settings tab.
     pub error: Option<String>,
+    /// Changes on their way to the server (Settings' Undo waits for them, card 574).
+    pub sending: u32,
     /// The old browser list went up and was deleted.
     pub migrated: bool,
     /// Words skipped with "Ignore All" until the page is reloaded.
@@ -57,6 +59,7 @@ thread_local! {
         words: Vec::new(),
         source: Source::Unasked,
         error: None,
+        sending: 0,
         migrated: false,
         ignored: Vec::new(),
         generation: 0,
@@ -379,8 +382,11 @@ mod net {
             local_save();
             return;
         }
+        with(|s| s.sending += 1);
         wasm_bindgen_futures::spawn_local(async move {
-            match web::add(&word).await {
+            let answer = web::add(&word).await;
+            with(|s| s.sending -= 1);
+            match answer {
                 Ok(list) => with(|s| s.set_words(list)),
                 Err(e) if e.signed_out() => {
                     go_local(&e);
@@ -397,8 +403,11 @@ mod net {
             local_save();
             return;
         }
+        with(|s| s.sending += 1);
         wasm_bindgen_futures::spawn_local(async move {
-            match web::remove(&word).await {
+            let answer = web::remove(&word).await;
+            with(|s| s.sending -= 1);
+            match answer {
                 Ok(list) => with(|s| s.set_words(list)),
                 Err(e) if e.signed_out() => {
                     go_local(&e);
@@ -414,8 +423,11 @@ mod net {
             local_save();
             return;
         }
+        with(|s| s.sending += 1);
         wasm_bindgen_futures::spawn_local(async move {
-            match web::import(&words).await {
+            let answer = web::import(&words).await;
+            with(|s| s.sending -= 1);
+            match answer {
                 Ok(list) => with(|s| s.set_words(list)),
                 Err(e) if e.signed_out() => {
                     go_local(&e);

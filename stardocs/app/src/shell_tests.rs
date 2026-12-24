@@ -2602,3 +2602,129 @@ fn s574_file_settings_opens_over_the_document() {
     type_text(&mut h, "!");
     assert!(body_text(&mut h).contains("unsaved words!"), "typing goes on at the caret");
 }
+
+/// A stand-in for the server's word list, answering through `words::step` as the browser does.
+fn serve(sync: &mut crate::words::Sync, server: &mut Vec<String>) {
+    let mut answer = None;
+    while let Some(op) = crate::words::step(sync, answer.take()) {
+        use crate::words::Op;
+        match op {
+            Op::Read => {}
+            Op::Add(w) => server.push(w),
+            Op::Import(l) => server.extend(l),
+            Op::Remove(w) => server.retain(|x| *x != w),
+        }
+        answer = Some(Ok(server.clone()));
+    }
+}
+
+fn red(word: &str) -> bool {
+    !crate::dict::is_correct(word, Some("en-GB"))
+}
+
+fn open_spelling(h: &mut Harness<'static, Win>) {
+    click(h, "File");
+    click(h, "Settings");
+    click(h, "Spelling");
+}
+
+/// Card 574: a word added in Settings loses its red line in the open document, a removed one gets
+/// it again, Undo puts it back, and what this page sends never brings a removed word back.
+/// One test: WordCraft's word list is one per process.
+#[test]
+fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
+    crate::dict::install_embedded();
+    let (mut sync, mut server) = (crate::words::Sync::default(), vec!["qzaccount".to_string()]);
+    let mut h = window(1400.0);
+    type_text(&mut h, "qzaccount qznew");
+    let before = body_text(&mut h);
+    crate::words::ask_read();
+    serve(&mut sync, &mut server);
+    assert!(!red("qzaccount") && red("qznew"));
+    open_spelling(&mut h);
+    serve(&mut sync, &mut server);
+    steps(&mut h, 2);
+
+    h.get(By::new().label("Remove qzaccount")).click();
+    steps(&mut h, 3);
+    assert!(red("qzaccount"), "red again at once");
+    serve(&mut sync, &mut server);
+    assert!(!server.contains(&"qzaccount".into()) && red("qzaccount"));
+    // The page looks at the server again and again: the word stays gone on both sides.
+    crate::words::ask_read();
+    serve(&mut sync, &mut server);
+    assert!(!server.contains(&"qzaccount".into()) && red("qzaccount"), "sending back does not revive it");
+    click(&mut h, "Undo");
+    serve(&mut sync, &mut server);
+    assert!(server.contains(&"qzaccount".into()) && !red("qzaccount"));
+
+    // Removed in another app while this document is open.
+    server.retain(|w| w != "qzaccount");
+    crate::words::ask_read();
+    serve(&mut sync, &mut server);
+    assert!(red("qzaccount") && !server.contains(&"qzaccount".into()));
+
+    let field = h.get_all(By::new().role(Role::TextInput)).find(|n| n.placeholder().as_deref() == Some("Add a word")).unwrap().rect().center();
+    h.hover_at(field);
+    h.drag_at(field);
+    h.drop_at(field);
+    steps(&mut h, 3);
+    type_text(&mut h, "qznew");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(!red("qznew"), "no red line any more");
+    serve(&mut sync, &mut server);
+    assert!(server.contains(&"qznew".into()));
+    assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
+    crate::words::forget("qznew");
+}
+
+/// Keys pressed over the window never reach the document, in the frame it opens and closes too.
+#[test]
+fn s574_keys_stay_out_of_the_document_behind_settings() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "kept words");
+    let before = body_text(&mut h);
+    click(&mut h, "File");
+    click(&mut h, "Settings");
+    type_text(&mut h, "xx");
+    for (m, k) in [(Modifiers::COMMAND, Key::Z), (Modifiers::COMMAND, Key::A), (Modifiers::NONE, Key::Backspace), (Modifiers::NONE, Key::Enter)] {
+        keys(&mut h, m, k);
+    }
+    keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    assert_eq!(h.state_mut().state()["compact"], false);
+    assert_eq!(body_text(&mut h), before);
+    // Escape and a letter in one frame: the window closes, the letter goes nowhere.
+    let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([esc, Event::Text("q".into())]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Close settings").is_none());
+    assert_eq!(body_text(&mut h), before);
+    type_text(&mut h, "!");
+    assert!(body_text(&mut h).contains("kept words!"));
+}
+
+/// Opens on Docs' own section; what only Drive draws opens there in a new tab; Spelling is found
+/// by "dictionary".
+#[test]
+fn s574_sections_search_and_open_in_drive() {
+    let mut h = window(1400.0);
+    click(&mut h, "File");
+    click(&mut h, "Settings");
+    assert!(h.query_by_label("Synonyms on double-click switch").is_some());
+    click(&mut h, "Folders");
+    h.get(By::new().label("Open in Drive")).click();
+    h.step();
+    let opened = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::OpenUrl(o) => Some((o.url.clone(), o.new_tab)),
+        _ => None,
+    });
+    assert_eq!(opened, Some(("../?ss_account=folders".to_string(), true)));
+    let field = h.get_all(By::new().role(Role::TextInput)).find(|n| n.placeholder().as_deref() == Some("Search settings")).unwrap().rect().center();
+    h.hover_at(field);
+    h.drag_at(field);
+    h.drop_at(field);
+    steps(&mut h, 3);
+    type_text(&mut h, "dictionary");
+    click(&mut h, "Spelling");
+    assert!(h.query_by_label("Import words").is_some());
+}

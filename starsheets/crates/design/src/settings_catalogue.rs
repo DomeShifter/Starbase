@@ -378,6 +378,27 @@ pub const SECTIONS: &[Section] = &[
             row: None,
         }],
     },
+    Section {
+        id: "docs.editing",
+        app: Some(App::Docs),
+        title: "Editing",
+        apply: Apply::Instant,
+        note: None,
+        owner_only: false,
+        body: Body::Rows,
+        settings: &[Setting {
+            id: "docs.synonyms",
+            label: "Synonyms on double-click",
+            sentence: "Double-click a word to see other words for it.",
+            control: Control::TickOff,
+            key: Key::Account("docs.synonyms_off"),
+            kept: Kept::Account,
+            words: &["thesaurus", "synonym", "other words"],
+            owner_only: false,
+            on: Where::Web,
+            row: None,
+        }],
+    },
     // The account part's tabs (account.rs `settings_labels`), drawn by their old code for now.
     Section {
         id: "appearance",
@@ -448,6 +469,10 @@ pub fn visible_in(sections: impl IntoIterator<Item = &'static Section>, here: Ap
         }
         let settings: Vec<&'static Setting> = section.settings.iter().filter(|s| s.on.shows_on(on)).filter(|s| owner || !s.owner_only).collect();
         if section.body == Body::Rows && settings.is_empty() {
+            continue;
+        }
+        // No app can draw another app's rows yet: not listed and not found there (card 574).
+        if section.body == Body::Rows && section.group(here) == Group::Other {
             continue;
         }
         out.push(Shown { group: section.group(here), section, settings });

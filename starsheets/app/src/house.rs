@@ -943,25 +943,7 @@ pub fn panel_frame() -> Frame {
 /// Sets a dialog or panel `Ui` up in the house style: 14 px text, 36 px fields with a thin grey
 /// outline and 4 px corners, 8 px between items.
 pub fn form_style(ui: &mut Ui) {
-    let st = ui.style_mut();
-    st.spacing.item_spacing = vec2(S, S);
-    st.spacing.button_padding = vec2(M, S);
-    st.spacing.interact_size.y = FIELD_HEIGHT;
-    st.spacing.combo_height = 320.0;
-    for ts in [egui::TextStyle::Body, egui::TextStyle::Button] {
-        st.text_styles.insert(ts, egui::FontId::proportional(BODY));
-    }
-    let w = &mut st.visuals.widgets;
-    for (state, stroke) in
-        [(&mut w.inactive, theme::edge()), (&mut w.hovered, theme::text()), (&mut w.active, theme::BLUE), (&mut w.open, theme::BLUE)]
-    {
-        state.bg_fill = theme::card();
-        state.weak_bg_fill = theme::card();
-        state.bg_stroke = Stroke::new(1.0, stroke);
-        state.corner_radius = CornerRadius::same(FIELD_RADIUS);
-        state.expansion = 0.0;
-    }
-    st.visuals.selection.stroke = Stroke::new(2.0, theme::BLUE);
+    ui::form_style(ui, theme::look(), theme::BLUE);
 }
 
 /// Shows a dialog in the house style: title (with ✕ when `close` is given), then the body.
