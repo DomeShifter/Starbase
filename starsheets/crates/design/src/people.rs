@@ -63,6 +63,35 @@ pub fn author_parts(author: &str) -> (&str, Option<&str>) {
     (a, None)
 }
 
+/// The words shown when the pointer rests on a person's name, in every list of people.
+pub fn user_hint(username: &str) -> String {
+    format!("user: {username}")
+}
+
+/// The display names that more than one person in a list has: only these need "(username)"
+/// behind them (James, 24 Dec 2026).
+#[derive(Clone, Debug, Default)]
+pub struct SameNames(std::collections::HashSet<String>);
+
+impl SameNames {
+    /// `names`: every person's shown name, one entry per person.
+    pub fn of<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        SameNames(names.into_iter().map(|n| n.trim().to_lowercase()).filter(|n| !seen.insert(n.clone())).collect())
+    }
+
+    /// Whether `username` stands beside `name`: somebody else has the same name, or `query` (what
+    /// is typed in the list's search) found the person by username only. Never when the name is
+    /// empty: the username is then shown as the name.
+    pub fn username_shown(&self, name: &str, username: &str, query: &str) -> bool {
+        let (n, q) = (name.trim().to_lowercase(), query.trim().to_lowercase());
+        if n.is_empty() {
+            return false;
+        }
+        self.0.contains(&n) || (!q.is_empty() && !n.contains(&q) && username.to_lowercase().contains(&q))
+    }
+}
+
 /// The first letter or digit of a name, upper case ("?" when there is none).
 pub fn initial(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
@@ -96,6 +125,17 @@ mod tests {
         assert_eq!(author_parts("ann"), ("ann", None));
         assert_eq!(author_parts("Ann (the boss)"), ("Ann (the boss)", None), "a name with brackets is no username");
         assert_eq!(author_parts("()"), ("()", None));
+    }
+
+    #[test]
+    fn username_only_for_a_shared_name_or_a_username_search() {
+        let same = SameNames::of(["James", "james ", "Claude", "Ann"]);
+        assert!(same.username_shown("James", "james", "") && same.username_shown("james", "james2", ""));
+        assert!(!same.username_shown("Claude", "claude", "") && !same.username_shown("Claude", "claude", "clau"));
+        assert!(same.username_shown("Ann", "zed9", "zed"), "found by username: say so");
+        assert!(!same.username_shown("Ann", "zed9", "an"));
+        assert!(!same.username_shown("", "james", "jam"), "no name: the username is the name already");
+        assert_eq!(user_hint("ann"), "user: ann");
     }
 
     #[test]

@@ -72,6 +72,10 @@ pub mod new_dialog;
 #[cfg(test)]
 mod new_dialog_tests;
 pub mod people_picker;
+pub mod person_name;
+pub use person_name::{PersonName, person_line, person_name};
+pub mod menu_choices;
+pub use menu_choices::{MenuChoice, menu_choices};
 #[cfg(feature = "history-client")]
 pub mod place_move;
 #[cfg(test)]
@@ -2354,6 +2358,8 @@ pub fn house_dropdown<R>(
         let s = ui.style_mut();
         s.spacing.button_padding = vec2(space::M, space::XS);
         s.spacing.interact_size.y = size::ROW_HEIGHT;
+        // Room for five two-line choices without scrolling.
+        s.spacing.combo_height = 320.0;
         let w = &mut s.visuals.widgets;
         for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
             v.corner_radius = CornerRadius::same(radius::PANEL);

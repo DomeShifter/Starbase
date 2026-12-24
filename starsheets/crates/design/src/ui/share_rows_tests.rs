@@ -295,3 +295,24 @@ fn the_people_picker_follows_the_same_name_rule() {
         same_line(l, line, h.get_by_label(l).rect());
     }
 }
+
+#[test]
+fn a_plain_list_line_is_centred_and_cuts_a_long_name() {
+    for name in ["Ada", "Maximiliana Alexandra Konstantinopolous-Featherstonehaugh of Lower Slaughter"] {
+        let mut h = Harness::builder().with_size(vec2(420.0, 200.0)).build_ui(move |ui| {
+            let who = PersonName { name, username: "ada", ..Default::default() };
+            let picture = |ui: &mut Ui| {
+                avatar(ui, name, "", 28.0);
+            };
+            person_line(ui, &Look::LIGHT, who, picture, |ui| {
+                ui.label("Remove");
+                ui.label("Devices");
+            });
+        });
+        h.run();
+        let (n, d) = (h.get_by_label(name).rect(), h.get_by_label("Devices").rect());
+        same_line("name", h.get_by_label(&format!("Avatar {name}")).rect(), n);
+        same_line("buttons", n, d);
+        assert!(n.right() <= d.left(), "{n:?} runs under {d:?}");
+    }
+}

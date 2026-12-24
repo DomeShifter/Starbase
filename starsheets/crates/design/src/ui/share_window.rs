@@ -5,6 +5,8 @@
 
 use super::*;
 use crate::current::size;
+use crate::people::SameNames;
+use crate::ui::{MenuChoice, PersonName, menu_choices, person_name};
 use egui::{Align, Layout, Sense, Ui};
 
 /// Window height taken by what does not scroll (title, status line, search, bottom bar, margins).
@@ -19,6 +21,21 @@ struct Acts {
     set: Option<(String, Option<Role>)>,
     keep: Option<String>,
     add: Option<String>,
+}
+
+/// Height of a chip and the least room a name keeps beside one; with less, the chip goes under it.
+const CHIP_H: f32 = 22.0;
+const NAME_MIN: f32 = 72.0;
+
+/// The coloured band of a person's row: even room above and below everything in it.
+fn band(row: Rect) -> Rect {
+    row.shrink2(vec2(0.0, 1.0))
+}
+
+/// The name of `p` in a list where `same` names need the username behind them.
+fn named<'a>(p: &'a SharePerson, same: &SameNames, search: &str) -> PersonName<'a> {
+    let tag = same.username_shown(&p.name, &p.username, search);
+    PersonName { name: &p.name, username: &p.username, you: p.you, tag, gone: false }
 }
 
 impl ShareDialog {
@@ -188,9 +205,8 @@ impl ShareDialog {
         let mut pick = None;
         let m = house_dropdown(ui, look, (id, "share_add_as"), 128.0, true, RichText::new(kind.label(now)).size(text::BODY).color(look.text), |ui| {
             crate::ui::shared_style(ui);
-            for r in choices {
-                let o = ui.selectable_label(r == now, kind.label(r));
-                ui.label(RichText::new(kind.role_note(r)).size(text::NOTE).color(look.dim));
+            let rows = choices.iter().map(|&r| MenuChoice::new(kind.label(r), kind.role_note(r), r == now)).collect();
+            for (o, r) in menu_choices(ui, look, rows).into_iter().zip(choices) {
                 out.add_as_options.push((kind.word(Some(r)), o.rect));
                 if o.clicked() {
                     pick = Some(r);
@@ -227,11 +243,12 @@ impl ShareDialog {
             let note = if self.kind == Kind::Drive { DRIVE_SHARED_NOTE } else { SHARED_NOTE };
             out.note = Some(ui.label(RichText::new(note).size(text::NOTE).color(look.dim)).rect);
         }
+        let same = SameNames::of(self.people.iter().map(SharePerson::shown));
         let mut first_new = true;
         for i in has {
             let p = self.people[i].clone();
             let new = self.start(&p.username).is_none() && self.ticked(&p.username);
-            let r = self.has_row(ui, look, id, &p, acts, out);
+            let r = self.has_row(ui, look, id, &p, &same, acts, out);
             if new && std::mem::take(&mut first_new) && self.scroll_new {
                 r.scroll_to_me(Some(Align::TOP));
                 self.scroll_new = false;
@@ -252,10 +269,11 @@ impl ShareDialog {
                 ui.label(
                     RichText::new(format!("Click or Enter adds the first as {}", self.kind.label(self.add_as))).size(text::NOTE).color(look.dim),
                 );
+                ui.add_space(space::S);
             }
             for (n, i) in none.into_iter().enumerate() {
                 let p = self.people[i].clone();
-                self.no_access_row(ui, look, id, &p, n == 0, acts, out);
+                self.no_access_row(ui, look, id, &p, &same, n == 0, acts, out);
             }
         } else if let Some(chips) = self.chips().filter(|c| !c.is_empty()) {
             ui.add_space(space::S);
@@ -264,7 +282,9 @@ impl ShareDialog {
                 ui.spacing_mut().item_spacing = vec2(space::S, space::S);
                 for i in chips {
                     let p = &self.people[i];
-                    let c = ui.add(chip(look, &format!("+ {}", p.shown()), false));
+                    let tag = if named(p, &same, "").tag { format!(" ({})", p.username) } else { String::new() };
+                    let c = ui.add(chip(look, &format!("+ {}{tag}", p.shown()), false));
+                    let c = c.on_hover_text(crate::people::user_hint(&p.username));
                     out.chips.push((p.username.clone(), c.rect));
                     if c.clicked() {
                         acts.add = Some(p.username.clone());
@@ -277,9 +297,10 @@ impl ShareDialog {
         }
     }
 
-    /// A person with access: role menu, or Owner / a lock for people you can't change; New, Role
-    /// changed and Will be removed (with Keep) marks until Save.
-    fn has_row(&self, ui: &mut Ui, look: &Look, id: &str, p: &SharePerson, acts: &mut Acts, out: &mut ShareOut) -> egui::Response {
+    /// A person with access: role menu, or Owner / a lock for people you can't change; New, Was …
+    /// and Will be removed (with Keep) marks until Save. Everything stands on the row's centre line.
+    #[allow(clippy::too_many_arguments)]
+    fn has_row(&self, ui: &mut Ui, look: &Look, id: &str, p: &SharePerson, same: &SameNames, acts: &mut Acts, out: &mut ShareOut) -> egui::Response {
         let u = p.username.as_str();
         let owner = self.is_owner(u);
         let on = self.ticked(u);
@@ -288,10 +309,18 @@ impl ShareDialog {
         let new = start.is_none() && on;
         let removed = start.is_some() && !on;
         let changed = start.is_some() && on && !owner && role != start;
-        let editable = self.may_edit(u);
         let kind = self.kind;
+        let mark = if new {
+            Some(("New".to_string(), None))
+        } else if changed {
+            Some((format!("Was {}", kind.label(start.unwrap_or_default())), None))
+        } else if removed {
+            Some(("Will be removed".to_string(), Some(look.danger)))
+        } else {
+            None
+        };
         let r = ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW), Layout::left_to_right(Align::Center), |ui| {
-            let row = Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), ROW - 4.0));
+            let row = band(ui.max_rect());
             if new {
                 ui.painter().rect_filled(row, CornerRadius::same(6), look.selected.gamma_multiply(0.5));
                 ui.painter().rect_filled(Rect::from_min_size(row.min, vec2(3.0, row.height())), CornerRadius::same(2), look.accent);
@@ -301,106 +330,95 @@ impl ShareDialog {
             ui.spacing_mut().item_spacing.x = space::M;
             ui.add_space(space::S);
             let av = avatar(ui, p.shown(), &p.colour, 28.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal(|ui| {
-                    let name = if p.you { format!("{} (you)", p.shown()) } else { p.shown().to_string() };
-                    let mut t = RichText::new(name).size(text::BODY).color(if removed { look.dim } else { look.text });
-                    if removed {
-                        t = t.strikethrough();
-                    }
-                    ui.label(t);
-                    if new {
-                        ui.add_enabled(false, chip(look, "New", true));
-                    } else if changed {
-                        ui.add_enabled(false, chip(look, "Role changed", true));
-                    } else if removed {
-                        ui.add_enabled(false, crate::ui::tone_chip("Will be removed", look.danger));
-                    }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(space::S);
+                let rects = self.row_control(ui, look, id, p, av.rect, acts, out);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let who = PersonName { gone: removed, ..named(p, same, &self.search) };
+                    draw_name(ui, look, who, mark);
                 });
-                let under = if changed { format!("{u} \u{b7} was {}", kind.label(start.unwrap_or_default())) } else { u.to_string() };
-                ui.label(RichText::new(under).size(text::NOTE).color(look.dim));
-            });
-            let (action, menu) = ui
-                .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(space::S);
-                    if removed {
-                        let k = ui.add(secondary_button(look, "Keep"));
-                        if k.clicked() {
-                            acts.keep = Some(u.to_string());
-                        }
-                        return (k.rect, Rect::NOTHING);
-                    }
-                    if owner || !editable {
-                        let w = if owner { role_label(Role::Owner) } else { kind.label(start.unwrap_or_default()) };
-                        let t = ui.label(RichText::new(w).size(text::BODY).color(look.dim));
-                        if !owner {
-                            let (lr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            lock_icon(ui, lr, look.dim);
-                        }
-                        return (av.rect, t.rect);
-                    }
-                    let label = role.map_or("Removed", |r| kind.label(r));
-                    let choices = self.choices(u);
-                    let m =
-                        house_dropdown(ui, look, (id, "share_role", u), 128.0, true, RichText::new(label).size(text::BODY).color(look.text), |ui| {
-                            crate::ui::shared_style(ui);
-                            for c in choices {
-                                let words = c.map_or("Remove access", |r| kind.label(r));
-                                let o = ui.selectable_label(role == c, words);
-                                if let Some(r) = c {
-                                    ui.label(RichText::new(kind.role_note(r)).size(text::NOTE).color(look.dim));
-                                }
-                                out.options.push((p.username.clone(), kind.word(c), o.rect));
-                                if o.clicked() {
-                                    acts.set = Some((p.username.clone(), c));
-                                }
-                            }
-                        });
-                    let what = format!("Access for {}", p.shown());
-                    m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &what));
-                    (av.rect, m.rect)
-                })
-                .inner;
-            (action, menu)
+                rects
+            })
+            .inner
         });
         let (action, menu) = r.inner;
         out.rows.push((p.username.clone(), action, menu));
         r.response
     }
 
+    /// The right end of a person's row: Keep, Owner, a locked role or the role menu.
+    #[allow(clippy::too_many_arguments)]
+    fn row_control(&self, ui: &mut Ui, look: &Look, id: &str, p: &SharePerson, av: Rect, acts: &mut Acts, out: &mut ShareOut) -> (Rect, Rect) {
+        let u = p.username.as_str();
+        let (owner, start, role, kind) = (self.is_owner(u), self.start(u), self.shown_role(u), self.kind);
+        if start.is_some() && !self.ticked(u) {
+            let k = ui.add(secondary_button(look, "Keep"));
+            if k.clicked() {
+                acts.keep = Some(u.to_string());
+            }
+            return (k.rect, Rect::NOTHING);
+        }
+        if owner || !self.may_edit(u) {
+            let w = if owner { role_label(Role::Owner) } else { kind.label(start.unwrap_or_default()) };
+            let t = ui.label(RichText::new(w).size(text::BODY).color(look.dim));
+            if !owner {
+                let (lr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                lock_icon(ui, lr, look.dim);
+            }
+            return (av, t.rect);
+        }
+        let label = role.map_or("Removed", |r| kind.label(r));
+        let choices = self.choices(u);
+        let m = house_dropdown(ui, look, (id, "share_role", u), 128.0, true, RichText::new(label).size(text::BODY).color(look.text), |ui| {
+            crate::ui::shared_style(ui);
+            let rows = choices
+                .iter()
+                .map(|&c| match c {
+                    Some(r) => MenuChoice::new(kind.label(r), kind.role_note(r), role == c),
+                    None => MenuChoice { danger: true, ..MenuChoice::new("Remove access", "", role == c) },
+                })
+                .collect();
+            for (o, c) in menu_choices(ui, look, rows).into_iter().zip(choices) {
+                out.options.push((p.username.clone(), kind.word(c), o.rect));
+                if o.clicked() {
+                    acts.set = Some((p.username.clone(), c));
+                }
+            }
+        });
+        let what = format!("Access for {}", p.shown());
+        m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &what));
+        (av, m.rect)
+    }
+
     /// A match without access: "No access" and Add; clicking the row adds too. The first match is lit.
     #[allow(clippy::too_many_arguments)]
-    fn no_access_row(&self, ui: &mut Ui, look: &Look, id: &str, p: &SharePerson, first: bool, acts: &mut Acts, out: &mut ShareOut) {
+    fn no_access_row(&self, ui: &mut Ui, look: &Look, id: &str, p: &SharePerson, same: &SameNames, first: bool, acts: &mut Acts, out: &mut ShareOut) {
         let u = p.username.as_str();
         let can = self.can_add();
         let r = ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW), Layout::left_to_right(Align::Center), |ui| {
-            let row = Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), ROW - 4.0));
+            let row = band(ui.max_rect());
+            // First, so the name's hover and the Add button lie on top of it.
+            let hit = ui.interact(row, ui.scope_id().with((id, "share_add_row", u)), Sense::click());
             if first && can {
                 ui.painter().rect_filled(row, CornerRadius::same(6), look.selected.gamma_multiply(0.5));
             }
             ui.spacing_mut().item_spacing.x = space::M;
             ui.add_space(space::S);
-            avatar(ui, p.shown(), &p.colour, 28.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(p.shown()).size(text::BODY).color(look.text));
-                ui.label(RichText::new(u).size(text::NOTE).color(look.dim));
-            });
+            let av = avatar(ui, p.shown(), &p.colour, 28.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(space::S);
                 let add = ui.add_enabled(can, secondary_button(look, "Add"));
                 ui.add_enabled(false, chip(look, "No access", false));
-                add
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| draw_name(ui, look, named(p, same, &self.search), None));
+                (add.rect, add.clicked() || av.clicked() || hit.clicked())
             })
             .inner
         });
-        let add = r.inner;
-        let row = ui.interact(r.response.rect, ui.scope_id().with((id, "share_add_row", u)), Sense::click());
-        if can && (add.clicked() || row.clicked()) {
+        let (add, clicked) = r.inner;
+        if can && clicked {
             acts.add = Some(u.to_string());
         }
-        out.rows.push((u.to_string(), add.rect, Rect::NOTHING));
+        out.rows.push((u.to_string(), add, Rect::NOTHING));
     }
 
     /// The Link access card: General access (people signed in here), the album's switch, the
@@ -468,8 +486,8 @@ impl ShareDialog {
                         let words = RichText::new(link_label(self.link)).size(text::BODY).color(look.text);
                         let g = house_dropdown(ui, look, (id, "share_general"), 0.0, true, words, |ui| {
                             crate::ui::shared_style(ui);
-                            for c in choices.iter().copied() {
-                                let o = ui.selectable_label(self.link == c, link_label(c));
+                            let rows = choices.iter().map(|&c| MenuChoice::new(link_label(c), "", self.link == c)).collect();
+                            for (o, c) in menu_choices(ui, look, rows).into_iter().zip(choices.iter().copied()) {
                                 out.general_options.push((link_word(c), o.rect));
                                 if o.clicked() {
                                     pick = Some(c);
@@ -545,5 +563,30 @@ impl ShareDialog {
         } else if cancel.clicked() {
             *close = true;
         }
+    }
+}
+
+/// The name in the room its row leaves, with its mark ("New", "Was Can view", "Will be removed": in
+/// the accent, or in the colour given) behind it, or under it when the window is too narrow for both.
+fn draw_name(ui: &mut Ui, look: &Look, who: PersonName<'_>, mark: Option<(String, Option<Color32>)>) {
+    let room = ui.available_width();
+    let Some((words, ink)) = mark else {
+        person_name(ui, look, who, room);
+        return;
+    };
+    let font = crate::ui::ui_font(ui.style(), text::NOTE);
+    let chip_w = ui.painter().layout_no_wrap(words.clone(), font, look.text).size().x + 2.0 * ui.spacing().button_padding.x;
+    let button = ink.map_or_else(|| chip(look, &words, true), |c| crate::ui::tone_chip(&words, c));
+    let left = room - chip_w - ui.spacing().item_spacing.x;
+    if left >= NAME_MIN {
+        person_name(ui, look, who, left);
+        ui.add_enabled(false, button);
+    } else {
+        let line = ui.fonts_mut(|f| f.row_height(&crate::ui::ui_font(ui.style(), text::BODY)));
+        ui.allocate_ui_with_layout(vec2(room, line + 2.0 + CHIP_H), Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            person_name(ui, look, who, room);
+            ui.add_enabled(false, button);
+        });
     }
 }

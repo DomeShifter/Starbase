@@ -355,15 +355,23 @@ impl Home {
                     if !share.people.is_empty() {
                         heading(ui, &format!("People ({})", share.people.len()));
                     }
+                    let names: Vec<String> = share.people.iter().map(|(u, _)| self.person(u)).collect();
+                    let same = starbase_design::people::SameNames::of(names.iter().map(String::as_str));
                     for (u, r) in &share.people {
                         let name = self.person(u);
-                        // A long name is cut short in the room the role menu leaves.
-                        ui.horizontal(|ui| {
+                        let on = shared_on(share.since.get(u).copied());
+                        // A long name is cut short in the room the role menu leaves. The row's height is
+                        // fixed, so the name (and its date) stand centred beside the picture.
+                        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             starbase_design::ui::avatar(ui, &name, "", 28.0);
                             let room = (ui.available_width() - ROW_BUTTON).max(ROW_BUTTON);
-                            let on = shared_on(share.since.get(u).copied());
-                            ui.allocate_ui_with_layout(vec2(room, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.add(egui::Label::new(RichText::new(&name).size(house::BODY).color(theme::text())).truncate());
+                            let line = |ui: &Ui, s: f32| ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(s)));
+                            let h = line(ui, house::BODY) + on.as_ref().map_or(0.0, |_| 2.0 + line(ui, house::NOTE));
+                            ui.allocate_ui_with_layout(egui::vec2(room, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                let tag = same.username_shown(&name, u, "");
+                                let who = starbase_design::ui::PersonName { name: &name, username: u, tag, ..Default::default() };
+                                starbase_design::ui::person_name(ui, crate::theme::look(), who, room);
                                 // Only when the server recorded it: older shares show nothing here.
                                 if let Some(on) = on {
                                     ui.add(egui::Label::new(RichText::new(on).size(house::NOTE).color(theme::text_dim())).truncate());
