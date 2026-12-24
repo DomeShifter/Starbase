@@ -646,7 +646,9 @@ fn a_read_from_before_undo_never_takes_the_put_back_picture_off_again() {
 }
 
 fn ticked(d: &Driver) -> Vec<String> {
-    d.home().photos.alb.selected.iter().cloned().collect()
+    let mut v: Vec<String> = d.home().photos.alb.selected.iter().cloned().collect();
+    v.sort();
+    v
 }
 
 /// Bob is open and nothing is ticked: no selection bar, and Delete bins nothing.
