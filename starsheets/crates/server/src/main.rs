@@ -105,6 +105,8 @@ mod listcache;
 mod live;
 #[cfg(test)]
 mod live_drives_tests;
+#[cfg(test)]
+mod live_failed_read_tests;
 mod lockstat;
 #[cfg(test)]
 mod lockstat_route_tests;
