@@ -321,6 +321,28 @@ fn queue_gives_up_what_was_done_on_top_of_a_refused_typed_value() {
     assert_eq!(undone.text("broken", false).as_deref(), Some(text));
 }
 
+/// Her own row is refused while she types in a cell, which can't stay open: the text is in the message.
+/// So is the text of a text box, which has no cell.
+#[test]
+fn queue_a_refusal_names_what_was_in_the_open_cell() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("home.insertRows", json!({"rows": "1:1"}), true);
+    let (_, undone) = a.q.rejected(&mut a.s, 1).unwrap();
+    assert_eq!(undone.draft, Some(true), "the cell is closed");
+    let text = undone.says("moved", Some(("B5", "half a sentence"))).unwrap();
+    assert!(text.starts_with("moved") && text.contains("B5 (\u{201c}half a sentence\u{201d})"), "{text}");
+    assert_eq!(undone.says("moved", None).as_deref(), Some("moved"));
+    a.s.sync_log = None;
+    let id = a.s.execute("insert.textBox", json!({})).unwrap()["shape"].clone();
+    a.s.sync_log = Some(Vec::new());
+    a.run("shape.setText", json!({"id": id, "text": "a long note"}), true);
+    let cseq = a.q.cseq;
+    let (_, undone) = a.q.rejected(&mut a.s, cseq).unwrap();
+    let text = undone.says("moved", None).unwrap();
+    assert!(text.ends_with("\nNot put in: a text box (\u{201c}a long note\u{201d})"), "{text}");
+}
+
 /// Values in empty cells only add: they go on their own way. The cell being typed in stays open.
 #[test]
 fn queue_a_refused_typed_value_leaves_typing_in_empty_cells() {

@@ -148,6 +148,11 @@ impl Refusal {
     pub fn text(&self, why: &str, closed: bool) -> Option<String> {
         crate::refusal_box(Some(&self.id), why, self.followed || closed, self.kept).map(|text| text + &self.again)
     }
+
+    /// The same with what was typed in the cell that was closed: it is nowhere else any more.
+    pub fn says(&self, why: &str, closed: Option<(&str, &str)>) -> Option<String> {
+        self.text(why, closed.is_some())
+    }
 }
 
 #[derive(Default)]

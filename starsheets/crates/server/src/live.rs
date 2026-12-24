@@ -670,7 +670,7 @@ struct Mover {
 }
 
 /// The most of them a room keeps; what was made before the forgotten ones is refused.
-const MOST_MOVERS: usize = 10_000;
+const MOST_MOVERS: usize = if cfg!(test) { 40 } else { 10_000 };
 
 /// A tab's change was refused (card 401): what the same tab did before it hears of that was done on
 /// a screen that never was in the file.

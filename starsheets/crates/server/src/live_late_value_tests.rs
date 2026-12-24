@@ -545,6 +545,82 @@ fn late_value_lands_after_harmless_changes() {
     assert_eq!((holds(&app, &file, "B3").as_str(), &a.said), ("777", &vec![]));
 }
 
+/// Ben cuts her row out and puts it further down: her value is not for the empty row that stays, nor
+/// after he undid that.
+#[test]
+fn late_value_after_ben_cut_her_row() {
+    for undone in [false, true] {
+        let (app, file, mut a, mut b) = both();
+        let cut = vec![("edit.cut", json!({ "range": "A3:C3" })), ("edit.paste", json!({ "at": "A9" }))];
+        b.does(&cut);
+        b.settle(&app, &file);
+        assert_eq!((holds(&app, &file, "B3"), holds(&app, &file, "B9")), (String::new(), "3".into()), "the row moved");
+        if undone {
+            a.settle(&app, &file);
+            b.does(&vec![("edit.undo", json!({}))]);
+            b.settle(&app, &file);
+        }
+        a.does(&vec![set(if undone { "B9" } else { "B3" }, "777")]);
+        a.settle(&app, &file);
+        let all = shows(&app.rooms.live_workbook(&file).unwrap());
+        assert!(!all.values().any(|v| v == "777"), "undone {undone}: {all:?}");
+        assert!(a.said.concat().contains("(\u{201c}777\u{201d})"), "{:?}", a.said);
+        assert_eq!(shows(&a.s.active().unwrap().wb), all);
+    }
+}
+
+/// A filter hides r3 and r4. Delete and a fill leave out what a filter hides, so when Ben takes the
+/// filter off (or it comes on) before hers arrives they would reach rows she did not see. A value
+/// typed into one cell goes in.
+#[test]
+fn late_value_when_the_filter_changed() {
+    let only_r2_r5 = || ("data.filterBy", json!({ "column": 0, "values": ["r2", "r5"] }));
+    let clear = || ("edit.clearContents", json!({ "range": "B2:B5" }));
+    let fill = || ("edit.fillDown", json!({ "range": "B2:B5" }));
+    for (hers, on_before, lands) in
+        [(clear(), true, false), (fill(), true, false), (clear(), false, false), (set("B5", "777"), true, true), (set("B5", "777"), false, true)]
+    {
+        let (app, file, mut a, mut b) = both();
+        b.does(&vec![("data.filter", json!({ "range": "A1:C6" }))]);
+        if on_before {
+            b.does(&vec![only_r2_r5()]);
+        }
+        b.settle(&app, &file);
+        a.settle(&app, &file);
+        b.does(&vec![if on_before { ("data.clearFilter", json!({})) } else { only_r2_r5() }]);
+        b.settle(&app, &file);
+        let id = hers.0;
+        a.does(&vec![hers]);
+        a.settle(&app, &file);
+        let column = ["B2", "B3", "B4", "B5"].map(|c| holds(&app, &file, c));
+        assert_eq!(column, ["2", "3", "4", if lands { "777" } else { "5" }], "{id}, filtered before: {on_before}");
+        assert_eq!(a.said.is_empty(), lands, "{id}: {:?}", a.said);
+    }
+}
+
+/// More moves than the room keeps: what was made before the forgotten ones is refused and named, what
+/// was made after them is not.
+#[test]
+fn late_value_after_more_moves_than_are_kept() {
+    let (app, file, mut a, mut b) = both();
+    let mut c = Person::new(&app, &file, "cy");
+    let far = || vec![("home.insertRows", json!({ "rows": "40:40" }))];
+    b.does(&far());
+    b.settle(&app, &file);
+    c.settle(&app, &file);
+    for _ in 0..MOST_MOVERS {
+        c.does(&far());
+        c.settle(&app, &file);
+    }
+    a.does(&vec![set("B3", "777")]);
+    a.settle(&app, &file);
+    assert_eq!(holds(&app, &file, "B3"), "3");
+    assert!(a.said.concat().contains("Not put in: B3 on Sheet1 (\u{201c}777\u{201d})"), "{:?}", a.said);
+    c.does(&vec![set("B4", "cy")]);
+    c.settle(&app, &file);
+    assert_eq!((holds(&app, &file, "B4").as_str(), &c.said), ("cy", &vec![]), "she had them all");
+}
+
 /// Far more changes than the room remembers one by one: it still knows whether one moved cells.
 #[test]
 fn late_value_after_a_thousand_changes() {
@@ -703,5 +779,22 @@ fn late_value_over_a_restart() {
         a.joins(&app, &file, "ada");
         assert_eq!(holds(&app, &file, "B3"), if moves { "2" } else { "777" });
         assert_eq!(a.said.is_empty(), !moves, "{:?}", a.said);
+    }
+}
+
+/// MEASURE, not kept: a long time offline, then a row by Ben.
+#[test]
+fn late_value_measure() {
+    for n in [50usize, 100, 200] {
+        let (app, file, mut a, mut b) = both();
+        a.drops(&app, &file);
+        for k in 0..n {
+            a.does(&vec![set(&format!("K{}", k + 10), &format!("v{k}"))]);
+        }
+        b.does(&row_in());
+        b.settle(&app, &file);
+        let t = Instant::now();
+        a.joins(&app, &file, "ada");
+        eprintln!("MEASURE {n} values refused in {:?}", t.elapsed());
     }
 }
