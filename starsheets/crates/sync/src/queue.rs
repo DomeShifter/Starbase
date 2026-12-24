@@ -270,7 +270,19 @@ impl Queue {
         // Whole sheets made while others are off the screen don't hold those: made on no copy the
         // server has, or they would take them away again.
         let base = if matches!(change, Change::State { .. }) && self.pending.iter().any(|p| p.hidden) { 0 } else { base };
-        let p = Pending { cseq: self.cseq, id: st.id, change, base, made, typed, hidden: false, pasted, before: st.before, after: st.after, sent: online };
+        let p = Pending {
+            cseq: self.cseq,
+            id: st.id,
+            change,
+            base,
+            made,
+            typed,
+            hidden: false,
+            pasted,
+            before: st.before,
+            after: st.after,
+            sent: online,
+        };
         let send = if online { vec![p.message()] } else { Vec::new() };
         self.pending.push_back(p);
         Heard { send, ..Heard::default() }

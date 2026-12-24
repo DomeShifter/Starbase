@@ -142,7 +142,11 @@ pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_jso
             sync::state_change(&st.id, &st.before, &st.after)
         };
         t.cseq += 1;
-        app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg: ToServer::Change { cseq: t.cseq, base: t.seq, made: Some(t.seq), change } });
+        app.rooms.send(
+            app,
+            file,
+            RoomMsg::From { client: t.name.clone(), msg: ToServer::Change { cseq: t.cseq, base: t.seq, made: Some(t.seq), change } },
+        );
     }
 }
 

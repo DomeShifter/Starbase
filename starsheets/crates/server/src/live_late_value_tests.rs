@@ -16,6 +16,8 @@ struct Person {
     /// Made, and still on the slow line to the server.
     held: Vec<ToServer>,
     said: Vec<String>,
+    /// A tab from before card 529: it doesn't say when a change was made.
+    old: bool,
 }
 
 type Steps = Vec<(&'static str, serde_json::Value)>;
@@ -60,6 +62,7 @@ impl Person {
             online: false,
             held: vec![],
             said: vec![],
+            old: false,
         };
         p.s.sync_log = Some(Vec::new());
         p.joins(app, file, name);
@@ -106,9 +109,7 @@ impl Person {
     fn settle(&mut self, app: &Shared, file: &str) {
         loop {
             let mut quiet = self.held.is_empty();
-            for msg in std::mem::take(&mut self.held) {
-                app.rooms.send(app, file, RoomMsg::From { client: self.conn.clone(), msg });
-            }
+            self.sends(app, file);
             app.rooms.live_workbook(file).expect("the room answers");
             while let Ok(m) = self.rx.try_recv() {
                 quiet = false;
@@ -117,6 +118,18 @@ impl Person {
             if quiet {
                 return;
             }
+        }
+    }
+
+    /// What she sent arrives; she hears nothing yet.
+    fn sends(&mut self, app: &Shared, file: &str) {
+        for mut msg in std::mem::take(&mut self.held) {
+            if let ToServer::Change { made, .. } = &mut msg
+                && self.old
+            {
+                *made = None;
+            }
+            app.rooms.send(app, file, RoomMsg::From { client: self.conn.clone(), msg });
         }
     }
 
@@ -132,6 +145,8 @@ impl Person {
                 let wb = Arc::new(sync::workbook_from_json(&workbook.expect("the workbook"), None).unwrap());
                 let heard = self.q.welcome(&mut self.s, seq, wb, &done);
                 self.hears(heard);
+                // As every tab: what waited goes first, then where it is.
+                self.held.push(ToServer::Presence { sheet: 0, sel: Default::default() });
             }
             ToClient::Applied { seq, client, cseq, change } => {
                 let heard = self.q.applied(&mut self.s, seq, client == self.conn, cseq, &change);
@@ -436,4 +451,257 @@ fn late_value_undone_offline_and_redone_later() {
         "T529 redo: back {back:?}, redo {redo:?}, after {after:?}, said {:?}",
         a.said
     );
+}
+
+fn set(cell: &str, input: &str) -> (&'static str, serde_json::Value) {
+    ("cell.set", json!({ "cell": cell, "input": input }))
+}
+
+fn row_in() -> Steps {
+    vec![("home.insertRows", json!({ "rows": "2:2" }))]
+}
+
+/// The two of them on the rows of `start`.
+fn both() -> (Shared, String, Person, Person) {
+    let (app, file) = serve(&start());
+    let (a, b) = (Person::new(&app, &file, "ada"), Person::new(&app, &file, "ben"));
+    (app, file, a, b)
+}
+
+/// On the first sheet of the file.
+fn holds(app: &Shared, file: &str, at: &str) -> String {
+    let at = gridcraft_engine::core::CellRef::parse(at).unwrap();
+    app.rooms.live_workbook(file).unwrap().sheets[0].value(at).to_text().unwrap()
+}
+
+/// Her own undo takes out her row: what she typed before she saw that is meant for a row further up.
+/// An undo of a value moves nothing.
+#[test]
+fn late_value_after_her_own_undo() {
+    for (first, lands) in [(row_in(), false), (vec![set("H1", "x")], true)] {
+        let (app, file, mut a, _b) = both();
+        a.does(&first);
+        a.settle(&app, &file);
+        a.does(&vec![("edit.undo", json!({})), set("B4", "777")]);
+        a.settle(&app, &file);
+        assert_eq!(holds(&app, &file, "B4"), if lands { "777" } else { "4" }, "{first:?}");
+        assert_eq!(a.said.is_empty(), lands, "{:?}", a.said);
+        assert!(lands || a.said.concat().contains("Not put in: B4 (\u{201c}777\u{201d})"), "{:?}", a.said);
+    }
+}
+
+/// She undoes the value before she hears that it was refused: nothing older of hers is undone.
+#[test]
+fn late_value_undone_before_the_refusal() {
+    let (app, file, mut a, mut b) = both();
+    a.does(&vec![set("H1", "older")]);
+    a.settle(&app, &file);
+    b.settle(&app, &file);
+    b.does(&row_in());
+    b.settle(&app, &file);
+    a.does(&vec![set("B3", "777"), ("edit.undo", json!({}))]);
+    a.settle(&app, &file);
+    assert_eq!((holds(&app, &file, "H1"), holds(&app, &file, "B3")), ("older".into(), "2".into()));
+    assert_eq!(a.said.len(), 1, "{:?}", a.said);
+}
+
+/// A fill made on a refused value doesn't go in either.
+#[test]
+fn late_value_takes_a_fill_along() {
+    let (app, file, mut a, mut b) = both();
+    b.does(&row_in());
+    b.settle(&app, &file);
+    a.does(&vec![set("B3", "777")]);
+    a.sends(&app, &file);
+    // She hears of his row, but not yet of the refusal.
+    loop {
+        let m = serde_json::from_str(&a.rx.try_recv().unwrap()).unwrap();
+        let his = matches!(m, ToClient::Applied { .. });
+        a.message(m);
+        if his {
+            break;
+        }
+    }
+    a.does(&vec![("edit.fillDown", json!({ "range": "B3:B5" }))]);
+    a.settle(&app, &file);
+    let all = shows(&app.rooms.live_workbook(&file).unwrap());
+    assert!(!all.values().any(|v| v == "777"), "{all:?}");
+    assert_eq!(shows(&a.s.active().unwrap().wb), all);
+}
+
+/// What moves no cell refuses nothing, undone or not, and says nothing.
+#[test]
+fn late_value_lands_after_harmless_changes() {
+    let (app, file, mut a, mut b) = both();
+    b.does(&vec![set("H6", "ben"), ("edit.undo", json!({}))]);
+    b.does(&vec![("home.alignCenter", json!({ "range": "B3" })), ("view.freezePanes", json!({ "cell": "A2" }))]);
+    b.does(&vec![("data.filter", json!({ "range": "A1:C6" })), set("H1", "=IMPORTRANGE(\"nosuchfile\",\"A1:A1\")")]);
+    b.settle(&app, &file);
+    let results = vec![("nosuchfile".to_string(), "A1:A1".to_string(), Ok(json!([["fresh"]])))];
+    app.rooms.send(&app, &file, RoomMsg::Imports { results, asked: u64::MAX, chain: Vec::new() });
+    assert_eq!(holds(&app, &file, "H1"), "fresh");
+    a.does(&vec![set("B3", "777")]);
+    a.settle(&app, &file);
+    assert_eq!((holds(&app, &file, "B3").as_str(), &a.said), ("777", &vec![]));
+}
+
+/// Far more changes than the room remembers one by one: it still knows whether one moved cells.
+#[test]
+fn late_value_after_a_thousand_changes() {
+    for moves in [false, true] {
+        let (app, file, mut a, mut b) = both();
+        if moves {
+            b.does(&row_in());
+        }
+        for n in 0..1100 {
+            b.does(&vec![set("H6", &n.to_string())]);
+        }
+        b.settle(&app, &file);
+        a.does(&vec![set("B3", "777")]);
+        a.settle(&app, &file);
+        assert_eq!(holds(&app, &file, "B3"), if moves { "2" } else { "777" });
+        assert_eq!(a.said.is_empty(), !moves, "{:?}", a.said);
+    }
+}
+
+/// Typed before the first Welcome, on a copy the room can't place: not in, and said.
+#[test]
+fn late_value_typed_before_joining() {
+    let (app, file, _a, mut b) = both();
+    b.does(&row_in());
+    b.settle(&app, &file);
+    let mut c = Person::new(&app, &file, "cy");
+    c.q = Queue::default();
+    leave(&app, &file, &c.conn);
+    c.online = false;
+    c.does(&vec![set("B3", "777")]);
+    c.joins(&app, &file, "cyd");
+    assert_eq!(holds(&app, &file, "B3"), "2");
+    assert!(c.said.concat().contains("Not put in: B3 (\u{201c}777\u{201d})"), "{:?}", c.said);
+}
+
+/// Thirty values typed offline over others and in empty cells: every one is in or named.
+#[test]
+fn late_value_thirty_of_them() {
+    let (app, file, mut a, mut b) = both();
+    a.drops(&app, &file);
+    let cells: Vec<String> = (0..30).map(|n| format!("{}{}", char::from(b'A' + n % 5), n / 5 + 1)).collect();
+    for c in &cells {
+        a.does(&vec![set(c, &format!("new {c}"))]);
+    }
+    b.does(&row_in());
+    b.settle(&app, &file);
+    a.joins(&app, &file, "ada");
+    let said = a.said.concat();
+    for c in &cells {
+        assert_eq!(said.matches(&format!("Not put in: {c} (\u{201c}new {c}\u{201d})")).count(), 1, "{c}: {said}");
+    }
+    assert!(!shows(&app.rooms.live_workbook(&file).unwrap()).values().any(|v| v.starts_with("new")));
+}
+
+/// A tab from before card 529 raises the revision of what waits in it. What it sends again after a
+/// lost connection is judged by what it surely had; what it does after that by what it says.
+#[test]
+fn late_value_from_an_older_tab() {
+    for (moves, known) in [(true, true), (false, true), (true, false)] {
+        let (app, file, mut a, mut b) = both();
+        a.old = true;
+        if known {
+            a.does(&vec![set("H1", "x")]);
+            a.settle(&app, &file);
+        }
+        a.drops(&app, &file);
+        a.does(&vec![set("B3", "777")]);
+        b.does(&if moves { row_in() } else { vec![set("H6", "ben")] });
+        b.settle(&app, &file);
+        a.joins(&app, &file, "ada");
+        a.settle(&app, &file);
+        assert_eq!(holds(&app, &file, "B3"), if moves { "2" } else { "777" }, "known: {known}");
+        assert_eq!(a.said.is_empty(), !moves, "{:?}", a.said);
+        // It goes on working, also after somebody moved cells again and it heard.
+        b.does(&row_in());
+        b.settle(&app, &file);
+        a.settle(&app, &file);
+        let said = a.said.len();
+        a.does(&vec![set("B3", "after")]);
+        a.settle(&app, &file);
+        assert_eq!((holds(&app, &file, "B3").as_str(), a.said.len()), ("after", said));
+        // On a slow line it says itself that it had not heard.
+        b.does(&row_in());
+        b.settle(&app, &file);
+        a.does(&vec![set("B4", "late")]);
+        a.settle(&app, &file);
+        assert!(holds(&app, &file, "B4") != "late" && a.said.len() > said, "{:?}", a.said);
+    }
+}
+
+/// An older tab that never changed anything here comes back and types: nothing to refuse.
+#[test]
+fn late_value_an_older_tab_that_only_looked() {
+    let (app, file, mut a, mut b) = both();
+    a.old = true;
+    a.drops(&app, &file);
+    b.does(&row_in());
+    b.settle(&app, &file);
+    a.joins(&app, &file, "ada");
+    a.does(&vec![set("B3", "777")]);
+    a.settle(&app, &file);
+    assert_eq!((holds(&app, &file, "B3").as_str(), &a.said), ("777", &vec![]));
+}
+
+/// The server asked an older tab for a finished state, and somebody's row came in before it got that:
+/// what waited behind it comes with a raised revision too.
+#[test]
+fn late_value_behind_a_finished_state_from_an_older_tab() {
+    let (app, file, mut a, mut b) = both();
+    a.old = true;
+    a.does(&vec![("home.bold", json!({ "range": "A1", "on": true })), set("E3", "777")]);
+    if let Some(ToServer::Change { change: Change::Cmd { fp, .. }, .. }) = a.held.first_mut() {
+        *fp = "another result".into();
+    }
+    a.sends(&app, &file);
+    b.does(&row_in());
+    b.settle(&app, &file);
+    a.settle(&app, &file);
+    let all = shows(&app.rooms.live_workbook(&file).unwrap());
+    assert!(!all.values().any(|v| v == "777") && a.said.concat().contains("E3"), "{:?} {all:?}", a.said);
+    // Heard: it goes on.
+    a.does(&vec![set("E4", "778")]);
+    a.settle(&app, &file);
+    assert_eq!(holds(&app, &file, "E4"), "778");
+}
+
+/// A revision nobody can have: refused, whatever happened since.
+#[test]
+fn late_value_made_on_a_revision_that_is_none() {
+    for odd in [0, u64::MAX] {
+        let (app, file, mut a, _b) = both();
+        a.does(&vec![set("B3", "777")]);
+        if let Some(ToServer::Change { made, .. }) = a.held.iter_mut().find(|m| matches!(m, ToServer::Change { .. })) {
+            *made = Some(odd);
+        }
+        a.settle(&app, &file);
+        assert_eq!((holds(&app, &file, "B3").as_str(), a.said.len()), ("3", 1), "{odd}");
+    }
+}
+
+/// The room closed and opened again in between: the same contents are the same place; a row put in is not.
+#[test]
+fn late_value_over_a_restart() {
+    for moves in [false, true] {
+        let (app, file, mut a, mut b) = both();
+        a.settle(&app, &file);
+        a.drops(&app, &file);
+        a.does(&vec![set("B3", "777")]);
+        if moves {
+            b.does(&row_in());
+            b.settle(&app, &file);
+        }
+        app.rooms.stop(&app, Duration::from_secs(30));
+        let store = Store { root: app.store.root.clone(), keep: 3, spaces: false };
+        let app = Arc::new(App::for_test(store).base(app.store.root.clone()).location(String::new()).auth(false).build());
+        a.joins(&app, &file, "ada");
+        assert_eq!(holds(&app, &file, "B3"), if moves { "2" } else { "777" });
+        assert_eq!(a.said.is_empty(), !moves, "{:?}", a.said);
+    }
 }
