@@ -59,6 +59,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 if let Some(text) = p.field.as_mut() {
                     egui::Panel::right("test_field").exact_size(200.0).show(ui, |ui| ui.add(egui::TextEdit::singleline(text).hint_text("Field")));
                 }
+                crate::opencell::say(&mut p.app);
                 p.messages.ui(&mut p.app, &ctx);
                 p.arrived.before(&p.app, &ctx, p.menu);
                 p.input.before_grid(&ctx, focus);
@@ -255,52 +256,106 @@ fn enter_and_space_after_a_click_on_close_do_not_press_it_again() {
 }
 
 #[test]
-fn escape_closes_it_only_when_nothing_else_wants_the_key() {
+fn escape_never_closes_it() {
     let mut h = page();
     select(&mut h, "B1");
     arrives(&h, LATE);
-    // An open cell is cancelled first.
+    arrives(&h, "Another one.");
+    h.run_steps(2);
+    press(&mut h, Key::Escape);
+    assert_eq!(waiting(&h), 2, "with nothing open");
     type_text(&mut h, "ab");
     press(&mut h, Key::Escape);
-    assert_eq!((cell(&h, "B1").as_str(), h.state().app.editor.is_none(), waiting(&h)), ("", true, 1));
-    // So is a copy that waits to be pasted.
-    put(&mut h, "B1", "v");
-    h.state_mut().app.session.execute("edit.copy", json!({})).unwrap();
-    assert!(h.state().app.session.clipboard.is_some(), "copied");
-    press(&mut h, Key::Escape);
-    assert_eq!((h.state().app.session.clipboard.is_none(), waiting(&h)), (true, 1));
-    // And a menu.
-    h.state_mut().menu = true;
-    press(&mut h, Key::Escape);
-    assert_eq!(waiting(&h), 1);
-    h.state_mut().menu = false;
-    press(&mut h, Key::Escape);
-    assert_eq!(waiting(&h), 0, "then the message");
+    assert_eq!((cell(&h, "B1").as_str(), h.state().app.editor.is_none(), waiting(&h)), ("", true, 2), "an open cell is cancelled, as always");
+    push(&mut h, Key::Escape, Modifiers::NONE);
+    for _ in 0..5 {
+        h.input_mut().events.push(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    assert_eq!(waiting(&h), 2, "nor held down");
+}
+
+// ---- a long text ----
+
+/// As long as the server's refusal gets after work without a connection: 20 cells of 60 letters.
+fn longest() -> String {
+    let cells: Vec<String> = (1..=20).map(|i| format!("B{i} (\u{201c}{}\u{201d})", "word ".repeat(12))).collect();
+    format!("{LATE} To type again: {}, and 7 more cells.", cells.join(", "))
 }
 
 #[test]
-fn escape_is_the_sheets_while_it_has_something_open() {
-    let mut h = page();
-    arrives(&h, LATE);
+fn close_is_on_screen_however_long_the_text_is() {
+    for at in ["B2", "B9", "B14"] {
+        let mut h = page_sized(1200.0, 600.0);
+        select(&mut h, at);
+        arrived::say(&h.state().app, "Change not saved", longest(), None);
+        arrives(&h, "Another one.");
+        type_text(&mut h, "ty");
+        h.run_steps(2);
+        let (bar, button) = (spot(&h, "arrived").expect("the bar"), spot(&h, "arrived:close").expect("its Close"));
+        let cells = h.state().app.grid.cells_rect.unwrap();
+        assert!(cells.contains_rect(bar) && bar.contains_rect(button), "{at}: {button:?} in {bar:?} in the cells {cells:?}");
+        let open = crate::linkcard::cell_rect(&h.state().app, CellRef::parse(at).unwrap()).unwrap();
+        assert!(cells.contains_rect(open) && !open.intersects(bar), "{at}: {bar:?} is over the open cell {open:?}");
+        // The rest of it is reached with the wheel, and the sheet under it stays where it is.
+        let words = |h: &Sheets| h.get_by_label(&longest()).rect();
+        assert!(words(&h).bottom() > button.bottom(), "{at}: control, it doesn't fit: {:?}", words(&h));
+        let (top, sheet) = (words(&h).top(), h.state().app.view().scroll);
+        h.input_mut().events.push(Event::PointerMoved(bar.center()));
+        h.step();
+        for _ in 0..60 {
+            h.input_mut().events.push(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run_steps(30);
+        assert!(words(&h).bottom() <= button.top() + 1.0, "{at}: the last words {:?} are above Close {button:?}", words(&h));
+        assert_eq!(h.state().app.view().scroll, sheet, "{at}: the sheet did not scroll");
+        assert_eq!(spot(&h, "arrived"), Some(bar), "{at}: nor did the bar move");
+        type_text(&mut h, "ping");
+        assert_eq!(h.state().app.editor.as_ref().map(|e| e.text.as_str()), Some("typing"), "{at}: typing went on");
+        // The same words about another cell start at their first line.
+        arrived::empty();
+        arrived::say(&h.state().app, "Change not saved", longest(), Some("D3".into()));
+        arrived::say(&h.state().app, "Change not saved", longest(), Some("D4".into()));
+        h.run_steps(2);
+        close(&mut h);
+        h.run_steps(3);
+        assert!(foot(&h).starts_with("D4"), "{at}: Close still works: {}", foot(&h));
+        assert_eq!(words(&h).top(), top, "{at}: read from its first line");
+    }
+}
+
+#[test]
+fn dragging_the_scroll_bar_leaves_the_open_cell_open() {
+    let mut h = page_sized(1200.0, 600.0);
+    select(&mut h, "B2");
+    arrives(&h, &longest());
+    type_text(&mut h, "ab");
     h.run_steps(2);
-    let kept = |h: &mut Sheets, what: &str, open: fn(&mut SheetApp)| {
-        let ctx = h.ctx.clone();
-        let mut bar = Bar::default();
-        open(&mut h.state_mut().app);
-        bar.before(&h.state().app, &ctx, false);
-        assert!(!bar.escape, "{what}");
-        let app = &mut h.state_mut().app;
-        (app.editor, app.dialog, app.selected_object, app.session.format_painter) = (None, None, None, None);
-        (app.grid.filter_menu, app.grid.list_picker) = (None, None);
-        bar.before(app, &ctx, false);
-        assert!(bar.escape, "control: free again after {what}");
-    };
-    kept(&mut h, "an open cell", |a| a.begin_edit(Some("x".into()), false));
-    kept(&mut h, "a dialog", |a| a.open_dialog("macros", json!({})));
-    kept(&mut h, "a chosen picture", |a| a.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Image, 1)));
-    kept(&mut h, "the paint roller", |a| drop(a.session.execute("edit.formatPainter", json!({})).unwrap()));
-    kept(&mut h, "a filter's menu", |a| a.grid.filter_menu = Some((0, 0, egui::pos2(300.0, 300.0))));
-    kept(&mut h, "a cell's list", |a| a.grid.list_picker = Some(CellRef::parse("B1").unwrap()));
+    let bar = spot(&h, "arrived").expect("the bar");
+    let words = |h: &Sheets| h.get_by_label(&longest()).rect();
+    // The handle, right of the words, down and off the bar, and let go there.
+    let (from, to) = (egui::pos2(words(&h).right() + 5.0, words(&h).top() + 8.0), egui::pos2(bar.right() + 60.0, bar.bottom() - 5.0));
+    let top = words(&h).top();
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(from), button(from, true)]);
+    h.step();
+    for i in 1..=10 {
+        h.input_mut().events.push(Event::PointerMoved(from + (to - from) * (i as f32 / 10.0)));
+        h.step();
+    }
+    h.input_mut().events.push(button(to, false));
+    h.run_steps(2);
+    assert!(words(&h).top() < top - 20.0, "control: it scrolled, {top} {:?}", words(&h));
+    type_text(&mut h, "cd");
+    press(&mut h, Key::Enter);
+    assert_eq!(column(&h, 3), ["", "abcd", ""], "typing went on in the open cell");
 }
 
 // ---- the boxes that stay ----
@@ -325,6 +380,42 @@ fn a_box_and_the_bar_at_once() {
     h.run_steps(3);
     assert!(h.query_by_label("You no longer have access.").is_none());
     assert_eq!(waiting(&h), 1);
+}
+
+/// Card 528: the cell being typed in lost its place, so its Enter writes nothing and a box shows the
+/// whole text. A message that arrived meanwhile waits under it.
+#[test]
+fn a_text_that_could_not_be_entered_and_the_bar() {
+    let mut h = page();
+    select(&mut h, "B1");
+    type_text(&mut h, "ab");
+    h.state_mut().app.editor.as_mut().unwrap().sheet_uid = 0;
+    arrives(&h, LATE);
+    type_text(&mut h, "cd");
+    press(&mut h, Key::Enter);
+    h.run_steps(3);
+    let text = "Somebody changed the rows or columns while you were typing, so this was not entered:\n\nabcd";
+    assert!(h.query_by_label(text).is_some(), "the box has the whole text");
+    assert_eq!((column(&h, 2), waiting(&h)), (vec![String::new(); 2], 1));
+    press(&mut h, Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label(text).is_none(), "Enter closed the box");
+    assert_eq!(waiting(&h), 1, "and not the message under it");
+}
+
+/// A cell that lost its place with nothing typed in it says nothing, and takes no other box away.
+#[test]
+fn a_dropped_cell_without_words_leaves_the_box_that_waits() {
+    let mut h = page();
+    let app = &mut h.state_mut().app;
+    for (typed, title) in [("", "No access"), ("x", "Not entered")] {
+        app.begin_edit(Some(typed.into()), false);
+        app.dropped_draft = app.editor.take();
+        app.message = Some(("No access".into(), "You no longer have access.".into()));
+        crate::opencell::say(app);
+        assert_eq!(app.message.as_ref().map(|(t, _)| t.as_str()), Some(title), "typed {typed:?}");
+        assert!(app.dropped_draft.is_none());
+    }
 }
 
 // ---- several, and (e) ones that are over ----
@@ -452,18 +543,19 @@ fn a_click_beside_the_bar_selects_the_cell_there() {
 
 // ---- nobody shows an arrived message as a box ----
 
-/// The titles of the boxes a source file opens.
+/// The titles of the boxes a source file opens, as written there.
 fn boxes(source: &str) -> Vec<String> {
-    let parts = source.split("app.message =").skip(1);
-    parts.map(|p| p.split('"').nth(1).filter(|_| p.trim_start().starts_with("Some((")).unwrap_or("?").to_string()).collect()
+    let title = |p: &str| p.trim_start().strip_prefix("Some((")?.split(".into()").next().map(|t| t.trim().trim_matches('"').to_string());
+    source.split("app.message =").skip(1).map(|p| title(p).unwrap_or("?".into())).collect()
 }
 
 /// live.rs and files.rs run only in a browser, so their source is read. Moved to the bin and No
 /// access stop the work, and "Saved as a copy" must be read before this page can load again: they
-/// stay boxes until the next slice of card 516.
+/// stay boxes until the next slice of card 516. "Not entered" is card 528's: it holds what was typed.
 #[test]
 fn what_arrives_by_itself_is_never_a_box() {
-    assert_eq!(boxes("app.message = Some((title.into(), text)); app.message = Some((\"A\".into(), t));"), ["?", "A"], "control: both are found");
-    assert_eq!(boxes(include_str!("live.rs")), ["Moved to the bin", "No access"]);
+    let control = "app.message = Some((title.into(), text)); app.message = Some((\"A\".into(), t)); app.message = other;";
+    assert_eq!(boxes(control), ["title", "A", "?"], "control: all are found");
+    assert_eq!(boxes(include_str!("live.rs")), ["Moved to the bin", "No access", "crate::messages::NOT_ENTERED"]);
     assert_eq!(boxes(include_str!("files.rs")), ["Version history", "Move to bin", "Saved as a copy"]);
 }
