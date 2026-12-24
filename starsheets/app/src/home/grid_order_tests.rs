@@ -685,3 +685,46 @@ fn kittest_card570_a_key_after_the_click_that_opens_a_window_stays_off_the_grid(
     t.d.expect_text("Move to Locked folder?");
     assert_eq!((t.asked(), t.ticked()), (Vec::new(), vec!["p1".to_string()]));
 }
+
+/// Alt+/ and Ctrl+/ open the command search: what is pressed after them is for its box, not for the pictures behind it.
+#[test]
+fn kittest_card570_keys_after_the_one_that_opens_the_command_search_are_for_its_box() {
+    for open in [Modifiers::ALT, Modifiers::COMMAND] {
+        for one_frame in [false, true] {
+            alone(move || {
+                let mut t = grid(Tab::Favourites);
+                t.press(&[Tick("p1")], false);
+                t.rest();
+                let slash = |pressed| Event::Key { key: Key::Slash, physical_key: None, pressed, repeat: false, modifiers: open };
+                let mut e = vec![slash(true), slash(false)];
+                if !one_frame {
+                    t.send_together(std::mem::take(&mut e));
+                    t.d.frames(4);
+                }
+                e.extend([CTRL_A, DEL, CTRL_Z].iter().flat_map(|p| t.events(*p)));
+                t.send_together(e);
+                t.d.frames(8);
+                let what = format!("{open:?}, one frame: {one_frame}");
+                assert!(t.d.home().finder.palette.is_open(), "{what}: the search is open");
+                assert_eq!((t.asked(), t.ticked()), (Vec::new(), vec!["p1".to_string()]), "{what}");
+            });
+        }
+    }
+}
+
+/// Paste goes into the folder that was open when it was pressed; the clipboard's answer comes a moment later.
+#[test]
+fn kittest_card570_paste_goes_into_the_folder_it_was_pressed_in() {
+    let mut t = grid(Tab::Photos);
+    t.d.home_mut().clipboard = Some((vec![Item::File("p4".into())], false));
+    let before = t.d.server.writes().len();
+    let e = t.events(C(Key::V));
+    t.send_together(e);
+    assert_eq!(t.d.server.writes().len(), before, "the clipboard has not answered yet");
+    let ctx = t.d.h.ctx.clone();
+    t.d.home_mut().photo_filter_folder(&ctx, "bob/Judge", false);
+    assert_eq!(t.d.home().photo_folder().as_deref(), Some("bob/Judge"), "another folder is open");
+    t.d.frames(4);
+    let sent: Vec<String> = t.d.server.writes()[before..].iter().map(|r| r.url.clone()).collect();
+    assert_eq!(sent, ["api/files/p4/copy?folder=bob"]);
+}
