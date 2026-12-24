@@ -75,6 +75,8 @@ mod listing_tests;
 mod musicbar;
 mod newfile;
 mod notes;
+#[cfg(test)]
+mod page_keys_tests;
 mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
