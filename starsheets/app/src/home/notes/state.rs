@@ -384,13 +384,14 @@ pub(super) struct ItemOp {
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
 pub(super) const GONE_FOR_GOOD: &str = "That note was deleted for good.";
 
-/// Card 576: said after the server's words when such a note stays, because the person had typed in it.
-pub(super) const KEPT_HERE: &str = "The note is still here. If saving it fails, copy it before you reload the page.";
+/// Card 576: said instead of the server's words when such a note stays, because the person had typed in it.
+pub(super) const KEPT_HERE: &str =
+    "This note couldn't be restored from the Bin, but your version is still here. If saving it fails, copy it before you reload the page.";
 
 /// Card 148 M1: a restore was refused (409) and what was typed here is not saved (the tab's version is stale).
 /// It stays on screen to copy by hand; nothing claims it was kept. No reason is given: the note was deleted
 /// again, or an earlier try did restore it and only its answer got lost (card 576).
-pub(super) const TYPED_NOT_SAVED: &str = "What you typed in this note was not saved. Copy it somewhere safe, then reload the page.";
+pub(super) const TYPED_NOT_SAVED: &str = "Your changes to this note were not saved. Copy them somewhere safe, then reload the page.";
 
 /// Card 576: a Bin op is held for "Try again" and something else that worked took its error away.
 pub(super) const HELD: &str = "Your last changes aren't saved yet.";
@@ -528,6 +529,10 @@ impl Notes {
                     self.id.clear();
                     self.dirty = false;
                     self.sent = None;
+                    // Nothing of that notebook waits any more, and a late answer to its op is not taken (card 576).
+                    self.ops.clear();
+                    self.restored_as.clear();
+                    (self.op_held, self.op_out, self.typed_lost) = (false, false, false);
                     self.finding = true;
                     self.todo.push(Todo::List);
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
@@ -698,10 +703,9 @@ impl Notes {
         self.error.as_deref().or(waits)
     }
 
-    /// Something unsent goes nowhere by itself: a save failed, or a Bin op is held for "Try again" (also when
-    /// something else that worked took the error away since).
+    /// Something unsent goes nowhere by itself: the bar says why ([`Self::problem`]).
     fn stuck(&self) -> bool {
-        self.unsent() && (self.error.is_some() || self.op_held)
+        self.unsent() && self.problem().is_some()
     }
 
     /// Something here the server hasn't taken yet: typing, or a Bin op queued, out or held for "Try again".
@@ -964,7 +968,7 @@ impl Notes {
             404 if op.what == "forget" => {}
             // A delete that had been undone: nothing to say.
             404 if kept && op.what == "bin" => {}
-            404 if kept => self.said = Some(format!("{} {KEPT_HERE}", v["error"].as_str().unwrap_or(GONE_FOR_GOOD))),
+            404 if kept => self.said = Some(KEPT_HERE.into()),
             404 => {
                 // Forgotten on the server (another tab, or 30 days passed): it can't come back from here.
                 if let Some(book) = &mut self.book {
