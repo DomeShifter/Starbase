@@ -30,10 +30,10 @@
 //! loop (`starbase_design::save`, card 174 step 2a): one save at a time, a failed one tried again
 //! after 2, 4, 8, 16, then every 30 s until it goes through or a newer save replaces it, and leaving
 //! the page asks first while anything is not yet on the server ([`unsaved`]).
-//! - Server not reachable: "Offline" and the bar "Offline: kept here, sent when you're back"; the
-//!   change is also kept in this browser for this person and file, so a closed tab loses nothing:
-//!   next time "Unsent changes from Tuesday found · Discard / Send". Send saves it over the version
-//!   it was made on (changed since: the conflicted-copy rule above).
+//! - Server not reachable: "Offline", and the bar says what of it is kept in this browser for this
+//!   person and file (`starbase_design::unsent`: one copy per visit, card 546). Next time: "Unsent
+//!   changes found, up to today 14:05. Discard / Send". Send saves it over the version it was made on
+//!   (changed since: the conflicted-copy rule above).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -61,6 +61,7 @@ use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use starbase_design::ui::version_client as vc;
+use starbase_design::unsent::{Browser, GONE, Kept, Whose, person};
 
 /// How long after a failed read of the file it is read again (milliseconds).
 const REREAD_MS: f64 = 5_000.0;
@@ -168,10 +169,8 @@ struct State {
     first_folder: Option<String>,
     /// The save on its way, the newest waiting one, one that failed, and copies still to make.
     saves: Saves,
-    /// Unsent changes found in this browser for this person and file, until Discard or Send.
-    unsent: Option<Unsent>,
-    /// The browser was looked in for them (once, when person and file are known).
-    unsent_checked: bool,
+    /// What this page keeps in the browser while the server can't be reached, and what it found there.
+    kept: Kept,
     /// Send was pressed: they go once nothing else is unsaved ([`send_step`]).
     unsent_send: bool,
     saved: Saved,
@@ -291,6 +290,7 @@ impl Link {
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx };
         link.ask_who();
+        link.watch_store();
         Some(link)
     }
 
@@ -515,7 +515,7 @@ impl Link {
             }
             // An earlier version on show (version history) is never saved over the document.
             if !link.previewing() {
-                link.save(name, bytes.to_vec());
+                link.save(name, bytes.to_vec(), now());
             }
             Ok(())
         }));
@@ -714,7 +714,7 @@ impl Link {
                 self.state.borrow_mut().version = save.base;
             }
             // Not on the page, so it can't be edited on: it becomes a copy.
-            (What::Kept(_), Some(_)) => self.state.borrow_mut().saves.put_aside(false),
+            (What::Kept(_), Some(_)) => self.state.borrow_mut().put_aside(false),
             (What::Unsent(u), None) => {
                 {
                     let mut s = self.state.borrow_mut();
@@ -723,10 +723,11 @@ impl Link {
                         s.mode = Mode::Edit;
                     }
                 }
-                self.save(&u.name, u.bytes);
+                self.state.borrow_mut().kept.on_page();
+                self.save(&u.name, u.bytes, (u.at * 1000.0).min(now()));
             }
-            (What::Unsent(u), Some(why)) => {
-                self.state.borrow_mut().unsent = Some(u);
+            (What::Unsent(_), Some(why)) => {
+                self.state.borrow_mut().kept.give_back();
                 self.news(format!("Couldn't open the document ({why})"));
             }
         }
@@ -772,7 +773,7 @@ impl Link {
         match step {
             Step::Nothing => return,
             Step::Wait => {}
-            Step::PutAside => self.state.borrow_mut().saves.put_aside(true),
+            Step::PutAside => self.state.borrow_mut().put_aside(true),
             Step::ShowKept => {
                 let kept = self.state.borrow().saves.kept().cloned();
                 if let Some(save) = kept {
@@ -815,7 +816,11 @@ impl Link {
                 }
                 SendStep::Now => {
                     s.unsent_send = false;
-                    (s.unsent.take(), s.cycle)
+                    let u = s.kept.take(&Browser);
+                    if u.is_none() {
+                        s.news.push(GONE.into());
+                    }
+                    (u, s.cycle)
                 }
             }
         };
@@ -841,6 +846,7 @@ impl Link {
         {
             let mut s = self.state.borrow_mut();
             s.saves.drop_pending();
+            s.kept.let_go();
             s.generation += 1;
         }
         self.set_page(Page::Returning { restored: false });
@@ -1027,9 +1033,14 @@ impl Link {
         s.notice.as_ref().filter(|(_, at)| now() - at < NOTICE_MS).map(|(m, _)| m.clone())
     }
 
-    /// The server can't be reached (the offline bar shows).
-    pub fn offline(&self) -> bool {
-        self.state.borrow().saved == Saved::Offline
+    /// The offline bar's words, while the server can't be reached. `typing`: the page holds changes no
+    /// save was made of yet.
+    pub fn offline_words(&self, typing: bool) -> Option<String> {
+        let mut s = self.state.borrow_mut();
+        let aside = s.saves.aside_made().is_some();
+        let words = s.kept.bar(now(), typing, aside, offset_min(now()))?;
+        self.ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        Some(words)
     }
 
     pub fn saved(&self) -> Saved {
@@ -1508,7 +1519,8 @@ impl Link {
         starbase_design::ui::message_bar::say_until_closed(&self.ctx, SAVE_BAR, msg);
     }
 
-    fn save(&self, name: &str, bytes: Vec<u8>) {
+    /// `at_ms`: when `bytes` were made of what was typed.
+    fn save(&self, name: &str, bytes: Vec<u8>, at_ms: f64) {
         if self.view_only() {
             self.news("You can view this document but not change it, so nothing is saved.".to_string());
             return;
@@ -1524,7 +1536,11 @@ impl Link {
                 s.name = name.to_string();
             }
             // A newer save replaces one that failed; one on its way makes it wait.
-            let save = Save { bytes, base: s.version.clone() };
+            let save = Save { bytes, base: s.version.clone(), made: s.kept.made(at_ms) };
+            // The next try may hang: kept before it is sent.
+            if s.kept.offline() {
+                s.keep(&save);
+            }
             s.saves.queue(save)
         };
         if let Some(save) = first {
@@ -1540,7 +1556,12 @@ impl Link {
             let mut next = Some(save);
             while let Some(save) = next.take() {
                 let answer = link.send(&save).await;
-                next = link.state.borrow_mut().saves.answered(save, answer, now() / 1000.0);
+                let mut s = link.state.borrow_mut();
+                next = s.saves.answered(save, answer, now() / 1000.0);
+                // It may hang as well: kept before it is sent.
+                if let Some(next) = next.as_ref().filter(|_| s.kept.offline()) {
+                    s.keep(next);
+                }
             }
             link.settle();
         });
@@ -1556,6 +1577,24 @@ impl Link {
         self.ctx.request_repaint();
     }
 
+    /// Another tab sent or discarded a copy: the question about it goes too.
+    fn watch_store(&self) {
+        let link = self.clone();
+        let changed = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            let mut s = link.state.borrow_mut();
+            if s.kept.changed(&Browser) && std::mem::take(&mut s.unsent_send) {
+                s.news.push(GONE.into());
+            }
+            drop(s);
+            link.ctx.request_repaint();
+        });
+        if let Some(w) = web_sys::window() {
+            let _ = w.add_event_listener_with_callback("storage", wasm_bindgen::JsCast::unchecked_ref(changed.as_ref()));
+        }
+        // It lives as long as the page.
+        changed.forget();
+    }
+
     /// Unsaved content that can't go on the page again (older than a Restore) becomes a copy
     /// beside the file.
     fn copy_aside(&self, bytes: Vec<u8>, restored: bool) {
@@ -1565,7 +1604,8 @@ impl Link {
             let made = match link.keep_copy(&name, &bytes).await {
                 Ok((_, copy)) => {
                     link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}") });
-                    link.kept_beside();
+                    let made = link.state.borrow().saves.aside_made().unwrap_or_default();
+                    link.kept_beside(made.turn);
                     true
                 }
                 Err(why) => {
@@ -1602,15 +1642,13 @@ impl Link {
     }
 
     /// A copy beside the file was made: an earlier "Not saved" no longer stands, and what this
-    /// browser kept of it is not offered again (unless something newer is still unsent).
-    fn kept_beside(&self) {
+    /// browser kept of the save of `turn` is not offered again (newer unsent changes are).
+    fn kept_beside(&self, turn: u64) {
         let mut s = self.state.borrow_mut();
         if matches!(s.saved, Saved::Failed(_) | Saved::Offline) {
             s.saved = Saved::Saving;
         }
-        if s.saves.kept().is_none() {
-            s.forget_unsent();
-        }
+        s.kept.confirmed(&Browser, turn);
     }
 
     /// One save, over the version it was made on: the file itself, a new file, or (changed
@@ -1656,6 +1694,7 @@ impl Link {
             let mut s = self.state.borrow_mut();
             let who = Who { first_save: importing.is_some(), commenter: mode == Mode::Comment, restoring: restoring(s.restoring, s.restored) };
             let step = next(answer, &said, who);
+            s.kept.answered(matches!(step, Next::Offline(_)));
             if step.says_place() {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let State { id, folder, .. } = &mut *s;
@@ -1666,7 +1705,7 @@ impl Link {
         let why = match step {
             Next::Saved => {
                 let typed = importing.as_ref().and_then(|_| renamed_meanwhile(&name, &self.name()));
-                let stored = self.took(&body);
+                let stored = self.took(&body, save.made.turn);
                 if let Some(original) = importing {
                     use starbase_templates::kinds as k;
                     let shown = self.name();
@@ -1728,21 +1767,26 @@ impl Link {
             Next::AwaitRestore => return Answer::TryAgain(Reply::Changed),
             Next::KeepCopy => match self.keep_copy(&name, bytes).await {
                 Ok((body, copy)) => {
+                    let sent = self.state.borrow().kept.sending();
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                     let how = {
                         let s = self.state.borrow();
                         copied(s.page, s.restoring || s.restored)
                     };
                     if how == Copied::Open {
-                        let stored = self.took(&body);
-                        self.news(format!("{kept}, which is open now."));
+                        let stored = self.took(&body, save.made.turn);
+                        self.news(if sent { sent_beside(&copy) } else { format!("{kept}, which is open now.") });
                         // An open version history was the other file's.
                         self.load_history(None);
                         return Answer::Stored(stored);
                     }
-                    self.kept_beside();
+                    self.kept_beside(save.made.turn);
                     let ours = how == Copied::Beside { restored: true };
-                    self.news(if ours { restored_words(&name, &copy) } else { format!("{kept}.") });
+                    self.news(match (ours, sent) {
+                        (true, _) => restored_words(&name, &copy),
+                        (_, true) => sent_beside(&copy),
+                        _ => format!("{kept}."),
+                    });
                     return Answer::Copied;
                 }
                 Err(why) => format!("Not saved: the file changed elsewhere and a copy couldn't be made ({why})"),
@@ -1771,58 +1815,33 @@ impl Link {
     }
 
     /// The server can't be reached: "Offline" (the bar says the rest), and the change is kept in
-    /// this browser for this person and file so a closed tab loses nothing.
+    /// this browser for this person and file, if there is room.
     fn went_offline(&self, save: &Save) {
         let mut s = self.state.borrow_mut();
         s.saved = Saved::Offline;
-        if let (Some(id), Some((_, user, _))) = (s.id.clone(), s.me.clone()) {
-            let u = Unsent {
-                at: now() / 1000.0,
-                version: save.base.clone(),
-                name: s.name.clone(),
-                bytes: save.bytes.clone(),
-                comments_only: s.mode == Mode::Comment,
-            };
-            starbase_design::browser::keep_unsent(&starbase_design::save::unsent_key("docs", &user, &id), &u.to_text());
-        }
+        s.keep(save);
     }
 
     /// Once person and file are known: unsent changes this browser kept for them (Discard / Send).
     fn look_for_unsent(&self) {
         let mut s = self.state.borrow_mut();
-        if s.unsent_checked || s.page != Page::Live || s.version.is_empty() || s.view_only {
+        if s.page != Page::Live || s.version.is_empty() || s.view_only {
             return;
         }
-        let (Some(id), Some((_, user, _))) = (s.id.clone(), s.me.clone()) else { return };
-        s.unsent_checked = true;
-        let key = starbase_design::save::unsent_key("docs", &user, &id);
-        let found = starbase_design::browser::load_unsent(&key).and_then(|t| Unsent::from_text(&t, now() / 1000.0));
-        if found.is_none() {
-            // Unreadable or older than 14 days.
-            starbase_design::browser::forget_unsent(&key);
+        if let Some(whose) = s.whose() {
+            s.kept.look(&Browser, &whose);
         }
-        s.unsent = found;
     }
 
-    /// The unsent-changes bar's words, while there are some.
+    /// The unsent-changes bar's words, while there are some to offer.
     pub fn unsent_words(&self) -> Option<String> {
         let s = self.state.borrow();
-        let u = s.unsent.as_ref().filter(|_| !s.unsent_send)?;
-        let offset = -(js_sys::Date::new_0().get_timezone_offset() as i32);
-        Some(starbase_design::save::unsent_words(u.at, now() / 1000.0, offset))
+        if s.unsent_send { None } else { s.kept.question(now() / 1000.0, offset_min(now())) }
     }
 
-    fn unsent_key(&self) -> Option<String> {
-        let s = self.state.borrow();
-        Some(starbase_design::save::unsent_key("docs", &s.me.as_ref()?.1, s.id.as_ref()?))
-    }
-
-    /// Discard: the kept changes are forgotten.
+    /// Discard: the kept changes offered are forgotten.
     pub fn discard_unsent(&self) {
-        self.state.borrow_mut().unsent = None;
-        if let Some(k) = self.unsent_key() {
-            starbase_design::browser::forget_unsent(&k);
-        }
+        self.state.borrow_mut().kept.discard(&Browser);
     }
 
     /// Send: once nothing else is unsaved, the kept document is shown and saved over the version it
@@ -1841,12 +1860,12 @@ impl Link {
         fetch("POST", &api(&format!("api/files?folder={}&name={}", enc(folder), enc(name))), None, Some(bytes)).await
     }
 
-    /// A save's reply: the new version (returned), and the id and name for a new file.
-    fn took(&self, body: &[u8]) -> String {
+    /// The reply to the save of `turn`: the new version (returned), and the id and name for a new file.
+    fn took(&self, body: &[u8], turn: u64) -> String {
         let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
         let mut s = self.state.borrow_mut();
-        // On the server now (first, while `id` is still the file it was kept for).
-        s.forget_unsent();
+        // On the server now.
+        s.kept.confirmed(&Browser, turn);
         if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
             s.version = ver.to_string();
         }
@@ -1858,7 +1877,7 @@ impl Link {
         let State { id, folder, .. } = &mut *s;
         if take_place(v["id"].as_str(), v["folder"].as_str(), id, folder) {
             // Changes of an earlier visit belong to the file this came from: offered there again.
-            s.unsent = None;
+            s.kept.other_file();
             s.import_from = None;
             s.first_folder = None;
             if let Some(id) = &s.id
@@ -1880,20 +1899,42 @@ impl Link {
 }
 
 impl State {
-    /// What this browser kept for this person and file is on the server now. Changes of an earlier
-    /// visit still waiting for Discard or Send stay kept (a later offline save took their place).
-    fn forget_unsent(&self) {
-        use starbase_design::{browser, save::unsent_key};
-        if let (Some(id), Some((_, user, _))) = (self.id.as_ref(), self.me.as_ref()) {
-            let key = unsent_key("docs", user, id);
-            match &self.unsent {
-                Some(u) => {
-                    browser::keep_unsent(&key, &u.to_text());
-                }
-                None => browser::forget_unsent(&key),
-            }
-        }
+    /// Whose copies in this browser are this page's.
+    fn whose(&self) -> Option<Whose> {
+        let user = person(starbase_design::page_person::current(), self.me.as_ref().map(|m| m.1.clone()))?;
+        Some(Whose { app: "docs", user, file: self.id.clone()? })
     }
+
+    /// The kept save is to become a copy beside the file.
+    fn put_aside(&mut self, restored: bool) {
+        if let Some(turn) = self.saves.kept().map(|k| k.made.turn) {
+            self.kept.put_aside(turn);
+        }
+        self.saves.put_aside(restored);
+    }
+
+    /// Keeps `save` in this browser.
+    fn keep(&mut self, save: &Save) {
+        let u = Unsent {
+            at: save.made.at(),
+            version: save.base.clone(),
+            name: self.name.clone(),
+            bytes: save.bytes.clone(),
+            comments_only: self.mode == Mode::Comment,
+        };
+        let whose = self.whose();
+        self.kept.keep(&Browser, whose.as_ref(), &u, save.made);
+    }
+}
+
+/// The local time zone's minutes east of UTC at `at` (ms).
+fn offset_min(at: f64) -> i32 {
+    -(js_sys::Date::new(&at.into()).get_timezone_offset() as i32)
+}
+
+/// After Send, when the file has changed since those changes were made: often by the same person.
+fn sent_beside(copy: &str) -> String {
+    format!("The document has changed since, so these changes are in {copy}.")
 }
 
 /// Sends the kept pictures (the version they were drawn for is in the address).

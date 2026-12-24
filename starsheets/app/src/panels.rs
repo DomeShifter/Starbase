@@ -10,6 +10,7 @@ use crate::cfpanel::CfPanel;
 use crate::chartpanel::ChartPanel;
 use crate::dvpanel::DvPanel;
 use crate::namespanel::NamesPanel;
+use crate::ownsheet::{OwnSheet, Where};
 use crate::pivotpanel::PivotPanel;
 use crate::protectpanel::ProtectPanel;
 
@@ -95,6 +96,10 @@ side_panel!(ProtectPanel, |p, app, ctx| p.intercept(app, ctx));
 side_panel!(AltColoursPanel, |p, app, ctx| p.intercept(app, ctx));
 side_panel!(PivotPanel, |p, app, ctx| p.intercept(app, ctx));
 
+/// The panels that write to the sheet in front (card 554): with a rule or a chart open in them they
+/// belong to one sheet. (Named and protected ranges name theirs; the pivot table's follows the cell.)
+type Own = (CfPanel, DvPanel, ChartPanel, AltColoursPanel);
+
 /// All the side panels.
 #[derive(Default)]
 pub struct SidePanels {
@@ -105,6 +110,10 @@ pub struct SidePanels {
     pub protect: ProtectPanel,
     pub alternating: AltColoursPanel,
     pub pivot: PivotPanel,
+    /// The sheet in front when they last ran.
+    on: Option<OwnSheet>,
+    /// Open on sheets that are not in front: they are there again, as they were, when those are.
+    away: Vec<(OwnSheet, Own)>,
 }
 
 impl SidePanels {
@@ -118,6 +127,7 @@ impl SidePanels {
     /// alternating colours, data validation, conditional formatting and the pivot table editor
     /// (it opens by itself when the active cell is in a pivot table).
     pub fn intercept(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        self.own_sheet(app);
         for p in self.all() {
             p.intercept(app, ctx);
         }
@@ -128,6 +138,33 @@ impl SidePanels {
             if i != winner {
                 p.close(app);
             }
+        }
+    }
+
+    fn own_open(&self) -> bool {
+        self.cf.writing() || self.dv.writing() || self.chart.chart.is_some() || self.alternating.open
+    }
+
+    /// Before anything of theirs runs: puts away what is open on another sheet, and takes out what
+    /// waits for the one in front, unless something is being filled in here. Deleted sheets' go.
+    fn own_sheet(&mut self, app: &mut SheetApp) {
+        use std::mem::take;
+        if let Some(mut on) = self.on.take()
+            && self.own_open()
+            && on.look(app) != Where::InFront
+        {
+            self.away.push((on, (take(&mut self.cf), take(&mut self.dv), take(&mut self.chart), take(&mut self.alternating))));
+        }
+        self.on = OwnSheet::in_front(app);
+        self.away.retain_mut(|(on, _)| !on.look(app).gone());
+        if self.own_open() || self.names.writing() || self.protect.writing() {
+            return;
+        }
+        if let Some(i) = self.away.iter_mut().rposition(|(on, _)| on.look(app) == Where::InFront) {
+            for p in self.all() {
+                p.close(app);
+            }
+            (self.cf, self.dv, self.chart, self.alternating) = self.away.remove(i).1;
         }
     }
 

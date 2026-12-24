@@ -85,6 +85,10 @@ pub use shortcuts::*;
 pub mod curve_box;
 pub mod date_rail;
 pub mod mini_map;
+#[cfg(test)]
+mod pointer_check;
+#[cfg(test)]
+mod pointer_check_tests;
 pub mod share_dialog;
 pub mod share_notice;
 pub mod share_notice_editor;

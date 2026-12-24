@@ -188,6 +188,8 @@ pub(in crate::home) enum Leave {
     App(Workspace),
     Book(String),
     Drive,
+    /// Back or Forward was pressed: whatever the address names by then (card 545).
+    Address,
 }
 
 /// The note open in the dialog: a copy, written back to the notebook when the dialog closes.
@@ -210,6 +212,8 @@ pub(super) struct Editor {
     pub new_label: String,
     pub created: Vec<String>,
     pub archived: bool,
+    /// The note as it was when opened: what counts as typed once the note itself is gone (card 545).
+    pub was: Content,
 }
 
 impl Editor {
@@ -228,7 +232,17 @@ impl Editor {
             new_label: String::new(),
             created: Vec::new(),
             archived: note.state == State::Archived,
+            was: content(note),
         }
+    }
+
+    /// Something typed here that `book` does not hold: compared with the note, or with how it was when
+    /// opened once the note is gone from the notebook or in its Bin.
+    pub(super) fn typed(&self, book: Option<&Notebook>) -> bool {
+        let words = |s: &str| !s.trim().is_empty();
+        let now = (self.title.clone(), self.text.clone(), self.items.clone(), self.colour.clone(), self.labels.clone(), self.pinned);
+        let kept = book.and_then(|b| b.get(&self.id)).filter(|n| n.state != State::Binned).map(content);
+        kept.unwrap_or_else(|| self.was.clone()) != now || words(&self.new_item) || words(&self.new_label)
     }
 }
 
@@ -344,6 +358,9 @@ pub(in crate::home) struct Notes {
     /// Card 148 M1: a restore met a delete made in another tab, and text typed here since could not be saved.
     /// The notebook on screen keeps it (never replaced), stays unsaved and sends no save (its version is stale).
     pub(super) typed_lost: bool,
+    /// Another way out was chosen while Back or Forward waited (card 545): the address names this notebook again
+    /// (`app.rs` writes it), so nothing follows the one Back left.
+    pub(super) address_back: bool,
 }
 
 /// What a note says (title, text, rows, colour, labels, pinned): what typing can change.
@@ -367,10 +384,17 @@ pub(super) struct ItemOp {
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
 pub(super) const GONE_FOR_GOOD: &str = "That note was deleted for good.";
 
-/// Card 148 M1: a restore met a delete made in another tab since, and what was typed here is not saved
-/// (the tab's version is stale). It stays on screen to copy by hand; nothing claims it was kept.
-pub(super) const TYPED_NOT_SAVED: &str =
-    "This note was deleted again in another tab, so what you typed was not saved. Copy it somewhere safe, then reload the page.";
+/// Card 576: said instead of the server's words when such a note stays, because the person had typed in it.
+pub(super) const KEPT_HERE: &str =
+    "This note couldn't be restored from the Bin, but your version is still here. If saving it fails, copy it before you reload the page.";
+
+/// Card 148 M1: a restore was refused (409) and what was typed here is not saved (the tab's version is stale).
+/// It stays on screen to copy by hand; nothing claims it was kept. No reason is given: the note was deleted
+/// again, or an earlier try did restore it and only its answer got lost (card 576).
+pub(super) const TYPED_NOT_SAVED: &str = "Your changes to this note were not saved. Copy them somewhere safe, then reload the page.";
+
+/// Card 576: a Bin op is held for "Try again" and something else that worked took its error away.
+pub(super) const HELD: &str = "Your last changes aren't saved yet.";
 
 /// The Bin fields the server owns on each note (mirrors the server's list).
 const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
@@ -505,6 +529,10 @@ impl Notes {
                     self.id.clear();
                     self.dirty = false;
                     self.sent = None;
+                    // Nothing of that notebook waits any more, and a late answer to its op is not taken (card 576).
+                    self.ops.clear();
+                    self.restored_as.clear();
+                    (self.op_held, self.op_out, self.typed_lost) = (false, false, false);
                     self.finding = true;
                     self.todo.push(Todo::List);
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
@@ -563,6 +591,26 @@ impl Notes {
 
 /// What a notebook says when the server could not be reached (never "empty").
 pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your notebooks are safe.";
+
+/// How the open note is closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Closing {
+    /// Done, ✕, Esc, or leaving.
+    Done,
+    /// "Archive" / "Unarchive".
+    Archive,
+    Delete,
+}
+
+/// Card 545: Done while the notebook's folder is being moved: the note stays open, nothing is dropped.
+pub(super) const MOVING_KEEPS_OPEN: &str = "This notebook is being moved. Your note stays open: press Done again when the move has ended.";
+
+/// Card 545: the notebook holds as many notes as it can.
+pub(super) const FULL: &str = "This notebook is full. Your text is still here: make room, or copy it to another notebook.";
+
+/// Card 545: the note that was open is gone (another tab, another person); what was typed is a new note.
+pub(super) const TYPED_IS_NEW: &str =
+    "That note was deleted meanwhile. What you typed is in a new note. If saving it fails, copy it before you reload the page.";
 
 /// What the confirm dialog is asking about.
 #[derive(Clone, Debug, PartialEq)]
@@ -637,7 +685,8 @@ impl Notes {
     /// The notebook the list chose, once nothing typed here is unsaved or in flight (the same rule as leaving by the side menu).
     /// Dropped if the save failed: the person is looking at that error and did not ask for the switch any more.
     pub(super) fn take_open(&mut self) -> Option<ShelfRow> {
-        if self.pending_open.is_some() && self.unsent() && self.error.is_some() {
+        self.pending_open.as_ref()?;
+        if !self.settle_typed() || self.stuck() {
             self.pending_open = None;
             return None;
         }
@@ -645,6 +694,18 @@ impl Notes {
             return None;
         }
         self.pending_open.take()
+    }
+
+    /// The save-problem bar's words. While something waits for the person it never goes, whatever took the error
+    /// away since (card 576).
+    pub(super) fn problem(&self) -> Option<&str> {
+        let waits = if self.typed_lost { Some(TYPED_NOT_SAVED) } else { self.op_held.then_some(HELD) };
+        self.error.as_deref().or(waits)
+    }
+
+    /// Something unsent goes nowhere by itself: the bar says why ([`Self::problem`]).
+    fn stuck(&self) -> bool {
+        self.unsent() && self.problem().is_some()
     }
 
     /// Something here the server hasn't taken yet: typing, or a Bin op queued, out or held for "Try again".
@@ -658,12 +719,7 @@ impl Notes {
     pub(in crate::home) fn unsaved_work(&self) -> bool {
         let words = |s: &str| !s.trim().is_empty();
         // Not `can_edit`: words typed before the notebook's folder began to move are still only here.
-        let open = self.writable
-            && self.editor.as_ref().is_some_and(|e| {
-                let now = (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned);
-                let kept = self.book.as_ref().and_then(|b| b.get(&e.id)).map(content);
-                kept.as_ref() != Some(&now) || words(&e.new_item) || words(&e.new_label)
-            });
+        let open = self.writable && self.editor.as_ref().is_some_and(|e| e.typed(self.book.as_ref()));
         self.unsent() || open || words(&self.draft_title) || words(&self.draft_text)
     }
 
@@ -673,32 +729,71 @@ impl Notes {
         !self.op_out && self.ops.is_empty()
     }
 
-    /// Leaving the app (`exit`, taken here): at once if nothing is unsent; else after the save and the
-    /// Bin ops are answered, or the "Unsaved notes" question if one of them failed.
+    /// Before leaving: words in the Take-a-note box and in the open note go into the notebook, as Add note
+    /// and Done do (card 545). False if they can't now: they are still where they were typed.
+    fn settle_typed(&mut self) -> bool {
+        self.commit_draft() && self.close_note(Closing::Done)
+    }
+
+    /// Leaving the app (`exit`, taken here): what was typed goes into the notebook first. At once if nothing
+    /// is unsent; else after the save and the Bin ops are answered, or the "Unsaved notes" question if one of
+    /// them failed or the typing can't go into the notebook now.
+    ///
+    /// A way out clicked now (`exit`) replaces a Back that is still waiting: the address is then put back
+    /// (`address_back`), so that nothing follows it while these notes are being saved.
     pub(super) fn hold_leave(&mut self, exit: &mut Option<Leave>) -> Option<Leave> {
-        if self.unsent()
-            && let Some(destination) = exit.take()
-        {
-            if self.error.is_none() {
+        let mut back = self.leave.take();
+        if exit.is_none() {
+            *exit = back;
+        } else if !matches!(exit, Some(Leave::Address)) {
+            for wait in [&mut back, &mut self.leave_after_save, &mut self.confirm_close] {
+                self.address_back |= wait.take_if(|to| matches!(to, Leave::Address)).is_some();
+            }
+        }
+        if let Some(destination) = exit.take() {
+            if !self.settle_typed() || self.stuck() {
+                self.confirm_close = Some(destination);
+            } else if self.unsent() {
                 self.leave_after_save = Some(destination);
             } else {
-                self.confirm_close = Some(destination);
+                *exit = Some(destination);
             }
         }
         if !self.pending
             && !self.op_out
             && let Some(destination) = self.leave_after_save.take()
         {
-            if !self.unsent() {
+            // A note may have been opened and typed in while the save was on its way.
+            let settled = self.settle_typed();
+            if settled && !self.unsent() {
                 return Some(destination);
             }
-            if self.error.is_some() {
+            if !settled || self.stuck() {
                 self.confirm_close = Some(destination);
             } else {
                 self.leave_after_save = Some(destination);
             }
         }
         None
+    }
+
+    /// Back or Forward (`popped`), and whether the address still (or again) names this notebook (`here`): true
+    /// while Notes keeps the page for what was typed here. Nothing else may follow the address until then: an
+    /// app or a notebook put on the page now would take the place of these notes (card 545).
+    pub(super) fn hold_address(&mut self, popped: bool, here: bool) -> bool {
+        let mut waits = [&mut self.leave, &mut self.leave_after_save, &mut self.confirm_close];
+        if popped && here {
+            // Back to this notebook before it was left: stay.
+            for w in &mut waits {
+                w.take_if(|to| matches!(to, Leave::Address));
+            }
+        }
+        let held = waits.iter().any(|w| matches!(w, Some(Leave::Address)));
+        if !held && popped && !here && self.unsaved_work() {
+            self.leave = Some(Leave::Address);
+            return true;
+        }
+        held
     }
 
     /// The page's own person is signed in again (`times` goes up): what was refused for that is sent
@@ -714,6 +809,10 @@ impl Notes {
     pub(super) fn next_send(&mut self, retry: bool) -> (Option<ItemOp>, bool) {
         if retry {
             self.op_held = false;
+            // What failed is being tried again: an old error must not stop the save that follows the ops.
+            if !self.typed_lost {
+                self.error = None;
+            }
         }
         let op = self.next_op();
         // M1: never a save from the stale version once typed text met a delete from another tab ("Try again" too).
@@ -805,6 +904,27 @@ impl Notes {
         true
     }
 
+    /// Card 576: the server doesn't have the note of `op` (any more). It stays here if the person brought it back
+    /// after that (its Undo is the last thing still queued for it) or typed in it since the restore: as the Undo
+    /// left it, unsaved, so the next save carries it (or is refused as out of date, with the text on screen).
+    fn keep_undone(&mut self, op: &ItemOp) -> bool {
+        let Some(book) = &mut self.book else { return false };
+        let Some(note) = book.get(&op.note) else { return false };
+        let undone = match self.ops.iter().rfind(|o| o.note == op.note) {
+            Some(last) => last.what == "restore",
+            None => op.what == "restore" && self.restored_as.iter().any(|(id, was)| *id == op.note && *was != content(note)),
+        };
+        if undone {
+            book.restore(&op.note, &now());
+            if let Some(n) = book.notes.iter_mut().find(|n| n.id == op.note) {
+                n.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
+            }
+            self.ops.retain(|o| o.note != op.note);
+            self.dirty = true;
+        }
+        undone
+    }
+
     /// The server answered the first queued op.
     fn took_op(&mut self, status: u16, v: &serde_json::Value) {
         self.op_out = false;
@@ -818,7 +938,9 @@ impl Notes {
             return;
         }
         let op = self.ops.remove(0);
-        if op.what == "restore" && matches!(status, 200 | 404) {
+        let kept = status == 404 && op.what != "forget" && self.keep_undone(&op);
+        // A second Undo still queued needs what it restored.
+        if op.what == "restore" && matches!(status, 200 | 404) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
             self.restored_as.retain(|(n, _)| *n != op.note);
         }
         match status {
@@ -844,6 +966,9 @@ impl Notes {
                 }
             }
             404 if op.what == "forget" => {}
+            // A delete that had been undone: nothing to say.
+            404 if kept && op.what == "bin" => {}
+            404 if kept => self.said = Some(KEPT_HERE.into()),
             404 => {
                 // Forgotten on the server (another tab, or 30 days passed): it can't come back from here.
                 if let Some(book) = &mut self.book {

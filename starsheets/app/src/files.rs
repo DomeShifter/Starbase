@@ -535,11 +535,9 @@ impl Files {
             }
             Reply::OpenTab(id) => {
                 if !open_tab(&id) {
-                    app.message = Some((
-                        "Opened in File › Open".into(),
-                        "The browser blocked the new tab. The imported file is saved: open it from File › Open, or allow pop-ups for this site."
-                            .into(),
-                    ));
+                    let text =
+                        "The browser blocked the new tab. The imported file is saved: open it from File › Open, or allow pop-ups for this site.";
+                    crate::arrived::say(app, "Opened in File › Open", text.into(), None);
                 }
             }
             Reply::Navigate(id) => {

@@ -145,32 +145,45 @@ fn answers_are_sorted_for_the_app() {
     assert_eq!(classify(Err("TypeError".into()), ""), Reply::Offline("TypeError".into()));
 }
 
+/// Card 546: what the bars say, word for word. Nothing is sent from a closed tab.
 #[test]
-fn unsent_words_say_when() {
-    // Tue 2026-12-01 12:00 UTC.
-    let tue = 1_796_126_400.0;
+fn s546_the_bars_say_when_and_what_is_kept() {
+    use crate::unsent::Keeping;
+    // Thu 2026-11-12 14:05:59 UTC.
+    let at = 1_794_492_359.0;
     let day = 86_400.0;
-    assert_eq!(unsent_words(tue, tue + 3600.0, 0), "Unsent changes from earlier today found");
-    assert_eq!(unsent_words(tue, tue + day, 0), "Unsent changes from yesterday found");
-    assert_eq!(unsent_words(tue, tue + 3.0 * day, 0), "Unsent changes from Tuesday found");
-    assert_eq!(unsent_words(tue, tue + 10.0 * day, 0), "Unsent changes from 1 Dec found");
-    // 23:30 UTC on Tuesday is already Wednesday at UTC+1.
-    assert_eq!(unsent_words(tue + 11.5 * 3600.0, tue + 4.0 * day, 60), "Unsent changes from Wednesday found");
+    assert_eq!(unsent_words(at, at + 3600.0, 0), "Unsent changes found, up to today 14:05.");
+    assert_eq!(unsent_words(at, at + day, 0), "Unsent changes found, up to yesterday 14:05.");
+    // The next morning: less than a day later, but no longer today.
+    assert_eq!(unsent_words(at, at + 20.0 * 3600.0, 0), "Unsent changes found, up to yesterday 14:05.");
+    assert_eq!(unsent_words(at, at + 3.0 * day, 0), "Unsent changes found, up to 12 Nov 14:05.");
+    // A clock that ran ahead: the date, never "today".
+    assert_eq!(unsent_words(at, at - day, 0), "Unsent changes found, up to 12 Nov 14:05.");
+    // Ten hours east it was past midnight already; west of UTC still the evening before.
+    assert_eq!(unsent_words(at, at + day, 600), "Unsent changes found, up to yesterday 00:05.");
+    assert_eq!(unsent_words(at, at + day, -900), "Unsent changes found, up to yesterday 23:05.");
+
+    assert_eq!(offline_words(Keeping::All, at, 0), "Offline. Your changes are kept in this browser. Keep this tab open to send them.");
+    // The hover card's first line says "Offline" already.
+    assert_eq!(offline_detail(&offline_words(Keeping::Nothing, at, 0)), "Your changes are only in this tab. Keep it open until they're sent.");
+    assert_eq!(crate::unsent::GONE, "Already sent or discarded in another tab.");
+    let older = |now| offline_words(Keeping::UpTo(at), now, 0);
+    assert_eq!(older(at + 60.0), "Offline. Changes up to 14:05 are kept in this browser, newer ones only in this tab. Keep it open.");
+    assert_eq!(older(at + day), "Offline. Changes up to yesterday 14:05 are kept in this browser, newer ones only in this tab. Keep it open.");
+    assert_eq!(offline_words(Keeping::Nothing, at, 0), "Offline. Your changes are only in this tab. Keep it open until they're sent.");
 }
 
 #[test]
-fn unsent_round_trips_and_goes_after_14_days() {
+fn unsent_round_trips() {
     let bytes = (0..=255u8).chain([1, 2]).collect();
     let mut u = Unsent { at: 1000.0, version: "\"v7\"".into(), name: "Plan.docx".into(), bytes, comments_only: true };
     // Card 495: made by somebody who could only comment, or (also when nothing says so) not.
-    assert_eq!(Unsent::from_text(&u.to_text(), 1000.0), Some(u.clone()));
+    assert_eq!(Unsent::parse(&u.to_text()), Some(u.clone()));
     u.comments_only = false;
     let text = u.to_text();
     assert!(text.starts_with("v1\n1000\n"), "as kept before the change: {text}");
-    assert_eq!(Unsent::from_text(&text, 1000.0 + 13.0 * 86_400.0), Some(u.clone()));
-    assert_eq!(Unsent::from_text(&text, 1000.0 + 15.0 * 86_400.0), None);
-    assert_eq!(Unsent::from_text("rubbish", 1000.0), None);
-    assert_ne!(unsent_key("docs", "ada", "f1"), unsent_key("docs", "bob", "f1"), "another person never finds them");
+    assert_eq!(Unsent::parse(&text), Some(u.clone()));
+    assert_eq!(Unsent::parse("rubbish"), None);
     assert!(unsent_key("docs", "ada", "f1").starts_with(UNSENT_PREFIX));
 }
 

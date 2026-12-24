@@ -493,7 +493,7 @@ impl Suggest {
             self.open = None;
             return;
         };
-        let clicked = ctx.input(|i| i.pointer.primary_clicked());
+        let clicked = ctx.input(|i| i.pointer.primary_clicked()) && !starbase_design::ui::message_bar::on_notice_bar(ctx);
         // A click in the cell being edited, on an underlined word: offer suggestions.
         let on_box = ctx.input(|i| i.pointer.interact_pos()).zip(self.rect).is_some_and(|(p, r)| r.contains(p));
         if clicked && !on_box && !e.text.trim_start().starts_with('=') {

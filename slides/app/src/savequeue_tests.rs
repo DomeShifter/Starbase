@@ -13,7 +13,7 @@ const BACK: Page = Page::Returning { restored: false };
 const RESTORED: Page = Page::Returning { restored: true };
 
 fn save(bytes: &str, base: &str) -> Save {
-    Save { bytes: bytes.as_bytes().to_vec(), base: base.to_string() }
+    Save { bytes: bytes.as_bytes().to_vec(), base: base.to_string(), made: Default::default() }
 }
 
 fn stored(version: &str) -> Answer {

@@ -210,12 +210,13 @@ pub fn is_bar_layer(id: egui::Id) -> bool {
         "starbase_reconnecting_bar",
         "starbase_updated_bar",
         "starbase_moving_bar",
+        "starbase_notice_bar",
     ]
     .into_iter()
     .any(|n| egui::Id::unique(n) == id)
 }
 
-/// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
+/// A bar that asks: words and two buttons ("Unsent changes found, up to today 14:05.   Discard   Send",
 /// card 174), no × and no timer: it stays until one is clicked. Same place and colours as
 /// [`message_bar`]. `first` is `action`/`action_clicked`, `second` is `second`/`second_clicked`.
 pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, second: &str) -> MessageBarOut {
@@ -231,14 +232,86 @@ pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, se
     out
 }
 
-/// The bar while a file can't be saved because the server can't be reached ("Offline: kept here,
-/// sent when you're back", card 174): shown, bottom-centre and only as wide as its words, for as
-/// long as `offline` is true. No × and no timer (the mockup): it goes when the connection is back.
-pub fn offline_bar(ctx: &egui::Context, look: &Look, offline: bool) -> MessageBarOut {
-    if !offline {
-        return MessageBarOut::default();
-    }
-    words_bar(ctx, look, "starbase_offline_bar", crate::save::OFFLINE_BAR, None)
+/// The layer [`notice_bar`] draws on: cards and dialogs are above it.
+pub fn notice_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Middle, egui::Id::unique("starbase_notice_bar"))
+}
+
+/// Whether the pointer is on [`notice_bar`], with nothing over it. The bar comes by itself while the
+/// person is in the middle of something, so a press on it is no "press elsewhere" for anything else:
+/// what a press elsewhere ends or opens asks this first. Known here, not where the bar is shown,
+/// because builds without the bar have those places too.
+pub fn on_notice_bar(ctx: &egui::Context) -> bool {
+    ctx.pointer_interact_pos().is_some_and(|at| ctx.layer_id_at(at) == Some(notice_layer()))
+}
+
+/// A message that waits to be read, for something that arrived by itself while the person works
+/// (card 516): its title, its words, and a line with where, when and which of how many, with Close.
+/// It never takes a key or the keyboard, has no timer, and goes only when the caller drops it
+/// (`closed`). It sits inside `inside` (a sheet's cells), on its bottom edge or, with `top`, on its
+/// top one, and takes at most half of its height: longer words scroll, so Close is always on screen.
+/// Menus and dialogs are drawn over it.
+pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], inside: Rect, top: bool) -> MessageBarOut {
+    let (bg, fg, act) = colours(look);
+    let width = message_bar_width(inside.width());
+    let gap = if top { space::S } else { MESSAGE_BAR_MARGIN };
+    let (pivot, at) = if top {
+        (Align2::CENTER_TOP, inside.center_top() + vec2(0.0, gap))
+    } else {
+        (Align2::CENTER_BOTTOM, inside.center_bottom() - vec2(0.0, gap))
+    };
+    let mut out = MessageBarOut::default();
+    let area = egui::Area::new(notice_layer().id).order(notice_layer().order).pivot(pivot).fixed_pos(at).show(ctx, |ui| {
+        let pad = space::L + space::XS;
+        let frame = Frame::new().fill(bg).corner_radius(CornerRadius::same(radius::PANEL)).shadow(super::shadow_of(deep_space::shadow::MENU));
+        frame.inner_margin(egui::Margin::symmetric(pad as i8, space::M as i8)).show(ui, |ui| {
+            ui.set_width((width - 2.0 * pad).max(0.0));
+            ui.spacing_mut().item_spacing.y = space::XS;
+            // Not selectable: a drag or Ctrl+C is always for the page behind.
+            let line = |t: RichText| egui::Label::new(t.color(fg)).wrap().selectable(false);
+            ui.add(line(RichText::new(title).font(crate::header::bold(ui.ctx(), text::BODY))));
+            // Half of `inside`, less the title, Close's row, the gaps, and half a row of the sheet: the
+            // cell in the middle.
+            let rest = gap + ui.min_rect().height() + 2.0 * (space::M + space::XS) + ROW / 2.0;
+            let room = (inside.height() / 2.0 - rest - ROW / 2.0).max(ROW);
+            let scroll = ui.allocate_ui(vec2(ui.available_width(), room), |ui| {
+                // A plain bar that shows whenever the words don't fit, in the bar's own colours.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 10.0, handle_min_length: 24.0, ..egui::style::ScrollStyle::solid() };
+                let v = ui.visuals_mut();
+                v.extreme_bg_color = bg;
+                (v.widgets.inactive.bg_fill, v.widgets.hovered.bg_fill, v.widgets.active.bg_fill) =
+                    (fg.gamma_multiply(0.6), fg.gamma_multiply(0.8), fg);
+                let area = egui::ScrollArea::vertical().id_salt((title, words)).max_height(room).min_scrolled_height(0.0).auto_shrink([false, true]);
+                area.show(ui, |ui| ui.add(line(RichText::new(words).size(text::BODY))))
+            });
+            let scroll = scroll.inner;
+            out.words = Some(scroll.inner_rect);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW / 2.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().button_padding = vec2(ACTION_PAD, space::XS);
+                let label = RichText::new("Close").font(crate::header::bold(ui.ctx(), text::BODY)).color(act);
+                // Clicks only: with the keyboard on it, Enter or the space bar would press it.
+                let close = ui.add(egui::Button::new(label).frame(false).sense(egui::Sense::CLICK));
+                out.close = Some(close.rect);
+                // The second click of a double-click would close the next message unread.
+                out.closed = close.clicked() && !close.double_clicked() && !close.triple_clicked();
+                if out.closed {
+                    // The next message may have the same words: it is read from its first line.
+                    egui::scroll_area::State::default().store(ui.ctx(), scroll.id);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(line(RichText::new(foot).size(text::NOTE))));
+            });
+        });
+    });
+    out.bar = Some(area.response.rect);
+    out
+}
+
+/// The bar while a file can't be saved because the server can't be reached (card 174): shown,
+/// bottom-centre and only as wide as its words ([`crate::save::offline_words`]), for as long as there
+/// are some. No × and no timer (the mockup): it goes when the connection is back.
+pub fn offline_bar(ctx: &egui::Context, look: &Look, words: Option<&str>) -> MessageBarOut {
+    let Some(words) = words else { return MessageBarOut::default() };
+    words_bar(ctx, look, "starbase_offline_bar", words, None)
 }
 
 /// The bar while loads wait for the server ("Reconnecting…", card 289): like [`offline_bar`], one
@@ -622,20 +695,22 @@ mod tests {
 
     #[test]
     fn offline_bar_sits_bottom_centre_fits_its_words_and_has_no_close() {
-        for look in [&Look::LIGHT, &Look::DARK] {
+        use crate::unsent::Keeping::{All, Nothing, UpTo};
+        let each = [All, UpTo(1_796_126_400.0), Nothing].map(|k| crate::save::offline_words(k, 1_797_000_000.0, 0));
+        for (look, words) in [&Look::LIGHT, &Look::DARK].into_iter().flat_map(|l| each.iter().map(move |w| (l, w))) {
             for width in [1280.0, 640.0] {
                 let mut h = Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
-                    |ui, st: &mut (MessageBarOut, &'static Look, bool)| {
-                        st.0 = offline_bar(&ui.ctx().clone(), st.1, st.2);
+                    |ui, st: &mut (MessageBarOut, &'static Look, Option<String>)| {
+                        st.0 = offline_bar(&ui.ctx().clone(), st.1, st.2.as_deref());
                     },
-                    (MessageBarOut::default(), look, true),
+                    (MessageBarOut::default(), look, Some(words.clone())),
                 );
                 h.run();
                 let bar = h.state().0.bar.unwrap();
                 assert!((bar.center().x - width / 2.0).abs() < 1.0, "bottom-centre: {bar:?}");
-                assert!(bar.bottom() > 700.0 && bar.width() < MESSAGE_BAR_MAX_WIDTH, "{bar:?}");
+                assert!(bar.bottom() > 700.0 && bar.width() <= MESSAGE_BAR_MAX_WIDTH && bar.height() < 80.0, "two lines at most: {bar:?}");
                 assert!(h.state().0.close.is_none(), "no × on the offline bar");
-                h.state_mut().2 = false;
+                h.state_mut().2 = None;
                 h.run();
                 assert!(h.state().0.bar.is_none(), "gone when back online");
             }

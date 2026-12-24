@@ -26,6 +26,10 @@ mod account_pure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
 mod appearance;
+#[cfg(any(target_arch = "wasm32", test))]
+mod arrived;
+#[cfg(test)]
+mod arrived_tests;
 #[cfg(target_arch = "wasm32")]
 mod avatar;
 mod avatarcrop;
@@ -149,6 +153,9 @@ mod notes;
 mod open_cell_moves_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod opencell;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod own_sheet_tests;
+mod ownsheet;
 mod panels;
 mod pasteprompt;
 mod pivotpanel;
