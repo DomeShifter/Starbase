@@ -67,6 +67,12 @@ fn is_grid_key(e: &Event) -> bool {
     pressed(e).is_some_and(|(m, k, r)| grid_key(m, k, r).is_some())
 }
 
+/// Alt+/ and Ctrl+/ open the command search: what is pressed after them is for its box.
+fn opens_search(e: &Event) -> bool {
+    use starbase_cmdsearch::{SEARCH_KEYS, SHORTCUT_KEYS};
+    pressed(e).is_some_and(|(m, k, _)| [SEARCH_KEYS, SHORTCUT_KEYS].iter().any(|s| s.logical_key == k && m.matches_logically(s.modifiers)))
+}
+
 /// Space and Enter click on what has the focus.
 fn is_space(e: &Event) -> bool {
     pressed(e).is_some_and(|(_, k, _)| matches!(k, Key::Space | Key::Enter))
@@ -104,7 +110,7 @@ impl PhotoMode {
         let mut keep = Vec::new();
         for e in events {
             let key = pressed(&e);
-            if is_click(&e) {
+            if is_click(&e) || opens_search(&e) {
                 clicked = true;
             } else if focus && is_space(&e) {
                 hold |= moved && !clicked;

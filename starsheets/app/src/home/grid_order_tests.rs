@@ -728,3 +728,17 @@ fn kittest_card570_paste_goes_into_the_folder_it_was_pressed_in() {
     let sent: Vec<String> = t.d.server.writes()[before..].iter().map(|r| r.url.clone()).collect();
     assert_eq!(sent, ["api/files/p4/copy?folder=bob"]);
 }
+
+/// Double-click opens a picture while others are ticked: Delete there is for that picture, the ticks stay behind it.
+#[test]
+fn kittest_card570_keys_over_an_open_picture_leave_the_ticks_behind_it_alone() {
+    let mut t = grid(Tab::Favourites);
+    t.press(&[Tick("p1")], false);
+    t.rest();
+    t.d.home_mut().photos.viewer = Some(super::photos::Viewer::new(2, 4));
+    t.d.frames(4);
+    assert_eq!(t.open().as_deref(), Some("p3"), "p3 is open over the ticked p1");
+    t.press(&[DEL], true);
+    assert_eq!(t.asked(), ["bin p3"]);
+    assert!(t.d.home().photos.pics.iter().any(|p| p.id == "p1"), "p1 is still listed");
+}
