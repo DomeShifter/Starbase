@@ -49,6 +49,16 @@ impl PhotoMode {
         self.alb.open.as_ref().filter(|_| self.alb.tab == Tab::People)
     }
 
+    /// What was picked on a person's page belongs to that page: ticked pictures and faces, a question
+    /// about them, and where a Shift-click would start.
+    pub(super) fn drop_choices(&mut self) {
+        self.clear_selection();
+        self.alb.ppl.selected.clear();
+        self.alb.ppl.confirm = None;
+        self.alb.ppl.fix.photos = None;
+        self.alb.ppl.fix.anchor = None;
+    }
+
     /// The Faces tab's "Their pictures" menu, under its button in the selection bar.
     pub(super) fn pictures_menu(&mut self, ctx: &egui::Context, store: &Backend, button: &egui::Response) {
         let mut chosen = None;
@@ -147,6 +157,10 @@ impl PhotoMode {
     /// such person" while pictures are listed here.
     pub(in crate::home::photos) fn take_person_again(&mut self, key: &str, poll: bool, r: Result<Json, String>) {
         self.alb.ppl.read_at = None;
+        // Late, about somebody whose page is no longer open: not even its error belongs here.
+        if self.person_open().is_none_or(|c| c.id != key) {
+            return;
+        }
         let r = r.and_then(|v| match v["none"].as_str() {
             // Their last picture is in the bin: the page stays open, empty, for Undo.
             Some(_) if self.alb.ppl.pages.photos_total == 0 => Ok(json!({"faces": [], "photos": []})),

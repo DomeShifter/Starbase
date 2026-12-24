@@ -373,8 +373,7 @@ impl PhotoMode {
             let moved = c.id != id;
             c.id = id.clone();
             if moved {
-                self.alb.ppl.selected.clear();
-                self.clear_selection();
+                self.drop_choices();
             }
             let sent = self.alb.ppl.instant.era();
             super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}"), move |v| {
@@ -694,10 +693,7 @@ impl PhotoMode {
 
     /// Open a person's page (from the list or the strip).
     pub(in crate::home) fn people_open(&mut self, ctx: &egui::Context, store: &Backend, c: Card) {
-        self.alb.ppl.selected.clear();
-        // Card 607: ticked pictures belong to the page they were ticked on.
-        self.clear_selection();
-        self.alb.ppl.confirm = None;
+        self.drop_choices();
         self.pics.clear();
         self.viewer = None;
         self.alb.ppl.faces.clear();
@@ -1036,9 +1032,7 @@ impl PhotoMode {
         self.alb.ppl.merge = Default::default();
         self.alb.ppl.merge.note = note;
         self.alb.ppl.editing = None;
-        self.alb.ppl.selected.clear();
-        self.clear_selection();
-        self.alb.ppl.confirm = None;
+        self.drop_choices();
         self.alb.ppl.picking = false;
         self.pics.clear();
         self.viewer = None;

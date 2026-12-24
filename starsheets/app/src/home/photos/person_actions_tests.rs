@@ -866,3 +866,97 @@ fn with_the_question_open_delete_bins_nothing() {
     d.frames(4);
     assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
 }
+
+#[test]
+fn a_question_about_anns_pictures_is_not_asked_on_bobs_page() {
+    let (_, mut d) = two_people();
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    let state = |d: &Driver| d.home().photos.alb.ppl.test_state();
+    let ask = |d: &mut Driver| {
+        tick(d, &[0]);
+        press(d, "photos:sel:more");
+        press(d, "people:photos-not");
+        d.home_mut().photos.alb.ppl.fix.anchor = Some(1);
+        assert_eq!(state(d)["fix"]["dialog_photos"], json!(["a"]));
+    };
+    let gone = |d: &Driver, how: &str| {
+        let s = state(d);
+        assert_eq!((&s["fix"]["dialog_photos"], &s["fix"]["anchor"], &s["confirm"]), (&Value::Null, &Value::Null, &Value::Null), "{how}");
+    };
+    ask(&mut d);
+    d.home_mut().photos.alb.ppl.confirm = Some(vec![11]);
+    d.home_mut().photos.people_open(&ctx, &store, bobs_card());
+    gone(&d, "opened");
+    d.frames(4);
+    assert!(!on_screen(&d, "people:remove-yes"));
+    ask(&mut d);
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    gone(&d, "merged");
+}
+
+#[test]
+fn an_answer_about_ann_that_comes_late_says_nothing_on_bobs_page() {
+    let (w, mut d) = two_people();
+    w.hold.set(true);
+    tick(&mut d, &[1]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(2);
+    w.hold.set(false);
+    press(&mut d, "people:back");
+    press(&mut d, "person:1");
+    d.frames(4);
+    assert_eq!(listed(&d), ["a", "x"], "Bob's page is open");
+    let held = w.server.answer_held("api/photos/people/p1", |_| Reply::Json(404, json!({"error": "No such person or group."})));
+    assert!(held >= 1, "the read of Ann's page is still out");
+    d.frames(4);
+    assert_eq!((d.home().photos.error.as_deref(), listed(&d), counts(&d)), (None, vec!["a".into(), "x".into()], (2, 2)));
+}
+
+#[test]
+fn a_name_being_typed_and_a_tick_stay_while_the_page_is_read_again() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    press(&mut d, "message-bar:action");
+    tick(&mut d, &[1]);
+    let picked = ticked(&d);
+    press(&mut d, "people:title");
+    d.key(egui::Key::End);
+    d.type_text("ie");
+    let (typed, reads) = (d.home().photos.alb.ppl.text.clone(), w.reads());
+    assert!(typed.ends_with("ie"), "{typed}");
+    d.frames(60);
+    assert!(w.reads() > reads, "the page was read again meanwhile");
+    assert_eq!((d.home().photos.alb.ppl.text.clone(), ticked(&d)), (typed, picked));
+}
+
+#[test]
+fn escape_answers_the_question_and_leaves_the_ticks() {
+    let (_, mut d) = page_of("p1");
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    d.key(egui::Key::Escape);
+    d.frames(2);
+    assert!(!on_screen(&d, "people:remove-yes"));
+    assert_eq!(ticked(&d), ["a", "b"], "one Esc, one thing");
+}
+
+#[test]
+fn delete_and_a_way_off_the_page_in_one_frame_bin_nothing_of_the_next_page() {
+    let (w, mut d) = two_people();
+    tick(&mut d, &[0]);
+    let back = house::targets(&d.h.ctx)["people:back"].clone();
+    let at = egui::pos2(back[0].as_f64().unwrap() as f32, back[1].as_f64().unwrap() as f32);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    d.h.event(egui::Event::PointerMoved(at));
+    d.h.event(button(true));
+    d.h.step();
+    d.h.event(button(false));
+    d.h.key_press(egui::Key::Delete);
+    d.frames(1);
+    press(&mut d, "person:1");
+    d.frames(4);
+    assert!(binned(&w).iter().all(|u| u == "api/files/a"), "at most the picture ticked on Ann's page: {:?}", binned(&w));
+    assert_eq!(ticked(&d), [""; 0]);
+}
