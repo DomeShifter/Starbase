@@ -174,7 +174,23 @@ async fn a_folder_inside_switches_the_whole_drive_on() {
 async fn a_picture_put_in_by_hand_shows_too() {
     let w = world("by-hand").await;
     std::fs::write(w.app.store.full(&format!("{}/{MARK}-hand.jpg", w.top())), jpeg(&halves(50, 50))).unwrap();
-    let g = get(&w.app, &w.url("", ""), Some("cem"), &[]).await;
+    // The scan of the whole drive ends before the one this request waits for: the scanner is busy
+    // elsewhere, and a look at the top folder alone stands in the queue already.
+    let (svc, root) = (w.svc(), w.app.store.root.clone());
+    let queue = || svc.scans.lock().unwrap().order.len();
+    super::tests::pause_scans(&root);
+    svc.request_scan("bob/Pics", true, true);
+    while queue() > 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    svc.request_scan(&w.top(), false, true);
+    let url = w.url("", "");
+    let (g, ()) = tokio::join!(get(&w.app, &url, Some("cem"), &[]), async {
+        while queue() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        super::tests::resume_scans(&root);
+    });
     assert_eq!((g.status, &g.json["reading"]), (200, &json!(true)), "{}", g.json);
     assert_eq!(names(&until_quiet(&w, &w.url("", ""), "cem").await), [format!("{MARK}-hand.jpg"), format!("{MARK}-top.jpg")]);
 }
@@ -248,6 +264,12 @@ async fn nobody_else_learns_anything_of_a_drive() {
         let real = get(&w.app, &w.url(below, "&sub=1"), Some("ada"), &[]).await;
         let made_up = get(&w.app, "/api/photos?folder=%2Babcdef012345&sub=1", Some("ada"), &[]).await;
         assert_eq!((real.status, &real.bytes), (403, &made_up.bytes), "{below}: {}", real.json);
+    }
+    // The rule itself too, not only the role each route asks for first.
+    for (who, sees) in [("ada", false), ("cem", true)] {
+        let user = auth::users(&w.app.store).into_iter().find(|u| u.username == who).unwrap();
+        let acc = crate::sharing::Access::new(&w.app.store, true, Some(&user));
+        assert_eq!(acc.photo_allowed(&w.app.store, &format!("{}/{MARK}-top.jpg", w.top())), sees, "{who}");
     }
     let thumb = format!("/api/photos/thumb/{pic}/256?v={v}");
     // A picture's id answers exactly like a made-up one.
