@@ -78,6 +78,8 @@ mod musicbar;
 mod newfile;
 mod notes;
 #[cfg(test)]
+mod grid_order_tests;
+#[cfg(test)]
 mod page_keys_tests;
 mod photo_edit;
 #[cfg(test)]

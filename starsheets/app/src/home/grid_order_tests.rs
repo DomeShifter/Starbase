@@ -1,0 +1,557 @@
+//! Card 570: in the photo grid the keys act in the order they were pressed, also when several arrive in
+//! one drawn frame, and also around a click in that frame. What went to the Bin is read from the requests
+//! a small server with a Bin gets; it answers as the real one does.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use serde_json::{Value as Json, json};
+
+use super::driver::{Driver, FakeServer, Reply};
+use super::photos::albums::Tab;
+use super::{Item, house};
+use crate::store::Method;
+
+const ALL: [&str; 4] = ["p1", "p2", "p3", "p4"];
+
+fn file(id: &str) -> Json {
+    json!({"changed_by": "bob", "folder": "bob/Judge", "id": id, "modified": 1798131487, "name": format!("{id}.jpg"), "owner": "bob",
+        "role": "owner", "shared": false, "size": 5, "starred": true, "version": "18f43f0f933c6e3d-5"})
+}
+
+/// p1 is the newest; p1 and p2 are of one day, p3 and p4 of another month each.
+fn pic(id: &str) -> Json {
+    let taken = match id {
+        "p0" => "2024-04-02T10:00:00",
+        "p1" => "2024-03-09T12:00:00",
+        "p2" => "2024-03-09T11:00:00",
+        "p3" => "2024-02-05T11:00:00",
+        _ => "2024-01-05T11:00:00",
+    };
+    json!({"camera": null, "duration": null, "edited": false, "error": null, "folder": "bob/Judge", "gps": null, "height": 200, "id": id,
+        "labels": [], "media": "image/jpeg", "modified": 1798131487, "name": format!("{id}.jpg"), "orientation": 1, "pid": 15, "size": 29945,
+        "starred": true, "state": "ready", "taken": taken, "th": null, "v": "a1372b2c9a85d6ca", "width": 300})
+}
+
+/// The pictures not in the Bin, in the order listed.
+type Here = Rc<RefCell<BTreeSet<String>>>;
+
+struct T {
+    d: Driver,
+    here: Here,
+    /// The ids of Select all are kept back until the test lets them go.
+    hold: Rc<RefCell<bool>>,
+}
+
+fn answer(here: &Here, hold: &Rc<RefCell<bool>>, r: &super::driver::Req) -> Reply {
+    let ids: Vec<String> = here.borrow().iter().cloned().collect();
+    let rows: Vec<Json> = ids.iter().map(|i| pic(i)).collect();
+    let month = |p: &Json| p["taken"].as_str().unwrap()[..7].to_string();
+    Reply::Json(
+        200,
+        if r.query("ids").is_some() {
+            if *hold.borrow() {
+                return Reply::Hold;
+            }
+            json!({"all": true, "gen": "1", "ids": ids, "total": ids.len()})
+        } else if r.query("months").is_some() {
+            let mut months: Vec<Json> = Vec::new();
+            for p in &rows {
+                match months.last_mut() {
+                    Some(m) if m["m"] == month(p) => m["n"] = json!(m["n"].as_u64().unwrap() + 1),
+                    _ => months.push(json!({"m": month(p), "n": 1})),
+                }
+            }
+            json!({"all": true, "gen": "1", "months": months, "total": ids.len(), "waiting": 0})
+        } else if let Some(m) = r.query("month") {
+            json!({"all": true, "gen": "1", "month": m, "photos": rows.iter().filter(|p| month(p) == m).collect::<Vec<_>>()})
+        } else {
+            json!({"folder": "", "sub": true, "all": true, "full": true, "gen": "1", "role": "view", "enabled": true, "can_enable": false,
+                "can_disable": false, "photos": rows, "waiting": 0, "repaired": null, "shared_folders": {}})
+        },
+    )
+}
+
+/// Bob's pictures on the screen: Favourites (a plain grid) or All photos (by months, under days).
+fn grid(tab: Tab) -> T {
+    let here: Here = Rc::new(RefCell::new(ALL.iter().map(|s| s.to_string()).collect()));
+    let hold = Rc::new(RefCell::new(false));
+    let s = FakeServer::new();
+    let h = here.clone();
+    s.on_fn(Method::Get, "api/files", move |_| {
+        Reply::Json(
+            200,
+            json!({
+                "admin": false, "extra_folders": [], "folders": ["bob", "bob/Judge"], "moving": {}, "space": "bob",
+                "files": h.borrow().iter().map(|i| file(i)).collect::<Vec<_>>(),
+                "folder_info": {}, "people": [{"colour": "#C2185B", "name": "Bob", "username": "bob"}],
+                "shared": {"files": [], "folders": [], "roles": {}},
+            }),
+        )
+    });
+    let (h, k) = (here.clone(), hold.clone());
+    s.on_fn(Method::Get, "api/photos", move |r| answer(&h, &k, r));
+    s.on(Method::Get, "api/photos/albums", json!({"albums": [], "shared": [], "shared_by_me": []}));
+    let h = here.clone();
+    s.on_fn(Method::Delete, "api/files/*", move |r| {
+        let id = r.path().rsplit('/').next().unwrap().to_string();
+        h.borrow_mut().remove(&id);
+        Reply::Json(200, json!({"bin": format!("{id}.jpg"), "ok": true, "original": format!("bob/Judge/{id}.jpg"), "space": "bob"}))
+    });
+    let h = here.clone();
+    s.on_fn(Method::Post, "api/bin/restore", move |r| {
+        let name = r.query("name").unwrap();
+        h.borrow_mut().insert(name.trim_end_matches(".jpg").to_string());
+        Reply::Json(200, json!({"ok": true}))
+    });
+    s.with_photos(true);
+    let mut d = Driver::new(&s);
+    egui_extras::install_image_loaders(&d.h.ctx);
+    d.frames(6);
+    let store = d.home().store.clone();
+    d.home_mut().photos.set_on(&store, true);
+    d.frames(2);
+    d.home_mut().photos.go(tab);
+    d.frames(6);
+    let mut t = T { d, here, hold };
+    assert_eq!(t.listed(), ALL, "the grid shows the pictures");
+    t.rest();
+    t
+}
+
+/// What is pressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum P {
+    K(Key),
+    /// With Ctrl.
+    C(Key),
+    /// A click on a picture, on its tick circle, on its star, or with the right button.
+    Click(&'static str),
+    Tick(&'static str),
+    Star(&'static str),
+    Right(&'static str),
+}
+use P::{C, Click, K, Right, Star, Tick};
+
+fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+    Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }
+}
+
+impl T {
+    fn listed(&mut self) -> Vec<String> {
+        self.d.home().photos.pics.iter().map(|p| p.id.clone()).collect()
+    }
+    fn ticked(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.d.home().photos.alb.selected.iter().cloned().collect();
+        v.sort();
+        v
+    }
+    /// What was asked of the Bin, in order: "bin p1", "back p1".
+    fn asked(&self) -> Vec<String> {
+        let writes = self.d.server.writes();
+        let of = |r: &super::driver::Req| match (r.method, r.path()) {
+            (Method::Delete, p) => Some(format!("bin {}", p.rsplit('/').next().unwrap())),
+            (Method::Post, "api/bin/restore") => Some(format!("back {}", r.query("name").unwrap().trim_end_matches(".jpg"))),
+            (Method::Post, p) if p.ends_with("/star") => Some(format!("star {}", p.split('/').nth(2).unwrap())),
+            (Method::Post, p) if p.ends_with("/copy") => Some(format!("copy {}", p.split('/').nth(2).unwrap())),
+            _ => None,
+        };
+        writes.iter().filter_map(of).collect()
+    }
+    /// The picture opened, None: the grid.
+    fn open(&self) -> Option<String> {
+        let pm = &self.d.home().photos;
+        pm.viewer.as_ref().and_then(|v| pm.pics.get(v.index())).map(|p| p.id.clone())
+    }
+    fn copied(&self) -> Vec<Item> {
+        self.d.home().clipboard.clone().map(|c| c.0).unwrap_or_default()
+    }
+    /// The place of picture `id` on the screen now.
+    fn tile(&self, id: &str) -> egui::Rect {
+        let pm = &self.d.home().photos;
+        let i = pm.pics.iter().position(|p| p.id == id).unwrap_or_else(|| panic!("{id} is listed"));
+        let t = house::targets(&self.d.h.ctx)[&format!("photos:tile:{i}")].clone();
+        let n = |k: usize| t[k].as_f64().expect("the picture is drawn") as f32;
+        let (c, h) = (egui::pos2(n(0), n(1)), pm.tile_look(id).expect("drawn").1);
+        assert!((h.center() - c).length() < 1.0, "{id} is where it says");
+        h
+    }
+    fn events(&self, p: P) -> Vec<Event> {
+        let key = |key, modifiers| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec();
+        let click = |at: Pos2, b| vec![Event::PointerMoved(at), button(at, b, true), button(at, b, false)];
+        match p {
+            K(k) => key(k, Modifiers::NONE),
+            C(k) => key(k, Modifiers::COMMAND),
+            Click(id) => click(self.tile(id).center(), PointerButton::Primary),
+            Tick(id) => click(self.tile(id).left_top() + vec2(16.0, 16.0), PointerButton::Primary),
+            Star(id) => click(self.tile(id).left_bottom() + vec2(18.0, -18.0), PointerButton::Primary),
+            Right(id) => click(self.tile(id).center(), PointerButton::Secondary),
+        }
+    }
+    fn send(&mut self, e: Vec<Event>) {
+        for e in e {
+            self.d.h.event(e);
+        }
+    }
+    /// The pointer away from everything, the page quiet, no double-click with what comes next.
+    fn rest(&mut self) {
+        self.send(vec![Event::PointerMoved(egui::pos2(900.0, 780.0))]);
+        self.d.frames(40);
+    }
+    /// All in one drawn frame, or each in its own with time in between.
+    fn press(&mut self, all: &[P], one_frame: bool) {
+        if one_frame {
+            let e: Vec<Event> = all.iter().flat_map(|p| self.events(*p)).collect();
+            self.send_together(e);
+        } else {
+            for p in all {
+                let e = self.events(*p);
+                self.send_together(e);
+                self.d.frames(4);
+            }
+        }
+        self.d.frames(8);
+    }
+    /// `event` of the harness gives a click a frame of its own: these go in together.
+    fn send_together(&mut self, e: Vec<Event>) {
+        self.d.h.input_mut().events.extend(e);
+        self.d.h.step();
+    }
+}
+
+/// A home screen of its own for each case (a second one in the same thread starts without its fonts).
+fn alone(f: impl FnOnce() + Send + 'static) {
+    if let Err(e) = std::thread::spawn(f).join() {
+        std::panic::resume_unwind(e);
+    }
+}
+
+/// p1 ticked, then `all`: `asked` of the server, `ticked` left; the same in one frame and in several.
+fn check(all: &'static [P], asked: &'static [&'static str], ticked: &'static [&'static str]) {
+    for one_frame in [false, true] {
+        alone(move || {
+            let mut t = grid(Tab::Favourites);
+            t.press(&[Tick("p1")], false);
+            assert_eq!(t.ticked(), ["p1"], "the start: p1 is ticked");
+            t.rest();
+            t.press(all, one_frame);
+            let what = format!("p1 ticked, {all:?}, one frame: {one_frame}");
+            assert_eq!(t.asked(), asked, "{what}");
+            assert_eq!(t.ticked(), ticked, "{what}: what is ticked afterwards");
+        });
+    }
+}
+
+const DEL: P = K(Key::Delete);
+const ESC: P = K(Key::Escape);
+const CTRL_A: P = C(Key::A);
+const CTRL_Z: P = C(Key::Z);
+
+#[test]
+fn kittest_card570_delete_then_ctrl_a_bins_only_what_was_ticked() {
+    check(&[DEL, CTRL_A], &["bin p1"], &["p2", "p3", "p4"]);
+}
+
+#[test]
+fn kittest_card570_ctrl_a_then_delete_bins_all_and_undo_brings_all_back() {
+    check(&[CTRL_A, DEL], &["bin p1", "bin p2", "bin p3", "bin p4"], &[]);
+    check(&[CTRL_A, DEL, CTRL_Z], &["bin p1", "bin p2", "bin p3", "bin p4", "back p4", "back p3", "back p2", "back p1"], &[]);
+}
+
+#[test]
+fn kittest_card570_delete_then_escape_still_deletes_and_escape_first_does_not() {
+    check(&[DEL, ESC], &["bin p1"], &[]);
+    check(&[ESC, DEL], &[], &[]);
+    check(&[CTRL_A, ESC, DEL], &[], &[]);
+    check(&[ESC, CTRL_A], &[], &["p1", "p2", "p3", "p4"]);
+}
+
+#[test]
+fn kittest_card570_undo_brings_back_exactly_what_delete_took() {
+    check(&[DEL, CTRL_Z], &["bin p1", "back p1"], &[]);
+    check(&[DEL, CTRL_A, CTRL_Z], &["bin p1", "back p1"], &["p2", "p3", "p4"]);
+    // Nothing to undo yet: Ctrl+Z first is not kept for the Delete after it.
+    check(&[CTRL_Z, DEL], &["bin p1"], &[]);
+}
+
+#[test]
+fn kittest_card570_copy_takes_what_was_ticked_when_it_was_pressed() {
+    for (all, copied) in [
+        (&[C(Key::C), CTRL_A][..], &["p1"][..]),
+        (&[CTRL_A, C(Key::C)], &ALL),
+        (&[C(Key::C), DEL], &["p1"]),
+        (&[C(Key::C), ESC], &["p1"]),
+        (&[ESC, C(Key::C)], &[]),
+        (&[DEL, C(Key::C)], &[]),
+    ] {
+        for one_frame in [false, true] {
+            alone(move || {
+                let mut t = grid(Tab::Favourites);
+                t.press(&[Tick("p1")], false);
+                t.rest();
+                t.press(all, one_frame);
+                assert_eq!(t.copied(), copied.iter().map(|i| Item::File(i.to_string())).collect::<Vec<_>>(), "{all:?}, one frame: {one_frame}");
+            });
+        }
+    }
+    check(&[C(Key::C), C(Key::V)], &["copy p1"], &["p1"]);
+    check(&[C(Key::V), C(Key::C)], &[], &["p1"]);
+    check(&[C(Key::X), DEL], &["bin p1"], &[]);
+}
+
+/// p1 has the focus after the click that ticked it: Space is one more click on it, an arrow goes to the next.
+#[test]
+fn kittest_card570_space_and_arrows_keep_their_place() {
+    check(&[DEL, K(Key::Space)], &["bin p1"], &[]);
+    check(&[K(Key::Space), DEL], &[], &[]);
+    check(&[K(Key::ArrowRight), DEL], &["bin p1"], &[]);
+    check(&[DEL, K(Key::ArrowRight)], &["bin p1"], &[]);
+    check(&[K(Key::ArrowRight), K(Key::Space), DEL], &["bin p1", "bin p2"], &[]);
+    check(&[K(Key::Space), K(Key::ArrowRight), DEL], &[], &[]);
+}
+
+#[test]
+fn kittest_card570_a_key_before_a_click_acts_before_it() {
+    // The click ticked p3 first, and p3 went too.
+    check(&[DEL, Tick("p3")], &["bin p1"], &["p3"]);
+    check(&[ESC, Tick("p3")], &[], &["p3"]);
+    check(&[CTRL_A, Tick("p3")], &[], &["p1", "p2", "p4"]);
+    check(&[DEL, Right("p3")], &["bin p1"], &["p3"]);
+    check(&[C(Key::Z), Tick("p3")], &[], &["p1", "p3"]);
+}
+
+#[test]
+fn kittest_card570_a_key_after_a_click_acts_after_it() {
+    check(&[Tick("p3"), DEL], &["bin p1", "bin p3"], &[]);
+    check(&[Click("p3"), DEL], &["bin p1", "bin p3"], &[]);
+    check(&[Tick("p1"), DEL], &[], &[]);
+    check(&[Tick("p3"), ESC], &[], &[]);
+    check(&[Tick("p3"), CTRL_A], &[], &["p1", "p2", "p3", "p4"]);
+    check(&[Right("p3"), DEL], &["bin p3"], &[]);
+    check(&[Tick("p3"), DEL, CTRL_Z], &["bin p1", "bin p3", "back p3", "back p1"], &[]);
+    check(&[DEL, Tick("p3"), DEL], &["bin p1", "bin p3"], &[]);
+    check(&[DEL, Tick("p3"), ESC, CTRL_A], &["bin p1"], &["p2", "p3", "p4"]);
+}
+
+/// The pictures move up when one goes: the click still counts where the picture was when it was clicked.
+#[test]
+fn kittest_card570_delete_then_a_click_opens_or_stars_the_picture_clicked() {
+    for one_frame in [false, true] {
+        alone(move || {
+            let mut t = grid(Tab::Favourites);
+            t.press(&[Tick("p1")], false);
+            t.rest();
+            t.press(&[DEL, Click("p3")], one_frame);
+            assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p3")), "one frame: {one_frame}");
+        });
+        alone(move || {
+            let mut t = grid(Tab::Favourites);
+            t.press(&[Tick("p1")], false);
+            t.rest();
+            t.press(&[DEL, Star("p3")], one_frame);
+            assert_eq!((t.asked(), t.open()), (vec!["bin p1".to_string(), "star p3".to_string()], None), "one frame: {one_frame}");
+        });
+    }
+}
+
+/// Nothing ticked: a key pressed before the click that opens a picture was not for that picture.
+#[test]
+fn kittest_card570_keys_before_the_click_that_opens_a_picture_are_not_for_it() {
+    for key in [Key::Delete, Key::R, Key::F, Key::L, Key::E, Key::Escape, Key::ArrowRight, Key::Space] {
+        alone(move || {
+            let mut t = grid(Tab::Favourites);
+            t.press(&[K(key), Click("p3")], true);
+            assert_eq!(t.open().as_deref(), Some("p3"), "{key:?}, then the click: p3 is open");
+            assert_eq!(t.d.server.writes().len(), 0, "{key:?}: nothing was done to it");
+            let pm = &t.d.home().photos;
+            assert!(!pm.pick_busy() && pm.editor.is_none(), "{key:?}: no window over it");
+            assert!(pm.viewer.as_ref().is_some_and(|v| !v.playing), "{key:?}: no slideshow");
+        });
+    }
+    // The control: pressed after the click it is for the picture opened.
+    alone(|| {
+        let mut t = grid(Tab::Favourites);
+        t.press(&[Click("p3"), DEL], true);
+        assert_eq!(t.asked(), ["bin p3"]);
+    });
+}
+
+/// Every two of these, in one frame and in two: the same comes out.
+#[test]
+fn kittest_card570_every_two_keys_give_the_same_in_one_frame_as_in_two() {
+    let keys = [DEL, ESC, CTRL_A, CTRL_Z, C(Key::C), C(Key::X), C(Key::V), K(Key::ArrowRight), K(Key::Space)];
+    let run = |a: P, b: P, one_frame: bool| {
+        std::thread::spawn(move || {
+            let mut t = grid(Tab::Favourites);
+            t.press(&[Tick("p1")], false);
+            t.rest();
+            t.press(&[a, b], one_frame);
+            format!("{:?} ticked {:?} copied {:?} open {:?}", t.asked(), t.ticked(), t.copied(), t.open())
+        })
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+    };
+    let mut wrong = Vec::new();
+    let mut seen = BTreeSet::new();
+    for a in keys {
+        for b in keys {
+            let (two, one) = (run(a, b, false), run(a, b, true));
+            seen.insert(two.clone());
+            if one != two {
+                wrong.push(format!("{a:?}, {b:?}: in one frame {one}, in two {two}"));
+            }
+        }
+    }
+    assert!(seen.len() > 8, "the pairs do different things: {seen:?}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Delete typed in the search box and a click on a picture, in one frame: the box had the key.
+#[test]
+fn kittest_card570_a_key_typed_in_the_search_box_is_not_for_the_grid() {
+    for key in [DEL, ESC, CTRL_A, C(Key::C), CTRL_Z] {
+        for click in [true, false] {
+            alone(move || {
+                let mut t = grid(Tab::Favourites);
+                t.press(&[Tick("p1")], false);
+                t.rest();
+                let c = house::targets(&t.d.h.ctx)["photo-search"].clone();
+                let at = egui::pos2(c[0].as_f64().expect("the box") as f32, c[1].as_f64().expect("the box") as f32);
+                t.send_together(vec![Event::PointerMoved(at), button(at, PointerButton::Primary, true), button(at, PointerButton::Primary, false)]);
+                t.d.frames(4);
+                assert!(t.d.h.ctx.text_edit_focused(), "the caret is in the search box");
+                let what = format!("{key:?}, with a click: {click}");
+                if click {
+                    t.press(&[key, Tick("p3")], true);
+                    assert_eq!(t.ticked(), ["p1", "p3"], "{what}");
+                } else {
+                    t.press(&[key], true);
+                    assert_eq!(t.ticked(), ["p1"], "{what}");
+                }
+                assert_eq!((t.asked(), t.copied()), (Vec::new(), Vec::new()), "{what}");
+            });
+        }
+    }
+}
+
+/// By months Ctrl+A waits for the server. Whoever ticks something else meanwhile changed their mind.
+#[test]
+fn kittest_card570_a_late_select_all_changes_nothing_after_another_choice() {
+    let late = |choose: fn(&mut T), ticked: &'static [&'static str]| {
+        alone(move || {
+            let mut t = grid(Tab::Photos);
+            assert!(t.d.home().photos.months.on, "All photos by months");
+            *t.hold.borrow_mut() = true;
+            t.press(&[CTRL_A], true);
+            assert_eq!(t.ticked(), Vec::<String>::new(), "still waiting");
+            choose(&mut t);
+            t.d.frames(4);
+            assert_eq!(t.ticked(), ticked);
+            let ids = json!({"all": true, "gen": "1", "ids": ALL, "total": 4});
+            assert_eq!(t.d.server.answer_held("api/photos", |_| Reply::Json(200, ids.clone())), 1, "Select all was asked");
+            t.d.frames(4);
+            assert_eq!(t.ticked(), ticked, "the late answer changes nothing");
+        });
+    };
+    late(|t| t.press(&[Tick("p2")], true), &["p2"]);
+    late(|t| t.press(&[Right("p2")], true), &["p2"]);
+    late(
+        |t| {
+            let c = house::targets(&t.d.h.ctx)["photos:day:0"].clone();
+            let at = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+            t.send_together(vec![Event::PointerMoved(at), button(at, PointerButton::Primary, true), button(at, PointerButton::Primary, false)]);
+        },
+        &["p1", "p2"],
+    );
+    // The control: nobody chose anything, the answer ticks all.
+    alone(|| {
+        let mut t = grid(Tab::Photos);
+        t.press(&[CTRL_A], true);
+        assert_eq!(t.ticked(), ALL);
+    });
+}
+
+/// The same with the menu open: "Move to bin" takes the picture it was opened on.
+#[test]
+fn kittest_card570_a_late_select_all_does_not_reach_an_open_menu() {
+    let mut t = grid(Tab::Photos);
+    *t.hold.borrow_mut() = true;
+    t.press(&[CTRL_A], true);
+    t.press(&[Right("p2")], true);
+    let ids = json!({"all": true, "gen": "1", "ids": ALL, "total": 4});
+    assert_eq!(t.d.server.answer_held("api/photos", |_| Reply::Json(200, ids.clone())), 1);
+    t.d.frames(4);
+    t.d.click_last("Move to bin");
+    t.d.frames(4);
+    assert_eq!(t.asked(), ["bin p2"]);
+}
+
+/// The button goes down on p2's circle, a new picture comes in before it, the button comes up.
+#[test]
+fn kittest_card570_a_picture_coming_in_during_a_click_moves_no_click_to_its_neighbour() {
+    let mut t = grid(Tab::Favourites);
+    let at = t.tile("p2").left_top() + vec2(16.0, 16.0);
+    t.send_together(vec![Event::PointerMoved(at)]);
+    t.send_together(vec![button(at, PointerButton::Primary, true)]);
+    t.here.borrow_mut().insert("p0".into());
+    let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+    t.d.home_mut().photos.list(&ctx, &store, "bob");
+    t.d.frames(3);
+    assert_eq!(t.listed(), ["p0", "p1", "p2", "p3", "p4"], "the new one is there");
+    t.send_together(vec![button(at, PointerButton::Primary, false)]);
+    t.d.frames(4);
+    assert_eq!((t.ticked(), t.open()), (vec!["p2".to_string()], None));
+}
+
+/// Escape closes the menu that is open; the ticks stay. The next one is for them.
+#[test]
+fn kittest_card570_escape_closes_an_open_menu_before_it_clears_the_ticks() {
+    let mut t = grid(Tab::Favourites);
+    t.press(&[Tick("p1")], false);
+    t.press(&[Right("p1")], true);
+    assert!(egui::Popup::is_any_open(&t.d.h.ctx), "the menu is open");
+    t.press(&[ESC], true);
+    assert!(!egui::Popup::is_any_open(&t.d.h.ctx), "Escape closed the menu");
+    assert_eq!(t.ticked(), ["p1"]);
+    t.press(&[ESC], true);
+    assert_eq!(t.ticked(), Vec::<String>::new());
+}
+
+/// A key held down: one Delete and one Undo a press.
+#[test]
+fn kittest_card570_a_held_key_undoes_once() {
+    let mut t = grid(Tab::Favourites);
+    for id in ["p1", "p2"] {
+        t.press(&[Tick(id), DEL], false);
+        t.rest();
+    }
+    let held = |repeat| Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat, modifiers: Modifiers::COMMAND };
+    t.send_together(vec![held(false)]);
+    t.d.frames(4);
+    for _ in 0..3 {
+        t.send_together(vec![held(true)]);
+        t.d.frames(4);
+    }
+    assert_eq!(t.asked(), ["bin p1", "bin p2", "back p2"]);
+}
+
+/// The Share window opens with a click: a Delete behind that click is not for the pictures under it.
+#[test]
+fn kittest_card570_a_key_after_the_click_that_opens_a_window_stays_off_the_grid() {
+    let mut t = grid(Tab::Favourites);
+    t.press(&[Tick("p1")], false);
+    t.press(&[Right("p1")], true);
+    let menu = house::targets(&t.d.h.ctx)["menu:area"].clone();
+    assert!(menu[0].is_number(), "the menu is drawn");
+    use egui_kittest::kittest::Queryable;
+    let at = t.d.h.get_by_label("Move to Locked folder…").rect().center();
+    t.send_together(vec![Event::PointerMoved(at)]);
+    let mut e = vec![button(at, PointerButton::Primary, true), button(at, PointerButton::Primary, false)];
+    e.extend(t.events(DEL));
+    t.send_together(e);
+    t.d.frames(4);
+    t.d.expect_text("Move to Locked folder?");
+    assert_eq!((t.asked(), t.ticked()), (Vec::new(), vec!["p1".to_string()]));
+}
