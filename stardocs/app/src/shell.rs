@@ -3100,7 +3100,7 @@ fn list_styles(app: &mut WordApp, ui: &mut Ui, tip: &str, id: &str, styles: &[(&
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
         let arrow = starbase_design::ui::Dropdown::quiet(look, "").name(tip).colour(chrome_palette().text_dim).height(28.0);
         let r = ui.add(arrow).on_hover_text(tip);
-        egui::Popup::menu(&r).show(|ui| {
+        starbase_design::ui::menu_below(ui, &r, None, |ui| {
             egui::Grid::new(tip).spacing(vec2(4.0, 4.0)).show(ui, |ui| {
                 for (i, (label, kind)) in styles.iter().enumerate() {
                     if ui.add(Button::new(RichText::new(*label).size(15.0)).min_size(vec2(64.0, 36.0))).on_hover_text(*label).clicked() {
@@ -3159,7 +3159,7 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
         let centre = egui::pos2(rect.right() - 2.0 - ARROW / 2.0, rect.center().y);
         starbase_design::ui::paint_dropdown_arrow(ui.painter(), centre, chrome_palette().text_dim);
     }
-    egui::Popup::menu(&resp).style(docs_menu_style()).show(|ui| {
+    starbase_design::ui::menu_below(ui, &resp, Some(docs_menu_style()), |ui| {
         menu_look(ui);
         ui.with_layout(Layout::top_down_justified(Align::LEFT), add);
     });

@@ -1060,7 +1060,7 @@ impl Shell {
             let items = slide_sub(sub);
             let b = starbase_design::ui::Dropdown::quiet(starbase_design::ui::Look::pick(pal.dark), label).height(28.0);
             let r = ui.add(b);
-            egui::Popup::menu(&r).style(menu_style(*pal)).show(|ui| self.menu_items(app, ui, drive, items, pal));
+            starbase_design::ui::menu_below(ui, &r, Some(menu_style(*pal)), |ui| self.menu_items(app, ui, drive, items, pal));
         }
     }
     fn menu_items(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, items: &[Item], pal: &Palette) {

@@ -42,7 +42,7 @@ mod view_bar;
 pub use view_bar::*;
 pub mod dropdown;
 pub mod section_head;
-pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, paint_dropdown_arrow};
+pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, menu_below, paint_dropdown_arrow};
 pub mod size_box;
 pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
 pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box};

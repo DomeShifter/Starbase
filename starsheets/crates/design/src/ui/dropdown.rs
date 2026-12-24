@@ -135,7 +135,7 @@ impl Widget for Dropdown {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
         if ui.is_rect_visible(rect) {
             let (p, corner, mid) = (ui.painter(), CornerRadius::same(self.corner), rect.center().y);
-            if r.hovered() && enabled {
+            if (r.hovered() || r.has_focus()) && enabled {
                 p.rect_filled(rect, corner, self.hover);
             } else if let Some((fill, _)) = self.frame {
                 p.rect_filled(rect, corner, fill);
@@ -157,10 +157,36 @@ impl Widget for Dropdown {
     }
 }
 
-/// Adds `button`, which opens `menu` under it. Returns the button's response.
+/// Opens `menu` from the button `r`: under it, or, when `r` itself sits in a menu (a toolbar's "..."
+/// menu), as a submenu of that one. egui keeps ONE popup open per window, so a second popup opened
+/// from inside a menu would close the first and itself with it (card 589). `style` is the menu's own
+/// look, if it has one (it replaces the usual menu style, as `Popup::style` does).
+pub fn menu_below<R>(
+    ui: &Ui,
+    r: &Response,
+    style: Option<egui::style::StyleModifier>,
+    menu: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    if egui::containers::menu::is_in_menu(ui) {
+        let sub = egui::containers::menu::SubMenu::new();
+        let sub = match style {
+            Some(s) => sub.config(egui::containers::menu::MenuConfig::new().style(s)),
+            None => sub,
+        };
+        sub.show(ui, r, menu)
+    } else {
+        let popup = egui::Popup::menu(r);
+        match style {
+            Some(s) => popup.style(s).show(menu),
+            None => popup.show(menu),
+        }
+    }
+}
+
+/// Adds `button`, which opens `menu` under it ([`menu_below`]). Returns the button's response.
 pub fn dropdown_menu(ui: &mut Ui, button: Dropdown, menu: impl FnOnce(&mut Ui)) -> Response {
     let r = ui.add(button);
-    egui::Popup::menu(&r).show(menu);
+    menu_below(ui, &r, None, menu);
     r
 }
 
