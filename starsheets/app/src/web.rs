@@ -460,7 +460,7 @@ impl eframe::App for WebShell {
             let ctx = ui.ctx().clone();
             self.files.history_ui(&mut self.app, ui);
             self.messages.ui(&mut self.app, &ctx);
-            self.arrived.ui(&self.app, &ctx, Some(ctx.content_rect()));
+            self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
             hand_out_copy(&ctx, false);
@@ -537,7 +537,7 @@ impl eframe::App for WebShell {
         self.edit_menu.ui(&mut self.app, &ctx);
         crate::textmenu::after(&self.app, &ctx);
         crate::pasteprompt::ui(&ctx);
-        self.arrived.ui(&self.app, &ctx, None);
+        self.arrived.ui(&mut self.app, &ctx, None);
         crate::house::style_tooltips(&ctx);
         note_copies(ui.ctx());
         hand_out_copy(ui.ctx(), self.app.session.clipboard.as_ref().is_some_and(|c| c.cut));

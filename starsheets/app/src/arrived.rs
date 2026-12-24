@@ -138,12 +138,14 @@ pub fn state(app: &SheetApp) -> serde_json::Value {
 pub struct Bar {
     /// What had the keyboard when no click was on the bar.
     focus: Option<egui::Id>,
+    /// What was typed in GridCraft's Name Box then: it forgets that when it loses the keyboard.
+    name_box: Option<String>,
 }
 
 impl Bar {
     /// The oldest message, inside the sheet's cells and never over the cell in use. `inside`: where,
     /// when no cells are on screen.
-    pub fn ui(&mut self, app: &SheetApp, ctx: &egui::Context, inside: Option<egui::Rect>) {
+    pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context, inside: Option<egui::Rect>) {
         let doc = file(app).0;
         let Some((title, text, foot)) = WAITING.with_borrow(|all| all.first().map(|m| (m.title.clone(), m.text.clone(), foot(m, doc, all.len()))))
         else {
@@ -168,11 +170,16 @@ impl Bar {
         // click beside it, and what is typed next would go elsewhere, or nowhere. A click on a card or
         // dialog over the bar is theirs.
         let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down() || i.pointer.any_released());
-        let on_bar = ctx.pointer_interact_pos().is_some_and(|at| ctx.layer_id_at(at) == Some(starbase_design::ui::message_bar::notice_layer()));
+        let on_bar = starbase_design::ui::message_bar::on_notice_bar(ctx);
         let now = ctx.memory(|m| m.focused());
         match self.focus {
-            Some(id) if clicking && on_bar && now != Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
-            _ => self.focus = now,
+            Some(id) if clicking && on_bar && now != Some(id) => {
+                ctx.memory_mut(|m| m.request_focus(id));
+                if id == egui::Id::unique("gridcraft.name_box") {
+                    app.name_box = self.name_box.clone();
+                }
+            }
+            _ => (self.focus, self.name_box) = (now, app.name_box.clone()),
         }
         if out.closed {
             WAITING.with_borrow_mut(|all| all.remove(0));

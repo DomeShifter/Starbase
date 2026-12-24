@@ -87,7 +87,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.find.ui(&mut p.app, &ctx);
                 p.spell.ui(&mut p.app, &ctx);
                 p.edit_menu.ui(&mut p.app, &ctx);
-                p.arrived.ui(&p.app, &ctx, None);
+                p.arrived.ui(&mut p.app, &ctx, None);
                 p.input.end_frame(&ctx);
             },
             page,

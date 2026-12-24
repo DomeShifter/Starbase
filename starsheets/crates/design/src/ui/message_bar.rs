@@ -237,6 +237,14 @@ pub fn notice_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Middle, egui::Id::unique("starbase_notice_bar"))
 }
 
+/// Whether the pointer is on [`notice_bar`], with nothing over it. The bar comes by itself while the
+/// person is in the middle of something, so a press on it is no "press elsewhere" for anything else:
+/// what a press elsewhere ends or opens asks this first. Known here, not where the bar is shown,
+/// because builds without the bar have those places too.
+pub fn on_notice_bar(ctx: &egui::Context) -> bool {
+    ctx.pointer_interact_pos().is_some_and(|at| ctx.layer_id_at(at) == Some(notice_layer()))
+}
+
 /// A message that waits to be read, for something that arrived by itself while the person works
 /// (card 516): its title, its words, and a line with where, when and which of how many, with Close.
 /// It never takes a key or the keyboard, has no timer, and goes only when the caller drops it
