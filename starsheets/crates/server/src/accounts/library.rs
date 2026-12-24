@@ -227,6 +227,8 @@ pub(crate) async fn route(
             // Card 116 step 3: one folder can go to several accounts ("to" / "from" an account).
             let to = json["to"].as_str().map(str::to_string);
             let from = json["from"].as_str().map(str::to_string);
+            // Card 447: Remove on a row that said Missing.
+            let missing = json["missing"].as_bool() == Some(true);
             blocking(app, move |a| {
                 let store = &a.store;
                 // Never one inside a shared drive, as in the backup settings: its name is for members.
@@ -237,6 +239,7 @@ pub(crate) async fn route(
                     ("DELETE", true, _) => mounts::clear_notices(store, &user.username).map(|_| ()),
                     ("GET", false, _) => return listed(),
                     ("POST", false, Some(f)) => mounts::give_folder(store, &f, &access, &user.username, to.as_deref()).map(|_| ()),
+                    ("DELETE", false, Some(f)) if missing => mounts::take_missing_folder(store, &f, from.as_deref()),
                     ("DELETE", false, Some(f)) => mounts::take_folder(store, &f, from.as_deref()),
                     _ => return error(400, "Send {\"path\": ...}."),
                 };
@@ -246,6 +249,7 @@ pub(crate) async fn route(
                     Err(why) => match why.kind() {
                         std::io::ErrorKind::InvalidInput => error(400, &why.to_string()),
                         std::io::ErrorKind::NotFound => error(404, "That isn't one of the server's folders."),
+                        std::io::ErrorKind::AlreadyExists => error(409, &why.to_string()),
                         _ if store::failed_reads::is_not_saved(&why) => error(503, &why.to_string()),
                         _ => error(500, "server error"),
                     },

@@ -2146,7 +2146,9 @@ fn save_file(
         return Err(SaveError::Outside);
     }
     app.store.keep_version(id, &full).map_err(|e| failed(plain(&e)))?;
-    app.store.write_file(&full, &bytes).map_err(|e| failed(plain(&e)))?;
+    if !app.store.write_over(&full, &bytes, expected).map_err(|e| failed(plain(&e)))? {
+        return Err(SaveError::Outside);
+    }
     let version = app.store.version_of(&full).ok();
     points::saved(&app.store, id, &shown, seq);
     if let Some(who) = editor {

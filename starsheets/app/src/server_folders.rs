@@ -1,6 +1,6 @@
 //! Settings > Folders > Server folders (card 118): ONE row per folder the server was given, with
 //! the faces of who has it and Share… (the shared people picker) or, for a missing folder,
-//! Remove (off every account, with Undo). Also the section jump bar pinned under the tabs.
+//! Remove (asked first; off every account, with Undo). Also the section jump bar pinned under the tabs.
 //! Kept out of account.rs so the row logic is testable on its own.
 
 use egui::{Align, Align2, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -81,12 +81,17 @@ pub struct Call {
     pub path: String,
     pub who: String,
     pub access: &'static str,
+    /// The row said Missing: the server refuses when the folder is back (card 447).
+    pub missing: bool,
 }
 
 impl Call {
     pub fn body(&self) -> Json {
         let mut b = json!({"path": self.path, "access": self.access});
         b[if self.give { "to" } else { "from" }] = json!(self.who);
+        if self.missing {
+            b["missing"] = json!(true);
+        }
         b
     }
 }
@@ -95,14 +100,21 @@ impl Call {
 /// owner's": this is the one place). Returns the calls and the Undo calls that give it back with
 /// each person's access as it was.
 pub fn remove_all(row: &ServerRow) -> (Vec<Call>, Vec<Call>) {
-    let off = row.people.iter().map(|(u, _)| Call { give: false, path: row.path.clone(), who: u.clone(), access: "change" }).collect();
-    let back = row.people.iter().map(|(u, a)| Call { give: true, path: row.path.clone(), who: u.clone(), access: a.word() }).collect();
+    let off = row.people.iter().map(|(u, _)| Call { give: false, path: row.path.clone(), who: u.clone(), access: "change", missing: true }).collect();
+    let back = row.people.iter().map(|(u, a)| Call { give: true, path: row.path.clone(), who: u.clone(), access: a.word(), missing: false }).collect();
     (off, back)
 }
 
 /// The calls the picker's Done makes.
 pub fn share_calls(path: &str, changes: &[(String, Option<Access>)]) -> Vec<Call> {
-    changes.iter().map(|(u, a)| Call { give: a.is_some(), path: path.into(), who: u.clone(), access: a.map_or("change", Access::word) }).collect()
+    let call = |(u, a): &(String, Option<Access>)| Call {
+        give: a.is_some(),
+        path: path.into(),
+        who: u.clone(),
+        access: a.map_or("change", Access::word),
+        missing: false,
+    };
+    changes.iter().map(call).collect()
 }
 
 /// How many faces show before "+N": 3, or 2 in a narrow window (640).
@@ -114,6 +126,9 @@ pub fn faces_fit(width: f32) -> usize {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowAct {
     Share(String),
+    /// Remove on a missing folder: the row asks first.
+    AskRemove(String),
+    KeepIt,
     RemoveAll(String),
 }
 
@@ -122,7 +137,8 @@ pub type Faces<'a> = &'a dyn Fn(&str) -> (String, String);
 
 /// The Server folders list card. Targets: `settings:folders:server:row:<path>` (row),
 /// `…:share` / `…:remove` (button), `…:faces`; the card `settings:folders:server:list`.
-pub fn list_ui(ui: &mut Ui, rows: &[ServerRow], who: Faces, enabled: bool) -> Option<RowAct> {
+/// `asking`: the missing folder whose row is the question now (`…:confirm`, `…:cancel`).
+pub fn list_ui(ui: &mut Ui, rows: &[ServerRow], who: Faces, enabled: bool, asking: Option<&str>) -> Option<RowAct> {
     let mut act = None;
     if rows.is_empty() {
         empty_ui(ui);
@@ -131,14 +147,24 @@ pub fn list_ui(ui: &mut Ui, rows: &[ServerRow], who: Faces, enabled: bool) -> Op
     let fit = faces_fit(ui.ctx().content_rect().width());
     house::list(ui, "settings:folders:server:list", |ui| {
         for (i, row) in rows.iter().enumerate() {
-            if let Some(a) = row_ui(ui, row, i > 0, fit, who, enabled) {
-                act = Some(a);
-            }
+            // Only while it is missing: back meanwhile, the row is an ordinary one again.
+            let asked = !row.mounted && asking == Some(row.path.as_str());
+            let a = if asked { remove_question(ui, row, enabled) } else { row_ui(ui, row, i > 0, fit, who, enabled) };
+            act = a.or(act.take());
         }
     });
     ui.add_space(house::M);
     ui.label(RichText::new("Hover over the faces to see names and access (Can change or Can view).").size(house::NOTE).weak());
     act
+}
+
+/// The row of a missing folder after Remove: what goes, and what Undo can't bring back.
+fn remove_question(ui: &mut Ui, row: &ServerRow, enabled: bool) -> Option<RowAct> {
+    let t = format!("settings:folders:server:row:{}", row.path);
+    let question = format!("Remove \u{201c}{}\u{201d} from everyone?", row.name);
+    let line = "Everything shared from it stops being shared, and its public links end. Undo doesn't bring those back. The files stay where they are.";
+    let answer = ui.add_enabled_ui(enabled, |ui| house::confirm_inline(ui, &t, &question, line, "Remove")).inner;
+    answer.map(|yes| if yes { RowAct::RemoveAll(row.path.clone()) } else { RowAct::KeepIt })
 }
 
 fn empty_ui(ui: &mut Ui) {
@@ -174,7 +200,7 @@ fn row_ui(ui: &mut Ui, row: &ServerRow, divider: bool, fit: usize, who: Faces, e
     let pill = if nobody && row.mounted { house::primary(label) } else { house::secondary(label) };
     let b = right.add_enabled(enabled, pill);
     house::target(ui.ctx(), &format!("{t}:{kind}"), b.rect);
-    let clicked = b.clicked().then(|| if row.mounted { RowAct::Share(row.path.clone()) } else { RowAct::RemoveAll(row.path.clone()) });
+    let clicked = b.clicked().then(|| if row.mounted { RowAct::Share(row.path.clone()) } else { RowAct::AskRemove(row.path.clone()) });
     let faces_left = if nobody {
         let r = right.label(RichText::new("No one yet").size(house::NOTE).color(c(p.text)));
         house::target(ui.ctx(), &format!("{t}:faces"), r.rect);
@@ -297,7 +323,7 @@ mod tests {
         // Drawn: one row per folder, one button each (Share… or Remove), no "Add to" rows.
         let r2 = r.clone();
         let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui(move |ui| {
-            list_ui(ui, &r2, &names, true);
+            list_ui(ui, &r2, &names, true, None);
         });
         h.run();
         assert_eq!(h.query_all_by_label("Share\u{2026}").count(), 4);
@@ -318,26 +344,55 @@ mod tests {
         let (off, back) = remove_all(&r[4]);
         assert_eq!(off.len(), 2);
         assert!(off.iter().all(|c| !c.give && c.path == "old"));
-        assert_eq!(off[0].body()["from"], "james");
+        assert_eq!(off[0].body(), json!({"path": "old", "from": "james", "access": "change", "missing": true}), "the server is told the row said Missing");
         assert_eq!(back.iter().map(|c| (c.who.as_str(), c.access)).collect::<Vec<_>>(), [("james", "change"), ("jo", "view")]);
         assert_eq!(back[1].body(), json!({"path": "old", "to": "jo", "access": "view"}));
     }
 
-    #[test]
-    fn remove_click_asks_to_remove_from_everyone() {
-        let r = rows(&server());
+    type Asking = (Vec<ServerRow>, Option<String>, Vec<RowAct>);
+
+    /// The list as Settings shows it: the first Remove makes the row ask.
+    fn asking_list() -> Harness<'static, Asking> {
         let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui_state(
-            move |ui, act: &mut Option<RowAct>| {
-                if let Some(a) = list_ui(ui, &r, &names, true) {
-                    *act = Some(a);
-                }
+            |ui, (rows, asking, acts): &mut Asking| match list_ui(ui, rows, &names, true, asking.as_deref()) {
+                Some(RowAct::AskRemove(path)) => *asking = Some(path),
+                Some(RowAct::KeepIt) => *asking = None,
+                Some(a) => acts.push(a),
+                None => {}
             },
-            None,
+            (rows(&server()), None, Vec::new()),
         );
         h.run();
         h.get_by_label("Remove").click();
         h.run();
-        assert_eq!(h.state(), &Some(RowAct::RemoveAll("old".into())));
+        h
+    }
+
+    /// Card 447: Remove asks first and says what ends; Cancel leaves everything.
+    #[test]
+    fn remove_on_a_missing_folder_asks_first() {
+        let mut h = asking_list();
+        assert!(h.state().2.is_empty(), "nothing is removed by the first click");
+        assert!(h.query_by_label("Remove \u{201c}Old Phone Backup\u{201d} from everyone?").is_some());
+        assert!(h.query_by_label_contains("its public links end").is_some());
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(h.state().2.is_empty());
+        assert!(h.query_by_label_contains("from everyone?").is_none());
+        let mut h = asking_list();
+        h.get_by_label("Remove").click();
+        h.run();
+        assert_eq!(h.state().2, [RowAct::RemoveAll("old".into())]);
+    }
+
+    /// The list is read again while the row asks, and the folder is back: the question goes.
+    #[test]
+    fn the_question_goes_when_the_folder_is_back() {
+        let mut h = asking_list();
+        h.state_mut().0.iter_mut().for_each(|r| r.mounted = true);
+        h.run();
+        assert!(h.query_by_label_contains("from everyone?").is_none());
+        assert!(h.query_by_label("Remove").is_none());
     }
 
     #[test]
@@ -351,7 +406,7 @@ mod tests {
     #[test]
     fn empty_server_says_so() {
         let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui(|ui| {
-            list_ui(ui, &[], &names, true);
+            list_ui(ui, &[], &names, true, None);
         });
         h.run();
         assert!(h.query_by_label("The server wasn't given any folders").is_some());
