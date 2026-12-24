@@ -469,7 +469,9 @@ fn edited(store: &crate::store::Store, people: &[String], change: impl Fn(&mut V
     let mut out = Vec::new();
     for who in people {
         let path = albums::path_for(store, who);
-        let mut all = crate::spaces::try_json_strict(store, &path)?;
+        let unread =
+            |e: std::io::Error| std::io::Error::new(e.kind(), format!("{who}'s albums can't be read: {}.", e.to_string().trim_end_matches('.')));
+        let mut all = crate::spaces::try_json_strict(store, &path).map_err(unread)?;
         let Some(Value::Array(list)) = all.get_mut("albums") else { continue };
         let mut changed = false;
         for al in list.iter_mut() {

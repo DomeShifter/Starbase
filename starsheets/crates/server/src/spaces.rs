@@ -126,7 +126,8 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
     let owner = users.iter().find(|u| u.owner).map(|u| u.username.as_str()).unwrap_or_default();
     let them = users.iter().find(|u| u.username == username && !u.owner).ok_or("That person can't be removed.")?;
     let others: Vec<String> = users.iter().map(|u| u.username.clone()).filter(|u| u != username).collect();
-    let albums = crate::photolink::album_lists_without(store, &others, username).map_err(|e| e.to_string())?;
+    let albums = crate::photolink::album_lists_without(store, &others, username)
+        .map_err(|e| format!("{e} Nothing was changed: the account is still there."))?;
     // Shared drives first (card 303 D13): the name is retired before anything else, so a
     // retired.json that can't be written stops the removal with the account still there.
     crate::drives::retire_name(store, username, owner).map_err(|e| e.to_string())?;
