@@ -168,10 +168,15 @@ fn two_is_untouched(h: &H) {
     assert_eq!(colours(h, "Two"), colours(&was, "Two"), "Two keeps its colour rule");
 }
 fn says(h: &H, words: &[&str]) {
-    h.get_by_label("Not entered");
+    assert!(h.query_by_label("Not entered").is_some(), "no box; waiting: {:?}", h.state().app.message);
     for w in words {
         assert!(h.query_all_by_label_contains(w).next().is_some(), "the box says {w:?}");
     }
+}
+
+fn close_message(h: &mut H) {
+    h.key_press(Key::Enter);
+    h.run_steps(4);
 }
 
 fn note(text: &str) -> H {
@@ -310,7 +315,7 @@ fn own_sheet_comment_click_on_the_tab_and_back() {
 #[test]
 fn own_sheet_comment_keyboard_switch() {
     let mut h = remark("for One");
-    cell(&mut h, "G9");
+    cell(&mut h, "J12");
     h.key_press_modifiers(Modifiers::COMMAND, Key::PageDown);
     h.run_steps(4);
     assert_eq!(front(&h), "Two", "Ctrl+PageDown goes to Two");
@@ -328,7 +333,7 @@ fn own_sheet_comment_switch_by_a_link() {
     let a1 = cell_rect(&h.state().app, CellRef::new(0, 0)).unwrap().center();
     h.input_mut().events.push(Event::PointerMoved(a1));
     h.run_steps(90);
-    let p = h.query_all_by_label_contains("Open").next().expect("the link's card").rect().center();
+    let p = h.query_all_by_label("Go to").next().expect("the link's card").rect().center();
     click(&mut h, p);
     assert_eq!(front(&h), "Two", "the link leads to Two");
     assert!(!box_open(&h));
@@ -380,13 +385,13 @@ fn own_sheet_comment_empty_box_goes() {
 #[test]
 fn own_sheet_comments_whose_sheet_was_deleted() {
     let mut h = remark("a long thought");
-    cell(&mut h, "F6");
+    cell(&mut h, "J12");
     ask(&mut h, COMMENT_REQUEST);
     typing(&mut h, "and another");
     tab(&mut h, "Two");
     run(&mut h, "home.deleteSheet", json!({"sheet": "One"}));
-    says(&h, &["\"One\" is no longer there", "your comment on D3", "a long thought", "your comment on F6", "and another"]);
-    button(&mut h, "Close");
+    says(&h, &["\"One\" is no longer there", "your comment on D3", "a long thought", "your comment on J12", "and another"]);
+    close_message(&mut h);
     assert!(h.query_by_label("Not entered").is_none(), "said once");
     two_is_untouched(&h);
 }
@@ -399,8 +404,8 @@ fn own_sheet_lost_text_waits_for_the_message_before_it() {
     h.run_steps(2);
     h.state_mut().app.message = Some(("Second".into(), "two".into()));
     run(&mut h, "home.deleteSheet", json!({"sheet": "One"}));
-    button(&mut h, "Close");
-    button(&mut h, "Close");
+    close_message(&mut h);
+    close_message(&mut h);
     says(&h, &["a long thought"]);
 }
 
