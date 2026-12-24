@@ -4,5 +4,5 @@
 - Photos: with a right-click menu open, Esc closes the menu and leaves the ticks; a second Esc clears them. Esc in the search box no longer clears them either.
 - Photos: Ctrl+V followed at once by a click on another folder pastes into the folder where you pressed it.
 
-Can now: press Delete and go straight on with Ctrl+A, Esc or a click: only the pictures ticked when you pressed Delete go to the Bin, and Undo brings back exactly those.
+Can now: press Delete and go straight on with Ctrl+A, Esc or a click: only the pictures ticked when you pressed Delete go to the Bin.
 Area: photos
