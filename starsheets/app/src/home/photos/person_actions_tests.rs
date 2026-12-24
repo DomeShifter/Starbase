@@ -30,6 +30,8 @@ struct World {
     unlisted: Cell<&'static str>,
     refuse_bin: Cell<bool>,
     hold: Cell<bool>,
+    /// The bin of picture `a` waits for its answer.
+    hold_bin: Cell<bool>,
     server: Rc<FakeServer>,
 }
 
@@ -103,6 +105,7 @@ fn page_of(key: &'static str) -> (Rc<World>, Driver) {
         unlisted: Default::default(),
         refuse_bin: Default::default(),
         hold: Default::default(),
+        hold_bin: Default::default(),
         server: server.clone(),
     });
     server.on(
@@ -127,6 +130,9 @@ fn page_of(key: &'static str) -> (Rc<World>, Driver) {
     for (id, _) in PICS {
         let x = w.clone();
         server.on_fn(Method::Delete, &format!("api/files/{id}"), move |_| {
+            if x.hold_bin.get() {
+                return Reply::Hold;
+            }
             if x.refuse_bin.get() {
                 return Reply::Json(403, json!({"error": "You can only look at this file."}));
             }
@@ -462,4 +468,55 @@ fn a_bin_job_that_cannot_start_reads_the_page_again() {
     d.frames(4);
     assert_eq!(w.reads(), before + 1, "the page asks again, as nothing was binned");
     assert_eq!(listed(&d), ["a", "b", "c", "d"]);
+}
+
+/// The server's answer to the bin of `a`, now.
+fn bin_answered(w: &World) -> usize {
+    w.server.answer_held("api/files/a", |_| {
+        w.binned.borrow_mut().insert("a".into());
+        Reply::Json(200, json!({"ok": true, "bin": "a", "original": "ada/Trips/a.jpg", "space": "ada"}))
+    })
+}
+
+#[test]
+fn a_read_that_was_out_when_the_bin_was_clicked_never_brings_the_picture_back() {
+    let (w, mut d) = page_of("p1");
+    w.hold.set(true);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(2);
+    let Reply::Json(_, old) = w.person() else { unreachable!() };
+    assert_eq!(old["photos"].as_array().unwrap().len(), 4, "the read out has a");
+    w.hold_bin.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(listed(&d), ["b", "c", "d"]);
+    assert!(w.server.answer_held("api/photos/people/p1", |_| Reply::Json(200, old.clone())) >= 1, "it lands now, before the bin is answered");
+    d.frames(4);
+    assert_eq!(listed(&d), ["b", "c", "d"], "and changes nothing");
+}
+
+#[test]
+fn a_read_sent_after_the_click_but_before_the_bin_was_answered_never_brings_the_picture_back() {
+    let (w, mut d) = page_of("p1");
+    let Reply::Json(_, old) = w.person() else { unreachable!() };
+    w.hold_bin.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    w.hold.set(true);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(2);
+    assert_eq!(bin_answered(&w), 1);
+    d.frames(4);
+    // The read from before the answer is the first held one; the one the answer sent is the second.
+    let n = Cell::new(0);
+    w.hold.set(false);
+    let held = w.server.answer_held("api/photos/people/p1", |_| {
+        n.set(n.get() + 1);
+        if n.get() == 1 { Reply::Json(200, old.clone()) } else { w.person() }
+    });
+    assert!(held >= 2, "two reads are out: {held}");
+    d.frames(4);
+    assert_eq!(listed(&d), ["b", "c", "d"]);
 }
