@@ -125,7 +125,9 @@ pub fn step_box(ui: &mut Ui, look: &Look, id: Id, b: &StepBox<'_>) -> StepBoxOut
     let (words, ink) = if refused { (b.refused, look.danger) } else { (b.note, look.dim) };
     ui.label(egui::RichText::new(words).font(ui_font(ui.style(), text::NOTE)).color(ink));
     ui.data_mut(|d| match draft {
-        Some(draft) => d.insert_temp(draft_id, Draft { pass, ..draft }),
+        Some(draft) => {
+            d.insert_temp(draft_id, Draft { pass, ..draft });
+        }
         None => {
             d.remove::<Draft>(draft_id);
         }

@@ -45,7 +45,10 @@ fn read(app: &WordApp, ctx: &egui::Context) -> Option<LineSpacing> {
         return k.is;
     }
     let is = now(app);
-    ctx.data_mut(|d| d.insert_temp(id, Kept { document: s.document_id(), rev: s.rev(), sel: s.sel.clone(), is }));
+    let kept = Kept { document: s.document_id(), rev: s.rev(), sel: s.sel.clone(), is };
+    ctx.data_mut(|d| {
+        d.insert_temp(id, kept);
+    });
     is
 }
 
