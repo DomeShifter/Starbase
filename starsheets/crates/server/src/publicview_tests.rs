@@ -100,7 +100,9 @@ async fn publicview_a_token_reaches_only_its_own_file() {
         for extra in [vec![VIEWER], vec![VIEWER, ("x-file", b.as_str())]] {
             let g = get(&app, &ip, &uri, "", &extra).await;
             assert!(!String::from_utf8_lossy(&g.bytes).contains("BBBB"), "{uri}: B's bytes");
-            assert!(g.status == 404 || g.bytes == b"AAAA-sheet", "{uri}: {} {:?}", g.status, String::from_utf8_lossy(&g.bytes));
+            // Card 515: an address with `..` in it is refused at the door.
+            let no = if uri.contains("/../") { 400 } else { 404 };
+            assert!(g.status == no || g.bytes == b"AAAA-sheet", "{uri}: {} {:?}", g.status, String::from_utf8_lossy(&g.bytes));
         }
     }
     // A third sub-path does not exist.

@@ -24,6 +24,8 @@ mod activity;
 #[cfg(test)]
 mod activity_tests;
 #[cfg(test)]
+mod address_tests;
+#[cfg(test)]
 mod api_listing_tests;
 #[cfg(test)]
 mod as_it_came_tests;
