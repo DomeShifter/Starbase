@@ -2031,7 +2031,14 @@ impl PhotoMode {
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
         // or text box has the keys). A focused button or tick box (the day's tick just clicked)
         // does not hold the keys: Ctrl+Z after "Move to the Bin" was lost to it (card 181 row 12).
-        let free = self.viewer.is_none() && !self.alb.share.is_open() && self.pick.dialog.is_none() && self.pick.picker.is_none() && !typing(&ctx);
+        // Card 612: any window over the grid counts as a dialog (Share, a question on a person's page, Move to Locked).
+        let window = ctx.memory(|m| m.top_modal_layer()).is_some();
+        let free = self.viewer.is_none()
+            && !window
+            && !self.alb.share.is_open()
+            && self.pick.dialog.is_none()
+            && self.pick.picker.is_none()
+            && !typing(&ctx);
         self.keys_free = free;
         let pending = self.months.ids_wanted || self.months.ids_asked.is_some();
         if free && (!self.alb.selected.is_empty() || pending) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
