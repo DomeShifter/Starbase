@@ -4,6 +4,7 @@
 
 use egui::{CursorIcon, Rect, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{By, Queryable};
 use serde_json::json;
 
 use super::driver::{Driver, FakeServer, real_fonts};
@@ -67,7 +68,7 @@ fn s578_a_previewed_files_words_can_be_copied() {
         h.run_steps(4);
         // A JSON file opens as text; its tree is the other view.
         if name == "a.json" {
-            egui_kittest::kittest::Queryable::get_by_label(&h, "Tree").click();
+            h.get_by_label("Tree").click();
             h.run_steps(4);
         }
         for w in words {
@@ -121,7 +122,7 @@ fn click<S>(h: &mut Harness<'_, S>, at: egui::Pos2, times: usize) {
 }
 
 fn middle<S>(h: &Harness<'_, S>, words: &str) -> egui::Pos2 {
-    egui_kittest::kittest::Queryable::get_by_label(h, words).rect().center()
+    h.get_by_label(words).rect().center()
 }
 
 /// Drive and Photos: with a file selected and an error's words marked, Ctrl+C and Ctrl+X take the words
@@ -163,7 +164,7 @@ fn s578_ctrl_c_in_a_text_box_copies_its_text_and_no_file() {
     d.h.event(egui::Event::Key { key: egui::Key::Slash, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
     d.frames(2);
     let search =
-        d.h.query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::TextInput)).next().expect("Drive's search box").rect().center();
+        d.h.query_all(By::new().role(egui::accesskit::Role::TextInput)).next().expect("Drive's search box").rect().center();
     click(&mut d.h, search, 1);
     d.type_text("zebra");
     d.frames(2);
