@@ -642,6 +642,7 @@ mod tests {
         let share = MyShare { people: ["ann", "bob2"].map(|u| (u.to_string(), "view".to_string())).to_vec(), ..share() };
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 700.0)).build_ui_state(
             move |ui, home: &mut Home| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
                 home.sharing_tab(ui, &Item::File("f1".into()), "f1", &share, true, &mut None);
             },
             home,
