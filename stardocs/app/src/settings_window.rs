@@ -101,7 +101,7 @@ impl SettingsWindow {
 }
 
 fn row_control(ui: &mut egui::Ui, look: &Look, id: &str, label: &str) {
-    if id == "docs.synonyms" {
+    if id == "docs.editing.synonyms" {
         let mut on = crate::synonyms::is_on();
         let r = ui::switch(ui, look, &mut on, &format!("{label} switch"));
         target(ui.ctx(), "settings:synonyms", r.rect);

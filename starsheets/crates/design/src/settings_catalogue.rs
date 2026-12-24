@@ -387,7 +387,7 @@ pub const SECTIONS: &[Section] = &[
         owner_only: false,
         body: Body::Rows,
         settings: &[Setting {
-            id: "docs.synonyms",
+            id: "docs.editing.synonyms",
             label: "Synonyms on double-click",
             sentence: "Double-click a word to see other words for it.",
             control: Control::TickOff,
