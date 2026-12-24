@@ -134,8 +134,8 @@ pub fn state(app: &SheetApp) -> serde_json::Value {
     })
 }
 
-/// The layer other people's cell markers are painted on (live.rs `draw`): over the sheet and under the
-/// bar. Not in the bar's own order: egui paints a layer without an `Area` last there.
+/// The layer other people's cell markers (live.rs `draw`) and Smart Fill's grey preview are painted on:
+/// over the sheet and under the bar. Not in the bar's own order: egui paints a layer without an `Area` last there.
 pub fn markers() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Background, egui::Id::unique("starsheets_presence"))
 }
@@ -171,9 +171,10 @@ impl Bar {
             }
         }
         // A click on the bar leaves the keyboard where it was: a text field lets go of it on any
-        // click beside it, and what is typed next would go elsewhere, or nowhere.
+        // click beside it, and what is typed next would go elsewhere, or nowhere. A click on a card or
+        // dialog over the bar is theirs.
         let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_down() || i.pointer.any_released());
-        let on_bar = ctx.pointer_interact_pos().is_some_and(|at| out.bar.is_some_and(|bar| bar.contains(at)));
+        let on_bar = ctx.pointer_interact_pos().is_some_and(|at| ctx.layer_id_at(at) == Some(starbase_design::ui::message_bar::notice_layer()));
         let now = ctx.memory(|m| m.focused());
         match self.focus {
             Some(id) if clicking && on_bar && now != Some(id) => ctx.memory_mut(|m| m.request_focus(id)),

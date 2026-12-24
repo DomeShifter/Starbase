@@ -295,8 +295,7 @@ impl SmartFill {
         }
         // Google's grey preview: each suggested value in its own cell, until accepted or hidden.
         if let Some(clip) = app.grid.cells_rect {
-            let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("starsheets_smart_fill_preview"));
-            let painter = ctx.layer_painter(layer).with_clip_rect(clip);
+            let painter = ctx.layer_painter(crate::arrived::markers()).with_clip_rect(clip);
             for (cell, text) in s.cells.iter().take(PREVIEW_CELLS) {
                 let Some(r) = crate::linkcard::cell_rect(app, *cell) else { continue };
                 if !clip.intersects(r) {

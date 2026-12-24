@@ -232,6 +232,11 @@ pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, se
     out
 }
 
+/// The layer [`notice_bar`] draws on: cards and dialogs are above it.
+pub fn notice_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Middle, egui::Id::unique("starbase_notice_bar"))
+}
+
 /// A message that waits to be read, for something that arrived by itself while the person works
 /// (card 516): its title, its words, and a line with where, when and which of how many, with Close.
 /// It never takes a key or the keyboard, has no timer, and goes only when the caller drops it
@@ -248,7 +253,7 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
         (Align2::CENTER_BOTTOM, inside.center_bottom() - vec2(0.0, gap))
     };
     let mut out = MessageBarOut::default();
-    let area = egui::Area::new(egui::Id::unique("starbase_notice_bar")).order(egui::Order::Middle).pivot(pivot).fixed_pos(at).show(ctx, |ui| {
+    let area = egui::Area::new(notice_layer().id).order(notice_layer().order).pivot(pivot).fixed_pos(at).show(ctx, |ui| {
         let pad = space::L + space::XS;
         let frame = Frame::new().fill(bg).corner_radius(CornerRadius::same(radius::PANEL)).shadow(super::shadow_of(deep_space::shadow::MENU));
         frame.inner_margin(egui::Margin::symmetric(pad as i8, space::M as i8)).show(ui, |ui| {
