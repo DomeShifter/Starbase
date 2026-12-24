@@ -103,18 +103,30 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         if len(k) != 2 or name not in gone or len(gone) > (1 if one else 2): bad.append(f"Delete twice on {name}, one frame {one}: gone {gone}")
         p.keyboard.press("Escape"); time.sleep(0.5)
     if not twice: print("INVALID: two Deletes never met in one frame"); sys.exit(3)
-    # A slow click on the Bin button, with the slideshow due (every 3 s) while the mouse button is down.
-    for n in range(3):
+    # A slow click on the Bin button that is down just when the slideshow (every 3 s) is due. egui counts a press
+    # over 0.8 s as no click at all, so it is held about half a second, around the moment measured first without a mouse.
+    def play(): js("run('home:photos:slideshow', {every: 3, play: true})"); return time.monotonic()
+    def shown(): return (photos().get("viewer") or {}).get("id")
+    js("run('home:photos:open', {index: 3})"); time.sleep(1); t0, first = play(), shown()
+    while shown() == first and time.monotonic() - t0 < 8: time.sleep(0.02)
+    due = time.monotonic() - t0; print(f"561 {B} the slideshow moves on after {due:.2f} s", flush=True)
+    if not 2.5 < due < 4.5: print("INVALID: the slideshow did not move on as expected"); sys.exit(3)
+    p.keyboard.press("Escape"); time.sleep(0.3); p.keyboard.press("Escape"); time.sleep(0.5)
+    around = 0
+    for n in range(6):
         before = listed(); js("run('home:photos:open', {index: 3})"); time.sleep(1)
         at = (js("state()").get("ok") or {}).get("targets", {}).get("viewer:bin")
         if not at: print("INVALID: no Bin button in the state"); sys.exit(3)
         p.mouse.move(at[0], at[1]); time.sleep(0.3)
-        js("run('home:photos:slideshow', {every: 3, play: true})"); time.sleep(0.5); v = photos()["viewer"]
-        p.mouse.down(); time.sleep(4.5); held = (photos().get("viewer") or {}).get("id"); p.mouse.up(); time.sleep(2)
-        after = listed(); gone = [before[i] for i in before if i not in after]; name = before.get(v.get("id"))
-        print(f"561 {B} slow click on Bin at {name}, shown when let go: {before.get(held)}: gone = {gone}", flush=True)
-        if gone != [name]: bad.append(f"slow click on {name}: gone {gone}")
+        t0 = play(); name = before.get(shown())
+        time.sleep(max(0, t0 + due - 0.3 - time.monotonic())); p.mouse.down(); down = time.monotonic() - t0
+        time.sleep(max(0, t0 + due + 0.2 - time.monotonic())); p.mouse.up(); up = time.monotonic() - t0; time.sleep(2)
+        after = listed(); gone = [before[i] for i in before if i not in after]; ok = down < due < up and up - down < 0.75
+        around += ok
+        print(f"561 {B} slow click on Bin at {name}, down {down:.2f} s, up {up:.2f} s, counts: {ok}: gone = {gone}", flush=True)
+        if gone != [name] if ok else gone not in ([], [name]): bad.append(f"slow click on {name}: gone {gone}")
         p.keyboard.press("Escape"); time.sleep(0.3); p.keyboard.press("Escape"); time.sleep(0.5)
+    if not around: print("INVALID: no click was down while the slideshow was due"); sys.exit(3)
     s.shot("after-delete")
     print(f"561 {B}: {together} tries had both keys in one frame, {len(bad)} went wrong", bad[:6])
     if not together: print("INVALID: the keys never met in one frame"); sys.exit(3)
