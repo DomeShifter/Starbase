@@ -1,4 +1,4 @@
-use super::{Next, Who, copy_in_own_files, first_save_path, renamed_meanwhile, restoring};
+use super::{Mode, Next, Told, Who, copy_in_own_files, first_save_path, refused, renamed_meanwhile, restoring, told};
 use starbase_design::save_rules::CHANGED;
 
 const MOVING: &str = "\u{201c}Work\u{201d} is being moved. Try again when it has finished.";
@@ -157,5 +157,86 @@ fn a_copy_of_a_version_goes_to_own_files_as_every_copy_does() {
     for code in [200, 201, 400, 401, 403, 404, 409, 413, 422, 500, 503] {
         assert_eq!(copy_in_own_files(code, "ada/Work"), matches!(code, 403 | 404), "{code}");
         assert!(!copy_in_own_files(code, ""), "{code}: her own files were asked already");
+    }
+}
+
+/// Card 495: a page says how it was opened, not what its person may do now. The most important case: a writer
+/// made commenter while typing. Sent as `comment`, the server would leave out what they typed.
+#[test]
+fn a_page_opened_for_changing_never_becomes_a_commenters() {
+    // Frames: (may only comment now, changed or had the right to change).
+    let after = |frames: &[(bool, bool)]| frames.iter().fold(Mode::default(), |m, (commenter, edited)| m.seen(*commenter, *edited));
+    for (frames, want, what) in [
+        (&[][..], "edit", "nothing known yet"),
+        (&[(false, false)], "edit", "still nothing"),
+        (&[(true, false)], "comment", "a reader"),
+        (&[(false, false), (true, false), (true, true), (true, false)], "comment", "a reader who comments"),
+        (&[(true, false), (false, true), (false, false)], "comment", "a reader given more, on the same page"),
+        (&[(false, true), (true, false), (true, true), (true, false)], "edit", "a writer made commenter"),
+        (&[(false, false), (true, true), (true, false)], "edit", "typed before the role was known"),
+    ] {
+        assert_eq!(after(frames).word(), want, "{what}");
+    }
+    // Opened again: the server's file is on the page, so nothing typed is left on it.
+    assert_eq!(Mode::default().seen(true, false), Mode::Comment);
+}
+
+/// Card 495: refused: the person hears why and what to do, once.
+#[test]
+fn a_refused_save_says_why_and_what_to_do() {
+    let now = "You can only comment on this document now, so changes to it can't be saved.";
+    let old = "This page is from before an update, or you can only comment now. Copy what you typed, then load the page again.";
+    for (said, want) in [
+        (now, format!("Not saved. {now} Copy what you typed, then load the page again.")),
+        (old, format!("Not saved. {old}")),
+        ("You can only view that.", "Not saved. You can only view that. Copy what you typed, then load the page again.".into()),
+        ("error 403", "Not saved. error 403. Copy what you typed, then load the page again.".into()),
+    ] {
+        assert_eq!(refused(said), want);
+    }
+}
+
+/// Card 495: the server's answers to a commenter's save, as its own tests give them (commenting_tests.rs).
+#[test]
+fn what_a_commenters_answer_says_is_told() {
+    use serde_json::json;
+    let answer = |more: serde_json::Value| {
+        let mut v = json!({"version": "\"2\"", "name": "Plan.docx", "folder": "ada/Work"});
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        v
+    };
+    let left = |text: bool, deleted: &[u32], changed: &[u32], resolved: &[u32]| {
+        answer(json!({"left_out": {"text": text, "deleted": deleted, "changed": changed, "resolved": resolved}}))
+    };
+    let text = "Not saved: what you changed in the text. You can only comment on this document. Copy what you typed, then load the page again.";
+    let unread = "Not saved: perhaps not all of it, the server's answer can't be read. Copy what you typed, then load the page again.";
+    let comment = |may: &str| format!("Not saved: a change to a comment. You can only {may}. Load the page again to go on.");
+    let one = "Your comment is saved, but its place in the text couldn't be found. It stays in the Comments panel.";
+    let two = "2 of your comments are saved, but their places in the text couldn't be found. They stay in the Comments panel.";
+    for (v, not_saved, note) in [
+        // An ordinary save says nothing new.
+        (answer(json!({})), None, None),
+        (answer(json!({"ids": {"5": 0}})), None, None),
+        (left(false, &[], &[], &[]), None, None),
+        (left(true, &[], &[], &[]), Some(text.to_string()), None),
+        (left(false, &[1], &[], &[]), Some(comment("delete your own comments that nobody else answered")), None),
+        (left(false, &[], &[0], &[]), Some(comment("change your own comments")), None),
+        (left(false, &[], &[], &[2]), Some(comment("resolve your own comments")), None),
+        (left(true, &[], &[0], &[2]), Some(format!("{text}\n{}", comment("change your own comments, and resolve your own comments"))), None),
+        (answer(json!({"no_place": []})), None, None),
+        (answer(json!({"no_place": [5]})), None, Some(one)),
+        (answer(json!({"no_place": [5, 6]})), None, Some(two)),
+        (
+            answer(json!({"left_out": {"text": true, "deleted": [], "changed": [], "resolved": []}, "no_place": [5]})),
+            Some(text.to_string()),
+            Some(one),
+        ),
+        // Not readable: never "Saved".
+        (serde_json::Value::Null, Some(unread.to_string()), None),
+        (answer(json!({"left_out": true})), Some(unread.to_string()), None),
+        (answer(json!({"left_out": {"text": "yes"}})), Some(text.to_string()), None),
+        (answer(json!({"no_place": 5})), None, Some(one)),
+    ] {
+        assert_eq!(told(&v), Told { not_saved, note: note.map(str::to_string) }, "{v}");
     }
 }

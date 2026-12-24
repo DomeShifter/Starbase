@@ -90,12 +90,12 @@ mod web {
         fetch_with(method, url, if_match, None, body).await
     }
 
-    /// [`fetch`] with one more header (`extra`: name, value).
+    /// [`fetch`] with more headers (`extra`: name, value).
     pub async fn fetch_with(
         method: &str,
         url: &str,
         if_match: Option<&str>,
-        extra: Option<(&str, &str)>,
+        extra: impl IntoIterator<Item = (&str, &str)>,
         body: Option<&[u8]>,
     ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
         let init = web_sys::RequestInit::new();
@@ -105,7 +105,7 @@ mod web {
         if let Some(v) = if_match.filter(|v| !v.is_empty()) {
             headers.set("If-Match", v).map_err(|e| format!("{e:?}"))?;
         }
-        if let Some((name, value)) = extra {
+        for (name, value) in extra {
             headers.set(name, value).map_err(|e| format!("{e:?}"))?;
         }
         init.set_headers(&headers);
