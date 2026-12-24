@@ -2863,6 +2863,12 @@ impl Store {
         transfer::crash_at(2)?;
         crate::photolink::folder_moved(self, old, new);
         let mut folders = self.load_folders();
+        // Card 535: an id left at `new` by a folder that went outside Starbase (a linked folder is
+        // never walked) is not this folder's. Only while its own ids are still at `old`: on a redo
+        // after a crash they may be at `new` already.
+        if folders.values().any(|p| transfer::inside(p, old)) {
+            folders.retain(|_, p| !transfer::inside(p, new));
+        }
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)?;
         transfer::crash_at(3)
@@ -4633,7 +4639,8 @@ impl Store {
             return Err(Bad::new(403, "The deployment manages this mount folder."));
         }
         let folder_ids = self.synced_folders()?;
-        let fid = folder_ids.iter().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
+        // The last one, as the lists give it, where an id was left behind at this path (card 535).
+        let fid = folder_ids.iter().rev().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
         // ?id=<the folder's id> (an Undo): the folder at `path` must still be the one the action
         // being undone moved or renamed, not another that has taken its name since.
         if qs(q, "id").is_some_and(|want| want != fid) {
