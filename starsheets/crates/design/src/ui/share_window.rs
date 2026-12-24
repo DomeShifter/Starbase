@@ -570,7 +570,7 @@ impl ShareDialog {
 
 /// The name in the room its row leaves, with its mark ("New", "Was Can view", "Will be removed": in
 /// the accent, or in the colour given) behind it, or under it when the window is too narrow for both.
-fn draw_name(ui: &mut Ui, look: &Look, who: PersonName<'_>, mark: Option<(String, Option<Color32>)>) -> Response {
+fn draw_name(ui: &mut Ui, look: &Look, who: PersonName<'_>, mark: Option<(String, Option<Color32>)>) -> egui::Response {
     let room = ui.available_width();
     let Some((words, ink)) = mark else {
         return person_name(ui, look, who, room);
