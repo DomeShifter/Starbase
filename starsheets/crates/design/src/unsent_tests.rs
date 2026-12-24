@@ -330,6 +330,7 @@ fn s546_a_clock_set_back_changes_nothing() {
     assert_eq!((store.words(), p.keeping(false, false)), (vec!["one two".to_string()], Keeping::All));
     p.confirmed(&store, first.turn);
     assert_eq!(store.words(), ["one two"]);
+    p.answered(true);
     p.bar(T, true, false, 0);
     assert!(p.bar(T - 60.0 * MINUTE, false, false, 0).unwrap().contains("Your changes are kept"), "not for an hour");
 }
