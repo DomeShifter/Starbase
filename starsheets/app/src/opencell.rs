@@ -7,8 +7,9 @@
 //! A cell whose sheet is gone keeps its sheet's number, so the box can say which it was.
 use crate::messages::NOT_ENTERED;
 use gridcraft_engine::core::CellRef;
+use gridcraft_engine::core::addr::letters_to_col;
 use gridcraft_engine::formula::adjust::{Edit, adjust};
-use gridcraft_engine::formula::lexer::tokenize;
+use gridcraft_engine::formula::lexer::{Tok, tokenize};
 use gridcraft_engine::formula::{Anchor, Expr, RefKind, Reference, SheetSel};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
@@ -52,7 +53,8 @@ fn points_elsewhere(e: &EditState, sheet: &str, edits: &[(String, Edit)]) -> boo
         return false;
     }
     let anchor = |c: CellRef| Anchor { row: c.row, col: c.col, row_abs: false, col_abs: false };
-    formula_refs(readable(&e.text)).into_iter().any(|(_, _, r, on, _)| {
+    let text = readable(&e.text);
+    formula_refs(text).into_iter().any(|(_, end, r, on, _)| {
         let on = on.as_deref().unwrap_or(sheet);
         let kind = if r.is_full_cols() {
             RefKind::Cols(r.start.col, false, r.end.col, false)
@@ -61,9 +63,23 @@ fn points_elsewhere(e: &EditState, sheet: &str, edits: &[(String, Edit)]) -> boo
         } else {
             RefKind::Range(anchor(r.start), anchor(r.end))
         };
-        let was = Expr::Ref(Reference { sheet: SheetSel::Current, kind });
-        edits.iter().fold(was.clone(), |now, (target, edit)| adjust(now, on, target, edit)) != was
+        // Of `C2:E`, `formula_refs` gives only C2.
+        let down_to = open_column(&text[end..]).map(|c| RefKind::Cols(c.min(r.start.col), false, c.max(r.start.col), false));
+        [Some(kind), down_to].into_iter().flatten().any(|kind| {
+            let was = Expr::Ref(Reference { sheet: SheetSel::Current, kind });
+            edits.iter().fold(was.clone(), |now, (target, edit)| adjust(now, on, target, edit)) != was
+        })
     })
+}
+
+/// The column in the `:E` that follows a cell: from there down to the end of the sheet.
+fn open_column(rest: &str) -> Option<u32> {
+    let toks = tokenize(rest).ok()?;
+    let mut toks = toks.iter().map(|t| &t.tok).filter(|t| **t != Tok::Space);
+    match (toks.next()?, toks.next()?) {
+        (Tok::Colon, Tok::Word(w)) => letters_to_col(w.trim_start_matches('$')),
+        _ => None,
+    }
 }
 
 /// A half-typed formula up to a quote that is still open: `formula_refs` finds nothing in a text

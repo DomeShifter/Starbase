@@ -338,8 +338,8 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   typing in a cell, Sheets may not be able to tell where your text belongs. It then shows it to you instead of
   entering it. A value you entered while offline or on a slow connection, or a cell that was still open when the
   page was reloaded, can still land in the wrong row or column, so check those afterwards. Check a formula you were
-  in the middle of typing too if somebody cut and pasted cells, inserted copied rows or undid something meanwhile: it
-  may still point at the old cells.
+  in the middle of typing too if somebody moved cells (cut and paste, or dragging), inserted copied rows or undid
+  something meanwhile, or if your connection dropped: it may still point at the old cells.
 - **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
   something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
