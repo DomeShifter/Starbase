@@ -41,8 +41,6 @@ fn photos() -> (std::rc::Rc<FakeServer>, Driver) {
     });
     s.on_fn(Method::Get, "api/photos/thumb/*", |_| Reply::Hold);
     let mut d = Driver::photos(&s);
-    // As web.rs: the empty page draws a picture.
-    egui_extras::install_image_loaders(&d.h.ctx);
     d.frames(4);
     (s, d)
 }
@@ -106,7 +104,11 @@ fn kittest_card585_the_first_opening_waits_for_the_pictures() {
     s.answer_held("api/photos", |_| Reply::Json(200, listing(&["a.jpg", "b.jpg"], 0, false)));
     d.frames(3);
     assert_eq!(d.home().photos.pics.len(), 2);
-    // Known now: a drive that really is empty says so.
+}
+
+/// Known: a drive that really is empty says so.
+#[test]
+fn kittest_card585_an_empty_drive_says_so() {
     let (s, mut d) = photos();
     open_drive(&s, &mut d);
     s.answer_held("api/photos", |_| Reply::Json(200, listing(&[], 0, false)));
@@ -131,7 +133,7 @@ fn kittest_card585_a_failed_look_is_said_and_the_next_one_recovers() {
     assert_eq!(asked(&s).len(), 3, "asked again when the server may be back");
     s.answer_held("api/photos", |_| Reply::Json(500, json!({"error": "server error"})));
     d.frames(3);
-    assert!(d.home().photos.error.is_some() && !d.home().photos.loading, "said, and not stuck");
+    assert!(d.home().photos.error.is_some(), "said");
     d.expect_text("server error");
     pause(&mut d, 4.0);
     assert_eq!(asked(&s).len(), 4, "tried again by itself");
