@@ -417,7 +417,9 @@ impl super::PhotoMode {
                             tick = Some(*n);
                         }
                         let tip = if all { "Deselect this day" } else { "Select this day" };
-                        let resp = if self.viewer.is_none() { resp.on_hover_text(tip) } else { resp };
+                        if self.viewer.is_none() {
+                            resp.on_hover_text(tip);
+                        }
                         house::target(ctx, &format!("photos:day:{n}"), circle);
                         house::target(ctx, &format!("photos:day-label:{n}"), label);
                         if row.max.y > ui.clip_rect().min.y && row.min.y < ui.clip_rect().max.y {
