@@ -17,7 +17,7 @@ fn boss(app: &Shared) -> String {
 }
 
 /// The pictures of `paths` that lie in a server folder: each such folder is given to the account it
-/// lies in ("change") and to `viewer` ("view"), and Photos reads it. The files are there already.
+/// lies in and to `viewer` (both "change"), and Photos reads it. The files are there already.
 pub(super) async fn hand_out(app: &Shared, viewer: Option<&str>, paths: &[String]) {
     let inside: Vec<String> = paths.iter().filter(|p| crate::mounts::private_path(p)).cloned().collect();
     let dirs: BTreeSet<String> = inside.iter().map(|p| p.split('/').take(3).collect::<Vec<_>>().join("/")).collect();
@@ -35,7 +35,7 @@ pub(super) async fn hand_out(app: &Shared, viewer: Option<&str>, paths: &[String
         // Given first: a picture that is in nobody's Photos is not read.
         give(app, dir, home, "change").await;
         if let Some(v) = viewer.filter(|v| *v != home) {
-            give(app, dir, v, "view").await;
+            give(app, dir, v, "change").await;
         }
         svc.enable(dir, home).unwrap();
         let t = svc.request_scan(dir, true, true);
@@ -45,7 +45,8 @@ pub(super) async fn hand_out(app: &Shared, viewer: Option<&str>, paths: &[String
 }
 
 /// Copies the pictures `from` (and their details files) into the server folder `dir`, given only to
-/// the account it lies in, and waits until Photos has read them: path to file id.
+/// the account it lies in, and waits until Photos has read them: path to file id. Reading them
+/// again drops the look-alike pairs of these pictures: a test writes its own pairs afterwards.
 pub(super) async fn copies_in(app: &Shared, dir: &str, from: &[&str]) -> HashMap<String, String> {
     let paths: Vec<String> = from.iter().map(|p| format!("{dir}/{}", p.rsplit('/').next().unwrap())).collect();
     std::fs::create_dir_all(app.store.full(dir)).unwrap();

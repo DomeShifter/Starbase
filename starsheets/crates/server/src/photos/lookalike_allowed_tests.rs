@@ -12,7 +12,7 @@
 use super::given_folder::{copies_in, give, take};
 use super::http::{get, send};
 use super::lookalike_cache::{allowed_builds, allowed_now, computes};
-use super::lookalike_cache_tests::{names, two};
+use super::lookalike_cache_tests::{names, settled, two};
 use super::lookalike_keep::owner;
 use super::*;
 use crate::Shared;
@@ -111,6 +111,7 @@ async fn a_folder_given_and_taken_back_changes_the_very_next_page() {
     let ada = owner(&app.store.root, "ada");
     let dir = "ben/starbase-mounts/Disk";
     let b = copies_in(&app, dir, &["ben/T/b.jpg"]).await[&format!("{dir}/b.jpg")].clone();
+    settled(&app).await;
     let thumb = th["ben/T/b.jpg"].clone();
     assert!(bens(&page(&app, "ada", 0).await).is_empty(), "control: nothing of ben's is ada's");
     assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: nor in her set");

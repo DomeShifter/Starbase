@@ -3,7 +3,7 @@
 
 use super::given_folder::{copies_in, give, take};
 use super::http::get;
-use super::lookalike_cache_tests::{names, two};
+use super::lookalike_cache_tests::{names, settled, two};
 use super::shared_privacy_tests::{World, world};
 use super::*;
 use crate::mounts;
@@ -150,6 +150,7 @@ async fn the_kept_allowed_set_follows_a_folder_given_and_taken_back() {
     let (app, th) = two("g341-allowed-set").await;
     let dir = "ben/starbase-mounts/Disk";
     let _ = copies_in(&app, dir, &["ben/T/b.jpg"]).await;
+    settled(&app).await;
     give(&app, dir, "ada", "view").await;
     let bens = |j: &Value| names(j, true).into_iter().filter(|n| n == "a.jpg" || n == "b.jpg").collect::<Vec<_>>();
     let first = get(&app, LOOKS, Some("ada"), &[]).await.json;
