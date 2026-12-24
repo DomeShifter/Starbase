@@ -10,6 +10,7 @@ requests, settings_view::spell_save, the menu behind the person's picture, openi
   (e) Folders: opens Drive in a new tab, the document stays
   (g) Settings in the menu behind the picture: the same window
   (f) reading the words fails: said so, no "Add", and the server's list is untouched; Try again shows them
+  (h) Sheets, which draws the same section: remove, Undo, add, and the server holds each
 Run it with the shared browser kit, SBK_BROWSER=chromium or firefox.
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, sys, time
@@ -31,7 +32,7 @@ def wait(fn, secs=30):
         time.sleep(0.3)
     return None
 
-H = "window.stardocs"
+H = "(window.stardocs||window.starsheets)"
 def state(p):
     p.wait_for_function(f"!!{H}", timeout=180_000)
     return json.loads(p.evaluate(f"async () => await {H}.wait({H}.state())")).get("ok") or {}
@@ -138,6 +139,24 @@ with session(browser=b, verify_theme=False) as s:
     # (g)
     if click(p, "bar:account", must=False): click(p, "account:row:settings", must=False)
     check(p.url == url and is_open(p), "(g) the picture's menu opens the same window", p.url)
+    p.close()
+    # (h)
+    r = ctx.request.post(BASE + f"/api/new?kind=sheet&name=c574s-{b}-{n}&folder=&token=c574s{b}{n}")
+    if r.status != 201: blind("no spreadsheet", r.status)
+    p = ctx.new_page(); p.goto(BASE + f"/?file={r.json()['id']}&test")
+    xy = wait(lambda: targets(p).get("account:avatar"), 90)
+    if not xy: blind("the spreadsheet never opened", sorted(targets(p))[:40])
+    p.mouse.click(xy[0], xy[1], button="right"); time.sleep(1)
+    click(p, "settings:section:spelling")
+    snap(s, p, f"c574-{b}-sheets")
+    click(p, "spell:remove:qznew")
+    check(wait(lambda: "qznew" not in words(ctx), 10), "(h) Sheets: removed on the server", words(ctx))
+    click(p, "spell:undo")
+    check(wait(lambda: "qznew" in words(ctx), 10), "(h) Sheets: Undo puts it back", words(ctx))
+    click(p, "spell:new"); p.keyboard.type("qzsheet", delay=25); p.keyboard.press("Enter")
+    check(wait(lambda: "qzsheet" in words(ctx), 10), "(h) Sheets: a word is added", words(ctx))
+    click(p, "spell:remove:qzsheet")
+    check(wait(lambda: words(ctx) == ["qzelse", "qzkept", "qznew"], 10), "(h) Sheets: and removed", words(ctx))
     p.close()
     # (f)
     p = ctx.new_page(); p.route("**/api/words", lambda r: r.fulfill(status=500, body="{}")); p.goto(BASE + path)
