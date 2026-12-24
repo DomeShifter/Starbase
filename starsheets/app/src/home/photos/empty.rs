@@ -101,6 +101,7 @@ impl PhotoMode {
         if !self.pics.is_empty()
             || self.months_laid()
             || self.loading
+            || self.reading
             || self.enabled != Some(true)
             || (self.shell.filtering() && !self.shell.full.is_empty())
         {

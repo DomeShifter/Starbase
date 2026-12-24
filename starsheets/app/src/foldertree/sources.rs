@@ -19,6 +19,12 @@ pub fn is_heading(id: &str) -> bool {
     id == HEAD_SHARED || id == HEAD_DRIVES || id == HEAD_EVERYONE
 }
 
+/// The folder a row stands for: its id without the part's mark (`s:` shared with me, `d:` a
+/// shared drive, `e:` Everyone's files). My files' rows have none.
+pub fn row_path(id: &str) -> &str {
+    ["s:", "d:", "e:"].iter().find_map(|mark| id.strip_prefix(mark)).unwrap_or(id)
+}
+
 /// One folder somebody shared with me (a top of the Shared with me part).
 #[derive(Clone, Debug)]
 pub struct SharedTop {

@@ -443,6 +443,8 @@ struct Scans {
     next: u64,
     /// The tickets finished lately (requests wait for theirs).
     done: VecDeque<u64>,
+    /// Shared drives just switched on whose first scan has not ended (card 585).
+    first: HashSet<String>,
 }
 
 /// The photo service of one store.
@@ -964,6 +966,29 @@ impl Photos {
         Ok(())
     }
 
+    /// Card 585: a member opened the shared drive `top` (`+<id>`) and Photos isn't on for it yet:
+    /// switched on as a whole, as a share's ([`index::SHARE_ON`]): nobody's settings change and
+    /// its pictures stay out of every library.
+    pub(super) fn open_drive(&self, top: &str) -> Result<(), String> {
+        self.scans.lock().unwrap_or_else(|e| e.into_inner()).first.insert(top.to_string());
+        self.enable(top, index::SHARE_ON)
+    }
+
+    /// Whether the drive `top` is still being looked through for the first time.
+    pub(super) fn first_look(&self, top: &str) -> bool {
+        self.scans.lock().unwrap_or_else(|e| e.into_inner()).first.contains(top)
+    }
+
+    /// Whether any scan waits or runs. The queue is asked first ([`Self::begin_scan`]).
+    pub(super) fn scan_waits(&self) -> bool {
+        !self.scans.lock().unwrap_or_else(|e| e.into_inner()).order.is_empty() || self.scan_busy()
+    }
+
+    /// Whether `path` lies in a shared drive (as [`crate::sharing::Access::in_drive`]).
+    fn in_drive(&self, path: &str) -> bool {
+        self.store.spaces && crate::drives::is_drive_space(crate::store::space_of(path))
+    }
+
     /// A folder's sharing changed (card 292). Runs AFTER the sharing reply, on its own thread:
     /// the store lock is taken only to read the share as stored now, never for the switch, the
     /// recursive watch or the scan. When someone it is shared with by name has Photos on (an
@@ -1087,7 +1112,11 @@ impl Photos {
             use notify::Watcher;
             let _ = w.unwatch(&self.store.full(folder));
         }
-        self.scans.lock().unwrap_or_else(|e| e.into_inner()).order.retain(|(f, _, _)| !inside(f, folder));
+        {
+            let mut s = self.scans.lock().unwrap_or_else(|e| e.into_inner());
+            s.order.retain(|(f, _, _)| !inside(f, folder));
+            s.first.retain(|f| !inside(f, folder));
+        }
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             q.retain(|p| !inside(p, folder));
@@ -1500,7 +1529,13 @@ impl Photos {
     /// The workers skip them on purpose; they are read when their folder is added back (the scan
     /// queues every picture still not read). Counting them as waiting looked like a stuck queue.
     pub fn not_read(&self) -> (u64, u64) {
-        let paths = self.db().pending().unwrap_or_default();
+        self.not_read_of(|_| true)
+    }
+
+    /// [`Self::not_read`] of the pictures `which` says yes to.
+    fn not_read_of(&self, which: impl Fn(&str) -> bool) -> (u64, u64) {
+        let mut paths = self.db().pending().unwrap_or_default();
+        paths.retain(|p| which(p));
         let libraries = self.libraries();
         let waiting = paths.iter().filter(|p| self.covers(p) && Self::library_ok(&libraries, p)).count() as u64;
         (waiting, paths.len() as u64 - waiting)
@@ -1593,7 +1628,8 @@ impl Photos {
                 None => gone_scopes.push(folder.clone()),
             }
         }
-        let found = present.len();
+        // Shown to the server's owner ([`Self::status`]): without the shared drives' (card 585).
+        let found = present.keys().filter(|p| !self.in_drive(p)).count();
         let mut rows: HashMap<String, index::Row> = HashMap::new();
         for (folder, deep) in &scopes {
             // A folder that is gone: everything in it, at any depth.
@@ -2048,8 +2084,11 @@ impl Photos {
                 (s.order.pop_front(), running)
             };
             if let Some((folder, deep, ticket)) = job {
-                self.scan(&[(folder, deep)]);
+                self.scan(&[(folder.clone(), deep)]);
                 let mut s = self.scans.lock().unwrap_or_else(|e| e.into_inner());
+                if deep {
+                    s.first.remove(&folder);
+                }
                 s.done.push_back(ticket);
                 if s.done.len() > 256 {
                     s.done.pop_front();
@@ -2167,11 +2206,13 @@ impl Photos {
         Some(total)
     }
 
-    /// For GET /api/photos/status (the server's owner).
+    /// For GET /api/photos/status (the server's owner). The picture numbers leave the shared
+    /// drives out: the owner need not be in them, and learns no number of theirs (card 585).
     pub fn status(&self) -> Value {
         let (queued, working) = self.queued();
-        let [_, ready, failed, unsupported] = self.db().counts().unwrap_or_default();
-        let (pending, hidden) = self.not_read();
+        let [_, ready, failed, unsupported] =
+            if self.store.spaces { self.db().counts_without_drives() } else { self.db().counts() }.unwrap_or_default();
+        let (pending, hidden) = self.not_read_of(|p| !self.in_drive(p));
         let last = *self.last_scan.lock().unwrap_or_else(|e| e.into_inner());
         json!({
             "queued": queued,

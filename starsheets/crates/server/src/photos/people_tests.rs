@@ -157,7 +157,7 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
         let scoped = crate::mounts::face_model(&app.store, Some(&account), &model);
         assert_ne!(scoped, model);
         let active = std::collections::HashMap::from([(scoped.clone(), thumbs.iter().cloned().collect())]);
-        let (recheck, jobs) = ph.with_db(|ix| faces::scoped_jobs(ix, &active, 16)).unwrap();
+        let (recheck, jobs) = ph.with_db(|ix| faces::scoped_jobs(ix, &active, &Default::default(), 16)).unwrap();
         assert!(!recheck);
         assert_eq!(jobs.len(), 2);
         assert!(jobs.iter().all(|(_, partition)| partition == &scoped));

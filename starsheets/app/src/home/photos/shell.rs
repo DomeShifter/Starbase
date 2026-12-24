@@ -562,13 +562,8 @@ impl Home {
                 } else if foldertree::sources::is_heading(&path) {
                     self.photos.ftree.toggle(&path);
                 } else {
-                    let path = path
-                        .strip_prefix("e:")
-                        .or_else(|| path.strip_prefix("s:"))
-                        .or_else(|| path.strip_prefix("d:"))
-                        .map_or(path.clone(), str::to_string);
                     self.photo_nav.tree_open = true;
-                    self.photo_open_tree_folder(&ctx, &path);
+                    self.photo_open_tree_folder(&ctx, foldertree::sources::row_path(&path));
                 }
                 ctx.request_repaint();
             }
