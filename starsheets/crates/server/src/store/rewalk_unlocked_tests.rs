@@ -289,11 +289,11 @@ fn a_partial_walk_drops_no_id_on_the_unlocked_path() {
 }
 
 /// (6) Review r1 MUST: an account removal (`spaces::retire`) lands mid-merge. It moves the
-/// person's folder and rewrites the id maps straight through `save_json` (`rewrite_paths`),
+/// person's folder and rewrites the id maps straight through `save_json` (`save_rewritten`),
 /// which never moved the count: the stale merge was applied and the person's ids went back to
 /// the old place (versions, shares and comments lost). Every id-map write now moves the count.
 /// A file added and taken away again by hand gives the merge something to save, while the
-/// removal's own `synced_index` finds nothing new (so only `rewrite_paths` writes the ids).
+/// removal's own `synced_index` finds nothing new (so only `save_rewritten` writes the ids).
 #[test]
 fn an_account_removal_during_the_merge_keeps_every_id() {
     in_time(retire_race);

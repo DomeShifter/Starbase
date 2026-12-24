@@ -370,7 +370,10 @@ fn every_move_path_calls_after_move_landed() {
         ("store/batch_move.rs", include_str!("store/batch_move.rs")),
         ("store/transfer.rs", include_str!("store/transfer.rs")),
     ];
-    let landed = sources.iter().map(|(_, s)| s.matches("sharing::after_move_landed(").count()).sum::<usize>();
+    let landed = sources
+        .iter()
+        .map(|(_, s)| s.matches("sharing::after_move_landed(").count() + s.matches("sharing::after_files_landed(").count())
+        .sum::<usize>();
     // store.rs file move + folder move, batch_move.rs, transfer.rs.
     assert_eq!(landed, 4, "a move path was added or lost its after-landing step");
     let (gate, main) = (include_str!("gate.rs"), include_str!("main.rs"));
