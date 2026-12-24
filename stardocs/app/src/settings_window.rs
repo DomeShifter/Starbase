@@ -30,6 +30,8 @@ pub fn take_picked() -> Option<String> {
 #[derive(Default)]
 pub struct SettingsWindow {
     open: bool,
+    /// It closed in the last frame: now the page can have the keyboard back.
+    closed: bool,
     form: SpellingForm,
 }
 
@@ -52,6 +54,9 @@ impl SettingsWindow {
     /// the window open are the window's, none may reach the document.
     pub fn ui(&mut self, app: &mut WordApp, ctx: &Context) {
         if !self.open {
+            if std::mem::take(&mut self.closed) {
+                app.canvas.want_focus = true;
+            }
             return;
         }
         let look = Look::pick(crate::theme::is_dark());
@@ -84,9 +89,9 @@ impl SettingsWindow {
         }
         with_state(ctx, |s| s.search = search);
         if out.act.save || out.act.cancel || out.act.close {
-            self.open = false;
-            // The page takes the keyboard back, its caret where it was.
-            app.canvas.want_focus = true;
+            // The page takes the keyboard back in the next frame: in this one the window still holds it.
+            (self.open, self.closed) = (false, true);
+            ctx.request_repaint();
         }
         ctx.input_mut(|i| {
             use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};

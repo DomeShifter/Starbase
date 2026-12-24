@@ -84,7 +84,7 @@ with session(browser=b, verify_theme=False) as s:
     if not wait(lambda: spell(p).get("load") == "ok" and spell(p).get("dictionary") == "ready", 90): blind("spelling never ready", spell(p))
     rect = ((state(p).get("shell") or {}).get("pageRects") or [[300, 200, 700, 600]])[0]
     p.mouse.click(rect[0] + rect[2] / 2, max(rect[1], 180) + 130); time.sleep(0.5)
-    FIRST = "qzold qznew qzgone qzkept"
+    FIRST = "The qzold qznew qzgone qzkept"
     p.keyboard.type(FIRST, delay=25)
     if not wait(lambda: FIRST in text(p), 15): blind("typing never arrived", text(p))
     if not (red(p, "qznew") and not red(p, "qzold")): blind("red words not as seeded", spell(p).get("misspelled"))

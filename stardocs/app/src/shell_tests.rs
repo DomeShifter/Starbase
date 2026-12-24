@@ -2591,7 +2591,7 @@ fn card_567_normal_text_is_12_in_new_documents_only() {
 #[test]
 fn s574_file_settings_opens_over_the_document() {
     let mut h = window(1400.0);
-    type_text(&mut h, "unsaved words");
+    type_text(&mut h, "The unsaved words");
     let caret = h.state().app.session.sel.clone();
     click(&mut h, "File");
     click(&mut h, "Settings");
@@ -2600,7 +2600,7 @@ fn s574_file_settings_opens_over_the_document() {
     assert!(h.query_by_label("Close settings").is_none());
     assert_eq!(h.state().app.session.sel, caret, "the caret is where it was");
     type_text(&mut h, "!");
-    assert!(body_text(&mut h).contains("unsaved words!"), "typing goes on at the caret");
+    assert!(body_text(&mut h).contains("The unsaved words!"), "typing goes on at the caret");
 }
 
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
@@ -2620,6 +2620,16 @@ fn serve(sync: &mut crate::words::Sync, server: &mut Vec<String>) {
 
 fn red(word: &str) -> bool {
     !crate::dict::is_correct(word, Some("en-GB"))
+}
+
+/// Clicks where the test target `name` was drawn (a text field has no label of its own).
+fn click_target(h: &mut Harness<'static, Win>, name: &str) {
+    let at = crate::shell::targets(&h.ctx)[name].clone();
+    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    steps(h, 3);
 }
 
 fn open_spelling(h: &mut Harness<'static, Win>) {
@@ -2664,11 +2674,7 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     serve(&mut sync, &mut server);
     assert!(red("qzaccount") && !server.contains(&"qzaccount".into()));
 
-    let field = h.get_all(By::new().role(Role::TextInput)).find(|n| n.placeholder().as_deref() == Some("Add a word")).unwrap().rect().center();
-    h.hover_at(field);
-    h.drag_at(field);
-    h.drop_at(field);
-    steps(&mut h, 3);
+    click_target(&mut h, "spell:new");
     type_text(&mut h, "qznew");
     keys(&mut h, Modifiers::NONE, Key::Enter);
     assert!(!red("qznew"), "no red line any more");
@@ -2682,7 +2688,7 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
 #[test]
 fn s574_keys_stay_out_of_the_document_behind_settings() {
     let mut h = window(1400.0);
-    type_text(&mut h, "kept words");
+    type_text(&mut h, "The kept words");
     let before = body_text(&mut h);
     click(&mut h, "File");
     click(&mut h, "Settings");
@@ -2700,7 +2706,7 @@ fn s574_keys_stay_out_of_the_document_behind_settings() {
     assert!(h.query_by_label("Close settings").is_none());
     assert_eq!(body_text(&mut h), before);
     type_text(&mut h, "!");
-    assert!(body_text(&mut h).contains("kept words!"));
+    assert!(body_text(&mut h).contains("The kept words!"));
 }
 
 /// Opens on Docs' own section; what only Drive draws opens there in a new tab; Spelling is found
@@ -2719,12 +2725,8 @@ fn s574_sections_search_and_open_in_drive() {
         _ => None,
     });
     assert_eq!(opened, Some(("../?ss_account=folders".to_string(), true)));
-    let field = h.get_all(By::new().role(Role::TextInput)).find(|n| n.placeholder().as_deref() == Some("Search settings")).unwrap().rect().center();
-    h.hover_at(field);
-    h.drag_at(field);
-    h.drop_at(field);
-    steps(&mut h, 3);
+    click_target(&mut h, "settings:search");
     type_text(&mut h, "dictionary");
-    click(&mut h, "Spelling");
-    assert!(h.query_by_label("Import words").is_some());
+    click_target(&mut h, "settings:hit:spelling");
+    assert!(h.query_by_label("Check spelling while typing").is_some());
 }
