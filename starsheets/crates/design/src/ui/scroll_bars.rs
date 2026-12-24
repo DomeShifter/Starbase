@@ -62,13 +62,14 @@ mod tests {
             if house {
                 keep_scroll_bars(&ctx);
             }
-            let out = ctx.run_ui(input(), |ui| {
+            let mut out = ctx.run_ui(input(), |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     (0..rows).for_each(|i| {
                         ui.label(format!("Row {i}"));
                     });
                 });
             });
+            out.textures_delta.clear();
             let handle = scroll_handle(&ctx.global_style().visuals);
             drawn = out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == handle && r.rect.width() == 10.0)).count();
         }
