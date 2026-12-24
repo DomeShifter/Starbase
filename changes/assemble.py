@@ -48,6 +48,17 @@ def parse(text, where):
     return groups, "\n".join(intro).strip()
 
 
+def read_note(text, name):
+    """The entries of one changes/ file by heading; exits naming what is wrong with it. The pull
+    request check (scripts/check-change-notes.py) calls this too, so both refuse the same files."""
+    groups, intro = parse(text, name)
+    if intro:
+        sys.exit(f"{name}: start with a '### Added', '### Changed' or '### Fixed' heading")
+    if not any(groups.values()):
+        sys.exit(f"{name}: no entries")
+    return groups
+
+
 def render(groups):
     out = []
     for h in ORDER:
@@ -78,12 +89,7 @@ def main():
 
     merged = {}
     for p in fragments():
-        g, intro = parse(p.read_text(), p.name)
-        if intro:
-            sys.exit(f"{p.name}: start with a '### Added', '### Changed' or '### Fixed' heading")
-        if not any(g.values()):
-            sys.exit(f"{p.name}: no entries")
-        for h, es in g.items():
+        for h, es in read_note(p.read_text(), p.name).items():
             merged.setdefault(h, []).extend(es)
 
     secs = sections(CHANGELOG.read_text())

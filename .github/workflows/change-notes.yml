@@ -1,4 +1,4 @@
-# Every changes/*.md starts with a ### Added|Changed|Fixed|Removed|Security heading, or release notes cannot be built.
+# Every changes/*.md must be readable by changes/assemble.py (heading first, entries starting with '- '), or release notes cannot be built.
 name: Change notes
 on:
   pull_request:

@@ -1,2 +1,0 @@
-### Changed
-- Photos > Look-alikes: the server now works out, for every group, which missing dates, places and cameras Keep would copy onto the copies you keep, and which earlier date would replace a later one. It is a preview only: nothing is written yet and the page does not show it yet. One thing does change now: when a copy's date could not be written onto the copy you keep, because that copy sits in a read-only folder, the copy holding the date is set to Keep instead of Bin (card 368).
