@@ -101,6 +101,9 @@ use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+// Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod drawn_characters_tests;
 // Card 524: a comment inside a field stays on its words.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod field_comments_tests;
