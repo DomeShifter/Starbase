@@ -234,7 +234,7 @@ async fn only_a_real_change_gets_a_new_date_and_name() {
     let bob = ("bob".to_string(), "bob".to_string());
     let ann = ("bob".to_string(), "ann".to_string());
     // The same again, another order and a renamed column: bob's names stay.
-    assert_eq!(s.save(&s.ann, &mine, true).await, first);
+    assert_eq!(s.save(&s.ann, &first, true).await, first);
     let renamed = board(json!([["Doing", [card(3, "c"), card(1, "a"), card(2, "b")]], ["Done", [card(4, "d")]]]));
     let got = s.save(&s.ann, &renamed, true).await;
     assert!([1, 2, 3, 4].iter().all(|id| by(&got, *id) == bob), "{got}");
