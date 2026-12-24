@@ -230,9 +230,7 @@ fn shrinking_while_someone_types_below_takes_no_typing_from_before() {
         ToClient::Rejected { why, .. } => assert_eq!(why, sync::MOVED_OTHERS),
         m => panic!("{m:?}"),
     }
-    for t in [&mut a, &mut b] {
-        take_applied(t); // of the refusal: nothing changed
-    }
+    take_applied(&mut b); // of the refusal: nothing changed
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "B45", "input": "typed"}));
     take_applied(&mut a);
     let sh = a.session.active().unwrap().wb.sheets[0].clone();

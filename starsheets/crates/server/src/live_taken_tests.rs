@@ -347,7 +347,8 @@ fn taken_follows_the_file_that_is_opened() {
     leave(&app, &file, "a");
     let mut c = join(&app, &file, "a");
     assert_eq!(c.done, sync::taken::Done { upto: 1, ..Default::default() });
-    // Edited in Excel while the change is unsaved here.
+    // Edited in Excel while the change, done again, is unsaved here.
+    let second = row(&mut c);
     says(&app, &file, "a", &second);
     let (mut wb, _) = gridcraft_engine::io::open_bytes("t.xlsx", &one).unwrap();
     wb.sheets[0] = Arc::new({
@@ -361,6 +362,7 @@ fn taken_follows_the_file_that_is_opened() {
     let mut d = join(&app, &file, "a");
     assert_eq!(d.done, sync::taken::Done { upto: 1, ..Default::default() });
     assert_eq!(app.rooms.live_workbook(&file).unwrap().sheets[0].name, "Theirs");
+    let second = row(&mut d);
     says(&app, &file, "a", &second);
     until(&mut d, 2);
     assert_eq!(x_at(&app, &file), 3);
