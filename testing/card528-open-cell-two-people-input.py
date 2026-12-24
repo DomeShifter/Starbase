@@ -11,6 +11,7 @@ early would be closed by her own Enter and then miss, so it still fails.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card528-open-cell-two-people-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken (a control that fails, no live connection)."""
 import json, os, re, secrets, sys, time
+from datetime import date
 from urllib.parse import quote
 from starbase_browser import session, _store_js, _login, J
 
@@ -172,14 +173,15 @@ def main():
             early = corner(pa) != clear
             pa.screenshot(path=os.path.join(s.shots, shot + "-0heard.png"))
             if typed == "CAL":
-                pa.mouse.click(*day); time.sleep(2); closed = not state(pa).get("datePicker"); pa.keyboard.press("Escape"); time.sleep(0.8)
+                still = bool(state(pa).get("datePicker")); pa.mouse.click(*day); time.sleep(2); pa.keyboard.press("Escape"); time.sleep(0.8)
                 pa.screenshot(path=os.path.join(s.shots, shot + "-1day-clicked.png")); after = cells(pb)
                 same = wait(lambda: cells(pa) == cells(pb), 15)
                 moved = {k: (before.get(k), after.get(k)) for k in sorted({*before, *after}) if before.get(k) != after.get(k)}
-                ok = same and closed and (list(moved) == [hers] and bool(re.search(r"20\d\d", moved[hers][1] or "")) if enters else not moved)
+                today = (date.today() - date(1899, 12, 30)).days  # the state holds a date as its number; midnight may pass
+                ok = same and still == enters and (list(moved) == [hers] and moved[hers][1] in (str(today), str(today - 1)) if enters else not moved)
                 if not ok: FAILS.append(name)
                 if any(k != hers or not enters for k in moved): WRONG.append(name)
-                print(f"{'PASS' if ok else 'FAIL'} {B} | {name} | the day changed {moved} | calendar closed {closed} | same screens {bool(same)}", flush=True)
+                print(f"{'PASS' if ok else 'FAIL'} {B} | {name} | the day changed {moved} | calendar still open before the click {still} | same screens {bool(same)}", flush=True)
                 for p in (pa, pb): p.close()
                 continue
             pa.keyboard.type("12"); time.sleep(0.5)

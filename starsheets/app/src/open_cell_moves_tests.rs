@@ -690,6 +690,8 @@ pointing! {
     // It is where it was.
     fn pointing_above_an_inserted_row, ["=C9", "=SUM(C6:C9)", "=C9&\"no\"", "=SUM(9:9)"], [], [("home.insertRows", rows("12:12"))], Enters;
     fn pointing_at_a_whole_column_with_a_new_row, ["=SUM(C:C)", "=LOG10(100)", "=\"C9\""], [], [("home.insertRows", rows("7:7"))], Enters;
+    fn pointing_at_a_whole_column_with_a_row_less, ["=SUM(C:C)"], [], [("home.deleteRows", rows("7:7"))], Enters;
+    fn pointing_at_a_whole_row_with_a_column_less, ["=SUM(9:9)"], [], [("home.deleteColumns", cols("D:D"))], Enters;
     fn pointing_left_of_an_inserted_column, ["=C9"], [], [("home.insertColumns", cols("D:D"))], Enters;
     fn pointing_here_with_a_new_row_on_another_sheet, ["=C9"], two(), row_on_two(), Enters;
     fn pointing_at_another_sheet_with_a_new_row_here, ["=Two!A9"], two(), [("home.insertRows", rows("7:7"))], Enters;
