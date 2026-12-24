@@ -770,9 +770,12 @@ impl Access {
 
     /// Whether Photos may show `path` to me: inside the folders my Photos covers, or in someone
     /// else's folder shared with me by name (card 261: choosing my own Photos folders must not
-    /// hide what other people shared with me, as the Drive shows it).
+    /// hide what other people shared with me, as the Drive shows it), or in a shared drive I'm in
+    /// (card 585: the same picks hid the drive). `unseen_drive` comes first: `in_drive` alone is
+    /// also true for a drive I'm not in.
     pub fn photo_allowed(&self, store: &Store, path: &str) -> bool {
-        self.unseen_drive(path).is_none() && (crate::mounts::photo_allows(self.photo_root(store), path) || self.shared_with_me_by_name(path))
+        self.unseen_drive(path).is_none()
+            && (self.in_drive(path) || crate::mounts::photo_allows(self.photo_root(store), path) || self.shared_with_me_by_name(path))
     }
 
     /// Whether `path` belongs in my Photos library (All photos and its total, People, Places,

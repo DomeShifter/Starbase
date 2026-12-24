@@ -84,7 +84,7 @@ fn new_in(ph: &Photos, folders: &[String], since: i64) -> Vec<String> {
 /// (done, all) of the face worker (the whole server, as the People page shows it).
 fn face_counts(ph: &Photos) -> (u64, u64) {
     let model = ph.face_model().to_string();
-    let (done, all, _) = ph.with_db(|ix| faces::progress(ix, &model));
+    let (done, all, _) = ph.face_progress(&model);
     (done, all)
 }
 
