@@ -571,7 +571,7 @@ fn own_sheet_comment_refused() {
     button(&mut h, "Comment");
     h.run_steps(2);
     assert!(h.query_all_by_label_contains("This cell has a note").next().is_some(), "it says why");
-    close_message(&mut h);
+    press(&mut h, "Close");
     assert_eq!(comment(&h, "One", "D3").map(|c| (c.text.as_str(), c.threaded)), Some(("theirs", false)));
     assert!(box_open(&h) && field(&h, "a long thought"), "the box is still there with its text");
 }
