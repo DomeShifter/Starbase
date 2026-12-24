@@ -115,6 +115,7 @@ fn s574_the_list_keeps_its_height_in_a_scrolling_pane() {
         egui::ScrollArea::vertical().show(ui, |ui| spelling_section(ui, &parts, &mut SpellingForm::default(), &view));
     });
     h.run();
-    let at = |name: &str| h.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(name))).expect(name);
-    assert!(at("spell:import-text").top() > at("spell:remove:word2").bottom(), "the third word is above what follows the list");
+    // Only rows in view (and one more) are drawn: the fifth is there at the full height, not at two rows'.
+    let drawn = |name: &str| h.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(name))).is_some();
+    assert!(drawn("spell:remove:word0") && drawn("spell:remove:word4"), "the list is squeezed");
 }
