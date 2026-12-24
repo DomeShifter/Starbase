@@ -1,7 +1,7 @@
 //! The number field with minus and plus (card 619).
 
-use super::step_box::{StepBox, step_box, step_parse, step_text};
 use super::Look;
+use super::step_box::{StepBox, step_box, step_parse, step_text};
 use egui::{Event, Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -16,8 +16,16 @@ struct Seen {
 fn window(value: Option<f64>) -> Harness<'static, Seen> {
     Harness::new_ui_state(
         |ui, s: &mut Seen| {
-            let b =
-                StepBox { name: "Value", steps: ["Less", "More"], value: s.value, min: 0.5, max: 10.0, step: 0.05, note: "note", refused: "0.5 to 10 only" };
+            let b = StepBox {
+                name: "Value",
+                steps: ["Less", "More"],
+                value: s.value,
+                min: 0.5,
+                max: 10.0,
+                step: 0.05,
+                note: "note",
+                refused: "0.5 to 10 only",
+            };
             let out = step_box(ui, &Look::LIGHT, egui::Id::unique("t"), &b);
             if let Some(v) = out.chosen {
                 s.chosen.push(v);
@@ -44,7 +52,8 @@ fn field(h: &Harness<'static, Seen>) -> String {
 
 #[test]
 fn numbers_are_read_and_written_with_two_decimals() {
-    for (typed, v) in [("1.35", Some(1.35)), ("1,35", Some(1.35)), (" 2 ", Some(2.0)), ("1.234", Some(1.23)), ("0.5", Some(0.5)), ("10", Some(10.0))] {
+    for (typed, v) in [("1.35", Some(1.35)), ("1,35", Some(1.35)), (" 2 ", Some(2.0)), ("1.234", Some(1.23)), ("0.5", Some(0.5)), ("10", Some(10.0))]
+    {
         assert_eq!(step_parse(typed, 0.5, 10.0), v, "{typed}");
     }
     for typed in ["", "abc", "0.49", "10.01", "1.2.3", "-1", "1e1", "NaN", "inf", "."] {

@@ -95,7 +95,8 @@ pub fn custom_row(app: &mut WordApp, ui: &mut egui::Ui, inset: f32) {
                 ui.horizontal_top(|ui| {
                     ui.add_sized(
                         egui::vec2(64.0, 28.0),
-                        egui::Label::new(egui::RichText::new("Custom").size(starbase_design::current::text::BODY).color(look.text)).halign(egui::Align::Min),
+                        egui::Label::new(egui::RichText::new("Custom").size(starbase_design::current::text::BODY).color(look.text))
+                            .halign(egui::Align::Min),
                     );
                     ui.vertical(|ui| step_box(ui, look, id, &b)).inner
                 })
