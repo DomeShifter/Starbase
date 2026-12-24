@@ -2043,8 +2043,8 @@ impl Shell {
                         if arrow.clicked() {
                             flags.compact = !flags.compact;
                         }
-                        mode_switch(tools.borrow_mut().app, ui, may_edit);
-                        start - ui.cursor().right()
+                        let spare = mode_switch(tools.borrow_mut().app, ui, may_edit);
+                        start - ui.cursor().right() + spare
                     });
                     *right_end = end.inner;
                 });
@@ -2382,7 +2382,10 @@ impl Tools<'_> {
 /// Docs' mode box at the right of the toolbar: Editing, Suggesting or Viewing ([`set_mode`]),
 /// or a fixed "Viewing" for someone who may only view the document ("Commenting" for someone
 /// who may comment on it: WordCraft's `view.commenting`, fork change StarDocs 0010).
-fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
+///
+/// Returns how much wider the box would be with the longest of the three words, so the toolbar
+/// can decide what fits as if that word stood there (nothing comes or goes when the mode changes).
+fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) -> f32 {
     use starbase_design::ui::{MenuChoice, menu_choices};
     let commenting = app.session.view.commenting;
     let mode = if may_edit { Mode::of(app) } else { Mode::Viewing };
@@ -2394,11 +2397,13 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
     };
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label).height(28.0);
+    let longest = ["Editing", "Suggesting", "Viewing"].iter().map(|w| button.width_with(ui, w)).fold(0.0, f32::max);
+    let spare = (longest - button.width_with(ui, label)).max(0.0);
     if !may_edit {
         let why = if commenting { "You can comment on this document but not change it" } else { "You can view this document but not change it" };
         let r = ui.add_enabled(false, button).on_disabled_hover_text(why);
         target(ui.ctx(), "mode:dropdown", r.rect);
-        return;
+        return spare;
     }
     let r = ui.add(button);
     target(ui.ctx(), "mode:dropdown", r.rect);
@@ -2426,6 +2431,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
             }
         }
     });
+    spare
 }
 
 fn font_names(app: &mut WordApp) -> Vec<String> {

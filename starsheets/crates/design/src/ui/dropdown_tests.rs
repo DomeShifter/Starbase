@@ -117,3 +117,31 @@ fn an_arrow_only_button_centres_the_arrow() {
     assert!((tri.center().x - s.rect.center().x).abs() < 0.01);
     assert!(s.word.is_none());
 }
+
+#[test]
+fn width_with_is_the_width_the_button_has_with_that_word() {
+    let look = Look::LIGHT;
+    for word in ["Editing", "Suggesting", "Viewing"] {
+        let real = seen(move || Dropdown::outlined(&look, word), true).rect.width();
+        let ctx = egui::Context::default();
+        let said = std::cell::Cell::new(0.0);
+        let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 100.0))), ..Default::default() };
+        for _ in 0..2 {
+            let _ = ctx.run_ui(raw(), |ui| said.set(Dropdown::outlined(&look, "x").width_with(ui, word)));
+        }
+        assert!((real - said.get()).abs() < TOL, "{word}: drawn {real}, said {}", said.get());
+    }
+}
+
+/// Card 578: a hand is for links only; a drop-down button keeps the arrow.
+#[test]
+fn the_button_gives_no_hand_pointer() {
+    let look = Look::LIGHT;
+    let ctx = egui::Context::default();
+    let raw = |ev: Vec<egui::Event>| egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 100.0))), events: ev, ..Default::default() };
+    let go = |ev| ctx.run_ui(raw(ev), |ui| drop(ui.add(Dropdown::outlined(&look, "Editing"))));
+    go(vec![]);
+    go(vec![egui::Event::PointerMoved(pos2(30.0, 20.0))]);
+    let out = go(vec![]);
+    assert_ne!(out.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+}

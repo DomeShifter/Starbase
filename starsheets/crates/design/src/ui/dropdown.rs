@@ -106,6 +106,16 @@ impl Dropdown {
         self.height = h;
         self
     }
+    /// The width this button would have with `label` in place of its own word (same icon, size and
+    /// padding). A toolbar uses it to decide what fits as if the longest word stood there, so
+    /// nothing comes or goes when the word changes.
+    pub fn width_with(&self, ui: &Ui, label: &str) -> f32 {
+        let icon_w = if self.icon.is_some() { ICON_SIZE - 2.0 * ICON_EDGE + GAP } else { 0.0 };
+        let around = 2.0 * self.pad + icon_w + GAP + ARROW_W;
+        let word = RichText::new(label).font(super::ui_font(ui.style(), self.text_size));
+        let word = egui::WidgetText::from(word).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+        around + word.size().x
+    }
 }
 
 impl Widget for Dropdown {
@@ -143,7 +153,7 @@ impl Widget for Dropdown {
             let arrow_x = if arrow_only { rect.center().x } else { rect.right() - self.pad - ARROW_W / 2.0 };
             paint_dropdown_arrow(p, pos2(arrow_x, mid), self.colour);
         }
-        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+        r
     }
 }
 

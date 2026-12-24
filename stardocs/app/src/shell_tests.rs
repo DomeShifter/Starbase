@@ -180,6 +180,24 @@ fn toolbar_fits_at_1400_and_moves_groups_into_the_more_menu_when_narrower() {
     }
 }
 
+/// Card 589: the mode box hugs its word, but the toolbar decides what fits as if the longest of
+/// Editing, Suggesting and Viewing stood there: the same tools are shown in all three modes.
+#[test]
+fn the_same_tools_are_shown_in_every_mode() {
+    use crate::shell::{Mode, set_mode};
+    for width in [1200.0, 1280.0, 1920.0] {
+        let mut seen = Vec::new();
+        for mode in [Mode::Editing, Mode::Suggesting, Mode::Viewing, Mode::Editing] {
+            let mut h = window(width);
+            set_mode(&mut h.state_mut().app, mode);
+            steps(&mut h, 6);
+            let more = h.state_mut().state()["toolbar"]["groupsInMoreMenu"].as_u64().unwrap();
+            seen.push((mode as u8, more));
+        }
+        assert!(seen.iter().all(|(_, m)| *m == seen[0].1), "at {width} px the tools in the More menu change with the mode: {seen:?}");
+    }
+}
+
 fn font_size(h: &mut Harness<'static, Win>) -> Value {
     h.state_mut().app.run("format.state", json!({})).unwrap()["size"].clone()
 }
