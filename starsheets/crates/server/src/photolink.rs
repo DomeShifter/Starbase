@@ -15,7 +15,6 @@ use std::path::PathBuf;
 
 use crate::members::Role;
 use crate::photos;
-pub(crate) use crate::photos::shared_albums::Lists as AlbumLists;
 use crate::store::Store;
 
 /// A file moved or got another name: its row in the photo index follows. Called under the store lock.
@@ -43,6 +42,9 @@ pub(crate) fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> 
 pub(crate) fn is_locked(store: &Store, id: &str) -> bool {
     photos::locked::is_locked(store, id)
 }
+
+/// Album files as they are to be saved: (file, its whole content).
+pub(crate) type AlbumLists = Vec<(PathBuf, serde_json::Map<String, serde_json::Value>)>;
 
 /// The album files of `people` that change when `username` is on no member list any more, read
 /// but not saved: for [`save_album_lists`]. One that can't be read is an error.
