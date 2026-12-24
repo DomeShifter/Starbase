@@ -2528,3 +2528,7 @@ mod tests {
         assert_eq!(h.state().0.viewer.as_ref().map(|v| v.index()), Some(3), "Left at the first goes round to the last");
     }
 }
+
+#[cfg(test)]
+#[path = "viewer_order_tests.rs"]
+mod viewer_order_tests;
