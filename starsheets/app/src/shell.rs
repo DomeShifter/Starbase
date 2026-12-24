@@ -2241,7 +2241,11 @@ mod tests {
             }
         };
         steps(&mut h);
-        h.get_by_role_and_label(egui::Role::Button, "More").click();
+        // The menu bar folds its own "More" at this width, above the toolbar's.
+        let toolbar_more = |h: &egui_kittest::Harness<'_, (SheetApp, Shell)>| {
+            h.query_all_by_role_and_label(egui::Role::Button, "More").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("a More button")
+        };
+        toolbar_more(&h).click();
         steps(&mut h);
         h.get_by_label("100%").click();
         steps(&mut h);
@@ -2249,7 +2253,7 @@ mod tests {
         steps(&mut h);
         let zoom = h.state().0.session.active().and_then(|d| d.wb.active().map(|s| s.zoom));
         assert_eq!(zoom, Some(50), "Zoom's list opened from the More menu and applied its pick");
-        h.get_by_role_and_label(egui::Role::Button, "More").click();
+        toolbar_more(&h).click();
         steps(&mut h);
         h.get_by_label("Font sizes").click();
         steps(&mut h);
