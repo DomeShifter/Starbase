@@ -238,7 +238,14 @@ async fn nobody_else_learns_anything_of_a_drive() {
         assert_eq!((real.status, &real.bytes), (403, &made_up.bytes), "{below}: {}", real.json);
     }
     let thumb = format!("/api/photos/thumb/{pic}/256?v={v}");
-    assert_eq!(get(&w.app, &thumb, Some("ada"), &[]).await.status, 404);
+    // A picture's id answers exactly like a made-up one.
+    let as_made_up = async |who: &str| {
+        let real = get(&w.app, &thumb, Some(who), &[]).await;
+        let made_up = get(&w.app, &thumb.replace(&pic, "0123456789abcdef"), Some(who), &[]).await;
+        assert!(matches!(real.status, 403 | 404), "{who}: {} {}", real.status, real.json);
+        assert_eq!((real.status, &real.bytes), (made_up.status, &made_up.bytes), "{who}: {} / {}", real.json, made_up.json);
+    };
+    as_made_up("ada").await;
     for url in [
         "/api/photos?all=1",
         "/api/photos?all=1&ids=1",
@@ -273,5 +280,5 @@ async fn nobody_else_learns_anything_of_a_drive() {
     let g = get(&w.app, &w.url("", "&sub=1"), Some("cem"), &[]).await;
     assert_eq!(g.status, 403, "{}", g.json);
     assert!(!String::from_utf8_lossy(&g.bytes).contains(MARK));
-    assert_eq!(get(&w.app, &thumb, Some("cem"), &[]).await.status, 404);
+    as_made_up("cem").await;
 }

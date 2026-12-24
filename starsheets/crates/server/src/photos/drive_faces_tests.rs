@@ -103,7 +103,8 @@ async fn a_confirmed_picture_moved_into_a_drive_still_names_the_others() {
         }
     };
     let people = async || get(&app, "/api/photos/people", Some("bob"), &[]).await.json;
-    ph.with_db(|ix| faces::keep(ix, &thumb(&ph, "bob/Pics/confirmed.jpg"), &model, &[face()])).unwrap();
+    let confirmed = thumb(&ph, "bob/Pics/confirmed.jpg");
+    ph.with_db(|ix| faces::keep(ix, &confirmed, &model, &[face()])).unwrap();
     regroup();
     let one = people().await["groups"][0]["id"].as_str().expect("the face, not named yet").to_string();
     let r = send(&app, "POST", &format!("/api/photos/people/{one}/name"), Some("bob"), &[], r#"{"name": "Kim"}"#).await;
