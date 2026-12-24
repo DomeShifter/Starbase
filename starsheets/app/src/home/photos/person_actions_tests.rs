@@ -9,6 +9,7 @@ use std::rc::Rc;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
+use super::super::batch::BatchAsk;
 use super::super::driver::{Driver, FakeServer, Reply, Req};
 use super::albums::Tab;
 use crate::house;
@@ -421,4 +422,42 @@ fn faces_with_a_picture_that_is_not_listed_offer_nothing_rather_than_a_part() {
     assert!(on_screen(&d, "people:faces-pictures"));
     d.expect_no_text("Download");
     d.expect_no_text("Add to album");
+}
+
+#[test]
+fn one_message_at_a_time_and_the_newest_one_shows() {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, "api/photos/people/p1/remove", json!({"id": "p1", "faces": [13]}));
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:favourite");
+    assert!(d.home().photos.pick.note.is_some(), "Photos' own message with Undo is up");
+    d.h.key_press(egui::Key::Escape);
+    d.frames(2);
+    // "Ann isn't in these…" about c: its message is the newest, so Photos' older one goes.
+    tick(&mut d, &[2]);
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    press(&mut d, "people:remove-yes");
+    assert!(d.home().photos.pick.note.is_none(), "the older message is gone");
+    d.expect_text("Took Ann out of 1 picture.");
+    // A new Photos message now comes first, and the fix's one waits behind it, then comes back.
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:favourite");
+    assert!(d.home().photos.pick.note.is_some());
+    d.expect_no_text("Took Ann out of 1 picture.");
+    press(&mut d, "message-bar:action");
+    d.frames(3);
+    assert!(d.home().photos.pick.note.is_none());
+    d.expect_text("Took Ann out of 1 picture.");
+}
+
+#[test]
+fn a_bin_job_that_cannot_start_reads_the_page_again() {
+    let (w, mut d) = page_of("p1");
+    let before = w.reads();
+    let ctx = d.h.ctx.clone();
+    d.home_mut().batch_reply(&ctx, BatchAsk::Started, Err("No room.".into()));
+    d.frames(4);
+    assert_eq!(w.reads(), before + 1, "the page asks again, as nothing was binned");
+    assert_eq!(listed(&d), ["a", "b", "c", "d"]);
 }
