@@ -846,60 +846,63 @@ impl Shell {
             }
             Borders => self.borders(app, ui),
             Font => {
-                let label = RichText::new(format!("{}  ▾", cur.font)).size(13.0).color(theme::text());
-                ui.menu_button(label, |ui| {
-                    // Sheets' font menu: each name in its own font, a ✓ by the current one.
-                    menu_style_width(ui, 220.0);
-                    ui.spacing_mut().button_padding.x = 44.0;
-                    egui::ScrollArea::vertical().max_height(crate::house::menu_max_height(ui.ctx()) - 80.0).show(ui, |ui| {
-                        for f in fonts() {
-                            let base = egui::FontId::proportional(crate::house::BODY + 1.0);
-                            let font = match crate::fonts::preview_font(ui.ctx(), f, base.size) {
-                                // Capitals already match Roboto's height; also meet Roboto's width halfway,
-                                // so narrow fonts (Impact) and wide ones (Verdana) look about as big.
-                                Some(p) => {
-                                    let width = |id: egui::FontId| ui.painter().layout_no_wrap(f.to_string(), id, theme::text()).size().x.max(1.0);
-                                    let k = (width(base.clone()) / width(p.clone())).sqrt().clamp(0.85, 1.25);
-                                    egui::FontId::new(p.size * k, p.family)
-                                }
-                                None => base,
-                            };
-                            let r = ui.add(
-                                Button::new(RichText::new(f).font(font).color(theme::text()))
-                                    .shortcut_text("")
-                                    .frame_when_inactive(false)
-                                    .min_size(vec2(220.0, crate::house::ROW_HEIGHT)),
-                            );
-                            if f == cur.font {
-                                ui.painter().text(
-                                    r.rect.left_center() + vec2(16.0, 0.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    "✔",
-                                    egui::FontId::proportional(16.0),
-                                    theme::text(),
+                let r = starbase_design::ui::dropdown_menu(
+                    ui,
+                    starbase_design::ui::Dropdown::quiet(theme::look(), cur.font.to_string()).height(28.0),
+                    |ui| {
+                        // Sheets' font menu: each name in its own font, a ✓ by the current one.
+                        menu_style_width(ui, 220.0);
+                        ui.spacing_mut().button_padding.x = 44.0;
+                        egui::ScrollArea::vertical().max_height(crate::house::menu_max_height(ui.ctx()) - 80.0).show(ui, |ui| {
+                            for f in fonts() {
+                                let base = egui::FontId::proportional(crate::house::BODY + 1.0);
+                                let font = match crate::fonts::preview_font(ui.ctx(), f, base.size) {
+                                    // Capitals already match Roboto's height; also meet Roboto's width halfway,
+                                    // so narrow fonts (Impact) and wide ones (Verdana) look about as big.
+                                    Some(p) => {
+                                        let width =
+                                            |id: egui::FontId| ui.painter().layout_no_wrap(f.to_string(), id, theme::text()).size().x.max(1.0);
+                                        let k = (width(base.clone()) / width(p.clone())).sqrt().clamp(0.85, 1.25);
+                                        egui::FontId::new(p.size * k, p.family)
+                                    }
+                                    None => base,
+                                };
+                                let r = ui.add(
+                                    Button::new(RichText::new(f).font(font).color(theme::text()))
+                                        .shortcut_text("")
+                                        .frame_when_inactive(false)
+                                        .min_size(vec2(220.0, crate::house::ROW_HEIGHT)),
                                 );
+                                if f == cur.font {
+                                    ui.painter().text(
+                                        r.rect.left_center() + vec2(16.0, 0.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        "✔",
+                                        egui::FontId::proportional(16.0),
+                                        theme::text(),
+                                    );
+                                }
+                                if r.clicked() {
+                                    app.run_or_alert("home.fontName", json!({ "name": f }));
+                                    ui.close();
+                                }
                             }
-                            if r.clicked() {
-                                app.run_or_alert("home.fontName", json!({ "name": f }));
-                                ui.close();
-                            }
-                        }
-                    });
-                })
-                .response
-                .on_hover_text("Font");
+                        });
+                    },
+                );
+                r.on_hover_text("Font");
             }
             FontSize => self.font_size(app, ui, cur.size),
             Zoom => {
-                ui.menu_button(RichText::new(format!("{}%  ▾", cur.zoom)).size(13.0).color(theme::text()), |ui| {
+                let button = starbase_design::ui::Dropdown::quiet(theme::look(), format!("{}%", cur.zoom)).height(28.0);
+                let r = starbase_design::ui::dropdown_menu(ui, button, |ui| {
                     let labels: Vec<String> = ZOOMS.iter().map(|z| format!("{z}%")).collect();
                     let now = ZOOMS.iter().position(|z| *z == u32::from(cur.zoom));
                     if let Some(i) = pick_rows(ui, 120.0, &labels, now) {
                         app.run_or_alert("view.zoom", json!({ "percent": ZOOMS[i] }));
                     }
-                })
-                .response
-                .on_hover_text("Zoom");
+                });
+                r.on_hover_text("Zoom");
             }
             Gap => {
                 ui.add_space(4.0);
@@ -1047,13 +1050,12 @@ impl Shell {
                             .align(egui::Align2::CENTER_CENTER),
                     );
                     let mut picked = None;
-                    ui.spacing_mut().button_padding.x = 3.0;
-                    ui.menu_button(RichText::new("▾").size(11.0).color(theme::text_dim()), |ui| {
+                    let arrow = starbase_design::ui::Dropdown::quiet(theme::look(), "").name("Font sizes").colour(theme::text_dim()).height(24.0);
+                    starbase_design::ui::dropdown_menu(ui, arrow, |ui| {
                         let labels: Vec<String> = FONT_SIZES.iter().map(u32::to_string).collect();
                         let now = FONT_SIZES.iter().position(|s| f64::from(*s) == f64::from(size));
                         picked = pick_rows(ui, 96.0, &labels, now).map(|i| FONT_SIZES[i]);
                     })
-                    .response
                     .on_hover_text("Font sizes");
                     (r, picked)
                 })
@@ -2218,6 +2220,59 @@ mod tests {
         let t = house::targets(&h.ctx);
         drop(h);
         (t, shell.toolbar_hidden, shell.menus_folded)
+    }
+
+    /// Card 589: Zoom and Font size are drop-downs; inside the "..." menu of a narrow window they open
+    /// as a submenu of it, and a pick still applies (a menu opened from a menu used to close both).
+    #[test]
+    fn zoom_and_font_size_work_inside_the_more_menu() {
+        use egui_kittest::kittest::Queryable;
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        type H<'a> = egui_kittest::Harness<'a, (SheetApp, Shell)>;
+        fn window(width: f32) -> H<'static> {
+            let mut app = SheetApp::new(Session::new(), Services::default());
+            app.session.execute("file.new", serde_json::json!({})).unwrap();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(width, 600.0))
+                .allow_missing_glyphs()
+                .build_ui_state(|ui, (app, shell): &mut (SheetApp, Shell)| shell.ui(app, ui), (app, Shell { started: true, ..Default::default() }));
+            steps(&mut h);
+            h
+        }
+        fn steps(h: &mut H<'_>) {
+            for _ in 0..6 {
+                h.step();
+            }
+        }
+        // The menu bar folds its own "More" at these widths, above the toolbar's.
+        fn toolbar_more<'a>(h: &'a H<'_>) -> egui_kittest::Node<'a> {
+            h.query_all_by_role_and_label(egui::Role::Button, "More").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("a More button")
+        }
+        // Zoom is the first drop-down to fold into "..." (the narrowest window).
+        let mut h = window(260.0);
+        assert!(h.query_by_label("100%").is_none(), "control: Zoom is not in the bar at this width");
+        toolbar_more(&h).click();
+        steps(&mut h);
+        h.get_by_label("100%").click();
+        steps(&mut h);
+        h.get_by_label("50%").click();
+        steps(&mut h);
+        let zoom = h.state().0.session.active().and_then(|d| d.wb.active().map(|s| s.zoom));
+        assert_eq!(zoom, Some(50), "Zoom's list opened from the More menu and applied its pick");
+        let mut h = window(480.0);
+        toolbar_more(&h).click();
+        steps(&mut h);
+        h.get_by_label("Font sizes").click();
+        steps(&mut h);
+        h.get_by_label("18").click();
+        steps(&mut h);
+        let size = (|| {
+            let d = h.state().0.session.active()?;
+            let sh = d.wb.active()?;
+            Some(d.wb.styles.get(sh.style_id(d.selection.active)).font.size)
+        })();
+        assert_eq!(size, Some(18.0), "Font size's list opened from the More menu and applied its pick");
     }
 
     /// Card 177 B4: a spreadsheet inside a folder that is being moved shows the band under the

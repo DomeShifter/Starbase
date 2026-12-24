@@ -322,3 +322,97 @@ fn no_app_defines_its_own_sharing_roles() {
     }
     assert!(bad.is_empty(), "own sharing role lists; use starbase_design::share_rule / ui::share_dialog::Kind (card 159):\n{}", bad.join("\n"));
 }
+
+/// Card 589: one drop-down arrow. Whatever opens a menu shows `starbase_design::ui::Dropdown` or
+/// `paint_dropdown_arrow`. A typed arrow, the `arrow_drop_down` icon, a filled shape painted by hand
+/// or a `ComboBox` (which brings egui's own arrow) in app or design code fails here.
+const ARROW_NEEDLES: [&str; 9] = ["▾", "▼", "⏷", "⌄", "\\u{25be}", "\\u{25bc}", "\"arrow_drop_down\"", "Shape::convex_polygon(", "ComboBox::from"];
+
+/// (file, how many marks it may hold, why). None is a home-made drop-down arrow.
+const ARROW_EXCEPTIONS: [(&str, usize, &str); 9] = [
+    ("starsheets/crates/design/src/ui/dropdown.rs", 1, "the drop-down arrow itself"),
+    ("starsheets/app/src/chartpanel.rs", 1, "fold arrow: opens a section, not a menu"),
+    ("starsheets/crates/design/src/ui/version_history.rs", 2, "fold arrow of a version group, and a painted marker"),
+    ("starsheets/crates/design/src/ui/fold_row.rs", 1, "fold arrow of a folded list row"),
+    (
+        "starsheets/crates/design/src/ui.rs",
+        3,
+        "fold arrow of the side menu's tree, the avatar's figure, and house_dropdown's ComboBox with the shared arrow",
+    ),
+    ("starsheets/crates/design/src/ui/calendar.rs", 1, "the month's ComboBox, with the shared arrow"),
+    ("starsheets/crates/design/src/ui/people_picker.rs", 1, "the access ComboBox, with the shared arrow"),
+    ("starsheets/crates/design/src/ui/photo_stack.rs", 2, "a picture of stacked photos"),
+    ("starsheets/app/src/home/photos.rs", 1, "the play sign on a video"),
+];
+
+fn arrow_marks(line: &str) -> usize {
+    if line.trim_start().starts_with("//") {
+        return 0;
+    }
+    let code =
+        line.split(" // ").next().unwrap_or(line).replace("\\u{25B", "\\u{25b").replace("\\u{25bE", "\\u{25be").replace("\\u{25bC", "\\u{25bc");
+    ARROW_NEEDLES.iter().map(|n| code.matches(n).count()).sum()
+}
+
+#[test]
+fn arrow_marks_are_counted() {
+    for one in [
+        r#"RichText::new("Open with  ▾")"#,
+        r#"icon("arrow_drop_down")"#,
+        r#"const A: &str = "\u{25be}";"#,
+        r#"const A: &str = "\u{25BE}";"#,
+        "p.add(egui::Shape::convex_polygon(pts, c, Stroke::NONE));",
+        "egui::ComboBox::from_id_salt(1)",
+    ] {
+        assert_eq!(arrow_marks(one), 1, "{one}");
+    }
+    for none in [r#"icon("arrow_drop_down_circle")"#, "let x = 1; // a ▾ in a comment", "    /// the ▾ menu", "Dropdown::quiet(look, \"Zoom\")"] {
+        assert_eq!(arrow_marks(none), 0, "{none}");
+    }
+}
+
+/// What is wrong with the arrows of file `rel`, if anything.
+fn arrow_fault(rel: &str, src: &str) -> Option<String> {
+    let found: usize = src.lines().map(arrow_marks).sum();
+    let may = ARROW_EXCEPTIONS.iter().find(|(p, ..)| *p == rel).map_or(0, |(_, n, _)| *n);
+    let marks = src.lines().enumerate().filter(|(_, l)| arrow_marks(l) > 0).map(|(n, l)| format!("\n  {rel}:{}: {}", n + 1, l.trim()));
+    (found != may).then(|| format!("{rel}: {found} marks, {may} allowed{}", marks.collect::<String>()))
+}
+
+#[test]
+fn a_new_arrow_is_refused_also_in_a_file_with_an_exception() {
+    let typed = "ui.button(\"Sort ▾\");\n";
+    assert!(arrow_fault("stardocs/app/src/shell.rs", typed).is_some());
+    assert!(arrow_fault("stardocs/app/src/shell.rs", "ui.button(\"Sort\");\n").is_none());
+    let (rel, may, _) = ARROW_EXCEPTIONS[1];
+    assert!(arrow_fault(rel, &typed.repeat(may)).is_none());
+    assert!(arrow_fault(rel, &typed.repeat(may + 1)).is_some());
+}
+
+#[test]
+fn one_drop_down_arrow() {
+    let root = repo_root();
+    let mut files = Vec::new();
+    for dir in APP_DIRS.into_iter().chain(["starsheets/crates/design/src"]) {
+        rust_files(&root.join(dir), &mut files);
+    }
+    let mut bad = Vec::new();
+    let mut read = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || rel.ends_with("blocks_check.rs") {
+            continue;
+        }
+        bad.extend(arrow_fault(&rel, &std::fs::read_to_string(&f).unwrap_or_default()));
+        read.push(rel);
+    }
+    for (path, ..) in ARROW_EXCEPTIONS {
+        assert!(read.iter().any(|r| r == path), "{path} in ARROW_EXCEPTIONS is gone: take it out");
+    }
+    assert!(
+        bad.is_empty(),
+        "A home-made drop-down arrow (card 589): use starbase_design::ui::Dropdown, dropdown_menu or paint_dropdown_arrow. \
+         Something that is not a drop-down arrow goes in ARROW_EXCEPTIONS with its reason (fewer marks: lower the number):\n{}",
+        bad.join("\n")
+    );
+}
