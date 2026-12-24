@@ -22,7 +22,7 @@ pub const OFFLINE_STATUS: &str = "Offline";
 /// The unsent-changes bar's buttons, in the mockup's order.
 pub const UNSENT_DISCARD: &str = "Discard";
 pub const UNSENT_SEND: &str = "Send";
-/// Every unsent-changes key starts with this (sign-out removes them all).
+/// Every unsent-changes key starts with this. Signing out leaves them (card 542).
 pub const UNSENT_PREFIX: &str = "starbase.unsent.";
 
 /// What a save's answer means for the loop.
@@ -288,7 +288,7 @@ fn clock(at: f64, now: f64, offset_min: i32, today: &str) -> String {
 pub fn offline_words(keeping: crate::unsent::Keeping, now: f64, offset_min: i32) -> String {
     use crate::unsent::Keeping;
     match keeping {
-        Keeping::All => "Offline. Your changes are kept in this browser. Leave this tab open to send them.".into(),
+        Keeping::All => "Offline. Your changes are kept in this browser. Keep this tab open to send them.".into(),
         Keeping::UpTo(at) => {
             format!("Offline. Changes up to {} are kept in this browser, newer ones only in this tab. Keep it open.", clock(at, now, offset_min, ""))
         }
@@ -298,7 +298,7 @@ pub fn offline_words(keeping: crate::unsent::Keeping, now: f64, offset_min: i32)
 
 /// [`offline_words`] for the save icon's hover card, whose first line is [`OFFLINE_STATUS`] already.
 pub fn offline_detail(words: &str) -> &str {
-    words
+    words.strip_prefix(OFFLINE_STATUS).map_or(words, |w| w.trim_start_matches(['.', ' ']))
 }
 
 /// The unsent-changes bar's words, beside Discard and Send.

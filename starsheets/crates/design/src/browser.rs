@@ -305,7 +305,7 @@ pub fn forget_unsent(key: &str) {
     let _ = key;
 }
 
-/// Forgets every app's unsent changes in this browser (sign-out).
+/// Forgets every app's unsent changes in this browser, everybody's. Nothing calls it (card 542).
 pub fn forget_all_unsent() {
     #[cfg(target_arch = "wasm32")]
     web::remove_prefixed(crate::save::UNSENT_PREFIX);

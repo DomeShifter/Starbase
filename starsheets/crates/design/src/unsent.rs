@@ -5,7 +5,7 @@
 //! - One copy per visit: a page load writes and forgets only its own copy, plus the earlier one it was
 //!   told to Send or Discard. Two tabs, or a new visit while an older copy waits, lose nothing.
 //! - Nothing is ever deleted unasked: a copy goes when its words are on the server or with Discard. One
-//!   that can't be read, or is too old to be offered, is left where it is.
+//!   that can't be read is left where it is.
 //! - The bar says "kept" only when the newest words are ([`Keeping`]).
 //! - The key has slashes (`starbase.unsent.docs/<user>/<file>/<visit>`): a username may hold a dot, never
 //!   a slash, so nobody's name begins another person's. The one key of earlier versions is still read.
@@ -13,7 +13,7 @@
 use crate::save::{UNSENT_PREFIX, Unsent, offline_words, unsent_key, unsent_words};
 
 /// Send was pressed, but that copy is gone from the store.
-pub const GONE: &str = "Already sent";
+pub const GONE: &str = "Already sent or discarded in another tab.";
 
 /// How long all must be kept before the bar says so again after typing, so it doesn't change at every
 /// pause (milliseconds).
@@ -111,6 +111,8 @@ pub struct Kept {
     /// Send was pressed, and it is on its way to the page; then in this page's saves.
     going: Option<(String, Unsent)>,
     sent: Option<(String, Unsent)>,
+    /// This visit's copies of saves that are to become a copy beside the file: turn and key.
+    aside: Vec<(u64, String)>,
 }
 
 impl Default for Kept {
@@ -138,6 +140,7 @@ impl Kept {
             offered: None,
             going: None,
             sent: None,
+            aside: Vec::new(),
         }
     }
 
@@ -173,18 +176,30 @@ impl Kept {
         {
             store.remove(&old);
         }
+        // This copy holds what was sent from an earlier visit too: one is enough.
+        self.forget_sent(store);
     }
 
-    /// The save of `turn` is on the server: what is kept of it, or of older ones, goes.
+    /// The save of `turn` is on the server (or in a copy beside the file): what is kept of it, or of older
+    /// ones, goes. Not of those still to become such a copy ([`Kept::put_aside`]).
     pub fn confirmed(&mut self, store: &dyn Store, turn: u64) {
+        self.offline = false;
+        for (_, key) in self.aside.extract_if(.., |a| a.0 == turn) {
+            store.remove(&key);
+        }
         if let Some((key, _)) = self.own.take_if(|o| o.1.turn <= turn) {
             store.remove(&key);
         }
-        // Sent from an earlier visit: unless its own tab has kept newer words there since.
-        if let Some((key, u)) = self.sent.take()
-            && read(store, &key).as_ref() == Some(&u)
+        self.forget_sent(store);
+        self.sent = None;
+    }
+
+    /// The copy sent from an earlier visit goes, unless its own tab has kept newer words there since.
+    fn forget_sent(&self, store: &dyn Store) {
+        if let Some((key, u)) = &self.sent
+            && read(store, key).as_ref() == Some(u)
         {
-            store.remove(&key);
+            store.remove(key);
         }
     }
 
@@ -196,9 +211,14 @@ impl Kept {
         }
     }
 
-    /// The save of `turn` is to become a copy beside the file.
+    /// The save of `turn` is to become a copy beside the file: what is kept of it stays until that is
+    /// made, and what is typed from now on is kept beside it.
     pub fn put_aside(&mut self, turn: u64) {
-        let _ = turn;
+        self.sent = None;
+        if let Some((key, _)) = self.own.take() {
+            self.aside.push((turn, key));
+            self.visit = crate::browser::visit_id();
+        }
     }
 
     /// `typing`: the page holds words no save was made of yet. `aside`: older words wait to become a copy
@@ -231,7 +251,7 @@ impl Kept {
         Some(offline_words(keeping, now_ms / 1000.0, offset_min))
     }
 
-    /// Looks for copies of earlier visits, once. Copies too old to offer, or unreadable, stay unmentioned.
+    /// Looks for copies of earlier visits, once. Unreadable ones stay unmentioned.
     pub fn look(&mut self, store: &dyn Store, whose: &Whose) {
         if std::mem::replace(&mut self.looked, true) {
             return;
@@ -244,7 +264,6 @@ impl Kept {
             .filter(|k| k.starts_with(&prefix) && Some(k.as_str()) != own)
             .chain([unsent_key(whose.app, &whose.user, &whose.file)])
             .filter_map(|k| Some((read(store, &k)?.at, k)))
-            .filter(|(at, _)| *at > 1_796_133_900.0 - 14.0 * 86_400.0)
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.earlier = found.into_iter().map(|f| f.1).collect();

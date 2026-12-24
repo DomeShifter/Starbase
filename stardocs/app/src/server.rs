@@ -714,7 +714,7 @@ impl Link {
                 self.state.borrow_mut().version = save.base;
             }
             // Not on the page, so it can't be edited on: it becomes a copy.
-            (What::Kept(_), Some(_)) => self.state.borrow_mut().saves.put_aside(false),
+            (What::Kept(_), Some(_)) => self.state.borrow_mut().put_aside(false),
             (What::Unsent(u), None) => {
                 {
                     let mut s = self.state.borrow_mut();
@@ -773,7 +773,7 @@ impl Link {
         match step {
             Step::Nothing => return,
             Step::Wait => {}
-            Step::PutAside => self.state.borrow_mut().saves.put_aside(true),
+            Step::PutAside => self.state.borrow_mut().put_aside(true),
             Step::ShowKept => {
                 let kept = self.state.borrow().saves.kept().cloned();
                 if let Some(save) = kept {
@@ -1556,7 +1556,12 @@ impl Link {
             let mut next = Some(save);
             while let Some(save) = next.take() {
                 let answer = link.send(&save).await;
-                next = link.state.borrow_mut().saves.answered(save, answer, now() / 1000.0);
+                let mut s = link.state.borrow_mut();
+                next = s.saves.answered(save, answer, now() / 1000.0);
+                // It may hang as well: kept before it is sent.
+                if let Some(next) = next.as_ref().filter(|_| s.kept.offline()) {
+                    s.keep(next);
+                }
             }
             link.settle();
         });
@@ -1898,6 +1903,14 @@ impl State {
     fn whose(&self) -> Option<Whose> {
         let user = person(starbase_design::page_person::current(), self.me.as_ref().map(|m| m.1.clone()))?;
         Some(Whose { app: "docs", user, file: self.id.clone()? })
+    }
+
+    /// The kept save is to become a copy beside the file.
+    fn put_aside(&mut self, restored: bool) {
+        if let Some(turn) = self.saves.kept().map(|k| k.made.turn) {
+            self.kept.put_aside(turn);
+        }
+        self.saves.put_aside(restored);
     }
 
     /// Keeps `save` in this browser.

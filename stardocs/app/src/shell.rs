@@ -1386,7 +1386,10 @@ impl Shell {
             _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
-            Saved::Offline => (SaveKind::Offline, link.offline_words(app.session.dirty).unwrap_or_default()),
+            Saved::Offline => (
+                SaveKind::Offline,
+                link.offline_words(app.session.dirty).map(|w| starbase_design::save::offline_detail(&w).to_string()).unwrap_or_default(),
+            ),
             _ if app.session.dirty => (SaveKind::Unsaved, String::new()),
             Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
         };
