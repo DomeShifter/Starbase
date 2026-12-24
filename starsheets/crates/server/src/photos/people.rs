@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 
 use super::albums::{Seen, seen};
 use super::faces::{self, Face, Who};
-use super::routes::{photo_json, tag};
+use super::routes::tag;
 use super::service;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 
