@@ -56,9 +56,6 @@ fn inserted() -> Vec<(char, &'static str)> {
     out.extend(autocorrect.iter().flat_map(|(from, to)| to.chars().map(move |c| (c, *from))));
     // As typed: quotes, dashes, and "> ", "-> ", "=> " at the start of a line.
     out.extend("\u{2018}\u{2019}\u{201C}\u{201D}\u{2013}\u{2014}\u{2026}\u{27A2}\u{2794}\u{21E8}".chars().map(|c| (c, "as typed")));
-    if let ControlKind::CheckBox { checked_char, unchecked_char, .. } = ControlKind::check_box() {
-        out.extend([(checked_char, "a ticked box"), (unchecked_char, "an empty box")]);
-    }
     out
 }
 
@@ -66,6 +63,7 @@ fn inserted() -> Vec<(char, &'static str)> {
 fn every_character_docs_inserts_has_a_glyph() {
     let db = browser_fonts();
     let drawn = |c: char| c.is_whitespace() || db.fallback_for(c, u32::MAX).is_some();
+    assert!(ControlKind::check_box().draws_own_box(|c, _| drawn(c)), "the page draws a check box itself, both states of it");
     let missing: Vec<_> = inserted().into_iter().filter(|(c, _)| !drawn(*c) && !STILL_MISSING.contains(c)).collect();
     assert!(missing.is_empty(), "no bundled font has {missing:?}");
     for c in STILL_MISSING {
