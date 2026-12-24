@@ -80,6 +80,8 @@ mod photo_edit;
 mod photo_tree_tests;
 mod photos;
 #[cfg(test)]
+mod photos_drive_tests;
+#[cfg(test)]
 mod photos_first_tests;
 mod share_notices;
 #[cfg(test)]
@@ -1710,11 +1712,11 @@ impl Home {
     }
 
     /// `path` is (inside) a row the Photos side menu shows besides My files: a folder shared
-    /// with me ("From Bob · Can view") or an account under Everyone's files (`e:<path>`).
-    /// Without this, a click on such a row fell back to My files (card 170 verify, 2026-12-02).
+    /// with me ("From Bob · Can view"), a shared drive (card 585) or an account under Everyone's
+    /// files. Without this, a click on such a row fell back to My files (card 170 verify, 2026-12-02).
     fn photo_tree_row(&self, path: &str) -> bool {
         self.photos.ftree.nodes.iter().any(|n| {
-            let id = n.id.strip_prefix("e:").or_else(|| n.id.strip_prefix("s:")).unwrap_or(&n.id);
+            let id = crate::foldertree::sources::row_path(&n.id);
             !id.is_empty()
                 && !crate::foldertree::sources::is_heading(&n.id)
                 && n.kind != crate::foldertree::Kind::MyFiles
@@ -1730,7 +1732,7 @@ impl Home {
             .iter()
             .filter(|n| n.kind != crate::foldertree::Kind::MyFiles)
             .filter(|n| !crate::foldertree::sources::is_heading(&n.id))
-            .map(|n| (n.id.strip_prefix("e:").or_else(|| n.id.strip_prefix("s:")).unwrap_or(&n.id), n))
+            .map(|n| (crate::foldertree::sources::row_path(&n.id), n))
             .filter(|(id, _)| !id.is_empty() && (path == *id || under(path, id)))
             .max_by_key(|(id, _)| id.len())
             .map(|(id, n)| (id.to_string(), n.name.clone()))
