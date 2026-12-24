@@ -186,12 +186,13 @@ def one(browser, base, start):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--browser", choices=("chromium", "firefox"), default=os.environ.get("SBK_BROWSER") or "chromium")
     ap.add_argument("--runs", type=int, default=6)
     ap.add_argument("--label", default="")
     ap.add_argument("--slow", type=float, default=0.25, help="seconds per preview; 6 keeps two out while All photos is clicked")
     a = ap.parse_args()
     STATE["slow"] = a.slow
-    browser = os.environ.get("SBK_BROWSER") or "chromium"
+    browser = a.browser
     Proxy.up = urlparse(os.environ["SBK_BASE"])
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
     srv.daemon_threads = True
