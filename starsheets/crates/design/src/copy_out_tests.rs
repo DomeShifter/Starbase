@@ -188,3 +188,34 @@ fn an_answer_nobody_was_there_for_is_dropped() {
     }
     assert_eq!(answered(&ctx, "link"), None, "Share was closed; opened again it must not say Copied");
 }
+
+/// Card 578: what Ctrl+X, Shift+Delete and a keyboard's Cut key become while words are marked, and that letters,
+/// Delete and other shortcuts stay.
+#[test]
+fn s578_a_cut_becomes_a_copy_with_its_key_press_gone() {
+    use egui::{Key, Modifiers};
+    let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let (ctrl_x, shift_delete) = (key(Key::X, Modifiers::COMMAND), key(Key::Delete, Modifiers::SHIFT));
+    for (events, left) in [
+        (vec![ctrl_x.clone(), Event::Cut], vec![Event::Copy]),
+        (vec![ctrl_x], vec![]),
+        (vec![shift_delete.clone(), Event::Cut], vec![Event::Copy]),
+        (vec![shift_delete.clone()], vec![shift_delete]),
+        (vec![key(Key::Cut, Modifiers::NONE), Event::Cut], vec![Event::Copy]),
+    ] {
+        let mut got = events.clone();
+        crate::copy_out::copy_not_cut(&mut got);
+        assert_eq!(got, left, "{events:?}");
+    }
+    let mut others = vec![
+        key(Key::X, Modifiers::NONE),
+        Event::Text("x".into()),
+        key(Key::Delete, Modifiers::NONE),
+        key(Key::C, Modifiers::COMMAND),
+        Event::Copy,
+        Event::Paste("p".into()),
+    ];
+    let before = others.clone();
+    crate::copy_out::copy_not_cut(&mut others);
+    assert_eq!(others, before);
+}

@@ -109,11 +109,33 @@ fn change(ctx: &Context, f: impl FnOnce(&mut Frame)) {
 }
 
 /// Call with the frame's events before the app sees them.
+///
+/// Words marked on the screen take Ctrl+X as well as Ctrl+C, and they cannot be cut: every app and text box gets
+/// a Copy instead, so nothing behind the words is cut while the clipboard gets the words (card 578).
 pub fn begin(ctx: &Context, events: &mut Vec<egui::Event>) {
+    if crate::ui::words_selected(ctx) {
+        copy_not_cut(events);
+    }
     change(ctx, |f| {
         f.copy = events.iter().any(|e| matches!(e, egui::Event::Copy));
         f.cut = events.iter().any(|e| matches!(e, egui::Event::Cut));
     });
+}
+
+/// Makes a Cut a Copy. The key press the browser sends with it goes: Docs cuts by the key when no Cut came along.
+/// Shift+Delete is a cut only when the browser says so; alone it stays what the app makes of it.
+fn copy_not_cut(events: &mut Vec<egui::Event>) {
+    use egui::{Event, Key};
+    let cut = events.contains(&Event::Cut);
+    events.retain(|e| match e {
+        Event::Key { key: Key::X, pressed: true, modifiers: m, .. } => !m.command || m.shift || m.alt,
+        Event::Key { key: Key::Delete, pressed: true, modifiers: m, .. } => !(cut && m.shift),
+        Event::Key { key: Key::Cut, pressed: true, .. } => false,
+        _ => true,
+    });
+    for e in events.iter_mut().filter(|e| **e == Event::Cut) {
+        *e = Event::Copy;
+    }
 }
 
 /// The app cut text in this frame by itself (a menu's Cut).
