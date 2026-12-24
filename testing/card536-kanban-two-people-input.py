@@ -168,7 +168,13 @@ def main():
             if got:
                 s.shot(shot + "-merged", page=pa)
                 open_ = targets(pa)
-                if what == "rename" and "kanban:inline-title" in open_: pa.keyboard.press("Enter")
+                if what == "rename" and "kanban:inline-title" in open_:
+                    # The box stands on the renamed card's own row, not on the one that has its old place.
+                    if want and NEW not in want["To do"]: ok, why = False, "the box is still open, its card has gone"
+                    elif want:
+                        box, row = at(pa, "kanban:inline-title")[1], at(pa, f"kanban:grip:0:{want['To do'].index(NEW)}")[1]
+                        if abs(box - row) > 12: ok, why = False, f"the box is at {box}, its card at {row}"
+                    pa.keyboard.press("Enter")
                 elif what == "drag":
                     last = max(int(t.rsplit(":", 1)[1]) for t in open_ if t.startswith("kanban:drop:"))
                     x, y = at(pa, f"kanban:drop:{last}"); pa.mouse.move(x, y, steps=8); time.sleep(0.3); pa.mouse.up()
@@ -180,11 +186,11 @@ def main():
                 wait(lambda: not kb(pa)["dirty"] and not kb(pa)["pending"], 20)
                 note = kb(pa).get("notice") or ""; b = read(ca)[0]
                 have = {c["name"]: [k["title"] for k in c["cards"]] for c in b["columns"]}
-                if want is None: ok = not any(NEW in t for t in have.values()) and "two" in sum(have.values(), [])
-                else: ok = have == want
+                if want is None: right = not any(NEW in t for t in have.values()) and "two" in sum(have.values(), [])
+                else: right = have == want
                 missing = [w for w in words if w not in note]
-                ok = ok and not missing and (bool(note) or not words)
-                why = "" if ok else f"board {have}, note {note!r}"
+                right = right and not missing and (bool(note) or not words)
+                if not right: ok, why = False, why + f" board {have}, note {note!r}"
                 s.shot(shot + "-end", page=pa)
             print(("PASS " if ok else "FAIL ") + f"{B}: {name} {why}", flush=True)
             if not ok: FAILS.append(name)
