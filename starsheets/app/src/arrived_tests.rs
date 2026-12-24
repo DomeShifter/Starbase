@@ -565,7 +565,7 @@ fn all_of_it(h: &Sheets) -> String {
     // Where it is: its id has the workbook's own number in it.
     let focus = h.ctx.memory(|m| m.focused()).map(|id| h.ctx.read_response(id).map(|r| r.rect));
     format!(
-        "fields {fields:?}\nopen cell {open:?}, Name Box {:?}, menus and cards {menus:?}\nkeyboard {focus:?}, tab {tab}, file {name}, at {at}, B3 {:?}, B4 {:?}",
+        "fields {fields:?}, open cell {open:?}, Name Box {:?}, menus and cards {menus:?}, keyboard {focus:?}, tab {tab}, file {name}, at {at}, B3 {:?}, B4 {:?}",
         app.name_box,
         cell(h, "B3"),
         cell(h, "B4")
@@ -605,13 +605,13 @@ fn a_press_on_the_bar_changes_nothing_else() {
                 }
                 let (a, b) = (all_of_it(&without), all_of_it(with));
                 if a != b {
-                    wrong.push(format!("== {what}, {press_on}, then {then:?}\n-- without\n{a}\n-- with\n{b}"));
+                    wrong.push(format!("{what}, {press_on}, then {then:?}: WITHOUT {a} WITH {b}"));
                     break;
                 }
             }
         }
     }
-    assert!(wrong.is_empty(), "{} differ\n{}", wrong.len(), wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} differ: {}", wrong.len(), wrong.join(" ## "));
 }
 
 #[test]
