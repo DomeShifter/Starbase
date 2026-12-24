@@ -2400,6 +2400,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
     };
     let r = r.on_hover_text(tip);
     egui::Popup::menu(&r).show(|ui| {
+        ui.set_width(300.0);
         let modes = [
             (Mode::Editing, "edit", "Editing", "Edit the document directly"),
             (Mode::Suggesting, "rate_review", "Suggesting", "Edits become suggestions"),
