@@ -23,11 +23,11 @@
 </p>
 
 > [!NOTE]
-> **Early preview (server only).** Starbase works and we use it every day, but it is
-> young: expect rough edges, keep your own backups (the built-in backups help), and please
-> [tell us what breaks](https://github.com/DomeShifter/Starbase/issues). Starbase Sheets is the
-> most mature part; the other apps are newer. This release is the server (one Docker image, used in the browser); the Linux desktop
-> app is not released yet.
+> **Preview release, server only.** We use Starbase every day for our own files, and this version is far more
+> reliable and complete than the first ones. It is still growing quickly, so keep backups as you would
+> for anything that matters (they are built in), and [tell us](https://github.com/DomeShifter/Starbase/issues)
+> when something isn't right. Sheets is the most mature app. You use Starbase in the browser, from one
+> Docker image; the Linux desktop app comes later.
 
 <p align="center">
   <img src="docs/images/hero.png" alt="Starbase Drive, the home screen, with a homelab spreadsheet, runbook, board and slide deck" width="800">
@@ -90,22 +90,6 @@ file, or the server restarts.
 The full list is in the [0.5.0 release notes](https://github.com/DomeShifter/Starbase/releases/tag/v0.5.0).
 Coming from 0.4.0? Pull the new image and start it with the same command: no settings to change
 ([Updating](docs/install/docker.md#updating)).
-
-### Known limits
-
-- **Sheets, several people in one file:** when somebody else inserts, deletes or sorts rows or columns while you are
-  typing in a cell, Sheets may not be able to tell where your text belongs. It then shows it to you instead of
-  entering it. A value you entered while offline or on a slow connection, or a cell that was still open when the
-  page was reloaded, can still land in the wrong row or column, so check those afterwards.
-- **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
-  something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
-- **Docs, Word's own reference tool:** a bibliography or index made by Word becomes plain text when Docs saves the
-  file, so Word can't update it afterwards. Tables of contents and Zotero's references are kept.
-- **Kanban boards and Notes have no version history.** An earlier state comes back only from a backup.
-- **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
-  "(conflicted copy)" beside it, also when the other person only added a comment.
-- **Security:** Starbase has had no outside security review. Keep it on a private network or behind a reverse
-  proxy with HTTPS that you trust.
 
 ### Standout features
 
@@ -346,3 +330,14 @@ cd app && trunk build --release    # site in stardocs/dist (needs about 9 GB of 
 
 Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
 [Apache-2.0](LICENSE-APACHE) licence. See [NOTICE](NOTICE) for the engines' licences and credits.
+
+## Known limits
+
+- **Sheets, several people in one file:** when somebody else inserts, deletes or sorts rows or columns while you are
+  typing in a cell, Sheets may not be able to tell where your text belongs. It then shows it to you instead of
+  entering it. A value you entered while offline or on a slow connection, or a cell that was still open when the
+  page was reloaded, can still land in the wrong row or column, so check those afterwards.
+- **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
+  something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
+- **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
+  "(conflicted copy)" beside it, also when the other person only added a comment.
