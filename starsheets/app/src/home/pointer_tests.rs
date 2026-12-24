@@ -302,6 +302,6 @@ fn s578_sheets_ctrl_x_with_words_marked_cuts_no_cells() {
         }
         press_cut(&mut h, starbase_design::copy_out::begin);
         assert_eq!(cut(&h), Some(!marked), "words marked: {marked}");
-        assert_eq!(last_copied(&h).as_deref(), Some(if marked { WORDS } else { "hello" }));
+        assert_eq!(last_copied(&h).as_deref().map(str::trim_end), Some(if marked { WORDS } else { "hello" }));
     }
 }

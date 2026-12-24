@@ -185,7 +185,8 @@ fn s578_ctrl_x_with_words_marked_leaves_the_text_box_alone() {
         let (inside, id) = (state.clone(), egui::Id::unique("box"));
         let mut h = show(move |ui| {
             let (text, open) = &mut *inside.borrow_mut();
-            ui.add(egui::TextEdit::singleline(text).id(id));
+            let name = ui.label("Box");
+            ui.add(egui::TextEdit::singleline(text).id(id)).labelled_by(name.id);
             if *open {
                 egui::Area::new(egui::Id::unique("window")).fixed_pos(egui::pos2(100.0, 200.0)).show(ui.ctx(), |ui| ui.add(copyable(WORDS)));
             }
