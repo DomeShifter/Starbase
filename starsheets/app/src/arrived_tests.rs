@@ -28,6 +28,8 @@ struct Page {
     /// Two of the cards and dialogs that are drawn over the bar.
     notes: crate::notes::Notes,
     find: crate::findreplace::FindReplace,
+    spell: crate::spelling::Suggest,
+    edit_menu: crate::editmenu::EditMenu,
 }
 
 type Sheets = Harness<'static, Page>;
@@ -54,6 +56,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         marker: None,
         notes: Default::default(),
         find: Default::default(),
+        spell: Default::default(),
+        edit_menu: Default::default(),
     };
     let mut h =
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
@@ -68,6 +72,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 }
                 crate::opencell::say(&mut p.app);
                 p.messages.ui(&mut p.app, &ctx);
+                p.spell.before(&ctx);
+                p.edit_menu.before(&mut p.app, &ctx);
                 p.find.keys(&p.app, &ctx);
                 p.input.before_grid(&ctx, focus);
                 p.app.ui(ui);
@@ -76,8 +82,11 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 if let Some(at) = p.marker {
                     ctx.layer_painter(crate::linkcard::over_cells()).rect_filled(at, 0.0, MARKER);
                 }
+                p.notes.intercept(&mut p.app, &ctx);
                 p.notes.ui(&mut p.app, ui);
                 p.find.ui(&mut p.app, &ctx);
+                p.spell.ui(&mut p.app, &ctx);
+                p.edit_menu.ui(&mut p.app, &ctx);
                 p.arrived.ui(&p.app, &ctx, None);
                 p.input.end_frame(&ctx);
             },
@@ -480,6 +489,148 @@ fn a_drag_between_a_card_and_the_bar() {
     drag(&mut h, egui::pos2(bar.left() + 6.0, bar.center().y), to);
     type_text(&mut h, "ab");
     assert_eq!(h.state().field.as_deref(), Some("ab"), "from the bar to the card: nothing was clicked");
+}
+
+// ---- a press on the bar is no press elsewhere ----
+
+/// What she is in the middle of when a message arrives.
+const DOING: [&str; 12] = [
+    "nothing",
+    "a note",
+    "an empty comment",
+    "a comment",
+    "an empty reply",
+    "a comment card",
+    "an open cell",
+    "a misspelt word",
+    "the formula bar",
+    "the Name Box",
+    "a tab's name",
+    "the file's name",
+];
+
+/// B3 holds "kept"; she is doing `what`, and a message has arrived.
+fn doing(what: &str) -> Sheets {
+    let mut h = page();
+    put(&mut h, "B3", "kept");
+    select(&mut h, "B3");
+    let on_thread = ["an empty reply", "a comment card"].contains(&what);
+    if on_thread {
+        h.state_mut().app.run("review.newComment", json!({"cell": "B3", "text": "Is this right?", "author": "Ben"})).unwrap();
+        h.run_steps(3);
+    }
+    let mut typed = "ab";
+    match what {
+        "a note" => h.state_mut().app.open_dialog("note", json!({})),
+        "a comment" => h.state_mut().app.open_dialog("comment", json!({})),
+        "an empty comment" | "an empty reply" => {
+            h.state_mut().app.open_dialog("comment", json!({}));
+            typed = "";
+        }
+        "a misspelt word" => {
+            crate::spelling::ensure_loaded();
+            typed = "helo wrld";
+        }
+        "the formula bar" => click(&mut h, egui::pos2(600.0, 139.0)),
+        "the Name Box" => click(&mut h, egui::pos2(60.0, 139.0)),
+        "a tab's name" => push(&mut h, Key::Num1, Modifiers::ALT),
+        "the file's name" => {
+            let name = h.state().app.session.active().unwrap().display_title();
+            let at = h.get_all_by_label(&name).map(|n| n.rect().center()).next().expect("the name in the header");
+            click(&mut h, at);
+        }
+        "an open cell" => {}
+        _ => typed = "",
+    }
+    h.run_steps(4);
+    type_text(&mut h, typed);
+    arrives(&h, LATE);
+    h.run_steps(4);
+    h
+}
+
+/// All that a press on the bar could change: the text fields, the open cell, menus and cards, the
+/// keyboard's place, the selection and the sheet.
+fn all_of_it(h: &Sheets) -> String {
+    let fields: Vec<_> = [egui::accesskit::Role::TextInput, egui::accesskit::Role::MultilineTextInput]
+        .into_iter()
+        .flat_map(|r| h.query_all_by_role(r).map(|n| (n.rect(), n.accesskit_node().value().unwrap_or_default().to_string())).collect::<Vec<_>>())
+        .collect();
+    let app = &h.state().app;
+    let open = app.editor.as_ref().map(|e| (e.text.clone(), e.caret, e.anchor));
+    let shown = |t: &str| h.output().shapes.iter().any(|c| find(&c.shape, &|s| matches!(s, egui::Shape::Text(x) if x.galley.job.text.contains(t))));
+    let menus = ["Ignore", "Paste", "Is this right?"].map(shown);
+    let doc = app.session.active().unwrap();
+    let (tab, name, at) = (doc.wb.active().unwrap().name.clone(), doc.display_title(), doc.selection.active.a1());
+    let focus = h.ctx.memory(|m| m.focused());
+    format!(
+        "fields {fields:?}\nopen cell {open:?}, Name Box {:?}, menus and cards {menus:?}\nkeyboard {focus:?}, tab {tab}, file {name}, at {at}, B3 {:?}, B4 {:?}",
+        app.name_box,
+        cell(h, "B3"),
+        cell(h, "B4")
+    )
+}
+
+/// Whatever she is doing goes on after a press on the bar as if there had been none.
+#[test]
+fn a_press_on_the_bar_changes_nothing_else() {
+    let mut wrong = vec![];
+    for what in DOING {
+        for press_on in ["Close", "the words", "the words, right button"] {
+            let (mut without, mut with) = (doing(what), None);
+            for h in [&mut without, with.insert(doing(what))] {
+                h.run_steps(1);
+            }
+            let with = with.as_mut().unwrap();
+            let bar = spot(with, "arrived").expect("the bar");
+            let at = if press_on == "Close" { spot(with, "arrived:close").unwrap().center() } else { bar.left_center() + vec2(40.0, 0.0) };
+            assert_eq!(with.ctx.layer_id_at(at), Some(starbase_design::ui::message_bar::notice_layer()), "{what}: control, the bar is on top there");
+            assert_eq!(all_of_it(&without), all_of_it(with), "{what}: control, the same before the press");
+            let button = if press_on.ends_with("right button") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+            for pressed in [true, false] {
+                with.input_mut().events.push(Event::PointerMoved(at));
+                with.input_mut().events.push(Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
+                with.step();
+                without.step();
+            }
+            assert_eq!(waiting(with), (press_on != "Close") as u64, "{what}: control, {press_on} was pressed");
+            for then in ["", "zz", "Enter"] {
+                for h in [&mut without, &mut *with] {
+                    match then {
+                        "Enter" => press(h, Key::Enter),
+                        t => type_text(h, t),
+                    }
+                    h.run_steps(4);
+                }
+                let (a, b) = (all_of_it(&without), all_of_it(with));
+                if a != b {
+                    wrong.push(format!("== {what}, {press_on}, then {then:?}\n-- without\n{a}\n-- with\n{b}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn close_while_a_note_is_written_leaves_the_keyboard_in_the_note() {
+    let mut h = doing("a note");
+    close(&mut h);
+    h.run_steps(3);
+    type_text(&mut h, "cd");
+    press(&mut h, Key::Enter);
+    type_text(&mut h, "ef");
+    h.run_steps(2);
+    let note: Vec<_> =
+        h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).map(|n| n.accesskit_node().value().unwrap_or_default().to_string()).collect();
+    assert!(note.contains(&"abcd\nef".to_string()), "{note:?}");
+    assert_eq!((cell(&h, "B3").as_str(), h.state().app.editor.is_none(), waiting(&h)), ("kept", true, 0));
+    // A press beside both still saves it, as before.
+    click(&mut h, egui::pos2(900.0, 500.0));
+    h.run_steps(2);
+    let saved = h.state().app.session.active().unwrap().wb.active().unwrap().comments.get(&CellRef::parse("B3").unwrap()).map(|n| n.text.clone());
+    assert_eq!(saved.as_deref(), Some("abcd\nef"));
 }
 
 // ---- the boxes that stay ----
