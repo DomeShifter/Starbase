@@ -151,6 +151,8 @@ struct WebShell {
     panels: crate::panels::SidePanels,
     find: crate::findreplace::FindReplace,
     messages: crate::messages::Messages,
+    /// What arrived by itself, in a bar that takes no keys (arrived.rs).
+    arrived: crate::arrived::Bar,
     link: crate::linkcard::LinkCard,
     autolink: crate::autolink::AutoLink,
     dates: crate::datepicker::DatePicker,
@@ -197,6 +199,7 @@ impl WebShell {
             panels: Default::default(),
             find: Default::default(),
             messages: Default::default(),
+            arrived: Default::default(),
             link: Default::default(),
             autolink: Default::default(),
             dates: Default::default(),
@@ -457,6 +460,7 @@ impl eframe::App for WebShell {
             let ctx = ui.ctx().clone();
             self.files.history_ui(&mut self.app, ui);
             self.messages.ui(&mut self.app, &ctx);
+            self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
             hand_out_copy(&ctx, false);
@@ -533,6 +537,7 @@ impl eframe::App for WebShell {
         self.edit_menu.ui(&mut self.app, &ctx);
         crate::textmenu::after(&self.app, &ctx);
         crate::pasteprompt::ui(&ctx);
+        self.arrived.ui(&mut self.app, &ctx, None);
         crate::house::style_tooltips(&ctx);
         note_copies(ui.ctx());
         hand_out_copy(ui.ctx(), self.app.session.clipboard.as_ref().is_some_and(|c| c.cut));
