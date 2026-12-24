@@ -133,7 +133,7 @@ fn s578_a_jobs_words_and_what_it_refused_can_be_copied() {
         detail: Some("One could not be moved".into()),
         rows: vec![JobRow { label: "Big to Games".into(), status: "Waiting to move".into(), action: Some("Cancel".into()) }],
         refused: vec![("notes.txt".into(), "It is open elsewhere".into())],
-        state: JobState::Done,
+        state: JobState::Finished,
         warn: true,
         action: None,
         progress: None,
