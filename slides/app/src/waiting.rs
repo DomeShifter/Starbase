@@ -33,14 +33,19 @@ pub fn works_without(id: &str) -> bool {
     )
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+fn from_keyboard(e: &Event) -> bool {
+    matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut | Event::Ime(_))
+}
+
 /// The slides, or what stands there while the file isn't. The window above them is drawn first, so
 /// its own boxes and shortcuts have had their keys.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
 pub fn page(app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, look: &Look) {
     let Some((drive, none)) = drive.and_then(|d| d.no_file().map(|n| (d, n))) else { return app.ui(ui) };
     let typed = ui.input_mut(|i| {
-        let typed = i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_)));
-        i.events.retain(|e| !matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_)));
+        let typed = i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::PasteImage(_)));
+        i.events.retain(|e| !from_keyboard(e));
         typed
     });
     if typed && !starbase_design::typing::is_typing(ui.ctx()) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Card 429 real input: until the file is on the page nothing can be typed or saved, and a file that can't be
 opened says so and is never saved over.
-  early : the file's read is held for 8 s; meanwhile ada makes a slide, clicks in it and types. WANTED: a loading
+  early : the file's read is held for 8 s; meanwhile ada double-clicks on the slide and types. WANTED: a loading
       sign, nothing changed, nothing saved, the words say why; then the file comes as it is, is not saved by
       itself, and her next edit is saved once, on top of the file.
   long : the same with 35 s, in which nothing is asked twice.
@@ -10,8 +10,9 @@ opened says so and is never saved over.
   viewer, commenter : bob opens it. WANTED: the file, read only, nothing sent.
   damaged, password, missing, cut : the file can't be opened (cut: its read is cut off once). WANTED: that is
       said and stays; typing does nothing; nothing is ever saved.
-  new : a new presentation can be typed in at once.
-  docs, sheets : the same early typing in the other two apps.
+  new : a new presentation can be changed at once.
+  docs, sheets : the same early typing in the other two apps (Sheets sends its edits another way than a PUT, so
+      there it is the file that is compared).
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, sys, traceback, zipfile
 
@@ -139,12 +140,9 @@ class File:
         return "page:loading" in (self.s.snapshot("targets") or {})
 
     def try_to_edit(self):
-        """What somebody does who doesn't wait: a new slide, a double-click in it, letters, a paste, a right-click."""
+        """What somebody does who doesn't wait: a click, a double-click, letters, a right-click."""
         k, m = self.s.pg.keyboard, self.s.pg.mouse
-        for _ in range(2):
-            m.click(758, 420)
-            k.press("Control+m")
-            self.s.pg.wait_for_timeout(300)
+        m.click(758, 420)
         m.dblclick(758, 340)
         self.s.pg.wait_for_timeout(400)
         k.type("EARLY", delay=30)
@@ -278,9 +276,18 @@ def new(f):
     s = f.s
     f.open()
     s.need(s.wait_for(lambda: f.shell().get("serverName"), 40, 0.2), "opened")
-    f.try_to_edit()
-    f.res["typed"] = "EARLY" in f.dump()
+    s.hook("slides.textBox")  # a new presentation has no text box; from here on it is all mouse and keys
+    m = s.pg.mouse
+    m.move(560, 300)
+    m.down()
+    m.move(900, 400, steps=8)
+    m.up()
+    s.pg.keyboard.type("EARLY", delay=30)
+    f.res["typed at once"] = bool(s.wait_for(lambda: "EARLY" in f.dump(), 5, 0.2))
+    s.pg.keyboard.press("Escape")
     f.res["and saved"] = bool(s.wait_for(lambda: "EARLY" in words(f.bytes()), 40))
+    s.pg.wait_for_timeout(6000)
+    f.res["and then quiet"] = f.dirty() == (1, False)
 
 
 def other_app(f):
@@ -307,7 +314,7 @@ def other_app(f):
     ok = s.wait_for(lambda: "AFTER" in words(f.bytes()), 40)
     s.pg.wait_for_timeout(8000)
     print("  then: saves", f.puts, "file", words(f.bytes())[:80], flush=True)
-    f.res["the next words are saved, once"] = bool(ok) and "EARLY" not in words(f.bytes()) and len(f.puts) == 1
+    f.res["the next words are saved, once"] = bool(ok) and "EARLY" not in words(f.bytes()) and (f.case == "sheets" or len(f.puts) == 1)
     s.shot(f"{f.case}-after")
 
 

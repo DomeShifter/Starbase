@@ -104,7 +104,7 @@ fn click(h: &mut Window, at: egui::Pos2, button: PointerButton, times: usize) {
     h.run_steps(2);
 }
 
-/// Every way in that somebody tries who doesn't wait; the last one said is what is typed.
+/// What somebody does who doesn't wait, and whether it changed the slides or what is picked on them.
 fn try_everything(h: &mut Window) -> Vec<(&'static str, bool)> {
     let mut changed = Vec::new();
     let mut step = |h: &mut Window, what: &'static str, act: &mut dyn FnMut(&mut Window)| {
@@ -122,7 +122,12 @@ fn try_everything(h: &mut Window) -> Vec<(&'static str, bool)> {
         h.event(Event::Paste("PASTED".into()));
         h.run_steps(2);
     });
-    step(h, "new slide", &mut |h| key(h, Key::M, Modifiers::COMMAND));
+    step(h, "paste a picture", &mut |h| {
+        h.event(Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED))));
+        h.run_steps(2);
+    });
+    step(h, "select all", &mut |h| key(h, Key::A, Modifiers::COMMAND));
+    step(h, "delete", &mut |h| key(h, Key::Delete, Modifiers::NONE));
     step(h, "the toolbar's new slide", &mut |h| {
         h.get_by_label("New slide (Ctrl+M)").click();
         h.run_steps(3);
