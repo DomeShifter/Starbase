@@ -23,6 +23,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderMap, HeaderValue, Method, Response, header};
 use axum::middleware::Next;
+use percent_encoding::{percent_decode, percent_decode_str};
 
 /// Settings read once from the environment.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -156,8 +157,48 @@ fn request_host(headers: &HeaderMap, uri: &axum::http::Uri) -> Option<String> {
     header_str(headers, "host").map(str::to_string).or_else(|| uri.authority().map(|a| a.as_str().to_string())).map(|h| h.trim().to_lowercase())
 }
 
+/// Card 515: addresses are read in one way. Whether `path` is written as the apps write it, when
+/// it names the server's own requests (`/api/…`, `/healthz`) under any spelling: no empty part, no
+/// `.` or `..`, and no letter, digit, `-`, `.` or `_` written as a code. A code for anything else
+/// (a space, `%2F` in a name) stays part of the name it is in, and a closing slash is read as before.
+fn read_one_way(path: &str) -> bool {
+    let decoded = percent_decode_str(path).decode_utf8_lossy();
+    // Its first word as the routes take it, and once `.` and `..` are worked out.
+    let first = decoded.split('/').find(|w| !w.is_empty());
+    let mut words = vec![];
+    for w in decoded.split('/') {
+        match w {
+            "" | "." => {}
+            ".." => {
+                words.pop();
+            }
+            w => words.push(w),
+        }
+    }
+    let names = |word: &str| first == Some(word) || words.first() == Some(&word);
+    if names("healthz") {
+        return path.split('/').nth(1) == Some("healthz");
+    }
+    if !names("api") {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix("/api/") else { return false };
+    rest.is_empty() || rest.strip_suffix('/').unwrap_or(rest).split('/').all(|part| !matches!(part, "" | "." | "..") && !needless_code(part))
+}
+
+/// Whether a letter, digit, `-`, `.` or `_` in `part` is written as a code (`%61`).
+fn needless_code(part: &str) -> bool {
+    part.as_bytes().windows(3).any(|w| {
+        let mut read = percent_decode(w);
+        w[0] == b'%' && matches!((read.next(), read.next()), (Some(b), None) if b.is_ascii_alphanumeric() || b"-._".contains(&b))
+    })
+}
+
 /// Checks one request; `Err((status, message))` refuses it.
 pub fn check(method: &Method, uri: &axum::http::Uri, headers: &HeaderMap, peer: Option<IpAddr>, cfg: &Config) -> Result<(), (u16, &'static str)> {
+    if !read_one_way(uri.path()) {
+        return Err((400, "This address is not written the way Starbase reads it."));
+    }
     let host = request_host(headers, uri);
     if cfg.checks_hosts() && uri.path() != "/healthz" {
         let name = host.as_deref().map(host_name).unwrap_or_default();

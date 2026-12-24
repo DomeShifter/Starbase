@@ -154,6 +154,20 @@ fn a_new_comment_lands_on_the_servers_text_with_the_servers_author() {
     assert_eq!(merge(&out, &again, &me()).unwrap(), None, "the same comment again is not new");
 }
 
+/// A commenter's comment on the words just before a field: its end goes to the next letter, so into the field.
+/// Docs reads the very file this gives (stardocs/app/src/field_comments_tests.rs) and must not let the comment grow.
+#[test]
+fn a_comment_that_ends_before_a_field_as_docs_reads_it() {
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let code = r#"<w:r><w:instrText xml:space="preserve"> REF a </w:instrText></w:r>"#;
+    let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let field = format!("{}{code}{}{}{}{}", mark("begin"), mark("separate"), run("Smith 2020"), mark("end"), run(" there"));
+    let s = server(&format!("<w:p>{}{field}</w:p>", run("see ")), &[]);
+    let (start, end) = (r#"<w:commentRangeStart w:id="5"/>"#, r#"<w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r>"#);
+    let u = sent(&format!("<w:p>{start}{}{end}{field}</w:p>", run("see ")), &comment(5, "x", "Nice", "10000001"), "", &[]);
+    assert_eq!(part(&merged(&s, &u), "word/document.xml"), include_str!("testdata/comment-before-a-field.xml").trim_end());
+}
+
 #[test]
 fn comment_marks_at_a_paragraphs_end_and_in_an_empty_paragraph() {
     let s = server(r#"<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>Two</w:t></w:r></w:p>"#, &[]);

@@ -166,11 +166,14 @@ async fn a_folder_rename_is_whole_or_refused() {
 #[tokio::test]
 async fn a_folder_move_is_whole_or_refused() {
     let w = world().await;
-    all_or_nothing(&w, &["folders.json", "index.json"], &["index.json", "folders.json"], async |n| {
-        let to = ["ann/A", "ann/B"][n % 2];
+    let plan = async |_: usize| {
+        let to = if w.at().0 == "ann/A/Trip" { "ann/B" } else { "ann/A" };
         (format!("/api/folders/move?path={}&to={}", enc(&w.at().0), enc(to)), format!("{to}/Trip"))
-    })
-    .await;
+    };
+    all_or_nothing(&w, &["folders.json", "index.json"], &["index.json", "folders.json"], &plan).await;
+    // Every look reads the disk: the ids the move starts from are what the failed read gave.
+    let _unkept = crate::failed_read_drive_tests::Unkept::new(&w);
+    all_or_nothing(&w, &["folders.json", "index.json"], &[], &plan).await;
 }
 
 #[tokio::test]
@@ -240,6 +243,41 @@ async fn putting_back_from_the_bin_is_whole_or_refused() {
     })
     .await;
     assert_eq!(std::fs::read(full("ann/Trip/a.csv.xmp")).unwrap(), b"edits");
+    // Two at once: one whose save failed keeps its Bin record when the next one is saved.
+    let bin = async |name: String| {
+        let r = send(&w.app, &w.ip, "POST", &format!("/api/files?name={name}&as_is=1&folder=ann"), &w.ann, &[], b"b\n".to_vec()).await;
+        ok(&w.call("DELETE", &format!("/api/files/{}", r.json["id"].as_str().unwrap()), &w.ann).await, "to the Bin");
+        name
+    };
+    for k in 0..4 {
+        bin(format!("stays{k}.csv")).await;
+    }
+    let mut only_second = 0;
+    for n in 0.. {
+        assert!(n < 60, "more than 60 reads of bin.json");
+        let names = [bin(format!("x{n}.csv")).await, bin(format!("y{n}.csv")).await];
+        let before = w.record("bin.json");
+        // A look that failed earlier: the next save reads the file first, and that read can fail.
+        w.arm("bin.json", 0);
+        w.call("GET", "/api/bin", &w.ann).await;
+        assert!(w.fired("bin.json"), "set-up");
+        w.arm("bin.json", n);
+        let got = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "restore", "names": names})).await;
+        let fired = w.fired("bin.json");
+        let after = w.record("bin.json");
+        let done = [0, 1].map(|k| got.status < 300 && got.json["results"][k]["ok"] == true);
+        for (name, done) in names.iter().zip(done) {
+            let key = format!("ann/{name}");
+            assert!(before.contains_key(&key), "set-up: {before:?}");
+            assert_eq!(after.get(&key), before.get(&key).filter(|_| !done), "read {n}: {name} back: {done}, {}", got.json);
+            assert_eq!(full(&key).is_file(), done, "read {n}: {name}");
+        }
+        only_second += usize::from(done == [false, true]);
+        if !fired {
+            assert!(done == [true, true] && only_second > 0, "{}", got.json);
+            break;
+        }
+    }
 }
 
 /// A move of many files runs as a job after the answer: it ends, and no file loses its id.
