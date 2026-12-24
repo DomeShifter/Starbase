@@ -2586,3 +2586,19 @@ fn card_567_normal_text_is_12_in_new_documents_only() {
     assert_eq!(font_size(&mut h), json!(12.0));
     assert_eq!(heads(&h.state().app.session.doc), new_heads, "Reset styles gives the new heading sizes");
 }
+
+/// Card 574: File › Settings opens the shared Settings window over the document.
+#[test]
+fn s574_file_settings_opens_over_the_document() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "unsaved words");
+    let caret = h.state().app.session.sel.clone();
+    click(&mut h, "File");
+    click(&mut h, "Settings");
+    assert!(h.query_by_label("Close settings").is_some(), "the window is over the document");
+    click(&mut h, "Close settings");
+    assert!(h.query_by_label("Close settings").is_none());
+    assert_eq!(h.state().app.session.sel, caret, "the caret is where it was");
+    type_text(&mut h, "!");
+    assert!(body_text(&mut h).contains("unsaved words!"), "typing goes on at the caret");
+}
