@@ -856,13 +856,22 @@ impl Home {
                 if !loaded {
                     starbase_design::ui::loading_line(ui, crate::theme::look());
                 }
+                let same = starbase_design::people::SameNames::of_people(list.iter().map(|(n, u, _)| (n.as_str(), u.as_str())));
                 for (n, u, r) in &list {
                     ui.horizontal(|ui| {
-                        let shown = if n.is_empty() { u } else { n };
-                        let l = ui.label(RichText::new(shown).size(house::BODY).color(theme::text()));
-                        house::target(ui.ctx(), &format!("drive:members:row:{u}"), l.rect);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(r).size(house::NOTE).color(theme::text_dim()));
+                            let room = ui.available_width();
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let who = starbase_design::ui::PersonName {
+                                    name: n,
+                                    username: u,
+                                    tag: same.username_shown(n, u, ""),
+                                    ..Default::default()
+                                };
+                                let l = starbase_design::ui::person_name(ui, crate::theme::look(), who, room);
+                                house::target(ui.ctx(), &format!("drive:members:row:{u}"), l.rect);
+                            });
                         });
                     });
                 }

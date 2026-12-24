@@ -1060,3 +1060,16 @@ fn a_long_picture_name_is_cut_before_the_buttons_and_its_tip_has_all_of_it() {
         assert_eq!(h.get_all_by_label(&long).count(), 2, "the tip has the full name");
     }
 }
+
+/// Card 578: what went wrong in the editor can be marked and copied; no other key gets past the editor.
+#[test]
+fn s578_the_editors_error_can_be_copied() {
+    use crate::home::pointer_tests::{mark, press_copy};
+    const WORDS: &str = "The server said 500";
+    let mut h = harness(reply(true, &[]));
+    h.state_mut().ed.error = Some(WORDS.into());
+    h.run_steps(3);
+    assert_eq!(press_copy(&mut h, egui::Key::C), None);
+    mark(&mut h, WORDS);
+    assert_eq!(press_copy(&mut h, egui::Key::C).as_deref(), Some(WORDS));
+}

@@ -9,7 +9,7 @@ use super::pointer_check::{over, pointer_check};
 use super::{Look, arrow_over_words, copyable};
 
 fn show(mut ui: impl FnMut(&mut Ui) + 'static) -> Harness<'static> {
-    let mut h = Harness::builder().with_size(vec2(700.0, 500.0)).build_ui(move |u| {
+    let mut h = Harness::builder().with_size(vec2(700.0, 500.0)).with_step_dt(1.0 / 60.0).build_ui(move |u| {
         arrow_over_words(u.ctx());
         ui(u);
     });

@@ -375,3 +375,32 @@ fn settings_people_always_shows_the_username_behind_a_unique_name() {
     h.run();
     assert!(h.query_by_label("Clara").is_some() && h.query_by_label("(clara)").is_some(), "one Clara, and the username is still there");
 }
+
+/// Card 578: a person's name and the username behind it can be copied wherever people are listed.
+#[test]
+fn s578_a_name_and_its_username_can_be_copied() {
+    use super::pointer_check::over;
+    let mut h = window(vec![james(), person("ann1", "Ann", Some(Role::Viewer)), person("ann2", "Ann", Some(Role::Viewer))], vec![], "", 1200.0, &Look::LIGHT);
+    for words in ["James (you)", "Ann", "(ann1)", "(ann2)"] {
+        assert_eq!(over(&mut h, words), egui::CursorIcon::Text, "{words}");
+    }
+}
+
+/// Clicking a match adds the person, on the name too; dragging over the name marks it and adds nobody.
+#[test]
+fn s578_a_click_on_a_matchs_name_adds_and_a_drag_marks_it() {
+    let role = |h: &H| h.state().0.shown_role("zed");
+    let mut h = window(vec![james()], vec![person("zed", "Zoe Drayton", None)], "zoe", 1200.0, &Look::LIGHT);
+    let name = painted(&h, "Zoe Drayton");
+    h.event(Event::PointerMoved(name.left_center() + vec2(1.0, 0.0)));
+    h.event(Event::PointerButton { pos: name.left_center() + vec2(1.0, 0.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.event(Event::PointerMoved(name.right_center()));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: name.right_center(), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(words_selected(&h.ctx), "the name is marked");
+    assert_eq!(role(&h), None, "a drag adds nobody");
+    click(&mut h, name.center());
+    assert!(role(&h).is_some(), "a click on the name adds");
+}

@@ -410,8 +410,9 @@ impl ShareDialog {
                 ui.add_space(space::S);
                 let add = ui.add_enabled(can, secondary_button(look, "Add"));
                 ui.add_enabled(false, chip(look, "No access", false));
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| draw_name(ui, look, named(p, same, &self.search), None));
-                (add.rect, add.clicked() || av.clicked() || hit.clicked())
+                // The name lies on top of the row and can be marked with a drag: a click on it still adds.
+                let name = ui.with_layout(Layout::left_to_right(Align::Center), |ui| draw_name(ui, look, named(p, same, &self.search), None)).inner;
+                (add.rect, add.clicked() || av.clicked() || name.clicked() || hit.clicked())
             })
             .inner
         });
@@ -569,25 +570,27 @@ impl ShareDialog {
 
 /// The name in the room its row leaves, with its mark ("New", "Was Can view", "Will be removed": in
 /// the accent, or in the colour given) behind it, or under it when the window is too narrow for both.
-fn draw_name(ui: &mut Ui, look: &Look, who: PersonName<'_>, mark: Option<(String, Option<Color32>)>) {
+fn draw_name(ui: &mut Ui, look: &Look, who: PersonName<'_>, mark: Option<(String, Option<Color32>)>) -> Response {
     let room = ui.available_width();
     let Some((words, ink)) = mark else {
-        person_name(ui, look, who, room);
-        return;
+        return person_name(ui, look, who, room);
     };
     let font = crate::ui::ui_font(ui.style(), text::NOTE);
     let chip_w = ui.painter().layout_no_wrap(words.clone(), font, look.text).size().x + 2.0 * ui.spacing().button_padding.x;
     let button = ink.map_or_else(|| chip(look, &words, true), |c| crate::ui::tone_chip(&words, c));
     let left = room - chip_w - ui.spacing().item_spacing.x;
     if left >= NAME_MIN {
-        person_name(ui, look, who, left);
+        let name = person_name(ui, look, who, left);
         ui.add_enabled(false, button);
+        name
     } else {
         let line = ui.fonts_mut(|f| f.row_height(&crate::ui::ui_font(ui.style(), text::BODY)));
         ui.allocate_ui_with_layout(vec2(room, line + 2.0 + CHIP_H), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            person_name(ui, look, who, room);
+            let name = person_name(ui, look, who, room);
             ui.add_enabled(false, button);
-        });
+            name
+        })
+        .inner
     }
 }

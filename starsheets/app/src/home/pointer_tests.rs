@@ -102,7 +102,7 @@ fn copied<S>(h: &Harness<'_, S>) -> Option<String> {
 }
 
 /// Ctrl+C (or X), as the browser sends it: the key and its clipboard event in one frame. What it copied.
-fn press_copy<S>(h: &mut Harness<'_, S>, key: egui::Key) -> Option<String> {
+pub(super) fn press_copy<S>(h: &mut Harness<'_, S>, key: egui::Key) -> Option<String> {
     let event = if key == egui::Key::X { egui::Event::Cut } else { egui::Event::Copy };
     h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
     h.event(event);
@@ -110,15 +110,31 @@ fn press_copy<S>(h: &mut Harness<'_, S>, key: egui::Key) -> Option<String> {
     copied(h)
 }
 
-fn click<S>(h: &mut Harness<'_, S>, at: egui::Pos2, times: usize) {
+fn press_at<S>(h: &mut Harness<'_, S>, pos: egui::Pos2, pressed: bool) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    h.step();
+}
+
+pub(super) fn click<S>(h: &mut Harness<'_, S>, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     h.step();
-    for _ in 0..times {
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.step();
-        }
+    press_at(h, at, true);
+    press_at(h, at, false);
+}
+
+/// Marks the whole of `words` with a drag, as a person does.
+pub(super) fn mark<S>(h: &mut Harness<'_, S>, words: &str) {
+    let r = h.get_by_label(words).rect();
+    let (from, to) = (r.left_center() + vec2(1.0, 0.0), r.right_center() - vec2(1.0, 0.0));
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    press_at(h, from, true);
+    for x in [0.3, 0.7, 1.0] {
+        h.event(egui::Event::PointerMoved(from.lerp(to, x)));
+        h.step();
     }
+    press_at(h, to, false);
 }
 
 fn middle<S>(h: &Harness<'_, S>, words: &str) -> egui::Pos2 {
@@ -138,7 +154,7 @@ fn s578_ctrl_c_copies_marked_words_and_otherwise_the_files() {
     let at = middle(&d.h, WORDS);
     for key in [egui::Key::C, egui::Key::X] {
         d.home_mut().clipboard = None;
-        click(&mut d.h, at, 3);
+        mark(&mut d.h, WORDS);
         d.home_mut().selected = vec![file.clone()];
         assert_eq!(press_copy(&mut d.h, key).as_deref(), Some(WORDS), "{key:?}: the marked words are copied");
         assert!(d.home().clipboard.is_none(), "{key:?}: the file behind them is not");
@@ -150,7 +166,7 @@ fn s578_ctrl_c_copies_marked_words_and_otherwise_the_files() {
     assert_eq!(press_copy(&mut d.h, egui::Key::C), None);
     assert_eq!(d.home().clipboard, Some((vec![file.clone()], false)), "nothing marked: the file is copied");
     d.home_mut().clipboard = None;
-    click(&mut d.h, at, 1);
+    click(&mut d.h, at);
     d.home_mut().selected = vec![file.clone()];
     press_copy(&mut d.h, egui::Key::C);
     assert_eq!(d.home().clipboard, Some((vec![file], false)), "a click on words marks nothing: the file is copied");
@@ -163,9 +179,8 @@ fn s578_ctrl_c_in_a_text_box_copies_its_text_and_no_file() {
     d.home_mut().selected = vec![Item::File("a1".into())];
     d.h.event(egui::Event::Key { key: egui::Key::Slash, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
     d.frames(2);
-    let search =
-        d.h.query_all(By::new().role(egui::accesskit::Role::TextInput)).next().expect("Drive's search box").rect().center();
-    click(&mut d.h, search, 1);
+    let search = d.h.query_all(By::new().role(egui::accesskit::Role::TextInput)).next().expect("Drive's search box").rect().center();
+    click(&mut d.h, search);
     d.type_text("zebra");
     d.frames(2);
     d.home_mut().selected = vec![Item::File("a1".into())];
@@ -229,8 +244,7 @@ fn s578_a_sheets_message_can_be_copied() {
     assert_eq!(over(&mut h, WORDS), CursorIcon::Text);
     assert_eq!(over(&mut h, "Couldn't open"), CursorIcon::Default);
     assert_eq!(over(&mut h, "Close"), CursorIcon::Default);
-    let at = middle(&h, WORDS);
-    click(&mut h, at, 3);
+    mark(&mut h, WORDS);
     assert_eq!(press_copy(&mut h, egui::Key::C).as_deref(), Some(WORDS));
 }
 
