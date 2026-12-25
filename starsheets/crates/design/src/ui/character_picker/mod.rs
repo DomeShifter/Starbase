@@ -217,6 +217,11 @@ impl Picker {
         &self.query
     }
 
+    /// What the bar says when there is no place for the character.
+    pub fn refusal(&self) -> Option<&'static str> {
+        None
+    }
+
     pub fn marked(&self, library: &'static Library) -> Option<&'static str> {
         self.mark.and_then(|m| self.entry(library, m.item)).map(|e| e.text)
     }

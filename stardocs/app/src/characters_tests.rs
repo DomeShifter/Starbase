@@ -2,7 +2,8 @@
 //! keyboard is, and that a character goes in where one types, as plain text and as one Undo step.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, accesskit::Role, vec2};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::json;
 use starbase_design::ui::character_picker::{covers, special_characters};
 use wordcraft_doc::StoryRef;
@@ -391,4 +392,280 @@ fn every_offered_character_is_in_the_fonts_docs_brings() {
     assert_eq!(db.add_document_fonts(vec![(crate::bundled_fonts::SYMBOLS_BYTES.to_vec(), crate::bundled_fonts::SYMBOLS.1.into())]), 1);
     assert_eq!(missing(), Vec::<char>::new());
     assert!(!crate::bundled_fonts::font_menu(&[crate::bundled_fonts::SYMBOLS.1.to_string()], false).iter().any(|f| f == "Starbase Symbols"));
+}
+
+/// What the text box named `label` holds.
+fn boxed(h: &H, label: &str) -> String {
+    h.get(By::new().role(Role::TextInput).label(label)).value().unwrap_or_default()
+}
+
+fn many(h: &H, label: &str) -> String {
+    h.get(By::new().role(Role::MultilineTextInput).label(label)).value().unwrap_or_default()
+}
+
+/// "one two three" with "two" selected, the panel open beside it and the keyboard back in the page.
+fn with_two_selected() -> H {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one two three");
+    open(&mut h);
+    run(&mut h, "select.text", json!({ "text": "two" }));
+    h.state_mut().app.canvas.want_focus = true;
+    steps(&mut h, 2);
+    let Win { app, shell, .. } = h.state();
+    assert!(app.canvas.focused && shell.characters.picker.is_open() && !shell.characters.picker.has_keyboard());
+    h
+}
+
+fn untouched(h: &mut H, what: &str) {
+    assert_eq!(body_text(h).trim_end(), "one two three", "{what}: the document is as it was");
+}
+
+/// Picks `t` by its name with Enter: the search box is clicked first.
+fn enter_pick(h: &mut H, name: &str) {
+    let r = h.state().shell.characters.picker.rect().unwrap();
+    click_at(h, r.min + vec2(200.0, 66.0));
+    keys(h, Modifiers::COMMAND, Key::A);
+    type_text(h, name);
+    keys(h, Modifiers::NONE, Key::Enter);
+}
+
+fn click_at(h: &mut H, at: Pos2) {
+    for pressed in [true, false] {
+        frame(
+            h,
+            vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }],
+        );
+    }
+    steps(h, 2);
+}
+
+/// One character by a click with letters in the same frame, one by its name and Enter, and the
+/// keyboard stays in the box.
+fn picks_go_into(h: &mut H, what: &str, read: &dyn Fn(&H) -> String) {
+    let release = press_on(h, "±");
+    frame(h, vec![release, text("x")]);
+    steps(h, 2);
+    type_text(h, "y");
+    assert_eq!(read(h), "note±xy", "{what}: a click");
+    untouched(h, what);
+    assert!(h.state().shell.characters.picker.is_open(), "{what}: it stays for the next one");
+    enter_pick(h, "degree");
+    type_text(h, "z");
+    assert_eq!(read(h), "note±xy°z", "{what}: Enter");
+    untouched(h, what);
+}
+
+#[test]
+fn in_a_comment_the_character_goes_into_the_comment() {
+    let mut h = with_two_selected();
+    run(&mut h, "review.newComment", json!({ "text": "" }));
+    steps(&mut h, 3);
+    type_text(&mut h, "note");
+    picks_go_into(&mut h, "a comment", &|h| many(h, "Add a comment"));
+    let doc = &h.state().app.session.doc;
+    let c = doc.comments.values().next().expect("the comment is still there");
+    assert_eq!(doc.plain_text(StoryRef::Part(c.part)).trim_end(), "note±xy°z", "and it is written");
+}
+
+#[test]
+fn opened_from_the_menu_while_a_comment_is_typed_it_goes_into_the_comment() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one two three");
+    run(&mut h, "select.text", json!({ "text": "two" }));
+    run(&mut h, "review.newComment", json!({ "text": "" }));
+    steps(&mut h, 3);
+    type_text(&mut h, "note");
+    open(&mut h);
+    type_text(&mut h, "degree");
+    keys(&mut h, Modifiers::SHIFT, Key::Enter);
+    assert!(h.state().shell.characters.picker.has_keyboard(), "Shift+Enter: the search box has the keyboard again");
+    type_text(&mut h, "tick");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    type_text(&mut h, "z");
+    assert_eq!(many(&h, "Add a comment"), "note°✓z");
+    untouched(&mut h, "a comment");
+    // And from the search of the menus.
+    keys(&mut h, Modifiers::ALT, Key::Slash);
+    steps(&mut h, 2);
+    type_text(&mut h, "special char");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    steps(&mut h, 3);
+    assert!(h.state().shell.characters.picker.is_open());
+    pick(&mut h, "±");
+    assert_eq!(many(&h, "Add a comment"), "note°✓z±");
+    untouched(&mut h, "a comment, from Alt+/");
+}
+
+#[test]
+fn in_a_reply_the_character_goes_into_the_reply() {
+    let mut h = with_two_selected();
+    run(&mut h, "review.newComment", json!({ "text": "first" }));
+    run(&mut h, "view.commentsPane", json!({ "value": true }));
+    steps(&mut h, 4);
+    let at = h.get(By::new().role(Role::MultilineTextInput).label("Reply")).rect().center();
+    click_at(&mut h, at);
+    type_text(&mut h, "note");
+    picks_go_into(&mut h, "a reply", &|h| many(h, "Reply"));
+}
+
+#[test]
+fn in_find_the_character_goes_into_the_search() {
+    let mut h = with_two_selected();
+    keys(&mut h, Modifiers::COMMAND, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "two");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    let read = |h: &H| {
+        let id = h.ctx.memory(|m| m.focused()).expect("a box has the keyboard");
+        assert!(egui::TextEdit::load_state(&h.ctx, id).is_some());
+        h.get_all(By::new().role(Role::TextInput)).filter_map(|n| n.value()).find(|v| v.starts_with("two")).unwrap_or_default()
+    };
+    let release = press_on(&mut h, "±");
+    frame(&mut h, vec![release, text("x")]);
+    steps(&mut h, 2);
+    type_text(&mut h, "y");
+    assert_eq!(read(&h), "two±xy");
+    untouched(&mut h, "Find");
+    enter_pick(&mut h, "degree");
+    type_text(&mut h, "z");
+    assert_eq!(read(&h), "two±xy°z");
+    untouched(&mut h, "Find");
+}
+
+#[test]
+fn in_find_and_replace_the_character_goes_into_the_box_with_the_keyboard() {
+    for label in ["Find what:", "Replace with:"] {
+        let mut h = with_two_selected();
+        run(&mut h, "ui.dialog", json!({ "name": "replace" }));
+        steps(&mut h, 3);
+        assert!(h.state().shell.characters.picker.is_open(), "the page stays usable beside this window, and so does the panel");
+        let at = h.get(By::new().role(Role::TextInput).label(label)).rect().center();
+        click_at(&mut h, at);
+        keys(&mut h, Modifiers::COMMAND, Key::A);
+        type_text(&mut h, "note");
+        picks_go_into(&mut h, label, &|h| boxed(h, label));
+    }
+}
+
+#[test]
+fn in_the_window_for_an_index_entry_it_goes_into_its_box() {
+    let mut h = with_two_selected();
+    run(&mut h, "ui.dialog", json!({ "name": "markEntry" }));
+    steps(&mut h, 3);
+    let label = "Main entry:";
+    let at = h.get(By::new().role(Role::TextInput).label(label)).rect().center();
+    click_at(&mut h, at);
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    type_text(&mut h, "note");
+    picks_go_into(&mut h, label, &|h| boxed(h, label));
+}
+
+#[test]
+fn a_window_that_blocks_the_page_closes_the_panel() {
+    let mut h = with_two_selected();
+    run(&mut h, "ui.dialog", json!({ "name": "link" }));
+    steps(&mut h, 3);
+    assert!(!h.state().shell.characters.picker.is_open());
+    untouched(&mut h, "Link");
+}
+
+#[test]
+fn undo_in_the_box_takes_the_pick_back_out_of_the_comment() {
+    let mut h = with_two_selected();
+    run(&mut h, "review.newComment", json!({ "text": "" }));
+    steps(&mut h, 3);
+    type_text(&mut h, "note");
+    open(&mut h);
+    type_text(&mut h, "degree");
+    keys(&mut h, Modifiers::SHIFT, Key::Enter);
+    assert_eq!(many(&h, "Add a comment"), "note°");
+    keys(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(many(&h, "Add a comment"), "note");
+    untouched(&mut h, "Undo");
+    assert_eq!(h.state().app.session.doc.comments.len(), 1);
+}
+
+#[test]
+fn escape_in_a_comment_is_the_comments_and_not_the_panels() {
+    let mut h = with_two_selected();
+    run(&mut h, "review.newComment", json!({ "text": "" }));
+    steps(&mut h, 3);
+    type_text(&mut h, "note");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().shell.characters.picker.is_open());
+    untouched(&mut h, "Escape");
+}
+
+/// The box one was typing in has gone and nothing was clicked since.
+#[test]
+fn with_no_place_to_put_it_the_panel_says_so() {
+    let mut h = with_two_selected();
+    run(&mut h, "ui.dialog", json!({ "name": "replace" }));
+    steps(&mut h, 3);
+    type_text(&mut h, "note");
+    h.state_mut().app.dialog = None;
+    h.state_mut().app.canvas.want_focus = false;
+    steps(&mut h, 2);
+    pick(&mut h, "±");
+    untouched(&mut h, "no place");
+    assert_eq!(h.state().shell.characters.picker.refusal(), Some("Click in the text first"));
+    // After a click in the text it goes there.
+    let (at, tall) = wordcraft_ui_egui::canvas::caret_screen(&mut h.state_mut().app).unwrap();
+    click_at(&mut h, at + vec2(1.0, tall / 2.0));
+    assert_eq!(h.state().shell.characters.picker.refusal(), None);
+    pick(&mut h, "±");
+    assert_eq!(body_text(&mut h).matches('±').count(), 1);
+}
+
+#[test]
+fn undo_in_the_box_just_opened_leaves_earlier_typing_alone() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one two three");
+    open(&mut h);
+    for _ in 0..2 {
+        keys(&mut h, Modifiers::COMMAND, Key::Z);
+    }
+    untouched(&mut h, "just opened");
+    pick(&mut h, "±");
+    open(&mut h);
+    keys(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(body_text(&mut h).trim_end(), "one two three±", "opened again");
+}
+
+/// Docs' own keys for the text (size, headings 4 to 6, checklist) are nobody's while a box is typed in.
+#[test]
+fn formatting_keys_in_a_text_box_leave_the_document_alone() {
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let alt = Modifiers::COMMAND | Modifiers::ALT;
+    let all = [
+        (shift, Key::Period),
+        (shift, Key::Comma),
+        (shift, Key::Num9),
+        (alt, Key::Num4),
+        (alt, Key::Num5),
+        (alt, Key::Num6),
+        (Modifiers::COMMAND, Key::B),
+    ];
+    let look = |h: &H| {
+        let bytes = save_bytes("t.docx", &h.state().app.session.doc).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        std::io::read_to_string(zip.by_name("word/document.xml").unwrap()).unwrap()
+    };
+    for place in ["the page", "the panel", "Find", "a comment"] {
+        let mut h = window(1400.0);
+        type_text(&mut h, "one two three");
+        run(&mut h, "select.text", json!({ "text": "two" }));
+        match place {
+            "the panel" => open(&mut h),
+            "Find" => keys(&mut h, Modifiers::COMMAND, Key::F),
+            "a comment" => run(&mut h, "review.newComment", json!({ "text": "" })),
+            _ => {}
+        }
+        steps(&mut h, 3);
+        for (m, k) in all {
+            let before = look(&h);
+            keys(&mut h, m, k);
+            assert_eq!(look(&h) != before, place == "the page", "{place}: {k:?}");
+        }
+    }
 }
