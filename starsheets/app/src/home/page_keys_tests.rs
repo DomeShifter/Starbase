@@ -125,7 +125,7 @@ fn kittest_card612_in_drive_ctrl_a_and_delete_bin_the_list_shown() {
     command(&mut d, Key::A);
     assert_eq!(d.home().selected.len(), 2, "the folder and the letter");
     press(&mut d, Key::Delete);
-    assert_eq!(binned(&s), ["api/folders?path=bob%2FJudge", "api/files/f1"]);
+    assert_eq!(binned(&s), ["api/folders?path=bob%2FJudge&id=e3a1", "api/files/f1"]);
 }
 
 #[test]

@@ -44,14 +44,17 @@ impl Home {
             rects.push((label.to_string(), egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), top..=top + 32.0)));
             clicked
         };
+        let dir = self.dir(&path);
+        self.held.menu = Some(dir.clone());
         let starred = self.folder(&path).is_some_and(|f| f.starred);
         if self.accounts && row(ui, if starred { "star_fill" } else { "star" }, if starred { "Remove star" } else { "Star" }, "", true) {
-            self.star(ui.ctx(), &[Item::Folder(path.clone())], !starred);
+            self.star(ui.ctx(), &[Item::Folder(dir.clone())], !starred);
             ui.close();
         }
-        let can_edit = all_editable([self.role_of(&Item::Folder(path.clone()))].into_iter());
+        let can_edit = all_editable([self.role_of(&Item::Folder(dir.clone()))].into_iter());
         let space = self.accounts && !path.contains('/');
         if row(ui, "edit", "Rename", "F2", can_edit && !space) {
+            self.held.tree = Some(dir);
             self.photos.ftree.renaming = Some((id.to_string(), name_of(&path).to_string(), true));
             ui.close();
         }
@@ -59,6 +62,7 @@ impl Home {
     }
 
     pub(super) fn item_menu(&mut self, ui: &mut Ui, item: &Item) {
+        self.held.menu = if let Item::Folder(d) = item { Some(d.clone()) } else { None };
         house::menu(ui, 280.0);
         let targets = if self.selected.contains(item) { self.selected.clone() } else { vec![item.clone()] };
         let single = targets.len() == 1;
@@ -128,7 +132,7 @@ impl Home {
         }
         if share_row {
             let (folder, key) = match item {
-                Item::Folder(p) => (true, p.clone()),
+                Item::Folder(p) => (true, p.to_string()),
                 Item::File(id) => (false, id.clone()),
             };
             #[cfg(target_arch = "wasm32")]
@@ -212,7 +216,7 @@ impl Home {
         if let Item::Folder(f) = item
             && row(ui, "content_paste", "Paste into folder", "Ctrl+V", self.clipboard.is_some() && single && can_edit)
         {
-            self.paste_into(ui.ctx(), f.clone());
+            self.paste_into(ui.ctx(), f.to_string());
             ui.close();
         }
         house::menu_sep(ui);
@@ -310,7 +314,7 @@ impl Home {
         for item in items {
             let (url, original) = match &item {
                 Item::File(id) => (format!("api/files/{id}"), self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default()),
-                Item::Folder(p) => (format!("api/folders?path={}", enc(p)), p.clone()),
+                Item::Folder(p) => (format!("api/folders?{}", p.query()), p.to_string()),
             };
             let mine = mine.clone();
             call_any(&self.store, &self.inbox, ctx, Method::Delete, url, None, move |r| {
@@ -398,11 +402,7 @@ impl Home {
             return self.send_to(ctx, items, folder, true);
         }
         for item in items {
-            let url = match &item {
-                Item::File(id) => format!("api/files/{id}/copy?folder={}", enc(&folder)),
-                Item::Folder(p) => format!("api/folders/copy?path={}&to={}", enc(p), enc(&folder)),
-            };
-            call(&self.store, &self.inbox, ctx, Method::Post, url, None, |_| Reply::PhotosPasted);
+            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |_| Reply::PhotosPasted);
         }
     }
 
@@ -461,13 +461,7 @@ impl Home {
             return self.move_items(ctx, items, folder);
         }
         for item in items {
-            let url = match (&item, cut) {
-                (Item::File(id), true) => format!("api/files/{id}/move?folder={}", enc(folder)),
-                (Item::File(id), false) => format!("api/files/{id}/copy?folder={}", enc(folder)),
-                (Item::Folder(p), true) => format!("api/folders/move?path={}&to={}", enc(p), enc(folder)),
-                (Item::Folder(p), false) => format!("api/folders/copy?path={}&to={}", enc(p), enc(folder)),
-            };
-            call(&self.store, &self.inbox, ctx, Method::Post, url, None, refresh_after);
+            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, refresh_after);
         }
     }
 
@@ -488,7 +482,7 @@ impl Home {
             };
             let was_path = match &item {
                 Item::File(id) => self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default(),
-                Item::Folder(p) => p.clone(),
+                Item::Folder(p) => p.to_string(),
             };
             let now_path = join(folder, &name);
             let to_label = place.clone();
@@ -506,7 +500,8 @@ impl Home {
                     )
                 }
                 Item::Folder(p) => {
-                    let url = format!("api/folders/move?path={}&to={}", enc(&p), enc(folder));
+                    let url = format!("api/folders/move?{}&to={}", p.query(), enc(folder));
+                    let p = p.to_string();
                     (
                         url,
                         Box::new(move |v: &Json| {
@@ -559,7 +554,7 @@ impl Home {
         };
         let prefix = if cut { "drive:move" } else { "drive:copy" };
         let mut flow = MoveFlow::new(&label, cut, prefix, places, &here);
-        flow.moving = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
+        flow.moving = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.to_string()) } else { None }).collect();
         // The shared flow asks "Change who owns it?" itself (card 310), naming people as Drive does.
         // Never for things in a drive: moving out of a drive goes through the drive move-out
         // warning (card 303 D8), and a drive item has no personal owner to change.
@@ -720,10 +715,7 @@ impl Home {
                 photos::Out::NewFolder => {
                     if let Some(folder) = self.photo_folder() {
                         let url = format!("api/folders?path={}&name=New%20folder", enc(&folder));
-                        call(&self.store, &self.inbox, ctx, Method::Post, url, None, |b| {
-                            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                            Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
-                        });
+                        call(&self.store, &self.inbox, ctx, Method::Post, url, None, |b| Reply::NewFolder(super::chosen_folder::Dir::made(&b)));
                     }
                 }
                 photos::Out::Paste(key) => self.photo_paste(ctx, key),
@@ -857,7 +849,7 @@ impl Home {
                     rows.push(("Owner", if f.owner == self.space { "You".into() } else { self.person(&f.owner) }));
                 }
                 let files = self.files.iter().filter(|x| under(&x.folder, p)).count();
-                let folders = self.folders.iter().filter(|x| x.path != *p && under(&x.path, p)).count();
+                let folders = self.folders.iter().filter(|x| x.path != **p && under(&x.path, p)).count();
                 let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
                 rows.push(("Contains", format!("{}, {}", plural(files, "spreadsheet"), plural(folders, "folder"))));
                 let (newest, size) = self.folder_stats(p);
@@ -921,6 +913,14 @@ impl Home {
             }
             starbase_design::ui::Confirm::Open => {}
         }
+    }
+}
+
+/// The request that copies `item` into `folder`.
+fn copy_url(item: &Item, folder: &str) -> String {
+    match item {
+        Item::File(id) => format!("api/files/{id}/copy?folder={}", enc(folder)),
+        Item::Folder(p) => format!("api/folders/copy?{}&to={}", p.query(), enc(folder)),
     }
 }
 
