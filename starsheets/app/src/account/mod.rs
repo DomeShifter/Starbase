@@ -1340,6 +1340,7 @@ impl Account {
         if let Some(req) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
             match req.as_str() {
                 "refocus" => self.refocus(ctx),
+                "about" => starbase_design::about::open(ctx),
                 "profile" => self.open(Dialog::Profile),
                 "password" => self.open(Dialog::Password),
                 "twostep" => {

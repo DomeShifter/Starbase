@@ -689,6 +689,8 @@ pub mod photo_search;
 mod tests;
 
 #[cfg(feature = "egui")]
+pub mod about;
+#[cfg(feature = "egui")]
 pub mod account;
 #[cfg(feature = "egui")]
 pub mod avatar_pic;

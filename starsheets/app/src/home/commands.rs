@@ -31,6 +31,7 @@ impl Home {
             c("sort.folders", if mixed { "Sort › Keep folders at the top" } else { "Sort › Mix folders in with files" }, ""),
             c("help.search", "Help › Search every command", "Alt+/"),
             c("help.shortcuts", "Help › Keyboard shortcuts", "Ctrl+/"),
+            c("help.about", "Help › About Starbase", ""),
         ]
     }
 
@@ -113,6 +114,7 @@ impl Home {
             }
             "help.search" => self.finder.palette.open(Mode::Search),
             "help.shortcuts" => self.finder.palette.open(Mode::Shortcuts),
+            "help.about" => starbase_design::about::open(ctx),
             _ => {}
         }
         ctx.request_repaint();

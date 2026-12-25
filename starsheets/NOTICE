@@ -8,7 +8,8 @@ Copyright (c) 2026 ArtCraft Team and the GridCraft contributors, MIT OR Apache-2
 GridCraft's code is fetched at build time (scripts/fetch-upstream.sh) and is not redistributed
 in this repository, except app/src/web.rs and app/src/prefs.rs, which are adapted from
 GridCraft's apps/gridcraft-web and say so at the top. GridCraft's own NOTICE and
-ATTRIBUTION.md list the third-party material it bundles; built Starbase Sheets sites include it.
+ATTRIBUTION.md list the third-party material it bundles; every built site has them on
+licences.html (About Starbase > Open-source licences, made by scripts/make-licences.py).
 
 Bundled assets: Roboto fonts (app/fonts, SIL Open Font License 1.1) and Material Symbols icons
 (app/icons, Apache License 2.0); see the README in each folder. The web fonts in the font

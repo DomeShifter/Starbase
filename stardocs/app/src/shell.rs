@@ -588,7 +588,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Search the menus", "tools.search", NO, "Alt+/"),
             Cmd("Keyboard shortcuts", "stardocs.shortcuts", NO, "Ctrl+/"),
             Sep,
-            Cmd("About Starbase Docs", "ui.dialog:about", NO, ""),
+            Cmd(starbase_design::about::TITLE, "stardocs.about", NO, ""),
         ],
     ),
 ];
@@ -1059,6 +1059,7 @@ fn is_own(id: &str) -> bool {
             | "stardocs.commentsExpand"
             | "stardocs.commentsSideBar"
             | "stardocs.shortcuts"
+            | "stardocs.about"
             | "stardocs.editing"
             | "stardocs.suggesting"
             | "stardocs.viewing"
@@ -1078,6 +1079,15 @@ fn is_own(id: &str) -> bool {
     )
 }
 
+/// WordCraft's own About (its File page links to it, and so do its key tips) is never shown: ours is.
+/// Called before and after WordCraft draws.
+pub(crate) fn own_about(app: &mut WordApp, ctx: &egui::Context) {
+    if matches!(app.dialog, Some(wordcraft_ui_egui::dialogs::Dialog::About { .. })) {
+        app.dialog = None;
+        starbase_design::about::take_over(ctx);
+    }
+}
+
 /// Menu commands: a few mean something else when the Starbase server keeps the document.
 fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Option<&Link>, id: &str, p: Value) {
     match (id, link) {
@@ -1091,6 +1101,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
+        ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
         ("stardocs.versionHistory", _) => flags.history = true,
@@ -1483,6 +1494,7 @@ impl Shell {
                 "shortcuts": self.shortcuts.open,
                 "settings": self.settings.is_open(),
                 "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
+                "about": self.ctx.as_ref().is_some_and(starbase_design::about::is_open),
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
                 "emoji": self.emoji.open,
@@ -1605,7 +1617,8 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
-        if !self.settings.is_open() {
+        own_about(app, ui.ctx());
+        if !self.settings.is_open() && !starbase_design::about::is_open(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
@@ -1680,6 +1693,9 @@ impl Shell {
         self.settings.ui(app, ui.ctx());
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
+        for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
+            target(ui.ctx(), &name, rect);
+        }
         self.flags.sync(before);
     }
 
@@ -1918,7 +1934,7 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
-        if self.settings.is_open() {
+        if self.settings.is_open() || starbase_design::about::is_open(ctx) {
             return;
         }
         match door {
@@ -2894,7 +2910,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
                     server_menu(ui, link, width, column);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                if *id == "ui.dialog:about" && link.is_some() {
+                if *id == "stardocs.about" && link.is_some() {
                     crate::updates::menu(app, ui, width, column);
                 }
             }
