@@ -16,10 +16,10 @@ def setup(ok, what, d=""):
 
 WANT = {"docx": "suggested changes and any hidden text", "xlsx": "any hidden sheets, rows and columns", "pptx": "its speaker notes and any hidden slides", "jpg": "gets all of it"}
 B = "firefox" if os.environ.get("SBK_BROWSER") == "firefox" else "chromium"
-files = {}
 for theme in ("dark", "light"):
     with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=theme, outdir=os.environ.get("SBK_SHOTS", "shots")) as u:
         u.sign_in("ada")
+        files = {}  # new files for each look: a switch stays on
         for ext in WANT:
             if ext not in files:
                 files[ext] = unique_name("pubwarn") + "." + ext
@@ -41,7 +41,8 @@ for theme in ("dark", "light"):
         u.pg.set_viewport_size({"width": 360, "height": 720})
         u.open("drive"); time.sleep(2)
         u.click_text(f"item:{files['docx']}", button=3); u.click_text("Share…"); time.sleep(2)
-        u.click_text("share: link settings"); time.sleep(1)
-        u.click_text("public:on"); time.sleep(1)
+        # Still on from above, so its settings are open already.
+        setup(u.wait_for(lambda: u.snapshot("share.public.on") is True, 5), "the switch is still on")
         u.shot(f"pubwarn-{theme}-narrow")
+        check(WANT["docx"] in str(u.snapshot("share.public_warning") or ""), f"{theme} narrow: the warning is there")
 sys.exit(1 if FAILS else 0)
