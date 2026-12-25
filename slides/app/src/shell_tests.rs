@@ -816,3 +816,6 @@ fn the_slide_list_shows_its_scroll_bar_only_when_it_does_not_fit() {
         assert_eq!(bars(&h), 1, "sixteen don't");
     }
 }
+
+#[path = "pointer_tests.rs"]
+mod pointer_tests;

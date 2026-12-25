@@ -48,6 +48,8 @@ pub(super) use map::mini_map_shown;
 #[cfg(test)]
 mod months_tests;
 mod people;
+#[cfg(test)]
+mod person_actions_tests;
 mod pick;
 pub(crate) mod scan;
 mod scrub;
@@ -351,6 +353,9 @@ pub(super) enum Got {
     /// A People read tagged with the change count when it was sent (people_instant.rs): dropped
     /// if a change came after it.
     PeopleRead(u32, Box<Got>),
+    /// The open person's page read again after files were binned or put back (people_pictures.rs):
+    /// the person, whether it was one of the follow-up reads, and the answer.
+    PersonAgain(String, bool, Result<Json, String>),
     /// Every picture with a position, for the Places map (map.rs).
     Map(Json),
     /// A person's pictures, for their search chip (search.rs).
@@ -1191,6 +1196,7 @@ impl PhotoMode {
             match g {
                 Got::Background(v) => self.bg = v,
                 Got::PeopleRead(..) => {} // unwrapped above
+                Got::PersonAgain(key, poll, r) => self.take_person_again(&key, poll, r),
                 Got::Cards(albums::Tab::People, _) if self.alb.ppl.instant.busy() => {}
                 Got::Cards(t, v) => {
                     self.alb.take_cards(t, &v);
@@ -1417,6 +1423,7 @@ impl PhotoMode {
                 self.list(ctx, store, f);
             }
         }
+        self.person_poll(ctx, store, now);
         // Card 312 P3: the Type filter or a chip needs every picture (the whole list); a typed search asks its own months.
         if self.months.on
             && !self.loading
@@ -2060,7 +2067,8 @@ impl PhotoMode {
         }
         // Ctrl/⌘-C copies the selection onto Starbase's clipboard; Ctrl/⌘-V pastes into this folder.
         if free {
-            let (copy, _, paste) = ctx.input_mut(super::input::clip_keys);
+            let words = starbase_design::ui::words_selected(&ctx);
+            let (copy, _, paste) = ctx.input_mut(|i| super::input::clip_keys(i, words));
             if copy && !self.alb.selected.is_empty() {
                 let ids = self.selection();
                 self.act(&ctx, store, Act::Copy, ids, None);

@@ -63,6 +63,9 @@ mod items;
 mod kanban;
 mod kanban_bin;
 mod kanban_model;
+mod kanban_open;
+#[cfg(test)]
+mod kanban_open_tests;
 #[cfg(test)]
 mod kanban_other_person_tests;
 mod kanban_save;
@@ -87,6 +90,8 @@ mod photos;
 mod photos_drive_tests;
 #[cfg(test)]
 mod photos_first_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pointer_tests;
 mod share_notices;
 #[cfg(test)]
 mod sharedpage_tests;
@@ -108,7 +113,7 @@ mod commands;
 #[cfg(test)]
 mod cut_menu_tests;
 #[cfg(test)]
-mod driver;
+pub(crate) mod driver;
 #[cfg(test)]
 mod folderwatch_tests;
 #[cfg(test)]
@@ -2649,6 +2654,7 @@ impl Home {
         {
             self.music = None;
         }
+        self.newest_message();
         let page =
             egui::CentralPanel::default()
                 .frame(

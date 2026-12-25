@@ -5,7 +5,7 @@
 // The desktop app has no browser storage and no account: part of this is web-only.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
-use starbase_spell::{Language, MAX_WORD_CHARS};
+use starbase_spell::Language;
 
 /// `localStorage` key of the choice (shared by Sheets, Docs and Slides; follows the account
 /// since card 142 slice 6b, `starbase_design::settings_view`).
@@ -14,8 +14,7 @@ pub const KEY: &str = starbase_design::settings_view::SPELL_KEY;
 /// The old browser-only word list (one word per line), moved to the account the first time.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub const OLD_WORDS_KEY: &str = "starsheets_words";
-/// Most words an account can keep (the server's limit, `MAX_WORDS` in its words.rs).
-pub const MAX_WORDS: usize = 5000;
+pub use starbase_spell::own_words::import_words;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpellPrefs {
@@ -70,28 +69,6 @@ impl SpellPrefs {
     }
 }
 
-/// The words of pasted or old text (one per line, or separated by commas or spaces): trimmed, lower
-/// case, no duplicates, no longer than a word can be, and only as many as still fit next to
-/// the `have` words the account already keeps.
-pub fn import_words(text: &str, have: usize) -> Vec<String> {
-    let room = MAX_WORDS.saturating_sub(have);
-    let mut out: Vec<String> = Vec::new();
-    if room == 0 {
-        return out;
-    }
-    for w in text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
-        let w = w.trim().to_lowercase();
-        if w.is_empty() || w.chars().count() > MAX_WORD_CHARS || !w.chars().any(char::is_alphabetic) || out.contains(&w) {
-            continue;
-        }
-        out.push(w);
-        if out.len() >= room {
-            break;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,14 +91,5 @@ mod tests {
         let p = SpellPrefs { on: false, lang: Language::EnUs, grammar: true };
         assert_eq!(SpellPrefs::from_account(Some(Some(p.to_json()))), Some(p));
         assert_eq!(KEY, "starsheets.spell", "the same key Docs and Slides read");
-    }
-
-    #[test]
-    fn import_cleans_and_respects_the_limit() {
-        assert_eq!(import_words("Kanban\n kanban \nstarbase, Priya\n\n123\n", 0), vec!["kanban", "starbase", "priya"]);
-        assert!(import_words(&"x".repeat(MAX_WORD_CHARS + 1), 0).is_empty());
-        let many: String = (0..20).map(|i| format!("w{}x\n", "a".repeat(i + 1))).collect();
-        assert_eq!(import_words(&many, MAX_WORDS - 3).len(), 3);
-        assert!(import_words("a\nb", MAX_WORDS).is_empty());
     }
 }

@@ -75,7 +75,8 @@ mod web;
 // The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
 // English spelling from the shared dictionaries (downloaded on the web, not built in).
 mod dict;
-#[cfg(any(target_arch = "wasm32", test))]
+mod settings_window;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "sent and read in the browser and the tests"))]
 mod words;
 // Grammar checking through Starbase's shared background checker (web only).
 #[cfg(target_arch = "wasm32")]

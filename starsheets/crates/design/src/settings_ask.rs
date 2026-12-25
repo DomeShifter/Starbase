@@ -367,11 +367,11 @@ pub fn dialog(ctx: &egui::Context, look: &crate::ui::Look, diffs: &[Diff]) -> (O
                 }
             });
             ui.add_space(crate::current::space::M);
-            ui.label(
+            ui.add(crate::ui::copyable(
                 RichText::new("Keep the ones here makes this computer's choices your account's too, so every computer you sign in to looks the same. Use my account's replaces this computer's choices with your account's.")
                     .size(crate::current::text::BODY)
                     .color(look.dim),
-            );
+            ));
             ui.add_space(crate::current::space::S);
             ui.label(RichText::new("You are only asked this once.").size(crate::current::text::NOTE).color(look.dim));
         },

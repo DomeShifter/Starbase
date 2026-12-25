@@ -116,7 +116,9 @@ impl ConnectDialog {
             ui.add_space(8.0);
             match &self.stage {
                 Some(Stage::Address(why)) => {
-                    ui.label(RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(text_dim));
+                    ui.add(starbase_design::ui::copyable(
+                        RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(text_dim),
+                    ));
                     ui.add_space(6.0);
                     let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text("https://files.example.org").desired_width(f32::INFINITY));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Server address"));
@@ -128,15 +130,15 @@ impl ConnectDialog {
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if self.address.trim().to_lowercase().starts_with("http://") {
                         ui.add_space(6.0);
-                        ui.label(
+                        ui.add(starbase_design::ui::copyable(
                             RichText::new("http:// isn't encrypted: it works only for a server on your own network, never one on the internet.")
                                 .size(13.0)
                                 .color(text_dim),
-                        );
+                        ));
                     }
                     if let Some(why) = why {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(why).size(13.0).color(pal.error));
+                        ui.add(starbase_design::ui::copyable(RichText::new(why).size(13.0).color(pal.error)));
                     }
                     ui.add_space(10.0);
                     let mut go = enter;
@@ -151,7 +153,7 @@ impl ConnectDialog {
                     start = go && !self.address.trim().is_empty();
                 }
                 Some(Stage::Starting) => {
-                    ui.label(RichText::new("Asking the server…").size(14.0).color(text_dim));
+                    ui.add(starbase_design::ui::copyable(RichText::new("Asking the server…").size(14.0).color(text_dim)));
                     ui.add_space(10.0);
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -162,9 +164,9 @@ impl ConnectDialog {
                         None => "We opened your browser. Sign in there if it asks, type this code, and allow Starbase Slides.",
                         Some(_) => "Open this address in your browser, sign in if it asks, type this code, and allow Starbase Slides.",
                     };
-                    ui.label(RichText::new(text).size(14.0).color(text_dim));
+                    ui.add(starbase_design::ui::copyable(RichText::new(text).size(14.0).color(text_dim)));
                     ui.add_space(10.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new(code.as_str()).size(30.0).monospace().color(ink)));
+                    ui.vertical_centered(|ui| ui.add(starbase_design::ui::copyable(RichText::new(code.as_str()).size(30.0).monospace().color(ink))));
                     if opened.is_some() {
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(RichText::new(url.as_str()).size(13.0).color(blue)).selectable(true));
@@ -177,11 +179,11 @@ impl ConnectDialog {
                     }
                 }
                 Some(Stage::Done(name)) => {
-                    ui.label(
+                    ui.add(starbase_design::ui::copyable(
                         RichText::new(format!("Connected as {name}. Presentations from the server's Drive now open here."))
                             .size(14.0)
                             .color(text_dim),
-                    );
+                    ));
                     ui.add_space(10.0);
                     if ui.add(Button::new(RichText::new("Done").color(on_blue)).fill(blue)).clicked() {
                         close = true;

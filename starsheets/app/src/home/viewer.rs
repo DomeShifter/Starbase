@@ -872,7 +872,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             (Some(f), true) => f.name.clone(),
             _ => name.clone(),
         };
-        bar_ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
+        bar_ui.add(sui::copyable(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
         bar_ui
             .add(egui::Label::new(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM)).truncate());
         // Zoom at the bottom right, as round buttons: − / how big / + (Google Photos). The
@@ -1129,6 +1129,8 @@ pub(super) enum Sec {
     Head(&'static str, &'static str),
     /// A line of text; dim when `true` (the quieter second line).
     Text(String, bool),
+    /// An explanation, dim: not part of the picture's details, so not to be copied.
+    Note(&'static str),
     /// "+ Added from <folder>" (green) under a field Duplicates > Keep filled (card 260): field, words.
     Added(&'static str, String),
     /// The box at the end after Duplicates > Keep filled details in (card 260): "Details added when
@@ -1371,7 +1373,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         out.extend(added("title"));
         out.extend(added("caption"));
         if writable {
-            out.push(Sec::Text("Title shows under the photo; description is for longer notes.".into(), true));
+            out.push(Sec::Note("Title shows under the photo; description is for longer notes."));
         }
     }
     let rights = shown(&["copyright", "artist", "licence"]);
@@ -1681,7 +1683,7 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
                                 ("close", false, format!("\"{word}\" is wrong: remove it (for everyone)")),
                             ] {
                                 let (b, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                                let r = r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let r = r.on_hover_text(tip);
                                 if r.hovered() {
                                     ui.painter().circle_filled(b.center(), 12.0, house::VIEW_BAR_FIELD);
                                 }
@@ -1802,11 +1804,14 @@ fn info_panel(
                         });
                     house::target(&ctx, "viewer:info:keptbox", r.response.rect);
                 }
+                Sec::Note(t) => {
+                    c.add(egui::Label::new(RichText::new(t).size(house::NOTE).color(house::VIEW_BAR_DIM)).wrap());
+                }
                 Sec::Text(t, dim) => {
                     if dim {
-                        c.add(egui::Label::new(RichText::new(t).size(house::NOTE).color(house::VIEW_BAR_DIM)).wrap());
+                        c.add(sui::copyable(RichText::new(t).size(house::NOTE).color(house::VIEW_BAR_DIM)).wrap());
                     } else {
-                        c.add(egui::Label::new(RichText::new(t).size(house::BODY).color(house::VIEW_BAR_TEXT)).wrap());
+                        c.add(sui::copyable(RichText::new(t).size(house::BODY).color(house::VIEW_BAR_TEXT)).wrap());
                     }
                     c.add_space(2.0);
                 }
@@ -1822,9 +1827,9 @@ fn info_panel(
                         if let Some(img) = crate::icons::icon_in("folder", house::VIEW_BAR_LINK) {
                             h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
                         }
-                        h.add(egui::Label::new(RichText::new(name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
+                        h.add(egui::Label::new(RichText::new(&name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
                     });
-                    let r = sui::link_hover(c, r.inner.on_hover_text("Open this folder in Photos"));
+                    let r = sui::link_hover(c, r.inner.on_hover_text("Open this folder in Photos"), &name);
                     house::target(&ctx, "viewer:info:folder", r.rect);
                     if r.clicked() {
                         folder = Some(path.clone());
@@ -1889,7 +1894,7 @@ fn info_panel(
                         }
                     } else {
                         let (shown, colour) = if value.is_empty() { (ph, house::VIEW_BAR_DIM) } else { (value.clone(), house::VIEW_BAR_TEXT) };
-                        let r = c.add(egui::Label::new(RichText::new(shown).size(house::BODY).color(colour)).wrap());
+                        let r = c.add(sui::copyable(RichText::new(shown).size(house::BODY).color(colour)).wrap());
                         house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
                     }
                 }
@@ -1952,7 +1957,7 @@ fn info_panel(
                             row.spacing_mut().item_spacing = vec2(house::S, house::S);
                             for (n, (card, tex)) in named.iter().enumerate() {
                                 let (cell, r) = row.allocate_exact_size(vec2(FACE_CELL, FACE_D + 18.0), Sense::click());
-                                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&card.name);
+                                let r = r.on_hover_text(&card.name);
                                 let face = Rect::from_center_size(pos2(cell.center().x, cell.top() + FACE_D / 2.0), vec2(FACE_D, FACE_D));
                                 match tex {
                                     Some(t) => {
@@ -1977,7 +1982,7 @@ fn info_panel(
                             }
                             if *unnamed > 0 {
                                 let (cell, r) = row.allocate_exact_size(vec2(FACE_CELL, FACE_D + 18.0), Sense::click());
-                                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(unnamed_label(*unnamed));
+                                let r = r.on_hover_text(unnamed_label(*unnamed));
                                 let face = Rect::from_center_size(pos2(cell.center().x, cell.top() + FACE_D / 2.0), vec2(FACE_D, FACE_D));
                                 let p = row.painter();
                                 p.circle_stroke(face.center(), FACE_D / 2.0 - 0.5, egui::Stroke::new(1.0, house::VIEW_BAR_DIM));
@@ -2694,6 +2699,9 @@ mod tests {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "viewer_pointer_tests.rs"]
+mod pointer_tests;
 #[cfg(test)]
 #[path = "viewer_order_tests.rs"]
 mod viewer_order_tests;

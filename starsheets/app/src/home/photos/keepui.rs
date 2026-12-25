@@ -5,9 +5,9 @@
 use egui::{Color32, RichText};
 use serde_json::{Value as Json, json};
 
-use super::albums::post_get;
+use super::albums::{post_get, post_get_then};
 use super::keepdetails::{self as kd, Preview};
-use super::lookalikes::LPic;
+use super::lookalikes::{LGroup, LPic};
 use super::{Got, PhotoMode};
 use crate::house;
 use crate::store::Backend;
@@ -15,41 +15,79 @@ use crate::theme;
 
 const AMBER: fn() -> Color32 = || starbase_design::ui::warning_colour(true);
 
+/// At most this many "what would Keep do" requests are out at once.
+pub(super) const PREVIEWS_OUT: usize = 2;
+
+/// Counts the preview requests that are out: each holds a place until it is answered, has failed or
+/// is dropped.
+#[derive(Clone, Default)]
+pub(in crate::home) struct Places(std::sync::Arc<()>);
+
+impl Places {
+    fn take(&self) -> std::sync::Arc<()> {
+        self.0.clone()
+    }
+    pub(super) fn out(&self) -> usize {
+        std::sync::Arc::strong_count(&self.0) - 1
+    }
+}
+
 impl PhotoMode {
-    /// Ask the server what Keep would do, for every group whose best copy, ticks or choices changed.
-    pub(super) fn ask_previews(&mut self, ctx: &egui::Context, store: &Backend) {
+    /// Before drawing: a group whose best copy, ticks or choices changed needs a new answer to "what
+    /// would Keep do". From here on an answer to the older question is dropped ([`Dups::take_preview`]).
+    pub(super) fn mark_previews(&mut self) {
         // Both tabs' groups: Look-alikes and Exact copies share this one path (card 288).
         for exact in [false, true] {
-            let list = if exact { &self.dups.exact } else { &self.dups.look.groups };
-            let mut asks = Vec::new();
-            for g in list.iter() {
-                let sig = g.keep_body("").map(|b| b.to_string()).unwrap_or_default();
-                if sig != g.preview_for {
-                    asks.push((g.key.clone(), sig));
-                }
-            }
-            if asks.is_empty() {
+            let list = if exact { &mut self.dups.exact } else { &mut self.dups.look.groups };
+            let sig_of = |g: &LGroup| g.keep_body("").map(|b| b.to_string()).unwrap_or_default();
+            let changed: Vec<(usize, String)> =
+                list.iter().enumerate().map(|(i, g)| (i, sig_of(g))).filter(|(i, sig)| *sig != list[*i].preview_for).collect();
+            if changed.is_empty() {
                 continue;
             }
-            let groups = std::rc::Rc::make_mut(if exact { &mut self.dups.exact } else { &mut self.dups.look.groups });
-            for (key, sig) in asks {
-                let Some(g) = groups.iter_mut().find(|g| g.key == key) else { continue };
-                g.preview_for = sig.clone();
+            let groups = std::rc::Rc::make_mut(list);
+            for (i, sig) in changed {
+                let g = &mut groups[i];
+                g.preview_due = !sig.is_empty();
                 if sig.is_empty() {
                     g.preview = None;
-                    continue;
                 }
-                let mut body: Json = serde_json::from_str(&sig).unwrap_or_default();
-                // Card 319 S0: name the copies left unticked too, so the details line reads every copy.
-                if !exact {
-                    let also: Vec<&str> =
-                        g.pics.iter().filter(|p| !p.best && !(p.ticked && super::lookalikes::binnable(p))).map(|p| p.pic.id.as_str()).collect();
-                    if !also.is_empty() {
-                        body["also"] = serde_json::json!(also);
-                    }
-                }
-                post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/preview", body, move |v| Got::DupPreview(key, sig, v));
+                g.preview_for = sig;
             }
+        }
+    }
+
+    /// After drawing one tab: ask what Keep would do for the groups in `near` (on screen and a little
+    /// below, top first), at most [`PREVIEWS_OUT`] at a time. The browser has only a few connections to
+    /// the server: asking for all 100 groups at once made the next page wait behind them (card 312).
+    /// Nothing is queued: a group not asked yet is simply never asked once the page is left.
+    pub(super) fn send_previews(&mut self, ctx: &egui::Context, store: &Backend, exact: bool, near: &[usize]) {
+        let list = if exact { &mut self.dups.exact } else { &mut self.dups.look.groups };
+        // An older server's Exact group (no v3): its Keep sends the preview's etag, also from "Keep best
+        // in N groups", so those are asked for off screen too, after the ones on screen.
+        let rest = (0..list.len()).filter(|i| exact && !near.contains(i) && !list[*i].is_v3());
+        let free = PREVIEWS_OUT.saturating_sub(self.dups.previews_out.out());
+        let due: Vec<usize> = near.iter().copied().chain(rest).filter(|i| list.get(*i).is_some_and(|g| g.preview_due)).take(free).collect();
+        if due.is_empty() {
+            return;
+        }
+        let groups = std::rc::Rc::make_mut(list);
+        for i in due {
+            let g = &mut groups[i];
+            g.preview_due = false;
+            let (key, sig) = (g.key.clone(), g.preview_for.clone());
+            let mut body: Json = serde_json::from_str(&sig).unwrap_or_default();
+            // Card 319 S0: name the copies left unticked too, so the details line reads every copy.
+            if !exact {
+                let also: Vec<&str> =
+                    g.pics.iter().filter(|p| !p.best && !(p.ticked && super::lookalikes::binnable(p))).map(|p| p.pic.id.as_str()).collect();
+                if !also.is_empty() {
+                    body["also"] = serde_json::json!(also);
+                }
+            }
+            let place = self.dups.previews_out.take();
+            let wrap = move |v| Got::DupPreview(key, sig, v);
+            post_get_then(ctx, store, &self.library_inbox, "api/photos/duplicates/preview", body, wrap, move || drop(place));
         }
     }
 
@@ -356,3 +394,7 @@ impl PhotoMode {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "keep_previews_tests.rs"]
+mod keep_previews_tests;

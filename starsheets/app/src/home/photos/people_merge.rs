@@ -519,7 +519,6 @@ impl PhotoMode {
                 let h = house::S + face + house::XS + if named(c) { 2.0 * LINE } else { LINE } + house::S;
                 let (rect, resp) = ui.allocate_exact_size(vec2(TILE_W, h), Sense::click());
                 house::target(ctx, &format!("people:pick:{n}"), rect);
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 match starbase_design::ui::tile_input(ui, &resp) {
                     TileInput::Toggle => out = Some(c.id.clone()),
                     TileInput::Enter => *enter = true,
@@ -633,7 +632,7 @@ impl PhotoMode {
     }
 
     /// Join `moved` into `kept` (the merge call; its answer shows the Undo bar).
-    pub(super) fn join(&mut self, ctx: &egui::Context, store: &Backend, moved: &Card, kept: &Card) {
+    pub(in crate::home::photos) fn join(&mut self, ctx: &egui::Context, store: &Backend, moved: &Card, kept: &Card) {
         let words = merged_words(moved, kept);
         let name = kept.name.clone();
         let body = json!({"ids": [moved.id], "into": kept.id});
@@ -648,11 +647,15 @@ impl PhotoMode {
         let sum: u64 = ppl.named.iter().chain(ppl.groups.iter()).filter(|c| ids.contains(&c.id) && c.id != kept.id).map(|c| c.count).sum();
         super::instant::merge_cards(&mut ppl.named, &mut ppl.groups, ids, &kept.id);
         if let Some(o) = self.alb.open.as_mut().filter(|o| ids.contains(&o.id)) {
+            let moved = o.id != kept.id;
             o.id = kept.id.clone();
             if !kept.name.is_empty() {
                 o.name = kept.name.clone();
             }
             o.count = kept.count + sum.max(o.count);
+            if moved {
+                self.drop_choices();
+            }
         }
     }
 

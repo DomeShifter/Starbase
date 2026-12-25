@@ -26,10 +26,12 @@ mod dialog_scroll;
 mod setting_rows;
 mod settings_frame;
 mod settings_window;
+mod spelling_section;
 pub use dialog_scroll::*;
 pub use setting_rows::*;
 pub use settings_frame::*;
 pub use settings_window::*;
+pub use spelling_section::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;
@@ -62,6 +64,7 @@ pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
 pub mod inline_message;
+mod marked_words;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
 pub mod job_bar;
 pub use job_bar::{
@@ -97,6 +100,8 @@ pub mod mini_map;
 mod pointer_check;
 #[cfg(test)]
 mod pointer_check_tests;
+#[cfg(test)]
+mod pointer_words_tests;
 pub mod share_answers;
 pub mod share_dialog;
 pub mod share_notice;
@@ -126,6 +131,7 @@ mod comment_thread_tests;
 pub mod version_history;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
 pub use info_card::{NoteCardOut, info_card, note_card};
+pub use marked_words::words_selected;
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
 pub mod suggest_list;
@@ -238,6 +244,34 @@ pub const DIALOG_RADIUS: u8 = 12;
 /// Size of the icon at the start of a menu row or quiet button.
 pub const ICON_SIZE: f32 = 20.0;
 
+/// The pointer rule (James, 24 Dec 2026, card 578): titles, labels, notes, headings and buttons show the
+/// arrow and cannot be selected. Every app calls this with its look, at least once. Sentences (messages,
+/// explanations, errors) are drawn with [`sentence`] and can be copied, as can what is marked with
+/// [`copyable`]. Costs one look at the style when it is already so.
+pub fn arrow_over_words(ctx: &egui::Context) {
+    ctx.plugin_or_default::<marked_words::Marks>();
+    if ctx.global_style().interaction.selectable_labels {
+        ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
+    }
+}
+
+/// Words meant to be copied: comments, addresses, codes, error messages, a file's details. They show the
+/// text cursor and can be selected.
+pub fn copyable(words: impl Into<egui::WidgetText>) -> egui::Label {
+    egui::Label::new(words).selectable(true)
+}
+
+/// A sentence in a window: a message, an explanation, an error. Copyable without being marked, so nobody
+/// has to remember it; a title, a label, a note or a heading has its own part and is not.
+pub fn sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
+    ui.add(copyable(RichText::new(words).size(text::BODY).color(look.text)))
+}
+
+/// [`sentence`] in the dim colour, under a dialog's title.
+fn dim_sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
+    ui.add(copyable(RichText::new(words).size(text::BODY).color(look.dim)))
+}
+
 /// The title of a page: one per page, top left, [`PAGE_TITLE`] size.
 pub fn page_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
     ui.label(RichText::new(title).size(PAGE_TITLE).color(look.text))
@@ -290,6 +324,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
+        arrow: false,
         font: None,
     }
 }
@@ -307,6 +342,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
+        arrow: false,
         font: None,
     }
 }
@@ -324,6 +360,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         font: None,
         painted: None,
         height: None,
+        arrow: false,
     }
 }
 
@@ -349,6 +386,7 @@ pub struct Pill {
     painted: Option<fn(&Ui, Rect, Color32)>,
     /// Exact height (the top bar's 32 px controls) instead of the 36 px button height.
     height: Option<f32>,
+    arrow: bool,
 }
 
 impl Pill {
@@ -384,6 +422,12 @@ impl Pill {
         self
     }
 
+    /// The shared drop-down arrow after the label: this button opens a menu (card 589).
+    pub fn arrow(mut self, arrow: bool) -> Self {
+        self.arrow = arrow;
+        self
+    }
+
     /// Another fill (a lit filter pill).
     pub fn fill(mut self, fill: Color32) -> Self {
         self.fill = fill;
@@ -401,7 +445,8 @@ impl Pill {
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-        (galley.size().x + icon + 2.0 * space::L).max(min.x)
+        let arrow = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
+        (galley.size().x + icon + arrow + 2.0 * space::L).max(min.x)
     }
 }
 
@@ -432,7 +477,8 @@ impl egui::Widget for Pill {
             let painter = &painter;
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
             let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-            let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
+            let arrow_w = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
+            let pos = rect.center() - galley.size() / 2.0 + vec2((icon_w - arrow_w) / 2.0, 0.0);
             if let Some(icon) = &self.icon {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 icon.clone().tint(colour).paint_at(ui, at);
@@ -441,9 +487,12 @@ impl egui::Widget for Pill {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 paint(ui, at, colour);
             }
+            if self.arrow {
+                paint_dropdown_arrow(painter, egui::pos2(pos.x + galley.size().x + dropdown::GAP + ARROW_W / 2.0, rect.center().y), colour);
+            }
             painter.galley(pos, galley, colour);
         }
-        if ui.is_enabled() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+        response
     }
 }
 
@@ -682,7 +731,7 @@ pub fn segmented_dots(
             painter.circle_filled(egui::pos2(left + SEGMENT_DOT / 2.0, part.center().y), SEGMENT_DOT / 2.0, c);
         }
         painter.galley(egui::pos2(left + extra(i), part.center().y - g.size().y / 2.0), g, colour);
-        out.push(if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
+        out.push(resp);
     }
     ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
     if let Some((part, corner)) = lit.filter(|_| enabled) {
@@ -798,7 +847,7 @@ pub fn share_pill_opt(
             img.tint(colour).paint_at(ui, at);
         }
         painter.galley(pos, g, colour);
-        out.push(if live { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
+        out.push(resp);
     }
     painter.vline(rect.left() + ws, rect.y_range(), Stroke::new(1.0, look.edge));
     painter.rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
@@ -850,7 +899,7 @@ pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, sel
             painter.text(right, egui::Align2::RIGHT_CENTER, detail, ui_font(ui.style(), text::NOTE), look.dim);
         }
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
 }
 
 /// Height of a [`side_row`] (card 170 side menu: folder rows and view rows).
@@ -962,7 +1011,7 @@ pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
         painter.galley(egui::pos2(text_x, cy + 8.0 - g.size().y / 2.0), g, look.dim);
     }
     let response = if cut { response.on_hover_text(row.name) } else { response };
-    SideRowOut { response: response.on_hover_cursor(egui::CursorIcon::PointingHand), arrow, cut, note_cut }
+    SideRowOut { response, arrow, cut, note_cut }
 }
 
 /// The side menu's line between the folders and the views: 1 px, 12 px above, 10 px below,
@@ -1000,7 +1049,7 @@ pub fn icon_pair(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'_>>; 2], 
         if r.clicked() {
             clicked = Some(i);
         }
-        out.push(r.on_hover_text(tips[i]).on_hover_cursor(egui::CursorIcon::PointingHand));
+        out.push(r.on_hover_text(tips[i]));
     }
     ui.painter().rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
     ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, look.edge));
@@ -1028,7 +1077,7 @@ pub fn side_heading(ui: &mut Ui, look: &Look, word: &str, add: Option<egui::Imag
         ui.painter().circle_filled(r.center(), SIDE_HEAD_H / 2.0, look.hover);
     }
     img.tint(look.text).paint_at(ui, egui::Rect::from_center_size(r.center(), vec2(20.0, 20.0)));
-    Some(response.on_hover_cursor(egui::CursorIcon::PointingHand))
+    Some(response)
 }
 
 /// The outline round a side-menu row that is open but not the highlighted view (card 125: the
@@ -1080,7 +1129,7 @@ pub fn side_top_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
         ui.painter().galley_with_override_text_color(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
     }
     ui.add_space(10.0);
-    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+    response
 }
 
 /// The empty state of a page: centred, [`space::XL`] from the top, a bold title, one dim hint
@@ -1216,7 +1265,7 @@ fn status_body(ui: &mut Ui, look: &Look, icon: Option<impl FnOnce(&mut Ui)>, hea
         }
         if !line.is_empty() {
             ui.add_space(space::XS);
-            ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+            dim_sentence(ui, look, line);
         }
         if buttons.is_empty() {
             return;
@@ -1524,7 +1573,7 @@ pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, wor
                 if let Some(img) = icon {
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
-                ui.add(egui::Label::new(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
             });
         })
         .response
@@ -1898,7 +1947,7 @@ fn question_dialog_parts(
         ui.set_width(width);
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
-        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        dim_sentence(ui, look, line);
         extra(ui);
         dialog_footer(ui, look, &[keep, action], true)
     });
@@ -1948,7 +1997,7 @@ pub fn confirm_dialog_with(
         ui.set_width(360.0);
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
-        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        dim_sentence(ui, look, line);
         extra(ui);
         let labels = ["Cancel", action];
         footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
@@ -2410,7 +2459,7 @@ pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: 
             ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, look.dim)));
         }
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
 }
 
 /// A red wavy line along the bottom edge of `rect`: a misspelt word (the same in Sheets, Docs, the

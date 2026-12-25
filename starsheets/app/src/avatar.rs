@@ -340,14 +340,14 @@ pub fn editor_ui(ctx: &egui::Context) {
                     c.crop.tidy(w, h);
                     ui.add_space(house::S);
                     house::note(ui, "Drag the picture to move it. The circle shows how it will look.");
-                    let r = ui.link(RichText::new("Choose another picture…").size(house::NOTE));
+                    let r = ui.link(RichText::new("Choose another picture…").size(house::NOTE)).on_hover_cursor(egui::CursorIcon::Default);
                     house::target(ui.ctx(), "avatar:choose", r.rect);
                     pick = r.clicked();
                 }
             });
             if let Some(e) = &ed.error {
                 ui.add_space(house::S);
-                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
             }
             let labels: &[&str] = match (&ed.chosen, has) {
                 (Some(_), _) => &["Cancel", "Save"],

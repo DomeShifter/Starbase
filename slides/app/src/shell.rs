@@ -511,6 +511,7 @@ impl Shell {
         }
         let pal = self.palette();
         crate::theme::sync(app, pal.dark);
+        starbase_design::ui::arrow_over_words(&ctx);
         // Card 129: the selected slide in the strip is outlined in the house accent (blue), not DeckCraft's orange.
         deckcraft_ui_egui::theme::set_selection_outline(&ctx, Some(starbase_design::ui::Look::pick(pal.dark).accent));
         // The account's choice, whatever the OS prefers (egui would follow the OS otherwise).
@@ -780,7 +781,7 @@ impl Shell {
         }
         if let Some(notice) = drive.and_then(|d| d.notice()) {
             ui.add_space(10.0);
-            ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(pal.notice)).truncate()).on_hover_text(&notice);
+            ui.add(starbase_design::ui::copyable(RichText::new(&notice).size(13.0).color(pal.notice)).truncate()).on_hover_text(&notice);
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
     }

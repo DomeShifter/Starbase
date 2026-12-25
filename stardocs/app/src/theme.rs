@@ -121,6 +121,7 @@ fn drawn_id() -> egui::Id {
 pub fn install(ctx: &egui::Context) {
     // Here for the first frame, in `after_pass` for when WordCraft applies its own look again.
     starbase_design::ui::keep_scroll_bars(ctx);
+    starbase_design::ui::arrow_over_words(ctx);
     let id = egui::Id::unique("stardocs_looks_installed");
     if ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         return;

@@ -985,9 +985,13 @@ impl Editor {
         });
         self.ask_ui(ctx, store);
         self.settle(ctx.input(|i| i.pointer.any_down()));
+        // Words selected in the editor (what went wrong) keep their Copy; Photos behind leaves it to them too.
+        let words = starbase_design::ui::words_selected(ctx);
         ctx.input_mut(|i| {
-            i.events.retain(|e| {
-                !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_))
+            i.events.retain(|e| match e {
+                egui::Event::Copy | egui::Event::Cut => words,
+                egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) => false,
+                _ => true,
             })
         });
         self.outcome.take().unwrap_or(Outcome::Open)
@@ -1085,7 +1089,7 @@ impl Editor {
         }
         let mut t = s.new_child(egui::UiBuilder::new().max_rect(s.available_rect_before_wrap()).layout(Layout::left_to_right(Align::Center)));
         if let Some(e) = &self.error {
-            t.add(egui::Label::new(RichText::new(e).size(house::BODY).color(house::ERROR)).truncate());
+            t.add(starbase_design::ui::copyable(RichText::new(e).size(house::BODY).color(house::ERROR)).truncate());
         } else if let Some(m) = &self.message {
             t.add(egui::Label::new(RichText::new(m).size(house::BODY).color(theme::text())).truncate());
         }
