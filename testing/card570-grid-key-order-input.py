@@ -11,7 +11,7 @@ from starbase_browser import session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 B = os.environ.get("SBK_BROWSER") or "chromium"
-N, TRIES = 5, 4
+N, TRIES, MOST = 5, 4, 14  # after TRIES more tries, up to MOST, until both came in one frame once (Firefox often draws after a click)
 FAILS, BLIND = [], []
 
 
@@ -141,7 +141,9 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     for keys, tick, at, bin_, ticks, open_ in cases:
         what = " then ".join(keys) + ("" if tick else ", nothing ticked")
         together = 0
-        for n in range(TRIES + 1):
+        for n in range(MOST + 1):
+            if n > TRIES and together:
+                break
             busy = n > 0
             with U.setup_phase("start"):
                 order = back()
