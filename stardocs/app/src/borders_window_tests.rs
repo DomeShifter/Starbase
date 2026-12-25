@@ -400,9 +400,13 @@ fn the_window_fits_a_small_screen() {
     select(&mut h, (0, 0), (2, 5));
     run(&mut h, crate::borders::APPLY, json!({ "patch": { "all": true } }));
     select(&mut h, (1, 1), (1, 1));
+    // The line about a style's background is there too.
+    let styles = &mut h.state_mut().app.session.doc.styles;
+    std::sync::Arc::make_mut(styles).get_mut("Normal").unwrap().para.shading = Some(Rgb(230, 230, 230));
     h.set_size(egui::vec2(1280.0, 640.0));
     steps(&mut h, 3);
     open(&mut h);
+    assert!(crate::shell::targets(&h.ctx).get("borders:style-background").is_some());
     steps(&mut h, 4);
     let at = crate::shell::targets(&h.ctx);
     let y = at["borders:save"][1].as_f64().unwrap();

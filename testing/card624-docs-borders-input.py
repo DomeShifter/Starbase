@@ -5,6 +5,8 @@
  3. Three paragraphs: one box; a cursor in the middle one offers All 3 paragraphs.
  4. Keys: Escape closes a list and then the window; Enter saves; what is typed after that goes to the page.
  5. Page border.
+ 6. A box round all the words of a bordered paragraph stays when one side goes, and a line says so.
+ 7. Page border in a second section names its pages.
 Pictures of the window for a look at them (SHOTS, STARBASE_THEME=light|dark).
     card624-docs-borders-input.py --testn 38 [--browsers chromium]
 """
@@ -91,7 +93,20 @@ def run(base, testn):
                 press("cancel"); shut(); s.shot(f"{br}-{theme}-13-bullets-page")
                 # 5
                 show("Page border"); press("box"); s.shot(f"{br}-{theme}-10-page-border"); press("save"); res["page border saved"] = shut()
-                s.shot(f"{br}-{theme}-11-page"); show("Page border"); res["page border"] = sides() == boxed; press("cancel")
+                s.shot(f"{br}-{theme}-11-page"); show("Page border"); res["page border"] = sides() == boxed; press("cancel"); shut()
+                # 6
+                select((0, 0), (0, 29)); s.hook("format.border"); time.sleep(0.7)
+                note = lambda: (win() or {}).get("note") or ""
+                show(); press("top"); s.shot(f"{br}-{theme}-14-note")
+                res["a side leaves the words' box"] = note().startswith("The box around") and note().endswith("stays.") and sides()[0] == "One(false)"
+                press("save"); shut(); s.shot(f"{br}-{theme}-15-note-page"); show(); press("top")
+                res["it is still there after saving"] = note().endswith("stays."); press("cancel"); shut()
+                # 7
+                end = lambda: (s.click_xy(640, 500), s.key("ctrl+End"), time.sleep(0.5))
+                end(); s.key("ctrl+Return"); typ("Two"); s.hook("layout.break", kind="nextPage"); time.sleep(0.7)
+                typ("Three"); s.key("ctrl+Return"); typ("Four"); s.key("ctrl+Return"); typ("Five")
+                show("Page border"); s.shot(f"{br}-{theme}-16-section"); print(f"[{br}] sections:", win()["parts"], flush=True)
+                res["the section names its pages"] = win()["parts"] == ["Whole document", "This section, pages 3 to 5"]; press("cancel"); shut()
                 ok = all(res.values())
                 print(f"{'PASS' if ok else 'FAIL'} [{br} {theme}] {res}", flush=True)
                 fails += not ok

@@ -359,8 +359,11 @@ pub struct State {
     pub background: Seen<Option<Rgb>>,
     /// The words in each box round only some of a paragraph's words.
     pub word_boxes: Vec<String>,
-    /// The words in each box round all of a paragraph's words, inside the paragraph's own border.
-    pub inner_boxes: Vec<String>,
+    /// The lines the paragraphs have themselves: a box round the words is shown in [`Self::sides`]
+    /// too, but a click on a side is about the paragraph.
+    pub own_sides: [Seen<bool>; 4],
+    /// A style gives a paragraph a background, which None can only cover with white.
+    pub style_fill: bool,
     /// Lines between the paragraphs, from Word.
     pub between: bool,
     /// The borders aren't the same in every paragraph.
@@ -371,13 +374,14 @@ impl State {
     fn new(borders: &[Sides], background: Seen<Option<Rgb>>) -> State {
         let lines = || borders.iter().flatten().flatten().copied();
         State {
-            sides: std::array::from_fn(|i| Seen::of(borders.iter().map(|b| b[i].is_some()))),
+            sides: on(borders),
             line: Seen::of(lines().map(|b| b.style)),
             width: Seen::of(lines().map(|b| b.width)),
             color: Seen::of(lines().map(|b| b.color)),
             background,
             word_boxes: Vec::new(),
-            inner_boxes: Vec::new(),
+            own_sides: on(borders),
+            style_fill: false,
             between: false,
             borders_differ: borders.windows(2).any(|w| (0..4).any(|i| !alike(w[0][i], w[1][i]))),
         }
@@ -388,6 +392,11 @@ impl State {
     pub fn all_off(&self) -> bool {
         self.sides.iter().all(|s| matches!(s, Seen::One(false) | Seen::Nothing))
     }
+}
+
+/// Which sides have a line.
+fn on(borders: &[Sides]) -> [Seen<bool>; 4] {
+    std::array::from_fn(|i| Seen::of(borders.iter().map(|b| b[i].is_some())))
 }
 
 /// The same line, whatever its distance from the text.
@@ -415,15 +424,15 @@ fn look(styles: &StyleSheet, p: &Paragraph) -> Look {
     Look { borders, fill: para_fill(styles, p).or_else(|| covering_fill(styles, p)) }
 }
 
-/// Whether the paragraph itself has a line on one of its sides.
-fn has_sides(styles: &StyleSheet, p: &Paragraph) -> bool {
-    visible(&styles.resolve_para(&p.props).borders.unwrap_or_default()) != [None; 4]
+/// The lines the paragraph itself has.
+fn own_sides(styles: &StyleSheet, p: &Paragraph) -> Sides {
+    visible(&styles.resolve_para(&p.props).borders.unwrap_or_default())
 }
 
 /// The box round all the words of a paragraph that has no border itself: the window shows it as
-/// the paragraph's, and only Box, None or a side makes it so.
+/// the paragraph's, and Box makes it that.
 fn only_words_box(styles: &StyleSheet, p: &Paragraph) -> Option<Border> {
-    covering_box(styles, p).filter(|_| !has_sides(styles, p))
+    covering_box(styles, p).filter(|_| own_sides(styles, p) == [None; 4])
 }
 
 /// The paragraph's own background.
@@ -464,13 +473,27 @@ pub fn state(styles: &StyleSheet, paras: &[Paragraph], words: Option<&Words>) ->
     let looks: Vec<Look> = paras.iter().map(|p| look(styles, p)).collect();
     let sides: Vec<Sides> = looks.iter().map(|l| visible(&l.borders)).collect();
     let mut st = State::new(&sides, Seen::of(looks.iter().map(|l| l.fill)));
+    let own: Vec<Sides> = paras.iter().map(|p| own_sides(styles, p)).collect();
+    st.own_sides = on(&own);
+    st.style_fill = paras.iter().any(|p| style_fill(styles, p).is_some());
     st.between = paras.len() > 1 && looks.iter().any(|l| l.borders.between.is_some_and(|b| b.is_visible()));
-    for p in paras.iter().filter(|p| only_words_box(styles, p).is_none()) {
-        let boxes = word_boxes(styles, p).into_iter().filter(|(r, _)| p.text.get(r.clone()).is_some_and(|t| !t.trim().is_empty()));
-        let list = if covering_box(styles, p).is_some() { &mut st.inner_boxes } else { &mut st.word_boxes };
-        list.extend(boxes.map(|(r, _)| words_in(p, &r)));
-    }
+    st.word_boxes = paras.iter().filter(|p| covering_box(styles, p).is_none()).flat_map(|p| boxed_words(styles, p)).collect();
     st
+}
+
+/// The words in each box round words of `p`.
+fn boxed_words(styles: &StyleSheet, p: &Paragraph) -> Vec<String> {
+    word_boxes(styles, p).into_iter().map(|(r, _)| words_in(p, &r)).filter(|t| !t.is_empty()).collect()
+}
+
+/// The words in each box round words that `patch` leaves in `paras`, also when the person has them
+/// removed after all (`word_boxes`).
+pub fn boxes_left(styles: &StyleSheet, paras: &[Paragraph], patch: &Patch) -> Vec<String> {
+    let mut left = paras.to_vec();
+    change(styles, &mut left, None, &Patch { word_boxes: false, ..patch.clone() });
+    // Another colour, line or thickness of a box that stands for the paragraph's changes that box.
+    let stays = |p: &&Paragraph| patch.moves_sides() || only_words_box(styles, p).is_none();
+    left.iter().filter(stays).flat_map(|p| boxed_words(styles, p)).collect()
 }
 
 /// The text of `r` for a sentence: on one line, pictures left out.
@@ -482,13 +505,14 @@ pub fn words_in(p: &Paragraph, r: &Range<usize>) -> String {
 // ----- The change -----
 
 /// The new sides of each of `now`. `equal`: several paragraphs are to join into one box, so the
-/// chosen sides also get the same distance from the text; the others keep each their own.
-fn new_sides(now: &[Sides], default: [f32; 4], equal: bool, patch: &Patch) -> Vec<Sides> {
-    let first = now.iter().flatten().flatten().next().copied();
+/// chosen sides also get the same distance from the text; the others keep each their own. `seen`:
+/// what the window shows, which a new line looks like.
+fn new_sides(now: &[Sides], seen: &[Sides], default: [f32; 4], equal: bool, patch: &Patch) -> Vec<Sides> {
+    let first = seen.iter().flatten().flatten().next().copied();
     let template = first.unwrap_or(FIRST);
     // The distance of a side: the first there is, on this side or else on the one across from it.
     let space: [f32; 4] = std::array::from_fn(|i| {
-        let on = |i: usize| now.iter().find_map(|b| b[i]).map(|b| b.space);
+        let on = |i: usize| seen.iter().find_map(|b| b[i]).map(|b| b.space);
         on(i).or_else(|| on(i ^ 1)).unwrap_or(default[i])
     });
     now.iter()
@@ -533,7 +557,7 @@ pub fn change(styles: &StyleSheet, paras: &mut [Paragraph], words: Option<&Words
     }
     for (p, on_words) in paras.iter_mut().zip(on_words) {
         let style = p.props.style.clone();
-        let covered = patch.moves_sides() && covering_box(styles, p).is_some();
+        let covered = patch.all.is_some() && covering_box(styles, p).is_some();
         if let Some(old) = on_words {
             let mut new = old;
             patch.restyle(&mut new);
@@ -563,26 +587,25 @@ pub fn change(styles: &StyleSheet, paras: &mut [Paragraph], words: Option<&Words
 
 fn change_borders(styles: &StyleSheet, paras: &mut [Paragraph], patch: &Patch) {
     let now: Vec<Borders> = paras.iter().map(|p| look(styles, p).borders).collect();
-    let sides: Vec<Sides> = now.iter().map(visible).collect();
+    let seen: Vec<Sides> = now.iter().map(visible).collect();
+    let sides: Vec<Sides> = paras.iter().map(|p| own_sides(styles, p)).collect();
     let equal = paras.len() > 1 && patch.moves_sides();
-    let new = new_sides(&sides, PARA_SPACE, equal, patch);
+    let new = new_sides(&sides, &seen, PARA_SPACE, equal, patch);
     let between = now.iter().find_map(|b| b.between.filter(Border::is_visible));
     // Taking a style's border off has to be written on each side, the same in every paragraph.
     let of_style = |p: &Paragraph| styles.resolve_para(&ParaProps { borders: None, ..p.props.clone() }).borders;
     let explicit = paras.iter().any(|p| of_style(p).is_some());
+    let style_between = paras.iter().any(|p| of_style(p).is_some_and(|b| b.between.is_some()));
     for (((p, now), old), new) in paras.iter_mut().zip(&now).zip(&sides).zip(new) {
         let bare = patch.all != Some(false) || !now.between.is_some_and(|b| b.is_visible());
-        let on_words = only_words_box(styles, p).is_some();
-        // A box round the words has its own change of colour, line and thickness.
-        let done = if on_words { !patch.moves_sides() } else { new == *old && bare && (!equal || new == [None; 4]) };
-        if done {
+        if new == *old && bare && (!equal || new == [None; 4]) {
             continue;
         }
         // What is written takes the place of all of a style's borders, so the sides that stay go along.
         let shown = styles.resolve_para(&p.props).borders.unwrap_or_default();
         let own = [shown.top, shown.bottom, shown.left, shown.right];
         let [top, bottom, left, right] = std::array::from_fn(|i| {
-            if !patch.moves(i) && new[i] == old[i] && !on_words {
+            if !patch.moves(i) && new[i] == old[i] {
                 return own[i];
             }
             new[i].or_else(|| explicit.then_some(OFF))
@@ -591,8 +614,9 @@ fn change_borders(styles: &StyleSheet, paras: &mut [Paragraph], patch: &Patch) {
         // several paragraphs gives them the same one: different ones would be separate boxes.
         let one_box = equal && patch.all == Some(true);
         let between = match patch.all {
-            Some(false) => (explicit && of_style(p).is_some_and(|b| b.between.is_some())).then_some(OFF),
-            Some(true) if one_box => between,
+            Some(false) => style_between.then_some(OFF),
+            // Left out, Word would take the style's.
+            Some(true) => if one_box { between } else { now.between.filter(Border::is_visible) }.or_else(|| style_between.then_some(OFF)),
             _ => shown.between,
         };
         let inside_v = if one_box { None } else { shown.inside_v };
@@ -760,7 +784,7 @@ pub fn change_page(borders: &mut [Option<Borders>], patch: &Patch) {
         return;
     }
     let sides: Vec<Sides> = borders.iter().map(|b| visible(&b.unwrap_or_default())).collect();
-    for (b, new) in borders.iter_mut().zip(new_sides(&sides, PAGE_SPACE, false, patch)) {
+    for (b, new) in borders.iter_mut().zip(new_sides(&sides, &sides, PAGE_SPACE, false, patch)) {
         let [top, bottom, left, right] = new;
         let all = Borders { top, bottom, left, right, ..b.unwrap_or_default() };
         *b = Some(all).filter(Borders::any_visible);

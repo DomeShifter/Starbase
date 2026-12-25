@@ -6,6 +6,8 @@ boxes round words, highlight, page border, and the frame a style draws. One Ctrl
 the new colour is there.
 word-shaded.docx has a paragraph style ("Code") that shades its text: a yellow background goes on the paragraph alone, and the
 saved file's words are as they were.
+Over a paragraph whose style ("Framed") has a background the window says that None makes it white; over another it doesn't.
+Pictures: SHOTS, STARBASE_THEME=light|dark.
     card624-word-file-input.py --testn 54 [--browsers chromium]
 """
 import io, os, sys, time, zipfile
@@ -91,8 +93,8 @@ def shaded(br, base, testn, data, res):
 
 
 def one(br, base, testn, data, style_shaded):
-    res = {}
-    with Session(br, testn=testn, base=base, outdir="shots") as s:
+    res, theme = {}, os.environ.get("STARBASE_THEME") or "light"
+    with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
         s.sign_in("ada")
         r = s.ctx.request.post(s.base + f"/api/files?folder=ada&name=word-borders-{br}-{int(time.time())}.docx&as_is=1", data=data)
         s.need(r.status in (200, 201), "the Word file is in Drive", r.status)
@@ -143,6 +145,12 @@ def one(br, base, testn, data, style_shaded):
         s.pg.goto("about:blank"); s.open("docs", path=path); time.sleep(3)
         s.hook("select.range", anchor={"block": 0, "off": 3}, focus={"block": 0, "off": 3}); time.sleep(0.7)
         show(); s.shot(f"{br}-word-4-reopened"); print(f"[{br}] reopened:", win(), flush=True)
+        said = lambda: "borders:style-background" in (s.snapshot("targets") or {})
+        res["no word about a style's background here"] = not said()
+        press("cancel"); s.wait_for(lambda: win() is None, 10)
+        s.hook("select.range", anchor={"block": 2, "off": 3}, focus={"block": 2, "off": 3}); time.sleep(0.7)
+        show(); res["None over a style's background is explained"] = said(); s.shot(f"{br}-{theme}-word-5-style")
+        press("background"); s.shot(f"{br}-{theme}-word-6-none"); press("background:None"); s.shot(f"{br}-{theme}-word-7-white")
         press("cancel"); res["reopened, the file is the same"] = differences(red, saved(lambda f: True)) == []
     shaded(br, base, testn, style_shaded, res)
     ok = all(res.values())
@@ -164,6 +172,7 @@ if __name__ == "__main__":
     if "--remote" not in a:
         out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/s624"))
         seeds = {n: open(os.path.join(HERE, "..", "stardocs/app/src/testdata", n), "rb").read() for n in (SEED, SHADED)}
-        sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsword624", pyname="docs_word_input.py", extra=seeds, shots_to=out))
+        sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsword624", pyname="docs_word_input.py", extra=seeds, shots_to=out,
+                              env=f"STARBASE_THEME={os.environ.get('STARBASE_THEME', 'light')}"))
     sys.exit(1 if run(arg("--base"), int(arg("--testn", 0)) or None, (arg("--browsers") or "chromium,firefox").split(","),
                       *(open(os.path.join(HERE, n), "rb").read() for n in (SEED, SHADED))) else 0)

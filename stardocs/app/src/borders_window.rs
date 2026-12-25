@@ -24,6 +24,8 @@ const PAPER: f32 = 172.0;
 const PAPER_LEAST: f32 = 96.0;
 const REST: f32 = 500.0;
 const NOTE_HEIGHT: f32 = 22.0;
+/// The document can't say "no background" over a style's: it is stored as white.
+const STYLE_FILL: &str = "This paragraph's style has a background. None makes it white.";
 /// The words of a paragraph the paper looks at (three lines hold fewer).
 const EXCERPT: usize = 400;
 /// How many selections keep the choice that was applied to them.
@@ -313,7 +315,7 @@ impl Open {
             Act::Border(BorderPick::None) => (self.patch.all, self.patch.sides) = (Some(false), [None; 4]),
             Act::Border(BorderPick::Box) => (self.patch.all, self.patch.sides) = (Some(true), [None; 4]),
             Act::Border(BorderPick::Side(i)) => {
-                let on = self.shown.next.as_ref().is_some_and(|n| n.sides[i] == Seen::One(true));
+                let on = self.shown.next.as_ref().is_some_and(|n| n.own_sides[i] == Seen::One(true));
                 self.patch.sides[i] = Some(!on);
             }
             Act::Line(l) => self.patch.line = Some(l),
@@ -351,7 +353,8 @@ impl Open {
         borders::change(styles, &mut bare, words, &Patch::remove_all());
         let now = borders::state(styles, &before, words);
         let next = borders::state(styles, &after, words);
-        let note = self.note(styles, t, &after, &now, &next);
+        let boxes = if words.is_none() && self.patch.border() { borders::boxes_left(styles, &before, &self.patch) } else { Vec::new() };
+        let note = self.note(styles, t, &after, &boxes, &next);
         Shown {
             parts: if all.list.len() > 1 { all.list.iter().map(|t| t.label.clone()).collect() } else { Vec::new() },
             part,
@@ -391,15 +394,12 @@ impl Open {
     }
 
     /// The one line under the preview: the first of these that is true.
-    fn note(&self, styles: &StyleSheet, t: &Target, after: &[Paragraph], now: &State, next: &State) -> Option<(String, Option<&'static str>)> {
+    fn note(&self, styles: &StyleSheet, t: &Target, after: &[Paragraph], boxes: &[String], next: &State) -> Option<(String, Option<&'static str>)> {
         let plain = |s: &str| Some((s.to_string(), None));
-        let boxed = !next.all_off();
-        // Box, None and a side replace a box round all the words; another colour leaves it.
-        let inner = if self.patch.moves_sides() { &[][..] } else { &now.inner_boxes[..] };
-        let boxes: Vec<&String> = now.word_boxes.iter().chain(inner).collect();
-        if t.words.is_none() && self.patch.border() && boxed && !boxes.is_empty() {
+        // None is about the paragraph; after it only a new side makes the boxes worth a line.
+        if !boxes.is_empty() && (self.patch.all != Some(false) || !next.all_off()) {
             let gone = self.patch.word_boxes;
-            return Some(match (boxes.as_slice(), gone) {
+            return Some(match (boxes, gone) {
                 ([one], false) => (format!("The box around “{}” stays.", short(one)), Some("Remove it")),
                 ([one], true) => (format!("The box around “{}” will be removed.", short(one)), Some("Keep it")),
                 (more, false) => (format!("{} boxes around words stay.", more.len()), Some("Remove them")),
@@ -446,6 +446,9 @@ impl Open {
             acts.extend(picked.map(Act::Part));
             ui.add_space(space::M);
             used += 18.0 + size::BUTTON_HEIGHT + space::M;
+        }
+        if self.shown.next.as_ref().is_some_and(|n| n.style_fill) {
+            used += NOTE_HEIGHT;
         }
         let room = ui.ctx().content_rect().height() - used;
         let paper = ui::border_preview(ui, look, room.clamp(PAPER_LEAST, PAPER), &self.shown.paper);
@@ -514,6 +517,11 @@ impl Open {
                 let shown = if next.background == Seen::Nothing { Seen::One(None) } else { next.background };
                 colour_field(ui, look, w, &ColourField { name: "Background", none: "None", shown, background: true }, acts);
             });
+            if next.style_fill {
+                ui.add_space(space::XS);
+                let r = ui.label(RichText::new(STYLE_FILL).size(text::LIST_META).color(look.dim));
+                target(ui.ctx(), "borders:style-background", r.rect);
+            }
         }
     }
 
