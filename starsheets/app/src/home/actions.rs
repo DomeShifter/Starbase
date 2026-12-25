@@ -162,6 +162,7 @@ impl Home {
         if let Item::File(id) = item
             && row(ui, "content_copy", "Make a copy", "", single)
         {
+            self.undo.for_good("Delete the copy instead.");
             call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/files/{id}/copy"), None, refresh_after);
             ui.close();
         }
@@ -311,17 +312,17 @@ impl Home {
             };
             let mine = mine.clone();
             call_any(&self.store, &self.inbox, ctx, Method::Delete, url, None, move |r| {
-                Reply::Did(
-                    group,
-                    r.map(|b| {
-                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
-                        let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
-                        let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
-                        Some(undo::Step::Binned { bin: bin.to_string(), original })
-                    })
-                    .map_err(|e| e.1),
-                )
+                let r = r.map(|b| {
+                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                    // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
+                    let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
+                    let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
+                    Some(undo::Step::Binned { bin: bin.to_string(), original })
+                });
+                match r {
+                    Ok(None) => Reply::DidForGood(group, batch::ONLY_THEY.into(), None),
+                    r => Reply::did(group, r, "in the Bin"),
+                }
             });
         }
         self.selected.clear();
@@ -394,6 +395,7 @@ impl Home {
             self.photo_paste_from = None;
             return self.send_to(ctx, items, folder, true);
         }
+        self.undo.for_good("Delete the copy instead.");
         for item in items {
             call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |_| Reply::PhotosPasted);
         }
@@ -453,6 +455,7 @@ impl Home {
         if cut {
             return self.move_items(ctx, items, folder);
         }
+        self.undo.for_good("Delete the copy instead.");
         for item in items {
             call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, refresh_after);
         }
@@ -471,7 +474,7 @@ impl Home {
             let to = folder.to_string();
             let (name, is_dir, file_id) = match &item {
                 Item::File(id) => (self.file(id).map(|f| f.name.clone()).unwrap_or_default(), false, id.clone()),
-                Item::Folder(p) => (name_of(p).to_string(), true, String::new()),
+                Item::Folder(p) => (name_of(p).to_string(), true, p.id().to_string()),
             };
             let was_path = match &item {
                 Item::File(id) => self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default(),
@@ -522,7 +525,10 @@ impl Home {
                 if v["moving"] == true {
                     return Reply::Moving(start, v);
                 }
-                Reply::DidMove(group, name.clone(), r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
+                match r {
+                    Err((s, e)) if undo::lost(s) => Reply::MoveLost(group, name.clone(), e),
+                    r => Reply::DidMove(group, name.clone(), r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1)),
+                }
             });
         }
     }
@@ -673,6 +679,21 @@ impl Home {
         self.moves.move_to = Some(mv);
     }
 
+    /// The answers to what was begun in Photos, when the person has gone on to Drive meanwhile.
+    pub(super) fn photo_ends(&mut self, ctx: &egui::Context) {
+        if self.photos.on {
+            return;
+        }
+        for o in std::mem::take(&mut self.photos.out) {
+            match o {
+                photos::Out::Begins(token) => self.undo.begins(token),
+                photos::Out::Lost(token, look) => self.undo.lost_answer(token, look),
+                photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
+                o => self.photos.out.push(o),
+            }
+        }
+    }
+
     /// What Photos asked for (its menu and selection bar): stars, the bin (with Undo), Details.
     pub(super) fn photo_outs(&mut self, ctx: &egui::Context) {
         for o in std::mem::take(&mut self.photos.out) {
@@ -681,28 +702,44 @@ impl Home {
                     // Like Google Photos: any not yet a favourite → all become one; else all stop.
                     // Photos' own listing first: pictures in subfolders/albums aren't in `self.files`.
                     let on = photos::stars_on(&ids, &self.photos.pics, |id| self.file(id).map(|f| f.starred));
+                    // Undo is for what this changes: a picture that was a favourite already stays one.
+                    let was: Vec<bool> = ids
+                        .iter()
+                        .map(|id| !photos::stars_on(std::slice::from_ref(id), &self.photos.pics, |id| self.file(id).map(|f| f.starred)))
+                        .collect();
                     self.photos.set_starred(&ids, on);
-                    self.undo.record("Favourite".into(), ids.iter().map(|id| undo::Step::Star { id: id.clone(), on }).collect());
-                    for id in &ids {
-                        call(
+                    let group = self.undo.start("Favourite".into(), ids.len(), false);
+                    for (id, was) in ids.iter().zip(was) {
+                        let step = (was != on).then(|| undo::Step::Star { id: id.clone(), on });
+                        call_any(
                             &self.store,
                             &self.inbox,
                             ctx,
                             Method::Post,
                             format!("api/files/{id}/star"),
                             Some(format!("{{\"on\":{on}}}").into_bytes()),
-                            refresh_after,
+                            move |r| Reply::did(group, r.map(|_| step), "at the stars"),
                         );
                     }
                     let n = ids.len();
                     let what = if n == 1 { "1 picture".to_string() } else { format!("{n} pictures") };
                     let text = if on { format!("{what} added to Starred") } else { format!("{what} taken out of Starred") };
-                    self.photos.say_undo(ctx, text);
+                    let act = self.photos.new_act();
+                    self.undo.known_as(act, group);
+                    self.photos.say_undo(ctx, text, act);
                 }
-                photos::Out::Did(label, steps) => self.undo.record(label, steps),
-                photos::Out::Undo => self.undo(ctx),
+                photos::Out::Begins(token) => self.undo.begins(token),
+                photos::Out::Lost(token, look) => self.undo.lost_answer(token, look),
+                photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
+                photos::Out::Undo(None) => self.undo(ctx),
+                // The note's own action, whatever was done since (0: that one is gone, so there is nothing to undo).
+                photos::Out::Undo(Some(act)) => self.undo_one(ctx, Some(self.undo.of(act).unwrap_or(0))),
                 photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
-                photos::Out::Delete(ids, n) => self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin")),
+                photos::Out::Delete(ids, n) => {
+                    // An older note's Undo is not for this delete.
+                    self.photos.pick.note = None;
+                    self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin"));
+                }
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
                 photos::Out::Copy(ids) => self.set_clipboard(ctx, ids.into_iter().map(Item::File).collect(), false),
                 photos::Out::NewFolder => {

@@ -1216,7 +1216,7 @@ impl Home {
             }
         };
         call_any(&self.store, &self.inbox, ctx, Method::Post, url, None, move |r| {
-            Reply::Did(group, r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
+            Reply::did(group, r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())), "at the name")
         });
     }
 

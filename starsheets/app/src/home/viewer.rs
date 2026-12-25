@@ -530,7 +530,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     v.raw = !v.raw;
                 }
             }
-            Some(Does::Undo) => pm.out.push(super::photos::Out::Undo),
+            Some(Does::Undo) => pm.out.push(super::photos::Out::Undo(None)),
             Some(Does::Escape) => open = v.escape(),
             Some(Does::Step(by)) => {
                 v.step(by);

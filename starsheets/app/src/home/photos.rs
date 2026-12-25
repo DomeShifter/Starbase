@@ -409,6 +409,11 @@ pub(super) enum Got {
     Unmerged,
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
+    /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`) and
+    /// whether the answer was lost.
+    AddEnded(u64, bool, Box<Got>),
+    /// "Remove from album" (action number, its words) was answered: what undoes it, or why not, and whether the answer was lost.
+    Removed(u64, String, Result<super::undo::Step, String>, bool),
     /// The "Add photos" picker's months, newest first (pick.rs), then one month's pictures at a time.
     PickerMonths(Json),
     PickerMonth(String, Json),
@@ -419,8 +424,8 @@ pub(super) enum Got {
     Unlocked,
     Wrong(String),
     Moved(Vec<String>, bool),
-    /// A picture was turned (id, left, the new thumbnail version) or couldn't be.
-    Rotated(String, bool, Result<Option<String>, String>),
+    /// A picture was turned (id, left, the new thumbnail version) or couldn't be; and whether the answer was lost.
+    Rotated(String, bool, Result<Option<String>, String>, bool),
     /// The faces in a picture (the viewer's Info panel): its id and the answer (Null: none).
     InPhoto(String, Json),
     /// The Info panel's details of a picture (GET /api/photos/info), Null when they couldn't be read.
@@ -653,6 +658,9 @@ pub(super) struct PhotoMode {
     pub flat_builds: u64,
     /// Rotations asked for and not yet answered, and the ones that worked (one Undo for all).
     turning: (usize, Vec<super::undo::Step>),
+    /// The number of that turn (pick.rs `begins`), and the last number given out.
+    turn: u64,
+    acts: u64,
     failed: HashSet<Key>,
     pub frame: u64,
     pub viewer: Option<Viewer>,
@@ -1258,7 +1266,28 @@ impl PhotoMode {
                 Got::Alike(id, v) => self.take_alike(&id, &v),
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
                 Got::Unmerged => self.unmerged(ctx, store),
-                Got::Added(c, n, asked, ids) => self.added(ctx, store, c, n, asked, ids),
+                Got::AddEnded(act, gone, inner) => match *inner {
+                    Got::Added(c, n, asked, ids) => self.added(ctx, store, act, c, n, asked, ids),
+                    other => {
+                        if gone {
+                            self.out.push(Out::Lost(act, "in the album"));
+                        }
+                        self.out.push(Out::Ended(act, String::new(), Vec::new()));
+                        Self::push(&self.library_inbox, ctx, other);
+                    }
+                },
+                Got::Added(..) => {}
+                Got::Removed(act, label, r, gone) => {
+                    if gone {
+                        self.out.push(Out::Lost(act, "in the album"));
+                    }
+                    let (steps, then) = match r {
+                        Ok(step) => (vec![step], Got::Changed),
+                        Err(e) => (Vec::new(), Got::Error(e)),
+                    };
+                    self.out.push(Out::Ended(act, label, steps));
+                    Self::push(&self.library_inbox, ctx, then);
+                }
                 Got::PickerMonths(v) => self.take_picker_months(ctx, store, &v),
                 Got::PickerMonth(m, v) => self.take_picker_month(&m, &v),
                 Got::PickerFailed(m, e) => self.picker_failed(ctx, m.as_deref(), e),
@@ -1269,7 +1298,12 @@ impl PhotoMode {
                     self.lk.error = Some(e);
                 }
                 Got::Moved(ids, into) => self.moved(ctx, store, &ids, into),
-                Got::Rotated(id, left, r) => self.rotated(ctx, id, left, r),
+                Got::Rotated(id, left, r, gone) => {
+                    if gone {
+                        self.out.push(Out::Lost(self.turn, "at the pictures"));
+                    }
+                    self.rotated(ctx, id, left, r)
+                }
                 Got::InfoDetail(id, v) => {
                     if self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
                         self.info_detail = Some((id, v));
@@ -1725,6 +1759,7 @@ impl PhotoMode {
             return;
         }
         self.turning = (ids.len(), Vec::new());
+        self.turn = self.begins();
         for id in ids {
             let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.clone());
             store.call(
@@ -1733,6 +1768,7 @@ impl PhotoMode {
                 &format!("api/photos/rotate/{}", enc(&id)),
                 Some(super::undo::rotate_body(left)),
                 Box::new(move |a| {
+                    let gone = pick::lost(&a);
                     let r = match a {
                         Ok((200, b)) => Ok(serde_json::from_slice::<Json>(&b).ok().and_then(|v| v["thumb_v"].as_str().map(str::to_string))),
                         Ok((s, b)) => {
@@ -1741,7 +1777,7 @@ impl PhotoMode {
                         }
                         Err(e) => Err(e),
                     };
-                    Self::push(&inbox, &ctx2, Got::Rotated(id2, left, r));
+                    Self::push(&inbox, &ctx2, Got::Rotated(id2, left, r, gone));
                 }),
             );
         }
@@ -1761,11 +1797,13 @@ impl PhotoMode {
             }
             Err(e) => self.error = Some(format!("Couldn't turn the picture: {e}")),
         }
-        if self.turning.0 == 0 && !self.turning.1.is_empty() {
+        if self.turning.0 == 0 {
             let steps = std::mem::take(&mut self.turning.1);
             let label = format!("Rotated {}", if left { "left" } else { "right" });
-            self.say_undo(ctx, label.clone());
-            self.out.push(Out::Did(label, steps));
+            if !steps.is_empty() {
+                self.say_undo(ctx, label.clone(), self.turn);
+            }
+            self.out.push(Out::Ended(self.turn, label, steps));
         }
     }
 

@@ -3,7 +3,8 @@
 //! file follows it (`GET api/files/batch/<job>` about once a second) on the shared job bar
 //! (`starbase_design::ui::job_bar`, bottom-left of the page). The list is read again ONCE, at the
 //! end (the count in the top row stays as it was until then). One Ctrl+Z / Undo puts back
-//! everything that went (one `Step::Batch`, sent as one restore job). Cancel half-way keeps what is
+//! everything that went (one `Step::Batch`, sent as one restore job), also when it is pressed while
+//! the job still runs: it then waits for the end (undo.rs, card 539). Cancel half-way keeps what is
 //! done (with Undo). Refused items are listed with the reason. After a page reload a running job's
 //! bar comes back from `GET api/files/batch`.
 
@@ -18,11 +19,18 @@ const POLL_EVERY: f64 = 1.0;
 /// What a batch request's answer is for.
 pub(super) enum BatchAsk {
     Started,
+    /// The start request's answer was lost: the server may have begun it all the same.
+    Lost,
     Status,
+    /// The server no longer knows the job this asked about.
+    Gone(String),
     /// The caller's jobs, after a page load.
     Mine,
     Cancel,
 }
+
+/// What Ctrl+Z adds after a delete of which nothing is in the person's own Bin.
+pub(super) const ONLY_THEY: &str = "What isn't in your Bin is in someone else's, and only they can put it back.";
 
 /// The job the bar follows.
 #[derive(Clone, Debug, Default)]
@@ -55,6 +63,15 @@ pub(super) struct Job {
     /// Ended: the undo step is recorded and the list read again.
     pub settled: bool,
     pub cancelling: bool,
+    /// The action it is, for Undo (None: begun in another tab or before the page was reloaded, so
+    /// Ctrl+Z here leaves it alone; its bar still offers Undo).
+    pub group: Option<u64>,
+    /// It IS an undo: the action it undoes.
+    pub undo_of: Option<undo::Action>,
+    /// An undo: how many items it can't put back, as they went to someone else's Bin.
+    pub elsewhere: usize,
+    /// The items it is done with (an undo: their names in the Bin, or ids).
+    pub handled: std::collections::HashSet<String>,
 }
 
 /// Home's state for the many-file job (card 348 H3b).
@@ -98,10 +115,48 @@ impl Job {
         if self.cancelling && bar.state == JobState::Running {
             bar.action = None;
         }
-        if self.back.is_empty() && self.back_move.is_empty() && bar.action.as_deref() == Some("Undo") {
+        if bar.action.as_deref() == Some("Undo") && (self.undo_of.is_some() || (self.back.is_empty() && self.back_move.is_empty())) {
             bar.action = None;
         }
+        // An undo says what it can't bring back.
+        if self.elsewhere > 0 && bar.state != JobState::Running {
+            let who = match self.elsewhere {
+                1 => "1 is in someone else's Bin: only they can put it back.".to_string(),
+                n => format!("{n} are in someone else's Bin: only they can put them back."),
+            };
+            bar.detail = Some(bar.detail.map_or(who.clone(), |d| format!("{}. {who}", d.trim_end_matches('.'))));
+        }
         bar
+    }
+
+    /// Where to look when how it ended isn't known.
+    fn look(&self) -> &'static str {
+        if self.op == "move" { "in both folders" } else { "in the Bin" }
+    }
+
+    /// An undo that was cancelled or broke off: what it hasn't put back yet can be asked for again.
+    fn rest(&self) -> Option<undo::Action> {
+        let mut a = self.undo_of.clone().filter(|_| self.state != "done")?;
+        let left = match a.steps.as_mut_slice() {
+            [undo::Step::Batch { items, .. }] => {
+                items.retain(|(bin, _)| !self.handled.contains(bin));
+                items.len()
+            }
+            [undo::Step::BatchMove { items }] => {
+                items.retain(|i| i["id"].as_str().is_none_or(|id| !self.handled.contains(id)));
+                items.len()
+            }
+            _ => 0,
+        };
+        (left > 0).then_some(a)
+    }
+
+    /// What undoes this job (None: nothing it did can be undone from here).
+    fn step(&self) -> Option<undo::Step> {
+        if !self.back.is_empty() {
+            return Some(undo::Step::Batch { items: self.back.clone(), elsewhere: self.moved.saturating_sub(self.back.len()) });
+        }
+        (!self.back_move.is_empty()).then(|| undo::Step::BatchMove { items: self.back_move.clone() })
     }
 
     /// Takes in a status answer (`GET api/files/batch/<job>`); `mine` is the caller's own space
@@ -123,6 +178,7 @@ impl Job {
         self.back_move =
             if self.op == "move" { results.iter().filter(|r| r["undo"].is_object()).map(|r| r["undo"].clone()).collect() } else { Vec::new() };
         let key = if self.op == "restore" { "bin" } else { "id" };
+        self.handled = results.iter().filter_map(|r| r[key].as_str().map(str::to_string)).collect();
         self.refused = v["failed"]
             .as_array()
             .into_iter()
@@ -171,15 +227,37 @@ impl Home {
 
     fn batch_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Vec<u8>>, ask: BatchAsk) {
         call_any(&self.store, &self.inbox, ctx, method, url, body, move |r| {
+            // No connection, or no word from the server itself: that isn't a refusal.
+            let lost = matches!(&r, Err((s, _)) if undo::lost(*s));
+            let ask = if lost && matches!(ask, BatchAsk::Started) { BatchAsk::Lost } else { ask };
             Reply::Batch(ask, r.map(|b| serde_json::from_slice(&b).unwrap_or_default()).map_err(|e| e.1))
         });
+    }
+
+    /// Asks how far job `id` got.
+    fn batch_poll(&self, ctx: &egui::Context, id: String) {
+        call_any(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/batch/{id}"), None, move |r| match r {
+            Err((404, e)) => Reply::Batch(BatchAsk::Gone(id), Err(e)),
+            r => Reply::Batch(BatchAsk::Status, r.map(|b| serde_json::from_slice(&b).unwrap_or_default()).map_err(|e| e.1)),
+        });
+    }
+
+    /// A job on the bar still runs.
+    pub(super) fn job_running(&self) -> bool {
+        self.batch.job.as_ref().is_some_and(|j| !j.settled)
+    }
+
+    /// The bar shows a job that was not begun on this page, with something to undo.
+    pub(super) fn job_of_another_tab(&self) -> bool {
+        self.batch.job.as_ref().is_some_and(|j| j.group.is_none() && j.undo_of.is_none())
     }
 
     /// Move to bin on many files: one job.
     pub(super) fn bin_as_job(&mut self, ctx: &egui::Context, ids: Vec<String>) {
         let names = ids.iter().filter_map(|id| Some((id.clone(), self.file(id)?.name.clone()))).collect();
+        let group = Some(self.undo.start(String::new(), 1, false));
         self.batch.job =
-            Some(Job { op: "bin".into(), total: ids.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
+            Some(Job { op: "bin".into(), total: ids.len(), state: "running".into(), photos: self.photos.on, names, group, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(bin_body(&ids)), BatchAsk::Started);
         self.selected.clear();
     }
@@ -188,26 +266,44 @@ impl Home {
     pub(super) fn move_as_job(&mut self, ctx: &egui::Context, ids: Vec<String>, folder: &str) {
         let names = ids.iter().filter_map(|id| Some((id.clone(), self.file(id)?.name.clone()))).collect();
         let place = self.folder_label(folder);
-        self.batch.job =
-            Some(Job { op: "move".into(), place, total: ids.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
+        let group = Some(self.undo.start(String::new(), 1, false));
+        self.batch.job = Some(Job {
+            op: "move".into(),
+            place,
+            total: ids.len(),
+            state: "running".into(),
+            photos: self.photos.on,
+            names,
+            group,
+            ..Default::default()
+        });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(move_body(&ids, folder)), BatchAsk::Started);
         self.selected.clear();
     }
 
-    /// Undo of a big Move: one move job back, followed on the same bar.
-    pub(super) fn unmove_as_job(&mut self, ctx: &egui::Context, items: Vec<Json>) {
-        let place = items.first().and_then(|i| i["folder"].as_str()).map(|f| self.folder_label(f)).unwrap_or_default();
-        self.batch.job =
-            Some(Job { op: "move".into(), place, total: items.len(), state: "running".into(), photos: self.photos.on, ..Default::default() });
-        self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(unmove_body(&items)), BatchAsk::Started);
-    }
-
-    /// Undo of a big Bin: one restore job, followed on the same bar.
-    pub(super) fn restore_as_job(&mut self, ctx: &egui::Context, items: Vec<(String, String)>) {
-        let names = items.iter().map(|(b, o)| (b.clone(), name_of(o).to_string())).collect();
-        self.batch.job =
-            Some(Job { op: "restore".into(), total: items.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
-        self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(restore_body(&items)), BatchAsk::Started);
+    /// Undo of a big Bin or a big Move: one job the other way, followed on the same bar.
+    pub(super) fn undo_as_job(&mut self, ctx: &egui::Context, action: undo::Action) {
+        let mut job = Job { state: "running".into(), photos: self.photos.on, ..Default::default() };
+        let body = match action.steps.as_slice() {
+            [undo::Step::Batch { items, elsewhere }] => {
+                job.elsewhere = *elsewhere;
+                job.op = "restore".into();
+                job.total = items.len();
+                job.names = items.iter().map(|(b, o)| (b.clone(), name_of(o).to_string())).collect();
+                restore_body(items)
+            }
+            [undo::Step::BatchMove { items }] => {
+                job.op = "move".into();
+                job.total = items.len();
+                job.place = items.first().and_then(|i| i["folder"].as_str()).map(|f| self.folder_label(f)).unwrap_or_default();
+                unmove_body(items)
+            }
+            _ => return,
+        };
+        self.undo.undoing = Some((1, Vec::new(), action.label.clone()));
+        job.undo_of = Some(action);
+        self.batch.job = Some(job);
+        self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(body), BatchAsk::Started);
     }
 
     /// A batch answer.
@@ -226,9 +322,26 @@ impl Home {
                     }
                 }
             }
-            (BatchAsk::Started, Err(e)) => {
-                self.batch.job = None;
+            (ask @ (BatchAsk::Started | BatchAsk::Lost), Err(e)) => {
+                let lost = matches!(ask, BatchAsk::Lost);
+                if let Some(j) = self.batch.job.take() {
+                    if let Some(g) = j.group {
+                        if lost {
+                            self.undo.cannot(g, format!("The connection was lost: look {} to see what went.", j.look()));
+                        }
+                        self.undo.answered(g, None, now);
+                    }
+                    if let Some(action) = j.undo_of {
+                        self.undo.undoing = None;
+                        self.undo.put_back(action);
+                    }
+                }
                 self.error = Some(e);
+                if lost {
+                    // If it does run, it gets its bar back, with that bar's own Undo.
+                    self.batch.checked = false;
+                    self.refresh(ctx);
+                }
                 // Nothing was binned: a person's page shows its pictures again.
                 self.photos.person_files_changed(ctx, &self.store, false);
             }
@@ -237,6 +350,22 @@ impl Home {
                     j.polling = false;
                     j.next_poll = now + POLL_EVERY;
                     j.update(&v, &mine);
+                }
+            }
+            (BatchAsk::Gone(id), _) => {
+                // How it ended can't be known any more: say so, and let go of it (a waiting Undo too).
+                if let Some(j) = self.batch.job.take_if(|j| j.id == id) {
+                    if let Some(g) = j.group {
+                        self.undo.cannot(g, format!("Look {} to see what went.", j.look()));
+                        self.undo.answered(g, None, now);
+                    }
+                    if j.undo_of.is_some() {
+                        self.undo.undoing = None;
+                    }
+                    let look = j.look();
+                    self.error =
+                        Some(format!("The server no longer knows how this ended, so it can't be undone here. Look {look} to see what went."));
+                    self.refresh(ctx);
                 }
             }
             (BatchAsk::Status, Err(_)) => {
@@ -271,20 +400,26 @@ impl Home {
         let running = job.job_state() == JobState::Running;
         if running && !job.id.is_empty() && !job.polling && now >= job.next_poll {
             job.polling = true;
-            let url = format!("api/files/batch/{}", job.id);
-            self.batch_call(ctx, Method::Get, url, None, BatchAsk::Status);
+            let id = job.id.clone();
+            self.batch_poll(ctx, id);
             return;
         }
         if !running && !job.settled {
             job.settled = true;
             // As long as the shared Undo toast (Message: 8 s with an action, kept while hovered).
             job.until = starbase_design::ui::Message::new(now, "job-bar", "", Some("Undo")).until;
-            let (back, back_move, label) = (job.back.clone(), job.back_move.clone(), job.bar().title);
-            if !back.is_empty() {
-                self.undo.record(label.clone(), vec![undo::Step::Batch { items: back }]);
-            }
-            if !back_move.is_empty() {
-                self.undo.record(label, vec![undo::Step::BatchMove { items: back_move }]);
+            if job.undo_of.is_some() {
+                self.undo.undoing = None;
+                if let Some(rest) = job.rest() {
+                    self.undo.put_back(rest);
+                }
+            } else if let Some(g) = job.group {
+                let step = job.step();
+                if step.is_none() && job.moved > 0 {
+                    let why = if job.op == "move" { format!("Look in {}.", job.place) } else { ONLY_THEY.to_string() };
+                    self.undo.cannot(g, why);
+                }
+                self.undo.job_ended(g, job.bar().title, step, now);
             }
             self.refresh(ctx);
             self.reload_access(ctx);
@@ -323,9 +458,13 @@ impl Home {
                     let url = format!("api/files/batch/{}/cancel", job.id);
                     self.batch_call(ctx, Method::Post, url, None, BatchAsk::Cancel);
                 }
-            } else {
-                self.batch.job = None;
-                self.undo(ctx);
+            } else if let Some(job) = self.batch.job.take() {
+                // This bar's own job, whatever was done since. One of another tab becomes an action
+                // of this one only now, by the click.
+                let which = job.group.or_else(|| self.undo.record(bar.title.clone(), job.step().into_iter().collect()));
+                if which.is_some() {
+                    self.undo_one(ctx, which);
+                }
             }
             return;
         }
