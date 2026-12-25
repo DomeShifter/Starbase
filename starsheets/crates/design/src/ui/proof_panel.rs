@@ -206,6 +206,11 @@ impl ProofState {
         self.holds || self.take
     }
 
+    /// Whether the thing `id` is one of the panel's.
+    pub fn owns(&self, id: Id) -> bool {
+        self.stops.iter().any(|(_, i)| *i == id)
+    }
+
     /// What the field holds now.
     pub fn typed(&self) -> &str {
         &self.typed

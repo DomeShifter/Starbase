@@ -72,6 +72,36 @@ impl Stamp {
     }
 }
 
+/// Who had the keyboard when a search was found to need more than one frame.
+struct Keyboard {
+    focus: Option<egui::Id>,
+    /// A window over the document, or Print.
+    window: bool,
+}
+
+impl Keyboard {
+    fn now(app: &WordApp, ctx: &egui::Context) -> Keyboard {
+        let window = app.dialog.is_some() || crate::shell::printing(app) || ctx.memory(|m| m.top_modal_layer().is_some());
+        Keyboard { focus: ctx.memory(|m| m.focused()), window }
+    }
+
+    /// Whether another box or window has got it since: not the page, and nothing in the panel.
+    fn went_elsewhere(&self, app: &WordApp, ctx: &egui::Context, st: &ProofState) -> bool {
+        let now = Keyboard::now(app, ctx);
+        let page = app.canvas.widget_id.map(|(id, _)| id);
+        (now.window && !self.window) || now.focus.is_some_and(|id| now.focus != self.focus && Some(id) != page && !st.owns(id))
+    }
+}
+
+/// A search for the next (true) or previous mistake.
+struct Going {
+    forward: bool,
+    /// The document and the cursor when it was asked for.
+    asked_at: Stamp,
+    /// Set once it goes on into another frame.
+    keyboard: Option<Keyboard>,
+}
+
 #[derive(Default)]
 pub struct SpellingPanel {
     open: bool,
@@ -79,8 +109,7 @@ pub struct SpellingPanel {
     findings: Findings,
     shown: Option<Shown>,
     stamp: Option<Stamp>,
-    /// Looking for the next (true) or previous mistake, asked for while the document was so.
-    going: Option<(bool, Stamp)>,
+    going: Option<Going>,
     last_key: u64,
     document: u64,
     /// The document's last change, and when it was seen.
@@ -102,21 +131,23 @@ fn now_ms() -> f64 {
     }
 }
 
-/// Lets a test see a search that takes many frames: each looks at one paragraph.
+/// For a test of a search that takes long: it gets no further until it is let go.
 #[cfg(test)]
-pub fn one_a_frame(on: bool) {
-    ONE_A_FRAME.with(|c| c.set(on));
+pub fn hold_search(on: bool) {
+    HELD.with(|c| c.set(on));
 }
 
 #[cfg(test)]
-thread_local!(static ONE_A_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+thread_local!(static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 /// Goes on for `ms`, and always at least once.
 fn budget(ms: f64) -> impl FnMut() -> bool {
-    #[cfg(test)]
-    let ms = if ONE_A_FRAME.with(std::cell::Cell::get) { -1.0 } else { ms };
     let (start, mut first) = (now_ms(), true);
-    move || std::mem::take(&mut first) || now_ms() - start < ms
+    #[cfg(test)]
+    let held = HELD.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let held = false;
+    move || !held && (std::mem::take(&mut first) || now_ms() - start < ms)
 }
 
 /// With no mistake left: `None` while something is still to come, else what was left out.
@@ -166,7 +197,7 @@ impl SpellingPanel {
     }
 
     fn go(&mut self, app: &WordApp, forward: bool) {
-        self.going = Some((forward, Stamp::of(app)));
+        self.going = Some(Going { forward, asked_at: Stamp::of(app), keyboard: None });
     }
 
     /// Before the app reads its keys: the panel's own are taken out.
@@ -220,10 +251,12 @@ impl SpellingPanel {
         if self.edited.0 != at.rev {
             self.edited = (at.rev, now);
         }
-        if let Some((forward, asked_at)) = self.going.take() {
-            // The cursor or the text moved meanwhile: that is where the person is now.
-            if asked_at == at {
-                match self.findings.step(&app.session, forward, &mut budget(STEP_MS)) {
+        if let Some(going) = self.going.take() {
+            // The cursor or the text moved meanwhile, or another box or window was opened: that is where the
+            // person is now. It keeps the keyboard, and what it is about stays selected.
+            let left = going.keyboard.as_ref().is_some_and(|k| k.went_elsewhere(app, ctx, &self.st));
+            if going.asked_at == at && !left {
+                match self.findings.step(&app.session, going.forward, &mut budget(STEP_MS)) {
                     Step::Found(a, b) => {
                         app.session.sel = wordcraft_engine::Selection { anchor: a, focus: b };
                         app.canvas.scroll_to_caret = true;
@@ -236,7 +269,8 @@ impl SpellingPanel {
                         self.st.take_keyboard();
                     }
                     Step::NotYet => {
-                        self.going = Some((forward, asked_at));
+                        let keyboard = going.keyboard.or_else(|| Some(Keyboard::now(app, ctx)));
+                        self.going = Some(Going { keyboard, ..going });
                         ctx.request_repaint();
                     }
                 }
@@ -263,6 +297,7 @@ impl SpellingPanel {
             let f = &s.finding;
             let lang = language_tag(f.lang);
             let hint = |id| proofing_hint(id, &f.text).unwrap_or_default();
+            let ignore = if f.spelling { "review.ignoreOnce" } else { "review.ignoreGrammar" };
             return ProofView::Finding(Box::new(ProofFinding {
                 key: s.key,
                 heading: proofing_heading(f.spelling, &f.message),
@@ -274,7 +309,7 @@ impl SpellingPanel {
                 lang_name: language_display_name(&lang),
                 lang,
                 at: self.findings.place(&app.session).zip(count).map(|(at, of)| (at.saturating_sub(1), of)),
-                hints: [hint("review.ignoreOnce"), hint("review.ignoreAll"), hint("review.addToDictionary")],
+                hints: [hint(ignore), hint("review.ignoreAll"), hint("review.addToDictionary")],
             }));
         }
         let c = self.findings.checked();

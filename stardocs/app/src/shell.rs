@@ -1387,7 +1387,7 @@ pub(crate) fn read_current(app: &mut WordApp) -> Current {
 }
 
 /// File > Print is open: the only one of the engine's File pages in our program (`print-page-only`).
-fn printing(app: &WordApp) -> bool {
+pub(crate) fn printing(app: &WordApp) -> bool {
     app.ui.backstage && app.ui.backstage_page == "print"
 }
 
