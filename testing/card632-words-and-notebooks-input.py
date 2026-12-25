@@ -75,7 +75,8 @@ def run(case):
                 s.click_text("Settings"); s.click_text("settings:section:spelling")
                 assert s.wait_for(lambda: spell("source") == "Server" and spell("words") == ["keptword"], 20), s.snapshot("spell")
                 held, done = [], []
-                pg.route("**/api/words", lambda x: held.append(x) if x.request.method == "POST" else x.continue_())
+                # Card 634: every change is a POST to /api/words/change.
+                pg.route(re.compile(r"/api/words(/change)?$"), lambda x: held.append(x) if x.request.method == "POST" and not held else x.continue_())
                 pg.on("response", lambda r: done.append((r.request.method, r.status)) if "/api/words" in r.url else None)
                 s.click_text("spell:new")
                 pg.keyboard.type(w, delay=40)
@@ -84,7 +85,7 @@ def run(case):
             s.click_text(f"spell:remove:{w}")
             time.sleep(2)
             held[0].continue_()
-            both = s.wait_for(lambda: {"POST", "DELETE"} <= {m for m, _ in done}, 20)
+            both = s.wait_for(lambda: sum(m != "GET" for m, _ in done) >= 2, 20)
             s.need(both, "both changes were answered", done)
             time.sleep(1.5)
             rec("the removed word is gone on the server", on_server() == ["keptword"], (on_server(), done))
