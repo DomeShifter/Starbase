@@ -73,7 +73,7 @@ NAMES = {  # better names than Unicode's
     "–": "en dash", "—": "em dash", "‘": "left single quotation mark", "’": "right single quotation mark or apostrophe",
     "“": "left double quotation mark", "”": "right double quotation mark", "…": "ellipsis", "·": "middle dot", "«": "left double angle quotation mark",
     "»": "right double angle quotation mark", "¶": "paragraph mark", "§": "section sign", "©": "copyright sign", "®": "registered sign",
-    "™": "trade mark sign", "′": "prime", "″": "double prime", "½": "one half", "¼": "one quarter", "¾": "three quarters", "∑": "sum", "∏": "product",
+    "™": "trademark sign", "′": "prime", "″": "double prime", "½": "one half", "¼": "one quarter", "¾": "three quarters", "∑": "sum", "∏": "product",
     "∆": "increment", "∂": "partial differential", "✗": "cross mark", "✘": "heavy cross mark", "✓": "tick", "✔": "heavy tick", "☐": "empty tick box",
     "☑": "tick box with tick", "☒": "tick box with cross", "ʃ": "phonetic letter esh", "ə": "phonetic letter schwa", "ð": "eth", "þ": "thorn", "ß": "sharp s",
     "æ": "letter ae", "Æ": "capital letter ae", "œ": "letter oe", "Œ": "capital letter oe", "-": "hyphen", ".": "full stop", "/": "slash", "\\": "backslash",
@@ -83,11 +83,11 @@ NAMES = {  # better names than Unicode's
     "⋅": "dot operator", "→": "right arrow", "←": "left arrow", "↑": "up arrow", "↓": "down arrow", "↔": "left right arrow", "↕": "up down arrow",
     "∝": "proportional to", "∼": "tilde operator", "∅": "empty set", "℃": "degrees Celsius", "℉": "degrees Fahrenheit", "ː": "phonetic length mark",
     "ˈ": "primary stress", "ˌ": "secondary stress", "ʔ": "glottal stop", "χ²": "chi squared", "η²": "eta squared", "R²": "R squared", "x̄": "x bar",
-    "X̄": "X bar", "p̂": "p hat", "∞": "infinity", "√": "square root", "∛": "cube root", "∜": "fourth root", "Ω": "ohm sign", "µ": "micro sign",
-    "\u2126": "ohm sign",
+    "X̄": "X bar", "p̂": "p hat", "∞": "infinity", "√": "square root", "∛": "cube root", "∜": "fourth root", "\u00B5": "micro sign", "\u2126": "ohm sign",
 }
-OWN = {  # our own search words
-    "–": "range minus short dash ndash", "—": "long dash mdash", "…": "three dots", "•": "bullet point dot", "·": "centred interpunct", "’": "curly quote",
+OWN = {  # our own search words: they count as much as the name
+    "Ω": "ohm resistance", "∓": "",
+    "–": "range short dash ndash", "—": "long dash mdash", "…": "three dots", "•": "bullet point dot", "·": "centred interpunct", "’": "curly quote",
     "‘": "curly quote", "“": "curly quote speech marks", "”": "curly quote speech marks", '"': "speech marks quote", "'": "quote", "†": "footnote deceased",
     "§": "paragraph law", "¶": "pilcrow", "′": "minutes feet", "″": "seconds inches", "±": "plus or minus sd error", "×": "times multiply by", "÷": "divide divided by",
     "−": "subtract negative", "≤": "at most smaller", "≥": "at least greater", "≠": "unequal does not equal is not", "≈": "about approximately roughly", "∑": "sigma total summation",
@@ -123,24 +123,25 @@ def offered(c):
 def plain(text):
     """The name in plain words, and more words to find it by."""
     if text in NAMES:
-        return NAMES[text], NAME[ord(text)].lower() if len(text) == 1 else ""
+        return NAMES[text], "", NAME[ord(text)].lower() if len(text) == 1 else ""
     c = ord(text)
     n = NAME[c]
-    more = " ".join(w for k, w in ACCENTS.items() if k in n)
+    accents = " ".join(w for k, w in ACCENTS.items() if k in n and " WITH " in n)
+    more = ""
     m = re.fullmatch(r"(LATIN|GREEK|CYRILLIC) (SMALL|CAPITAL) (LETTER|LIGATURE) (.+)", n)
     if not m:
         n = re.sub(r"\b(LATIN|GREEK|CYRILLIC)\b", lambda w: w[0].capitalize(), n.replace("BLACK ", "SOLID ") if 0x2500 <= c < 0x2800 else n)
-        return "".join(w if w.istitle() and w != "X" else w.lower() for w in re.split(r"(\W+)", n)), more + (" black" if "BLACK" in NAME[c] else "")
+        return "".join(w if w.istitle() and w != "X" else w.lower() for w in re.split(r"(\W+)", n)), accents, more + (" black" if "BLACK" in NAME[c] else "")
     script, case, _, rest = m.groups()
     capital = case == "CAPITAL"
     letter, _, accent = rest.partition(" WITH ")
     if accent:
         accent = " with " + accent.lower() + (" accent" if accent.split()[-1] in ("ACUTE", "GRAVE", "CIRCUMFLEX") else "")
     if script == "LATIN" and len(letter) == 1:
-        return (letter if capital else letter.lower()) + accent, more + (" capital" if capital else "") + " latin letter"
+        return (letter if capital else letter.lower()) + accent, accents, more + (" capital" if capital else "") + " latin letter"
     if script == "LATIN":
-        return ("capital letter " if capital else "phonetic letter " if 0x250 <= c < 0x2B0 else "letter ") + letter.lower() + accent, more + " latin"
-    return script.capitalize() + (" capital" if capital else "") + " letter " + letter.lower() + accent, more
+        return ("capital letter " if capital else "phonetic letter " if 0x250 <= c < 0x2B0 else "letter ") + letter.lower() + accent, accents, more + " latin"
+    return script.capitalize() + (" capital" if capital else "") + " letter " + letter.lower() + accent, accents, more
 
 
 annotations = [json.load(open(p, encoding="utf-8")) for p in cldr]
@@ -148,16 +149,18 @@ annotations = [a[next(iter(a))]["annotations"] for a in annotations]
 
 
 def words(text):
-    name, more = plain(text)
+    """The name, the words that count as much as the name (ours), and the other search words."""
+    name, accents, more = plain(text)
     found = [w for a in annotations for v in a.get(text, {}).values() for w in v]
-    own = [OWN.get(text, ""), more]
     have, out = set(re.findall(r"\w+", name.lower())), []
-    for w in " ".join(own + found).lower().replace("\t", " ").split():
-        w = w.strip(",;:.()[]’“”") if len(w) > 1 else w
-        if w and w not in have and w not in ("of", "the", "with"):
-            have.add(w)
-            out.append(w)
-    return name, " ".join(out)
+    for source in ([OWN.get(text, ""), accents], [more] + found):
+        out.append([])
+        for w in " ".join(source).lower().replace("\t", " ").split():
+            w = w.strip(",;:.()[]’“”") if len(w) > 1 else w
+            if w and w not in have and w not in ("of", "the", "with"):
+                have.add(w)
+                out[-1].append(w)
+    return [name] + [" ".join(o) for o in out]
 
 
 lines, tabs, seen, missing = [], [], set(), []
@@ -166,8 +169,7 @@ lines, tabs, seen, missing = [], [], set(), []
 def add(text):
     if text not in seen:
         seen.add(text)
-        name, more = words(text)
-        lines.append("\t".join([" ".join(f"{ord(c):04X}" for c in text), name, more]))
+        lines.append("\t".join([" ".join(f"{ord(c):04X}" for c in text)] + words(text)))
 
 
 for tab, texts in TABS:
@@ -180,11 +182,12 @@ for tab, texts in TABS:
             add(t)
             own.append(t)
     tabs.append(tab + "\t" + " ".join(own))
+unseen = [f"{c:04X}\t{name}\t{more}\t\t{use}" for c, name, use, more in UNSEEN]
+lines += unseen
 for c in sorted(drawn):
     if offered(c):
         add(chr(c))
-unseen = [f"{c:04X}\t{name}\t{more}\t{use}" for c, name, use, more in UNSEEN]
-for name, rows in (("words.tsv", unseen + lines), ("tabs.tsv", tabs)):
+for name, rows in (("words.tsv", lines), ("tabs.tsv", tabs)):
     with open(os.path.join(HERE, name), "w", encoding="utf-8") as f:
         f.write("\n".join(rows) + "\n")
-print(f"{len(lines)} characters and {len(unseen)} unseen ones; in tabs {sum(len(t.split(chr(9))[1].split(' ')) for t in tabs)}; left out of a tab, no font: {missing}")
+print(f"{len(lines)} characters, {len(unseen)} of them unseen; in tabs {sum(len(t.split(chr(9))[1].split(' ')) for t in tabs)}; left out of a tab, no font: {missing}")

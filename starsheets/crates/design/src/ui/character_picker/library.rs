@@ -8,7 +8,9 @@ use std::sync::OnceLock;
 pub struct Entry {
     pub text: &'static str,
     pub name: &'static str,
-    /// More words to find it by, with spaces between.
+    /// Our own words for it, with spaces between: they count as much as the name.
+    pub also: &'static str,
+    /// More words to find it by.
     pub words: &'static str,
     /// Nobody can see this character: what it is for, shown beside its name.
     pub about: Option<&'static str>,
@@ -61,7 +63,7 @@ fn entry(line: &'static str) -> Option<Entry> {
     let mut f = line.split('\t');
     let codes = f.next()?;
     let text: String = codes.split(' ').map(|c| u32::from_str_radix(c, 16).ok().and_then(char::from_u32)).collect::<Option<_>>()?;
-    Some(Entry { text: Box::leak(text.into_boxed_str()), name: f.next()?, words: f.next()?, about: f.next() })
+    Some(Entry { text: Box::leak(text.into_boxed_str()), name: f.next()?, also: f.next()?, words: f.next()?, about: f.next() })
 }
 
 /// "U+2260", or "U+0078 U+0304" for a pair.
@@ -97,16 +99,23 @@ fn occurs(text: &str, token: &str) -> Option<bool> {
     found
 }
 
+/// The name without the words everybody leaves out: "degree sign" is "degree", "Greek letter chi" is "chi".
+fn short(name: &str) -> &str {
+    let n = ["Greek letter ", "phonetic letter "].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
+    [" sign", " mark"].iter().find_map(|p| n.strip_suffix(p)).unwrap_or(n)
+}
+
 /// How well `e` answers `query` (0 = best), or `None`: every typed word must begin a word of the
-/// name or the search words. The whole name, a whole word of the name, a whole search word, then
-/// beginnings in the same order.
+/// name or the search words. The whole name, a whole word of the name (or of ours for it), a whole
+/// search word, then beginnings in the same order. A mark that is put on another character is
+/// never found by its name before a character of its own.
 fn rank(e: &Entry, query: &str, tokens: &[&str]) -> Option<u8> {
     if e.text == query {
         return Some(0);
     }
     let (mut whole_name, mut whole, mut in_name) = (true, true, true);
     for t in tokens {
-        let (name, word) = (occurs(e.name, t), occurs(e.words, t));
+        let (name, word) = (occurs(e.name, t).max(occurs(e.also, t)), occurs(e.words, t));
         if name.is_none() && word.is_none() {
             return None;
         }
@@ -114,13 +123,15 @@ fn rank(e: &Entry, query: &str, tokens: &[&str]) -> Option<u8> {
         whole &= name == Some(true) || word == Some(true);
         in_name &= name.is_some();
     }
+    let (query, name) = (query.to_lowercase(), e.name.to_lowercase());
     Some(match () {
-        () if e.name.to_lowercase() == query.to_lowercase() => 1,
+        () if name.starts_with("combining") => 4 + u8::from(!whole),
+        () if name == query || short(e.name).to_lowercase() == query => 1,
         () if whole_name => 2,
         () if whole => 3,
-        () if occurs(e.name, query).is_some() && e.name.to_lowercase().starts_with(&query.to_lowercase()) => 4,
-        () if in_name => 5,
-        () => 6,
+        () if name.starts_with(&query) => 5,
+        () if in_name => 6,
+        () => 7,
     })
 }
 

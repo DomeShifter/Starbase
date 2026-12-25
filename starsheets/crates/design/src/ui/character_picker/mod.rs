@@ -127,6 +127,9 @@ enum Cut {
 #[derive(Default)]
 pub struct Picker {
     open: bool,
+    /// Just opened: egui draws a new area once without showing it, to measure it, and gives nothing
+    /// in it the keyboard. What is typed in that pass waits for the next one.
+    unmeasured: bool,
     fresh: bool,
     keyboard: Keyboard,
     query: String,
@@ -202,7 +205,7 @@ impl Picker {
     /// Opens the panel with the keyboard in the search box; open already: goes there again.
     pub fn open(&mut self) {
         let rect = self.rect();
-        *self = Picker { open: true, fresh: true, keyboard: Keyboard::Box, rect, enter_down: self.enter_down, ..Picker::default() };
+        *self = Picker { open: true, unmeasured: true, fresh: true, keyboard: Keyboard::Box, rect, enter_down: self.enter_down, ..Picker::default() };
     }
 
     pub fn close(&mut self) {
@@ -263,15 +266,19 @@ impl Picker {
             out.push(Answer::Insert(t));
             self.to_page(ctx);
         }
+        if std::mem::take(&mut self.unmeasured) {
+            self.recent_now(&h);
+            self.drop_opening_key(ctx);
+            self.carry = ctx.input_mut(|i| std::mem::take(&mut i.events));
+            self.draw(ctx, &mut h, Vec::new());
+            ctx.request_repaint();
+            return out;
+        }
         if !self.carry.is_empty() {
             let late = std::mem::take(&mut self.carry);
             ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
         }
         let fresh = std::mem::take(&mut self.fresh);
-        if fresh {
-            self.recent_now(&h);
-            self.drop_opening_key(ctx);
-        }
         self.whose_keyboard(ctx, fresh);
         let cut = self.cut(ctx, h.escape);
         let (cut, late) = match cut {
@@ -539,7 +546,7 @@ impl Picker {
                 && offered_by_code(c)
                 && (h.can_draw)(c.encode_utf8(&mut [0; 4]))
             {
-                self.extra = Some(Entry { text: leaked(c), name: "character by its code", words: "", about: None });
+                self.extra = Some(Entry { text: leaked(c), name: "character by its code", also: "", words: "", about: None });
                 found.insert(0, TYPED);
             }
             list.add(h.library, 0, found.into_iter());
@@ -577,6 +584,7 @@ impl Picker {
             .fixed_pos(rect.min)
             .constrain(false)
             .movable(false)
+            .fade_in(false)
             .show(ctx, |ui| {
                 shared_style(ui);
                 super::raised_box(look.card, look.edge).inner_margin(0).show(ui, |ui| {
