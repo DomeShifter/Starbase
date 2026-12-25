@@ -3,7 +3,7 @@
 //! To stop two moves, copies or uploads taking the same name, [`Store::claim_name`],
 //! [`Store::reserve_name`] and [`Store::reserve_exact`] first make an empty file under the name;
 //! the real file then replaces it (a rename or link: a new inode). Only those are journaled: a
-//! placeholder that itself becomes the person's file ([`Store::claim_name`], [`Store::claim_folder`])
+//! placeholder that itself becomes the person's file ([`Store::claim_name`], [`Store::new_folder`])
 //! never is, so no sweep can ever remove it. A server stop between the two steps used to leave
 //! that empty file behind. Now each placeholder is written to a journal (`.meta/claims/`) BEFORE it
 //! is made, with what proves it is still the same untouched placeholder (device, inode, change
