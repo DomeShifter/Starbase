@@ -433,6 +433,17 @@ fn enter_pick(h: &mut H, name: &str) {
     keys(h, Modifiers::NONE, Key::Enter);
 }
 
+/// The same with Shift+Enter: the keyboard stays in the search box.
+fn enter_pick_and_stay(h: &mut H, name: &str) {
+    let r = h.state().shell.characters.picker.rect().unwrap();
+    if !h.state().shell.characters.picker.has_keyboard() {
+        click_at(h, r.min + vec2(200.0, 66.0));
+    }
+    keys(h, Modifiers::COMMAND, Key::A);
+    type_text(h, name);
+    keys(h, Modifiers::SHIFT, Key::Enter);
+}
+
 fn click_at(h: &mut H, at: Pos2) {
     frame(h, vec![Event::PointerMoved(at)]);
     for pressed in [true, false] {
@@ -621,6 +632,72 @@ fn with_no_place_to_put_it_the_panel_says_so() {
     assert_eq!(h.state().shell.characters.picker.refusal(), None);
     pick(&mut h, "±");
     assert_eq!(body_text(&mut h).matches('±').count(), 1);
+}
+
+/// The comment one put a character in is scrolled out of view: Undo in the search box is not the document's.
+#[test]
+fn undo_with_no_place_leaves_the_document_alone() {
+    for redo in [false, true] {
+        let mut h = with_two_selected();
+        run(&mut h, "ui.dialog", json!({ "name": "replace" }));
+        steps(&mut h, 3);
+        type_text(&mut h, "note");
+        enter_pick_and_stay(&mut h, "degree");
+        enter_pick_and_stay(&mut h, "tick");
+        if redo {
+            // One to do again, for the box and for the document.
+            keys(&mut h, Modifiers::COMMAND, Key::Z);
+            run(&mut h, "edit.undo", json!({}));
+        }
+        h.state_mut().app.dialog = None;
+        steps(&mut h, 2);
+        assert!(h.state().shell.characters.picker.has_keyboard());
+        let before = body_text(&mut h);
+        keys(&mut h, Modifiers::COMMAND, if redo { Key::Y } else { Key::Z });
+        assert_eq!(body_text(&mut h), before, "redo: {redo}");
+        assert!(h.state().shell.characters.picker.has_keyboard(), "the search box keeps the keyboard");
+    }
+}
+
+/// Quick picks right after quick typing: each Undo of the box takes one of them, the words stay.
+#[test]
+fn quick_picks_in_a_text_box_are_an_undo_step_each() {
+    for place in ["a comment", "Find what:"] {
+        let mut h = with_two_selected();
+        let read = |h: &H| if place == "a comment" { many(h, "Add a comment") } else { boxed(h, place) };
+        if place == "a comment" {
+            run(&mut h, "review.newComment", json!({ "text": "" }));
+        } else {
+            run(&mut h, "ui.dialog", json!({ "name": "replace" }));
+        }
+        steps(&mut h, 3);
+        keys(&mut h, Modifiers::COMMAND, Key::A);
+        type_text(&mut h, "a");
+        steps(&mut h, 6);
+        // From here on never a second's rest, after which the box makes a step by itself.
+        frame(&mut h, vec![text("note")]);
+        for t in ["±", "×"] {
+            let release = press_on(&mut h, t);
+            frame(&mut h, vec![release]);
+        }
+        let mut seen = vec![read(&h)];
+        for _ in 0..3 {
+            frame(&mut h, vec![key(Key::Z, Modifiers::COMMAND, true)]);
+            seen.push(read(&h));
+        }
+        assert_eq!(seen, ["anote±×", "anote±", "anote", "a"], "{place}: Undo");
+        for want in ["anote", "anote±", "anote±×"] {
+            frame(&mut h, vec![key(Key::Y, Modifiers::COMMAND, true)]);
+            assert_eq!(read(&h), want, "{place}: Redo");
+        }
+        // A pick after an Undo: nothing that was undone comes back with it.
+        frame(&mut h, vec![key(Key::Z, Modifiers::COMMAND, true)]);
+        pick(&mut h, "÷");
+        assert_eq!(read(&h), "anote±÷", "{place}: a pick after an Undo");
+        frame(&mut h, vec![key(Key::Y, Modifiers::COMMAND, true)]);
+        assert_eq!(read(&h), "anote±÷", "{place}: nothing to do again");
+        untouched(&mut h, place);
+    }
 }
 
 #[test]
