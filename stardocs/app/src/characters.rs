@@ -81,7 +81,7 @@ impl Characters {
         if !self.picker.is_open() {
             return;
         }
-        if busy || app.modal_open() || app.dialog.is_some() || self.document != app.session.document_id() || crate::shell::greyed(app, COMMAND) {
+        if busy || app.dialog.is_some() || self.document != app.session.document_id() || crate::shell::greyed(app, COMMAND) {
             self.picker.close();
             app.canvas.want_focus |= !busy;
             return;

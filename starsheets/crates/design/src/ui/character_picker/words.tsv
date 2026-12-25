@@ -661,6 +661,8 @@
 2196	north west arrow		direction intercardinal northwest up-left
 2794	heavy wide-headed rightwards arrow		
 279C	heavy round-tipped rightwards arrow		
+27A4	solid rightwards arrowhead		black
+27A2	three-D top-lighted rightwards arrowhead		
 21A6	rightwards arrow from bar		
 21A4	leftwards arrow from bar		
 21B3	downwards arrow with tip rightwards		
@@ -733,10 +735,15 @@
 2665	solid heart suit	love	black card emotion game hearts
 2666	solid diamond suit		black card game
 2661	white heart suit		
+2662	white diamond suit		
+2664	white spade suit		
+2667	white club suit		
 266A	eighth note	music	quaver
 266B	beamed eighth notes	music	
 2669	quarter note		
+266C	beamed sixteenth notes		
 266D	music flat sign		bemolle note
+266E	music natural sign		
 266F	music sharp sign		dièse diesis note
 2640	female sign	woman	
 2642	male sign	man	

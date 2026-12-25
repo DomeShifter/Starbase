@@ -31,7 +31,8 @@ HAS = [
     os.path.join(REPO, "stardocs/upstream/wordcraft/assets/fonts", f"{n}-Regular.ttf")
     for n in ("SourceSans3", "SourceSerif4", "Inter", "JetBrainsMono")
 ]
-WANT = {*range(0x2190, 0x2300), *range(0x25A0, 0x2600), *range(0x27F0, 0x2800), 0x2612}
+WANT = {*range(0x2190, 0x2300), *range(0x25A0, 0x2600), *range(0x27F0, 0x2800), 0x2612,
+        0x2662, 0x2664, 0x2667, 0x266C, 0x266E, 0x27A2, 0x27A4}  # 27A2 is also the "Arrowhead" bullet
 KEEP = {"GlyphOrder", "head", "hhea", "maxp", "OS/2", "hmtx", "cmap", "loca", "glyf", "name", "post"}
 NAME = "Starbase Symbols"
 
