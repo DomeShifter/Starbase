@@ -109,13 +109,16 @@ mod field_comments_tests;
 // Card 619: the line spacing menu, in the toolbar and in Format.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod line_spacing_tests;
-// Scroll bars that show wherever the pointer is.
+// Card 517: an emoji typed in Word is kept.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_paste_tests;
+// Scroll bars that show wherever the pointer is.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod scroll_bars_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod word_emoji_tests;
 // Card 499: the server's blank document and templates, read by the real engine.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod new_file_tests;
