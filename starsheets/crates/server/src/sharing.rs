@@ -519,6 +519,9 @@ pub struct Access {
     /// Whose spaces there are, removed accounts' too (card 407): a folder named `+202612` in one
     /// is that person's, not a shared drive ([`Access::unseen_drive`]).
     homes: std::collections::HashSet<String>,
+    /// Every name in `homes` could be read (card 548): only then is a top folder that isn't
+    /// there known to be no account's.
+    homes_known: bool,
     /// Other people's folders shared with me (by name or link) whose owner still holds them.
     shared_folders: Vec<String>,
     /// How many of [`new_ids`] (under the cache key's count) this view already holds (card 303).
@@ -671,6 +674,7 @@ impl Access {
         // answer for it exactly as for an id with no file (the server owner too: Owner, then "no
         // such file"). Every route judges ids through an Access, whatever the id came in.
         let homes = if auth && store.spaces { crate::driveview::homes(store) } else { Default::default() };
+        let homes_known = homes.contains(me) && crate::drives::retired(store).is_some();
         let file_paths = index
             .iter()
             .filter(|(_, p)| !(auth && store.spaces && unseen_drive(&drives, &homes, p).is_some()))
@@ -696,6 +700,7 @@ impl Access {
             drives,
             spaces: store.spaces,
             homes,
+            homes_known,
             shared_folders,
             ids_seen: 0,
             #[cfg(test)]
@@ -738,7 +743,7 @@ impl Access {
     #[cfg(test)]
     pub(crate) fn same_view(&self, other: &Access) -> Result<(), String> {
         let who = |a: &Access| a.user.as_ref().map(|u| (u.username.clone(), u.owner));
-        let checks: [(&str, bool); 14] = [
+        let checks: [(&str, bool); 15] = [
             ("auth", self.auth == other.auth),
             ("user", who(self) == who(other)),
             ("files", self.files == other.files),
@@ -752,6 +757,7 @@ impl Access {
             ("drives", self.drives == other.drives),
             ("spaces", self.spaces == other.spaces),
             ("homes", self.homes == other.homes),
+            ("homes_known", self.homes_known == other.homes_known),
             ("shared_folders", self.shared_folders == other.shared_folders),
         ];
         let differ: Vec<&str> = checks.iter().filter(|(_, same)| !same).map(|(name, _)| *name).collect();
@@ -780,14 +786,26 @@ impl Access {
 
     /// Whether `path` belongs in my Photos library (All photos and its total, People, Places,
     /// Moments): my own Photos folders, never what someone shared with me by name (James, card
-    /// 316 decision 4 / card 69 answer 4). Those show only in the shared folder itself, its
-    /// side-menu row and Shared with me; [`Access::photo_allowed`] still lets me open them.
+    /// 316 decision 4 / card 69 answer 4), and never another account's pictures, the server
+    /// owner's included (card 548, James 24 Dec: "Just show my photos."). Those show only in the
+    /// shared folder itself, its side-menu row and Shared with me, or under Everyone's files;
+    /// [`Access::photo_allowed`] still lets me open them.
     pub fn photo_in_library(&self, store: &Store, path: &str) -> bool {
         // Card 303 1b (James 8 Dec): drive pictures never join anyone's library, the owner's too.
         !self.in_drive(path)
             && self.unseen_drive(path).is_none()
+            && !self.anothers(path)
             && crate::mounts::photo_allows(self.photo_root(store), path)
             && !self.shared_with_me_by_name(path)
+    }
+
+    /// `path` lies in another account's space (a removed account's that still lies at the top
+    /// too), and not in a server folder given to me (either role; it may sit in someone else's
+    /// space). A top folder that is no account's is nobody else's; while the accounts can't all
+    /// be read that is not known, and only what is surely mine counts as mine.
+    fn anothers(&self, path: &str) -> bool {
+        let space = crate::store::space_of(path);
+        self.auth && self.spaces && space != self.me() && (self.homes.contains(space) || !self.homes_known) && self.given_root(path).is_none()
     }
 
     /// [`Access::photo_in_library`] for the picture `id` at `path`: also never a file shared with
