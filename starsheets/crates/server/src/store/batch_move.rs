@@ -90,7 +90,7 @@ impl Store {
                 let target = join(&folder, &name);
                 if cross {
                     // Across disks: a transfer job (card 179); the id follows when it lands.
-                    let Reply::Json(v, _) = self.job_on_claim(false, &path, &target, &who)? else {
+                    let Reply::Json(v, _) = self.job_on_claim(&mut index, false, &path, &target, &who)? else {
                         return Err(Bad::new(500, "no transfer job"));
                     };
                     running += 1;
@@ -124,10 +124,20 @@ impl Store {
         rec["results"] = Value::Object(results.clone());
         rec["chunk"] = json!(true);
         // Card 514: checked again right before the first move: planning looks at the records too.
-        if let Err(e) = self.records_read().and_then(|()| self.save_batch(id, rec)) {
-            planned.iter().for_each(|(_, _, to)| self.free_reserved(to));
+        // Card 535: and none of the ids earlier files left at the names just claimed.
+        let places: Vec<&str> = planned.iter().map(|(_, _, to)| to.as_str()).collect();
+        let free = || planned.iter().for_each(|(_, _, to)| self.free_reserved(to));
+        let left = self.forget_left_at(&mut index, &places).inspect_err(|_| free())?;
+        if let Err(e) = self.save_batch(id, rec) {
+            free();
+            if let Some(before) = left {
+                self.give_back(before, &mut index, &places.join(", "))?;
+            }
             return Err(e);
         }
+        #[cfg(test)]
+        crate::store::tests::meanwhile();
+        let mut empty: Vec<String> = Vec::new();
         let mut landed: Vec<(String, String, String)> = Vec::new();
         for (fid, from, to) in planned {
             let src = self.full(&from);
@@ -140,6 +150,9 @@ impl Store {
                     landed.push((fid, from, to));
                 }
                 Err(b) => {
+                    if !free_place::went(self.lstat(&from), self.lstat(&to)) {
+                        empty.push(to);
+                    }
                     failed.insert(fid, json!(b.msg));
                 }
             }
@@ -149,6 +162,14 @@ impl Store {
             return Ok(None);
         }
         // Card 514: from here on nothing returns early.
+        let given = match &left {
+            Some(before) if !empty.is_empty() => {
+                let mut folders = self.load_folders();
+                let empty: Vec<&str> = empty.iter().map(String::as_str).collect();
+                self.records_read().and_then(|()| self.give_back_some(before, &mut index, &mut folders, &empty))
+            }
+            _ => Ok(()),
+        };
         let saved = if landed.is_empty() { Ok(()) } else { self.save_whole(&self.index_path(), || self.save_index(&index)) };
         // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
         // it), once the ids are saved there.
@@ -167,7 +188,7 @@ impl Store {
         for (folder, fids) in by_folder {
             crate::activity::note_many(self, &fids, &who, "moved", &folder);
         }
-        Ok(Some((stop.unwrap_or(next + ids.len()), saved.and(ended))))
+        Ok(Some((stop.unwrap_or(next + ids.len()), saved.and(ended).and(given))))
     }
 
     /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now.
