@@ -346,6 +346,7 @@ pub fn tag_look(ui: &mut Ui, look: &Look, tag: &mut Tag) -> TagLookOut {
     ui.label(egui::RichText::new("Colour").size(text::BODY).color(look.text));
     let mut colours = Vec::with_capacity(LABEL_COLOURS.len());
     for row in 0..2 {
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             for i in row * 6..row * 6 + 6 {

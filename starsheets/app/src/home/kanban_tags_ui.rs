@@ -73,6 +73,8 @@ pub(super) struct TagList {
 
 struct Open {
     field: String,
+    /// What the card had when the list opened: these come first, and stay there while you choose.
+    first: Vec<String>,
     query: String,
     /// The lit row by its tag's id (or [`CREATE`]): rows can move while the list is open.
     lit: Option<String>,
@@ -167,7 +169,8 @@ fn field_box(ui: &mut Ui, look: &Look, board: &Board, field: &FieldView, card: &
         );
         return None;
     }
-    if writable {
+    // Typing needs the room.
+    if writable && !list.open.as_ref().is_some_and(|o| is_open && !o.query.is_empty()) {
         blocks::paint_dropdown_arrow(ui.painter(), pos2(rect.right() - 17.0, rect.top() + 18.0), look.text);
     }
     let (mut act, mut open_it) = (None, whole.clicked());
@@ -185,7 +188,7 @@ fn field_box(ui: &mut Ui, look: &Look, board: &Board, field: &FieldView, card: &
     }
     if !is_open {
         if open_it && act.is_none() {
-            list.open = Some(Open { field: field.id.clone(), query: String::new(), lit: None });
+            list.open = Some(Open { field: field.id.clone(), first: on.iter().map(|t| t.id.clone()).collect(), query: String::new(), lit: None });
             ui.ctx().request_repaint();
         }
         return act;
@@ -197,9 +200,18 @@ fn field_box(ui: &mut Ui, look: &Look, board: &Board, field: &FieldView, card: &
 }
 
 /// The rows for what is typed: which tag each one is, and the last row that makes a new one.
-fn rows(field: &FieldView, on: &[TagView], query: &str, counts: &std::collections::HashMap<String, usize>) -> (Vec<SuggestRow>, Vec<String>) {
-    let all: Vec<&TagView> = field.tags().collect();
+fn rows(
+    field: &FieldView,
+    on: &[TagView],
+    first: &[String],
+    query: &str,
+    counts: &std::collections::HashMap<String, usize>,
+) -> (Vec<SuggestRow>, Vec<String>) {
+    let mut all: Vec<&TagView> = field.tags().collect();
     let typed = query.trim();
+    if typed.is_empty() {
+        all.sort_by_key(|t| !first.contains(&t.id));
+    }
     let shown = if typed.is_empty() { (0..all.len()).collect() } else { blocks::match_order(all.iter().map(|t| t.look.name.as_str()), typed) };
     let mut rows = Vec::with_capacity(shown.len() + 1);
     let mut keys = Vec::with_capacity(shown.len() + 1);
@@ -254,7 +266,7 @@ fn open_list(
         r.request_focus();
     }
     let counts = tags::counts(board, &field.id);
-    let (rows, keys) = rows(field, &field.on(card), &open.query, &counts);
+    let (rows, keys) = rows(field, &field.on(card), &open.first, &open.query, &counts);
     if r.changed() {
         open.lit = if open.query.trim().is_empty() { None } else { keys.first().cloned() };
     }

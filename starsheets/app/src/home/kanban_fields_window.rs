@@ -33,8 +33,6 @@ struct Draft {
     text: String,
     /// Just opened: takes the keys.
     fresh: bool,
-    /// It was left by a press that isn't let go yet.
-    left: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -180,12 +178,9 @@ impl FieldsWindow {
             r.request_focus();
             return;
         }
-        // Not while the button is down: a line that comes or goes would move what is being clicked away.
-        draft.left = (draft.left && !r.has_focus()) || r.lost_focus();
-        if !draft.left || ui.input(|i| i.pointer.primary_down()) {
+        if !r.lost_focus() {
             return;
         }
-        draft.left = false;
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let new_tag = match &draft.what {
             Name::NewTag(field) if !draft.text.trim().is_empty() => Some(field.clone()),
@@ -198,7 +193,7 @@ impl FieldsWindow {
                 draft.fresh = true;
             }
         } else if enter && let Some(field) = new_tag {
-            self.draft = Some(Draft { what: Name::NewTag(field), text: String::new(), fresh: true, left: false });
+            self.draft = Some(Draft { what: Name::NewTag(field), text: String::new(), fresh: true });
         }
     }
 
@@ -215,6 +210,7 @@ impl FieldsWindow {
                 ui.painter().text(pos2(head.left() + x, head.center().y), Align2::LEFT_CENTER, words, FontId::proportional(text::NOTE), look.dim);
             }
             line(ui, head.bottom());
+            ui.add_space(-ui.spacing().item_spacing.y);
             let most = (ui.ctx().content_rect().height() - if adding { 500.0 } else { 260.0 }).max(FIELD_ROW * 2.0);
             let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).id_salt("kanban-fields");
             blocks::dialog_scroll(ui, area, |ui| {
@@ -310,7 +306,7 @@ impl FieldsWindow {
                 if r.gained_focus() || r.changed() {
                     let taken = self.finish_name(board, &mut out.changed);
                     if taken {
-                        self.draft = Some(Draft { what: own, text, fresh: false, left: false });
+                        self.draft = Some(Draft { what: own, text, fresh: false });
                     }
                 }
             }
@@ -369,7 +365,7 @@ impl FieldsWindow {
             let add = ui.add(blocks::text_button(look, "+ Add tag"));
             house::target(ui.ctx(), "kanban:add-tag", add.rect);
             if add.clicked() && self.finish_name(board, &mut out.changed) {
-                self.draft = Some(Draft { what: new, text: String::new(), fresh: true, left: false });
+                self.draft = Some(Draft { what: new, text: String::new(), fresh: true });
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let delete = ui.add(blocks::danger_text_button(look, "Delete field"));
@@ -421,7 +417,7 @@ impl FieldsWindow {
             words(ui, pos2(left, rect.center().y), name, name_rect.width(), look.text);
             house::target(ui.ctx(), &format!("kanban:tag-row:{name}"), name_rect);
             if r.clicked() && self.finish_name(board, &mut out.changed) {
-                self.draft = Some(Draft { what: Name::Of(at.clone()), text: name.clone(), fresh: true, left: false });
+                self.draft = Some(Draft { what: Name::Of(at.clone()), text: name.clone(), fresh: true });
             }
         }
         let id = ui.scope_id().with("end");
@@ -441,6 +437,7 @@ impl FieldsWindow {
         let Some(new) = self.new.as_mut() else { return };
         ui.add_space(space::S);
         ui.label(RichText::new("New field").font(starbase_design::header::bold(ui.ctx(), text::BODY)).color(look.text));
+        ui.add_space(space::S);
         ui.label("Name");
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         let id = ui.scope_id().with("new-name");
@@ -483,7 +480,7 @@ impl FieldsWindow {
             match tags::add_field(board, &name, kind) {
                 Ok(id) => {
                     out.changed = true;
-                    let draft = Draft { what: Name::NewTag(id.clone()), text: String::new(), fresh: true, left: false };
+                    let draft = Draft { what: Name::NewTag(id.clone()), text: String::new(), fresh: true };
                     *self = Self { open: Some(id), draft: Some(draft), ..Self::default() };
                 }
                 Err(why) => {

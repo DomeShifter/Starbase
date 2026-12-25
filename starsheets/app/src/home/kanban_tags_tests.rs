@@ -271,18 +271,40 @@ fn tags_are_chosen_from_the_list() {
     assert!(h.state().acts.iter().all(|a| *a == Act::Picked));
 }
 
+/// What the card has comes first in the list, and no row moves while you choose.
+#[test]
+fn what_the_card_has_comes_first() {
+    let mut h = window(sample(), true);
+    let order = |h: &Harness<'_, State>| {
+        let mut rows = ["Drive", "Docs", "Sheets"].map(|n| (spot(h, &format!("kanban:tag-list:tag:{n}")).top(), n));
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.map(|r| r.1)
+    };
+    click(&mut h, "kanban:field:Place");
+    click(&mut h, "kanban:tag-list:tag:Drive");
+    click(&mut h, "kanban:tag-list:tag:Sheets");
+    assert_eq!(on(&h)["place"], json!(["old", "p3"]));
+    let before = order(&h);
+    assert_eq!(before[0], "Drive", "still where it was when the list opened");
+    keys(&mut h, "", Some(Key::Escape));
+    click(&mut h, "kanban:field:Place");
+    assert_eq!(order(&h), ["Sheets", "Drive", "Docs"]);
+}
+
+/// Every text in a painted shape, and whether it was painted over in white.
+fn texts(shape: &egui::Shape, out: &mut Vec<(String, bool)>) {
+    match shape {
+        egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.override_text_color == Some(egui::Color32::WHITE))),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+        _ => {}
+    }
+}
+
 /// The list is drawn where tooltips are; it isn't painted as one (white words on dark grey).
 #[test]
 fn the_list_keeps_its_own_colours() {
     let mut h = window(sample(), true);
     click(&mut h, "kanban:field:Place");
-    fn texts(shape: &egui::Shape, out: &mut Vec<(String, bool)>) {
-        match shape {
-            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.override_text_color == Some(egui::Color32::WHITE))),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-            _ => {}
-        }
-    }
     let mut all = Vec::new();
     h.output().shapes.iter().for_each(|c| texts(&c.shape, &mut all));
     assert!(all.iter().any(|(words, _)| words == "Docs"), "the list is there: {all:?}");
