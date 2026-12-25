@@ -181,7 +181,7 @@ impl Browser {
                     self.files_ui(ui, keys, &mut out);
                 }
                 if let Some(e) = &self.error {
-                    ui.label(RichText::new(e).size(crate::house::NOTE).color(crate::house::ERROR));
+                    ui.add(starbase_design::ui::copyable(RichText::new(e).size(crate::house::NOTE).color(crate::house::ERROR)));
                 }
             });
         self.rename_ui(ctx, &mut out);
