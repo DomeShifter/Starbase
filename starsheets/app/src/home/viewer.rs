@@ -74,12 +74,41 @@ pub(super) struct Viewer {
     drawn: Option<String>,
     /// What came after a click in the same frame: its turn is the next frame, after the click's.
     later: Vec<Input>,
-    /// The open picture took the place of one that left, and wasn't on screen yet: no key or click is for it.
+    /// The open picture came by itself (the one before it left, the slideshow moved on, a copy was listed) and wasn't
+    /// on the screen yet when this frame's keys and clicks were pressed: none is for it (card 570).
     unseen: bool,
     /// The same for what waits in [`Self::later`], pressed before the picture came on screen.
     later_unseen: bool,
     /// Where the mouse button went down: the picture open then (None inside: none a click may be for).
     pressed: Option<Option<String>>,
+    /// Nothing of the open picture has been on the screen yet: it still loads. Only what takes the picture away waits
+    /// for that ([`leaves`]); an arrow, the star or Close doesn't.
+    blank: bool,
+    /// The same when what waits in [`Self::later`] was pressed, and when the mouse button went down.
+    later_blank: bool,
+    pressed_blank: bool,
+    /// The picture [`Self::blank`] was last decided for, and since when it is open.
+    judged: Option<String>,
+    since: f64,
+    /// The picture of which the last drawn frame showed something: the picture, its player, or why there is none.
+    showed: Option<String>,
+    /// The pictures that left from under the viewer by its own keys and buttons.
+    left: Vec<String>,
+    /// Counts what the person did here other than Undo: an Undo asked for before that no longer moves the viewer.
+    pub(super) turn: u64,
+    /// The numbers (undo.rs) of the actions whose Undo was asked for here since then.
+    undos: Vec<u64>,
+    /// The pictures those Undos put back that aren't listed yet, the last one put back last.
+    back: Vec<String>,
+}
+
+/// While the open picture loads the page says so; after this many seconds it says that it takes long, and Delete counts
+/// again: a file that never answers can be put in the Bin too.
+const LONG: f64 = 15.0;
+
+/// Whether `act` takes the picture away from where it is shown.
+fn leaves(act: super::photos::Act) -> bool {
+    matches!(act, super::photos::Act::Delete | super::photos::Act::Remove)
 }
 
 /// What the viewer takes from a frame's events, in order.
@@ -238,7 +267,78 @@ impl Viewer {
             unseen: false,
             later_unseen: false,
             pressed: None,
+            blank: false,
+            later_blank: false,
+            pressed_blank: false,
+            judged: None,
+            since: 0.0,
+            showed: None,
+            left: Vec::new(),
+            turn: 0,
+            undos: Vec::new(),
+            back: Vec::new(),
         }
+    }
+
+    /// A viewer that opens by itself at some moment (a copy, once it is listed): the keys and the mouse button of that
+    /// moment were for what was on the screen until then.
+    pub fn unasked(index: usize, n: usize) -> Viewer {
+        Viewer { unseen: true, pressed: Some(None), ..Viewer::new(index, n) }
+    }
+
+    /// Another picture came by itself: it is shown first, and for its whole time in a slideshow.
+    fn replaced(&mut self, now: f64) {
+        self.unseen = true;
+        self.next_at = now + self.every;
+    }
+
+    /// The person did something other than Undo: they have gone on, and no Undo from before brings them back.
+    fn went_on(&mut self) {
+        self.turn += 1;
+        self.undos.clear();
+        self.back.clear();
+    }
+
+    /// Undo of action `serial` was asked for here, at [`Self::turn`] `turn`.
+    pub(super) fn undo_asked(&mut self, serial: u64, turn: u64) {
+        if turn == self.turn {
+            self.undos.push(serial);
+        }
+    }
+
+    /// Action `serial` is undone, and `pics` are back where they were: one that left here is shown once it is listed.
+    pub(super) fn undone(&mut self, serial: u64, pics: &[String]) {
+        if self.undos.contains(&serial) {
+            self.undos.retain(|s| *s != serial);
+            self.back.extend(pics.iter().filter(|id| self.left.contains(id)).cloned());
+        }
+    }
+
+    /// A picture an Undo put back is listed again: it is the open one, of several the one put back last.
+    fn came_back(&mut self, pics: &[super::photos::Pic]) -> bool {
+        let Some(k) = self.back.iter().rposition(|id| pics.iter().any(|p| p.id == *id)) else { return false };
+        let id = self.back.drain(..=k).next_back();
+        self.left.retain(|l| Some(l) != id.as_ref());
+        self.here = id;
+        self.fit();
+        true
+    }
+
+    /// Another picture than at the last look: does it still load?
+    fn judge(&mut self, pm: &PhotoMode, now: f64) {
+        let id = pm.pics.get(self.index()).map(|p| &p.id);
+        if self.judged.as_ref() != id {
+            self.judged = id.cloned();
+            self.since = now;
+            self.blank = !pm.has_picture(self.index());
+        }
+    }
+
+    /// The whole picture, not its RAW twin.
+    fn fit(&mut self) {
+        self.zoom = 1.0;
+        self.pan = Vec2::ZERO;
+        self.raw = false;
     }
 
     /// The picture shown (its place in the grid).
@@ -294,9 +394,8 @@ impl Viewer {
         self.pos = (self.pos as i64 + by as i64).rem_euclid(n) as usize;
         self.here = None;
         (self.unseen, self.later_unseen) = (false, false);
-        self.zoom = 1.0;
-        self.pan = Vec2::ZERO;
-        self.raw = false;
+        self.went_on();
+        self.fit();
     }
 
     pub fn play(&mut self, now: f64) {
@@ -476,15 +575,22 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         return true;
     }
     let Some(mut v) = pm.viewer.take() else { return false };
-    // The open picture has left the list, or the Bin button took it at the end of the last frame.
-    let gone = v.follow(&pm.pics);
-    let mut unseen = std::mem::take(&mut v.unseen) || gone;
-    let mut later_unseen = std::mem::take(&mut v.later_unseen);
+    let now = ctx.input(|i| i.time);
+    // Words half typed in Info belong to the picture shown.
+    if pm.info_edit.is_some() {
+        v.went_on();
+    }
+    let back = v.came_back(&pm.pics);
+    // The open picture has left the list.
+    let gone = v.follow(&pm.pics) || back;
+    if gone {
+        v.replaced(now);
+    }
+    v.judge(pm, now);
     if !v.info_restored {
         v.info_restored = true;
         v.info = house::side_state(ctx, INFO_PANEL).open;
     }
-    let now = ctx.input(|i| i.time);
     let mut open = true;
     let mut edit = false;
     let mut shown_moving = false;
@@ -503,13 +609,15 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let typing = typing(ctx, pm.pick_busy() || ctx.memory(|m| m.top_modal_layer()).is_some(), v.info && pm.info_edit.is_some());
     // Keys first, so nothing behind the viewer gets them: one after the other, each on the picture
     // open at that moment (card 561: Delete and then Right in one frame binned the next one).
-    // One that took the place of another counts only once it has been on screen or an arrow asked for it.
+    // One that came by itself counts only once it has been on the screen or an arrow asked for it. What arrives now was
+    // pressed since the last frame BEGAN, so it must have been drawn by the one before that (card 570).
     let in_library = pm.in_library();
     let mut inputs = ctx.input_mut(|i| take_input(&mut v.later, &mut i.events, !typing, in_library)).into_iter();
     while let Some((input, waited)) = inputs.next() {
-        let lost = unseen || (waited && later_unseen);
+        let lost = v.unseen || (waited && v.later_unseen);
         let Input::Key(m, k) = input else {
             v.pressed = Some(v.here.clone().filter(|_| !lost));
+            v.pressed_blank = v.blank || (waited && v.later_blank);
             continue;
         };
         // Closed, in the editor or in an album picker: the rest was not for a picture in the viewer.
@@ -518,11 +626,16 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
         match key_does(m, k, pm.in_library()) {
             Some(Does::Act(_) | Does::Raw | Does::Edit) if lost => {}
+            Some(Does::Act(act)) if leaves(act) && (v.blank || (waited && v.later_blank)) => {}
             Some(Does::Act(act)) => {
                 if let Some(id) = v.here.clone() {
-                    pm.act(ctx, store, act, vec![id], None);
+                    pm.act(ctx, store, act, vec![id.clone()], None);
+                    v.went_on();
                     // A picture binned or taken out of the album: the next one takes its place.
-                    unseen |= v.follow(&pm.pics);
+                    if v.follow(&pm.pics) {
+                        v.left.push(id);
+                        v.replaced(now);
+                    }
                 }
             }
             Some(Does::Raw) => {
@@ -530,12 +643,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     v.raw = !v.raw;
                 }
             }
-            Some(Does::Undo) => pm.out.push(super::photos::Out::Undo(None)),
+            Some(Does::Undo) => {
+                pm.out.push(super::photos::Out::ViewerUndo(v.turn));
+            }
             Some(Does::Escape) => open = v.escape(),
             Some(Does::Step(by)) => {
                 v.step(by);
                 v.next_at = now + v.every;
-                (unseen, later_unseen) = (false, false);
             }
             Some(Does::Space) => {
                 if !pm.pics.get(v.index()).is_some_and(|p| p.is_video()) {
@@ -544,9 +658,21 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     // A film: Space plays or pauses it, like on YouTube; no slideshow strip.
                     super::video::toggle_play();
                 } else {
-                    // Its player only comes with this frame: Space and what follows wait for it.
-                    let after = std::mem::take(&mut v.later);
-                    v.later = std::iter::once(input).chain(inputs.by_ref().map(|x| x.0)).chain(after).collect();
+                    // Its player only comes with this frame: Space and the keys that follow wait for it. The mouse button
+                    // doesn't: its click may come in this very frame, for the picture open now, or for none when a key
+                    // pressed before it still waits.
+                    let mut wait = vec![input];
+                    for (x, waited) in inputs.by_ref() {
+                        if matches!(x, Input::Down) {
+                            let lost = v.unseen || (waited && v.later_unseen) || wait.len() > 1;
+                            v.pressed = Some(v.here.clone().filter(|_| !lost));
+                            v.pressed_blank = v.blank || (waited && v.later_blank);
+                        } else {
+                            wait.push(x);
+                        }
+                    }
+                    wait.append(&mut v.later);
+                    v.later = wait;
                 }
             }
             Some(Does::Zoom(by)) => v.zoom_by(by),
@@ -556,17 +682,15 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             }
             Some(Does::Info) => v.info = !v.info,
             Some(Does::Edit) => edit = pm.guest().is_none() && !pm.drive_view_only() && !is_moving(pm, &v, ctx),
-            Some(Does::First) => {
-                v.pos = 0;
-                (unseen, later_unseen) = (false, false);
-            }
-            Some(Does::Last) => {
-                v.pos = v.order.len() - 1;
-                (unseen, later_unseen) = (false, false);
+            Some(k @ (Does::First | Does::Last)) => {
+                v.pos = if matches!(k, Does::First) { 0 } else { v.order.len() - 1 };
+                (v.unseen, v.later_unseen) = (false, false);
+                v.went_on();
             }
             None => {}
         }
         v.mark(&pm.pics);
+        v.judge(pm, now);
     }
     if pm.pics.is_empty() {
         // The only picture went to the bin.
@@ -576,8 +700,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     if edit {
         v.later.clear();
     }
-    if !v.later.is_empty() {
-        v.later_unseen = unseen || later_unseen;
+    // What waits was pressed in this frame too.
+    v.later_unseen = !v.later.is_empty() && (v.unseen || v.later_unseen);
+    v.later_blank = !v.later.is_empty() && (v.blank || v.later_blank);
+    // Drawn by the last frame already: from the next one on its keys and clicks count.
+    v.unseen &= v.here != v.drawn;
+    v.blank &= v.here != v.showed;
+    if v.unseen || !v.later.is_empty() {
         ctx.request_repaint();
     }
     let moving = is_moving(pm, &v, ctx);
@@ -585,6 +714,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     // are for the picture shown until now.
     let (clicked, down) = ctx.input(|i| (i.pointer.primary_released(), i.pointer.primary_down()));
     if !clicked && !down && !edit && v.later.is_empty() && v.tick(now) {
+        v.unseen = pm.pics.get(v.index()).map(|p| &p.id) != v.drawn.as_ref();
         ctx.request_repaint();
     }
     if v.playing {
@@ -594,8 +724,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let i = v.index();
     let shown = pm.pics.get(i).map(|p| p.id.clone());
     v.drawn.clone_from(&shown);
-    // The mouse button went down on another picture than the one open now: its click is for none.
-    let dead = clicked && v.pressed.take().is_some_and(|p| p != shown);
+    v.showed = None;
+    // The mouse button went down on another picture than the one open now, or after E: its click is for none.
+    let dead = clicked && (v.pressed.take().is_some_and(|p| p != shown) || edit);
     if gone || dead {
         (v.menu, v.with, v.drag) = (false, false, 0.0);
     }
@@ -615,8 +746,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
     }
     egui::Area::new(egui::Id::unique("photo_viewer")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        // The arrows at the sides ask for a picture, like the arrow keys: they are for whichever is open.
+        let arrows = ui.new_child(egui::UiBuilder::new().max_rect(screen));
         if dead {
-            // No button takes it.
+            // No other button takes it.
             ui.disable();
         }
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
@@ -654,6 +787,8 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 v.next_at = now + v.every;
             }
         }
+        // The slideshow or a swipe may have gone on since the keys.
+        v.judge(pm, now);
         // The picture: its own size, fitted, then zoomed and moved.
         let p = &pm.pics[v.index()];
         let (pw, ph) = (p.width.max(1) as f32, p.height.max(1) as f32);
@@ -743,6 +878,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             Some(SMALL) => "256",
             _ => "none",
         };
+        let mut says = true;
         match best {
             Some((t, _)) => {
                 let [tw, th] = t.size();
@@ -765,7 +901,25 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             }
             None if is_video => {}
             None => {
-                painter.text(area.center(), egui::Align2::CENTER_CENTER, "Loading…", egui::FontId::proportional(house::BODY), house::VIEW_BAR_DIM);
+                let raw = raw_file.as_ref().filter(|_| v.raw).map(|f| f.id.as_str());
+                let long = v.since + LONG - now;
+                let text = if pm.no_picture(v.index(), raw) {
+                    "This picture couldn\u{2019}t be loaded."
+                } else if long <= 0.0 {
+                    "Still loading. This is taking longer than usual."
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(long));
+                    says = false;
+                    "Loading\u{2026}"
+                };
+                painter.text(area.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(house::BODY), house::VIEW_BAR_DIM);
+            }
+        }
+        if says {
+            v.showed = Some(id.clone());
+            if v.blank {
+                // Seen from the next frame on: that one ends the waiting.
+                ctx.request_repaint();
             }
         }
         if !shown_moving {
@@ -1057,10 +1211,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         if n > 1 {
             for (icon, by, x) in [("white_chevron_left", -1, rect.left() + 36.0), ("white_chevron_right", 1, rect.right() - 36.0 - beside)] {
                 let r = Rect::from_center_size(pos2(x, area.center().y), vec2(48.0, 48.0));
-                let hit = ui.interact(r, egui::Id::unique(("photo_arrow", by)), Sense::click());
+                let hit = arrows.interact(r, egui::Id::unique(("photo_arrow", by)), Sense::click());
                 painter.circle_filled(r.center(), 24.0, Color32::from_black_alpha(if hit.hovered() { 180 } else { 110 }));
                 if let Some(img) = crate::icons::icon(icon) {
-                    img.paint_at(ui, Rect::from_center_size(r.center(), vec2(32.0, 32.0)));
+                    img.paint_at(&arrows, Rect::from_center_size(r.center(), vec2(32.0, 32.0)));
                 }
                 if hit.clicked() && !edit {
                     v.step(by);
@@ -1071,12 +1225,15 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     });
     crate::house::show_toast(ctx);
     if open && let Some(id) = shown {
-        for act in acts {
+        let blank = clicked && v.pressed_blank;
+        for act in acts.into_iter().filter(|a| !(blank && leaves(*a))) {
             pm.act(ctx, store, act, vec![id.clone()], None);
+            v.went_on();
         }
         // As above: the next one takes its place; it is drawn in the next frame.
         if v.follow(&pm.pics) {
-            v.unseen = true;
+            v.left.push(id);
+            v.replaced(now);
             ctx.request_repaint();
         }
     }
@@ -1117,6 +1274,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
 fn v_edit(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) {
     if let Some(v) = pm.viewer.as_mut() {
         v.playing = false;
+        v.went_on();
     }
     super::photo_edit::open(pm, ctx, store);
 }
