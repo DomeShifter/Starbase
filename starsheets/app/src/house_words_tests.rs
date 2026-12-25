@@ -337,6 +337,8 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("slides/app/src/waiting.rs", include_str!("../../../slides/app/src/waiting.rs")),
     ("slides/app/src/web.rs", include_str!("../../../slides/app/src/web.rs")),
     ("stardocs/app/src/api.rs", include_str!("../../../stardocs/app/src/api.rs")),
+    ("stardocs/app/src/borders.rs", include_str!("../../../stardocs/app/src/borders.rs")),
+    ("stardocs/app/src/borders_window.rs", include_str!("../../../stardocs/app/src/borders_window.rs")),
     ("stardocs/app/src/bundled_fonts.rs", include_str!("../../../stardocs/app/src/bundled_fonts.rs")),
     ("stardocs/app/src/characters.rs", include_str!("../../../stardocs/app/src/characters.rs")),
     ("stardocs/app/src/comment_ids.rs", include_str!("../../../stardocs/app/src/comment_ids.rs")),
