@@ -540,6 +540,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "Tools",
         &[
             Cmd("Spelling and grammar", "review.spelling", NO, ""),
+            Cmd("AutoCorrect…", "tools.autocorrect", NO, ""),
             Cmd("Word count", "ui.dialog:wordCount", NO, "Ctrl+Shift+C"),
             Sep,
             Toggle("Suggesting (track changes)", "review.trackChanges", "trackChanges", ""),
@@ -645,6 +646,10 @@ pub struct Shell {
     comments_given: CommentsGiven,
     /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
     comments_side: (bool, f32, bool),
+    /// Tools › Spelling and grammar's panel (card 621), drawn in the place of Comments while it is open.
+    pub(crate) spelling: crate::spelling_panel::SpellingPanel,
+    /// Whether Comments was switched on at the last frame: switching it on shuts the spelling panel.
+    comments_were_on: bool,
     shortcuts: crate::shortcuts::Shortcuts,
     pub(crate) settings: crate::settings_window::SettingsWindow,
     /// Alt+/: the shared command search (crates/cmdsearch).
@@ -987,6 +992,8 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "table.merge" => wordcraft_engine::cmd::table::selected_cells(&app.session).len() < 2,
         "stardocs.restartNumbering" => !in_numbered_list(app),
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
+        // It changes the text, so it is for those who may (card 621).
+        "review.spelling" => app.session.view.viewing || app.session.view.commenting,
         // The browser's full screen is ours, not an engine command: the engine would grey it out.
         "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
@@ -1099,9 +1106,9 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.useMyStyles", _) => crate::mystyles::use_saved(app),
         ("stardocs.resetStyles", _) => crate::mystyles::reset(app),
         // Someone who may only view the document stays in Viewing.
-        ("stardocs.editing" | "stardocs.suggesting", Some(link)) if link.view_only() => app.status("You can view this document but not change it"),
+        ("stardocs.editing" | "stardocs.suggesting", Some(link)) if link.view_only() => app.status(crate::spelling_panel::CANT_CHANGE),
         ("stardocs.editing" | "stardocs.suggesting", Some(link)) if link.comment_only() => {
-            app.status("You can comment on this document but not change it");
+            app.status(crate::spelling_panel::ONLY_COMMENT);
         }
         ("stardocs.editing", _) => set_mode(app, Mode::Editing),
         ("stardocs.suggesting", _) => set_mode(app, Mode::Suggesting),
@@ -1473,6 +1480,7 @@ impl Shell {
             "commentsPaneOpen": app.session.view.comments_pane,
             // The shared Version history panel's state (card 151), as in every app.
             "history": self.history.snapshot(),
+            "spelling": self.spelling.state(app),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1645,7 +1653,10 @@ impl Shell {
         }
         crate::wordcount::unit_choice(app, ui.ctx());
         self.version_history(app, ui, link);
-        self.comments_panel(app, ui);
+        self.spelling(app, ui, link);
+        if !self.spelling.is_open() {
+            self.comments_panel(app, ui);
+        }
         self.zoom_on_open(app, ui.available_width());
         app.session.view.max_page_cols = self.flags.pages.max_cols();
         self.share.ui(ui.ctx());
@@ -1754,6 +1765,40 @@ impl Shell {
         if sp.changed {
             save_side(&ctx, ID);
         }
+    }
+
+    /// Before the app reads its keys (each host calls it first): while the spelling panel has the keyboard, a
+    /// letter must not reach the text.
+    pub fn before_keys(&mut self, app: &WordApp, ctx: &egui::Context) {
+        if !self.settings.is_open() && !self.palette.is_open() {
+            self.spelling.keys(app, ctx);
+        }
+    }
+
+    /// The Spelling and grammar panel: opened by its menu row, its button and F7.
+    fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
+        app.set_proofing_hosted(true);
+        let view = &app.session.view;
+        let refused = if link.is_some_and(Link::view_only) || view.viewing {
+            Some(crate::spelling_panel::CANT_CHANGE)
+        } else if link.is_some_and(Link::comment_only) || view.commenting {
+            Some(crate::spelling_panel::ONLY_COMMENT)
+        } else {
+            None
+        };
+        let comments = view.comments_pane;
+        // Comments or Version history in its place: it goes.
+        if self.history.open || (comments && !self.comments_were_on) {
+            self.spelling.close(app);
+        }
+        self.comments_were_on = comments;
+        if app.take_proofing_ask() && !self.history.open {
+            match refused {
+                Some(why) => app.status(why),
+                None => self.spelling.ask(app),
+            }
+        }
+        self.spelling.ui(app, ui, refused);
     }
 
     /// Opens File › Version history, as the menu does (tests).
@@ -2584,7 +2629,11 @@ impl Shell {
         }
         self.bar = Some((info.kind.word(), ""));
         self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
-        if out.comments {
+        if out.comments && self.spelling.is_open() {
+            // Comments may be on already, behind the spelling panel: the button shows them.
+            self.spelling.close(app);
+            run(app, "view.commentsPane", json!({"value": true}));
+        } else if out.comments {
             run(app, "view.commentsPane", json!({}));
         }
         if out.history && link.is_some() && info.history {
@@ -2702,7 +2751,7 @@ struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
 
 /// A side panel's remembered open state and width, put back on the web the first time it is
 /// asked for (desktop: the egui memory is persisted by the shell).
-fn restore_side(ctx: &egui::Context, id: &str) {
+pub(crate) fn restore_side(ctx: &egui::Context, id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         let done = egui::Id::unique(("side-panel-restored", id));
@@ -2722,7 +2771,7 @@ fn restore_side(ctx: &egui::Context, id: &str) {
 }
 
 /// Saves a side panel's open state and width for the next visit (web: local storage).
-fn save_side(ctx: &egui::Context, id: &str) {
+pub(crate) fn save_side(ctx: &egui::Context, id: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
         let _ = s.set_item(&format!("starbase.side.{id}"), &starbase_design::ui::side_state(ctx, id).to_text());

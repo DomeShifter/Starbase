@@ -324,7 +324,8 @@ fn fetch_thesaurus(ctx: &egui::Context) {
 impl WebShell {
     /// Own spelling words: one round of `words.rs` per frame (the answer that came, the next request).
     fn sync_words(&mut self, ctx: &egui::Context) {
-        if self.app.session.view.proofing {
+        // The spelling panel checks also when nothing is marked while typing.
+        if self.app.session.view.proofing || self.shell.spelling.is_open() {
             fetch_dictionaries(ctx, self.app.session.prefs.default_language.as_deref());
         }
         fetch_thesaurus(ctx);
@@ -390,10 +391,12 @@ impl eframe::App for WebShell {
         self.sync_words(ctx);
         // Grammar is asked only for a document this person can change (signed in, not view-only).
         let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
-        self.grammar.tick(ctx, editable);
+        let doc = &self.app.session.doc;
+        self.grammar.tick(ctx, editable, &|| crate::grammar::texts(doc));
         // Card 458: the keys by which the engine would put another document on the page do what our
         // own menu does.
         let mac = ctx.os().is_mac();
+        self.shell.before_keys(&self.app, ctx);
         if self.link.is_some()
             && let Some(door) = ctx.input_mut(|i| starbase_design::own_doc::take_doors(&mut i.events, mac))
         {

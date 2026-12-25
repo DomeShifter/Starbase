@@ -43,6 +43,7 @@ mod prefs;
 mod public;
 mod shell;
 mod shortcuts;
+mod spelling_panel;
 mod synonyms;
 mod theme;
 mod versions;
@@ -131,6 +132,8 @@ mod paste_table_tests;
 mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod spelling_panel_tests;
 // Card 458: only the file's own document is saved.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod own_tests;

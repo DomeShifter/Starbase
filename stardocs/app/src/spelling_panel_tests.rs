@@ -1,0 +1,301 @@
+//! Card 621: Tools › Spelling and grammar in the window: which mistake is shown, what a press does to the
+//! text, and what it must never do.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
+
+use egui::{Event, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, Queryable};
+use serde_json::{Value, json};
+use wordcraft_engine::Selection;
+
+use crate::shell_tests::{Win, body_text, keys, steps, type_text, window};
+
+type H = Harness<'static, Win>;
+
+fn typed(text: &str) -> H {
+    let mut h = window(1400.0);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            keys(&mut h, Modifiers::NONE, Key::Enter);
+        }
+        type_text(&mut h, line);
+    }
+    h
+}
+
+fn open(text: &str) -> H {
+    let mut h = typed(text);
+    f7(&mut h);
+    h
+}
+
+fn f7(h: &mut H) {
+    keys(h, Modifiers::NONE, Key::F7);
+    steps(h, 4);
+}
+
+fn press(h: &mut H, key: Key) {
+    keys(h, Modifiers::NONE, key);
+    steps(h, 3);
+}
+
+fn click(h: &mut H, label: &str) {
+    h.get(By::new().label(label)).click();
+    steps(h, 5);
+}
+
+fn panel(h: &mut H) -> Value {
+    h.state_mut().state()["spelling"].clone()
+}
+
+fn words(h: &mut H) -> String {
+    panel(h)["view"]["words"].as_str().unwrap_or("-").to_string()
+}
+
+fn text(h: &mut H) -> String {
+    body_text(h).trim().to_string()
+}
+
+fn undo(h: &mut H) {
+    h.state_mut().app.run("edit.undo", json!({})).unwrap();
+    steps(h, 3);
+}
+
+#[test]
+fn f7_goes_to_the_mistake_and_enter_corrects_it() {
+    let mut h = open("The teh cat adn dog.");
+    assert_eq!(words(&mut h), "teh", "from the end of the text on to its beginning");
+    assert_eq!(panel(&mut h)["view"]["at"], json!([1, 2]));
+    assert_eq!(panel(&mut h)["view"]["lang"].as_str().map(|l| &l[..2]), Some("en"));
+    press(&mut h, Key::Enter);
+    assert_eq!(text(&mut h), "The the cat adn dog.");
+    assert_eq!(words(&mut h), "adn", "and on to the next one");
+    press(&mut h, Key::Enter);
+    assert_eq!(text(&mut h), "The the cat and dog.");
+    assert_eq!(panel(&mut h)["view"]["is"], "finished");
+    h.get_by_label("All checked");
+    undo(&mut h);
+    assert_eq!(text(&mut h), "The the cat adn dog.", "one step for each correction");
+    undo(&mut h);
+    assert_eq!(text(&mut h), "The teh cat adn dog.");
+}
+
+/// The right one of several, and only that one.
+#[test]
+fn a_correction_changes_the_words_shown_and_no_others() {
+    let mut h = open("A teh here.\nA teh there.\nA teh again.");
+    f7(&mut h);
+    assert_eq!(panel(&mut h)["view"]["at"], json!([2, 3]));
+    type_text(&mut h, "tea");
+    press(&mut h, Key::Enter);
+    let all = text(&mut h);
+    let lines: Vec<&str> = all.lines().collect();
+    assert_eq!(lines, ["A teh here.", "A tea there.", "A teh again."]);
+    assert_eq!(panel(&mut h)["view"]["at"], json!([2, 2]));
+}
+
+/// Safety rule 1: the text at the cursor changed since the panel was drawn: nothing is replaced.
+#[test]
+fn a_correction_for_words_that_are_gone_changes_nothing() {
+    let mut h = open("The teh cat adn dog.");
+    let w = h.state_mut();
+    // Between the drawing and the press, the cursor is put on the other mistake (as a script or another
+    // person's change would).
+    let mut a = w.app.session.sel.anchor.clone();
+    a.off = 12;
+    let mut b = a.clone();
+    b.off = 15;
+    w.app.session.sel = Selection { anchor: a, focus: b };
+    h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    steps(&mut h, 4);
+    assert_eq!(text(&mut h), "The teh cat adn dog.");
+    assert_eq!(words(&mut h), "adn", "it shows what is there now");
+}
+
+/// Safety rule 2, over the document: a held Enter corrects one word.
+#[test]
+fn a_held_enter_corrects_one_word() {
+    let mut h = open("The teh cat adn dog wrod.");
+    h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    steps(&mut h, 1);
+    for _ in 0..12 {
+        h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE });
+        steps(&mut h, 1);
+    }
+    assert_eq!(text(&mut h), "The the cat adn dog wrod.");
+}
+
+/// Safety rule 3: Esc leaves the cursor behind the word with nothing selected.
+#[test]
+fn after_esc_a_letter_does_not_replace_the_word() {
+    let mut h = open("The teh cat.");
+    press(&mut h, Key::Escape);
+    assert_eq!(panel(&mut h)["open"], false);
+    assert!(h.state().app.session.sel.is_collapsed());
+    type_text(&mut h, "x");
+    assert_eq!(text(&mut h), "The tehx cat.");
+}
+
+/// Safety rule 5: typing and Delete while a row has the keyboard leave the text alone.
+#[test]
+fn keys_on_a_row_never_reach_the_text() {
+    let mut h = open("The teh cat.");
+    for key in [Key::Delete, Key::Backspace, Key::End, Key::PageDown] {
+        press(&mut h, key);
+    }
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    keys(&mut h, Modifiers::COMMAND, Key::B);
+    h.input_mut().events.push(Event::Paste("lost".into()));
+    steps(&mut h, 3);
+    assert_eq!(text(&mut h), "The teh cat.");
+    assert_eq!(words(&mut h), "teh");
+    type_text(&mut h, "ten");
+    assert_eq!(text(&mut h), "The teh cat.", "letters go into the field");
+    assert_eq!(panel(&mut h)["typed"], "ten");
+}
+
+#[test]
+fn undo_on_a_row_brings_the_word_back_on_the_screen() {
+    let mut h = open("The teh cat adn dog.");
+    press(&mut h, Key::Enter);
+    assert_eq!(words(&mut h), "adn");
+    keys(&mut h, Modifiers::COMMAND, Key::Z);
+    steps(&mut h, 3);
+    assert_eq!(text(&mut h), "The teh cat adn dog.");
+    assert_eq!(words(&mut h), "teh");
+}
+
+/// Safety rule 6: a click on a marked word shows it, and the keyboard is the page's.
+#[test]
+fn a_click_on_a_marked_word_shows_it() {
+    let mut h = open("The teh cat.\nA wrod here.");
+    let s = &h.state().app.session;
+    let path = s.doc.para_paths(wordcraft_doc::StoryRef::Body)[1].clone();
+    let at = wordcraft_doc::Pos { path, off: 4, ..s.sel.focus.clone() };
+    let ctx = h.ctx.clone();
+    // The press itself, on the page, and where the page puts the cursor for it.
+    let page = egui::pos2(300.0, 600.0);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(page));
+        h.input_mut().events.push(Event::PointerButton { pos: page, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        steps(&mut h, 1);
+    }
+    h.state_mut().app.session.sel = Selection::caret(at);
+    steps(&mut h, 2);
+    assert_eq!(words(&mut h), "wrod");
+    assert_eq!(panel(&mut h)["keyboard"], false);
+    assert!(ctx.memory(|m| m.focused()).is_some(), "the page has it");
+    type_text(&mut h, "x");
+    assert!(text(&mut h).contains("A wxrod here."), "{}", text(&mut h));
+}
+
+/// Safety rule 7, and Comments in its place.
+#[test]
+fn another_document_or_comments_shuts_it() {
+    let mut h = open("The teh cat.");
+    h.state_mut().app.run("view.commentsPane", json!({"value": true})).unwrap();
+    steps(&mut h, 3);
+    assert_eq!(panel(&mut h)["open"], false);
+    assert_eq!(h.state_mut().state()["commentsPanel"]["open"], true);
+    f7(&mut h);
+    assert_eq!(panel(&mut h)["open"], true, "it is drawn in the place of Comments");
+    press(&mut h, Key::Escape);
+    assert_eq!(h.state_mut().state()["commentsPanel"]["open"], true, "Comments is back");
+    f7(&mut h);
+    h.state_mut().app.session = wordcraft_engine::Session::new(wordcraft_engine::blank_document(&Default::default()));
+    steps(&mut h, 3);
+    assert_eq!(panel(&mut h)["open"], false);
+}
+
+#[test]
+fn who_may_not_change_the_document_is_told_so() {
+    for (viewing, says) in [(true, crate::spelling_panel::CANT_CHANGE), (false, crate::spelling_panel::ONLY_COMMENT)] {
+        let mut h = typed("The teh cat.");
+        let view = &mut h.state_mut().app.session.view;
+        (view.viewing, view.commenting) = (viewing, !viewing);
+        steps(&mut h, 2);
+        f7(&mut h);
+        assert_eq!(panel(&mut h)["open"], false);
+        assert_eq!(h.state().app.session.status, says);
+        assert!(crate::shell::greyed(&h.state().app, "review.spelling"));
+        // The right to change it goes while the panel is open.
+        let mut h = open("The teh cat.");
+        let view = &mut h.state_mut().app.session.view;
+        (view.viewing, view.commenting) = (viewing, !viewing);
+        steps(&mut h, 2);
+        assert_eq!(panel(&mut h)["open"], false);
+        assert_eq!(text(&mut h), "The teh cat.");
+    }
+}
+
+#[test]
+fn a_correction_while_suggesting_is_a_suggestion() {
+    let mut h = typed("The teh cat.");
+    h.state_mut().app.run("review.trackChanges", json!({"value": true})).unwrap();
+    f7(&mut h);
+    press(&mut h, Key::Enter);
+    let doc = &h.state().app.session.doc;
+    assert!(body_text_of(doc).contains("teh"), "the old word is struck out, not gone");
+    assert!(body_text_of(doc).contains("the cat") || body_text_of(doc).contains("thethe"), "{}", body_text_of(doc));
+    undo(&mut h);
+    assert_eq!(text(&mut h), "The teh cat.");
+}
+
+fn body_text_of(doc: &wordcraft_doc::Document) -> String {
+    doc.para_paths(wordcraft_doc::StoryRef::Body).iter().filter_map(|p| doc.para(wordcraft_doc::StoryRef::Body, p)).map(|p| p.text.clone()).collect()
+}
+
+#[test]
+fn ignore_and_add_leave_the_text_as_it_is() {
+    for (n, button) in ["Ignore", "Ignore all", "Add to dictionary"].into_iter().enumerate() {
+        let word = format!("zqcardsix{}", ["a", "b", "c"][n]);
+        let mut h = open(&format!("The {word} cat.\nA {word} dog."));
+        assert_eq!(words(&mut h), word);
+        click(&mut h, button);
+        assert_eq!(text(&mut h).lines().collect::<Vec<_>>(), [format!("The {word} cat."), format!("A {word} dog.")]);
+        if button == "Ignore" {
+            assert_eq!(panel(&mut h)["view"]["at"], json!([1, 1]), "the other one is still there");
+            continue;
+        }
+        assert_eq!(panel(&mut h)["view"]["is"], "finished", "{button}");
+        assert_eq!(panel(&mut h)["view"]["ignored"], u8::from(button == "Ignore all"));
+    }
+}
+
+#[test]
+fn an_empty_document_has_nothing_to_check() {
+    let mut h = window(1400.0);
+    f7(&mut h);
+    h.get_by_label("Nothing to check");
+    click(&mut h, "Done");
+    assert_eq!(panel(&mut h)["open"], false);
+}
+
+/// The old pane stays away, and its AutoCorrect has a row of its own in Tools.
+#[test]
+fn tools_has_the_autocorrect_window() {
+    let mut h = open("The teh cat.");
+    assert!(h.query_by_label("Not in Dictionary").is_none() && h.query_by_label("Proofing").is_none());
+    press(&mut h, Key::Escape);
+    click(&mut h, "Tools");
+    click(&mut h, "AutoCorrect…");
+    assert!(h.state().app.dialog.is_some());
+}
+
+/// How long the count takes in a very long document. It prints what a frame costs at most.
+#[test]
+fn a_very_long_document_is_counted_in_slices() {
+    let mut h = window(1400.0);
+    let line = "Quite ordinary words fill this paragraph so that a long report has something to read in it, and one of them is wrnog.\n";
+    h.state_mut().app.run("text.insert", json!({"text": line.repeat(3000)})).unwrap();
+    f7(&mut h);
+    let started = std::time::Instant::now();
+    let mut frames = 0;
+    while panel(&mut h)["view"]["at"].is_null() {
+        steps(&mut h, 1);
+        frames += 1;
+        assert!(frames < 5000, "{}", panel(&mut h));
+    }
+    println!("COUNT 3000 paragraphs: {frames} frames, {:?}, longest slice {} ms", started.elapsed(), panel(&mut h)["countMs"]);
+    assert_eq!(panel(&mut h)["view"]["at"][1], 3000);
+}
