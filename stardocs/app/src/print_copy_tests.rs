@@ -216,8 +216,15 @@ fn a_file_dropped_on_print_does_not_reach_the_document() {
         h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(picture.clone())));
         steps(h, 3);
     };
+    // The browser takes the dropped files itself, before the window is drawn (web.rs).
+    let taken = |h: &Harness<'static, Win>| {
+        h.ctx.input_mut(|i| i.raw.dropped_files.push(std::sync::Arc::new(Dropped(picture.clone()))));
+        crate::shell::take_drops(&h.state().app, &h.ctx).len()
+    };
     h.state_mut().app.run("select.all", json!({})).unwrap();
+    assert_eq!(taken(&h), 1, "control: on the page the browser gets it");
     open_print(&mut h);
+    assert_eq!(taken(&h), 0, "over Print it does not");
     let before = state(&h);
     drop(&mut h);
     assert_eq!(state(&h), before);
