@@ -247,8 +247,14 @@ def damaged(p):
     res["she is told"] = bool(s.wait_for(lambda: "Couldn't open the presentation" in p.notice(), 10, 0.2))
     s.pg.wait_for_timeout(500)
     s.shot(f"{p.app}-damaged")
-    s.hook("slide.new")
-    s.need(s.wait_for(lambda: any(d["dirty"] for d in s.snapshot("documents") or []), 5, 0.1), "the empty page has a change")
+    # Since card 429 nothing can be typed in a presentation that isn't open: the empty page stays empty.
+    try:
+        s.hook("slide.new")
+        refused = False
+    except AssertionError as e:
+        s.need("isn't open yet" in str(e), f"refused for the reason of card 429: {e}")
+        refused = True
+    res["nothing can be typed"] = refused and not any(d["dirty"] for d in s.snapshot("documents") or [])
     s.pg.wait_for_timeout(6000)
     s.pg.keyboard.press("Control+s")
     s.pg.wait_for_timeout(4000)
