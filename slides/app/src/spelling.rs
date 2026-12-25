@@ -116,7 +116,7 @@ pub use web::follow;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{BOOK, Book, Browser, Language, WAIT_FOR_ACCOUNT, added, book, give, install_english, spell, to_start};
+    use super::{BOOK, Book, Language, WAIT_FOR_ACCOUNT, added, book, give, install_english, spell, to_start};
     use starbase_design::page_person;
     use std::cell::Cell;
 
@@ -130,7 +130,7 @@ mod web {
     }
 
     fn pump() {
-        let page = starbase_spell::web::Page { current: page_person::current, other: page_person::other };
+        let page = starbase_spell::web::Page { current: page_person::current, account: page_person::account, other: page_person::other };
         starbase_spell::web::pump(|f| book(f), || CTX.with_borrow(|c| c.iter().for_each(egui::Context::request_repaint)), page);
     }
 
@@ -227,6 +227,7 @@ mod tests {
     /// A list that can't be read is not an empty one: the word waits, is said, and goes up later.
     #[test]
     fn s634_own_words_go_through_the_shared_book() {
+        use starbase_spell::own_words::Change;
         use starbase_spell::web::WordsError;
         use starbase_spell::word_sync::{Kept, List, Op};
         install_english(GB_AFF, GB_DIC);
@@ -245,8 +246,8 @@ mod tests {
         book(Book::ask_read);
         next();
         answered(Ok(List { who: Some("ann".into()), ..List::default() }));
-        let Some(Op::Change { who, change }) = next() else { panic!("the word goes up") };
-        assert_eq!((who.as_str(), change.add), ("ann", vec![Entry::new("O’Qzbrien")]));
+        let change = Change { remove: vec![], add: vec![Entry::new("O’Qzbrien")] };
+        assert_eq!(next(), Some(Op::Change { who: "ann".into(), change }), "the word goes up");
     }
 
     // The engine's Hunspell reader is a subset: do the shared SCOWL files survive it?

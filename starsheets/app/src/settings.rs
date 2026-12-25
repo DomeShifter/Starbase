@@ -475,10 +475,10 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     use crate::spelling;
     use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, WordsKept, spelling_section};
     use starbase_spell::Language;
-    use starbase_spell::word_sync::{Book, Kept};
+    use starbase_spell::word_sync::{Book, Kept, old_words};
     spelling::request_words();
     let (p, words, kept) = spelling::with(|s| (s.prefs, s.book.texts(), s.book.kept()));
-    let named = spelling::with(|s| s.book.who().is_some());
+    let named = spelling::with(|s| s.book.keeps());
     let (unsent, no_dictionary) = spelling::with(|s| (s.book.error().map(str::to_string), s.error.clone()));
     let damaged = spelling::with(|s| s.book.damaged());
     let parts = SpellingParts {
@@ -500,28 +500,35 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     };
     let can_retry = unsent.is_some();
     let error = unsent.or(no_dictionary);
+    let old = if kept == WordsKept::Account { old_words(&spelling::Browser) } else { Vec::new() };
     let view = SpellingView {
         on: p.on,
         grammar: p.grammar,
-        us: p.lang == Language::EnUs,
+        languages: &Language::ALL.map(Language::name),
+        language: Language::ALL.iter().position(|l| *l == p.lang).unwrap_or_default(),
         words: &words,
         kept,
         error: error.as_deref(),
         can_retry,
         damaged,
+        old: &old,
         // The book sends one change at a time, in order.
         busy: false,
     };
     for act in spelling_section(ui, &parts, form, &view) {
         match act {
-            SpellingAct::Choices { on, grammar, us } => {
-                spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang: if us { Language::EnUs } else { Language::EnGb } });
+            SpellingAct::Choices { on, grammar, language } => {
+                let lang = Language::ALL.get(language).copied().unwrap_or_default();
+                spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang });
             }
             SpellingAct::Add(w) => spelling::add_word(&w),
             SpellingAct::Remove(w) => form.undo = spelling::remove_word(&w),
             SpellingAct::Undo => form.undo.take().into_iter().for_each(spelling::undo),
             SpellingAct::Import(t) => spelling::import_text(&t),
             SpellingAct::StartNew => spelling::book(Book::start_new),
+            SpellingAct::AddOld(l) => drop(spelling::book(|b| b.add_old(&l, &spelling::Browser))),
+            SpellingAct::ForgetOld(l) => starbase_spell::word_sync::forget_old(&l, &spelling::Browser),
+            SpellingAct::PutBackOld(l) => starbase_spell::word_sync::put_back_old(&l, &spelling::Browser),
             SpellingAct::TryAgain => spelling::book(Book::ask_read),
         }
     }

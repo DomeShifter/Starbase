@@ -1,6 +1,6 @@
 //! Spell check preferences of this app (on/off and UK or US English), kept in this browser, and
-//! the pure rules for the account's word list: what the old `starsheets_words` list becomes on
-//! import, and how many words fit. Each app keeps its own key, so Sheets, Docs and Slides can differ.
+//! how the account's own choice is read. The rules for a person's words are in
+//! `starbase_spell::own_words`.
 
 // The desktop app has no browser storage and no account: part of this is web-only.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -11,6 +11,7 @@ use starbase_spell::Language;
 /// since card 142 slice 6b, `starbase_design::settings_view`).
 #[allow(dead_code)]
 pub const KEY: &str = starbase_design::settings_view::SPELL_KEY;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpellPrefs {
     pub on: bool,

@@ -2811,14 +2811,25 @@ fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut
     // Read again, now it works: the word goes up. A change that fails after that is said too.
     crate::words::ask_read();
     assert_eq!(step(None), Some(Op::Read));
-    match step(Some(Ok(List { who: Some("ann".into()), ..List::default() }))) {
-        Some(Op::Change { who, change }) => assert!(who == "ann" && change.add.iter().any(|e| e.text == "qzlater"), "{change:?}"),
-        other => panic!("the word goes up: {other:?}"),
+    let mut server = starbase_spell::own_words::Words::new();
+    let mut op = step(Some(Ok(List { who: Some("ann".into()), ..List::default() })));
+    loop {
+        match op {
+            Some(Op::Change { who, change }) if change.add.iter().any(|e| e.text == "qzlater") => break assert_eq!(who, "ann"),
+            // A word another test put on the list first.
+            Some(Op::Change { change, .. }) => {
+                let did = starbase_spell::own_words::apply(&mut server, &change, None);
+                op = step(Some(Ok(List { who: Some("ann".into()), words: server.clone(), did })));
+            }
+            other => panic!("the word goes up: {other:?}"),
+        }
     }
     wordcraft_engine::proof::add_word("qzmore");
     step(unread());
     assert!(news().is_some_and(|n| n.starts_with(WHY)));
     assert!(crate::words::info().words.contains(&"qzlater".to_string()) && !red("qzlater"), "the word stays in this document's list");
+    // The account's id is not known here, so the word is nowhere else: closing the page asks.
+    assert!(crate::words::unsent());
     crate::words::remove("qzlater");
     crate::words::remove("qzmore");
 }

@@ -21,15 +21,22 @@ impl Shelf for Mem {
     }
 }
 
+/// The id of an account: `ann` has `ann-1`.
+fn id(who: &str) -> String {
+    format!("{who}-1")
+}
+
 /// The account's list and this browser.
 struct World {
     who: &'static str,
+    /// The account's id as the server says it; `None` = an older server, which doesn't.
+    id: Option<String>,
     server: Words,
     mem: Mem,
 }
 impl World {
     fn new(words: &[&str]) -> World {
-        World { who: "ann", server: words.iter().map(|w| (key(w), Entry::new(w))).collect(), mem: Mem::default() }
+        World { who: "ann", id: Some(id("ann")), server: words.iter().map(|w| (key(w), Entry::new(w))).collect(), mem: Mem::default() }
     }
     fn answer(&mut self, op: &Op) -> Answer {
         let did = match op {
@@ -51,6 +58,7 @@ impl World {
         let mut n = 0;
         while let Some(op) = b.next(&self.mem) {
             let a = self.answer(&op);
+            self.tell(b);
             b.answered(a, &self.mem);
             n += 1;
             assert!(n < 20, "it never ends");
@@ -64,7 +72,17 @@ impl World {
             self.answer(&op).unwrap();
         }
         let a = self.no(status);
+        if status > 401 {
+            self.tell(b);
+        }
         b.answered(a, &self.mem);
+    }
+    /// What the page learns from an answer's headers before it takes the answer.
+    fn tell(&self, b: &mut Book) {
+        b.opened_by(self.who, self.id.as_deref(), &self.mem);
+    }
+    fn is(&mut self, who: &'static str, words: &[&str]) {
+        (self.who, self.id, self.server) = (who, Some(id(who)), World::new(words).server);
     }
     fn page(&mut self) -> Book {
         let mut b = Book::default();
@@ -77,7 +95,7 @@ impl World {
         self.server.values().map(|e| e.text.as_str()).collect()
     }
     fn waits(&self, who: &str) -> usize {
-        waiting(&self.mem, who).len()
+        waiting(&self.mem, &id(who)).unwrap().len()
     }
 }
 fn one(w: &str) -> [Entry; 1] {
@@ -173,7 +191,7 @@ fn s634_waiting_words_belong_to_one_account() {
     let mut b = w.page();
     b.add(&one("Mine"), &w.mem);
     let op = b.next(&w.mem).unwrap();
-    (w.who, w.server) = ("bob", World::new(&["Bobs"]).server);
+    w.is("bob", &["Bobs"]);
     let a = w.answer(&op);
     b.answered(a, &w.mem);
     assert_eq!((b.kept(), w.texts()), (Kept::SomeoneElse, vec!["Bobs"]));
@@ -186,7 +204,7 @@ fn s634_waiting_words_belong_to_one_account() {
     assert_eq!((b.texts(), w.texts()), (vec!["kept".to_string(), "Mine".into()], vec!["Bobs"]));
     // Each account has its own; Ann's next page sends hers.
     assert_eq!(w.page().texts(), ["Bobs"]);
-    (w.who, w.server) = ("ann", World::new(&["kept"]).server);
+    w.is("ann", &["kept"]);
     assert_eq!(w.page().texts(), ["kept", "Mine"]);
     assert_eq!((w.texts(), w.waits("ann")), (vec!["kept", "Mine"], 0));
 }
@@ -417,6 +435,7 @@ fn s634_a_new_dictionary_only_when_asked_for() {
     b.start_new();
     w.run(&mut b);
     assert_eq!((w.texts(), b.kept(), b.damaged(), w.waits("ann")), (vec!["Wrld"], Kept::Server, false, 0));
+    assert_eq!(b.take_news().as_deref(), Some(STARTED), "the person is told where the damaged one is");
 }
 
 /// Nobody signed in: there is no account to keep words for, so they are only on this page and are never
@@ -437,7 +456,7 @@ fn s634_with_nobody_signed_in_words_stay_on_the_page() {
         }
         assert_eq!((b.kept(), b.texts(), b.unsent()), (Kept::SignedOut, vec!["New".to_string()], true));
         b.ask_read();
-        b.opened_by("ann", &w.mem);
+        b.opened_by("ann", Some("ann-1"), &w.mem);
         assert_eq!((b.next(&w.mem), b.due(900.0, true), w.mem.0.borrow().len()), (None, None, 0));
         b.remove("new", &w.mem);
         assert!(!b.unsent());
@@ -464,7 +483,8 @@ fn s634_an_answer_for_another_account_changes_nothing_here() {
     b.next(&w.mem).unwrap();
     b.answered(other(), &w.mem);
     assert!(b.take_news().is_some_and(|n| n.contains("Not yours")));
-    assert_eq!((b.kept(), b.error(), b.next(&w.mem), b.due(900.0, true)), (Kept::SomeoneElse, Some("Not yours"), None, None));
+    assert_eq!((b.next(&w.mem), b.due(900.0, true)), (None, None));
+    assert_eq!((b.kept(), b.error()), (Kept::SomeoneElse, Some("Not yours")));
     assert_eq!((b.texts(), b.who(), w.waits("ann"), b.unsent()), (vec!["kept".to_string(), "Mine".into()], Some("ann"), 1, false));
     // The earlier sign-in is back.
     b.ask_read();
@@ -529,6 +549,8 @@ fn s634_the_old_list_is_only_picked_from() {
     assert_eq!((w.texts(), old_words(&w.mem)), (vec!["alpha", "Beta", "kept"], picked(&["gamma"])));
     forget_old(&picked(&["GAMMA"]), &w.mem);
     assert_eq!(w.mem.get(OLD_LIST), None);
+    put_back_old(&picked(&["gamma"]), &w.mem);
+    assert_eq!(old_words(&w.mem), ["gamma"], "forgetting can be undone");
     // Undo puts a picked word back where it was.
     let mut w = World::new(&[]);
     w.mem.set(OLD_LIST, Some("alpha"));
@@ -539,4 +561,82 @@ fn s634_the_old_list_is_only_picked_from() {
     assert!(b.undo(id, &w.mem));
     w.run(&mut b);
     assert_eq!((w.texts().len(), old_words(&w.mem)), (0, picked(&["alpha"])));
+}
+
+/// The username is no key: an account made anew under the same name gets nothing of the one before,
+/// and what waits for that one stays as it is.
+#[test]
+fn s634_waiting_words_go_by_the_accounts_id() {
+    let mut w = World::new(&["kept"]);
+    let mut b = w.page();
+    b.add(&one("Mine"), &w.mem);
+    w.fail(&mut b, 503, false);
+    let before = w.mem.0.borrow().clone();
+    assert_eq!(before.keys().collect::<Vec<_>>(), ["starbase.words.id/ann-1"]);
+    (w.id, w.server) = (Some("ann-2".into()), Words::new());
+    let mut b = w.page();
+    assert_eq!((b.texts().len(), w.texts().len()), (0, 0), "the new account starts empty");
+    b.add(&one("Hers"), &w.mem);
+    w.run(&mut b);
+    assert_eq!((w.texts(), &*w.mem.0.borrow()), (vec!["Hers"], &before));
+}
+
+/// The server doesn't say the account's id: words are sent as always, but nothing is kept in the
+/// browser, and closing asks first.
+#[test]
+fn s634_without_an_id_nothing_is_kept_in_the_browser() {
+    let mut w = World::new(&["kept"]);
+    w.id = None;
+    let mut b = w.page();
+    b.add(&one("Mine"), &w.mem);
+    assert!(b.unsent() && !b.keeps());
+    w.fail(&mut b, 503, false);
+    assert!(b.take_news().is_some_and(|n| !n.contains("kept in this browser")), "no promise that isn't kept");
+    assert!(b.unsent() && w.mem.0.borrow().is_empty());
+    // Said later on after all: from then on they are kept.
+    b.opened_by("ann", Some("ann-1"), &w.mem);
+    assert!(!b.unsent() && b.keeps() && w.waits("ann") == 1);
+    w.id = Some(id("ann"));
+    b.ask_read();
+    w.run(&mut b);
+    assert_eq!((w.texts(), w.waits("ann")), (vec!["kept", "Mine"], 0));
+}
+
+/// A list in the browser that this version can't read is not an empty one: it is left as it is.
+#[test]
+fn s634_a_kept_list_that_cannot_be_read_is_left_alone() {
+    for strange in ["{", "{\"v\":2}", "[7]"] {
+        let mut w = World::new(&["kept"]);
+        w.mem.set("starbase.words.id/ann-1", Some(strange));
+        let mut b = w.page();
+        b.add(&one("Mine"), &w.mem);
+        assert!(b.unsent(), "it can't be kept there, so closing asks");
+        w.fail(&mut b, 503, false);
+        b.ask_read();
+        w.run(&mut b);
+        assert_eq!((w.texts(), w.mem.get("starbase.words.id/ann-1").as_deref()), (vec!["kept", "Mine"], Some(strange)));
+    }
+    // A page of card 632 keeps plain words.
+    let mut w = World::new(&["kept"]);
+    w.mem.set("starbase.words.id/ann-1", Some(r#"["wrld"]"#));
+    w.page();
+    assert_eq!((w.texts(), w.waits("ann")), (vec!["kept", "wrld"], 0));
+}
+
+/// The server says yes to a removal and still has the word: it shows again, it is said, and the
+/// next change goes up.
+#[test]
+fn s634_a_removal_without_effect_is_said_and_holds_nothing_up() {
+    let mut w = World::new(&["Kept"]);
+    let mut b = w.page();
+    b.remove("kept", &w.mem);
+    b.add(&one("Next"), &w.mem);
+    assert!(matches!(b.next(&w.mem), Some(Op::Change { .. })));
+    b.answered(Ok(List { who: Some("ann".into()), words: w.server.clone(), did: Did::default() }), &w.mem);
+    assert_eq!(b.take_news().as_deref(), Some("\u{201c}Kept\u{201d} was not removed from your dictionary: it is still in the list on the server."));
+    assert_eq!((w.run(&mut b), w.texts(), b.texts().len(), b.take_news()), (1, vec!["Kept", "Next"], 2, None));
+    // An edit of capitals only also takes out and puts in: nothing went wrong there.
+    b.edit("kept", "KEPT", &w.mem);
+    w.run(&mut b);
+    assert_eq!((w.texts(), b.take_news()), (vec!["KEPT", "Next"], None));
 }

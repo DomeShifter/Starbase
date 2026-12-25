@@ -332,7 +332,7 @@ impl WebShell {
         self.words_focused = focused;
         let answer = self.words_inbox.borrow_mut().take();
         if let Some(who) = starbase_design::page_person::current() {
-            crate::words::opened_by(&who);
+            crate::words::opened_by(&who, starbase_design::page_person::account().as_deref());
         }
         // What failed is tried again by itself, at once when the connection is back.
         let wake = ctx.clone();

@@ -32,8 +32,10 @@ pub enum WordsKept {
 pub struct SpellingView<'a> {
     pub on: bool,
     pub grammar: bool,
-    /// American English (else British).
-    pub us: bool,
+    /// The names of the languages there are dictionaries for (`starbase_spell::Language::ALL`), and
+    /// which of them is chosen.
+    pub languages: &'a [&'a str],
+    pub language: usize,
     /// Sorted.
     pub words: &'a [String],
     pub kept: WordsKept,
@@ -43,6 +45,9 @@ pub struct SpellingView<'a> {
     pub can_retry: bool,
     /// The account's file is damaged: trying again can't help, a new dictionary can.
     pub damaged: bool,
+    /// Words an older version kept in this browser without saying whose they are. Shown to pick
+    /// from while the account's own list is there; nothing happens to them by itself.
+    pub old: &'a [String],
     /// A change is still on its way to the server: Undo waits, so the two can't arrive swapped.
     pub busy: bool,
 }
@@ -52,7 +57,8 @@ pub enum SpellingAct {
     Choices {
         on: bool,
         grammar: bool,
-        us: bool,
+        /// Which of [`SpellingView::languages`].
+        language: usize,
     },
     Add(String),
     Remove(String),
@@ -62,6 +68,12 @@ pub enum SpellingAct {
     TryAgain,
     /// Only offered when [`SpellingView::damaged`]: the damaged file is kept aside, an empty dictionary begins.
     StartNew,
+    /// Add these of [`SpellingView::old`] to the person's words.
+    AddOld(Vec<String>),
+    /// Take these of [`SpellingView::old`] out of the browser.
+    ForgetOld(Vec<String>),
+    /// Undo every [`ForgetOld`](Self::ForgetOld) since the window opened.
+    PutBackOld(Vec<String>),
 }
 
 /// What is typed in the section while the window is open.
@@ -74,13 +86,15 @@ pub struct SpellingForm {
     removed: Option<String>,
     /// The app's own number of that removal.
     pub undo: Option<u64>,
+    /// The old words just forgotten: "Undo" puts them back.
+    forgotten: Vec<String>,
 }
 
 /// The controls each app has its own look for.
 pub struct SpellingParts {
     pub look: Look,
     pub tick: fn(&mut Ui, &mut bool, &str) -> Response,
-    /// The language (0 British, 1 American).
+    /// The drop-down with the languages: which is chosen, and the names of all.
     pub language: fn(&mut Ui, &mut usize, &[&str]),
     pub target: fn(&egui::Context, &str, Rect),
 }
@@ -124,7 +138,7 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
 
     note(ui, "Misspelt words are underlined while you type. These choices apply straight away.");
     gap(ui);
-    let (mut on, mut grammar, mut us) = (view.on, view.grammar, usize::from(view.us));
+    let (mut on, mut grammar, mut language) = (view.on, view.grammar, view.language);
     target("spell:on", &(parts.tick)(ui, &mut on, "Check spelling while typing"));
     // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
     let r = ui.add_enabled_ui(on, |ui| (parts.tick)(ui, &mut grammar, "Grammar check (Docs)")).inner;
@@ -135,9 +149,9 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         "Language for new documents",
         "British English is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.",
     );
-    (parts.language)(ui, &mut us, &["British English (UK)", "American English (US)"]);
-    if (on, grammar, us == 1) != (view.on, view.grammar, view.us) {
-        acts.push(SpellingAct::Choices { on, grammar, us: us == 1 });
+    (parts.language)(ui, &mut language, &view.languages[..2]);
+    if (on, grammar, language) != (view.on, view.grammar, view.language) {
+        acts.push(SpellingAct::Choices { on, grammar, language });
     }
     gap(ui);
 
@@ -250,7 +264,76 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         acts.push(SpellingAct::Import(std::mem::take(&mut form.import)));
         form.removed = None;
     }
+    if view.kept == WordsKept::Account && view.old.len() == usize::MAX {
+        old_words(ui, parts, form, view.old, &mut acts);
+    }
     acts
+}
+
+/// The words of an older version, to add or to forget: they may be somebody else's, so that is for
+/// the person to say.
+fn old_words(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingForm, old: &[String], acts: &mut Vec<SpellingAct>) {
+    if old.is_empty() && form.forgotten.is_empty() {
+        return;
+    }
+    let (look, ctx) = (&parts.look, ui.ctx().clone());
+    let button = |ui: &mut Ui, words: &str, name: &str, says: &str| {
+        let r = ui.add(secondary_button(look, words));
+        (parts.target)(&ctx, name, r.rect);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, says));
+        r.clicked()
+    };
+    ui.add_space(space::L);
+    ui.label(RichText::new("Words found in this browser").size(text::LABEL).strong().color(look.text));
+    let why = "An older version kept these words here without noting whose they are. They are in nobody's dictionary until you add them to yours.";
+    ui.label(RichText::new(why).size(text::NOTE).color(look.dim));
+    let (mut add, mut forget) = (Vec::new(), Vec::new());
+    let area =
+        egui::ScrollArea::vertical().id_salt("spell_old_words").max_height(LIST_HEIGHT).min_scrolled_height(LIST_HEIGHT).auto_shrink([false, true]);
+    area.show_rows(ui, size::BUTTON_HEIGHT, old.len(), |ui, rows| {
+        for w in &old[rows] {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, "Forget", &format!("spell:old-forget:{w}"), &format!("Forget {w}")) {
+                        forget.push(w.clone());
+                    }
+                    if button(ui, "Add", &format!("spell:old-add:{w}"), &format!("Add {w}")) {
+                        add.push(w.clone());
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(w.as_str()).size(text::BODY)).truncate())
+                    });
+                });
+            });
+        }
+    });
+    ui.horizontal(|ui| {
+        if old.len() > 1 {
+            if button(ui, "Add all", "spell:old-add-all", "Add all words found in this browser") {
+                add = old.to_vec();
+            }
+            if button(ui, "Forget all", "spell:old-forget-all", "Forget all words found in this browser") {
+                forget = old.to_vec();
+            }
+        }
+        if !form.forgotten.is_empty() {
+            let what = if let [w] = form.forgotten.as_slice() { format!("\u{201c}{w}\u{201d}") } else { format!("{} words", form.forgotten.len()) };
+            ui.label(RichText::new(format!("Forgot {what}.")).size(text::BODY).color(look.text));
+            let r = ui.add(text_button(look, "Undo"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Undo forgetting"));
+            (parts.target)(&ctx, "spell:old-undo", r.rect);
+            if r.clicked() {
+                acts.push(SpellingAct::PutBackOld(std::mem::take(&mut form.forgotten)));
+            }
+        }
+    });
+    if !add.is_empty() {
+        acts.push(SpellingAct::AddOld(add));
+    }
+    if !forget.is_empty() {
+        form.forgotten.extend(forget.iter().cloned());
+        acts.push(SpellingAct::ForgetOld(forget));
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 
+const NAMES: [&str; 2] = ["British English (UK)", "American English (US)"];
+
 struct T {
     form: SpellingForm,
     words: Vec<String>,
@@ -8,6 +10,8 @@ struct T {
     busy: bool,
     damaged: bool,
     failed: bool,
+    old: Vec<String>,
+    languages: Vec<String>,
     acts: Vec<SpellingAct>,
 }
 
@@ -19,6 +23,8 @@ fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
         busy: false,
         damaged: false,
         failed: false,
+        old: vec![],
+        languages: NAMES.map(String::from).to_vec(),
         acts: vec![],
     };
     let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).build_ui_state(
@@ -27,23 +33,29 @@ fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
                 look: Look::LIGHT,
                 tick: |ui, on, l| crate::ui::tick_box(ui, &Look::LIGHT, on, l),
                 language: |ui, k, l| {
-                    if let (Some(i), _) = crate::ui::segmented(ui, &Look::LIGHT, l, *k, &[]) {
-                        *k = i;
-                    }
+                    let r = crate::ui::house_dropdown(ui, &Look::LIGHT, "lang", 300.0, true, RichText::new(l[*k]), |ui| {
+                        for (i, name) in l.iter().enumerate() {
+                            ui.selectable_value(k, i, *name);
+                        }
+                    });
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Language for new documents"));
                 },
                 target: |_, _, _| {},
             };
             form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
             let error = (t.failed || t.kept == WordsKept::Unread).then_some("the server can't be reached");
+            let languages: Vec<&str> = t.languages.iter().map(String::as_str).collect();
             let view = SpellingView {
                 on: true,
                 grammar: true,
-                us: false,
+                languages: &languages,
+                language: 0,
                 words: &t.words,
                 kept: t.kept,
                 error,
                 can_retry: error.is_some(),
                 damaged: t.damaged,
+                old: &t.old,
                 busy: t.busy,
             };
             let acts = spelling_section(ui, &parts, &mut t.form, &view);
@@ -132,12 +144,14 @@ fn s574_the_list_keeps_its_height_in_the_settings_window() {
         let view = SpellingView {
             on: true,
             grammar: true,
-            us: false,
+            languages: &NAMES,
+            language: 0,
             words: &words,
             kept: WordsKept::Account,
             error: None,
             can_retry: false,
             damaged: false,
+            old: &[],
             busy: false,
         };
         let extra = Extra { id: "spelling", title: "Spelling", after: "appearance", words: SPELLING_WORDS };
@@ -196,4 +210,54 @@ fn s632_a_failure_moves_nothing_under_the_pointer() {
         h.run();
         assert_eq!(places(&h), before, "{kept:?}: gone again");
     }
+}
+
+/// Words of an older version have no owner: they are shown to pick from, only next to the account's
+/// own list, and nothing is asked for before a button is pressed.
+#[test]
+fn s634_words_without_an_owner_are_listed_to_add_or_to_forget() {
+    let list = |l: &[&str]| l.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let mut h = harness(&["kanban"], WordsKept::Account);
+    assert!(h.query_by_label("Words found in this browser").is_none(), "nothing found, nothing said");
+    h.state_mut().old = list(&["alpha", "Beta", "gamma"]);
+    h.run();
+    assert!(h.query_by_label("Words found in this browser").is_some() && h.state().acts.is_empty());
+    h.get_by_label("Add Beta").click();
+    h.run();
+    h.get_by_label("Forget gamma").click();
+    h.run();
+    assert_eq!(h.state().acts, [SpellingAct::AddOld(list(&["Beta"])), SpellingAct::ForgetOld(list(&["gamma"]))]);
+    h.state_mut().old = list(&["alpha", "omega"]);
+    h.run();
+    h.get_by_label("Add all words found in this browser").click();
+    h.run();
+    h.get_by_label("Forget all words found in this browser").click();
+    h.run();
+    assert_eq!(h.state().acts[2..], [SpellingAct::AddOld(list(&["alpha", "omega"])), SpellingAct::ForgetOld(list(&["alpha", "omega"]))]);
+    // All of them are gone: Undo is still there, for everything that was forgotten.
+    h.state_mut().old.clear();
+    h.run();
+    h.get_by_label("Undo forgetting").click();
+    h.run();
+    assert_eq!(h.state().acts[4..], [SpellingAct::PutBackOld(list(&["gamma", "alpha", "omega"]))]);
+    assert!(h.query_by_label("Undo forgetting").is_none(), "once");
+    for kept in [WordsKept::Loading, WordsKept::Unread, WordsKept::BrowserMeanwhile, WordsKept::ThisBrowser, WordsKept::ThisVisit] {
+        let mut h = harness(&["kanban"], kept);
+        h.state_mut().old = list(&["alpha"]);
+        h.run();
+        assert!(h.query_by_label("Add alpha").is_none(), "{kept:?}: there is no dictionary to add them to now");
+    }
+}
+
+/// The languages come from the table: a new row there is a new choice here.
+#[test]
+fn s634_every_language_of_the_table_can_be_chosen() {
+    let mut h = harness(&[], WordsKept::Account);
+    h.state_mut().languages.extend((3..=12).map(|i| format!("Language {i}")));
+    h.run();
+    h.get_by_role(egui::accesskit::Role::ComboBox).click();
+    h.run();
+    h.get_by_label("Language 7").click();
+    h.run();
+    assert_eq!(h.state().acts, [SpellingAct::Choices { on: true, grammar: true, language: 6 }]);
 }

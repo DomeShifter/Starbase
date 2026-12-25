@@ -157,17 +157,18 @@ mod net {
     /// Runs a function on the app's one book.
     pub type WithBook = fn(&mut dyn FnMut(&mut Book));
 
-    /// Whose page this is (`starbase_design::page_person`: `current` and `other`).
+    /// Whose page this is (`starbase_design::page_person`: `current`, `account` and `other`).
     #[derive(Clone, Copy)]
     pub struct Page {
         pub current: fn() -> Option<String>,
+        pub account: fn() -> Option<String>,
         pub other: fn(&web_sys::Headers) -> Option<String>,
     }
 
     impl Page {
         fn tell(self, b: &mut Book) {
             if let Some(who) = (self.current)() {
-                b.opened_by(&who, &Browser);
+                b.opened_by(&who, (self.account)().as_deref(), &Browser);
             }
         }
     }

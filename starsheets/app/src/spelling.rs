@@ -9,15 +9,15 @@
 //! a canvas), so there is no text box for them to read.
 //!
 //! The words are the one shared book (`starbase_spell::word_sync::Book`, as in Docs and Slides).
-//! Signed out they stay in this browser (`starsheets_words`); that list goes to the account once.
+//! Words of older versions (`starsheets_words`) have no owner: Settings lists them to pick from.
 
 use std::cell::RefCell;
 
 use starbase_spell::own_words::{self, Entry};
 #[cfg(target_arch = "wasm32")]
-use starbase_spell::web::Browser;
+pub use starbase_spell::web::Browser;
 #[cfg(not(target_arch = "wasm32"))]
-use starbase_spell::word_sync::Nowhere as Browser;
+pub use starbase_spell::word_sync::Nowhere as Browser;
 use starbase_spell::word_sync::{Book, Kept};
 use starbase_spell::{Language, Options, Speller};
 
@@ -344,7 +344,7 @@ mod net {
                 ctx.request_repaint();
             }
         };
-        web::pump(|f| here(f), draw, web::Page { current: page_person::current, other: page_person::other });
+        web::pump(|f| here(f), draw, web::Page { current: page_person::current, account: page_person::account, other: page_person::other });
     }
 }
 

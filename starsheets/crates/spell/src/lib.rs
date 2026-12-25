@@ -65,6 +65,14 @@ impl Language {
         }
     }
 
+    /// The name written out, for the drop-downs in Settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::EnGb => "British English (UK)",
+            Language::EnUs => "American English (US)",
+        }
+    }
+
     /// Parse a stored tag (`en-GB`, `en_gb`, `en-us`…); anything else is `None`.
     pub fn from_code(code: &str) -> Option<Language> {
         match code.trim().to_ascii_lowercase().replace('_', "-").as_str() {

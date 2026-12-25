@@ -14,7 +14,7 @@ use starbase_spell::own_words::{Entry, both_apostrophes, import_words, key};
 pub use starbase_spell::web::Browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub use starbase_spell::word_sync::Nowhere as Browser;
-use starbase_spell::word_sync::{Answer, Book, Kept, Op};
+use starbase_spell::word_sync::{self, Answer, Book, Kept, Op};
 use wordcraft_engine::proof;
 
 #[derive(Default)]
@@ -39,7 +39,7 @@ pub struct Info {
     /// As typed, sorted.
     pub words: Vec<String>,
     pub kept: Kept,
-    /// The account's name is known: words that can't be sent wait for it in this browser.
+    /// The account's id is known: words that can't be sent wait for it in this browser.
     pub named: bool,
     pub sent_add: u32,
     pub sent_remove: u32,
@@ -54,7 +54,7 @@ pub fn info() -> Info {
     DESK.with_borrow(|d| Info {
         words: d.book.texts(),
         kept: d.book.kept(),
-        named: d.book.who().is_some(),
+        named: d.book.keeps(),
         sent_add: d.sent_add,
         sent_remove: d.sent_remove,
         failed: d.failed,
@@ -91,10 +91,10 @@ pub fn tell(ctx: &egui::Context) {
     }
 }
 
-/// Whose page this is.
+/// Whose page this is, and that account's id.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub fn opened_by(who: &str) {
-    DESK.with_borrow_mut(|d| d.book.opened_by(who, &Browser));
+pub fn opened_by(who: &str, account: Option<&str>) {
+    DESK.with_borrow_mut(|d| d.book.opened_by(who, account, &Browser));
 }
 
 /// Why a word added or removed here didn't reach the account, once.
@@ -110,6 +110,27 @@ pub fn add(text: &str, many: bool) {
         d.book.add(&words, &Browser);
         d.give();
     });
+}
+
+/// Words of an older version, in this browser without an owner ([`word_sync::old_words`]).
+pub fn old() -> Vec<String> {
+    word_sync::old_words(&Browser)
+}
+
+/// Adds words picked from [`old`]; each leaves that list when the account has it.
+pub fn add_old(words: &[String]) {
+    DESK.with_borrow_mut(|d| {
+        d.book.add_old(words, &Browser);
+        d.give();
+    });
+}
+
+pub fn forget_old(words: &[String]) {
+    word_sync::forget_old(words, &Browser);
+}
+
+pub fn put_back_old(words: &[String]) {
+    word_sync::put_back_old(words, &Browser);
 }
 
 /// Removes a word; gives what [`undo`] takes.
