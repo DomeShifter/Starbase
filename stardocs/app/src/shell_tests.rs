@@ -2225,10 +2225,14 @@ fn toolbar_follows_a_switch_to_another_document() {
 fn toolbar_is_not_rebuilt_while_nothing_changes() {
     let mut h = window(1400.0);
     type_text(&mut h, "steady");
+    // Fonts that another test of this program adds are a real change; read here, so that one just before the count is allowed too.
+    let fonts = crate::bundled_fonts::epoch();
     steps(&mut h, 4);
     let before = h.state().shell.fmt.builds;
     steps(&mut h, 30);
-    assert_eq!(h.state().shell.fmt.builds, before, "30 idle frames read format.state again");
+    let added = crate::bundled_fonts::epoch() - fonts;
+    let again = h.state().shell.fmt.builds - before;
+    assert!(u64::from(again) <= added, "30 idle frames read format.state again {again} times ({added} fonts added)");
     run(&mut h, "select.all", json!({}));
     assert!(h.state().shell.fmt.builds > before, "a new selection is read again");
 }
@@ -2253,6 +2257,8 @@ fn bench_toolbar_reading() {
     }
     let old = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
     let mut cache = crate::shell::FormatCache::default();
+    // Fonts that another test of this program adds meanwhile are a real change: read again, once each.
+    let fonts = crate::bundled_fonts::epoch();
     let t = std::time::Instant::now();
     for _ in 0..n {
         let _ = cache.current(app);
@@ -2261,7 +2267,11 @@ fn bench_toolbar_reading() {
     let chars = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len();
     let line = format!("BENCH docs toolbar, {chars} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", cache.builds);
     println!("{line}");
-    assert_eq!(cache.builds, 1, "{n} reads of an unchanged document asked the engine again: {line}");
+    let added = crate::bundled_fonts::epoch() - fonts;
+    assert!(
+        cache.builds >= 1 && u64::from(cache.builds) <= 1 + added,
+        "{n} reads of an unchanged document asked the engine again ({added} fonts added): {line}"
+    );
 }
 
 /// Card 142 slice 7b (James: default styles apply to NEW documents only): an open document's words
