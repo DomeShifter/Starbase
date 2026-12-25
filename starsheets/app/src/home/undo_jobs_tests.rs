@@ -426,7 +426,10 @@ fn undo_refused_at_its_question(code: u16, said: &str) {
     keys(&mut d, &[UNDO]);
     d.frames(4);
     // The server can't say who has access: Undo did nothing, and says so.
-    assert!(d.home().error.as_deref().is_some_and(|e| e.contains(said)), "{:?}", d.home().error);
+    let h = d.home();
+    let log: Vec<String> = s.sent(Method::Get, "api/drives*").into_iter().map(|r| r.url).collect();
+    let state = (asked.get(), h.moves.drive_move.is_some(), h.undo.done.len(), h.undo.waiting.len(), h.note_text(), log);
+    assert!(h.error.as_deref().is_some_and(|e| e.contains(said)), "{code}: {:?} {state:?}", h.error);
     keys(&mut d, &[UNDO]);
     assert_eq!((asked.get(), w.asked()), (2, vec!["bin f0".to_string()]), "again the same one, not the delete before it");
 }
