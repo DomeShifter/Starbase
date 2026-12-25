@@ -1379,12 +1379,13 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> R
 }
 
 /// How many pictures each folder of the shared drives I'm in holds (card 585), for their rows in the
-/// side menu: never in All photos' numbers. From the file list, which holds only drives I'm in, so a
+/// side menu: never in All photos' numbers. From the file list, which holds only drives I'm in (asked
+/// again here: `in_drive` alone is also true for a drive I'm not in), so a
 /// drive nobody has opened in Photos yet has its number too and no picture is read for it.
 pub(super) fn drive_counts(a: &App, me: Option<&auth::User>) -> HashMap<String, u64> {
     let who = sharing::Access::cached(&a.store, a.auth, me, false);
     let mut dirs: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
-    for p in who.file_paths.values().filter(|p| who.in_drive(p) && !p.split('/').any(|s| s.starts_with('.'))) {
+    for p in who.file_paths.values().filter(|p| who.in_drive(p) && !p.split('/').any(|s| s.starts_with('.')) && who.unseen_drive(p).is_none()) {
         if let Some((media, _)) = super::media_of(p) {
             dirs.entry(crate::store::parent_of(p)).or_default().push((p, media));
         }

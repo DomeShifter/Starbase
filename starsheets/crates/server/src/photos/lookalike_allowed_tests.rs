@@ -16,6 +16,7 @@ use super::lookalike_cache_tests::{names, settled, two};
 use super::lookalike_keep::owner;
 use super::*;
 use crate::Shared;
+use crate::sharing::{self, Item, Role};
 use serde_json::{Value, json};
 
 const LOOKS: &str = "/api/photos/lookalikes";
@@ -125,6 +126,36 @@ async fn a_folder_given_and_taken_back_changes_the_very_next_page() {
     let j = page(&app, "ada", 0).await;
     assert!(bens(&j).is_empty() && !j.to_string().contains(&thumb), "taken back: gone on the very next page: {j}");
     assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "and from her set");
+}
+
+/// (2a, below the routes) No request says that something changed: the share is given and taken back
+/// by the bare `sharing::update` alone, and the very next page still follows it. Ada has a server
+/// folder of Ben's; his picture in it shared with her by name is only in her Shared with me. The
+/// file stays in her file list all the while, so only the visibility count tells the kept answer.
+/// Mutant: `listcache::changed()` removed from `sharing::set`.
+#[tokio::test]
+async fn a_share_given_and_taken_back_below_the_routes_changes_the_very_next_page() {
+    let (app, _) = two("lk-allowed-bare").await;
+    let dir = "ben/starbase-mounts/Disk";
+    let path = format!("{dir}/b.jpg");
+    let b = copies_in(&app, dir, &["ben/T/b.jpg"]).await[&path].clone();
+    settled(&app).await;
+    give(&app, dir, "ada", "view").await;
+    let share = |role: &str| sharing::update(&app.store, Item::File(&b), &path, &json!({"people": {"ada": role}}), Role::Owner).unwrap();
+    let opens = || sharing::Access::new(&app.store, app.auth, user(&app, "ada").as_ref()).file_paths.contains_key(&b);
+    // Asked twice: the second answer is the kept one.
+    for _ in 0..2 {
+        assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "control: the given picture");
+        assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: in her set");
+    }
+    share("view");
+    assert!(opens(), "control: still in her file list");
+    assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "shared by name: out of her set at once");
+    let j = page(&app, "ada", 0).await;
+    assert!(bens(&j).is_empty(), "and off the very next page: {j}");
+    share("remove");
+    assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "taken back: in her set at once");
+    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "and on the very next page");
 }
 
 /// (2b) Locked: Ben moves b.jpg to Locked; his very next page has no stack and his set no b.jpg.
