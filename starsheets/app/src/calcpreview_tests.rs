@@ -124,3 +124,93 @@ fn after_a_slow_answer_the_next_waits_for_a_pause() {
     c.clear();
     assert!(c.answers(&ctx, d, asked("=SUM(A1:A2")).is_some(), "the next edit starts anew");
 }
+
+/// A1:A3 of `sheet`, and A4 = the total typed in A4 with its old value 148 in it.
+fn in_a4(s: &Session, text: &str) -> Found {
+    whole(s.active().unwrap(), &Asked { cell: CellRef::parse("A4").unwrap(), ..asked(text) })
+}
+
+/// What the cell shows after Enter, asked of the session itself.
+fn entered(s: &mut Session, cell: &str, text: &str) -> Value {
+    s.execute("cell.set", json!({"cell": cell, "input": text})).unwrap();
+    s.active().unwrap().wb.sheet(0).unwrap().value(CellRef::parse(cell).unwrap())
+}
+
+const OWN: &str = "uses its own cell";
+
+#[test]
+fn a_formula_that_uses_its_own_cell_says_so() {
+    let mut s = sheet();
+    s.execute("cell.set", json!({"cell": "A4", "input": "148"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Column_total", "refersTo": "=Sheet1!$A$1:$A$4"})).unwrap();
+    s.execute("home.insertSheet", json!({})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    for f in ["=A4", "=A4+1", "=SUM(A1:A4", "=SUM(A:A", "=SUM(4:4", "=SUM(Column_total", "=Sheet1!A4*2", "=SUM(INDIRECT(\"A4\"", "=A1:A4"] {
+        assert_eq!(in_a4(&s, f), answer(OWN), "{f}");
+    }
+    assert_eq!(in_a4(&s, "=SUM(A1:A3"), answer("148"));
+    assert_eq!(in_a4(&s, "=SUM(Sheet2!A1:A4"), answer("0"), "the same address on another sheet");
+    assert_eq!(in_a4(&s, "=IF(A1>5, 7, A4"), answer("7"), "it isn't read");
+    assert_eq!(in_a4(&s, "=IFERROR(A4, 3"), answer("3"), "as after Enter, not the old 148");
+    // The engine says the same after Enter.
+    assert_eq!(entered(&mut s, "A4", "=IFERROR(A4, 3)"), Value::Number(3.0));
+    assert_eq!(entered(&mut s, "A4", "=SUM(A1:A4)"), Value::Error(CellError::Circ));
+}
+
+#[test]
+fn a_selected_part_that_uses_its_own_cell_says_so() {
+    let mut s = sheet();
+    s.execute("cell.set", json!({"cell": "A4", "input": "148"})).unwrap();
+    let d = s.active().unwrap();
+    let of = |from, to| part(d, &Asked { cell: CellRef::parse("A4").unwrap(), ..asked("=SUM(A1:A4)+A2*2") }, from, to);
+    assert_eq!(of(1, 11).as_deref(), Some(OWN), "SUM(A1:A4)");
+    assert_eq!(of(5, 10).as_deref(), Some(OWN), "A1:A4");
+    assert_eq!(of(12, 16).as_deref(), Some("124"), "A2*2");
+}
+
+#[test]
+fn a_loop_through_other_cells_is_noticed() {
+    let mut s = sheet();
+    for (cell, input) in [("C1", "=D5*2"), ("C2", "=C1+1"), ("C3", "=IFERROR(D5, 9)"), ("D5", "3")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    s.execute("formulas.defineName", json!({"name": "Far", "refersTo": "=Sheet1!$C$2"})).unwrap();
+    for f in ["=C2", "=SUM(C1:C2", "=Far+1"] {
+        assert_eq!(said(&s, f), answer(OWN), "{f}");
+    }
+    assert_eq!(said(&s, "=C3"), answer("9"), "that cell takes the mistake away, as after Enter");
+    s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+    assert_eq!(said(&s, "=C2"), answer("7"), "Enter doesn't work out the others then");
+    assert_eq!(said(&s, "=D5+1"), answer(OWN));
+}
+
+#[test]
+fn with_iterative_calculation_there_is_an_answer() {
+    let mut s = sheet();
+    Arc::make_mut(&mut s.active_mut().unwrap().wb).calc.iterative = true;
+    assert_eq!(said(&s, "=D5/2+1"), answer("1.999023438"));
+    let Value::Number(n) = entered(&mut s, "D5", "=D5/2+1") else { panic!() };
+    assert!((n - 1.999023438).abs() < 1e-6, "{n}");
+}
+
+#[test]
+fn an_answer_without_room_says_so() {
+    let mut s = sheet();
+    s.execute("cell.set", json!({"cell": "D6", "input": "x"})).unwrap();
+    assert_eq!(said(&s, "=A1:A3*2"), answer("not enough free cells"));
+    assert_eq!(entered(&mut s, "D5", "=A1:A3*2"), Value::Error(CellError::Spill));
+    let of = part(s.active().unwrap(), &asked("=SUM(A1:A3*2)"), 5, 12);
+    assert_eq!(of.as_deref(), Some("80 and 2 more cells"), "a part needs no room");
+}
+
+#[test]
+fn a_random_number_in_another_cell_or_a_name_gives_no_answer() {
+    let mut s = sheet();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=RAND()"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C2", "input": "=C1*2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Dice", "refersTo": "=RANDBETWEEN(1,6)"})).unwrap();
+    for f in ["=C1+1", "=SUM(C1:C2", "=C2", "=Dice+1"] {
+        assert_eq!(said(&s, f), Found::Nothing, "{f}");
+    }
+    assert_eq!(said(&s, "=A1+1"), answer("41"));
+}

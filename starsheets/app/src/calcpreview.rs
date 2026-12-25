@@ -2,10 +2,15 @@
 //! part of it. An unfinished formula is closed off first (open brackets and quotes closed, a
 //! dangling operator dropped). The box that shows it is formulabox.rs.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use egui::Context;
 use gridcraft_engine::DocState;
+use gridcraft_engine::calc::{Calc, Key};
 use gridcraft_engine::core::{CellError, CellRef, Value};
 use gridcraft_engine::formula::{Expr, FormulaLocale};
+use gridcraft_engine::model::{CalcMode, Cell, Formula};
 
 use crate::formulabox::scan;
 use crate::workbookmark::WorkbookMark;
@@ -134,7 +139,7 @@ fn whole(d: &DocState, asked: &Asked) -> Found {
     let Some(formula) = complete(body(&asked.text)) else { return Found::Nothing };
     match format_code(d, asked, &formula) {
         // A text cell keeps the formula as the text it is.
-        Some(code) if code != "@" => work_out(d, asked, &formula, &code),
+        Some(code) if code != "@" => work_out(d, asked, &formula, &code, true),
         _ => Found::Nothing,
     }
 }
@@ -144,15 +149,20 @@ fn part(d: &DocState, asked: &Asked, from: usize, to: usize) -> Option<String> {
     if !scan::stands_alone(&text, asked.locale.list_separator()) {
         return None;
     }
-    match work_out(d, asked, &complete(&text)?, "General") {
+    match work_out(d, asked, &complete(&text)?, "General", false) {
         Found::Answer(a) => Some(a),
         _ => None,
     }
 }
 
-fn work_out(d: &DocState, asked: &Asked, formula: &str, code: &str) -> Found {
+/// Works out `formula`: the `whole` of what the cell will hold, or a part of it.
+fn work_out(d: &DocState, asked: &Asked, formula: &str, code: &str, whole: bool) -> Found {
     let Ok(expr) = gridcraft_engine::formula::parse_input(formula, asked.locale, |n| known(d, asked.sheet, n)) else { return Found::Nothing };
-    if only_a_value(&expr) || calls(&expr, |n, _| matches!(n, "RAND" | "RANDBETWEEN" | "RANDARRAY")) {
+    if only_a_value(&expr) {
+        return Found::Nothing;
+    }
+    let reads = Reads::of(d, asked, &expr);
+    if reads.random {
         return Found::Nothing;
     }
     if calls(&expr, |n, given| parts_wanted(n).is_some_and(|(least, _)| given < least)) {
@@ -161,12 +171,98 @@ fn work_out(d: &DocState, asked: &Asked, formula: &str, code: &str) -> Found {
     if calls(&expr, |n, given| parts_wanted(n).is_some_and(|(_, most)| given > most)) {
         return Found::Answer("too many parts".into());
     }
-    let v = gridcraft_engine::calc::evaluate_expr(&d.wb, asked.sheet, asked.cell, &expr);
+    let v = enter(d, asked, &expr, &reads, whole);
     // Another file's cells are only there once they have been fetched, after Enter.
     if v == Value::Error(CellError::Ref) && calls(&expr, |n, _| n == "IMPORTRANGE") {
         return Found::Answer("not loaded yet".into());
     }
     in_words(&v, code, d).map_or(Found::Nothing, Found::Answer)
+}
+
+/// What the cell shows once `expr` is entered in it: the engine itself enters it, in a copy of the
+/// workbook, so that a formula that uses its own cell and one without room for its answer say what
+/// they will say after Enter. Only this cell is worked out again, and what stands between the
+/// cell and itself when the formula comes back to it through other cells.
+fn enter(d: &DocState, asked: &Asked, expr: &Expr, reads: &Reads, whole: bool) -> Value {
+    let (own, mut wb) = ((asked.sheet, asked.cell), (*d.wb).clone());
+    let Some(sh) = wb.sheet_mut(asked.sheet) else { return Value::Empty };
+    let style = sh.style_id(asked.cell);
+    sh.cells.set(asked.cell, Cell { style, ..Cell::formula(Formula::from_expr(expr.clone())) });
+    let mut changed = vec![own];
+    // With manual calculation Enter leaves the other cells as they are.
+    if reads.itself && wb.calc.mode != CalcMode::Manual {
+        changed.extend(&reads.formulas);
+    }
+    let mut calc = Calc::new();
+    calc.cells_changed(&mut wb, &changed);
+    let Some(sh) = wb.sheet(asked.sheet) else { return Value::Empty };
+    let v = sh.value(asked.cell);
+    let no_room = v == Value::Error(CellError::Spill);
+    if !no_room && !sh.spill_ranges.contains_key(&asked.cell) {
+        return v;
+    }
+    // Several cells: the loop may show in another one than the first.
+    if !calc.circular.is_empty() {
+        return Value::Error(CellError::Circ);
+    }
+    // A part of a formula needs no free cells.
+    if no_room && whole { v } else { gridcraft_engine::calc::evaluate_expr(&d.wb, asked.sheet, asked.cell, expr) }
+}
+
+/// What a formula reads, directly and through the formulas and names it uses.
+#[derive(Default)]
+struct Reads {
+    /// The formula cells, without the cell being typed in.
+    formulas: Vec<Key>,
+    /// It comes back to the cell being typed in.
+    itself: bool,
+    /// A new random number each time is among it.
+    random: bool,
+}
+
+/// So many cells are looked at, nearest first: in a larger web a loop through other cells or a
+/// random number far away isn't noticed. The cell's own direct use always is (`enter`).
+const LOOK_AT: usize = 20_000;
+
+impl Reads {
+    fn of(d: &DocState, asked: &Asked, expr: &Expr) -> Reads {
+        let (wb, own) = (&d.wb, (asked.sheet, asked.cell));
+        let mut out = Reads::default();
+        let (mut cells, mut names) = (HashSet::new(), HashSet::new());
+        let mut looked = 0;
+        let mut queue = std::collections::VecDeque::from([(asked.sheet, Arc::new(expr.clone()))]);
+        while let Some((sheet, e)) = queue.pop_front() {
+            out.random |= calls(&e, |n, _| matches!(n, "RAND" | "RANDBETWEEN" | "RANDARRAY"));
+            e.walk(&mut |x| {
+                if let Expr::Name(n) | Expr::Call(n, _) = x
+                    && let Some(name) = wb.name(n, sheet)
+                    && names.insert((sheet, n.to_ascii_uppercase()))
+                    && let Ok(meant) = gridcraft_engine::formula::parse(&name.formula)
+                {
+                    queue.push_back((sheet, Arc::new(meant)));
+                }
+            });
+            for area in gridcraft_engine::calc::eval::precedents(wb, sheet, &e).0 {
+                out.itself |= area.sheet == own.0 && area.range.contains(own.1);
+                let Some(sh) = wb.sheet(area.sheet) else { continue };
+                for (c, cell) in sh.cells.iter_range(area.range) {
+                    looked += 1;
+                    if looked > LOOK_AT {
+                        return out;
+                    }
+                    let key = (area.sheet, c);
+                    if let Some(f) = cell.formula.as_ref().and_then(|f| f.expr_arc())
+                        && key != own
+                        && cells.insert(key)
+                    {
+                        out.formulas.push(key);
+                        queue.push_back((area.sheet, f));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Whether the workbook has a name of its own that is spelled like a function.

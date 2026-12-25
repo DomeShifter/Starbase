@@ -350,3 +350,67 @@ fn the_cell_and_the_formula_bar_show_the_same_text() {
         assert!(cell_editor(&h.ctx).unwrap().contains_rect(cell_rect(&h, "K2").shrink(1.0)), "the editor covers the old value");
     }
 }
+
+#[test]
+fn a_formula_with_its_own_cell_in_it_says_so_and_enter_agrees() {
+    let mut h = typing("A4", false, "=SUM(A1:A3");
+    assert_eq!(line2(&h), "Answer so far: 148");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    begin(&mut h, false, "=SUM(A1:A4");
+    assert_eq!(line2(&h), "Answer so far: uses its own cell");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    let v = h.state().0.session.active().unwrap().wb.sheet(0).unwrap().value(CellRef::parse("A4").unwrap());
+    assert_eq!(v, gridcraft_engine::core::Value::Error(gridcraft_engine::core::CellError::Circ));
+}
+
+/// The cell is out of sight and the formula bar is hidden: there is no place to stand.
+#[test]
+fn without_the_cell_and_the_bar_there_is_no_box() {
+    for bar in [true, false] {
+        let mut h = harness("D5");
+        h.state_mut().0.session.execute("home.insertSheet", json!({})).unwrap();
+        h.state_mut().0.session.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        h.state_mut().0.session.prefs.formula_bar = bar;
+        h.run_steps(3);
+        begin(&mut h, false, "=SUM(");
+        assert!(shown(&h.ctx).is_some(), "bar={bar}: beside the cell");
+        h.state_mut().0.session.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+        h.run_steps(4);
+        assert_eq!(shown(&h.ctx).is_some(), bar, "bar={bar}");
+    }
+}
+
+/// A formula of so many lines that its editor fills the sheet: the sheet tabs stay free.
+#[test]
+fn a_very_long_formula_leaves_the_sheet_tabs_free() {
+    let mut h = harness_at("D5", vec2(1200.0, 420.0));
+    begin(&mut h, false, "=SUM(");
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        let more = "A1+A2+A3+".repeat(12);
+        h.input_mut().events.push(Event::Text(more));
+        h.run_steps(3);
+        let cells = h.state().0.grid.cells_rect.unwrap();
+        let (b, editor) = (h.state().1.last.map(|l| l.0), cell_editor(&h.ctx).unwrap());
+        assert!(b.is_none_or(|b| cells.expand(0.5).contains_rect(b) && !b.intersects(editor.shrink(1.0))), "{b:?} in {cells:?}, editor {editor:?}");
+        seen.push(b.is_some());
+    }
+    assert!(seen.first() == Some(&true) && seen.last() == Some(&false), "{seen:?}");
+}
+
+#[test]
+fn line_one_follows_the_language_of_the_formula() {
+    let mut h = typing("D5", false, "=SUM(");
+    let of = |h: &H, locale| {
+        let said = Said { call: Called::find("SUM", 0, locale), label: "x".into(), value: None };
+        Paper::new(&h.ctx, &said, false, 600.0).one.unwrap().text().to_string()
+    };
+    assert_eq!(of(&h, FormulaLocale::En), "SUM(number1, [number2], ...)");
+    assert_eq!(of(&h, FormulaLocale::Es), "SUMA(number1; [number2]; ...)");
+    // And the box takes the language from the edit.
+    h.state_mut().0.editor.as_mut().unwrap().locale = FormulaLocale::Es;
+    type_on(&mut h, "A1;");
+    assert_eq!(said(&h)["part"], json!("number2"));
+}

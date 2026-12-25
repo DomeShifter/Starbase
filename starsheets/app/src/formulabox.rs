@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, Context, FontId, Galley, Id, Pos2, Rect, Sense, Vec2, pos2, vec2};
+use gridcraft_engine::formula::FormulaLocale;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::editor::EditState;
 use gridcraft_ui_egui::formula_bar::{BarLayout, function_description, function_signature};
@@ -58,6 +59,8 @@ struct Said {
 /// The function the caret is in.
 struct Called {
     signature: Signature,
+    /// The language the formula is typed in: how the function is spelled and its parts are parted.
+    locale: FormulaLocale,
     /// Which of its parts is being typed.
     now: Option<usize>,
     help: Option<&'static Help>,
@@ -119,7 +122,8 @@ impl FormulaBox {
         let said = self.say(app, ctx, ed, open)?;
         let room = Room::find(app, ctx)?;
         let look = Paper::new(ctx, &said, open, room.bounds.width());
-        let rect = show(ctx, &said, &look, &room, open);
+        let (rect, up) = room.place(vec2(look.width, look.head() + look.more_height), look.head())?;
+        show(ctx, &said, &look, rect, up, open);
         note(ctx, &said, open, rect);
         Some((rect, said.call.is_some()))
     }
@@ -128,7 +132,7 @@ impl FormulaBox {
         let (from, to) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
         let before: String = ed.text.chars().take(to).collect();
         let place = scan::place(&before, ed.locale.list_separator());
-        let call = place.call.as_ref().and_then(|c| Called::find(ed.locale.canonical_name(&c.name), c.arg));
+        let call = place.call.as_ref().and_then(|c| Called::find(&c.name, c.arg, ed.locale));
 
         let answers = match app.session.active().filter(|d| d.uid == ed.doc && !crate::smartfill::answer_off()) {
             Some(d) => {
@@ -157,11 +161,12 @@ impl FormulaBox {
 }
 
 impl Called {
-    fn find(name: &str, arg: usize) -> Option<Called> {
+    fn find(name: &str, arg: usize, locale: FormulaLocale) -> Option<Called> {
+        let name = locale.canonical_name(name);
         let signature = Signature::parse(&function_signature(name)?)?;
         let help = help::ALL.get(name);
         let one_line = help.map(|h| h.about.clone()).or_else(|| function_description(name)).unwrap_or_default();
-        Some(Called { now: signature.token_at(arg), signature, help, one_line })
+        Some(Called { now: signature.token_at(arg), signature, locale, help, one_line })
     }
 
     /// The explanation being typed at the moment.
@@ -191,24 +196,28 @@ struct Room {
 
 impl Room {
     fn find(app: &SheetApp, ctx: &Context) -> Option<Room> {
-        let bar = BarLayout::get(ctx).field;
         let cells = app.grid.cells_rect?;
         if let Some(editor) = cell_editor(ctx) {
             return Some(Room { beside: editor, bounds: cells });
         }
-        // Another sheet is shown, or the cell is scrolled away: under the formula bar.
-        Some(Room { beside: bar, bounds: Rect::from_min_max(pos2(bar.left(), bar.top()), cells.max) })
+        // Another sheet is shown, or the cell is scrolled away: under the formula bar, if it is there.
+        let bar = BarLayout::get(ctx).field;
+        (app.session.prefs.formula_bar && bar.is_positive()).then(|| Room { beside: bar, bounds: Rect::from_min_max(bar.min, cells.max) })
     }
 
-    /// The top left corner for a box of `size` and whether it stands above; the height it gets.
-    fn place(&self, size: Vec2, least: f32) -> (Rect, bool) {
+    /// The top left corner for a box of `size` and whether it stands above; the height it gets,
+    /// `least` or more. None where a very long formula leaves no room beside it.
+    fn place(&self, size: Vec2, least: f32) -> Option<(Rect, bool)> {
         let below = self.bounds.bottom() - (self.beside.bottom() + GAP);
         let above = self.beside.top() - GAP - self.bounds.top();
         let up = size.y > below && (above >= size.y || above > below);
-        let height = size.y.min(if up { above } else { below }).max(least);
+        let height = size.y.min(if up { above } else { below });
+        if height < least {
+            return None;
+        }
         let left = self.beside.left().min(self.bounds.right() - size.x).max(self.bounds.left());
         let top = if up { self.beside.top() - GAP - height } else { self.beside.bottom() + GAP };
-        (Rect::from_min_size(pos2(left, top), vec2(size.x, height)), up)
+        Some((Rect::from_min_size(pos2(left, top), vec2(size.x, height)), up))
     }
 }
 
@@ -248,10 +257,10 @@ impl Paper {
         let (plain, medium, bold) = (plain(), medium(), bold());
 
         let one = said.call.as_ref().map(|c| {
-            let mut runs = vec![(format!("{}(", c.signature.name), plain.clone(), dim)];
+            let mut runs = vec![(format!("{}(", c.locale.function_name(&c.signature.name)), plain.clone(), dim)];
             for (i, t) in c.signature.tokens.iter().enumerate() {
                 if i > 0 {
-                    runs.push((", ".into(), plain.clone(), dim));
+                    runs.push((format!("{} ", c.locale.list_separator()), plain.clone(), dim));
                 }
                 let now = c.now == Some(i);
                 runs.push((t.shown.clone(), if now { bold.clone() } else { plain.clone() }, if now { accent } else { dim }));
@@ -332,10 +341,9 @@ fn bold() -> FontId {
     FontId::new(SIZE, egui::FontFamily::Name(gridcraft_ui_egui::theme::CELL_BOLD.into()))
 }
 
-/// Draws the box and answers the arrow. Returns where it stands.
-fn show(ctx: &Context, said: &Said, paper: &Paper, room: &Room, open: bool) -> Rect {
+/// Draws the box at `rect`, above the cell when it opens `up`, and answers the arrow.
+fn show(ctx: &Context, said: &Said, paper: &Paper, rect: Rect, up: bool, open: bool) {
     let head = paper.head();
-    let (rect, up) = room.place(vec2(paper.width, head + paper.more_height), head);
     let look = theme::look();
     let line = theme::rgb(house::palette().line);
     // Above the grid and its panels, but not among the tooltips: those get their own colours.
@@ -382,7 +390,6 @@ fn show(ctx: &Context, said: &Said, paper: &Paper, room: &Room, open: bool) -> R
             );
         }
     });
-    rect
 }
 
 /// The arrow at the right of line 1. It never takes the keyboard from the formula.
