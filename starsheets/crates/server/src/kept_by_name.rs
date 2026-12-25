@@ -84,7 +84,7 @@ pub(crate) fn no_left_overs(store: &Store, username: &str) -> Result<(), String>
         return Ok(());
     }
     Err(format!(
-        "The username {username} can't be used: an earlier account with that name left something behind. Choose another username, or take this away on the server first: {}.",
+        "The username {username} can't be used: something with that name is already on the server. Choose another username, or have this moved away first (move it, don't delete it: it may hold somebody's files): {}.",
         left.join(", ")
     ))
 }
@@ -194,7 +194,7 @@ fn folder_left(store: &Store, username: &str) -> io::Result<Option<String>> {
         Ok(mut inside) => inside.next().is_none(),
         Err(e) => e.kind() == io::ErrorKind::NotFound,
     };
-    Ok((!empty).then(|| format!("the folder {username} (their files are in it: move them, don't delete them)")))
+    Ok((!empty).then(|| format!("the folder {username}")))
 }
 
 #[cfg(test)]
