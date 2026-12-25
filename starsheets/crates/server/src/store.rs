@@ -756,6 +756,7 @@ pub(crate) mod failed_reads;
 mod file_list;
 #[cfg(test)]
 mod file_list_tests;
+mod free_place;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]
 mod fold_unlocked_tests;
@@ -2863,12 +2864,6 @@ impl Store {
         transfer::crash_at(2)?;
         crate::photolink::folder_moved(self, old, new);
         let mut folders = self.load_folders();
-        // Card 535: an id left at `new` by a folder that went outside Starbase (a linked folder is
-        // never walked) is not this folder's. Only while its own ids are still at `old`: on a redo
-        // after a crash they may be at `new` already.
-        if folders.values().any(|p| transfer::inside(p, old)) {
-            folders.retain(|_, p| !transfer::inside(p, new));
-        }
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)?;
         transfer::crash_at(3)
@@ -3971,7 +3966,7 @@ impl Store {
     /// placeholder that is still empty and untouched. A placeholder that itself becomes the
     /// person's file (written into in place) must never be journaled: an entry that outlived
     /// the request would delete their genuinely empty file. So there are two doors:
-    /// [`Self::claim_name`] / [`Self::claim_folder`] (final, never journaled) and
+    /// [`Self::claim_name`] / [`Self::new_folder`] (final, never journaled) and
     /// [`Self::reserve_name`] / [`Self::reserve_exact`] (to be replaced, journaled).
     ///
     /// Reserves a free file name in `folder` (stem.ext, stem (2).ext, …) by creating it
@@ -4012,24 +4007,6 @@ impl Store {
         use std::os::unix::fs::OpenOptionsExt;
         let make = |f: &Path| fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(f).map(drop);
         if replaced { self.claim_journaled(relpath, make) } else { make(&self.full(relpath)) }
-    }
-
-    /// Creates a free folder name in `parent` ("Name", "Name (2)", …). The folder made IS the
-    /// person's new folder (nothing replaces it), so it is never journaled (card 277 M1).
-    fn claim_folder(&self, parent: &str, name: Option<&str>) -> R<String> {
-        let name = if name.unwrap_or("").is_empty() { "New folder".to_string() } else { clean_name(name) };
-        if self.spaces && join(parent, &name) == crate::mounts::account_mount_dir(parent) && !parent.contains('/') {
-            return Err(Bad::new(403, "The deployment manages this mount folder."));
-        }
-        for n in 1..10000 {
-            let candidate = numbered(&name, n, "");
-            match fs::create_dir(self.full(parent).join(&candidate)) {
-                Ok(()) => return Ok(join(parent, &candidate)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Err(Bad::new(409, "no free name"))
     }
 
     fn free_folder_name(&self, parent: &str, name: &str) -> R<String> {
@@ -4323,10 +4300,7 @@ impl Store {
             let (stem, ext) = if qs(q, "as_is") == Some("1") { split_existing(&cleaned) } else { split_name(&cleaned) };
             let name = self.reserve_name(&folder, &stem, &ext, None)?;
             let path = join(&folder, &name);
-            self.write_file(&self.full(&path), body)?;
-            let fid = random_hex(8);
-            index.insert(fid.clone(), path.clone());
-            self.add_index_entry(index, &fid, &path)?;
+            let fid = self.new_file(index, &path, body)?;
             let version = self.version_of(&self.full(&path))?;
             return Ok(Reply::Json(json!({"id": fid, "name": name, "folder": folder, "version": version}), 201));
         }
@@ -4488,7 +4462,7 @@ impl Store {
                 };
                 let new = join(&folder, &name);
                 if new != path {
-                    self.move_file(index, before, fid, &path, &new)?;
+                    self.at_claimed(index, &new, |index, placed| self.move_file(index, before, fid, &path, &new, placed))?;
                     crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 }
                 ok(json!({"name": name, "id": fid}))
@@ -4517,10 +4491,10 @@ impl Store {
                 };
                 if crosses(&fpath, &self.full(&folder)) {
                     // Across disks: a transfer job (card 179), the id follows when it lands.
-                    return self.job_on_claim(false, &path, &join(&folder, &name), by.who.as_str());
+                    return self.job_on_claim(index, false, &path, &join(&folder, &name), by.who.as_str());
                 }
                 let new = join(&folder, &name);
-                self.move_file(index, before, fid, &path, &new)?;
+                self.at_claimed(index, &new, |index, placed| self.move_file(index, before, fid, &path, &new, placed))?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new)]);
                 ok(json!({"name": name, "id": fid}))
             }
@@ -4540,10 +4514,7 @@ impl Store {
                 let stem = cleaned.strip_suffix(".docx").unwrap_or(&cleaned).to_string();
                 let name = self.reserve_name(&folder, &stem, ".docx", None)?;
                 let new_path = join(&folder, &name);
-                self.write_file(&self.full(&new_path), body)?;
-                let new_id = random_hex(8);
-                index.insert(new_id.clone(), new_path.clone());
-                self.add_index_entry(index, &new_id, &new_path)?;
+                let new_id = self.new_file(index, &new_path, body)?;
                 let version = self.version_of(&self.full(&new_path))?;
                 let beside = folder == parent;
                 Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
@@ -4562,12 +4533,18 @@ impl Store {
                 // job (below) hands it to its own record.
                 let name = self.claim_name(&folder, &stem, &ext, None)?;
                 if crosses(&fpath, &self.full(&folder)) || fs::metadata(&fpath)?.len() > BIG_FILE {
-                    return self.job_on_claim(true, &path, &join(&folder, &name), by.who.as_str());
+                    return self.job_on_claim(index, true, &path, &join(&folder, &name), by.who.as_str());
                 }
-                with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), true)?;
+                let new_path = join(&folder, &name);
                 let new_id = random_hex(8);
-                index.insert(new_id.clone(), join(&folder, &name));
-                self.save_index(index)?;
+                self.at_claimed(index, &new_path, |index, placed| {
+                    let copied = with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new_path), true);
+                    // Refused, a part of it may still be there.
+                    *placed = copied.is_ok() || !matches!(probe(self.lstat(&new_path)), Probe::Absent);
+                    copied?;
+                    index.insert(new_id.clone(), new_path.clone());
+                    Ok(self.save_index(index)?)
+                })?;
                 ok(json!({"id": new_id, "name": name}))
             }
             (["versions"], "GET") => ok(Value::Array(self.version_list(fid)?)),
@@ -4653,20 +4630,7 @@ impl Store {
             if self.spaces && parent.is_empty() {
                 return Err(Bad::new(400, "Folders go inside someone's own folder."));
             }
-            let made = self.claim_folder(&parent, qs(q, "name"))?;
-            // Card 187: no walk per request, so the new folder gets its id now (write-through).
-            let mut ids = self.load_folders();
-            // A held id at that path is not this new folder's (card 177 r3): it gets its own.
-            let known = ids.iter().find(|(id, p)| **p == made && !self.held('d', id)).map(|(id, _)| id.clone());
-            let id = match known {
-                Some(id) => id,
-                None => {
-                    let id = random_hex(8);
-                    ids.insert(id.clone(), made.clone());
-                    self.save_folders(&ids)?;
-                    id
-                }
-            };
+            let (made, id) = self.new_folder(index, &parent, qs(q, "name"))?;
             // Card 535: its id, as the file list gives it (only with accounts), so what is done
             // to it next names this very folder.
             return Ok(Reply::Json(if self.spaces { json!({"path": made, "id": id}) } else { json!({"path": made}) }, 201));
@@ -4716,7 +4680,7 @@ impl Store {
                 let parent = parent_of(&path);
                 let free = if qs(q, "exact") == Some("1") { self.exact_folder_name(&parent, &want)? } else { self.free_folder_name(&parent, &want)? };
                 let new = join(&parent, &free);
-                self.move_folder(index, &path, &new)?;
+                self.at_free_place(index, &new, |index, placed| self.move_folder(index, &path, &new, placed))?;
                 crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 ok(json!({"path": new, "id": fid}))
             }
@@ -4741,13 +4705,16 @@ impl Store {
                 let cross = crosses(&self.full(&path), &self.full(&to));
                 if action == "copy" && !cross && transfer::small(&self.full(&path)) {
                     // A small copy on one disk: done now, as before.
-                    transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?;
+                    self.at_free_place(index, &new, |_, placed| {
+                        self.make_top(&new, placed)?;
+                        Ok(transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default())?)
+                    })?;
                     return ok(json!({"path": new}));
                 }
                 if action == "copy" || cross {
                     return self.begin_transfer(action == "copy", &path, &new, None, by.who.as_str());
                 }
-                self.move_folder(index, &path, &new)?;
+                self.at_free_place(index, &new, |index, placed| self.move_folder(index, &path, &new, placed))?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new.clone())]);
                 ok(json!({"path": new, "id": fid}))
             }
@@ -4755,15 +4722,33 @@ impl Store {
         }
     }
 
+    /// Writes `body` as a new file at `path` (a name just claimed); its id.
+    fn new_file(&self, index: &mut Index, path: &str, body: &[u8]) -> R<String> {
+        self.at_claimed(index, path, |index, placed| {
+            let written = self.write_file(&self.full(path), body);
+            // After an error: more than the empty claim is there, so it was written all the same.
+            *placed = written.is_ok() || self.lstat(path).is_ok_and(|m| m.len() > 0);
+            written?;
+            let fid = random_hex(8);
+            index.insert(fid.clone(), path.to_string());
+            self.add_index_entry(index, &fid, path)?;
+            Ok(fid)
+        })
+    }
+
     /// File `fid` goes from `path` to `new` (a name just claimed) on the same disk with its id,
     /// its edits and its Photos row; into or out of a shared drive its sharing ends (card 303 S2).
-    /// Whole or not at all (card 514): `before` was made before the name was claimed.
-    fn move_file(&self, index: &mut Index, before: whole_change::Before, fid: &str, path: &str, new: &str) -> R<()> {
+    /// Whole or not at all (card 514): `before` was made before the name was claimed; `placed` says
+    /// whether it is at `new` at the end.
+    fn move_file(&self, index: &mut Index, before: whole_change::Before, fid: &str, path: &str, new: &str, placed: &mut bool) -> R<()> {
         let (from, to) = (self.full(path), self.full(new));
-        with_sidecar(&from, &sidecar_of(&from), &to, false)?;
+        let moved = with_sidecar(&from, &sidecar_of(&from), &to, false);
+        *placed = moved.is_ok() || free_place::went(self.lstat(path), self.lstat(new));
+        moved?;
         index.insert(fid.to_string(), new.to_string());
         if let Err(e) = self.save_index(index).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
             let back = back_with_sidecar(&to, &from, &sidecar_of(&from));
+            *placed = back.is_err();
             return Err(self.take_back(before, index, e, back).into());
         }
         crate::photolink::file_moved(self, path, new);
@@ -4771,15 +4756,20 @@ impl Store {
     }
 
     /// Folder `path` becomes `new` (a free name) on the same disk, with the ids of everything in
-    /// it; into or out of a shared drive its sharing ends. Whole or not at all (card 514).
-    fn move_folder(&self, index: &mut Index, path: &str, new: &str) -> R<()> {
+    /// it; into or out of a shared drive its sharing ends. Whole or not at all (card 514): `placed`
+    /// says whether it is at `new` at the end.
+    fn move_folder(&self, index: &mut Index, path: &str, new: &str, placed: &mut bool) -> R<()> {
         let before = self.before_move(index, path, new)?;
-        fs::rename(self.full(path), self.full(new))?;
+        let moved = fs::rename(self.full(path), self.full(new));
+        *placed = moved.is_ok() || free_place::went(self.lstat(path), self.lstat(new));
+        moved?;
         if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
             let back = back_to(&self.full(new), &self.full(path));
-            let there = back.is_ok();
+            *placed = back.is_err();
+            #[cfg(test)]
+            tests::meanwhile();
             let e = self.take_back(before, index, e, back);
-            if there {
+            if !*placed {
                 crate::photolink::folder_moved(self, new, path);
             }
             return Err(e.into());
@@ -5238,21 +5228,34 @@ impl Store {
             }
             Back::To(target) => target,
         };
-        self.move_back(bin, name, &target)?;
-        #[cfg(test)]
-        crash_point();
-        let record = bins.clone();
-        let saved = self.put_ids_back(&info, &target, index).and_then(|()| {
-            bins.remove(&key);
-            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))
-        });
-        if let Err(e) = saved {
-            // Card 514: back into the Bin as it was, so the next try finds it there. Its record
-            // was the last to be saved, so it is still there.
-            let (at, src) = (self.full(&target), bin.join(name));
-            let back = if at.is_dir() { back_to(&at, &src) } else { back_with_sidecar(&at, &src, &binned_sidecar(bin, name)) };
-            *bins = record;
-            return Err(self.take_back(before, index, e, back).into());
+        let src = bin.join(name);
+        // Card 535: what stood there later, and is gone, leaves it none of its ids.
+        let put = |index: &mut Index, placed: &mut bool| -> R<()> {
+            let moved = self.move_back(bin, name, &target);
+            *placed = moved.is_ok() || free_place::went(fs::symlink_metadata(&src), self.lstat(&target));
+            moved?;
+            #[cfg(test)]
+            crash_point();
+            let record = bins.clone();
+            let saved = self.put_ids_back(&info, &target, index).and_then(|()| {
+                bins.remove(&key);
+                self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))
+            });
+            if let Err(e) = saved {
+                // Card 514: back into the Bin as it was, so the next try finds it there. Its record
+                // was the last to be saved, so it is still there.
+                let at = self.full(&target);
+                let back = if at.is_dir() { back_to(&at, &src) } else { back_with_sidecar(&at, &src, &binned_sidecar(bin, name)) };
+                *placed = back.is_err();
+                *bins = record;
+                return Err(self.take_back(before, index, e, back).into());
+            }
+            Ok(())
+        };
+        if src.is_dir() {
+            self.at_free_place(index, &target, put)?
+        } else {
+            self.at_claimed(index, &target, put)?
         }
         let shown = match (foreign, access) {
             (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
@@ -5425,17 +5428,16 @@ impl Store {
     }
 
     /// A file Move/Copy as a transfer job: `target` was just claimed (an empty file).
-    fn job_on_claim(&self, copy: bool, path: &str, target: &str, who: &str) -> R<Reply> {
+    fn job_on_claim(&self, index: &mut Index, copy: bool, path: &str, target: &str, who: &str) -> R<Reply> {
         use std::os::unix::fs::MetadataExt;
         let ino = fs::symlink_metadata(self.full(target))?.ino();
-        let r = self.begin_transfer(copy, path, target, Some(ino), who);
-        if r.is_err() {
-            let _ = fs::remove_file(self.full(target));
-        } else {
+        self.at_claimed(index, target, |_, placed| {
+            let r = self.begin_transfer(copy, path, target, Some(ino), who)?;
             // The transfer's record owns the placeholder now (it finishes or undoes it).
+            *placed = true;
             self.claim_handed(target);
-        }
-        r
+            Ok(r)
+        })
     }
 
     /// The last step of a [`RestoreCopy`], under the store lock. The copy takes the reserved name
@@ -5470,7 +5472,20 @@ impl Store {
             }
         };
         let dst = self.full(&target);
-        fs::rename(&job.stage, &dst)?;
+        // Card 535: none of the ids of what stood there later (a file's claim may have one of its own).
+        let left = match (job.is_dir, probe(self.lstat(&target))) {
+            (true, Probe::Present(_)) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            (_, Probe::Unknown(e)) => return Err(e),
+            _ => self.forget_left(&mut index, &target)?,
+        };
+        if let Err(e) = fs::rename(&job.stage, &dst) {
+            if let Some(before) = left
+                && !free_place::went(fs::symlink_metadata(&job.stage), self.lstat(&target))
+            {
+                self.give_back(before, &mut index, &target)?;
+            }
+            return Err(e);
+        }
         let staged_side = sidecar_of(&job.stage);
         if fs::symlink_metadata(&staged_side).is_ok_and(|m| m.is_file()) {
             let to = sidecar_of(&dst);
