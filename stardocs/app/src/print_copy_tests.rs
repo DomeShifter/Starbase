@@ -194,6 +194,13 @@ fn a_copy_that_fails_says_so_over_print() {
     }
 }
 
+#[test]
+fn a_copy_the_browser_refuses_is_said_in_plain_words() {
+    let ctx = egui::Context::default();
+    crate::shell::say_copy_failed(&ctx, "Couldn't download A.odt: JsValue(Error: no room\n  at f (x.js:1:2))");
+    assert_eq!(current(&ctx).unwrap().text, "Couldn't download A.odt");
+}
+
 #[derive(Debug)]
 struct Dropped(PathBuf);
 

@@ -88,8 +88,9 @@ def main():
         s.pg.evaluate("() => { window.__c = URL.createObjectURL; URL.createObjectURL = () => { throw new Error('no room'); }; }")
         for b, y in (("these pages", SAVE_PDF[1]), ("odt", None)):
             if y is None: to_list(); y = FIRST + 48 * BUTTONS.index("odt")
+            else: s.pg.mouse.move(200, 500); [s.pg.mouse.wheel(0, -900) for _ in range(6)]; time.sleep(1)
             n = click(y, 1500); s.shot(f"{br}-fails-{b.replace(' ', '-')}")
-            rec(f"{b}: a failed copy is said", not n and "Couldn't" in say(), say())
+            rec(f"{b}: a failed copy is said", not n and re.search(r"Couldn't download \S+\." + {"these pages": "pdf"}.get(b, b) + r"\W", say()), say())
         s.pg.evaluate("() => { URL.createObjectURL = window.__c; }"); s.key("Escape", settle=1)
 
         # A picture dropped on Print, with text selected behind it.

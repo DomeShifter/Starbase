@@ -1393,6 +1393,8 @@ pub fn take_drops(app: &WordApp, ctx: &egui::Context) -> Vec<egui::DroppedFileHa
 
 /// A copy that wasn't made, on the message bar: the engine says it in its status bar, which Docs hides.
 pub fn say_copy_failed(ctx: &egui::Context, why: &str) {
+    // What the browser threw is for the log, not for reading.
+    let why = why.split(": JsValue(").next().unwrap_or(why);
     let text = if why.starts_with("Couldn't") { why.to_string() } else { format!("Couldn't save the copy: {why}") };
     starbase_design::ui::message_bar::say(ctx, "copy-failed", &text, None);
 }
