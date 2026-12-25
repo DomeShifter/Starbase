@@ -151,7 +151,31 @@ mod tests {
     fn store() -> Store {
         let dir = crate::testapp::temp_folder("words-test");
         fs::create_dir_all(&dir).unwrap();
-        Store { root: dir, keep: 3, spaces: true }
+        let s = Store { root: dir, keep: 3, spaces: true };
+        for u in ["boss", "ann", "bob"] {
+            crate::auth::add(&s, u, u, "a-long-enough-password").unwrap();
+        }
+        s
+    }
+
+    /// Taking a dictionary away waits for the change that is being made to it.
+    #[test]
+    fn s632_a_removal_waits_for_the_word_being_saved() {
+        let s = std::sync::Arc::new(store());
+        add(&s, "ann", "kept").unwrap();
+        let saving = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (s2, (done, is_done)) = (s.clone(), std::sync::mpsc::channel());
+        let going = std::thread::spawn(move || {
+            let kind = crate::kept_by_name::KINDS.iter().find(|k| k.name == "own words").unwrap();
+            let r = (kind.forget)(&s2, "ann");
+            done.send(()).unwrap();
+            r
+        });
+        let early = is_done.recv_timeout(std::time::Duration::from_millis(300)).is_ok();
+        assert!(!early && path(&s, "ann").exists(), "it went in the middle of a change");
+        drop(saving);
+        going.join().unwrap().unwrap();
+        assert!(!path(&s, "ann").exists());
     }
 
     #[test]

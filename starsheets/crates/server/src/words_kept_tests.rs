@@ -194,3 +194,92 @@ async fn s632_a_word_with_a_capital_in_the_file_can_be_removed() {
     let got = d.ask("POST", "/api/words/remove", &json!({"word": "Kept"})).await;
     assert_eq!((got.status, &got.json["words"]), (200, &json!(["other"])));
 }
+
+/// ann with a word of her own, and what `people/` holds of hers.
+async fn with_ann() -> (Desk, impl Fn() -> Vec<String>) {
+    let d = Desk::new().await;
+    crate::auth::add(&d.app.store, "ann", "Ann", "annpassword").unwrap();
+    words::add(&d.app.store, "ann", "kept").unwrap();
+    let people = d.app.store.meta().join("people");
+    let hers = move || {
+        let all = std::fs::read_dir(&people).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        let mut all: Vec<String> = all.filter(|n| n.starts_with("ann.")).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(hers(), ["ann.words.json"], "control: the dictionary is seen");
+    (d, hers)
+}
+
+/// A request that waited for its turn while its account was removed: the account goes whole, and the
+/// next one of that name starts without a word.
+#[tokio::test]
+async fn s632_a_word_on_its_way_does_not_bring_a_removed_dictionary_back() {
+    let (d, hers) = with_ann().await;
+    let s = &d.app.store;
+    assert_eq!(d.ask("DELETE", "/api/users?username=ann", &Value::Null).await.status, 200);
+    assert_eq!(hers(), [""; 0]);
+    // What the waiting requests do when their turn comes.
+    let late = [words::add(s, "ann", "late").map(drop), words::import(s, "ann", &["late".into()]).map(drop)];
+    assert_eq!(late.map(|r| r.map_err(|(status, _)| status)), [Err(401), Err(401)]);
+    assert_eq!(hers(), [""; 0], "the file came back");
+    let new = json!({"username": "ann", "name": "Ann", "password": "annpassword"});
+    assert_eq!(d.ask("POST", "/api/users", &new).await.status, 200, "the name is free");
+    assert_eq!(words::list(s, "ann").unwrap(), [""; 0]);
+    assert_eq!(words::add(s, "ann", "mine").unwrap(), ["mine"]);
+}
+
+/// Whether the account is still there can't be read: that is not a no, and nothing is written.
+#[tokio::test]
+async fn s632_accounts_that_cannot_be_read_are_not_a_removed_account() {
+    let (d, _) = with_ann().await;
+    let file = d.file().with_file_name("ann.words.json");
+    let before = std::fs::read(&file).unwrap();
+    let users = d.app.store.meta().join("users.json");
+    std::fs::remove_file(&users).unwrap();
+    std::fs::create_dir(&users).unwrap();
+    crate::store::forget_kept(&users);
+    let got = words::add(&d.app.store, "ann", "newword");
+    assert_eq!(got, Err((503, words::UNREADABLE.to_string())));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+/// A damaged dictionary, and earlier damaged ones kept beside it, go with the account; somebody
+/// whose name only begins the same keeps theirs.
+#[tokio::test]
+async fn s632_a_damaged_dictionary_goes_with_the_account() {
+    let (d, hers) = with_ann().await;
+    let people = d.app.store.meta().join("people");
+    for name in ["ann.words.json", "ann.words.json.damaged-2026-12-25", "ann.words.json.damaged-2026-12-25-2", "anna.words.json.damaged-2026-12-25"] {
+        std::fs::write(people.join(name), b"{\"words\":[\"ke").unwrap();
+    }
+    assert_eq!(hers().len(), 3, "control");
+    let got = d.ask("DELETE", "/api/users?username=ann", &Value::Null).await;
+    assert_eq!((got.status, hers()), (200, vec![]), "{:?}", got.json);
+    assert!(people.join("anna.words.json.damaged-2026-12-25").exists());
+    assert!(crate::kept_by_name::no_left_overs(&d.app.store, "ann").is_ok());
+}
+
+/// A dictionary, or a damaged one beside it, that can't be deleted: the removal says it is not
+/// finished, the rest still goes, and nobody gets the name while the file is there.
+#[tokio::test]
+async fn s632_a_dictionary_that_cannot_be_deleted_keeps_the_name_taken() {
+    for stuck in ["ann.words.json", "ann.words.json.damaged-2026-12-25"] {
+        let (d, hers) = with_ann().await;
+        let people = d.app.store.meta().join("people");
+        let other = people.join("ann.words.json.damaged-2026-12-26");
+        std::fs::write(&other, b"{").unwrap();
+        // A folder can't be deleted as a file.
+        let _ = std::fs::remove_file(people.join(stuck));
+        std::fs::create_dir(people.join(stuck)).unwrap();
+        let got = d.ask("DELETE", "/api/users?username=ann", &Value::Null).await;
+        assert_ne!(got.status, 200, "{stuck}: {:?}", got.json);
+        assert_eq!(hers(), [stuck], "the others are gone");
+        let new = json!({"username": "ann", "name": "Ann", "password": "annpassword"});
+        let got = d.ask("POST", "/api/users", &new).await;
+        let why = got.json["error"].as_str().unwrap_or_default().to_string();
+        assert!(got.status != 200 && why.contains(&format!(".starsheets/people/{stuck}")), "{stuck}: {} {why}", got.status);
+        std::fs::remove_dir(people.join(stuck)).unwrap();
+        assert_eq!(d.ask("POST", "/api/users", &new).await.status, 200, "{stuck}: free once it is gone");
+    }
+}
