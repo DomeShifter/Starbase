@@ -186,6 +186,19 @@ async fn a_commenters_save_keeps_only_their_comment_and_no_route_changes_the_tex
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 505: Word saves the document in the instant a comment is being saved.
+#[tokio::test]
+async fn a_comment_never_covers_a_change_from_outside() {
+    let (app, _boss, ann, _vic, id, _sheet) = setup().await;
+    let v = send(&app, "GET", &format!("/api/files/{id}"), &ann, None, vec![]).await.etag;
+    let file = app.store.full(&app.store.path_of(&id).unwrap().unwrap());
+    let ran = crate::nothing_lost_tests::theirs_in_the_gap(&file);
+    let g = send(&app, "PUT", &format!("/api/files/{id}"), &ann, Some(&v), commented(0, "Nice")).await;
+    crate::nothing_lost_tests::assert_theirs_stands(&file, &ran);
+    assert_eq!((g.status, g.json["error"].as_str()), (409, Some("changed elsewhere")), "{:?}", g.json);
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
 async fn versions(app: &Shared, boss: &str, id: &str) -> usize {
     let g = send(app, "GET", &format!("/api/files/{id}/history"), boss, None, vec![]).await;
     g.json["versions"].as_array().map_or(0, Vec::len)

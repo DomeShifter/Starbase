@@ -36,7 +36,11 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
         return;
     };
     let Some(sheet) = d.wb.sheet(i) else { return };
-    let same_place = !heard.own_waits && sync::cell_still_there(was, sheet, e.cell, change, &heard.edits);
+    // Joined again: what others did, without a value of our own that turned out not to be in the file.
+    let named = |wb: &Workbook, name: &str| wb.sheets.iter().find(|s| s.name == name).cloned();
+    let server = heard.server.as_ref().and_then(|(a, b)| named(a, &was.name).zip(named(b, &sheet.name)));
+    let (before, after) = server.as_ref().map_or((was, sheet), |(a, b)| (&**a, &**b));
+    let same_place = !heard.own_waits && sync::cell_still_there(before, after, e.cell, change, &heard.edits);
     if same_place && !points_elsewhere(e, &was.name, &heard.edits) {
         if e.sheet_uid != sheet.uid.get() {
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));
