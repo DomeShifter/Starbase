@@ -5,7 +5,7 @@
 
 use egui::{Rect, RichText, Ui, vec2};
 
-use super::share_dialog::ShareDialog;
+use super::share_dialog::{Kind, ShareDialog};
 use super::{Look, secondary_button, toggle_switch};
 use crate::current::{space, text};
 
@@ -48,6 +48,8 @@ pub struct PublicDraft {
 #[derive(Clone, Debug, Default)]
 pub struct ExtrasOut {
     pub public_switch: Option<Rect>,
+    /// The amber box: what a public link gives away.
+    pub public_warning: Option<Rect>,
     pub expires: Option<Rect>,
     pub password: Option<Rect>,
     pub remove_password: Option<Rect>,
@@ -67,6 +69,32 @@ const WRAP_BELOW: f32 = 330.0;
 pub const EXPIRES_HINT: &str = "Never";
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
+
+/// What a public link gives away besides what the page shows: said while the link is on, before Save too.
+/// The whole file goes out, so "View only" takes nothing away. "" = this kind has no public link.
+/// Drive opens the window for "a file", whatever it is: then the name's ending says which words fit.
+pub fn public_warning(kind: Kind, name: &str) -> &'static str {
+    let ending = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let kind = match (kind, ending.as_str()) {
+        (Kind::File, "docx" | "docm" | "doc" | "odt" | "rtf") => Kind::Doc,
+        (Kind::File, "xlsx" | "xlsm" | "xls" | "ods") => Kind::Sheet,
+        (Kind::File, "pptx" | "pptm" | "ppt" | "odp") => Kind::Slides,
+        _ => kind,
+    };
+    match kind {
+        Kind::Doc => {
+            "Check the document before you share it. Anyone with the link also gets its comments (resolved ones too), with the names and usernames of the people who wrote them, any suggested changes and any hidden text. \u{201c}View only\u{201d} doesn't leave these out."
+        }
+        Kind::Sheet => {
+            "Check the spreadsheet before you share it. Anyone with the link also gets its comments and notes, with the names and usernames of the people who wrote them, and any hidden sheets, rows and columns. \u{201c}View only\u{201d} doesn't leave these out."
+        }
+        Kind::Slides => {
+            "Check the presentation before you share it. Anyone with the link also gets its comments, with the names and usernames of the people who wrote them, its speaker notes and any hidden slides. \u{201c}View only\u{201d} doesn't leave these out."
+        }
+        Kind::File => "Check the file before you share it. Anyone with the link gets all of it, including details you may not see when you open it.",
+        Kind::Folder | Kind::Album | Kind::Notebook | Kind::Drive => "",
+    }
+}
 
 /// A 28 px-high box area `w` wide at the cursor.
 fn box_area(ui: &mut Ui, w: f32) -> Rect {
@@ -160,6 +188,7 @@ impl ShareDialog {
     /// Draws the extras under General access.
     pub(crate) fn show_extras(&mut self, ui: &mut Ui, look: &Look, out: &mut ExtrasOut) {
         let owner = self.may_set_extras();
+        let kind = self.kind;
         let Some(p) = self.public.as_mut() else { return };
         if !owner {
             // Co-editors see whether it is on, never the controls (mockup 4).
@@ -179,6 +208,9 @@ impl ShareDialog {
         if !p.now.on {
             return;
         }
+        ui.add_space(space::S);
+        out.public_warning = super::inline_message(ui, look, super::MessageTone::Warning, public_warning(kind, &self.name)).map(|r| r.rect);
+        ui.add_space(space::S);
         if p.now.url.is_empty() {
             ui.label(RichText::new("Press Save to create the link.").size(text::NOTE).color(look.dim));
         } else {

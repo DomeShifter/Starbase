@@ -22,3 +22,31 @@ fn only_the_owner_sends_a_public_change() {
         assert!(!d.extras_changed());
     }
 }
+
+/// James, 25 Dec 2026: a public link sends the file as it is, with a clear warning. Every kind that can have a
+/// public link has one, and it names what people forget is in there.
+#[test]
+fn every_kind_with_a_public_link_says_what_the_link_gives_away() {
+    for kind in [Kind::Sheet, Kind::Doc, Kind::Slides, Kind::File, Kind::Folder, Kind::Album, Kind::Notebook, Kind::Drive] {
+        assert_eq!(public_warning(kind, "x").is_empty(), !kind.has_public_link(), "{kind:?}");
+    }
+    let has = |kind, name: &str, words: &[&str]| words.iter().all(|w| public_warning(kind, name).contains(w));
+    assert!(has(Kind::Doc, "Plan", &["comments", "usernames", "hidden text", "View only"]));
+    assert!(has(Kind::Sheet, "Plan", &["comments and notes", "usernames", "hidden sheets, rows and columns", "View only"]));
+    assert!(has(Kind::Slides, "Plan", &["comments", "usernames", "speaker notes", "hidden slides", "View only"]));
+}
+
+/// Shared from Drive the window only knows "a file": a document still gets a document's words.
+#[test]
+fn a_file_shared_from_drive_gets_the_words_of_what_it_is() {
+    for (name, kind) in [
+        ("Plan.docx", Kind::Doc),
+        ("PLAN.ODT", Kind::Doc),
+        ("a.b.xlsx", Kind::Sheet),
+        ("Talk.pptx", Kind::Slides),
+        ("docx", Kind::File),
+        ("a.jpg", Kind::File),
+    ] {
+        assert_eq!(public_warning(Kind::File, name), public_warning(kind, ""), "{name}");
+    }
+}

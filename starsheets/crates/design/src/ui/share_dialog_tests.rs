@@ -440,6 +440,43 @@ fn copy_public_link_shows_only_while_the_link_is_on_and_only_for_the_owner() {
     assert!(h.state().1.extras.copy_public.is_none() && h.state().1.extras.public_switch.is_none(), "a co-editor sees no controls");
 }
 
+/// The warning is there from the moment the switch goes on (before Save), stays while the link is on, sits
+/// between the switch and the Copy button, and Save stays on the screen in every window.
+#[test]
+fn the_public_link_warning_shows_while_the_link_is_on() {
+    for look in [&Look::LIGHT, &Look::DARK] {
+        for (w, hgt) in [(1280.0, 800.0), (640.0, 720.0), (360.0, 640.0)] {
+            let mut d = with_extras(Role::Owner, Kind::Doc, true);
+            let off = harness(d.clone(), vec2(w, hgt), look);
+            assert!(off.state().1.extras.public_warning.is_none(), "link off: no warning at {w}x{hgt}");
+            d.public.as_mut().unwrap().now.on = true;
+            let on = harness(d, vec2(w, hgt), look);
+            let out = &on.state().1;
+            assert!(
+                out.buttons.iter().all(|b| Rect::from_min_size(egui::Pos2::ZERO, vec2(w, hgt)).contains_rect(*b)),
+                "Save is on the screen at {w}x{hgt}"
+            );
+            // A narrow or short window folds the public link into "Link settings".
+            if out.link_settings.is_none() {
+                let x = &out.extras;
+                let warn = x.public_warning.expect("link on: the warning is drawn");
+                assert!(
+                    x.public_switch.unwrap().bottom() <= warn.top() && warn.bottom() <= x.copy_public.unwrap().top(),
+                    "between switch and Copy at {w}x{hgt}"
+                );
+                assert!(
+                    out.dialog.unwrap().x_range().contains(warn.left()) && out.dialog.unwrap().x_range().contains(warn.right()),
+                    "inside the window at {w}x{hgt}"
+                );
+            }
+        }
+    }
+    let mut e = with_extras(Role::Editor, Kind::Doc, true);
+    e.public.as_mut().unwrap().now.on = true;
+    let h = harness(e, vec2(1280.0, 900.0), &Look::LIGHT);
+    assert!(h.state().1.extras.public_warning.is_none(), "a co-editor has no public link controls and no warning");
+}
+
 #[test]
 fn co_editor_cannot_change_the_public_link() {
     let h = harness(with_extras(Role::Editor, Kind::Sheet, true), vec2(1280.0, 800.0), &Look::LIGHT);

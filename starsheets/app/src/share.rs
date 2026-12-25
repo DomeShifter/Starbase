@@ -165,6 +165,7 @@ impl Share {
             "kind": format!("{:?}", d.kind), "you": d.you.word(), "summary": d.summary(), "status": d.status().text,
             "general": starbase_design::ui::share_dialog::link_word(d.link),
             "public": d.public.as_ref().map(|p| json!({"on": p.now.on, "expires": p.now.expires, "no_download": p.now.no_download, "has_password": p.start.has_password, "url": p.now.url})),
+            "public_warning": self.out.extras.public_warning.map(|_| starbase_design::ui::share_public::public_warning(d.kind, &d.name)),
             "rows": self.out.rows.iter().map(|(u, _, _)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u))})).collect::<Vec<_>>(),
         })
     }
