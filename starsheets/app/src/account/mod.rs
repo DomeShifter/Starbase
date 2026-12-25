@@ -136,6 +136,7 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
             | "refocus"
             | "settings"
             | "photos-settings"
+            | "folders"
             | "faces-settings"
             | "photos-scan"
             | "server-settings"
