@@ -50,6 +50,7 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 
 use crate::opening::{self, Got};
+use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
@@ -57,7 +58,6 @@ pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out}
 use starbase_design::browser_file::{
     enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };
-use crate::own_format;
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
