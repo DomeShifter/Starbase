@@ -104,6 +104,9 @@ use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+// Card 626: Insert > Special characters.
+#[cfg(test)]
+mod characters_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drawn_characters_tests;

@@ -734,7 +734,7 @@ impl Picker {
                 }
             }
         });
-        self.offset = out.state.offset.y;
+        self.offset = out.state.offset().y;
         if let Some((_, at)) = &mut self.chosen_tab
             && at.is_nan()
             && jumped.is_some()
