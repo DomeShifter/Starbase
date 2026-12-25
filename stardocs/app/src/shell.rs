@@ -207,7 +207,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Move to bin", "stardocs.bin", NO, ""),
             Cmd("Settings", "stardocs.settings", NO, ""),
             Sep,
-            Cmd("Page setup", "ui.dialog:pageSetup", NO, ""),
+            Cmd("Page setup", "stardocs.pageSetup", NO, ""),
             Cmd("Print", "file.print", NO, "Ctrl+P"),
         ],
     ),
@@ -673,6 +673,9 @@ pub struct Shell {
     shortcuts: crate::shortcuts::Shortcuts,
     pub(crate) settings: crate::settings_window::SettingsWindow,
     pub(crate) borders: crate::borders_window::BordersWindow,
+    pub(crate) page_setup: crate::page_setup::PageSetup,
+    /// The account's English, for paper and units, while a window with lengths is open.
+    pub(crate) region: crate::account_region::Waiting,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
@@ -736,6 +739,8 @@ struct Flags {
     /// Asks for Format › Borders and shading, or Page border.
     borders: bool,
     page_border: bool,
+    /// Asks for File › Page setup.
+    page_setup: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
@@ -1059,6 +1064,7 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "review.spelling" => app.session.view.viewing || app.session.view.commenting,
         "stardocs.borders" => app.session.why_disabled("para.borders").is_some(),
         "stardocs.pageBorder" => app.session.why_disabled("design.pageBorders").is_some(),
+        "stardocs.pageSetup" => !crate::page_setup::allowed(app),
         // The browser's full screen is ours, not an engine command: the engine would grey it out.
         "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
@@ -1148,6 +1154,7 @@ fn is_own(id: &str) -> bool {
             | "stardocs.columns3"
             | "stardocs.borders"
             | "stardocs.pageBorder"
+            | "stardocs.pageSetup"
             | "stardocs.versionHistory"
             | "stardocs.nameVersion"
             | "stardocs.saveMyStyles"
@@ -1190,6 +1197,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("ui.dialog:replace", _) if app.session.why_disabled("edit.replaceAll").is_some() => run(app, "edit.find", json!({})),
         ("stardocs.borders", _) => flags.borders = true,
         ("stardocs.pageBorder", _) => flags.page_border = true,
+        ("stardocs.pageSetup", _) => flags.page_setup = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
@@ -1254,7 +1262,7 @@ pub fn docs_defaults(doc: &mut wordcraft_doc::Document) {
 
 /// The look of a new blank document: the shared default font ([`starbase_design::DEFAULT_FONT`],
 /// Roboto; card 143), 12 pt body text (card 567; it was 11), and the same font for the headings too. The
-/// margins are 2 cm on A4 and 1 inch on Letter.
+/// margins are 2 cm all round on A4, as on the server's blank document (card 630), and 1 inch on Letter.
 pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     use wordcraft_doc::styles::{BODY_FONT, HEADING_FONT};
     const FONT: &str = starbase_design::DEFAULT_FONT;
@@ -1273,8 +1281,8 @@ pub fn docs_look(doc: &mut wordcraft_doc::Document) {
         }
     }
     let s = &mut doc.last_section;
-    // 2 cm on A4, as the server's new document (card 630); an inch on Letter.
-    let m = if (s.page_w - 595.28).abs() < 1.0 { 56.7 } else { 72.0 };
+    let a4 = wordcraft_geom::paper_name(s.page_w, s.page_h) == Some("A4");
+    let m = if a4 { 2.0 * 72.0 / 2.54 } else { 72.0 };
     (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (m, m, m, m);
 }
 
@@ -1623,6 +1631,7 @@ impl Shell {
                 "shortcuts": self.shortcuts.open,
                 "settings": self.settings.is_open(),
                 "borders": self.borders.state(),
+                "pageSetup": self.page_setup.state(),
                 "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
                 "about": self.ctx.as_ref().is_some_and(starbase_design::about::is_open),
                 "customColour": self.custom.is_some(),
@@ -1850,10 +1859,16 @@ impl Shell {
         }
         self.borders.instead_of_wordcrafts(app);
         self.borders.ui(app, ui.ctx());
+        if std::mem::take(&mut self.flags.page_setup) && crate::page_setup::allowed(app) {
+            self.page_setup.open(app);
+        }
+        self.page_setup.instead_of_wordcrafts(app);
+        self.page_setup.ui(app, ui.ctx());
         if spelling_has_it {
             // The window that closed asked for it on the page.
             app.canvas.want_focus = false;
         }
+        self.region.settle(app, self.busy(app, ui.ctx()));
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         if std::mem::take(&mut self.flags.characters) {
@@ -1948,7 +1963,11 @@ impl Shell {
 
     /// Whether one of Docs' own windows that take all keys stands over the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.settings.is_open() || self.borders.is_open() || self.word_count.is_open() || starbase_design::about::is_open(ctx)
+        self.settings.is_open()
+            || self.borders.is_open()
+            || self.page_setup.is_open()
+            || self.word_count.is_open()
+            || starbase_design::about::is_open(ctx)
     }
 
     /// Whether any window of Docs' own, or the version history, is open.
@@ -2201,7 +2220,6 @@ impl Shell {
     }
 
     /// A window, a panel with lengths, an open menu or Print is on the screen.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn busy(&self, app: &WordApp, ctx: &egui::Context) -> bool {
         let v = &app.session.view;
         app.dialog.is_some()

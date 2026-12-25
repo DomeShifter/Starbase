@@ -808,6 +808,54 @@ fn word_count_closes_special_characters() {
     assert_eq!(text(&mut h), "One two");
 }
 
+/// Page setup (card 630) over the panel, as the border windows: its keys are its own, F7 does nothing behind it,
+/// one Esc closes it alone, and the keyboard goes back to where it was.
+#[test]
+fn page_setup_over_the_panel_gives_the_keyboard_back_to_it() {
+    for in_page in [false, true] {
+        let mut h = open("See teh cat.");
+        if in_page {
+            tap_at(&mut h, egui::pos2(500.0, 700.0));
+            h.state_mut().app.run("caret.docEnd", json!({})).unwrap();
+            steps(&mut h, 3);
+        }
+        let sel = h.state().app.session.sel.clone();
+        tap(&mut h, "File");
+        tap(&mut h, "Page setup");
+        assert!(h.state().shell.page_setup.is_open());
+        type_text(&mut h, "x");
+        f7(&mut h);
+        assert_eq!((h.state().shell.page_setup.is_open(), text(&mut h), &h.state().app.session.sel), (true, "See teh cat.".into(), &sel));
+        press(&mut h, Key::Escape);
+        assert!(!h.state().shell.page_setup.is_open());
+        let p = panel(&mut h);
+        assert_eq!((&p["open"], &p["keyboard"]), (&json!(true), &json!(!in_page)), "{in_page}: Esc closes the window alone");
+        type_text(&mut h, "tea");
+        assert_eq!(text(&mut h), if in_page { "See teh cat.tea" } else { "See teh cat." });
+    }
+}
+
+/// Page setup over Special characters: that goes, as for any window. And a slow search isn't shown behind it.
+#[test]
+fn page_setup_closes_special_characters_and_drops_a_slow_search() {
+    let mut h = typed("One");
+    characters(&mut h);
+    tap(&mut h, "File");
+    tap(&mut h, "Page setup");
+    assert_eq!((h.state().shell.page_setup.is_open(), picker(&h).is_open()), (true, false));
+    press(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    type_text(&mut h, " two");
+    assert_eq!(text(&mut h), "One two");
+
+    let mut h = searching();
+    let sel = h.state().app.session.sel.clone();
+    tap(&mut h, "File");
+    tap(&mut h, "Page setup");
+    searched(&mut h);
+    assert_eq!((h.state().shell.page_setup.is_open(), &h.state().app.session.sel), (true, &sel));
+}
+
 /// Superscript and subscript have keys of Docs' own: typed in a box, or on a row of the panel, they leave the
 /// document alone.
 #[test]

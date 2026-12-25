@@ -26,6 +26,7 @@
 
 // The window and what it needs: both the browser and the desktop.
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
+mod account_region;
 mod borders;
 mod borders_window;
 mod bundled_fonts;
@@ -46,6 +47,7 @@ mod keys_out;
 mod line_spacing;
 mod looks;
 mod mystyles;
+mod page_setup;
 mod pasting;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -62,8 +64,6 @@ mod wordcount;
 
 mod opening;
 mod own_format;
-#[cfg(any(target_arch = "wasm32", test))]
-mod page_units;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -138,6 +138,9 @@ mod borders_kinds_tests;
 mod borders_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_window_tests;
+// Card 630: Page setup changes what is touched, and nothing else.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod page_setup_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drawn_characters_tests;
