@@ -31,8 +31,9 @@ pub(super) enum Step {
     Folder { id: String, was: String, now: String },
     /// A folder made with New folder.
     Made { path: String },
-    /// Something moved to the bin: its name in the bin, and where it was.
-    Binned { bin: String, original: String },
+    /// Something moved to the bin: its name in the bin, and where it was. `id`: a file's, for the picture shown after
+    /// the undo ("" for a folder); the server is never asked by it.
+    Binned { bin: String, original: String, id: String },
     /// Photos: a picture's star was turned `on` (undo: back to the other).
     Star { id: String, on: bool },
     /// Photos: these pictures were added to an album (undo: take them out again).
@@ -91,7 +92,7 @@ impl Step {
                 (Method::Post, format!("api/folders/move?path={}&to={}&as={}{}", enc(now), enc(&was_parent(was)), enc(&was_name(was)), id_q(id)))
             }
             Step::Made { path } => (Method::Delete, format!("api/folders?path={}&if_empty=1", enc(path))),
-            Step::Binned { bin, original } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
+            Step::Binned { bin, original, .. } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
             Step::Star { .. }
             | Step::AlbumAdd { .. }
             | Step::AlbumRemove { .. }
@@ -101,6 +102,15 @@ impl Step {
             | Step::BatchMove { .. } => {
                 unreachable!("they have a body: see undo_request")
             }
+        }
+    }
+
+    /// The pictures that come back where they were shown when this is undone.
+    fn puts_back(&self) -> Vec<String> {
+        match self {
+            Step::Binned { id, .. } => vec![id.clone()],
+            Step::AlbumRemove { ids, .. } => ids.clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -192,6 +202,8 @@ pub(super) struct Undo {
     pub(super) waiting: HashMap<u64, Waiting>,
     /// Requests of the undo running now still to be answered, and what went wrong so far.
     pub(super) undoing: Option<(usize, Vec<String>, String)>,
+    /// That undo's action, and the pictures it puts back (none for a job).
+    puts_back: (u64, Vec<String>),
     pub(super) note: Option<Note>,
     /// `note` was said since the last look (see [`Home::newest_message`]).
     fresh: bool,
@@ -413,7 +425,7 @@ impl Undo {
     }
 
     /// The person's last action, done or still open.
-    fn newest(&self) -> Option<u64> {
+    pub(super) fn newest(&self) -> Option<u64> {
         self.done.last().map(|a| a.serial).max(self.waiting.keys().max().copied())
     }
 
@@ -543,6 +555,7 @@ impl Home {
             return self.undo_as_job(ctx, action);
         }
         self.undo.undoing = Some((action.steps.len(), Vec::new(), action.label));
+        self.undo.puts_back = (action.serial, action.steps.iter().flat_map(Step::puts_back).collect());
         for step in action.steps.into_iter().rev() {
             let (method, url, body) = step.undo_request();
             let label = step.label();
@@ -613,7 +626,9 @@ impl Home {
             return;
         }
         let (_, errors, label) = self.undo.undoing.take().expect("there");
+        let (serial, back) = std::mem::take(&mut self.undo.puts_back);
         if errors.is_empty() {
+            self.photos.undone(serial, &back);
             if !label.is_empty() {
                 self.undo.say(format!("Undone: {label}"), now);
             }
@@ -663,7 +678,9 @@ impl Home {
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
             let which = note.serial;
-            self.photos.undo_button();
+            if let Some(serial) = which {
+                self.photos.undo_asked(serial, None);
+            }
             self.undo_one(ctx, which);
         } else if out.closed || msg.is_none() {
             self.undo.note = None;
@@ -790,7 +807,7 @@ mod tests {
         assert_eq!(req(folder("", "me/X", "me/Y")), "api/folders/rename?path=me%2FY&name=X&exact=1");
         assert_eq!(Step::Made { path: "me/N".into() }.undo_request(), (Method::Delete, "api/folders?path=me%2FN&if_empty=1".into(), None));
         assert_eq!(
-            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into() }),
+            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into(), id: "f1".into() }),
             "api/bin/restore?name=a.xlsx&expect=me%2FA%2Fa.xlsx&exact=1"
         );
     }

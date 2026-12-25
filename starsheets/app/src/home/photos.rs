@@ -1177,10 +1177,32 @@ impl PhotoMode {
         self.failed.insert((id.to_string(), size));
     }
 
-    /// The Undo button beside a message, pressed while a picture is open (Ctrl+Z there is the viewer's own key).
-    pub(super) fn undo_button(&mut self) {
+    /// Undo of action `serial` is asked for while a picture is open: by Ctrl+Z there (`turn`: what the viewer said with
+    /// it), or by the button beside a message (None). In the editor it is not about the picture behind it.
+    pub(super) fn undo_asked(&mut self, serial: u64, turn: Option<u64>) {
+        if let Some(v) = self.viewer.as_mut().filter(|_| self.editor.is_none()) {
+            v.undo_asked(serial, turn.unwrap_or(v.turn));
+        }
+    }
+
+    /// The server has undone action `serial`: `pics` are back.
+    pub(super) fn undone(&mut self, serial: u64, pics: &[String]) {
         if let Some(v) = &mut self.viewer {
-            v.undo_asked();
+            v.undone(serial, pics);
+        }
+    }
+
+    /// Something of picture `i` can be shown at once: a preview of any size, or a film's player.
+    pub(super) fn has_picture(&self, i: usize) -> bool {
+        self.pics.get(i).is_some_and(|p| p.is_video() || [SMALL, LARGE, SCREEN, ORIGINAL].iter().any(|s| self.tex.has(&(p.id.clone(), *s))))
+    }
+
+    /// No picture will come for picture `i` (or for its stacked file `raw`): the server can't draw it, or gave none.
+    pub(super) fn no_picture(&self, i: usize, raw: Option<&str>) -> bool {
+        let gave_none = |id: &str| self.failed.contains(&(id.to_string(), LARGE));
+        match raw {
+            Some(id) => gave_none(id),
+            None => self.pics.get(i).is_some_and(|p| matches!(p.state.as_str(), "failed" | "unsupported") || gave_none(&p.id)),
         }
     }
 

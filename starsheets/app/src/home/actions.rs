@@ -318,13 +318,14 @@ impl Home {
                 Item::Folder(p) => (format!("api/folders?{}", p.query()), p.to_string()),
             };
             let mine = mine.clone();
+            let id = if let Item::File(id) = item { id } else { String::new() };
             call_any(&self.store, &self.inbox, ctx, Method::Delete, url, None, move |r| {
                 let r = r.map(|b| {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                     // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
                     let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
                     let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
-                    Some(undo::Step::Binned { bin: bin.to_string(), original })
+                    Some(undo::Step::Binned { bin: bin.to_string(), original, id })
                 });
                 match r {
                     Ok(None) => Reply::DidForGood(group, batch::ONLY_THEY.into(), None),
@@ -741,8 +742,15 @@ impl Home {
                 photos::Out::Undo(None) => self.undo(ctx),
                 // The note's own action, whatever was done since (0: that one is gone, so there is nothing to undo).
                 photos::Out::Undo(Some(act)) => {
-                    self.photos.undo_button();
-                    self.undo_one(ctx, Some(self.undo.of(act).unwrap_or(0)));
+                    let which = self.undo.of(act).unwrap_or(0);
+                    self.photos.undo_asked(which, None);
+                    self.undo_one(ctx, Some(which));
+                }
+                photos::Out::ViewerUndo(turn) => {
+                    if let Some(which) = self.undo.newest() {
+                        self.photos.undo_asked(which, Some(turn));
+                    }
+                    self.undo(ctx);
                 }
                 photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
                 photos::Out::Delete(ids, n) => {

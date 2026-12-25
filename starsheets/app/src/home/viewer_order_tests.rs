@@ -137,6 +137,20 @@ impl T {
         });
         out.chain(self.rec.turned.borrow().iter().map(|id| format!("turn {id}"))).collect()
     }
+    /// What the page does around the viewer: the Undos asked for in the last frames get the numbers 0, 1, ..
+    fn undos(&mut self, n: usize) {
+        let pm = self.pm();
+        let turns: Vec<u64> = pm.out.iter().filter_map(|o| if let Out::ViewerUndo(turn) = o { Some(*turn) } else { None }).collect();
+        pm.out.retain(|o| !matches!(o, Out::ViewerUndo(_)));
+        assert_eq!(turns.len(), n, "the Undos asked for");
+        for (k, turn) in turns.into_iter().enumerate() {
+            pm.undo_asked(k as u64, Some(turn));
+        }
+    }
+    /// The server answered Undo number `k`: picture `id` is back.
+    fn undone(&mut self, k: u64, id: &str) {
+        self.pm().undone(k, &[id.to_string()]);
+    }
     /// The picture open now; None when the viewer is closed.
     fn open(&self) -> Option<String> {
         let pm = &self.h.state().0;
@@ -706,7 +720,9 @@ fn card570_undo_shows_the_picture_that_came_back() {
         t.keys(&[Key::Delete], true);
         t.send(undo());
         t.h.run_steps(2);
+        t.undos(1);
         t.keys(then.as_slice(), true);
+        t.undone(0, "p1");
         t.pm().pics.insert(1, pic("p1"));
         // A key of that moment was for p2, which is no longer shown.
         t.send(press(Key::R, false));
@@ -724,10 +740,16 @@ fn card570_undo_shows_the_picture_that_came_back() {
         t.keys(&[Key::Delete, Key::Delete], false);
         t.send(undo().into_iter().chain(undo()));
         t.h.run_steps(2);
+        t.undos(2);
+        t.undone(0, "p2");
+        if together {
+            t.undone(1, "p1");
+        }
         t.pm().pics.insert(1, pic("p2"));
         if !together {
             t.h.run_steps(3);
             assert_eq!(t.open().as_deref(), Some("p2"));
+            t.undone(1, "p1");
         }
         t.pm().pics.insert(1, pic("p1"));
         t.h.run_steps(3);
@@ -740,6 +762,7 @@ fn card570_undo_shows_the_picture_that_came_back() {
         t.keys(&[Key::Delete], true);
         t.send(undo());
         t.h.run_steps(2);
+        t.undos(1);
         if edit {
             t.keys(&[Key::E], true);
             assert!(t.pm().editor.is_some(), "the editor is open");
@@ -748,6 +771,7 @@ fn card570_undo_shows_the_picture_that_came_back() {
             t.click(bin);
             t.h.run_steps(3);
         }
+        t.undone(0, "p1");
         t.pm().pics.insert(1, pic("p1"));
         t.h.run_steps(2);
         t.pm().editor = None;
@@ -766,11 +790,24 @@ fn card570_undo_shows_the_picture_that_came_back() {
     t.keys(&[Key::Delete], true);
     t.send(undo());
     t.h.run_steps(2);
+    t.undos(1);
     t.pm().info_edit = Some(("title".into(), "Grandma".into()));
+    t.h.step();
+    t.undone(0, "p1");
     t.pm().pics.insert(1, pic("p1"));
     t.h.run_steps(3);
     assert_eq!(t.open().as_deref(), Some("p2"), "typing in Info");
     assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.as_str()), Some("Grandma"));
+    // Ctrl+Z and an arrow in one frame: the person has gone on.
+    let mut t = viewer(5, 1);
+    t.keys(&[Key::Delete], true);
+    t.send(undo().into_iter().chain(press(Key::ArrowRight, false)));
+    t.h.run_steps(2);
+    t.undos(1);
+    t.undone(0, "p1");
+    t.pm().pics.insert(1, pic("p1"));
+    t.h.run_steps(3);
+    assert_eq!(t.open().as_deref(), Some("p3"), "Ctrl+Z and Right in one frame");
 }
 
 // ------------------------------------------------------------ card 570: a slow line
