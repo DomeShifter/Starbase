@@ -1384,6 +1384,19 @@ fn printing(app: &WordApp) -> bool {
     app.ui.backstage && app.ui.backstage_page == "print"
 }
 
+/// The files dropped on the window since the last frame; none while Print covers the document, where a
+/// drop would change it out of sight.
+pub fn take_drops(app: &WordApp, ctx: &egui::Context) -> Vec<egui::DroppedFileHandle> {
+    let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+    if printing(app) { Vec::new() } else { dropped }
+}
+
+/// A copy that wasn't made, on the message bar: the engine says it in its status bar, which Docs hides.
+pub fn say_copy_failed(ctx: &egui::Context, why: &str) {
+    let text = if why.starts_with("Couldn't") { why.to_string() } else { format!("Couldn't save the copy: {why}") };
+    starbase_design::ui::message_bar::say(ctx, "copy-failed", &text, None);
+}
+
 impl Shell {
     /// Forget the details bar count, so the next frame recounts at once (tests skip the debounce).
     #[cfg(test)]
@@ -1636,7 +1649,11 @@ impl Shell {
         self.synonyms.before(app, ui.ctx());
         // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
         // that would change a document nobody can see at that moment (card 540).
+        if let Some(why) = app.copy_failed.take() {
+            say_copy_failed(ui.ctx(), &why);
+        }
         if printing(app) {
+            drop(take_drops(app, ui.ctx()));
             self.share.logic(link, ui.ctx());
             self.share.ui(ui.ctx());
             return;

@@ -52,6 +52,7 @@ mod who;
 mod wordcount;
 
 mod opening;
+mod own_format;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
 #[cfg(any(target_arch = "wasm32", test))]

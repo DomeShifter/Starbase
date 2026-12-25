@@ -4365,6 +4365,12 @@ impl Store {
                         return Ok(Reply::Json(json!({"error": why, "name": base_of(&path)}), 422));
                     }
                 }
+                // Card 540: nor OpenDocument content over a Word file, also on purpose: it would no
+                // longer open as what its name says.
+                if starbase_templates::kinds::not_what_it_says(&path, body) {
+                    let why = "This is an OpenDocument file, so it can't replace a Word file: upload it as a new file";
+                    return Ok(Reply::Json(json!({"error": why, "name": base_of(&path)}), 422));
+                }
                 // Saving over an existing file must name the version it was made from (`If-Match`).
                 // `If-Match: *` is the explicit "replace whatever is there"; no header or an empty one
                 // is refused, so a client that lost track of the version cannot silently overwrite.

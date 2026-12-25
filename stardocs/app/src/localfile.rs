@@ -27,6 +27,7 @@ use std::time::SystemTime;
 use wordcraft_ui_egui::{Services, WordApp};
 
 use crate::opening::{self, Got};
+use crate::own_format;
 
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
@@ -279,13 +280,6 @@ fn split(name: &str) -> (String, String) {
     starbase_design::save_rules::split_or(name, ".docx")
 }
 
-/// Whether a saved file is the document itself (a Word or OpenDocument package) rather than an
-/// export.
-fn is_document(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    [".docx", ".docm", ".dotx", ".dotm", ".odt"].iter().any(|e| lower.ends_with(e))
-}
-
 /// The folders local mode uses.
 #[derive(Clone, Debug)]
 pub struct Folders {
@@ -431,8 +425,13 @@ impl Link {
         // every file, and exports come back here.
         services.download = Some(Box::new(save_elsewhere));
         let link = self.clone();
-        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
-            if !is_document(name) {
+        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
+            // Card 540: never another format than the open file's.
+            if let Some(why) = own_format::refused(&link.name(), name, bytes, save_as) {
+                link.news(why.clone());
+                return Err(why);
+            }
+            if !own_format::is_document(name) {
                 return save_elsewhere(name, bytes);
             }
             if link.state.borrow().asking.is_some() {

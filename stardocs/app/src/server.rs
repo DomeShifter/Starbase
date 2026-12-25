@@ -57,6 +57,7 @@ pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out}
 use starbase_design::browser_file::{
     enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };
+use crate::own_format;
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
@@ -499,8 +500,14 @@ impl Link {
             services.open_async = Some(Box::new(move |purpose: &str| if purpose == "document" { link.home() } else { pick(purpose) }));
         }
         let link = self.clone();
-        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
-            if !is_document(name) {
+        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
+            // Card 540: nor another format than the open file's.
+            if let Some(why) = own_format::refused(&link.name(), name, bytes, save_as) {
+                link.news(why.clone());
+                link.ctx.request_repaint();
+                return Err(why);
+            }
+            if !own_format::is_document(name) {
                 return download(name, bytes);
             }
             // Card 458: another document is never saved into this file, whoever asks (Ctrl+S goes
@@ -1955,11 +1962,4 @@ fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
             }
         }
     });
-}
-
-/// Whether a saved file is the document itself (a Word or OpenDocument package) rather than an
-/// export.
-fn is_document(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    [".docx", ".docm", ".dotx", ".dotm", ".odt"].iter().any(|e| lower.ends_with(e))
 }
