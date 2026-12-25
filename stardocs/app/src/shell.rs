@@ -646,6 +646,7 @@ pub struct Shell {
     /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
     comments_side: (bool, f32, bool),
     shortcuts: crate::shortcuts::Shortcuts,
+    pub(crate) settings: crate::settings_window::SettingsWindow,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
@@ -696,6 +697,8 @@ struct Flags {
     shortcuts: bool,
     /// Asks for the Restart numbering dialog (Format › Bullets and numbering › List options).
     restart: bool,
+    /// Asks for the Settings window.
+    settings: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
@@ -1122,8 +1125,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // To the Bin, then Drive (the shared call Sheets uses too).
         ("stardocs.bin", Some(link)) => link.move_to_bin(),
         ("stardocs.bin", None) => app.status("Move to bin needs a Starbase server"),
-        // Drive's Settings window (Drive opens it from the address).
-        ("stardocs.settings", _) if cfg!(target_arch = "wasm32") => starbase_design::drive::go(&starbase_design::drive::settings_link("../")),
+        ("stardocs.settings", _) if cfg!(any(target_arch = "wasm32", test)) => flags.settings = true,
         ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
         // File › New document: the shared New popup in the browser (card 293 S8); the desktop
         // program keeps its own New.
@@ -1490,6 +1492,7 @@ impl Shell {
                 "versionHistory": self.history.open,
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
+                "settings": self.settings.is_open(),
                 "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
@@ -1621,7 +1624,9 @@ impl Shell {
             self.share.ui(ui.ctx());
             return;
         }
-        self.keys(app, ui.ctx());
+        if !self.settings.is_open() {
+            self.keys(app, ui.ctx());
+        }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
             self.share.logic(link, ui.ctx());
             // Version history is a mode of its own, as in Google Docs: its bar replaces the
@@ -1688,6 +1693,10 @@ impl Shell {
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
         self.command_search(app, ui.ctx(), link);
+        if std::mem::take(&mut self.flags.settings) {
+            self.settings.open(ui.ctx());
+        }
+        self.settings.ui(app, ui.ctx());
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         self.flags.sync(before);
@@ -1928,6 +1937,9 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
+        if self.settings.is_open() {
+            return;
+        }
         // What the door opens is drawn over the document, so Print makes room for it.
         app.ui.backstage = false;
         match door {
@@ -2547,10 +2559,11 @@ impl Shell {
             })
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
-        // (Settings, People…) open in Drive for now.
+        // (People, Your profile…) open in Drive for now.
         #[cfg(target_arch = "wasm32")]
         match out.account.action {
             Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(),
+            Some(starbase_design::account::Action::Settings) => self.flags.settings = true,
             Some(action) => {
                 if let Some(w) = web_sys::window() {
                     let _ = w.location().set_href(&starbase_design::account::drive_address(action));

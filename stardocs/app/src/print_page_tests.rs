@@ -192,6 +192,18 @@ fn keys_do_not_change_the_document_behind_print() {
 }
 
 #[test]
+fn the_menu_search_asked_for_during_print_shows_over_the_document() {
+    let (mut h, _) = printer("Some text");
+    open_print(&mut h);
+    let ctx = h.ctx.clone();
+    let win = h.state_mut();
+    win.shell.door(&mut win.app, &ctx, None, starbase_design::own_doc::Door::Search);
+    steps(&mut h, 2);
+    assert!(!is_open(&h));
+    assert!(h.state().shell.searching());
+}
+
+#[test]
 fn print_sends_the_open_document() {
     let (mut h, got) = printer("Some text");
     let before = plain_pdf(&h);
