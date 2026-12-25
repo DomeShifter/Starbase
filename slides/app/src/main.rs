@@ -87,6 +87,10 @@ mod local_tests;
 mod once_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod pasteprompt_tests;
+// The shared pointer check, by path: it is its crate's test code.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../starsheets/crates/design/src/ui/pointer_check.rs"]
+mod pointer_check;
 #[cfg(test)]
 mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

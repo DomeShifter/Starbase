@@ -392,7 +392,7 @@ impl eframe::App for WebShell {
         starbase_design::typing::install(ctx);
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
-        starbase_design::copy_out::begin(ctx, &raw.events);
+        starbase_design::copy_out::begin(ctx, &mut raw.events);
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);

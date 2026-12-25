@@ -119,6 +119,7 @@ fn drawn_id() -> egui::Id {
 
 /// Runs [`after_pass`] at the end of every frame of `ctx`, once however often it is called.
 pub fn install(ctx: &egui::Context) {
+    starbase_design::ui::arrow_over_words(ctx);
     let id = egui::Id::unique("stardocs_looks_installed");
     if ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         return;

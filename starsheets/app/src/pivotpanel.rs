@@ -179,7 +179,7 @@ impl PivotPanel {
                     house::text(ui, info["source"].as_str().unwrap_or("").trim_start_matches('='));
                     if let Some(e) = &self.error {
                         ui.add_space(house::S);
-                        ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                        ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
                     }
                     // Every button belongs to its table, area and field (`push_id`), so a click begun on
                     // one never lands on what took its place when the table or its fields changed.
@@ -304,7 +304,7 @@ impl PivotPanel {
                         self.calc_editor(app, ui, pivot);
                     } else {
                         ui.horizontal(|ui| {
-                            house::note(ui, &formula);
+                            ui.add(starbase_design::ui::copyable(RichText::new(&formula).size(house::NOTE).color(theme::text_dim())));
                             if ui.add(house::link("Edit")).clicked() {
                                 self.calc = Some((Some(field.clone()), field.clone(), formula.clone()));
                             }

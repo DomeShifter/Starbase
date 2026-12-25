@@ -70,7 +70,8 @@ impl ShareDialog {
             ui.add_space(space::S);
             if !self.loaded {
                 let words = self.error.as_deref().unwrap_or("Loading\u{2026}");
-                ui.label(RichText::new(words).size(text::BODY).color(if self.error.is_some() { look.danger } else { look.dim }));
+                let wrong = self.error.is_some();
+                ui.add(egui::Label::new(RichText::new(words).size(text::BODY).color(if wrong { look.danger } else { look.dim })).selectable(wrong));
                 let labels: &[&str] = if self.error.is_some() { &["Close", "Try again"] } else { &["Close"] };
                 let b = crate::ui::dialog_footer(ui, look, labels, true);
                 out.buttons = b.iter().map(|r| r.rect).collect();
@@ -117,7 +118,7 @@ impl ShareDialog {
                 out.copy_says = Some((words, ui.label(RichText::new(words).size(text::NOTE).color(look.dim)).rect));
             }
             if let Some(e) = &self.error {
-                ui.label(RichText::new(e).size(text::NOTE).color(look.danger));
+                ui.add(crate::ui::copyable(RichText::new(e).size(text::NOTE).color(look.danger)));
             }
             self.draw_bottom(ui, look, width, &mut out, &mut close);
         });
@@ -268,7 +269,7 @@ impl ShareDialog {
                 } else {
                     "Everyone who matches already has access".to_string()
                 };
-                ui.label(RichText::new(words).size(text::BODY).color(look.dim));
+                crate::ui::dim_sentence(ui, look, &words);
             } else if self.can_add() {
                 ui.label(
                     RichText::new(format!("Click or Enter adds the first as {}", self.kind.label(self.add_as))).size(text::NOTE).color(look.dim),
@@ -413,8 +414,9 @@ impl ShareDialog {
                 ui.add_space(space::S);
                 let add = ui.add_enabled(can, secondary_button(look, "Add"));
                 ui.add_enabled(false, chip(look, "No access", false));
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| draw_name(ui, look, named(p, same, &self.search), None));
-                (add.rect, add.clicked() || av.clicked() || hit.clicked())
+                // The name lies on top of the row and can be marked with a drag: a click on it still adds.
+                let name = ui.with_layout(Layout::left_to_right(Align::Center), |ui| draw_name(ui, look, named(p, same, &self.search), None)).inner;
+                (add.rect, add.clicked() || av.clicked() || name.clicked() || hit.clicked())
             })
             .inner
         });
@@ -533,7 +535,7 @@ impl ShareDialog {
         // What Save will do sits on its own line above the buttons, wrapped, never cut.
         if !summary.is_empty() {
             let warn = crate::ui::access::warn_colours(look).1;
-            ui.add(egui::Label::new(RichText::new(&summary).size(text::NOTE).color(warn)).wrap());
+            ui.add(crate::ui::copyable(RichText::new(&summary).size(text::NOTE).color(warn)).wrap());
             ui.add_space(space::S);
         }
         if stacked {
@@ -572,25 +574,27 @@ impl ShareDialog {
 
 /// The name in the room its row leaves, with its mark ("New", "Was Can view", "Will be removed": in
 /// the accent, or in the colour given) behind it, or under it when the window is too narrow for both.
-fn draw_name(ui: &mut Ui, look: &Look, who: PersonName<'_>, mark: Option<(String, Option<Color32>)>) {
+fn draw_name(ui: &mut Ui, look: &Look, who: PersonName<'_>, mark: Option<(String, Option<Color32>)>) -> egui::Response {
     let room = ui.available_width();
     let Some((words, ink)) = mark else {
-        person_name(ui, look, who, room);
-        return;
+        return person_name(ui, look, who, room);
     };
     let font = crate::ui::ui_font(ui.style(), text::NOTE);
     let chip_w = ui.painter().layout_no_wrap(words.clone(), font, look.text).size().x + 2.0 * ui.spacing().button_padding.x;
     let button = ink.map_or_else(|| chip(look, &words, true), |c| crate::ui::tone_chip(&words, c));
     let left = room - chip_w - ui.spacing().item_spacing.x;
     if left >= NAME_MIN {
-        person_name(ui, look, who, left);
+        let name = person_name(ui, look, who, left);
         ui.add_enabled(false, button);
+        name
     } else {
         let line = ui.fonts_mut(|f| f.row_height(&crate::ui::ui_font(ui.style(), text::BODY)));
         ui.allocate_ui_with_layout(vec2(room, line + 2.0 + CHIP_H), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            person_name(ui, look, who, room);
+            let name = person_name(ui, look, who, room);
             ui.add_enabled(false, button);
-        });
+            name
+        })
+        .inner
     }
 }
