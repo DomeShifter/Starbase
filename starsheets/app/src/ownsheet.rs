@@ -90,6 +90,11 @@ impl OwnSheet {
         app.session.active().filter(|d| d.uid == self.doc)?.wb.sheets.iter().find(|sh| sh.uid.get() == self.uid).map(|sh| &**sh)
     }
 
+    /// Its name, as `look` last found it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// For the ids of the box's widgets.
     pub fn id(&self) -> (u64, u64) {
         (self.doc, self.first)

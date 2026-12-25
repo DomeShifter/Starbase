@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use gridcraft_engine::Session;
+use gridcraft_engine::{KeptComments, Session};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::formula::adjust::Edit;
 use gridcraft_engine::model::{Cell, Comment, Sheet, Workbook};
@@ -363,6 +363,10 @@ pub fn server_allows(id: &str) -> bool {
 /// adding an undo step or a sync step here. This tab's own sheet, selection, locale and history
 /// come back afterwards.
 pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, params: &Json, locale: &InputLocale) -> Result<(), String> {
+    // Card 580: only a page from before `seen` sends none; what it saw can't be told.
+    if gridcraft_engine::COMMENT_DELETES.contains(&id) && params.get("seen").is_none() {
+        return Err(NOT_SEEN.into());
+    }
     // Card 529: never on another sheet instead.
     if s.active().is_some_and(|d| d.wb.sheet(sheet).is_none()) {
         return Err(NO_SHEET.into());
@@ -419,8 +423,20 @@ fn refusal(id: &str, e: &gridcraft_engine::EngineError) -> String {
     }
 }
 
-/// Applies any change to the session's active workbook.
+/// Applies any change to the session's active workbook. Another person's delete tells this one nothing.
 pub fn apply(s: &mut Session, change: &Change) -> Result<(), String> {
+    apply_own(s, change).map(drop)
+}
+
+/// The same, for a change made here: also the notes and comments it left (card 580).
+pub fn apply_own(s: &mut Session, change: &Change) -> Result<Option<KeptComments>, String> {
+    let waits = s.kept.take();
+    let done = put(s, change);
+    let kept = std::mem::replace(&mut s.kept, waits);
+    done.map(|()| kept)
+}
+
+fn put(s: &mut Session, change: &Change) -> Result<(), String> {
     match change {
         Change::Cmd { sheet, sel, id, params, locale, .. } => apply_cmd(s, *sheet, sel, id, params, locale),
         Change::State { patch } => {
@@ -940,6 +956,9 @@ pub const UNDO_AFTER_REFUSED: &str =
 /// Why a change on a sheet that was deleted meanwhile is refused.
 pub const NO_SHEET: &str = "The sheet you did this on was deleted, so it was undone here.";
 
+/// Why a delete of notes or comments is refused that doesn't say what the person saw there (card 580).
+pub const NOT_SEEN: &str = "This page is out of date, so nothing was deleted. Reload it and try again.";
+
 /// Whether this change is a person typing into one cell.
 pub fn is_typing(change: &Change) -> bool {
     matches!(change, Change::Cmd { id, .. } if id == "cell.set")
@@ -1144,7 +1163,7 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
     if known.is_some() && !pasted {
         return true;
     }
-    if comments_moved(was, now) {
+    if comments_moved(was, now, at) {
         return false;
     }
     let same = |a: Option<&Cell>, b: Option<&Cell>| {
@@ -1162,15 +1181,16 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
     now.cells.diff(&was.cells).into_iter().filter(beside).all(|c| same(was.cells.get(c), now.cells.get(c)))
 }
 
-/// Whether a note or comment of `was` stands further along its row or column in `now`.
-fn comments_moved(was: &Sheet, now: &Sheet) -> bool {
+/// Whether a note or comment of `was` stands further along its row or column in `now`; the one on
+/// `own`, anywhere else (cut and pasted).
+fn comments_moved(was: &Sheet, now: &Sheet, own: CellRef) -> bool {
     let has = |sh: &Sheet, at: &CellRef, c: &Comment| {
         // A thread by its id; a note has none.
         sh.comments.get(at).is_some_and(|o| o.id == c.id && (!c.id.is_empty() || (&o.author, &o.text) == (&c.author, &c.text)))
     };
     let mut gone = was.comments.iter().filter(|(at, c)| !has(now, at, c));
     let come: Vec<CellRef> = now.comments.iter().filter(|(at, c)| !has(was, at, c)).map(|(at, _)| *at).collect();
-    gone.any(|(at, c)| come.iter().any(|to| (to.row == at.row || to.col == at.col) && has(now, to, c)))
+    gone.any(|(at, c)| come.iter().any(|to| (*at == own || to.row == at.row || to.col == at.col) && has(now, to, c)))
 }
 
 /// Where the cell `at` of `sheet` is after `edits`; None: it was taken out.

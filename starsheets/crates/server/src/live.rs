@@ -1503,7 +1503,10 @@ impl Room {
     fn record(&mut self, client: &str, before: Arc<Workbook>, after: Arc<Workbook>, moves: Moves) {
         self.revision(client.to_string(), self.tab_key(client), Made::Edit, moves);
         let by = self.clients.get(client).map(|c| c.undo_as.clone()).unwrap_or_default();
-        self.history.push_back(Step { by, before, after, moves });
+        // A delete that left every note, for one: Undo is not for that.
+        if !Arc::ptr_eq(&before, &after) {
+            self.history.push_back(Step { by, before, after, moves });
+        }
         if self.history.len() > HISTORY {
             self.history.pop_front();
         }

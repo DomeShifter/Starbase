@@ -446,6 +446,39 @@ fn note_and_comment_delete_note_never_takes_unseen_words() {
     }
 }
 
+/// Told once the server has the delete: several at once by number; one out of sight or on another
+/// sheet by name; not one that is gone since.
+#[test]
+fn note_and_comment_what_a_delete_left_is_told() {
+    let d3 = |note| (CellRef::parse("D3").unwrap(), note);
+    let d4 = (CellRef::parse("D4").unwrap(), false);
+    let far = (CellRef::parse("D900").unwrap(), true);
+    for (sheet, cells, gone, want) in [
+        ("One", vec![d3(true)], 0, "Someone changed this note just now. Delete it again if you still want to."),
+        ("One", vec![d3(true)], 2, "1 note stayed, because someone changed it just now. Delete it again if you still want to."),
+        ("One", vec![d3(true), d4], 1, "2 notes and comments stayed, because someone changed them just now. Delete them again if you still want to."),
+        ("Two", vec![d3(true)], 0, "Someone changed the note on D3 of Two just now. Delete it again if you still want to."),
+        ("One", vec![far], 0, "Someone changed the note on D900 just now. Delete it again if you still want to."),
+        ("One", vec![(CellRef::parse("B8").unwrap(), true)], 0, ""),
+    ] {
+        let mut h = note_on_d3("Ben's words");
+        run(&mut h, "review.newComment", json!({"cell": "D4", "text": "x", "author": "Ben"}));
+        run(&mut h, "review.newNote", json!({"cell": "D900", "text": "far"}));
+        cell(&mut h, "A9");
+        assert!(h.query_all_by_label_contains("Ben's words").next().is_none(), "control: no card shows");
+        let a = h.state_mut();
+        let kept = vec![gridcraft_engine::KeptComments { sheet: sheet.into(), cells: cells.clone(), gone }];
+        a.notes.arrived(&mut a.app, None, None, &starsheets_sync::queue::Heard { kept, ..Default::default() });
+        h.run_steps(4);
+        assert_eq!(said(&h), want);
+        let opens = sheet == "One" && cells[0] == d3(true);
+        assert_eq!(h.query_all_by_label_contains("Ben's words").next().is_some(), opens, "{want}: the card");
+        cell(&mut h, "A12");
+        assert!(h.query_all_by_label_contains("Ben's words").next().is_none(), "a press elsewhere closes it");
+        two_is_untouched(&h);
+    }
+}
+
 /// The note's own box, emptied, while somebody commented on the note.
 #[test]
 fn note_and_comment_an_emptied_note_with_a_new_comment() {

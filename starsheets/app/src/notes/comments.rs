@@ -199,8 +199,8 @@ impl Comments {
         self.shown().is_some()
     }
 
-    /// `moving`: the file is being moved, so writing waits.
-    pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui, moving: bool) {
+    /// `moving`: the file is being moved, so writing waits. `look`: a cell whose card shows by itself.
+    pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui, moving: bool, look: Option<CellRef>) {
         self.settle(app, ui.ctx(), moving);
         let Some(here) = OwnSheet::in_front(app) else { return };
         let Some(d) = app.session.active() else { return };
@@ -235,7 +235,7 @@ impl Comments {
         if crate::input::modal_showing(ui.ctx()) {
             return;
         }
-        let Some(cell) = drafting.or(menu).or(over_card).or(hovered).or(selected) else { return };
+        let Some(cell) = drafting.or(menu).or(over_card).or(look.filter(&has)).or(hovered).or(selected) else { return };
         let own = At { sheet: here, cell };
         let first = shown.map_or(cell, |i| self.drafts[i].first);
         let from_selection = drafting.is_none() && cell == d.selection.active;
@@ -444,7 +444,8 @@ fn command(a: ThreadAction, cell: CellRef, c: &Comment, menu: Option<&(String, S
             "review.resolveComment"
         }
         ThreadAction::Delete(_) => {
-            p["seen"] = json!(menu.filter(|(id, _)| *id == c.id).map_or_else(|| threads_mark([c]), |(_, seen)| seen.clone()));
+            let seen = menu.filter(|(id, _)| *id == c.id).map_or_else(|| threads_mark([c]), |(_, seen)| seen.clone());
+            p["seen"] = json!({ c.id.as_str(): seen });
             "review.deleteComment"
         }
         ThreadAction::Edit(_) => return None,
