@@ -259,6 +259,37 @@ fn note_and_comment_an_open_box_goes_with_its_cell() {
     }
 }
 
+/// Back after a break the whole file comes, without what was done meanwhile. On a sheet with only
+/// notes these tell that the rows moved; a note that came, went or changed tells nothing.
+#[test]
+fn note_and_comment_an_open_box_after_a_break() {
+    for (id, p, moved) in [
+        ("home.insertRows", json!({"rows": "1:1"}), true),
+        ("home.deleteColumns", json!({"cols": "B:B"}), true),
+        ("review.newNote", json!({"cell": "D7", "text": "another"}), false),
+        ("review.newNote", json!({"cell": "F9", "text": "changed"}), false),
+        ("review.deleteComment", json!({"cell": "F9"}), false),
+    ] {
+        for request in [REQUEST, COMMENT_REQUEST] {
+            let mut h = app();
+            run(&mut h, "review.newNote", json!({"cell": "F9", "text": "the neighbour's"}));
+            ask(&mut h, request);
+            typing(&mut h, "mine");
+            let shown = h.state().app.session.active().unwrap().wb.clone();
+            run(&mut h, id, p.clone());
+            let a = h.state_mut();
+            a.notes.arrived(&a.app, Some(&shown), None, &Default::default());
+            h.run_steps(4);
+            if moved {
+                says(&h, &["changed the rows or columns", "mine"]);
+                assert_eq!(text(&h, "One", "D3"), None, "{id}");
+            } else {
+                assert!(h.query_by_label("Not entered").is_none(), "{id}");
+            }
+        }
+    }
+}
+
 /// Typing in a cell elsewhere moves nothing.
 #[test]
 fn note_and_comment_an_open_box_stays_when_nothing_moved() {

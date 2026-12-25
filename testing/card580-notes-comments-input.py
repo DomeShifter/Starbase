@@ -229,7 +229,7 @@ def main():
         note_box(pb, "B6", "no connection"); n = pb.evaluate("window.__welcomes"); pb.evaluate("window.__down = true; window.__live.close()")
         run(pa, "home.insertRows", rows="5:5"); time.sleep(2); pb.evaluate("window.__down = false")
         if not wait(lambda: pb.evaluate("window.__welcomes") > n, 90): invalid("Ben did not come back")
-        time.sleep(1.5); box = state(pb).get("message") or {}
+        box = wait(lambda: state(pb).get("message"), 6) or {}
         if "no connection" in box.get("text", ""): check(True, f"{b} 9: moved while away: his words are on screen", box); key(pb, "Enter")
         else: away(pb); same("9 moved while away", "B7", ["note", "no connection"])
         run(pa, "home.deleteRows", rows="5:5"); time.sleep(1.5)
@@ -240,7 +240,7 @@ def main():
         asked = []
         p2.on("dialog", lambda d: (asked.append(d.type), d.dismiss()))
         note_box(p2, "F3", "typed in an old page"); p2.evaluate("window.__old = true; window.__live.close()")
-        check(wait(lambda: "beforeunload" in asked, 30), f"{b} 10: an old page is told to load again; the browser asks first", asked)
+        check(wait(lambda: p2.wait_for_timeout(200) or "beforeunload" in asked, 30), f"{b} 10: an old page is told to load again; the browser asks first", asked)
         check(state(p2).get("fileId") == fid, f"{b} 10: it stays when the person says so"); shot(p2, "10-old"); time.sleep(8)
         check(words(pa, "F3") is None, f"{b} 10: nothing of it came in by itself", words(pa, "F3")); away(p2)
         check((words(p2, "F3") or ["", ""])[1] == "typed in an old page", f"{b} 10: what was typed is still in that page", words(p2, "F3"))

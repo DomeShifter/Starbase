@@ -12,7 +12,7 @@ use std::sync::Arc;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::formula::adjust::Edit;
-use gridcraft_engine::model::{Cell, Sheet, Workbook};
+use gridcraft_engine::model::{Cell, Comment, Sheet, Workbook};
 use gridcraft_engine::selection::Selection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -1130,7 +1130,8 @@ pub fn draft_stays(shown: Option<&gridcraft_engine::model::Cell>, now: Option<&g
 /// from the server. `was` and `now`: its sheet before and after; `edits`: `Heard::edits`; `change`:
 /// what arrived, None for the whole file again. The rows and columns it put in or took out tell.
 /// Without any, the rest of its row and column must hold the same as before, unless the change is
-/// known to leave every cell where it is. Whole rows that are the same can't be told apart.
+/// known to leave every cell where it is, and with the whole file its notes and comments must be where
+/// they were (card 580). Whole rows that are the same can't be told apart.
 pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&Change>, edits: &[(String, Edit)]) -> bool {
     if now.merge_at(at).is_some_and(|m| m.start != at) {
         return false; // hidden under a merge
@@ -1142,6 +1143,9 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
     let pasted = matches!(known, Some(Change::State { .. }));
     if known.is_some() && !pasted {
         return true;
+    }
+    if change.is_none() && comments_moved(was, now) {
+        return false;
     }
     let same = |a: Option<&Cell>, b: Option<&Cell>| {
         let filled = |c: Option<&Cell>| c.is_some_and(Cell::has_content);
@@ -1156,6 +1160,17 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
     };
     let beside = |c: &CellRef| *c != at && (c.row == at.row || c.col == at.col);
     now.cells.diff(&was.cells).into_iter().filter(beside).all(|c| same(was.cells.get(c), now.cells.get(c)))
+}
+
+/// Whether a note or comment of `was` stands further along its row or column in `now`.
+fn comments_moved(was: &Sheet, now: &Sheet) -> bool {
+    let has = |sh: &Sheet, at: &CellRef, c: &Comment| {
+        // A thread by its id; a note has none.
+        sh.comments.get(at).is_some_and(|o| o.id == c.id && (!c.id.is_empty() || (&o.author, &o.text) == (&c.author, &c.text)))
+    };
+    let mut gone = was.comments.iter().filter(|(at, c)| !has(now, at, c));
+    let come: Vec<CellRef> = now.comments.iter().filter(|(at, c)| !has(was, at, c)).map(|(at, _)| *at).collect();
+    gone.any(|(at, c)| come.iter().any(|to| (to.row == at.row || to.col == at.col) && has(now, to, c)))
 }
 
 /// Where the cell `at` of `sheet` is after `edits`; None: it was taken out.
