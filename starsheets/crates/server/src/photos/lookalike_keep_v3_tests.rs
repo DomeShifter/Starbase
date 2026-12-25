@@ -193,9 +193,10 @@ async fn v3_moment_photo_only_when_chosen() {
 /// the owner) bins only his own files and can't name ada's.
 #[tokio::test]
 async fn v3_keep_second_user() {
-    let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("ben/T/e.jpg", (40, 30))];
+    let f =
+        [("ben/starbase-mounts/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("ben/starbase-mounts/T/e.jpg", (40, 30))];
     let (app, th) = app_with("lk-v3-ben", &["ada", "ben"], &f).await;
-    let names = ["ben/T/a.jpg", "ada/M/b.jpg", "ada/M/c.jpg", "ben/T/e.jpg"];
+    let names = ["ben/starbase-mounts/T/a.jpg", "ada/M/b.jpg", "ada/M/c.jpg", "ben/starbase-mounts/T/e.jpg"];
     let mut all = Vec::new();
     for (i, x) in names.iter().enumerate() {
         for y in &names[i + 1..] {
@@ -207,23 +208,23 @@ async fn v3_keep_second_user() {
     let id = |p: &str| ids[p].clone();
     // Ben bins e and names ada's b: refused, nothing binned.
     let (bg, _) = group(&app, "ben", "a.jpg").await;
-    let r = keep(&app, "ben", body(&bg, &[&id("ben/T/e.jpg"), &id("ada/M/b.jpg")], &[])).await;
+    let r = keep(&app, "ben", body(&bg, &[&id("ben/starbase-mounts/T/e.jpg"), &id("ada/M/b.jpg")], &[])).await;
     assert_eq!(r.status, 409, "{}", r.json);
-    assert!(there(&app, "ben/T/e.jpg") && there(&app, "ada/M/b.jpg"));
+    assert!(there(&app, "ben/starbase-mounts/T/e.jpg") && there(&app, "ada/M/b.jpg"));
     // ada: binning both of hers leaves only Ben's: refused.
     let (g, _) = group(&app, "ada", "b.jpg").await;
     let r = keep(&app, "ada", body(&g, &[&id("ada/M/b.jpg"), &id("ada/M/c.jpg")], &[&id("ada/M/b.jpg")])).await;
     assert_eq!(r.status, 409, "{}", r.json);
     assert!(there(&app, "ada/M/b.jpg") && there(&app, "ada/M/c.jpg"));
     // ada ticks Ben's a and her c: only c goes, Ben's stays.
-    let r = keep(&app, "ada", body(&g, &[&id("ben/T/a.jpg"), &id("ada/M/c.jpg")], &[&id("ben/T/a.jpg")])).await;
+    let r = keep(&app, "ada", body(&g, &[&id("ben/starbase-mounts/T/a.jpg"), &id("ada/M/c.jpg")], &[&id("ben/starbase-mounts/T/a.jpg")])).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![id("ada/M/c.jpg")]), "{}", r.json);
-    assert!(there(&app, "ben/T/a.jpg") && there(&app, "ben/T/e.jpg"), "Ben's files untouched");
+    assert!(there(&app, "ben/starbase-mounts/T/a.jpg") && there(&app, "ben/starbase-mounts/T/e.jpg"), "Ben's files untouched");
     // Ben bins his e (his a stays).
     let (bg, _) = group(&app, "ben", "a.jpg").await;
-    let r = keep(&app, "ben", body(&bg, &[&id("ben/T/e.jpg")], &[])).await;
-    assert_eq!((r.status, binned(&r.json)), (200, vec![id("ben/T/e.jpg")]), "{}", r.json);
-    assert!(there(&app, "ada/M/b.jpg") && there(&app, "ben/T/a.jpg"));
+    let r = keep(&app, "ben", body(&bg, &[&id("ben/starbase-mounts/T/e.jpg")], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("ben/starbase-mounts/T/e.jpg")]), "{}", r.json);
+    assert!(there(&app, "ada/M/b.jpg") && there(&app, "ben/starbase-mounts/T/a.jpg"));
     let _ = get(&app, "/api/photos/lookalikes", Some("ben"), &[]).await;
 }
 

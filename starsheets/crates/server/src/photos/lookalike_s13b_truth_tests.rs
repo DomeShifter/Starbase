@@ -206,8 +206,8 @@ fn scenes() -> Vec<Scene> {
             // a is hers. Row 12: Ben's copy's date shows in row 10 (she sees it in All photos).
             row: 14,
             what: "identical pair, b dated but Ben's",
-            files: vec![("T/a.jpg", s1.clone(), None), ("ben/T/b.jpg", s0.clone(), Some(D2013))],
-            pairs: vec![("T/a.jpg", "ben/T/b.jpg", "saved")],
+            files: vec![("T/a.jpg", s1.clone(), None), ("ben/starbase-mounts/T/b.jpg", s0.clone(), Some(D2013))],
+            pairs: vec![("T/a.jpg", "ben/starbase-mounts/T/b.jpg", "saved")],
             best: "a.jpg",
             cols: vec![("a.jpg", "kept", "keep", "best"), ("b.jpg", "lost.not_yours", "hard", "better")],
             may_fill: true,
