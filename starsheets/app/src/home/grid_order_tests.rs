@@ -970,6 +970,8 @@ fn kittest_card539_photos_note_does_not_cover_the_job_bar() {
 fn kittest_card539_photos_ctrl_z_after_a_change_whose_answer_is_lost_says_so() {
     for what in ["turn", "add", "remove"] {
         let mut t = grid(Tab::Favourites);
+        // The error on the page has a sign the tests' own fonts lack.
+        super::driver::real_fonts(&t.d.h.ctx);
         t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
         t.d.server.on_fn(Method::Post, "api/photos/*", |_| Reply::Fail("connection lost".into()));
         t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()]));
