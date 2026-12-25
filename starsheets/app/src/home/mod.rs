@@ -2462,7 +2462,8 @@ impl Home {
                 }
                 Reply::Error(e) => self.take_error(e),
                 Reply::Refused(e) => {
-                    self.take_error(e);
+                    // Not `take_error`: the list is well, also while it is being read again.
+                    self.error = Some(e);
                     self.refresh(ctx);
                 }
             }

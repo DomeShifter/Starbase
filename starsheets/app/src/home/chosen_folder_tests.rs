@@ -328,7 +328,11 @@ fn kittest_card535_a_refused_copy_reads_the_list_again() {
         let (it, ctx) = (item(&d, TRIP), d.h.ctx.clone());
         d.home_mut().set_clipboard(&ctx, vec![it; n], false);
         let before = s.sent(Method::Get, "api/files").len();
-        s.on(Method::Get, "api/files", list(THEN));
+        // With no file in it a list being read looks like one that failed: the words must still come.
+        let mut then = list(THEN);
+        then["files"] = json!([]);
+        d.home_mut().files.clear();
+        s.on(Method::Get, "api/files", then);
         if photos {
             d.home_mut().photo_paste_from = d.home().clipboard.clone();
             d.home_mut().photo_paste_own(&ctx, "ada/Other".into(), "mine");
@@ -340,6 +344,7 @@ fn kittest_card535_a_refused_copy_reads_the_list_again() {
         let reads = s.sent(Method::Get, "api/files").len() - before;
         assert!((1..=2).contains(&reads), "photos {photos}, {n} refused: {reads} reads of the list");
         assert!(d.home().folder("ada/Mine").is_some(), "photos {photos}: the page shows what is there now");
+        assert!(d.home().load_failed.is_none(), "photos {photos}, {n} refused: the list itself is well");
         assert!(said(&d).contains("\u{201c}Trip\u{201d}"), "photos {photos}: and why nothing was copied: {:?}", said(&d));
     }
     let (s, mut d) = drive(FIRST);
