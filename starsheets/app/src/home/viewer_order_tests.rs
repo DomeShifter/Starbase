@@ -83,7 +83,8 @@ impl T {
         for k in keys {
             self.send(press(*k, false));
             if !one_frame {
-                self.h.step();
+                // The page draws once more by itself before a quick finger is there again (card 570).
+                self.h.run_steps(2);
             }
         }
         self.h.run_steps(3);
@@ -247,7 +248,9 @@ fn card561_a_slow_click_counts_for_the_picture_it_began_on() {
     t.h.step();
     assert_eq!(t.asked(), ["bin p1"], "the slideshow was due");
     t.h.run_steps(3);
-    assert_eq!(t.open().as_deref(), Some("p3"), "the slideshow goes on");
+    assert_eq!(t.open().as_deref(), Some("p2"), "card 570: the next one stays, not one drawn frame of it");
+    t.h.run_steps(70);
+    assert_eq!(t.open().as_deref(), Some("p3"), "the slideshow goes on after its 3 seconds");
 
     type Change = fn(&mut T);
     let changes: [(&str, Change, &[&str]); 4] = [
@@ -480,8 +483,246 @@ fn card561_the_open_picture_left_the_list() {
         }
         t.h.step();
         assert_eq!(t.asked(), Vec::<String>::new(), "click: {click}");
+        t.h.step();
         // The next one is shown, and from now on the keys are for it.
         t.keys(&[Key::Delete], true);
         assert_eq!(t.asked(), ["bin p2"], "click: {click}");
     }
+}
+
+// ------------------------------------------------------------ card 570: a slow page
+
+/// What comes in the frame after another picture took the open one's place was pressed while that frame's picture was
+/// still being drawn: it is for none. One drawn frame later it counts.
+#[test]
+fn card570_a_key_waits_until_the_next_picture_was_on_the_screen() {
+    type Leave = fn(&mut T);
+    // How p1 leaves, and how many drawn frames later the first key counts.
+    let ways: [(&str, Leave, usize); 4] = [
+        ("Delete", |t| t.send(press(Key::Delete, false)), 2),
+        ("binned elsewhere", |t| drop(t.pm().pics.remove(1)), 2),
+        ("the Bin button", |t| t.click(t.target("viewer:bin")), 3),
+        (
+            "the slideshow",
+            |t| {
+                let v = t.pm().viewer.as_mut().expect("open");
+                (v.playing, v.show, v.every, v.next_at) = (true, true, 100.0, 0.0);
+            },
+            2,
+        ),
+    ];
+    for (what, leave, counts) in ways {
+        for frames in 1..=3 {
+            for by in ["Delete", "F", "R", "E", "click"] {
+                let mut t = viewer(5, 1);
+                let bin = t.target("viewer:bin");
+                t.hover(bin);
+                leave(&mut t);
+                t.h.run_steps(frames);
+                let before = t.asked();
+                match by {
+                    "Delete" => t.send(press(Key::Delete, false)),
+                    "F" => t.send(press(Key::F, false)),
+                    "R" => t.send(press(Key::R, false)),
+                    "E" => t.send(press(Key::E, false)),
+                    _ => t.click(bin),
+                }
+                t.h.run_steps(4);
+                let edits = t.pm().editor.is_some();
+                let more = t.asked()[before.len()..].join(", ") + if edits { "edit" } else { "" };
+                let want = match by {
+                    _ if frames < counts => "",
+                    "F" => "star p2",
+                    "R" => "turn p2",
+                    "E" => "edit",
+                    _ => "bin p2",
+                };
+                assert_eq!(more, want, "p1 left by {what}; {by} {frames} frames later");
+            }
+        }
+    }
+}
+
+/// The page draws again by itself, so the next deliberate key finds the picture seen.
+#[test]
+fn card570_the_page_draws_once_more_by_itself() {
+    let mut t = viewer(5, 1);
+    t.h.run_steps(10);
+    assert!(!t.h.ctx.has_requested_repaint(), "the page was quiet");
+    t.send(press(Key::Delete, false));
+    t.h.step();
+    assert!(t.h.ctx.has_requested_repaint(), "another frame is asked for");
+}
+
+/// Quick but deliberate: every key counts.
+#[test]
+fn card570_quick_fingers_lose_nothing() {
+    let mut t = viewer(6, 1);
+    t.keys(&[Key::Delete, Key::Delete, Key::Delete], false);
+    assert_eq!((t.asked().join(", ").as_str(), t.open().as_deref()), ("bin p1, bin p2, bin p3", Some("p4")));
+    // The arrow held down, then Delete at once: the picture the arrow reached.
+    for wait in [false, true] {
+        let mut t = viewer(9, 1);
+        let [down, up] = press(Key::ArrowRight, false);
+        for _ in 0..4 {
+            t.send([down.clone()]);
+            t.h.step();
+        }
+        t.send([up]);
+        if wait {
+            t.h.step();
+        }
+        t.keys(&[Key::Delete], true);
+        assert_eq!(t.asked(), ["bin p5"], "a frame between: {wait}");
+    }
+    // An arrow after a Delete asks for a picture: the next key is for it, at once.
+    let mut t = viewer(5, 1);
+    for k in [Key::Delete, Key::ArrowRight, Key::F] {
+        t.send(press(k, false));
+        t.h.step();
+    }
+    t.h.run_steps(3);
+    assert_eq!(t.asked(), ["bin p1", "star p3"]);
+}
+
+/// A slideshow of one picture comes round to the same one: it was on the screen all the time.
+#[test]
+fn card570_a_slideshow_of_one_picture_stays_awake() {
+    let mut t = viewer(1, 0);
+    let v = t.pm().viewer.as_mut().expect("open");
+    (v.playing, v.show, v.every, v.next_at) = (true, true, 100.0, 0.0);
+    t.h.step();
+    t.keys(&[Key::F], true);
+    assert_eq!(t.asked(), ["star p0"]);
+}
+
+/// A copy saved in the editor comes on the screen when the list is read again. A key or a click of that moment was for
+/// the picture shown until then.
+#[test]
+fn card570_the_editors_copy_takes_no_key_or_click_of_the_moment_it_comes() {
+    fn listed(t: &mut T) {
+        t.pm().open_when_listed = Some("copy".into());
+        t.pm().pics.insert(2, pic("copy"));
+        t.pm().show_listed_copy();
+    }
+    for frames in 0..=2 {
+        for click in [false, true] {
+            let mut t = viewer(5, 1);
+            let bin = t.target("viewer:bin");
+            t.hover(bin);
+            listed(&mut t);
+            t.h.run_steps(frames);
+            if click {
+                t.click(bin);
+            } else {
+                t.send(press(Key::Delete, false));
+            }
+            t.h.run_steps(4);
+            let want: &[&str] = if frames < 2 { &[] } else { &["bin copy"] };
+            assert_eq!(t.asked(), want, "{frames} frames after the list, click: {click}");
+        }
+    }
+    // The mouse button was down already.
+    let mut t = viewer(5, 1);
+    let bin = t.target("viewer:bin");
+    t.hover(bin);
+    t.button(bin, true);
+    t.h.run_steps(2);
+    listed(&mut t);
+    t.h.run_steps(3);
+    t.button(bin, false);
+    t.h.run_steps(3);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec![], Some("copy")), "held on the Bin button");
+    t.click(bin);
+    t.h.run_steps(3);
+    assert_eq!(t.asked(), ["bin copy"], "the next click counts");
+}
+
+/// Space waits a frame for a film's player: a click behind it in the same frame is still for no unseen picture.
+#[test]
+fn card570_space_waiting_for_a_film_and_a_click() {
+    let run = |keys: &[Key]| {
+        let mut t = viewer(6, 1);
+        t.pm().pics[2].media = "video/mp4".into();
+        let bin = t.target("viewer:bin");
+        t.hover(bin);
+        for k in keys {
+            t.send(press(*k, false));
+        }
+        t.click(bin);
+        t.h.run_steps(4);
+        t.asked()
+    };
+    assert_eq!(run(&[Key::Delete, Key::Space]), ["bin p1"], "the film took p1's place");
+    assert_eq!(run(&[Key::ArrowRight, Key::Space]), ["bin p2"], "the film was asked for");
+    assert_eq!(run(&[Key::ArrowRight, Key::Space, Key::ArrowRight]), Vec::<String>::new(), "the click came after an arrow that still waits");
+}
+
+/// E and then the Bin button in one frame: the picture opens in the editor and stays.
+#[test]
+fn card570_a_click_behind_edit_is_not_for_the_picture() {
+    let mut t = viewer(5, 1);
+    let bin = t.target("viewer:bin");
+    t.hover(bin);
+    t.send(press(Key::E, false));
+    t.click(bin);
+    t.h.run_steps(3);
+    assert_eq!(t.asked(), Vec::<String>::new());
+    assert_eq!(t.pm().editor.as_ref().map(|e| e.id.clone()).as_deref(), Some("p1"));
+}
+
+/// Delete and Undo: the viewer goes back to the picture that came back, unless something else was done meanwhile.
+#[test]
+fn card570_undo_shows_the_picture_that_came_back() {
+    let undo = || [true, false].map(|pressed| egui::Event::Key { key: Key::Z, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
+    // What is done between Ctrl+Z and the list with p1 in it, and the picture open then.
+    for (then, open) in [(None, "p1"), (Some(Key::ArrowRight), "p3"), (Some(Key::F), "p2"), (Some(Key::End), "p4")] {
+        let mut t = viewer(5, 1);
+        t.keys(&[Key::Delete], true);
+        t.send(undo());
+        t.h.run_steps(2);
+        t.keys(then.as_slice(), true);
+        t.pm().pics.insert(1, pic("p1"));
+        // A key of that moment was for p2, which is no longer shown.
+        t.send(press(Key::R, false));
+        t.h.run_steps(3);
+        assert_eq!(t.open().as_deref(), Some(open), "{then:?} after Ctrl+Z");
+        if then.is_none() {
+            assert!(!t.asked().iter().any(|a| a.starts_with("turn")), "{:?}", t.asked());
+            t.keys(&[Key::R], true);
+            assert_eq!(t.asked().last().map(String::as_str), Some("turn p1"));
+        }
+    }
+    // Two taken, two put back, together or one by one: the one put back last.
+    for together in [false, true] {
+        let mut t = viewer(5, 1);
+        t.keys(&[Key::Delete, Key::Delete], false);
+        t.send(undo().into_iter().chain(undo()));
+        t.h.run_steps(2);
+        t.pm().pics.insert(1, pic("p2"));
+        if !together {
+            t.h.run_steps(3);
+            assert_eq!(t.open().as_deref(), Some("p2"));
+        }
+        t.pm().pics.insert(1, pic("p1"));
+        t.h.run_steps(3);
+        assert_eq!(t.open().as_deref(), Some("p1"), "together: {together}");
+    }
+    // Without Undo a list that still has p1 in it (read before the Bin was done) moves nothing.
+    let mut t = viewer(5, 1);
+    t.keys(&[Key::Delete], true);
+    t.pm().pics.insert(1, pic("p1"));
+    t.h.run_steps(3);
+    assert_eq!(t.open().as_deref(), Some("p2"));
+    // Words being typed in Info stay with their picture.
+    let mut t = viewer(5, 1);
+    t.pm().viewer.as_mut().expect("open").info = true;
+    t.keys(&[Key::Delete], true);
+    t.send(undo());
+    t.h.run_steps(2);
+    t.pm().info_edit = Some(("title".into(), "Grandma".into()));
+    t.pm().pics.insert(1, pic("p1"));
+    t.h.run_steps(3);
+    assert_eq!(t.open().as_deref(), Some("p2"), "typing in Info");
+    assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.as_str()), Some("Grandma"));
 }

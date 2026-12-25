@@ -1010,3 +1010,32 @@ fn kittest_card539_photos_ctrl_z_after_adding_to_an_album_whose_answer_is_lost_s
 fn kittest_card539_photos_ctrl_z_after_taking_out_of_an_album_whose_answer_is_lost_says_so() {
     answer_lost("remove");
 }
+
+/// Card 570: Delete in an opened picture and Undo, by the key or by the button on the note, over the real requests: the
+/// picture that came back is open again.
+#[test]
+fn kittest_card570_undo_in_the_viewer_opens_the_picture_that_came_back() {
+    for by_button in [false, true] {
+        for tab in [Tab::Favourites, Tab::Photos] {
+            alone(move || {
+                let mut t = grid(tab);
+                t.d.home_mut().photos.viewer = Some(super::viewer::Viewer::new(1, 4));
+                t.d.frames(4);
+                let (was, what) = (t.open().expect("open"), format!("the button: {by_button}"));
+                t.press(&[DEL], true);
+                assert_eq!(t.asked(), [format!("bin {was}")], "{what}");
+                assert!(t.open().is_some_and(|o| o != was), "{what}: the next one is open");
+                if by_button {
+                    let at = house::targets(&t.d.h.ctx)["message:undo"].clone();
+                    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+                    t.send_together([true, false].map(|down| button(at, PointerButton::Primary, down)).to_vec());
+                } else {
+                    t.press(&[CTRL_Z], true);
+                }
+                t.rest();
+                assert_eq!(t.asked().last(), Some(&format!("back {was}")), "{what}");
+                assert_eq!(t.open(), Some(was), "{what}");
+            });
+        }
+    }
+}
