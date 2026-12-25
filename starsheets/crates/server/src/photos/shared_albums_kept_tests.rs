@@ -128,7 +128,8 @@ async fn a_name_with_left_overs_of_a_removed_account_is_refused() {
             assert!(r.json["error"].as_str().unwrap().contains(named), "which file: {}", r.json);
         }
         assert!(auth::add_hashed(s, "eve", "Eve", String::new()).is_err(), "{named}: the last check, not only the first");
-        let sso = auth::add_linked(s, "eve", "Eve", "iss", named, false);
+        // A sign-in of its own each time: one already linked is refused for that alone.
+        let sso = auth::add_linked(s, "eve", "Eve", "iss", &format!("{named} {holds}"), false);
         assert!(sso.is_err() || sso.unwrap().username != "eve", "{named}: single sign-on");
         std::fs::remove_file(&file).unwrap();
     }

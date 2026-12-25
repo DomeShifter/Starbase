@@ -110,28 +110,33 @@ fn kittest_only_its_own_request_ends_an_album_share_windows_save() {
 }
 
 /// The window was closed while it saved and opened again: the first save's answer, good or bad,
-/// is not the second window's.
+/// is not the second window's. One home screen a test (see page_keys_tests.rs `start`).
+fn late_answer(code: u16, body: Value) -> Driver {
+    let (s, mut d) = world();
+    s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Hold);
+    d.home_mut().photos.alb.share.dialog.as_mut().unwrap().link = None;
+    d.frames(2);
+    d.click("Save");
+    d.frames(4);
+    let ctx = d.h.ctx.clone();
+    let c = Card { id: "t1".into(), name: "Trip".into(), owner: "ann".into(), ..Card::default() };
+    let (store, inbox) = (d.home().store.clone(), d.home().photos.library_inbox.clone());
+    d.home_mut().photos.alb.share.close();
+    d.home_mut().photos.alb.share.open(&ctx, &store, &inbox, &c);
+    d.frames(6);
+    assert_eq!(s.answer_held("api/photos/albums/ann/t1/members", |_| Reply::Json(code, body.clone())), 1);
+    d.frames(6);
+    assert_eq!((&state(&d)["open"], &state(&d)["error"]), (&json!(true), &Value::Null), "{code}");
+    d
+}
+
 #[test]
-fn kittest_an_album_share_windows_late_answer_stays_out_of_the_next_window() {
-    for (code, body) in [(200, json!({})), (500, json!({"error": "couldn't save the album"}))] {
-        let (s, mut d) = world();
-        crate::home::driver::real_fonts(&d.h.ctx); // the page's own error line has a warning sign
-        s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Hold);
-        d.home_mut().photos.alb.share.dialog.as_mut().unwrap().link = None;
-        d.frames(2);
-        d.click("Save");
-        d.frames(4);
-        let ctx = d.h.ctx.clone();
-        let c = Card { id: "t1".into(), name: "Trip".into(), owner: "ann".into(), ..Card::default() };
-        let (store, inbox) = (d.home().store.clone(), d.home().photos.library_inbox.clone());
-        d.home_mut().photos.alb.share.close();
-        d.home_mut().photos.alb.share.open(&ctx, &store, &inbox, &c);
-        d.frames(6);
-        assert_eq!(s.answer_held("api/photos/albums/ann/t1/members", |_| Reply::Json(code, body.clone())), 1);
-        d.frames(6);
-        assert_eq!((&state(&d)["open"], &state(&d)["error"]), (&json!(true), &Value::Null), "{code}");
-        if code != 200 {
-            assert_eq!(d.home().photos.error.as_deref(), Some("couldn't save the album"), "it is still said, on the page");
-        }
-    }
+fn kittest_an_album_share_windows_late_save_stays_out_of_the_next_window() {
+    late_answer(200, json!({}));
+}
+
+#[test]
+fn kittest_an_album_share_windows_late_failure_stays_out_of_the_next_window() {
+    let d = late_answer(500, json!({"error": "couldn't save the album"}));
+    assert_eq!(d.home().photos.error.as_deref(), Some("couldn't save the album"), "it is still said, on the page");
 }
