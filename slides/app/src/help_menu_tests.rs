@@ -190,16 +190,48 @@ fn it_opens_from_the_menu_search_and_while_the_file_loads() {
     assert!(open(&h) && !searching(&h));
 }
 
-/// Rows whose key can't be judged here, and why. The browser script presses these.
-const ELSEWHERE: &[(&str, &str)] = &[];
+/// Rows whose key can't be judged here, and why. The browser script presses full screen.
+const ELSEWHERE: &[(&str, &str)] = &[("View › Full screen (F11)", "the browser's own window")];
 
-/// All that a key may change: the slides, what is selected, the view and the open windows.
+/// All that a key may change: the slides, what is selected, the view, the open windows and what was copied.
 fn seen(h: &mut Deck) -> String {
     let format = h.state_mut().0.app.session.execute("format.state", &json!({})).unwrap_or_default();
     let app = &h.state().0.app;
-    let view = (serde_json::to_value(app.ui.view).unwrap_or_default(), app.ui.notes, app.show.is_some(), app.ui.zoom);
+    let copied = app.session.clipboard.shapes.len();
+    let view = (serde_json::to_value(app.ui.view).unwrap_or_default(), app.ui.notes, app.show.is_some(), app.ui.zoom, app.backstage_open());
     let dialog = app.dialog.as_ref().map(|d| d.id.clone());
-    format!("{}{format}{view:?}{dialog:?}{}{}", slides(h), open(h), searching(h))
+    format!("{}{format}{view:?}{dialog:?}{copied}{}{}", slides(h), open(h), searching(h))
+}
+
+/// `ready`, with words in two shapes on the slide, and picked what the row is for.
+fn ready_for(row: &str) -> Deck {
+    let mut h = ready();
+    let app = &mut h.state_mut().0.app;
+    app.run("text.set", json!({"text": "Some words"})).unwrap();
+    app.run("shape.insert", json!({"preset": "rect", "rect": [80, 60, 120, 80]})).unwrap();
+    app.run("text.set", json!({"text": "More words"})).unwrap();
+    let ids: Vec<_> = {
+        let d = app.session.active().unwrap();
+        d.doc.slides[d.selection.slide].shapes.iter().map(|s| s.id.0).collect()
+    };
+    let (back, front) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+    let row = row.rsplit(" › ").next().unwrap();
+    let picked = match row {
+        "Bring to front" | "Bring forward" => json!([back]),
+        "Send to back" | "Send backward" => json!([front]),
+        _ => json!([back, front]),
+    };
+    app.run("edit.select", json!({"ids": picked})).unwrap();
+    match row {
+        "Ungroup" => app.run("arrange.group", json!({})).map(drop),
+        "Clear formatting" => app.run("format.bold", json!({"on": true})).map(drop),
+        // Everything but this stands on the left already.
+        "Left" => app.run("format.alignRight", json!({})).map(drop),
+        _ => Ok(()),
+    }
+    .unwrap();
+    steps(&mut h, 3);
+    h
 }
 
 #[test]
@@ -208,12 +240,17 @@ fn every_key_in_the_list_does_something() {
     for group in crate::shell::shortcut_groups() {
         for row in group.rows {
             let keys = row.keys.join("+");
-            let mut h = ready();
+            let mut h = ready_for(&row.name);
             // Something to undo and to redo, to paste, and a slide to go to on both sides.
             match keys.as_str() {
                 "Ctrl+Y" => press(&mut h, "Ctrl+Z"),
                 "Ctrl+V" | "Ctrl+Shift+V" => press(&mut h, "Ctrl+C"),
-                "Page Down" => press(&mut h, "Page Up"),
+                "Page Down" | "Page Up" => {
+                    press(&mut h, "Escape");
+                    if keys == "Page Down" {
+                        press(&mut h, "Page Up");
+                    }
+                }
                 _ => {}
             }
             let before = seen(&mut h);
@@ -225,6 +262,82 @@ fn every_key_in_the_list_does_something() {
     }
     let known: Vec<String> = ELSEWHERE.iter().map(|(n, _)| (*n).to_string()).collect();
     assert_eq!(dead, known, "keys shown that do nothing");
+}
+
+/// A key in the list isn't also the browser's (Ctrl+G opened its find bar, and that got what was typed next).
+#[test]
+fn the_browser_leaves_the_listed_keys_to_the_slides() {
+    // The clipboard comes with the browser's own keys; its zoom stays the reader's.
+    let theirs = ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+Shift+V", "Ctrl++", "Ctrl+-"];
+    for row in crate::shell::shortcut_groups().iter().flat_map(|g| &g.rows) {
+        let keys = row.keys.join("+");
+        let Some(name) = row.keys.last().filter(|_| keys.starts_with("Ctrl")) else { continue };
+        let code = match name.as_str() {
+            "." => "Period",
+            "," => "Comma",
+            "/" => "Slash",
+            "↑" => "ArrowUp",
+            "↓" => "ArrowDown",
+            other => other,
+        };
+        let shift = keys.contains("Shift");
+        assert_eq!(crate::menu_keys::ours(name, code, true, false, shift), !theirs.contains(&keys.as_str()), "{keys}");
+        assert!(!crate::menu_keys::ours(name, code, false, false, shift), "typing {name}");
+    }
+}
+
+/// The key does the command its row names, not just something.
+#[test]
+fn a_key_does_what_its_row_does() {
+    for (row, id, keys) in [
+        ("New slide", "slide.new", "Ctrl+M"),
+        ("Left", "format.alignLeft", "Ctrl+Shift+L"),
+        ("Centre", "format.alignCenter", "Ctrl+Shift+E"),
+        ("Right", "format.alignRight", "Ctrl+Shift+R"),
+        ("Justified", "format.justify", "Ctrl+Shift+J"),
+        ("Bring to front", "arrange.bringToFront", "Ctrl+Shift+↑"),
+        ("Bring forward", "arrange.bringForward", "Ctrl+↑"),
+        ("Send backward", "arrange.sendBackward", "Ctrl+↓"),
+        ("Send to back", "arrange.sendToBack", "Ctrl+Shift+↓"),
+        ("Group", "arrange.group", "Ctrl+G"),
+        ("Ungroup", "arrange.ungroup", "Ctrl+Shift+G"),
+    ] {
+        let (mut by_key, mut by_row) = (ready_for(row), ready_for(row));
+        let before = slides(&by_key);
+        press(&mut by_key, keys);
+        by_row.state_mut().0.app.run(id, json!({})).unwrap();
+        steps(&mut by_row, 4);
+        assert_eq!(slides(&by_key), slides(&by_row), "{keys}");
+        assert_ne!(slides(&by_key), before, "{keys}");
+    }
+}
+
+#[test]
+fn the_keys_of_the_menus_leave_words_and_windows_alone() {
+    // While words are edited Ctrl+arrow goes by paragraph and the shapes keep their order.
+    let mut h = ready_for("Bring forward");
+    h.state_mut().0.app.run("text.edit", json!({})).unwrap();
+    steps(&mut h, 2);
+    let order = |h: &Deck| {
+        let d = h.state().0.app.session.active().unwrap();
+        d.doc.slides[d.selection.slide].shapes.iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    let before = order(&h);
+    press(&mut h, "Ctrl+↑");
+    press(&mut h, "Ctrl+Shift+↑");
+    assert_eq!(order(&h), before);
+    // Under the shortcuts window no key reaches the slides.
+    let mut h = ready();
+    let before = slides(&h);
+    press(&mut h, menus::SHORTCUTS.keys);
+    press(&mut h, "Ctrl+M");
+    assert!(open(&h));
+    assert_eq!(slides(&h), before);
+    // Who may only look changes nothing.
+    let mut h = harness_on_server(true);
+    let before = slides(&h);
+    press(&mut h, "Ctrl+M");
+    assert_eq!(slides(&h), before);
 }
 
 #[test]

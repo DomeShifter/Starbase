@@ -40,6 +40,7 @@ pub fn start() {
             return;
         }
         starbase_design::page_person::install();
+        crate::menu_keys::keep();
         // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
         // (server.rs). Otherwise a page framing the app (`?host=parent`, `data-host="page"`) may
         // keep it (host.rs); the presenter popup is neither.

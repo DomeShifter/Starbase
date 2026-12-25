@@ -23,6 +23,7 @@
 mod emacs_keys;
 mod fonts;
 mod icons;
+mod menu_keys;
 mod pasteprompt;
 mod shell;
 mod theme;

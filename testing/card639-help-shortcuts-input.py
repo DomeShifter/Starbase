@@ -4,7 +4,7 @@ shortcuts window. The window opens by the menu and by Ctrl+/, takes what is type
 and never lies on another window.
 Run:  card639-help-shortcuts-input.py [--testn N] [--browser chromium|firefox] [--pictures]     Shots: shots/card639-*.png
 --pictures only takes the pictures of the menu and the window. Exit 1 on a FAIL, 3 when the run can't judge."""
-import argparse, json, os, subprocess, sys, time
+import argparse, json, os, re, subprocess, sys, time
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session
 
@@ -236,6 +236,49 @@ def show(a):
     check(f"{a.name}: nor after the show", not a.is_open() and not a.searching())
 
 
+# Slides' listed keys: the key for the page, and what is picked before it ("both", "back", "front", "group").
+SLIDE_KEYS = [
+    ("ctrl+m", "both"), ("ctrl+b", "both"), ("ctrl+i", "both"), ("ctrl+u", "both"), ("ctrl+shift+period", "both"),
+    ("ctrl+shift+comma", "both"), ("ctrl+shift+l", "both"), ("ctrl+shift+e", "both"), ("ctrl+shift+r", "both"),
+    ("ctrl+shift+j", "both"), ("ctrl+space", "both"), ("ctrl+shift+Up", "back"), ("ctrl+Up", "back"), ("ctrl+Down", "front"),
+    ("ctrl+shift+Down", "front"), ("ctrl+g", "both"), ("ctrl+shift+g", "group"), ("ctrl+d", "both"),
+]
+
+
+def slide_keys(a):
+    """The keys the window names for Slides reach the slides, and the browser doesn't take them."""
+    s = a.s
+    if a.app != "slides":
+        return
+    s.pg.evaluate("""window.card639 = [];
+        addEventListener('keydown', e => setTimeout(() => card639.push([e.key, e.defaultPrevented]), 0), true)""")
+    align = {"ctrl+shift+l": "format.alignRight"}
+    for key, picked in SLIDE_KEYS:
+        s.hook("slide.new", layout="blank")
+        ids = []
+        for x in (40, 90):
+            s.hook("shape.insert", preset="rect", rect=[x, 40, 200, 120])
+            s.hook("text.set", text="Some words")
+            ids.append(int(re.findall(r"ShapeId\((\d+)\)", s.snapshot("shapeDump"))[-1]))
+        s.hook("edit.select", ids={"back": ids[:1], "front": ids[1:]}.get(picked, ids))
+        if picked == "group":
+            s.hook("arrange.group")
+        if key == "ctrl+space":
+            s.hook("format.bold", on=True)
+        s.hook(align.get(key, "format.alignLeft"))
+        time.sleep(0.4)
+        if key in ("ctrl+shift+e", "ctrl+m"):
+            s.shot(f"card639-{a.name}-{key.replace('+', '-')}-before")
+        before = a.content()
+        s.key(key)
+        time.sleep(0.6)
+        if not check(f"{a.name}: {key} is still the same page", s.pg.evaluate("Array.isArray(window.card639)")):
+            return
+        check(f"{a.name}: {key} does something", a.content() != before)
+        heard = [k for k in s.pg.evaluate("card639.splice(0)") if k[0] not in ("Control", "Shift")]
+        check(f"{a.name}: {key} is not also the browser's", heard and all(k[1] for k in heard), heard)
+
+
 def viewer(browser, testn):
     """7. Who may only look at a presentation can look the keys up."""
     with Session(browser, testn=testn, outdir="shots") as s:
@@ -276,14 +319,15 @@ def main():
     ap.add_argument("--testn")
     ap.add_argument("--browser")
     ap.add_argument("--pictures", action="store_true")
+    ap.add_argument("--keys", action="store_true", help="only the keys of Slides, in the light look")
     o = ap.parse_args()
-    for theme in ("light", "dark"):
+    for theme in ("light",) if o.keys else ("light", "dark"):
         with Session(o.browser, testn=o.testn, outdir="shots", theme=theme) as s:
             with s.setup("sign in"):
                 s.sign_in("ada", "adapassword")
-            for app in ("docs", "sheets", "slides"):
+            for app in ("slides",) if o.keys else ("docs", "sheets", "slides"):
                 a = App(s, app, f"{app}-{theme}")
-                parts = [pictures] if o.pictures else [rows, window] + ([over] + ([show] if app == "slides" else []) if theme == "light" else [])
+                parts = [slide_keys] if o.keys else [pictures] if o.pictures else [rows, window] + ([over] + ([slide_keys, show] if app == "slides" else []) if theme == "light" else [])
                 for part in parts:
                     s.open(app)
                     time.sleep(2)
@@ -292,7 +336,7 @@ def main():
                     except Exception as e:  # one part must not hide the others
                         s.shot(f"card639-{a.name}-{part.__name__}-FAILED")
                         check(f"{a.name}: {part.__name__} finished", False, repr(e))
-    if not o.pictures:
+    if not (o.pictures or o.keys):
         viewer(o.browser, o.testn)
     print("FAILED " + ", ".join(failed) if failed else "ALL PASS", flush=True)
     sys.exit(1 if failed else 0)

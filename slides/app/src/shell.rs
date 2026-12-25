@@ -464,6 +464,8 @@ pub struct Shell {
     shortcuts_esc: bool,
     /// What was typed after one of these keys in the same frame: it comes in the next one.
     typed_after: Vec<egui::Event>,
+    /// Nothing may be changed now (a viewer, a file that is moving): the keys of `menu_keys` rest.
+    keys_rest: bool,
     /// The menu search itself, the box every app shares.
     search: starbase_cmdsearch::Palette,
     /// Help › About Starbase was chosen: the window opens this frame.
@@ -538,6 +540,7 @@ impl Shell {
             self.mode = if dark.get() { Mode::Dark } else { Mode::Light };
         }
         let pal = self.palette();
+        self.keys_rest = drive.is_some_and(|d| d.view_only());
         self.own_windows(app, &ctx);
         crate::theme::sync(app, pal.dark);
         starbase_design::ui::arrow_over_words(&ctx);
@@ -667,6 +670,9 @@ impl Shell {
             let mut all = std::mem::take(&mut self.typed_after);
             all.append(events);
             *events = all;
+        }
+        if app.show.is_none() && !self.keys_rest && !ctx.text_edit_focused() {
+            crate::menu_keys::translate(events, app.session.active().is_some_and(|d| d.selection.text.is_some()));
         }
         let taken = if self.shortcuts.open && app.show.is_none() { take_esc(events).map(|at| (Help::Esc, at)) } else { None };
         // Over another window, and in a show, the two keys do nothing.
