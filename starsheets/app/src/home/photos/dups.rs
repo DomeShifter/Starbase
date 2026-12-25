@@ -122,6 +122,8 @@ pub(in crate::home) struct Dups {
     pub keep_all_undo: Option<(String, Vec<String>, f64)>,
     /// "Keep best in N groups" asked: the confirm box is open.
     pub confirm_many: bool,
+    /// The preview requests that are out (keepui.rs); kept over a reset, as they are still out.
+    pub previews_out: super::keepui::Places,
 }
 
 /// Card 332 S6c: the one notice line People, Exact copies and Look-alikes show while the server
@@ -360,8 +362,8 @@ impl Dups {
     }
 
     pub fn reset(&mut self) {
-        let tab = self.tab;
-        *self = Dups { tab, ..Dups::default() };
+        let (tab, previews_out) = (self.tab, self.previews_out.clone());
+        *self = Dups { tab, previews_out, ..Dups::default() };
     }
 
     /// Keeps picture `index` of group `group`: the others are returned (to be binned) and the group goes.
@@ -509,7 +511,7 @@ impl PhotoMode {
             self.keep_all_note(&ctx, store);
             return;
         }
-        self.ask_previews(&ctx, store);
+        self.mark_previews();
         // The same page line, group card and tile as Look-alikes (dupcard.rs, card 302).
         let line = if self.dups.groups.is_empty() {
             "No duplicates left to clear.".to_string()
@@ -532,12 +534,14 @@ impl PhotoMode {
         }
         ui.add_space(house::S);
         let exact = Rc::clone(&self.dups.exact);
-        let (mut act, mut more, mut toggle, mut again) = (None, false, false, None);
+        let (mut act, mut more, mut toggle, mut again, mut near) = (None, false, false, None, Vec::new());
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            act = self.dup_groups(ui, store, true, &exact);
+            (act, near) = self.dup_groups(ui, store, true, &exact);
             more = Self::more_button(ui, "dups", self.dups.page);
             again = self.kept_list(ui, &mut toggle);
         });
+        drop(exact); // else the list would be copied to note what was asked
+        self.send_previews(&ctx, store, true, &near);
         if toggle {
             self.dups.show_hidden = !self.dups.show_hidden;
         }

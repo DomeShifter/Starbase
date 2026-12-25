@@ -78,6 +78,8 @@ mod instant;
 mod merge;
 #[path = "people_naming.rs"]
 mod naming;
+#[path = "people_pictures.rs"]
+mod pictures;
 #[path = "people_select.rs"]
 mod select;
 
@@ -97,7 +99,11 @@ pub(in crate::home) struct People {
     pub faces: Vec<FaceCard>,
     /// A person's page: its tab and the Faces tab's pages of faces (card 240, people_faces.rs).
     pub pages: faces::Pages,
-    text: String,
+    /// Card 607 (people_pictures.rs): what the open page's last answer showed, and when a read of
+    /// it that is still out was sent (egui time).
+    sum: u64,
+    read_at: Option<f64>,
+    pub(super) text: String,
     /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
     pub merge: merge::Merge,
     /// Changes shown before the server answers (card 257, people_instant.rs).
@@ -143,7 +149,7 @@ pub(in crate::home) struct People {
     pub selected: BTreeSet<i64>,
     /// The list's select mode (Select → tick cards → Merge into one / Hide).
     pub many: select::Many,
-    confirm: Option<Vec<i64>>,
+    pub(super) confirm: Option<Vec<i64>>,
     /// Card 240: Shift+click, "Not Sam…" with a name, Undo (people_fix.rs).
     pub fix: fix::Fix,
     /// "Not this person" (person page ⋮): clicking a face selects it, to take the selected ones
@@ -217,6 +223,7 @@ impl People {
         let have: HashSet<i64> = self.faces.iter().map(|f| f.face).collect();
         self.selected.retain(|f| have.contains(f));
         self.pages.take_person(v);
+        self.sum = pictures::person_sum(v);
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -362,7 +369,12 @@ impl PhotoMode {
         self.alb.ppl.asked = false;
         self.people_boot(ctx, store);
         if let (Some(id), Some(c)) = (id, self.alb.open.as_mut()) {
+            // The page is another person now (a merge): nothing stays ticked from the old one.
+            let moved = c.id != id;
             c.id = id.clone();
+            if moved {
+                self.drop_choices();
+            }
             let sent = self.alb.ppl.instant.era();
             super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}"), move |v| {
                 Got::PeopleRead(sent, Box::new(Got::Opened(Tab::People, id, v)))
@@ -392,8 +404,17 @@ impl PhotoMode {
         if let Some(s) = snap {
             self.alb.ppl.named = s.named;
             self.alb.ppl.groups = s.groups;
-            if self.alb.open.is_some() {
-                self.alb.open = s.open;
+            // Another page may be open by now: what was picked on it doesn't go along.
+            match (self.alb.open.as_ref().map(|c| c.id.clone()), s.open) {
+                (Some(_), None) => self.person_close(),
+                (Some(was), Some(o)) => {
+                    let moved = was != o.id;
+                    self.alb.open = Some(o);
+                    if moved {
+                        self.drop_choices();
+                    }
+                }
+                (None, _) => {}
             }
             id = self.alb.open.as_ref().map(|c| c.id.clone());
         }
@@ -681,8 +702,7 @@ impl PhotoMode {
 
     /// Open a person's page (from the list or the strip).
     pub(in crate::home) fn people_open(&mut self, ctx: &egui::Context, store: &Backend, c: Card) {
-        self.alb.ppl.selected.clear();
-        self.alb.ppl.confirm = None;
+        self.drop_choices();
         self.pics.clear();
         self.viewer = None;
         self.alb.ppl.faces.clear();
@@ -753,6 +773,7 @@ impl PhotoMode {
             self.error = None;
             self.people_send(&ctx, store, &url, body, Some(what));
         }
+        self.alb.share.ui(&ctx, store, &self.library_inbox);
         self.merge_ui(&ctx, store);
         self.exists_ui(&ctx, store);
         if let Some(c) = self.alb.open.clone() {
@@ -1020,8 +1041,7 @@ impl PhotoMode {
         self.alb.ppl.merge = Default::default();
         self.alb.ppl.merge.note = note;
         self.alb.ppl.editing = None;
-        self.alb.ppl.selected.clear();
-        self.alb.ppl.confirm = None;
+        self.drop_choices();
         self.alb.ppl.picking = false;
         self.pics.clear();
         self.viewer = None;
@@ -1267,6 +1287,7 @@ impl PhotoMode {
             Some(PageAct::NotThis) => {
                 self.alb.ppl.merge = Default::default();
                 self.alb.ppl.selected.clear();
+                self.clear_selection();
                 self.alb.ppl.picking = true;
                 self.alb.ppl.pages.open_to_check();
                 self.alb.ppl.pages.jump = Some(0.0);
@@ -1300,7 +1321,11 @@ impl PhotoMode {
                 house::target(ctx, "people:no-photos", r.rect);
             }
         } else {
-            self.photos_fix_bar(ui, ctx, c);
+            // Card 607: the same bar as in All photos, with "Sam isn't in these…" under More.
+            if !self.alb.selected.is_empty() {
+                self.sel_bar_ui(ui, store);
+                ui.add_space(house::S);
+            }
             self.grid(ui, store);
         }
         self.not_dialog(ctx, store, c);
@@ -1377,7 +1402,7 @@ fn mark_rows(ui: &mut Ui, ctx: &egui::Context) -> Option<&'static str> {
 }
 
 /// A menu row with house target `target` over the whole row.
-fn menu_row_at(ui: &mut Ui, ctx: &egui::Context, icon: &str, label: &str, target: &str) -> bool {
+pub(super) fn menu_row_at(ui: &mut Ui, ctx: &egui::Context, icon: &str, label: &str, target: &str) -> bool {
     let y = ui.cursor().min.y;
     let hit = house::menu_row(ui, Some(icon), label, "", true);
     let row = Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(ui.max_rect().max.x, ui.cursor().min.y.max(y + 32.0)));

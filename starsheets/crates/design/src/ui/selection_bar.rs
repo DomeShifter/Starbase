@@ -2,7 +2,8 @@
 //! each item ([`tick_mark`]) and the pill that replaces a page's count line while something is
 //! ticked ([`selection_bar`]: "3 selected · Merge into one · Hide · Cancel").
 
-use super::{Look, primary_button, secondary_button, text_button};
+use super::dropdown::GAP;
+use super::{ARROW_W, BUTTON_MIN_WIDTH, Look, primary_button, secondary_button, text_button};
 use crate::current::text;
 use egui::{Color32, CornerRadius, Frame, Margin, Painter, Pos2, Response, RichText, Stroke, Ui, vec2};
 
@@ -20,22 +21,30 @@ pub struct SelectionAction<'a> {
     pub enabled: bool,
     /// The shorter words used when the full ones do not fit the window (None: no shorter form).
     pub short: Option<&'a str>,
+    /// Opens a menu: the shared drop-down arrow stands after the words.
+    pub menu: bool,
 }
 
 impl<'a> SelectionAction<'a> {
     /// The filled main action.
     pub fn main(label: &'a str, enabled: bool) -> Self {
-        Self { label, main: true, enabled, short: None }
+        Self { label, main: true, enabled, short: None, menu: false }
     }
 
     /// An outlined action (Hide, Cancel).
     pub fn plain(label: &'a str, enabled: bool) -> Self {
-        Self { label, main: false, enabled, short: None }
+        Self { label, main: false, enabled, short: None, menu: false }
     }
 
     /// The shorter words for a narrow window (level 1 of the rule in [`selection_bar`]).
     pub fn short(mut self, short: &'a str) -> Self {
         self.short = Some(short);
+        self
+    }
+
+    /// This button opens a menu.
+    pub fn menu(mut self) -> Self {
+        self.menu = true;
         self
     }
 }
@@ -52,7 +61,9 @@ const BAR_SIDES: f32 = 28.0;
 /// buttons on a second line (shorter words). The count words are a state and never shorten.
 /// `full`/`short` are the words' widths (a button with no shorter form repeats its full width).
 pub fn bar_layout(room: f32, count_w: f32, full: &[f32], short: &[f32]) -> (usize, bool) {
-    let row = |w: &[f32]| count_w + 12.0 + w.iter().map(|x| x + BUTTON_PAD).sum::<f32>() + BUTTON_GAP * w.len().saturating_sub(1) as f32;
+    // A short word ("Yes") still gets a button of the usual least width.
+    let button = |x: &f32| (x + BUTTON_PAD).max(BUTTON_MIN_WIDTH);
+    let row = |w: &[f32]| count_w + 12.0 + w.iter().map(button).sum::<f32>() + BUTTON_GAP * w.len().saturating_sub(1) as f32;
     match [row(full), row(short)].iter().position(|w| *w <= room) {
         Some(i) => (i, false),
         None => (1, true),
@@ -72,13 +83,14 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
     });
     let font = egui::TextStyle::Button.resolve(ui.style());
     let width = |ui: &Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
-    let full: Vec<f32> = actions.iter().map(|a| width(ui, a.label)).collect();
-    let short: Vec<f32> = actions.iter().map(|a| width(ui, a.short.unwrap_or(a.label))).collect();
+    let arrow = |a: &SelectionAction<'_>| if a.menu { GAP + ARROW_W } else { 0.0 };
+    let full: Vec<f32> = actions.iter().map(|a| width(ui, a.label) + arrow(a)).collect();
+    let short: Vec<f32> = actions.iter().map(|a| width(ui, a.short.unwrap_or(a.label)) + arrow(a)).collect();
     let count_w = width(ui, count) * 1.1;
     let (level, wrap) = bar_layout(ui.available_width() - BAR_SIDES, count_w, &full, &short);
     let pill = |a: &SelectionAction<'_>| {
         let t = if level == 0 { a.label } else { a.short.unwrap_or(a.label) };
-        if a.main { primary_button(look, t) } else { secondary_button(look, t) }
+        if a.main { primary_button(look, t) } else { secondary_button(look, t) }.arrow(a.menu)
     };
     let r = frame
         .show(ui, |ui| {
@@ -273,7 +285,32 @@ mod tests {
         assert_eq!(bar_layout(200.0, 80.0, &full, &short), (1, true));
     }
 
-    /// Seven buttons in a 600 px window: the bar and every button stay inside the window.
+    /// A button that opens a menu paints the shared arrow inside itself, after its words, which stay the name.
+    #[test]
+    fn a_menu_button_has_the_shared_arrow_inside_it() {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 200.0)).build_ui_state(
+            |ui, got: &mut Vec<egui::Rect>| {
+                let acts = [SelectionAction::plain("Their pictures", true), SelectionAction::plain("Their pictures", true).menu()];
+                *got = selection_bar(ui, &Look::DARK, "1 selected", &acts).1.iter().map(|r| r.rect).collect();
+            },
+            Vec::new(),
+        );
+        h.ctx.set_fonts(egui::FontDefinitions::default());
+        h.run();
+        let (plain, menu) = (h.state()[0], h.state()[1]);
+        assert!((menu.width() - plain.width() - GAP - ARROW_W).abs() < 0.5, "room for the arrow: {plain:?} {menu:?}");
+        let arrows: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.closed && p.points.len() == 3))
+            .map(|s| s.shape.visual_bounding_rect())
+            .collect();
+        assert_eq!(arrows.len(), 1, "only the one that opens a menu: {arrows:?}");
+        assert!(menu.contains_rect(arrows[0]) && arrows[0].left() > menu.center().x, "{arrows:?} in {menu:?}");
+    }
+
+    /// Eight buttons, one with a menu, in a 600 px window: the bar and every button stay inside the window.
     #[test]
     fn seven_buttons_fit_a_narrow_window() {
         for w in [420.0_f32, 600.0, 1200.0] {
@@ -284,6 +321,7 @@ mod tests {
                         SelectionAction::plain("Yes, this is Sam", true).short("Yes"),
                         SelectionAction::plain("Not a face", true),
                         SelectionAction::plain("Hide", true),
+                        SelectionAction::plain("Their pictures", true).short("Pictures").menu(),
                         SelectionAction::plain("Select all shown", true).short("All shown"),
                         SelectionAction::plain("Next 100", true),
                         SelectionAction::plain("Cancel", true),

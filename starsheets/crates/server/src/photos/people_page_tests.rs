@@ -322,3 +322,26 @@ async fn confirmed_faces_are_no_longer_to_check() {
     assert_eq!(count(app.clone()).await, start);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Card 607: the person's pictures say which ones I starred (mine only), so Favourite on their page
+/// knows what to turn on or off and its Undo takes back no star that was there before.
+#[tokio::test]
+async fn a_persons_pictures_carry_my_stars_and_nobody_elses() {
+    let (app, root) = person_with("people-page-stars", 2).await;
+    let stars = |app: Shared| async move {
+        let mut out = Vec::new();
+        for uri in ["/api/photos/people/p1", "/api/photos/people/p1/photos"] {
+            out.push(get(&app, uri, Some("ada"), &[]).await.json["photos"][0]["starred"].clone());
+        }
+        out
+    };
+    let pic = get(&app, "/api/photos/people/p1", Some("ada"), &[]).await.json["photos"][0]["id"].as_str().unwrap().to_string();
+    let bob = crate::auth::User { username: "bob".into(), name: "Bob".into(), colour: String::new(), owner: false };
+    crate::spaces::set_star(&app.store, &bob, &format!("f:{pic}"), true).unwrap();
+    assert_eq!(stars(app.clone()).await, [json!(false), json!(false)], "Bob's star is his own");
+    assert_eq!(post(&app, &format!("/api/files/{pic}/star"), "ada", json!({"on": true})).await.status, 200);
+    assert_eq!(stars(app.clone()).await, [json!(true), json!(true)]);
+    assert_eq!(post(&app, &format!("/api/files/{pic}/star"), "ada", json!({"on": false})).await.status, 200);
+    assert_eq!(stars(app.clone()).await, [json!(false), json!(false)]);
+    let _ = std::fs::remove_dir_all(root);
+}
