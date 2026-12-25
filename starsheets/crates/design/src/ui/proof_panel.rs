@@ -273,8 +273,8 @@ pub fn proof_keys(ctx: &egui::Context, st: &mut ProofState) {
             return;
         }
     }
-    match focused {
-        Some(id) => match st.stops.iter().find(|(_, i)| *i == id).map(|(s, _)| *s) {
+    if let Some(id) = focused {
+        match st.stops.iter().find(|(_, i)| *i == id).map(|(s, _)| *s) {
             Some(s) if st.stop.and_then(|s| st.id_of(s)) != Some(id) || !st.holds => {
                 st.holds = true;
                 st.stop = Some(s);
@@ -284,8 +284,7 @@ pub fn proof_keys(ctx: &egui::Context, st: &mut ProofState) {
             }
             Some(_) => {}
             None => st.holds = false,
-        },
-        None => {}
+        }
     }
     if !st.holds {
         // The keyboard was sent here and is not here yet: what is typed meanwhile belongs to nobody.
