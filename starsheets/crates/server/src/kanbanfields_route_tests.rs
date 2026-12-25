@@ -376,6 +376,9 @@ async fn a_tab_from_before_column_ids_cannot_lose_or_swap_them() {
     // A page that knows them says itself which is which.
     let mine = with_ids(&[13, 12], board(json!([["Busy", []], ["Finished", [card(1, "a"), card(2, "b")]]])));
     assert_eq!(columns(&s.save(&s.ann, &mine, true).await), [(Some(13), "Busy"), (Some(12), "Finished")]);
+    // Renamed and moved in one save: only its cards tell which one it is.
+    let sent = board(json!([["Ready", [card(1, "a"), card(2, "b")]], ["Busy", []]]));
+    assert_eq!(columns(&s.save(&s.bob, &sent, false).await), [(Some(12), "Ready"), (Some(13), "Busy")]);
 }
 
 /// A board from before ids: the id comes from the name it had when it was stored, as every page works it out
