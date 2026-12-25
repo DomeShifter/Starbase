@@ -736,10 +736,12 @@ mod tests {
     #[test]
     fn a_card_binned_gets_server_time() {
         let old = json!({"columns": [{"name": "Doing", "cards": [c(1, "a"), c(2, "b")]}]});
-        let forged = with(c(1, "a"), json!({"binned": "1999-01-01T00:00:00Z", "deleted_by": "ann", "deleted_by_id": "u1", "from": "Done"}));
+        let forged =
+            with(c(1, "a"), json!({"binned": "1999-01-01T00:00:00Z", "deleted_by": "ann", "deleted_by_id": "u1", "from": "Done", "from_column": 5}));
         let new = json!({"columns": [{"name": "Doing", "cards": [c(2, "b")]}], "bin": [forged]});
         let got = keep(old, new);
-        let want = with(c(1, "a"), json!({"binned": NOW, "deleted_by": "ben", "deleted_by_id": "u2", "from": "Doing", "changed": BEN.stamp()}));
+        let mut want = with(c(1, "a"), json!({"binned": NOW, "deleted_by": "ben", "deleted_by_id": "u2", "from": "Doing", "changed": BEN.stamp()}));
+        want["from_column"] = json!(boardcolumns::ids(&[(0, "Doing")], &[])[0]);
         assert_eq!(got["bin"], json!([want]));
         let mut later = got.clone();
         later["bin"][0]["binned"] = json!("2030-01-01T00:00:00Z");
