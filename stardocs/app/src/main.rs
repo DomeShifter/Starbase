@@ -105,10 +105,13 @@ mod copy_name_tests;
 // Card 524: a comment inside a field stays on its words.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod field_comments_tests;
+// Card 517: an emoji typed in Word is kept.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_paste_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod word_emoji_tests;
 // Card 499: the server's blank document and templates, read by the real engine.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod new_file_tests;

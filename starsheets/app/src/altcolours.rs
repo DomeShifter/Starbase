@@ -335,7 +335,7 @@ impl AltColoursPanel {
                     }
                     if let Some(e) = &self.error {
                         ui.add_space(house::S);
-                        ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                        ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
                     }
                     ui.add_space(house::L);
                     ui.horizontal(|ui| {

@@ -207,7 +207,7 @@ fn first_controls(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: 
         let c = rect.center();
         ui.painter().line(vec![c + vec2(-6.0, 0.0), c + vec2(-2.0, 4.0), c + vec2(6.0, -4.0)], Stroke::new(2.0, look.accent));
         out.targets.push(("comment:resolve", rect));
-        if r.on_hover_text("Mark as resolved and hide discussion").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if r.on_hover_text("Mark as resolved and hide discussion").clicked() {
             out.action = Some(ThreadAction::Resolve);
         }
     }
@@ -271,7 +271,7 @@ fn folded(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: &mut Thr
 
 /// A text button in the accent colour ("Re-open", "2 more replies").
 fn link(ui: &mut Ui, look: &Look, label: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(label).size(text::NOTE).color(look.accent)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.add(egui::Button::new(RichText::new(label).size(text::NOTE).color(look.accent)).frame(false))
 }
 
 /// An entry's text, each "@Name" word as a chip.
