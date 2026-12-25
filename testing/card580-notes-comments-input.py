@@ -180,10 +180,10 @@ def main():
         if told: click(pb, "arrived:close")
         # 4
         comment_box(pa, "D15", "Which month?"); click(pa, "Comment"); both("D15", ["thread", "Which month?"]); at(pb, "D15")
-        click(pb, "Reply"); typing(pb, "December")
+        click(pb, "comment:box"); typing(pb, "December")
         n = pb.evaluate("window.__welcomes"); pb.evaluate("window.__down = true; window.__live.close()"); time.sleep(3); pb.evaluate("window.__down = false")
         if not wait(lambda: pb.evaluate("window.__welcomes") > n, 90): invalid("Ben did not come back")
-        time.sleep(1.5); shot(pb, "4-back"); click(pb, "Reply")
+        time.sleep(1.5); shot(pb, "4-back"); click(pb, "comment:send")
         same("4 a reply over a lost connection", "D15", ["thread", "Which month?", "December"], "December")
         # 5
         comment_box(pb, "D17", "menu"); click(pb, "Comment"); at(pb, "D17"); click(pb, "comment:more")
@@ -200,7 +200,7 @@ def main():
         at(pa, "H2"); check(wait(lambda: items(pa) == ["Yes"], 10), f"{b} 6: a drop-down of one item", items(pa))
         # 7
         comment_box(pb, "D19", "My last words here"); pb.evaluate("window.__lagOut = 600000"); click(pb, "Comment")
-        access({}); box = wait(lambda: state(pb).get("message"), 20) or {}
+        access({"bob": "remove"}); box = wait(lambda: state(pb).get("message"), 20) or {}
         shot(pb, "7-no-access")
         check("My last words here" in box.get("text", ""), f"{b} 7: the message after losing access has Ben's words", box)
         # The check itself sees missing words.
