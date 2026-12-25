@@ -451,7 +451,14 @@ pub(super) fn post_get_or(
 }
 
 /// A POST whose answer, the JSON or why it failed, `answer` turns into what the page is told.
-fn post_answered(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str, body: Json, answer: impl FnOnce(Result<Json, String>) -> Got + 'static) {
+fn post_answered(
+    ctx: &egui::Context,
+    store: &Backend,
+    inbox: &Inbox,
+    url: &str,
+    body: Json,
+    answer: impl FnOnce(Result<Json, String>) -> Got + 'static,
+) {
     let (inbox, ctx2) = (inbox.clone(), ctx.clone());
     store.call(
         ctx,
