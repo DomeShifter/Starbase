@@ -113,6 +113,8 @@ fn context_wording(label: &str) -> &str {
 
 /// One right-click row: the shared menu row Sheets' cell menu uses, with its icon and wording.
 pub(crate) fn context_row(label: &str, keys: &str) -> Button<'static> {
+    #[cfg(any(target_arch = "wasm32", test))]
+    let keys = crate::keys_out::shown(keys);
     starbase_design::ui::menu_row_button(context_icon(label), context_wording(label), keys, menu_colours().text)
 }
 
@@ -482,7 +484,16 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sub("Line and paragraph spacing", LINE_SPACING),
-            Cmd("Columns", "layout.columns", NO, ""),
+            Sub(
+                "Columns",
+                &[
+                    Toggle("One", "stardocs.columns1", "stardocs.columns1", ""),
+                    Toggle("Two", "stardocs.columns2", "stardocs.columns2", ""),
+                    Toggle("Three", "stardocs.columns3", "stardocs.columns3", ""),
+                    Sep,
+                    Cmd("More options…", "ui.dialog:columns", NO, ""),
+                ],
+            ),
             Sub(
                 "Bullets and numbering",
                 &[
@@ -952,6 +963,7 @@ fn is_on(app: &mut WordApp, flags: &Flags, key: &str) -> bool {
         "stardocs.words" => flags.words,
         "stardocs.synonyms" => crate::synonyms::is_on(),
         "stardocs.menus" => !flags.compact,
+        k if crate::columns::count_of(k).is_some() => crate::columns::count_of(k).is_some_and(|n| crate::columns::is_on(app, n)),
         k if Pages::from_id(k).is_some() => Pages::from_id(k) == Some(flags.pages),
         k if Comments::from_id(k).is_some() => Comments::from_id(k) == Some(flags.comments),
         "stardocs.print" => app.run("view.state", json!({})).ok().is_some_and(|v| v["mode"] == "print"),
@@ -987,10 +999,43 @@ fn in_numbered_list(app: &WordApp) -> bool {
         .is_some_and(|l| l.format != wordcraft_doc::section::NumFormat::Bullet)
 }
 
+/// The engine command behind a menu row of ours, or behind OK in the window a row opens (card 631, 0b):
+/// where that is refused (a document open for viewing or commenting), the row is grey too.
+fn behind(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "ui.dialog:pageSetup" => "layout.pageSetup",
+        "ui.dialog:insertTable" => "insert.table",
+        "ui.dialog:link" => "insert.link",
+        "ui.dialog:pageNumbers" => "layout.pageNumberFormat",
+        "ui.dialog:bookmark" => "insert.bookmark",
+        "ui.dialog:paragraph" => "para.lineSpacing",
+        "ui.dialog:borders" => "para.borders",
+        "ui.dialog:columns" | "stardocs.columns1" | "stardocs.columns2" | "stardocs.columns3" => "layout.columns",
+        "stardocs.emoji" => "text.insert",
+        "stardocs.restartNumbering" => "para.numbering",
+        "stardocs.useMyStyles" | "stardocs.resetStyles" => "styles.updateToMatch",
+        _ => return None,
+    })
+}
+
+/// Rows that change the file itself, by who somebody is (`changes`: they may edit it), not by the mode
+/// chosen: whoever may only view or comment gets them grey.
+pub(crate) fn for_editors(id: &str) -> bool {
+    matches!(id, "stardocs.rename" | "stardocs.bin" | "stardocs.nameVersion")
+}
+
+/// [`greyed`], and what the person's own rights to the file leave out.
+fn row_greyed(app: &WordApp, link: Option<&Link>, id: &str) -> bool {
+    greyed(app, id) || for_editors(id) && link.is_some_and(|l| l.view_only() || l.comment_only())
+}
+
 /// Whether a menu command is greyed out, as Docs greys what doesn't apply where the caret is:
 /// WordCraft's own check (`why_disabled`: table commands outside a table, …), plus Docs' rules
 /// that WordCraft only checks when the command runs.
 pub fn greyed(app: &WordApp, id: &str) -> bool {
+    if behind(id).is_some_and(|c| app.session.why_disabled(c).is_some()) {
+        return true;
+    }
     match id {
         "table.merge" => wordcraft_engine::cmd::table::selected_cells(&app.session).len() < 2,
         "stardocs.restartNumbering" => !in_numbered_list(app),
@@ -1079,6 +1124,9 @@ fn is_own(id: &str) -> bool {
             | "stardocs.settings"
             | "stardocs.restartNumbering"
             | "stardocs.emoji"
+            | "stardocs.columns1"
+            | "stardocs.columns2"
+            | "stardocs.columns3"
             | "stardocs.versionHistory"
             | "stardocs.nameVersion"
             | "stardocs.saveMyStyles"
@@ -1112,6 +1160,12 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
+        (id, _) if crate::columns::count_of(id).is_some() => match crate::columns::count_of(id).and_then(|n| crate::columns::pick(app, n)) {
+            Some(p) => run(app, "layout.columns", p),
+            None => app.canvas.want_focus = true,
+        },
+        // Whoever can't change the text gets Find alone, as Ctrl+F: Replace would only fail.
+        ("ui.dialog:replace", _) if app.session.why_disabled("edit.replaceAll").is_some() => run(app, "edit.find", json!({})),
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
@@ -1175,8 +1229,8 @@ pub fn docs_defaults(doc: &mut wordcraft_doc::Document) {
 }
 
 /// The look of a new blank document: the shared default font ([`starbase_design::DEFAULT_FONT`],
-/// Roboto; card 143), 12 pt body text (card 567; it was 11), and the same font for the headings too. The margins are already 1 inch
-/// (2.54 cm) all round in WordCraft's blank document; they are set again here so they stay so.
+/// Roboto; card 143), 12 pt body text (card 567; it was 11), and the same font for the headings too. The
+/// margins are 2 cm on A4 and 1 inch on Letter.
 pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     use wordcraft_doc::styles::{BODY_FONT, HEADING_FONT};
     const FONT: &str = starbase_design::DEFAULT_FONT;
@@ -1195,7 +1249,9 @@ pub fn docs_look(doc: &mut wordcraft_doc::Document) {
         }
     }
     let s = &mut doc.last_section;
-    (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (72.0, 72.0, 72.0, 72.0);
+    // 2 cm on A4, as the server's new document (card 630); an inch on Letter.
+    let m = if (s.page_w - 595.28).abs() < 1.0 { 56.7 } else { 72.0 };
+    (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (m, m, m, m);
 }
 
 /// `items` without Read aloud (and the line above it) where it isn't offered: the browser.
@@ -1546,6 +1602,7 @@ impl Shell {
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
                 "emoji": self.emoji.open,
+                "wordCount": self.word_count.is_open(),
                 "wordcraft": app.dialog.is_some(),
             },
             "toolbar": {
@@ -1708,7 +1765,6 @@ impl Shell {
             let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
             self.word_count.ui(app, ui, may_edit);
         }
-        crate::wordcount::unit_choice(app, ui.ctx());
         self.version_history(app, ui, link);
         self.comments_panel(app, ui);
         self.zoom_on_open(app, ui.available_width());
@@ -1753,6 +1809,7 @@ impl Shell {
         self.settings.ui(app, ui.ctx());
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
+        self.word_count.window(app, ui.ctx());
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
             target(ui.ctx(), &name, rect);
         }
@@ -1928,6 +1985,9 @@ impl Shell {
 
     /// StarDocs' own shortcuts, taken before WordCraft sees the keys.
     fn keys(&mut self, app: &mut WordApp, ctx: &egui::Context) {
+        if self.word_count.is_open() {
+            return;
+        }
         use egui::{Key, KeyboardShortcut, Modifiers};
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let ctrl_alt = Modifiers::COMMAND | Modifiers::ALT;
@@ -1990,6 +2050,46 @@ impl Shell {
         }
     }
 
+    /// Card 631: before the engine reads the frame's keys, WordCraft's own that have no place in Docs
+    /// are taken out (keys_out.rs), and all shortcuts while Word count lies over the page.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(crate) fn before_engine(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
+        let over = self.word_count.is_open();
+        let copy = ctx.input_mut(|i| {
+            let copy = crate::keys_out::take(&mut i.events, i.modifiers);
+            if over {
+                crate::keys_out::hold_back(&mut i.events);
+            }
+            copy
+        });
+        if copy && !over && !self.busy(app, ctx) {
+            run_menu(app, ctx, &mut self.flags, link, "stardocs.makeCopy", json!({}));
+        }
+    }
+
+    /// A window, a panel with lengths, an open menu or Print is on the screen.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(crate) fn busy(&self, app: &WordApp, ctx: &egui::Context) -> bool {
+        let v = &app.session.view;
+        app.dialog.is_some()
+            || v.alt_text_pane
+            || v.format_shape_pane
+            || v.styles_pane
+            || printing(app)
+            || self.word_count.is_open()
+            || self.settings.is_open()
+            || self.shortcuts.open
+            || self.emoji.open
+            || self.history.open
+            || self.share.is_open()
+            || self.palette.is_open()
+            || self.new_popup.is_some()
+            || self.custom.is_some()
+            || self.restart.is_some()
+            || starbase_design::about::is_open(ctx)
+            || egui::Popup::is_any_open(ctx)
+    }
+
     /// Card 458: a key by which the engine would open another document does what our menu does.
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
@@ -2003,6 +2103,14 @@ impl Shell {
             Door::Open => run_menu(app, ctx, &mut self.flags, link, "file.open", json!({})),
             Door::New => run_menu(app, ctx, &mut self.flags, link, "file.new", json!({})),
             Door::Search => self.palette.open(starbase_cmdsearch::Mode::Search),
+        }
+    }
+
+    /// A menu row picked, without a server.
+    #[cfg(test)]
+    pub(crate) fn row(&mut self, app: &mut WordApp, id: &str, p: Value) {
+        if let Some(ctx) = self.ctx.clone() {
+            run_menu(app, &ctx, &mut self.flags, None, id, p);
         }
     }
 
@@ -2023,7 +2131,7 @@ impl Shell {
         let commands: Vec<starbase_cmdsearch::Command> = all
             .iter()
             .enumerate()
-            .map(|(i, (label, id, _, keys))| starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!greyed(app, id)))
+            .map(|(i, (label, id, _, keys))| starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!row_greyed(app, link, id)))
             .collect();
         let look = starbase_cmdsearch::Look {
             card: palette_card(),
@@ -2953,7 +3061,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
         match item {
             Cmd(_, id, p, _) => {
                 let b = menu_row(icons::menu_icon_name(label), column, label, keys, width);
-                let r = ui.add_enabled(!greyed(app, id), b);
+                let r = ui.add_enabled(!row_greyed(app, link, id), b);
                 target(ui.ctx(), label, r.rect);
                 if r.clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, params(p));
@@ -2975,7 +3083,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             Toggle(_, id, key, _) => {
                 // A tick in the icon column when it is on, as Docs' View menu shows.
                 let tick = is_on(app, flags, key).then_some("check");
-                let r = ui.add_enabled(!greyed(app, id), menu_row(tick, column, label, keys, width));
+                let r = ui.add_enabled(!row_greyed(app, link, id), menu_row(tick, column, label, keys, width));
                 target(ui.ctx(), label, r.rect);
                 if r.clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, json!({}));
