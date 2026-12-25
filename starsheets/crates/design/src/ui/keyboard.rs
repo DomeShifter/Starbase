@@ -67,21 +67,29 @@ mod tests {
         asked: bool,
         again: bool,
         own: Option<Rect>,
+        /// The box that keeps the keyboard is drawn before the other one.
+        first: bool,
+        time: f64,
         spots: [Pos2; 2],
     }
 
     impl Page {
         fn frame(&mut self, events: Vec<Event>) {
             let ctx = self.ctx.clone();
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
+            self.time += 0.02;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+            let input = egui::RawInput { screen_rect, time: Some(self.time), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 super::super::cover_page(ui.ctx(), self.page);
-                let r = ui.add(egui::TextEdit::singleline(&mut self.other).id(Id::unique("other")));
-                self.spots[1] = r.rect.center();
-                if !self.closed {
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.kept).id(Id::unique("kept")));
-                    self.spots[0] = r.rect.center();
-                    keep_keys(ui, &r, self.own.unwrap_or(Rect::EVERYTHING), std::mem::take(&mut self.again));
+                for kept in [self.first, !self.first] {
+                    if !kept {
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.other).id(Id::unique("other")));
+                        self.spots[1] = r.rect.center();
+                    } else if !self.closed {
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.kept).id(Id::unique("kept")));
+                        self.spots[0] = r.rect.center();
+                        keep_keys(ui, &r, self.own.unwrap_or(Rect::EVERYTHING), std::mem::take(&mut self.again));
+                    }
                 }
                 if self.covered {
                     egui::Modal::new(Id::unique("above")).show(ui.ctx(), |ui| {
@@ -103,11 +111,17 @@ mod tests {
         }
 
         fn press(&mut self, at: Pos2) {
+            // A second later: sooner it is a double click, which selects the word there, and the next letter replaces it.
+            self.time += 1.0;
             self.frame(vec![Event::PointerMoved(at)]);
             for pressed in [true, false] {
-                self.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+                self.frame(vec![button(at, pressed)]);
             }
         }
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
     }
 
     const EMPTY: Pos2 = pos2(400.0, 500.0);
@@ -118,6 +132,7 @@ mod tests {
         p.types("a");
         p.press(p.spots[1]);
         p.types("b");
+        assert_eq!((p.kept.as_str(), p.other.as_str()), ("a", "b"));
         p.press(p.spots[1]);
         p.types("c");
         assert_eq!((p.kept.as_str(), p.other.as_str()), ("a", "bc"));
@@ -131,6 +146,31 @@ mod tests {
         p.again = true;
         p.types("f");
         assert_eq!((p.kept.as_str(), p.other.as_str()), ("aef", "bcd"));
+    }
+
+    #[test]
+    fn a_press_in_a_box_gives_it_the_keyboard_at_once_whichever_is_drawn_first() {
+        for first in [false, true] {
+            // The button goes down and up in two frames, or in one that took long.
+            for together in [false, true] {
+                let mut p = Page { first, ..Default::default() };
+                p.types("a");
+                for (to, name) in [(1, "other"), (0, "kept"), (1, "other")] {
+                    let at = p.spots[to];
+                    p.time += 1.0;
+                    p.frame(vec![Event::PointerMoved(at)]);
+                    let (down, up) = (button(at, true), button(at, false));
+                    for events in if together { vec![vec![down, up]] } else { vec![vec![down], vec![up]] } {
+                        p.frame(events);
+                        let has = p.ctx.memory(|m| m.focused());
+                        assert_eq!(has, Some(Id::unique(name)), "kept first {first}, one frame {together}");
+                    }
+                    // The very next frame has the letter.
+                    p.frame(vec![Event::Text("b".into())]);
+                }
+                assert_eq!((p.kept.as_str(), p.other.as_str()), ("ab", "bb"), "kept first {first}, one frame {together}");
+            }
+        }
     }
 
     #[test]
