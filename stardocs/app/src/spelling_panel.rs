@@ -102,8 +102,19 @@ fn now_ms() -> f64 {
     }
 }
 
+/// Lets a test see a search that takes many frames: each looks at one paragraph.
+#[cfg(test)]
+pub fn one_a_frame(on: bool) {
+    ONE_A_FRAME.with(|c| c.set(on));
+}
+
+#[cfg(test)]
+thread_local!(static ONE_A_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 /// Goes on for `ms`, and always at least once.
 fn budget(ms: f64) -> impl FnMut() -> bool {
+    #[cfg(test)]
+    let ms = if ONE_A_FRAME.with(std::cell::Cell::get) { -1.0 } else { ms };
     let (start, mut first) = (now_ms(), true);
     move || std::mem::take(&mut first) || now_ms() - start < ms
 }

@@ -360,3 +360,77 @@ fn while_print_is_open_no_key_reaches_the_panel_behind_it() {
     assert_eq!(panel(&mut h)["open"], json!(true));
     assert_eq!(text(&mut h), "See teh cat adn dog.");
 }
+
+/// A long document with its only mistake at the end, F7 pressed at the beginning, and the search for it
+/// under way: it looks at a paragraph or two in each frame.
+fn searching() -> H {
+    let mut h = window(1400.0);
+    let long = format!("{}The last wrod.", "All is well here.\n".repeat(300));
+    h.state_mut().app.run("text.insert", json!({"text": long, "paragraphs": true})).unwrap();
+    h.state_mut().app.run("caret.docStart", json!({})).unwrap();
+    steps(&mut h, 3);
+    crate::spelling_panel::one_a_frame(true);
+    f7(&mut h);
+    assert_eq!(panel(&mut h)["view"]["is"], "checking");
+    h
+}
+
+/// Until the whole document was looked at.
+fn searched(h: &mut H) {
+    for _ in 0..400 {
+        if panel(h)["view"]["is"] != "checking" {
+            steps(h, 3);
+            return;
+        }
+        steps(h, 1);
+    }
+    panic!("still checking: {}", panel(h));
+}
+
+#[test]
+fn a_slow_search_ends_at_the_mistake_with_the_keyboard() {
+    let mut h = searching();
+    searched(&mut h);
+    let p = panel(&mut h);
+    assert_eq!((words(&mut h).as_str(), &p["keyboard"]), ("wrod", &json!(true)));
+}
+
+/// The find box, opened and typed in while the search goes on: it keeps the keyboard, and the selection
+/// stays where it was.
+#[test]
+fn a_slow_search_leaves_the_keyboard_to_the_find_box_opened_meanwhile() {
+    let mut h = searching();
+    let sel = h.state().app.session.sel.clone();
+    keys(&mut h, Modifiers::COMMAND, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "zeb");
+    assert_eq!(panel(&mut h)["view"]["is"], "checking", "the search is slower than that");
+    searched(&mut h);
+    type_text(&mut h, "ra");
+    assert_eq!(h.state().app.session.find.query, "zebra", "all of it went into the box");
+    let p = panel(&mut h);
+    assert_eq!((&p["keyboard"], &p["typed"]), (&json!(false), &json!("")));
+    assert_eq!(p["view"], json!({"is": "elsewhere", "left": 1}), "the panel says there is one");
+    assert_eq!(h.state().app.session.sel, sel);
+    assert!(text(&mut h).ends_with("The last wrod."));
+    // F7 goes there now.
+    crate::spelling_panel::one_a_frame(false);
+    f7(&mut h);
+    assert_eq!(words(&mut h), "wrod");
+}
+
+/// The same with a window over the document.
+#[test]
+fn a_slow_search_leaves_the_keyboard_to_a_window_opened_meanwhile() {
+    let mut h = searching();
+    let sel = h.state().app.session.sel.clone();
+    click(&mut h, "Tools");
+    click(&mut h, "AutoCorrect…");
+    assert!(h.state().app.dialog.is_some());
+    assert_eq!(panel(&mut h)["view"]["is"], "checking", "the search is slower than that");
+    let had = h.ctx.memory(|m| m.focused());
+    searched(&mut h);
+    assert_eq!(panel(&mut h)["keyboard"], false);
+    assert_eq!(h.ctx.memory(|m| m.focused()), had);
+    assert_eq!(h.state().app.session.sel, sel, "what the window is about is still what is selected");
+}
