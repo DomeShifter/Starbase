@@ -187,7 +187,7 @@ pub fn suggest_list_with(
             if listed.len() > most {
                 // The lit row comes into sight when the arrow keys move there, not on every frame:
                 // the wheel must be able to leave it.
-                let lit = ui.id().with("lit");
+                let lit = ui.scope_id().with("lit");
                 let moved = ui.data_mut(|d| *d.get_temp_mut_or(lit, usize::MAX) != highlight);
                 ui.data_mut(|d| d.insert_temp(lit, highlight));
                 let area = egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).id_salt("rows");
@@ -221,7 +221,7 @@ pub fn suggest_list_with(
 /// One row: its place and whether it was picked.
 fn row_ui(ui: &mut Ui, look: &Look, width: f32, row: &SuggestRow, lit: bool, lead: impl FnOnce(&Ui, Rect)) -> (Rect, bool) {
     let (r, own) = ui.allocate_exact_size(vec2(width.min(ui.available_width()), row_height(row)), Sense::hover());
-    let id = row.key.as_ref().map_or(own.id, |key| ui.id().with(("row", key)));
+    let id = row.key.as_ref().map_or(own.id, |key| ui.scope_id().with(("row", key)));
     let resp = ui.interact(r, id, Sense::click());
     let p = ui.painter_at(r);
     if lit {
