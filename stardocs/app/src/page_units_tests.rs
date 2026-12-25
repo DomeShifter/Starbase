@@ -4,8 +4,15 @@
 use serde_json::json;
 use wordcraft_engine::Region;
 
-use crate::page_units::{PageUnits, region};
-use crate::shell_tests::{run, steps, window};
+use crate::shell_tests::{Win, run, steps, window};
+
+type H = egui_kittest::Harness<'static, Win>;
+
+fn region(browser: &Region, english: &str) -> Region {
+    let mut r = browser.clone();
+    crate::account_region::set(&mut r, english);
+    r
+}
 
 fn look(browser: &str, english: &str) -> (&'static str, String, char) {
     let r = region(&Region::from_tag(browser), english);
@@ -31,10 +38,8 @@ fn the_account_wins_over_an_english_browser_only() {
 fn a_choice_of_ones_own_wins() {
     let mut h = window(1280.0);
     h.state_mut().app.session.prefs.region = Some("en-US".into());
-    PageUnits::new(Region::from_tag("en-US")).frame(&mut h.state_mut().app, false);
-    let mut p = PageUnits::new(Region::from_tag("en-US"));
-    p.say("en-GB");
-    p.frame(&mut h.state_mut().app, false);
+    h.state_mut().shell.region.want("en-GB");
+    steps(&mut h, 2);
     assert!(!h.state().app.session.system_region.uses_letter(), "control: it was taken");
     assert!(h.state().app.session.region().uses_letter());
 }
@@ -43,28 +48,26 @@ fn a_choice_of_ones_own_wins() {
 #[test]
 fn the_unit_waits_for_an_open_window() {
     let mut h = window(1280.0);
-    assert_eq!(format!("{:?}", h.state().app.session.units()), "Inches", "control");
-    run(&mut h, "ui.dialog", json!({"name": "pageSetup"}));
-    let mut p = PageUnits::new(Region::from_tag("en-US"));
-    p.say("en-GB");
-    let mut frame = |h: &mut egui_kittest::Harness<'static, crate::shell_tests::Win>| {
-        let ctx = h.ctx.clone();
-        let w = h.state_mut();
-        let busy = w.shell.busy(&w.app, &ctx);
-        p.frame(&mut w.app, busy);
-        format!("{:?}", w.app.session.units())
+    let units = |h: &mut H| {
+        steps(h, 2);
+        format!("{:?}", h.state().app.session.units())
     };
-    assert_eq!(frame(&mut h), "Inches", "Page setup is open");
-    h.state_mut().app.dialog = None;
+    assert_eq!(units(&mut h), "Inches", "control");
+    run(&mut h, "ui.dialog", json!({"name": "pageSetup"}));
     steps(&mut h, 2);
+    h.state_mut().shell.region.want("en-GB");
+    assert_eq!(units(&mut h), "Inches", "Page setup is open");
     run(&mut h, "view.altTextPane", json!({"value": true}));
-    assert_eq!(frame(&mut h), "Inches", "a panel is open");
-    run(&mut h, "view.altTextPane", json!({"value": false}));
+    h.key_press(egui::Key::Escape);
+    steps(&mut h, 2);
+    assert!(!h.state().shell.page_setup.is_open());
+    assert_eq!(units(&mut h), "Inches", "a panel is open");
     h.state_mut().app.ui.backstage = true;
     h.state_mut().app.ui.backstage_page = "print".into();
-    assert_eq!(frame(&mut h), "Inches", "Print is open");
+    run(&mut h, "view.altTextPane", json!({"value": false}));
+    assert_eq!(units(&mut h), "Inches", "Print is open");
     h.state_mut().app.ui.backstage = false;
-    assert_eq!(frame(&mut h), "Centimeters");
+    assert_eq!(units(&mut h), "Centimeters");
 }
 
 /// The document on the page is not touched; Docs' own empty page gets 2 cm on A4 and an inch on Letter.
@@ -72,9 +75,9 @@ fn the_unit_waits_for_an_open_window() {
 fn only_new_pages_follow() {
     let mut h = window(1280.0);
     let before = h.state().app.session.doc.last_section.clone();
-    let mut p = PageUnits::new(Region::from_tag("en-US"));
-    p.say("en-GB");
-    p.frame(&mut h.state_mut().app, false);
+    h.state_mut().shell.region.want("en-GB");
+    steps(&mut h, 2);
+    assert!(!h.state().app.session.region().uses_letter(), "control: it was taken");
     let now = &h.state().app.session.doc.last_section;
     assert_eq!((now.page_w, now.margin_left), (before.page_w, before.margin_left));
     let mut new = h.state().app.session.blank_document();
