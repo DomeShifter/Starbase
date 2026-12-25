@@ -663,6 +663,7 @@ impl Home {
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
             let which = note.serial;
+            self.photos.undo_button();
             self.undo_one(ctx, which);
         } else if out.closed || msg.is_none() {
             self.undo.note = None;

@@ -740,7 +740,10 @@ impl Home {
                 photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
                 photos::Out::Undo(None) => self.undo(ctx),
                 // The note's own action, whatever was done since (0: that one is gone, so there is nothing to undo).
-                photos::Out::Undo(Some(act)) => self.undo_one(ctx, Some(self.undo.of(act).unwrap_or(0))),
+                photos::Out::Undo(Some(act)) => {
+                    self.photos.undo_button();
+                    self.undo_one(ctx, Some(self.undo.of(act).unwrap_or(0)));
+                }
                 photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
                 photos::Out::Delete(ids, n) => {
                     // An older note's Undo is not for this delete.

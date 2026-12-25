@@ -1167,7 +1167,14 @@ impl PhotoMode {
         let Some(id) = self.open_when_listed.as_deref() else { return };
         if let Some(i) = self.pics.iter().position(|p| p.id == id) {
             self.open_when_listed = None;
-            self.viewer = Some(Viewer::new(i, self.pics.len()));
+            self.viewer = Some(Viewer::unasked(i, self.pics.len()));
+        }
+    }
+
+    /// The Undo button beside a message, pressed while a picture is open (Ctrl+Z there is the viewer's own key).
+    pub(super) fn undo_button(&mut self) {
+        if let Some(v) = &mut self.viewer {
+            v.undo_asked();
         }
     }
 

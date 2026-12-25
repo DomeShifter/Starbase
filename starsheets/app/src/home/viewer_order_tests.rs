@@ -674,7 +674,8 @@ fn card570_a_click_behind_edit_is_not_for_the_picture() {
 /// Delete and Undo: the viewer goes back to the picture that came back, unless something else was done meanwhile.
 #[test]
 fn card570_undo_shows_the_picture_that_came_back() {
-    let undo = || [true, false].map(|pressed| egui::Event::Key { key: Key::Z, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
+    let undo =
+        || [true, false].map(|pressed| egui::Event::Key { key: Key::Z, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
     // What is done between Ctrl+Z and the list with p1 in it, and the picture open then.
     for (then, open) in [(None, "p1"), (Some(Key::ArrowRight), "p3"), (Some(Key::F), "p2"), (Some(Key::End), "p4")] {
         let mut t = viewer(5, 1);
