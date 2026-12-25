@@ -274,17 +274,17 @@ fn enter_saves_what_was_just_typed_and_never_a_wrong_number() {
     assert!(body_text(&mut h).contains('!'), "the page has the keyboard again");
 }
 
-/// Landscape on a page that lies on its side already is no choice, so it can't turn the others either.
+/// Middle where the text is in the middle already is no choice, so it can't move the others' text either.
 #[test]
 fn choosing_what_is_there_touches_no_other_pages() {
     let mut h = report();
     select(&mut h, (2, 0), (2, 0));
     open(&mut h);
     pick(&mut h, "to", "Pages");
-    click_target(&mut h, "page:landscape");
+    pick(&mut h, "place", "Middle");
     pick(&mut h, "to", "Whole");
     let s = shown(&mut h);
-    assert_eq!((&s["save"], &s["wide"]), (&json!(false), &Value::Null), "{s}");
+    assert_eq!((&s["save"], &s["valign"]), (&json!(false), &Value::Null), "{s}");
 }
 
 #[test]
