@@ -238,12 +238,10 @@ impl Palette {
             ui.label(RichText::new(title).size(20.0).color(look.text));
             ui.add_space(8.0);
             let r = ui.add(egui::TextEdit::singleline(query).hint_text(hint).desired_width(WIDTH).margin(vec2(10.0, 8.0)));
-            // Not from a window that opened over this one (the sign-in box).
-            let page_covered = ctx.data(|d| d.get_temp::<bool>(Id::unique("starbase_page_covered"))).unwrap_or(false);
-            let covered = page_covered || !ctx.memory(|m| m.allows_interaction(ui.layer_id()));
-            if focus || (r.lost_focus() && !covered && !ctx.input(|i| i.key_pressed(Key::Escape))) {
-                r.request_focus();
-            }
+            starbase_design::ui::keep_keys(ui, &r, egui::Rect::EVERYTHING, focus);
+            // Tab doesn't leave the box: the arrow keys choose a row.
+            let arrows = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false };
+            ctx.memory_mut(|m| m.set_focus_lock_filter(r.id, arrows));
             if r.changed() {
                 *pick = 0;
             }

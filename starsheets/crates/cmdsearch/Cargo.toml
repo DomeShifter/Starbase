@@ -8,7 +8,9 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
-# egui only, no app code: Sheets (this workspace), Docs, Slides and Drive each hand it their
+# No app code: Sheets (this workspace), Docs, Slides and Drive each hand it their
 # commands and a `Look` made from their own theme, and run whatever id comes back.
 [dependencies]
 egui = "0.37"
+# Who has the keyboard (`ui::keep_keys`).
+starbase-design = { path = "../design", features = ["egui"] }

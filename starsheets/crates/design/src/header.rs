@@ -857,6 +857,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
     let pressed = ui.input(|i| i.pointer.any_pressed()) && !crate::ui::message_bar::on_notice_bar(ui.ctx());
     let pressed_elsewhere = pressed && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| !r.rect.contains(p)));
     let ended = (r.lost_focus() && (pressed || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab)))) || pressed_elsewhere;
+    // So `ui::keep_keys`, which leaves the keyboard to another box, is not for this one.
     if !r.has_focus() && !ended && !crate::ui::is_covered(ui) {
         r.request_focus();
     }

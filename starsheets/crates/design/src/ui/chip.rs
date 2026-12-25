@@ -235,6 +235,11 @@ pub enum ChipTone {
     Danger,
 }
 
+/// The width of an [`icon_chip`] without an icon.
+pub fn chip_width(ui: &Ui, words: &str) -> f32 {
+    ui.painter().layout_no_wrap(words.to_string(), FontId::proportional(text::CHIP), Color32::PLACEHOLDER).size().x + PAD * 2.0
+}
+
 /// An outlined info chip: icon + words, e.g. a due date or "1/3".
 pub fn icon_chip(ui: &mut Ui, look: &Look, icon: ChipIcon, words: &str, tone: ChipTone) -> Response {
     let dark = ui.visuals().dark_mode;

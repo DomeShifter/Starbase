@@ -185,14 +185,10 @@ impl FieldsWindow {
         let id = ui.scope_id().with("name");
         let r = blocks::line_field_at(ui, theme::look(), rect, &mut draft.text, id, text::BODY, hint);
         house::target(ui.ctx(), target, rect);
-        if draft.fresh {
-            if !blocks::is_covered(ui) {
-                draft.fresh = false;
-                r.request_focus();
-            }
-            return;
-        }
-        if !r.lost_focus() {
+        let fresh = std::mem::take(&mut draft.fresh);
+        // A press elsewhere ends it.
+        blocks::keep_keys(ui, &r, Rect::NOTHING, fresh);
+        if fresh || !r.lost_focus() {
             return;
         }
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
@@ -457,9 +453,7 @@ impl FieldsWindow {
         let id = ui.scope_id().with("new-name");
         let r = blocks::line_field_at(ui, look, rect, &mut new.name, id, text::BODY, "");
         house::target(ui.ctx(), "kanban:new-field-name", rect);
-        if std::mem::take(&mut new.fresh) {
-            r.request_focus();
-        }
+        blocks::keep_keys(ui, &r, Rect::EVERYTHING, std::mem::take(&mut new.fresh));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.add_space(space::S);
         ui.label("Type");

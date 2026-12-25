@@ -65,6 +65,8 @@ pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
 pub mod inline_message;
+mod keyboard;
+pub use keyboard::keep_keys;
 mod marked_words;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
 pub mod job_bar;
@@ -628,14 +630,14 @@ pub fn line_field_at(ui: &mut Ui, look: &Look, rect: Rect, value: &mut dyn egui:
 }
 
 /// True while another window lies over this one (a question, the sign-in box). A box that asks for the
-/// keyboard by itself, frame after frame, must not do so then: it would take the letters typed above it.
+/// keyboard by itself must not do so then: it would take the letters typed above it ([`keep_keys`] sees to it).
 pub fn is_covered(ui: &Ui) -> bool {
     let layer = ui.layer_id();
     let page = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(PAGE_COVERED))).unwrap_or(false);
     page || !ui.ctx().memory(|m| m.allows_interaction(layer))
 }
 
-/// Set while something outside egui lies over the whole page (`starbase-cmdsearch` reads it too).
+/// Set while something outside egui lies over the whole page.
 const PAGE_COVERED: &str = "starbase_page_covered";
 
 /// Says whether something egui knows nothing of (a form in the web page) lies over everything; see [`is_covered`].

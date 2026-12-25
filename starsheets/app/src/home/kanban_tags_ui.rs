@@ -29,8 +29,8 @@ pub(super) fn front_of(fields: &[FieldView], card: &Card) -> Vec<Tag> {
     fields.iter().filter(|f| f.front).flat_map(|f| f.on(card)).map(|t| t.look).collect()
 }
 
-/// How many of these chips fit in two lines of `room`, with a "+N" of width `more` if not all do.
-fn fit(widths: &[f32], room: f32, more: f32) -> usize {
+/// How many of these chips fit in two lines of `room`, with a "+N" for the others (as wide as `more` says) if not all do.
+fn fit(widths: &[f32], room: f32, more: impl Fn(usize) -> f32) -> usize {
     let fits = |widths: &mut dyn Iterator<Item = f32>| {
         let (mut line, mut x) = (0, 0.0);
         for w in widths {
@@ -44,7 +44,7 @@ fn fit(widths: &[f32], room: f32, more: f32) -> usize {
     if fits(&mut widths.iter().copied()) {
         return widths.len();
     }
-    (0..widths.len()).rev().find(|n| fits(&mut widths[..*n].iter().copied().chain([more]))).unwrap_or(0)
+    (0..widths.len()).rev().find(|n| fits(&mut widths[..*n].iter().copied().chain([more(widths.len() - n)]))).unwrap_or(0)
 }
 
 /// Draws a card's tags in the caller's wrapped row: two lines at most, then "+3" that names the
@@ -52,12 +52,14 @@ fn fit(widths: &[f32], room: f32, more: f32) -> usize {
 pub(super) fn front(ui: &mut Ui, look: &Look, tags: &[Tag], at: &str) {
     let widths: Vec<f32> = tags.iter().map(|t| blocks::tag_width(ui, look, t, false)).collect();
     let more = |n: usize| format!("+{n}");
-    let more_w = ui.painter().layout_no_wrap(more(tags.len()), egui::FontId::proportional(text::CHIP), look.dim).size().x + 20.0;
+    let more_w = |n: usize| blocks::chip::chip_width(ui, &more(n));
     let shown = fit(&widths, ui.available_width(), more_w);
+    let rest = tags.len() - shown;
+    let rest_w = (rest > 0).then(|| more_w(rest));
     // A card outside the window keeps its height, but nothing is drawn for it.
     let (top, seen) = (ui.cursor().top(), ui.clip_rect().y_range());
     if top > seen.max || top + 3.0 * blocks::chip::CHIP_HEIGHT < seen.min {
-        for w in widths[..shown].iter().copied().chain((shown < tags.len()).then_some(more_w)) {
+        for w in widths[..shown].iter().copied().chain(rest_w) {
             ui.allocate_exact_size(vec2(w, blocks::chip::CHIP_HEIGHT), Sense::hover());
         }
         return;
@@ -86,8 +88,6 @@ struct Open {
     query: String,
     /// The lit row by its tag's id (or [`CREATE`]): rows can move while the list is open.
     lit: Option<String>,
-    /// Takes the keyboard in the next frame: just opened, a tag picked, or the list itself pressed.
-    fresh: bool,
     /// Left once with words that name no tag: the list stayed, with "Create". The next time it closes.
     asked: bool,
     /// The card window waited for it once ([`TagList::keeps_card`]).
@@ -115,7 +115,7 @@ impl TagList {
             return None;
         }
         let [tag] = named.as_slice() else {
-            (open.asked, open.fresh) = (true, true);
+            open.asked = true;
             return None;
         };
         self.open = None;
@@ -236,7 +236,6 @@ fn field_box(ui: &mut Ui, look: &Look, board: &Board, field: &FieldView, card: &
                 first: on.iter().map(|t| t.id.clone()).collect(),
                 query: String::new(),
                 lit: None,
-                fresh: true,
                 asked: false,
                 kept: false,
             });
@@ -314,9 +313,11 @@ fn open_list(
     let field_edit = house::field(&mut open.query, text::BODY).id(id).frame(egui::Frame::NONE).desired_width(edit.width()).return_key(None);
     let r = child.add(field_edit);
     house::target(&ctx, "kanban:tag-find", edit);
-    if std::mem::take(&mut open.fresh) {
-        r.request_focus();
-    }
+    // The card window is its window: a press on the list, or on a place where nothing can be typed, gives
+    // the keyboard back; a press in another box doesn't.
+    blocks::keep_keys(ui, &r, Rect::EVERYTHING, false);
+    // The keys are the list's only while the typing is.
+    let mine = r.has_focus() || r.lost_focus();
     let counts = tags::counts(board, &field.id);
     let (rows, keys) = rows(field, &field.on(card), &open.first, &open.query, &counts);
     if r.changed() {
@@ -324,9 +325,9 @@ fn open_list(
         open.lit = if open.query.trim().is_empty() { None } else { keys.first().cloned() };
     }
     let was = open.lit.as_ref().and_then(|lit| keys.iter().position(|k| k == lit));
-    let (down, up) = ctx.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp)));
+    let (down, up) = ctx.input(|i| (mine && i.key_pressed(Key::ArrowDown), mine && i.key_pressed(Key::ArrowUp)));
     let mut lit = was.unwrap_or(if down { keys.len().saturating_sub(1) } else { 0 });
-    let enter = blocks::suggest_keys(ui, keys.len(), &mut lit, false);
+    let enter = mine && blocks::suggest_keys(ui, keys.len(), &mut lit, false);
     let lit = (was.is_some() || down || up).then_some(lit);
     open.lit = lit.and_then(|i| keys.get(i).cloned());
     let last_stays = rows.last().is_some_and(|r| r.chip.is_none());
@@ -346,20 +347,16 @@ fn open_list(
         };
         if field.kind == Kind::Multi {
             open.query.clear();
-            (open.lit, open.fresh, open.asked) = (None, true, false);
+            (open.lit, open.asked) = (None, false);
         } else {
             list.close();
         }
         ctx.request_repaint();
         return Some(act);
     }
-    let (used, at) = ctx.input(|i| (i.pointer.any_pressed() || i.pointer.any_released(), i.pointer.interact_pos()));
-    let own = at.is_some_and(|p| out.area.contains(p) || rect.contains(p));
-    // A press on the list (its bar, its last line) takes the keyboard off the box; it comes back. So does
-    // the press that found words without a tag.
-    open.fresh |= used && (own || open.asked);
-    let pressed_elsewhere = at.is_some() && !own && ctx.input(|i| i.pointer.primary_pressed());
-    if pressed_elsewhere || ctx.input(|i| i.key_pressed(Key::Tab)) {
+    let at = ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.primary_pressed()));
+    let pressed_elsewhere = at.is_some_and(|p| !out.area.contains(p) && !rect.contains(p));
+    if pressed_elsewhere || (r.lost_focus() && ctx.input(|i| i.key_pressed(Key::Tab))) {
         ctx.request_repaint();
         return list.leave(field, card);
     }

@@ -228,6 +228,15 @@ def main():
             soon(lambda: names(api, "Place"), ["Drive"], "picked before the box"); need(tags(api, "Place") == ["Drive", "Docs", "Sheets"], str(tags(api, "Place")))
             click(p, "kanban:card-done"); saved(p); p.close(); pages.remove(p); own.close()
 
+        def typed_and_left():
+            """Words that name no tag, then a click into the notes: the letters go where the click was."""
+            api, p = new([PLACE]); click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place"); p.keyboard.type("Gar"); time.sleep(0.3)
+            click(p, "kanban:card-description"); p.keyboard.type("one"); p.keyboard.press("Enter"); time.sleep(0.4)
+            k = kb(p); need(k["tagList"] and "Garone" not in json.dumps(k["tagList"]) and there(p, "kanban:tag-list:create"), f"the words are not asked about: {k['tagList']}")
+            click(p, "kanban:card-description"); p.keyboard.type("two"); saved(p); need(not kb(p)["tagList"], "the list is still open")
+            click(p, "kanban:card-done"); saved(p); c = one(api)
+            need("one" in c["description"] and "two" in c["description"] and tags(api, "Place") == ["Drive", "Docs", "Sheets"], f"{c['description']!r} {tags(api, 'Place')}")
+
         def typed_and_done():
             api, p = new([PLACE]); click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place"); p.keyboard.type("docs"); click(p, "kanban:card-done"); saved(p)
             need(not kb(p)["cardDialog"] and names(api, "Place") == ["Docs"], f"a whole name counts: {names(api, 'Place')}")
@@ -240,7 +249,7 @@ def main():
         ran = 0
         for name, case in [("a board without fields", without), ("set up by ada, used by bob", set_up), ("tags on a card", on_a_card), ("rows move under the list", rows_move),
                            ("both make a tag", both_make), ("a name half typed", half_typed), ("delete, restore, drag", delete), ("a long list", long_list), ("may only look", only_look),
-                           ("typed and Done", typed_and_done), ("signed out with the list open", signed_out)]:
+                           ("typed, then into the notes", typed_and_left), ("typed and Done", typed_and_done), ("signed out with the list open", signed_out)]:
             if only and not any(o in name for o in only): continue
             ran += 1; why = ""
             try: case()
