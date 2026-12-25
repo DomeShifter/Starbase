@@ -78,6 +78,7 @@ def targets(p): return state(p).get("targets") or {}
 def click(p, name):
     t = wait(lambda: targets(p).get(name), 8)
     if not t: invalid(f"no {name} on screen: {sorted(targets(p))[:60]}")
+    if not (0 <= t[0] < p.viewport_size["width"] and 0 <= t[1] < p.viewport_size["height"]): invalid(f"{name} is outside the window: {t}")
     p.bring_to_front(); p.mouse.move(*t); time.sleep(0.2); p.mouse.click(*t); time.sleep(0.7)
 
 
@@ -116,7 +117,7 @@ def main():
     b = os.environ.get("SBK_BROWSER") or "chromium"
     with session(browser=b, verify_theme=False) as s:
         def ctx(user, pw):
-            c = s.browser.new_context(color_scheme="dark" if DARK else "light", viewport={"width": 1200, "height": 800})
+            c = s.browser.new_context(color_scheme="dark" if DARK else "light", viewport={"width": 1200, "height": 1000})
             c.add_init_script(_store_js(DARK)); c.add_init_script(SHIM); _login(c, s.base, user, pw); return c
         ca, cb = ctx("ada", "adapassword"), ctx("bob", "bobspassword")
         fid = ca.request.post(s.base + f"/api/new?kind=sheet&name={quote(s.unique('c580'))}&folder=&token=r{secrets.token_hex(5)}").json()["id"]
