@@ -30,6 +30,11 @@ struct Pending {
     /// one: from this the server alone judges whether whole sheets may still go in. A command is
     /// run again on every newer copy, so its revision goes up with that.
     base: u64,
+    /// The same for every change, and it never goes up (card 529): from this the server judges
+    /// whether the cells it names are still the ones the person meant.
+    made: u64,
+    /// The cell it was typed into, as it was named then, and the text.
+    typed: Option<(String, String)>,
     /// Whole sheets made on an older copy are not on screen until the server took them: they would
     /// cover what others did since.
     hidden: bool,
@@ -88,7 +93,14 @@ pub struct Heard {
     /// The server's change came in while one of this tab's own that `could_move` cells still waits:
     /// `edits` count the server's rows, not the ones on screen.
     pub own_waits: bool,
+    /// After `welcome`: the server's copy as this tab had it before and as it is now, both without
+    /// what waited here: a value of this tab's that is not in the file after all is no change by
+    /// somebody else. None before there was one, or when a change that `could_move` cells waited.
+    pub server: Option<(Arc<Workbook>, Arc<Workbook>)>,
 }
+
+/// The title when it can't be told what is in the file.
+pub const CHECK_LAST: &str = "Please check your last changes";
 
 impl Heard {
     /// Does someone else's change, and notes its `edits`.
@@ -107,14 +119,18 @@ impl Heard {
         let title = match (&refused, &self.unsure, closed, &self.undo) {
             (Some(_), ..) => "Change not saved",
             (None, None, None, Some(_)) => "Starbase Sheets",
-            _ => "Please check your last changes",
+            _ => CHECK_LAST,
         };
         let mut said: Vec<String> = refused.into_iter().chain(self.unsure.clone()).chain(self.undo.clone()).collect();
         if let Some((cell, text)) = closed {
-            said.push(format!("The cell you were typing in was closed, and this was not put in: {}. Please type it again.", typed_text(cell, text)));
+            said.push(closed_text(cell, text));
         }
         (!said.is_empty()).then(|| (title, said.join("\n\n")))
     }
+}
+
+fn closed_text(cell: &str, text: &str) -> String {
+    format!("The cell you were typing in was closed, and this was not put in: {}. Please type it again.", typed_text(cell, text))
 }
 
 /// A change of ours that was undone here, refused by the server or too big to send: what the
@@ -126,7 +142,8 @@ pub struct Refusal {
     followed: bool,
     /// Something done after it was not.
     kept: bool,
-    /// What to do again, by name, when it was taken off the screen before it was refused.
+    /// What to do again, by name: what was typed, whole, and what was taken off the screen before it
+    /// was refused.
     again: String,
     /// Whether cells may have moved, for the cell being typed in (`draft_stays`). None: that cell
     /// stays open whatever is there now.
@@ -137,6 +154,12 @@ impl Refusal {
     /// The box, None when nothing is said. `closed`: the cell being typed in was closed as well.
     pub fn text(&self, why: &str, closed: bool) -> Option<String> {
         crate::refusal_box(Some(&self.id), why, self.followed || closed, self.kept).map(|text| text + &self.again)
+    }
+
+    /// The same with what was typed in the cell that was closed: it is nowhere else any more.
+    pub fn says(&self, why: &str, closed: Option<(&str, &str)>) -> Option<String> {
+        let text = self.text(why, closed.is_some())?;
+        Some(closed.map_or(text.clone(), |(cell, typed)| format!("{text}\n\n{}", closed_text(cell, typed))))
     }
 }
 
@@ -202,7 +225,7 @@ impl Queue {
         if self.confirmed.is_some() {
             return;
         }
-        let bases = self.pending.iter_mut().chain(&mut self.taken_back).map(|p| &mut p.base);
+        let bases = self.pending.iter_mut().chain(&mut self.taken_back).flat_map(|p| [&mut p.base, &mut p.made]);
         bases.chain(self.held.iter_mut().map(|(_, base)| base)).for_each(|base| *base = seq);
     }
 
@@ -253,11 +276,26 @@ impl Queue {
         let change = make_change(&st);
         self.cseq += 1;
         self.taken_back.clear();
-        let pasted = pasted_at(&st);
+        let (pasted, typed) = (pasted_at(&st), typed_at(&st));
+        // Cells of its own that it moved are off the screen, but may still be moved in the file: what
+        // is done now names other cells than it will there (0: no room can place it).
+        let made = if self.pending.iter().any(|p| p.hidden && crate::could_move(&p.change)) { 0 } else { base };
         // Whole sheets made while others are off the screen don't hold those: made on no copy the
         // server has, or they would take them away again.
         let base = if matches!(change, Change::State { .. }) && self.pending.iter().any(|p| p.hidden) { 0 } else { base };
-        let p = Pending { cseq: self.cseq, id: st.id, change, base, hidden: false, pasted, before: st.before, after: st.after, sent: online };
+        let p = Pending {
+            cseq: self.cseq,
+            id: st.id,
+            change,
+            base,
+            made,
+            typed,
+            hidden: false,
+            pasted,
+            before: st.before,
+            after: st.after,
+            sent: online,
+        };
         let send = if online { vec![p.message()] } else { Vec::new() };
         self.pending.push_back(p);
         Heard { send, ..Heard::default() }
@@ -396,10 +434,12 @@ impl Queue {
         let dropped = std::mem::take(&mut self.too_big);
         let moved = std::mem::take(&mut self.too_big_moved);
         let first = *dropped.first()?;
-        self.pending.retain(|p| !dropped.contains(&p.cseq));
+        let (gone, waits): (Vec<Pending>, _) = self.pending.drain(..).partition(|p| dropped.contains(&p.cseq));
+        self.pending = waits.into();
         let heard = self.rebuild(s, None);
         let kept = self.pending.iter().any(|p| p.cseq > first);
-        Some((heard, Refusal { id: String::new(), followed: dropped.len() > 1, kept, again: String::new(), draft: Some(moved) }))
+        let again = typed_again(&gone.iter().collect::<Vec<_>>());
+        Some((heard, Refusal { id: String::new(), followed: dropped.len() > 1, kept, again, draft: Some(moved) }))
     }
 
     /// What waits from number `from` on, in order, to send (again).
@@ -465,11 +505,15 @@ impl Queue {
             fell |= meant;
             !meant
         });
+        let moves = |p: &Pending| crate::could_move(&p.change);
+        let own_moves = self.pending.iter().chain(lost.iter().map(|(p, _)| p)).any(moves);
+        let server = self.server_copy(s).filter(|_| !own_moves).map(|was| (was, wb.clone()));
         self.confirmed = Some(wb);
         self.acked.clear();
         self.seq = seq;
         let typing = |p: &Pending| crate::is_typing(&p.change);
-        let from = lost.iter().find(|(p, _)| !typing(p)).map(|(p, _)| p.cseq);
+        // A typed value the server can't tell about may well be in: what followed it stays.
+        let from = lost.iter().find(|(p, why)| !typing(p) || why.is_some()).map(|(p, _)| p.cseq);
         let moved = lost.iter().any(|(p, _)| crate::could_move(&p.change));
         let (mut heard, given_up, moved) = self.rebuild_without(s, None, from.map(|n| (n, moved)));
         let unsure: Vec<&Pending> = lost.iter().filter(|(p, why)| why.is_none() && !crate::is_recalculation(&p.id)).map(|(p, _)| p).collect();
@@ -479,15 +523,18 @@ impl Queue {
             undo = Some(UNDO_UNSURE.into());
         }
         heard.undo = undo;
-        heard.draft = from.map(|_| moved);
+        heard.server = server;
+        heard.draft = from.and_then(|_| draft_after(lost.iter().all(|(p, _)| typing(p)), moved));
         let refused = || lost.iter().filter_map(|(p, why)| Some((p, (*why)?)));
         // One box, for the first that is more than a typed value.
         if let Some((p, why)) = refused().find(|(p, _)| !typing(p)).or_else(|| refused().next()) {
             let others = refused().any(|(o, _)| o.cseq != p.cseq && !crate::is_recalculation(&o.id));
-            let followed = others || !given_up.is_empty() || (!typing(p) && self.undo_after >= p.cseq);
+            let followed = others || !given_up.is_empty() || self.undo_after >= p.cseq;
             let kept = self.pending.iter().any(|w| w.cseq > p.cseq);
-            heard.refused =
-                Some((Refusal { id: p.id.clone(), followed: followed || fell, kept, again: String::new(), draft: heard.draft }, why.clone()));
+            // What was given up is named once: with what can't be told, if there is any.
+            let given_up = given_up.iter().filter(|_| unsure.is_empty());
+            let again = typed_again(&refused().map(|(p, _)| p).chain(given_up).collect::<Vec<_>>());
+            heard.refused = Some((Refusal { id: p.id.clone(), followed: followed || fell, kept, again, draft: heard.draft }, why.clone()));
         }
         self.pending.iter_mut().for_each(|p| p.sent = true);
         heard.send.extend(self.waiting(0));
@@ -539,15 +586,11 @@ impl Queue {
         let p = self.pending.remove(at)?;
         // What was done on top of it goes too, by the server's own rule (`Room::unheard`): now, so
         // that it is never sent again after a reconnect.
-        let (heard, given_up, draft) = if crate::is_typing(&p.change) {
-            (self.rebuild(s, None), Vec::new(), None)
-        } else {
-            let (heard, given_up, moved) = self.rebuild_without(s, None, Some((cseq, crate::could_move(&p.change))));
-            (heard, given_up, Some(moved))
-        };
-        let followed = !given_up.is_empty() || (draft.is_some() && self.undo_after >= cseq);
+        let (heard, given_up, moved) = self.rebuild_without(s, None, Some((cseq, crate::could_move(&p.change))));
+        let draft = draft_after(crate::is_typing(&p.change), moved);
+        let followed = !given_up.is_empty() || self.undo_after >= cseq;
         let kept = self.pending.iter().any(|p| p.cseq > cseq);
-        let again = if p.hidden { again_text(&p, &given_up) } else { String::new() };
+        let again = if p.hidden { again_text(&p, &given_up) } else { typed_again(&std::iter::once(&p).chain(&given_up).collect::<Vec<_>>()) };
         Some((heard, Refusal { id: p.id, followed, kept, again, draft }))
     }
 
@@ -568,6 +611,20 @@ impl Queue {
     /// asked when both are at the same point: nothing of ours waits.
     pub fn differs(&self, s: &Session, seq: u64, hash: &str) -> bool {
         seq == self.seq && self.pending.is_empty() && self.acked.is_empty() && s.active().is_some_and(|d| crate::fingerprint(&d.wb) != hash)
+    }
+
+    /// The server's copy as this tab knows it, without what waits here. The screen is put together
+    /// again after this.
+    fn server_copy(&self, s: &mut Session) -> Option<Arc<Workbook>> {
+        let confirmed = self.confirmed.clone()?;
+        if self.acked.is_empty() {
+            return Some(confirmed);
+        }
+        crate::restore_workbook(s, &confirmed);
+        for c in &self.acked {
+            let _ = crate::apply(s, c);
+        }
+        s.active().map(|d| d.wb.clone())
     }
 
     /// Back to the server's copy (plus our confirmed changes and `remote`), then our unconfirmed
@@ -638,7 +695,7 @@ impl Queue {
 
 impl Pending {
     fn message(&self) -> ToServer {
-        ToServer::Change { cseq: self.cseq, base: self.base, change: self.change.clone() }
+        ToServer::Change { cseq: self.cseq, base: self.base, made: Some(self.made), change: self.change.clone() }
     }
 }
 
@@ -660,6 +717,31 @@ fn pasted_at(st: &SyncStep) -> Option<String> {
     Some(on_sheet(at, &st.before, st.sheet))
 }
 
+/// The cell or cells typed into and the text: a value, a formula, a comment, a note, a link, a text
+/// box; None for any other command. By its name when it was typed: later its address may be another cell's.
+fn typed_at(st: &SyncStep) -> Option<(String, String)> {
+    let text = match st.id.as_str() {
+        "cell.set" | "range.fill" => "input",
+        "review.newComment" | "review.replyComment" | "review.newNote" | "shape.setText" => "text",
+        "insert.link" => "target",
+        _ => return None,
+    };
+    let text = st.params.get(text).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
+    let named = ["cell", "range"].iter().find_map(|at| st.params.get(*at)?.as_str());
+    let selected = || match st.id.as_str() {
+        "shape.setText" => "a text box".to_string(),
+        "range.fill" => st.selection.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" and "),
+        _ => st.selection.active.a1(),
+    };
+    Some((on_sheet(named.map_or_else(selected, str::to_string), &st.before, st.sheet), text))
+}
+
+/// Whether the cell being typed in may stay open after a refusal (`Refusal::draft`): a refused
+/// typed value took nothing away from under it, unless something that `moved` cells went with it.
+fn draft_after(only_typing: bool, moved: bool) -> Option<bool> {
+    (!only_typing || moved).then_some(moved)
+}
+
 /// `cell`, with its sheet when there are more.
 fn on_sheet(cell: String, wb: &Workbook, sheet: usize) -> String {
     match wb.sheet(sheet).filter(|_| wb.sheets.len() > 1) {
@@ -677,48 +759,44 @@ fn again_text(refused: &Pending, given_up: &[Pending]) -> String {
     pasted + &given_up_text(&others)
 }
 
-/// What was typed into `cell`, for the person to read: `B5 (\u{201c}120\u{201d})`.
+/// What was typed into `cell`, for the person to read: `B5 (\u{201c}120\u{201d})`. Whole, however long:
+/// it is nowhere else any more.
 fn typed_text(cell: &str, text: &str) -> String {
-    const LONGEST: usize = 60;
-    let cut: String = text.chars().take(LONGEST).collect();
-    match text.chars().count() {
-        0 => format!("{cell} (emptied)"),
-        n if n > LONGEST => format!("{cell} (\u{201c}{cut}\u{2026}\u{201d})"),
-        _ => format!("{cell} (\u{201c}{cut}\u{201d})"),
-    }
+    if text.is_empty() { format!("{cell} (emptied)") } else { format!("{cell} (\u{201c}{text}\u{201d})") }
 }
 
-/// The cells typed in, each once with what was typed last (the first ones by name, the rest
-/// counted), None if there are none; and how many other changes there are.
+/// A line for each cell typed in among what is not in the file: the refused changes and what went
+/// with them. Empty when nothing was typed.
+fn typed_again(gone: &[&Pending]) -> String {
+    let Some(cells) = typed_cells(gone).0 else { return String::new() };
+    let lines: Vec<String> = cells.iter().map(|c| format!("\nNot put in: {c}")).collect();
+    lines.concat()
+}
+
+/// The cells typed in, each once with what was typed last, None if there are none; and how many
+/// other changes there are.
 fn typed_in(changes: &[&Pending]) -> (Option<String>, usize) {
-    const NAMED: usize = 20;
-    let mut cells: Vec<(String, String)> = Vec::new();
+    let (cells, others) = typed_cells(changes);
+    (cells.map(|cells| cells.join(", ")), others)
+}
+
+fn typed_cells(changes: &[&Pending]) -> (Option<Vec<String>>, usize) {
+    // Whether it is the cell's own content: a comment typed there is another text.
+    let mut cells: Vec<(String, String, bool)> = Vec::new();
     let mut others = 0;
     for p in changes {
-        let typed = match &p.change {
-            Change::Cmd { sheet, params, .. } if crate::is_typing(&p.change) => {
-                params.get("cell").and_then(Json::as_str).map(|cell| (*sheet, cell, params))
-            }
-            _ => None,
-        };
-        let Some((sheet, cell, params)) = typed else {
+        let Some((cell, text)) = p.typed.clone() else {
             others += 1;
             continue;
         };
-        let cell = on_sheet(cell.to_string(), &p.before, sheet);
-        let text = params.get("input").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
-        match cells.iter_mut().find(|(c, _)| *c == cell) {
+        let content = crate::is_typing(&p.change);
+        match cells.iter_mut().find(|(c, _, own)| content && *own && *c == cell) {
             Some(known) => known.1 = text,
-            None => cells.push((cell, text)),
+            None => cells.push((cell, text, content)),
         }
     }
-    let mut named: Vec<String> = cells.iter().take(NAMED).map(|(c, t)| typed_text(c, t)).collect();
-    match cells.len().saturating_sub(NAMED) {
-        0 => {}
-        1 => named.push("and 1 more cell".into()),
-        n => named.push(format!("and {n} more cells")),
-    }
-    ((!named.is_empty()).then(|| named.join(", ")), others)
+    let named: Vec<String> = cells.iter().map(|(c, t, _)| typed_text(c, t)).collect();
+    ((!named.is_empty()).then_some(named), others)
 }
 
 /// Says which changes the server can't tell about. They are not sent again (that could do them

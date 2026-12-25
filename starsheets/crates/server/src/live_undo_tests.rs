@@ -138,11 +138,11 @@ fn undo_while_a_finished_state_is_awaited_leaves_the_step_before() {
     let cmd = Change::Cmd { sheet: st.sheet, sel: st.selection.clone(), id: st.id.clone(), params: st.params.clone(), locale, fp: "other".into() };
     a.cseq += 1;
     let (cseq, base) = (a.cseq, a.seq);
-    says(&app, &file, &a, &ToServer::Change { cseq, base, change: cmd });
+    says(&app, &file, &a, &ToServer::Change { cseq, base, made: Some(base), change: cmd });
     let undo = press(&app, &file, &mut a, false);
     assert!(matches!(next(&mut a), ToClient::NeedState { .. }));
     assert_eq!(at(&app, &file, "C1"), "below");
-    says(&app, &file, &a, &ToServer::Change { cseq, base, change: sync::state_change(&st.id, &st.before, &st.after) });
+    says(&app, &file, &a, &ToServer::Change { cseq, base, made: Some(base), change: sync::state_change(&st.id, &st.before, &st.after) });
     assert_eq!(at(&app, &file, "C2"), "two");
     says(&app, &file, &a, &undo);
     assert_eq!(answer(&mut a), None);

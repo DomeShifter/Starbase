@@ -67,6 +67,34 @@ pub fn say(app: &SheetApp, title: &str, text: String, place: Option<String>) {
     add(app, title, text, place, false);
 }
 
+/// Card 529: a change was refused (`why`; `text` starts with it and may go on with a line for each
+/// value that was not put in). Many values typed on a lost connection are refused one by one: they
+/// make one message, a list that grows.
+pub fn refused(app: &SheetApp, why: &str, text: String, place: Option<String>) {
+    let doc = file(app).0;
+    let lines = text.strip_prefix(why).filter(|rest| rest.starts_with('\n'));
+    let added = WAITING.with_borrow_mut(|all| {
+        let m = all.iter_mut().rfind(|m| m.doc == doc && m.title == NOT_SAVED && m.text.starts_with(why) && m.text.contains('\n'));
+        let Some((m, lines)) = m.zip(lines) else { return false };
+        m.text += lines;
+        m.at = clock();
+        // The list names the cells.
+        m.place = None;
+        true
+    });
+    if !added {
+        say(app, NOT_SAVED, text, place);
+    }
+}
+
+const NOT_SAVED: &str = "Change not saved";
+
+/// Whether a message about changes that are not in the file still waits: what was typed is nowhere
+/// else any more, so leaving the page asks first.
+pub fn unread_changes() -> bool {
+    WAITING.with_borrow(|all| all.iter().any(|m| [NOT_SAVED, starsheets_sync::queue::CHECK_LAST].contains(&m.title.as_str())))
+}
+
 /// The open spreadsheet couldn't be saved.
 pub fn not_saved(app: &SheetApp, why: &str) {
     add(app, "Starbase Sheets", format!("Couldn't save: {why}"), None, true);

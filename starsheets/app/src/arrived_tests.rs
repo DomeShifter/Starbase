@@ -948,3 +948,37 @@ fn a_note_scrolled_away_and_the_bar() {
     click(&mut h, cells.center());
     assert_eq!(note(&h).as_deref(), Some("ab"), "a press on the cells is");
 }
+
+/// Card 529: thirty values typed on a lost connection and refused one by one: one message, that
+/// names them all. Another reason, or one read and closed before, makes a message of its own.
+#[test]
+fn refused_values_make_one_growing_list() {
+    let h = page();
+    let app = &h.state().app;
+    for n in 1..=30 {
+        arrived::refused(app, "Rows moved.", format!("Rows moved.\nNot put in: B{n} (\u{201c}v{n}\u{201d})"), Some(format!("B{n}")));
+    }
+    assert_eq!(waiting(&h), 1);
+    let text = arrived::state(app)["text"].as_str().unwrap().to_string();
+    assert!((1..=30).all(|n| text.contains(&format!("\nNot put in: B{n} (\u{201c}v{n}\u{201d})"))), "{text}");
+    assert_eq!(text.matches("Rows moved.").count(), 1);
+    arrived::refused(app, "Another reason.", "Another reason.\nNot put in: C1 (\u{201c}x\u{201d})".into(), None);
+    arrived::refused(app, "Rows moved.", "Rows moved.".into(), Some("D4".into()));
+    assert_eq!(waiting(&h), 3);
+}
+
+/// Until its message is closed, a refused value is only there: leaving the page asks first.
+#[test]
+fn a_refused_value_not_read_yet_holds_the_page() {
+    let h = page();
+    let app = &h.state().app;
+    arrived::say(app, "Starbase Sheets", "Undone.".into(), None);
+    arrived::not_saved(app, "the disk is full");
+    assert!(!arrived::unread_changes());
+    arrived::say(app, starsheets_sync::queue::CHECK_LAST, "We can't tell.".into(), None);
+    assert!(arrived::unread_changes());
+    arrived::empty();
+    assert!(!arrived::unread_changes());
+    arrived::refused(app, "Rows moved.", "Rows moved.\nNot put in: B1 (\u{201c}v\u{201d})".into(), None);
+    assert!(arrived::unread_changes());
+}
