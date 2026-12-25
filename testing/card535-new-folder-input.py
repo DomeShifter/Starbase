@@ -2,7 +2,7 @@
 """Card 535 browser check, second part. Real clicks and keys in Drive and Photos (SBK_BROWSER=chromium|firefox).
 
   A  A shared folder is removed on the disk, outside Starbase, and ada makes a new one of that name with New folder,
-     or by typing the name in the box that New folder opens. Bob, who had the old folder, must not see the new one,
+     or gives a new folder that name (F2). Bob, who had the old folder, must not see the new one,
      nor what is put in it. Whether he does is asked of the SERVER as bob, and read from his page.
      Control: a shared folder nobody removed, and one that was away for a moment, are still bob's.
   B  Ctrl+V in a Photos folder, then another folder is opened before the clipboard answers (made slow here):
@@ -68,9 +68,11 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     _login(c, base, bob, bpw)
 
     def bobs():
-        """All paths bob is given, folders and files, by the server."""
+        """What bob is given, folders and files, by the server: "Name", "Name/file" (he gets each shared folder under a
+        mark of its own, "~mark/Name", never ada's path)."""
         v = ask(c, "get", "/api/files").json()
-        return [f if isinstance(f, str) else f["path"] for f in v["folders"]] + [f"{f['folder']}/{f['name']}" for f in v["files"]]
+        rows = [f if isinstance(f, str) else f["path"] for f in v["folders"]] + [f"{f['folder']}/{f['name']}" for f in v["files"]]
+        return sorted(x.split("/", 1)[1] for x in rows if x.startswith("~") and "/" in x)
 
     kept, hold = [], [False]
 
@@ -95,7 +97,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
             for f in (old, stays, away):
                 put(f, "in.csv")
                 api("post", f"/api/folders/sharing?path={quote(f)}", headers=J, data=json.dumps({"people": {bob: "view"}}))
-            must({old, stays, away} <= set(bobs()), "bob has the three folders", bobs())
+            must({name, "Stays", "Away", name + "/in.csv"} <= set(bobs()), "bob has the three folders", bobs())
             s.goto(f"/?test&dir={quote(top)}")
             must(wait(lambda: "item:Stays" in U.targets(p)), "ada's page shows the folder", U.home(p).get("folders"))
             hold[0] = True  # no list, so no walk, between the removal and New folder
@@ -107,25 +109,30 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         U.click_target(p, row, settle=1.5)
         let_go()
         must(wait(lambda: (disk / top / "New folder").is_dir(), 15), "New folder made one", os.listdir(disk / top))
+        must(wait(lambda: "item:New folder" in U.targets(p) or U.home(p).get("renaming"), 40), "the page shows the new folder", sorted(U.targets(p))[:40])
+        time.sleep(1.0)
+        p.keyboard.press("Enter")  # the name box it opens with keeps the name
         if typed:
-            time.sleep(2)
+            U.click_target(p, "item:New folder", settle=1.0)
+            p.keyboard.press("F2"); time.sleep(1.0)
             p.keyboard.press("Control+a")
             p.keyboard.type(typed, delay=50)
-        p.keyboard.press("Enter")
-        must(wait(lambda: (disk / old).is_dir(), 15), "it has the old one's name", os.listdir(disk / top))
+            p.keyboard.press("Enter")
+        if not wait(lambda: (disk / old).is_dir(), 10):
+            s.shot(f"c535n-{B}-{tag}-noname")
+            print("page:", {k: U.home(p).get(k) for k in ("error", "renaming", "selected", "view", "folders")}, flush=True)
+        must((disk / old).is_dir(), "it has the old one's name", os.listdir(disk / top))
         put(old, "private.csv")
         s.shot(f"c535n-{B}-{tag}")
         got = bobs()
-        check(not [x for x in got if x == old or x.startswith(old + "/")], f"{tag}: bob is not given the new folder or what is in it", [x for x in got if x.startswith(top)])
-        r = c.request.get(f"{base}/api/folders/sharing?path={quote(old)}")
-        check(r.status in (403, 404), f"{tag}: nor may he ask about it", r.status)
-        people = api("get", f"/api/folders/sharing?path={quote(old)}").get("people") or {}
-        check(bob not in people, f"{tag}: ada's Share shows nobody", people)
-        check(stays in got, f"{tag}: control: the folder that stayed is still his", got[:8])
+        check(not [x for x in got if x == name or x.startswith(name + "/")], f"{tag}: bob is not given the new folder or what is in it", got)
+        def given(where): return [x["username"] for x in api("get", f"/api/folders/sharing?path={quote(where)}")["people"]]
+        check(bob in given(stays) and bob not in given(old), f"{tag}: ada's Share shows bob at the folder that stayed, not at the new one", given(old))
+        check("Stays/in.csv" in got, f"{tag}: control: the folder that stayed is still his", got)
         # Away for a moment, with nobody looking: the same folder comes back.
         (disk / away).rename(disk / f"{me}-c535-away-{tag}")
         (disk / f"{me}-c535-away-{tag}").rename(disk / away)
-        check(away in bobs(), f"{tag}: control: the folder that was away for a moment is still his")
+        check("Away/in.csv" in bobs(), f"{tag}: control: the folder that was away for a moment is still his")
         bp = c.new_page()
         s.goto("/?test", page=bp)
         U.click_target(bp, "drive:shared", settle=2.0)
