@@ -572,8 +572,9 @@ fn all_of_it(h: &Sheets) -> String {
     let menus = ["Ignore", "Paste", "Is this right?"].map(shown);
     let doc = app.session.active().unwrap();
     let (tab, name, at) = (doc.wb.active().unwrap().name.clone(), doc.display_title(), doc.selection.active.a1());
-    // Where it is: its id has the workbook's own number in it.
-    let focus = h.ctx.memory(|m| m.focused()).map(|id| h.ctx.read_response(id).map(|r| r.rect));
+    // Its size, not its id (that has the workbook's own number in it) and not its place (the few pixels
+    // above moved it too: 25 Dec, busy machine).
+    let focus = h.ctx.memory(|m| m.focused()).map(|id| h.ctx.read_response(id).map(|r| r.rect.size().round()));
     format!(
         "fields {fields:?}, open cell {open:?}, Name Box {:?}, menus and cards {menus:?}, keyboard {focus:?}, tab {tab}, file {name}, at {at}, B3 {:?}, B4 {:?}",
         app.name_box,
