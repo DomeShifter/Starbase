@@ -407,6 +407,11 @@ fn focus_first(ui: &Ui, all: &[Response], chosen: Option<usize>) {
 /// Diameter of a colour in [`colour_grid`].
 const COLOUR: f32 = 20.0;
 
+/// The width [`colour_grid`] takes with this many colours beside each other.
+pub fn colour_grid_width(columns: usize) -> f32 {
+    columns as f32 * (COLOUR + 2.0 * space::XS) - space::XS
+}
+
 /// Rows of round colours to choose from, `(rgb, name)`; a click closes the menu.
 pub fn colour_grid(ui: &mut Ui, look: &Look, rows: &[&[([u8; 3], &str)]], chosen: Option<[u8; 3]>) -> (Option<[u8; 3]>, Vec<Response>) {
     let (mut picked, mut out) = (None, Vec::new());

@@ -619,6 +619,8 @@ fn colour_field(ui: &mut Ui, look: &Look, width: f32, f: &ColourField, acts: &mu
     target(ui.ctx(), &format!("borders:{id}"), r.rect);
     menu_below(ui, &r, None, |ui| {
         ui::shared_style(ui);
+        // As wide as the colours; a menu row takes all the width it can get.
+        ui.set_width(ui::colour_grid_width(COLOURS.iter().map(|row| row.len()).max().unwrap_or(0)));
         let first = ui::menu_choices(ui, look, vec![MenuChoice::new(none, "", shown.one() == Some(None))]);
         for r in &first {
             target(ui.ctx(), &format!("borders:{id}:{none}"), r.rect);

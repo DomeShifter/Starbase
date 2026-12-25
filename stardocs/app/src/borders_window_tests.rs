@@ -125,6 +125,23 @@ fn line_thickness_and_colours_reach_the_document() {
     assert_eq!(p, Some(Rgb(0xFF, 0xF2, 0xCC)));
 }
 
+/// The list was twice as wide as its colours and hung out of the window.
+#[test]
+fn the_colour_lists_are_as_wide_as_their_colours() {
+    let mut h = typed("Text");
+    open(&mut h);
+    click_target(&mut h, "borders:box");
+    for (list, first) in [("colour", "Automatic"), ("background", "None")] {
+        click_target(&mut h, &format!("borders:{list}"));
+        steps(&mut h, 2);
+        let row = h.get(By::new().label("Custom colour")).rect();
+        let (left, right) = (h.get(By::new().label("Black")).rect(), h.get(By::new().label("White")).rect());
+        assert!(row.left() <= left.left() && row.right() >= right.right(), "{row:?} holds {left:?} to {right:?}");
+        assert!(row.width() < right.right() - left.left() + 12.0, "{row:?} is not much wider");
+        click_target(&mut h, &format!("borders:{list}:{first}"));
+    }
+}
+
 #[test]
 fn a_custom_colour_is_chosen_in_its_own_window() {
     let mut h = typed("Text");

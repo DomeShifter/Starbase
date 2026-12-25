@@ -47,7 +47,7 @@ pub mod dropdown;
 pub mod section_head;
 pub use borders::{
     BorderButtons, BorderLine, BorderPick, BorderPreview, LineKind, PreviewPara, PreviewSpan, SIDE_NAMES, border_buttons, border_preview,
-    colour_grid, line_choices, paint_border_line,
+    colour_grid, colour_grid_width, line_choices, paint_border_line,
 };
 pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, menu_below, paint_dropdown_arrow};
 mod scroll_bars;

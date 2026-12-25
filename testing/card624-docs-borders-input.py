@@ -84,6 +84,11 @@ def run(base, testn):
                 s.key("Escape"); res["escape closes the window"] = shut()
                 show(); press("background"); press("background:custom"); s.shot(f"{br}-{theme}-9-mix"); press("mix:cancel"); press("cancel"); shut()
                 typ("!"); res["the page has the keyboard"] = "Lemonade!" in s.snapshot("text")
+                # a list: the bullets stand in the box, and it is one box
+                select((0, 0), (2, 8)); s.hook("para.bullets"); time.sleep(0.7)
+                show(); s.shot(f"{br}-{theme}-12-bullets")
+                res["a list is one box"] = sides() == boxed
+                press("cancel"); shut(); s.shot(f"{br}-{theme}-13-bullets-page")
                 # 5
                 show("Page border"); press("box"); s.shot(f"{br}-{theme}-10-page-border"); press("save"); res["page border saved"] = shut()
                 s.shot(f"{br}-{theme}-11-page"); show("Page border"); res["page border"] = sides() == boxed; press("cancel")
