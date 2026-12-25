@@ -9,7 +9,8 @@
 - Sheets: a comment near the bottom of the window moves up, so that its reply box can be used.
 - Sheets: a reply always goes to the comment it was written for, also when rows moved or another comment looks the same. If that comment is gone, a message shows what you typed.
 - Sheets: a note or comment you are writing stays with its cell when somebody puts in or removes rows above it. When Starbase can't tell where the cell went (somebody undid such a change, or your connection was lost meanwhile), a message shows what you typed.
-- Sheets: a comment is not deleted when somebody replied to it and you had not seen that yet.
+- Sheets: Delete no longer takes words you haven't seen. When somebody changed a note or comment just before you deleted it, it stays, its card shows the new words, and a message says so. Delete it again if you still want to. When you delete several at once, only the changed ones stay.
+- Sheets: a note that somebody else cuts and pastes elsewhere while you write in it no longer becomes two notes.
 - Sheets: words in a note that somebody else changed are no longer shown under the first person's name.
 
 Can now: write a comment on a cell that has a note, and keep both.

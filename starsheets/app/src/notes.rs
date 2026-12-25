@@ -229,7 +229,7 @@ impl Notes {
         }
         self.settle(app, ui.ctx());
         self.tell_kept(app, ui.ctx());
-        let look = self.look.as_mut().filter(|at| at.sheet.look(app) == Where::InFront).map(|at| at.cell);
+        let look = self.look.as_mut().and_then(|at| (at.sheet.look(app) == Where::InFront).then_some(at.cell));
         // A note asked for while a comment is being written has the place; then the comment is back.
         if self.editing.is_none() {
             self.comments.ui(app, ui, self.moving, look);

@@ -10,9 +10,11 @@ After each part both screens and the downloaded .xlsx hold the same words.
  6 a drop-down with one item shows it
  7 Ada takes Ben's access away while his comment waits: his words are in the message
  8 Ada puts in a row while Ben writes a note: it stays with its cell; she deletes the row of the thread he replies to, one just like it
-   comes in its place: his words are on screen and not in that one; a delete that did not see a reply is refused
+   comes in its place: his words are on screen and not in that one; a delete that did not see a reply leaves the comment
  9 Ben's words in Ada's note are not shown as Ada's; the row moves while Ben has no connection; a second tab of Ben's
 11 Ada undoes a row she put in while Ben writes a note: it never lands on another cell
+12 Ben deletes a note Ada just changed or commented on (right-click with the menu open; without a connection; several at once): it
+   stays, he is told and sees her words, a second Delete works; Ctrl+Z brings back what went
 10 a page from before this change is told to load again and changes nothing; the browser asks first when something is typed in it
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card580-notes-comments-input.py [dark]
 Exit 1 on any FAIL, 3 when the test itself is broken."""
@@ -102,6 +104,17 @@ def typing(p, text): p.bring_to_front(); p.keyboard.type(text, delay=30); time.s
 
 
 def away(p): p.bring_to_front(); p.mouse.click(700, 620); time.sleep(0.8)
+
+
+def delete_note(p, c, meanwhile=None):
+    """Right-click on the cell, Delete note; `meanwhile` runs while the menu is open."""
+    at(p, c); xy = state(p).get("activeXY"); p.bring_to_front(); p.mouse.click(*xy, button="right"); time.sleep(0.8)
+    row = lambda: [v for k, v in targets(p).items() if k.split(": ")[-1] == "Delete note"]  # noqa: E731
+    t = wait(row, 8)
+    if not t: invalid(f"no Delete note in the cell's menu: {sorted(targets(p))[:80]}")
+    if meanwhile: meanwhile()
+    if not wait(row, 2): invalid("the menu closed by itself")
+    p.bring_to_front(); p.mouse.move(*row()[0][:2]); time.sleep(0.2); p.mouse.click(*row()[0][:2]); time.sleep(0.8)
 
 
 def comment_box(p, c, text):
@@ -218,8 +231,8 @@ def main():
         comment_box(pb, "D20", "delete me"); click(pb, "Comment"); both("D20", ["thread", "delete me"])
         pb.evaluate("window.__lagOut = 4000"); run(pb, "review.deleteComment", cell="D20")
         run(pa, "review.replyComment", cell="D20", text="wait", author="Ada (ada)"); time.sleep(5); pb.evaluate("window.__lagOut = 0")
-        told = wait(lambda: "was not deleted" in said(pb) + json.dumps(state(pb).get("message") or {}), 10)
-        check(told, f"{b} 8: Ben is told why his delete was refused", said(pb)); shot(pb, "8-refused")
+        told = wait(lambda: "Someone changed this comment just now" in said(pb), 10)
+        check(told, f"{b} 8: Ben is told why the comment is still there", said(pb)); shot(pb, "8-refused")
         if "arrived:close" in targets(pb): click(pb, "arrived:close")
         same("8 a delete against a reply", "D20", ["thread", "delete me", "wait"], "wait")
         # 9
@@ -246,6 +259,36 @@ def main():
         if box: key(pb, "Enter")
         else: away(pb)
         same("11 the neighbour's cell", "F10", None); same("11 Ada's note", "F8", ["note", "Ada's F"])
+        # 12
+        line = "Someone changed this note just now. Delete it again if you still want to."
+        for c, cmd, new, want in (("E12", "review.newNote", {"text": "Ada's new words", "was": "old"}, ["note", "Ada's new words"]),
+                                  ("E14", "review.newComment", {"text": "Ada asks", "author": "Ada (ada)", "new": True}, ["thread", "old", "Ada asks"])):
+            run(pa, "review.newNote", cell=c, text="old"); both(c, ["note", "old"])
+
+            def ada():
+                run(pa, cmd, cell=c, **new)
+                if not wait(lambda: want[-1] in json.dumps(state(pb).get("cell") or {}), 10): invalid("Ada's words did not reach Ben")
+            delete_note(pb, c, ada)
+            check(wait(lambda: line in said(pb), 8), f"{b} 12: {cmd} under the open menu: Ben is told", said(pb)); shot(pb, f"12-{c}")
+            same(f"12 {cmd} under the open menu", c, want, want[-1])
+            if want[0] == "note": delete_note(pb, c)
+            else: at(pb, c); run(pb, "review.deleteComment")
+            same(f"12 {cmd}: a second Delete", c, None)
+        run(pa, "review.newNote", cell="E16", text="old"); both("E16", ["note", "old"])
+        n = pb.evaluate("window.__welcomes"); pb.evaluate("window.__down = true; window.__live.close()"); time.sleep(1); delete_note(pb, "E16")
+        check(words(pb, "E16") is None, f"{b} 12: without a connection it goes on Ben's screen", words(pb, "E16"))
+        run(pa, "review.newNote", cell="E16", text="while he was away", was="old"); time.sleep(1); at(pb, "E16"); pb.evaluate("window.__down = false")
+        if not wait(lambda: pb.evaluate("window.__welcomes") > n, 90): invalid("Ben did not come back")
+        check(wait(lambda: line in said(pb), 10), f"{b} 12: deleted without a connection: Ben is told", said(pb)); shot(pb, "12-away")
+        same("12 deleted without a connection", "E16", ["note", "while he was away"], "while he was away")
+        cells = ("G12", "G13", "G14")
+        for c in cells: run(pa, "review.newNote", cell=c, text="n " + c)
+        both("G14", ["note", "n G14"]); pb.evaluate("window.__lagOut = 4000"); run(pb, "edit.clearAll", range="G12:G14")
+        run(pa, "review.newNote", cell="G13", text="changed", was="n G13"); time.sleep(5); pb.evaluate("window.__lagOut = 0")
+        check(wait(lambda: "1 note stayed" in said(pb), 10), f"{b} 12: several at once: Ben is told", said(pb)); shot(pb, "12-several")
+        for c, want in zip(cells, (None, ["note", "changed"], None)): same("12 several at once " + c, c, want)
+        at(pb, "A20"); key(pb, "Control+z")
+        for c, want in zip(cells, ("n G12", "changed", "n G14")): same("12 undone " + c, c, ["note", want], want)
         # 10
         asked = []
         p2.on("dialog", lambda d: (asked.append(d.type), d.dismiss()))
