@@ -63,6 +63,8 @@ pub(super) struct Job {
     pub group: Option<u64>,
     /// It IS an undo: the action it undoes.
     pub undo_of: Option<undo::Action>,
+    /// An undo: how many items it can't put back, as they went to someone else's Bin.
+    pub elsewhere: usize,
 }
 
 /// Home's state for the many-file job (card 348 H3b).
@@ -106,22 +108,15 @@ impl Job {
         if self.cancelling && bar.state == JobState::Running {
             bar.action = None;
         }
-        if bar.action.as_deref() == Some("Undo") && (self.undo_of.is_some() || self.step().is_none()) {
+        if bar.action.as_deref() == Some("Undo") && (self.undo_of.is_some() || (self.back.is_empty() && self.back_move.is_empty())) {
             bar.action = None;
         }
         // An undo says what it can't bring back.
-        if bar.state != JobState::Running
-            && let Some(n) = self
-                .undo_of
-                .as_ref()
-                .and_then(|a| if let [undo::Step::Batch { elsewhere, .. }] = a.steps[..] { Some(elsewhere) } else { None })
-                .filter(|n| *n > 0)
-        {
-            let who = format!(
-                "{n} {} in someone else's Bin: only they can put {} back.",
-                if n == 1 { "is" } else { "are" },
-                if n == 1 { "it" } else { "them" }
-            );
+        if self.elsewhere > 0 && bar.state != JobState::Running {
+            let who = match self.elsewhere {
+                1 => "1 is in someone else's Bin: only they can put it back.".to_string(),
+                n => format!("{n} are in someone else's Bin: only they can put them back."),
+            };
             bar.detail = Some(bar.detail.map_or(who.clone(), |d| format!("{}. {who}", d.trim_end_matches('.'))));
         }
         bar
@@ -257,7 +252,8 @@ impl Home {
     pub(super) fn undo_as_job(&mut self, ctx: &egui::Context, action: undo::Action) {
         let mut job = Job { state: "running".into(), photos: self.photos.on, ..Default::default() };
         let body = match action.steps.as_slice() {
-            [undo::Step::Batch { items, .. }] => {
+            [undo::Step::Batch { items, elsewhere }] => {
+                job.elsewhere = *elsewhere;
                 job.op = "restore".into();
                 job.total = items.len();
                 job.names = items.iter().map(|(b, o)| (b.clone(), name_of(o).to_string())).collect();
@@ -372,7 +368,12 @@ impl Home {
             if job.undo_of.is_some() {
                 self.undo.undoing = None;
             } else if let Some(g) = job.group {
-                self.undo.job_ended(g, job.bar().title, job.step(), now);
+                let (step, asked) = (job.step(), self.undo.queued.contains(&g));
+                let lost = step.is_none() && job.moved > 0;
+                self.undo.job_ended(g, job.bar().title, step, now);
+                if asked && lost {
+                    self.undo.say("That can't be undone from here.".into(), now);
+                }
             }
             self.refresh(ctx);
             self.reload_access(ctx);

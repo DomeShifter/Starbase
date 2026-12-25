@@ -271,6 +271,18 @@ fn kittest_card539_a_delete_that_went_in_part_comes_back_in_that_part_and_says_t
 }
 
 #[test]
+fn kittest_card539_a_delete_that_all_went_to_someone_elses_bin_says_it_cannot_be_undone() {
+    let (w, mut d) = start();
+    one_deleted_before(&w, &mut d);
+    w.anns.borrow_mut().extend(ids(1..31));
+    choose(&mut d, 1..31);
+    keys(&mut d, &[DEL, UNDO]);
+    ends(&w, &mut d, 1);
+    assert_eq!((w.started().len(), w.asked()), (1, vec!["bin f0".to_string()]));
+    assert!(painted(&d, "That can't be undone from here."));
+}
+
+#[test]
 fn kittest_card539_a_big_delete_that_never_began_leaves_the_action_before_it_alone() {
     let (w, mut d) = start();
     one_deleted_before(&w, &mut d);

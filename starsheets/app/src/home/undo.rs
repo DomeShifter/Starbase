@@ -407,7 +407,7 @@ impl Undo {
         self.take(serial)
     }
 
-    fn say(&mut self, text: String, now: f64) {
+    pub(super) fn say(&mut self, text: String, now: f64) {
         self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
         self.fresh = true;
     }
