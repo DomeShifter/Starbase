@@ -150,6 +150,11 @@ fn a_new_background_writes_nothing_on_words_a_style_shades() {
         assert_eq!(behind(doc, 0), [(None, Some(GREY), Some(GREY))]);
         assert_eq!(para(doc, 0).mark.shading, None);
     }
+    let mut s = styled("Some code", |q| q.chr.shading = Some(GREY));
+    let all = paras(&s.doc);
+    assert_eq!(borders::state(&s.doc.styles, &all, None).background, Seen::One(None), "the paragraph has none");
+    apply(&mut s, &Patch::remove_all());
+    assert_eq!(paras(&s.doc), all);
 }
 
 #[test]
@@ -476,7 +481,8 @@ fn a_side_taken_off_a_style_stays_off_when_the_colour_changes() {
     apply(&mut s, &Patch { color: Some(Paint::Is(RED)), ..Patch::default() });
     for doc in [&s.doc, &reopened(&s)] {
         let b = shown(doc, 2).unwrap();
-        assert!(!b.top.is_some_and(|b| b.is_visible()));
+        // Written as "no line": Word would take a side that is left out from the style.
+        assert!(b.top.is_some_and(|b| !b.is_visible()));
         assert_eq!([b.bottom, b.left, b.right].map(|b| b.unwrap().color), [Some(RED); 3]);
     }
 }
