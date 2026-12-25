@@ -51,6 +51,8 @@ mod filepreview;
 mod filters;
 mod folder_upload;
 mod folderwatch;
+#[cfg(test)]
+mod grid_order_tests;
 mod header;
 mod history;
 #[cfg(test)]
@@ -434,6 +436,8 @@ pub struct Home {
     photo_paste_log: Option<String>,
     /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).
     photo_paste_menu: bool,
+    /// Starbase's own Copy as it was when Paste was asked for in Photos.
+    photo_paste_from: Option<(Vec<Item>, bool)>,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
@@ -2619,6 +2623,10 @@ impl Home {
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        // Card 570: the photo grid's keys pressed before this frame's click act before it, on the page as it was.
+        if self.photo_folder().is_some() && self.photos.keys_first(&ctx, &self.store) {
+            self.photo_outs(&ctx);
+        }
         self.commands_ui(&ctx);
         self.new_popup_ui(&ctx);
         self.new_drive_ui(&ctx);

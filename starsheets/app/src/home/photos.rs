@@ -29,6 +29,7 @@ mod dups;
 mod empty;
 #[cfg(test)]
 mod fetch_tests;
+mod grid_keys;
 mod hashtile;
 #[cfg(test)]
 mod hashtile_tests;
@@ -430,8 +431,8 @@ pub(super) enum Got {
     /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
     /// A picked file: name, bytes, last-modified time (ms; 0 = unknown).
     Picked(String, Vec<u8>, u64),
-    /// What a Paste found on the computer's clipboard (pictures, or why none).
-    OsPaste(crate::store::Pasted),
+    /// What a Paste found on the computer's clipboard (pictures, or why none), and the folder it was asked in.
+    OsPaste(String, crate::store::Pasted),
     Uploaded(usize, crate::store::Answer),
 }
 
@@ -717,6 +718,8 @@ pub(super) struct PhotoMode {
     bg_open: bool,
     /// Last frame the grid took keys (nothing focused, no viewer or dialog): test hook.
     keys_free: bool,
+    /// The keys in the order pressed (grid_keys.rs).
+    grid_keys: grid_keys::GridKeys,
     /// The grid's ⋮ menu (View options, Slideshow) is open (card 127).
     pub(super) more_open: bool,
     /// The search suggestions under "Search photos" are showing (card 127 step 5).
@@ -1296,10 +1299,9 @@ impl PhotoMode {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
                     self.upload_add(&f, name, bytes, modified);
                 }
-                Got::OsPaste(got) => {
-                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
+                Got::OsPaste(f, got) => {
                     if got.files.is_empty() {
-                        self.out.push(Out::PasteOwn(got.status));
+                        self.out.push(Out::PasteOwn(f, got.status));
                     } else {
                         let n = got.files.len();
                         // A pasted picture has no date of its own (0): it never resumes.
@@ -2022,9 +2024,10 @@ impl PhotoMode {
         hit
     }
 
-    /// What a click, double-click or menu on a tile does, then the grid's keys.
+    /// What a click, double-click or menu on a tile does; the keys pressed after it wait (grid_keys.rs).
     fn grid_hit(&mut self, ctx: &egui::Context, store: &Backend, hit: Option<(usize, Hit)>) {
         let ctx = ctx.clone();
+        let viewing = self.viewer.is_some();
         match hit {
             Some((i, Hit::Click(on_box))) => {
                 let m = ctx.input(|i| i.modifiers);
@@ -2035,57 +2038,28 @@ impl PhotoMode {
             Some((i, Hit::Menu(act, ids))) => self.act(&ctx, store, act, ids, Some(i)),
             None => {}
         }
-        // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
-        // or text box has the keys). A focused button or tick box (the day's tick just clicked)
-        // does not hold the keys: Ctrl+Z after "Move to the Bin" was lost to it (card 181 row 12).
-        // Card 612: any window over the grid counts as a dialog (Share, a question on a person's page, Move to Locked).
-        let window = ctx.memory(|m| m.top_modal_layer()).is_some();
-        let free = self.viewer.is_none()
-            && !window
-            && !self.alb.share.is_open()
-            && self.pick.dialog.is_none()
-            && self.pick.picker.is_none()
-            && !typing(&ctx);
-        self.keys_free = free;
-        let pending = self.months.ids_wanted || self.months.ids_asked.is_some();
-        if free && (!self.alb.selected.is_empty() || pending) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.clear_selection();
+        if !viewing && self.viewer.is_some() {
+            grid_keys::drop_keys_before_opening(&ctx);
         }
-        if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
-            self.select_all();
-        }
-        // Delete moves the selection to the bin (Shift-Delete: out of the open album only).
-        if free && !self.alb.selected.is_empty() {
-            let (shift, plain) = ctx
-                .input_mut(|i| (i.consume_key(egui::Modifiers::SHIFT, egui::Key::Delete), i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)));
-            let ids = self.selection();
-            if shift && self.open_album().is_some() {
-                self.act(&ctx, store, Act::Remove, ids, None);
-            } else if plain || shift {
-                self.act(&ctx, store, Act::Delete, ids, None);
-            }
-        }
-        // Ctrl/⌘-C copies the selection onto Starbase's clipboard; Ctrl/⌘-V pastes into this folder.
-        if free {
-            let words = starbase_design::ui::words_selected(&ctx);
-            let (copy, _, paste) = ctx.input_mut(|i| super::input::clip_keys(i, words));
-            if copy && !self.alb.selected.is_empty() {
-                let ids = self.selection();
-                self.act(&ctx, store, Act::Copy, ids, None);
-            }
-            if paste {
-                self.paste_keys += 1;
-                self.out.push(Out::Paste(true));
-            }
-        }
-        if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
-            self.out.push(Out::Undo);
-        }
+        self.keys_after(&ctx);
     }
 
     /// One square of the grid: a click (on its checkbox or not), or a right-click menu command.
     fn tile_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, i: usize, rect: Rect) -> Option<Hit> {
-        let resp = ui.interact(rect, ui.auto_id_with(("photo_tile", i)), Sense::click());
+        // Card 570: a click belongs to the picture, not to its place: pictures move up when one goes to the Bin,
+        // also between the button going down and coming up.
+        let resp = ui.interact(rect, ui.scope_id().with(("photo_tile", &self.pics[i].id)), Sense::click());
+        // Where the person saw it when the button went down: is that on its tick circle, on its star?
+        let mut seen = self.looks_shown.get(&self.pics[i].id).map_or(rect, |l| l.1);
+        if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            self.grid_keys.down = Some((self.pics[i].id.clone(), seen));
+        }
+        if resp.clicked()
+            && let Some((id, at)) = self.grid_keys.down.take()
+            && id == self.pics[i].id
+        {
+            seen = at;
+        }
         self.want(ctx, store, i, SMALL);
         self.drawn_now.insert((self.pics[i].id.clone(), SMALL));
         let p = &self.pics[i];
@@ -2155,6 +2129,7 @@ impl PhotoMode {
         if resp.secondary_clicked() {
             let ids: Vec<String> = self.pics.iter().map(|p| p.id.clone()).collect();
             pick::targets(&mut self.alb.selected, &mut self.pick.anchor, &ids, i);
+            self.cancel_select_all();
         }
         let in_album = self.open_album().is_some();
         house::target(ui.ctx(), &format!("photos:tile:{i}"), rect);
@@ -2183,11 +2158,11 @@ impl PhotoMode {
         if resp.double_clicked() && !self.alb.selected.is_empty() {
             return Some(Hit::Double);
         }
-        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| star.expand(2.0).contains(p)) {
+        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| star_rect(seen).expand(2.0).contains(p)) {
             return Some(Hit::Menu(Act::Favourite, vec![self.pics[i].id.clone()]));
         }
         if resp.clicked() {
-            let on_box = resp.interact_pointer_pos().is_some_and(|p| pick::box_rect(rect).contains(p));
+            let on_box = resp.interact_pointer_pos().is_some_and(|p| pick::box_rect(seen).contains(p));
             return Some(Hit::Click(on_box));
         }
         None
@@ -2211,6 +2186,7 @@ impl PhotoMode {
         // viewer with no slideshow showing (card 170 verify, fault A).
         v.start_show(ctx.input(|i| i.time));
         self.viewer = Some(v);
+        grid_keys::drop_keys_before_opening(ctx);
     }
 
     /// The grid bar: how many pictures (the toolbar above holds Upload, View and Slideshow).
