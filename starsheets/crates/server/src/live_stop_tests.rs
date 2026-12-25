@@ -211,7 +211,7 @@ fn a_queued_change_is_not_taken_by_an_ending_room() {
         let st = a.session.sync_log.take().unwrap().pop().unwrap();
         starsheets_sync::Change::State { patch: starsheets_sync::make_patch(&st.before, &st.after) }
     };
-    let _ = room.send(RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 9, base: 1, change } });
+    let _ = room.send(RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 9, base: 1, made: Some(1), change } });
     assert!(matches!(rx.recv_timeout(LONG).unwrap().1, End::Saved));
     assert!(!rest(&mut a).iter().any(|m| matches!(m, ToClient::Applied { .. })));
     assert!(!read(&dir, "t.csv").contains("after"));

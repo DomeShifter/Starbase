@@ -159,8 +159,8 @@ pub(in crate::home) enum Out {
     /// Paste (true: Ctrl+V, whose paste event carries the computer's pictures; false: the menu).
     Paste(bool),
     /// The computer's clipboard had no picture: paste Starbase's own Copy, else say why not
-    /// (the status from `store::Pasted`).
-    PasteOwn(String),
+    /// (the folder Paste was asked in, and the status from `store::Pasted`).
+    PasteOwn(String, String),
     /// A Photos action that is done, for Ctrl+Z (label, steps).
     Did(String, Vec<crate::home::undo::Step>),
     /// The note's Undo button (or Ctrl+Z in the viewer).
@@ -293,6 +293,8 @@ impl PhotoMode {
 
     /// A left click on square `i`: the selection logic, or the viewer.
     pub(super) fn clicked(&mut self, i: usize, on_box: bool, shift: bool, ctrl: bool) {
+        // Another choice than the Select all still waiting for the server (card 570).
+        self.cancel_select_all();
         let ids = self.ids();
         if click(&mut self.alb.selected, &mut self.pick.anchor, &ids, i, on_box, shift, ctrl) == Click::Open {
             self.viewer = Some(super::Viewer::new(i, self.pics.len()));
@@ -319,6 +321,11 @@ impl PhotoMode {
     pub(super) fn cancel_select_all(&mut self) {
         self.months.ids_wanted = false;
         self.months.ids_asked = None;
+    }
+
+    /// A Select all waits for the server.
+    pub(super) fn selecting_all(&self) -> bool {
+        self.months.ids_wanted || self.months.ids_asked.is_some()
     }
 
     /// The selected pictures in grid order.

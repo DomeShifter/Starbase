@@ -46,6 +46,11 @@ pub(super) struct DriveMove {
 }
 
 impl DriveMove {
+    /// Everything this question is about.
+    pub(super) fn all_items(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().chain(&self.all)
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.members.is_some() && (self.preview.is_some() || self.out.is_some())
     }

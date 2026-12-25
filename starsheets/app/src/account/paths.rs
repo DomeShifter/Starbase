@@ -57,6 +57,8 @@ pub(crate) struct Folders {
     pub(crate) server_undo: Option<Vec<crate::server_folders::Call>>,
     pub(crate) server_undo_next: Option<Vec<crate::server_folders::Call>>,
     pub(crate) server_queue: std::collections::VecDeque<crate::server_folders::Call>,
+    /// Card 447: the missing server folder whose row asks "Remove … from everyone?" (its path).
+    pub(crate) server_remove_ask: Option<String>,
     pub(crate) server_picker: Option<(String, starbase_design::ui::people_picker::PeoplePicker)>,
 }
 

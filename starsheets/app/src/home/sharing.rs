@@ -104,7 +104,8 @@ impl MyShare {
 /// The key a row goes by in the test hook and in its target names: a file's id, a folder's path.
 fn key_of(item: &Item) -> &str {
     match item {
-        Item::File(k) | Item::Folder(k) => k,
+        Item::File(k) => k,
+        Item::Folder(k) => k,
     }
 }
 
@@ -112,7 +113,7 @@ impl Home {
     /// The rows of the view, in the order shown: (item, name, its share).
     fn sharing_rows(&self) -> Vec<(Item, String, MyShare)> {
         let (folders, files) = self.contents();
-        let folders = folders.iter().filter_map(|f| Some((Item::Folder(f.path.clone()), self.folder_label(&f.path), f.sharing.clone()?)));
+        let folders = folders.iter().filter_map(|f| Some((Item::Folder(f.into()), self.folder_label(&f.path), f.sharing.clone()?)));
         let files = files.iter().filter_map(|f| Some((Item::File(f.id.clone()), f.name.clone(), f.sharing.clone()?)));
         folders.chain(files).collect()
     }
