@@ -1218,6 +1218,11 @@ fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'st
     out
 }
 
+#[cfg(test)]
+pub(crate) fn menu_paths() -> Vec<String> {
+    menu_commands().into_iter().map(|c| c.0).collect()
+}
+
 fn cmdsearch_state(ctx: &egui::Context) -> Value {
     let s = starbase_cmdsearch::last_state(ctx);
     json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "hints": s.hints, "recents": s.recents })

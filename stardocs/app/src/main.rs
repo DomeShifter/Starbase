@@ -101,6 +101,8 @@ use localfile as server;
 use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod about_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
