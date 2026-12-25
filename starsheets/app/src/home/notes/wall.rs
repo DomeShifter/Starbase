@@ -1742,7 +1742,7 @@ mod tests {
         assert!(h.query_by_label("This notebook isn't open").is_some());
         assert!(h.query_by_label_contains("may have been deleted").is_some());
         h.get_by_label("Open Notes").click();
-        h.run();
+        h.run_steps(3); // it asks again, and a sign turns meanwhile
         h.state_mut().reply("list", 200, &serde_json::json!({ "state": "ok", "rows": mine() }));
         assert!(h.state().todo.contains(&Todo::Open("nb1".into())), "asked for, so the one used last");
     }
@@ -1754,7 +1754,7 @@ mod tests {
         let mut h = body_of(named("nb2", vec![row("nb1", "Mine", "owner", "me"), r]));
         assert!(h.query_by_label_contains("deleted").is_none());
         h.get_by_label("Try again").click();
-        h.run();
+        h.run_steps(3); // it asks again, and a sign turns meanwhile
         assert_eq!(h.state().want.as_deref(), Some("nb2"), "the same one again");
         h.state_mut().reply("list", 200, &serde_json::json!({ "state": "ok", "rows": [row("nb2", "Back", "owner", "me")] }));
         assert!(h.state().todo.contains(&Todo::Open("nb2".into())));

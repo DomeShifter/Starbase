@@ -21,22 +21,27 @@ type Window = Harness<'static, Page>;
 /// The page as WebShell runs it: the state first, then the app's logic, then what is drawn.
 fn window(absent: Option<Absent>) -> Window {
     let app = SheetApp::new(Session::new(), Services::default());
-    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
-        |ui, p: &mut Page| {
-            if p.absent.as_mut().is_some_and(|a| !a.holds(&mut p.app)) {
-                p.absent = None;
-            }
-            p.app.logic(ui.ctx());
-            if p.absent.is_some() {
-                Absent::reword(&mut p.app);
-            }
-            match p.absent.as_mut() {
-                Some(a) => p.pressed.extend(a.ui(ui)),
-                None => p.app.ui(ui),
-            }
-        },
-        Page { app, absent, pressed: Vec::new() },
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(1200.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, p: &mut Page| {
+                if p.absent.as_mut().is_some_and(|a| !a.holds(&mut p.app)) {
+                    p.absent = None;
+                }
+                p.app.logic(ui.ctx());
+                if p.absent.is_some() {
+                    Absent::reword(&mut p.app);
+                }
+                match p.absent.as_mut() {
+                    Some(a) => p.pressed.extend(a.ui(ui)),
+                    None => p.app.ui(ui),
+                }
+            },
+            Page { app, absent, pressed: Vec::new() },
+        );
     egui_extras::install_image_loaders(&h.ctx);
     h.run_steps(5);
     h

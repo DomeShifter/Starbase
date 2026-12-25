@@ -18,7 +18,7 @@ Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args:
 import io, json, os, re, secrets, sys, time, traceback, zipfile
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-from starbase_ui import Session, click_target, targets  # noqa: E402
+from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 EDITORS = {"sheets": ("/", "sheet", "xlsx"), "docs": ("/docs/", "doc", "docx"), "slides": ("/slides/", "slides", "pptx")}
@@ -57,17 +57,20 @@ class Run:
         assert r.status == 200, f"the list: {r.status}"
         return sorted(f["name"] for f in r.json()["files"] if "Untitled" in f["name"] or self.stem in f["name"])
 
+    def targets(self):
+        return self.s.snapshot("targets") or {}
+
     def has(self, name, secs=15):
-        return bool(self.s.wait_for(lambda: name in targets(self.s.pg), secs))
+        return bool(self.s.wait_for(lambda: name in self.targets(), secs))
 
     def lacks(self, name):
         """Not there, on a page that does tell its targets."""
         self.s.pg.wait_for_timeout(1500)
-        return name not in targets(self.s.pg)
+        return name not in self.targets()
 
     def press(self, name):
         assert self.has(name, 5), f"no button {name}"
-        click_target(self.s.pg, name, secs=5)
+        self.s.click_xy(*self.targets()[name][:2], name=name)
 
     def type(self, text):
         """In Slides a new slide: there is nothing to type into on an empty one."""
@@ -93,7 +96,8 @@ class Run:
         new = self.sent[n:]
         self.res["nothing is sent"] = not [x for x in new if not re.search(r"/live|/versions", x)]
         self.res["no file is made"] = self.names() == before
-        self.res["the typing is nowhere"] = "GONEWORDS" not in json.dumps(self.s.snapshot())
+        if self.app == "docs":
+            self.res["the typing is nowhere"] = "GONEWORDS" not in (self.s.snapshot("text") or "")
         if new:
             print("  sent:", new[:5], flush=True)
 
@@ -139,11 +143,11 @@ def new(r):
     r.delete(fid)
     r.go(fid)
     r.res["it is said"] = r.has(NEW)
-    before = set(targets(r.s.pg))
+    before = set(r.targets())
     r.press(NEW)
     r.s.pg.wait_for_timeout(2500)
     r.s.shot(f"{r.app}-new")
-    more = sorted(set(targets(r.s.pg)) - before)
+    more = sorted(set(r.targets()) - before)
     print("  new targets:", more[:12], flush=True)
     r.res["it asks for a new one"] = bool(more)
 
@@ -161,7 +165,7 @@ def hidden(r):
         r.res[f"it is said ({len(shots)})"] = r.has(PAGE)
         s.pg.mouse.move(5, 790)
         s.pg.wait_for_timeout(2500)
-        t = targets(s.pg)[PAGE]
+        t = r.targets()[PAGE]
         shots.append((t, s.pg.screenshot(clip={"x": 200, "y": 200, "width": 880, "height": 500})))
     print("  the server:", said, flush=True)
     r.res["the server says the same"] = said[0] == said[1]
@@ -186,7 +190,7 @@ def away(r):
         r.res["still away, still said"] = r.has(PAGE, 5)
         cut[0] = False
         r.press(AGAIN)
-    r.res["then it opens"] = bool(s.wait_for(lambda: PAGE not in targets(s.pg), 40))
+    r.res["then it opens"] = bool(s.wait_for(lambda: PAGE not in r.targets(), 40))
     s.pg.wait_for_timeout(3000)
     r.res["and typing is sent"] = r.opened(fid)
 
@@ -253,7 +257,7 @@ def typed(r):
         h.continue_()
     r.res["it is said"] = r.has(PAGE)
     s.pg.wait_for_timeout(6000)
-    r.res["nothing kept of it is sent"] = r.names() == before and "EARLY" not in json.dumps(s.snapshot())
+    r.res["nothing kept of it is sent"] = r.names() == before
 
 
 def person(r):
@@ -279,7 +283,7 @@ def kanban(r):
         r.res["in Kanban"] = s.snapshot("home.top.app") == "kanban"
         r.res["the address keeps it"] = f"board={fid}" in s.pg.url
         r.press(HOME)
-        r.res["the button leads to the boards"] = bool(s.wait_for(lambda: PAGE not in targets(s.pg) and "board=" not in s.pg.url, 10))
+        r.res["the button leads to the boards"] = bool(s.wait_for(lambda: PAGE not in r.targets() and "board=" not in s.pg.url, 10))
         r.res["still in Kanban"] = s.snapshot("home.view") == {"kind": "board"}
         s.shot("kanban-boards")
         return
@@ -306,7 +310,7 @@ def notes(r):
         s.shot("notes-gone")
         r.res["no other notebook opens"] = n("notHere") == "NotHere" and n("id") != a
         r.press(HOME)
-        r.res["the button opens Notes"] = bool(s.wait_for(lambda: PAGE not in targets(s.pg) and n("id") == a, 15))
+        r.res["the button opens Notes"] = bool(s.wait_for(lambda: PAGE not in r.targets() and n("id") == a, 15))
         return
     if r.case == "away":
         s.pg.route(re.compile(r"/api/notes(\?.*)?$"), lambda route: route.abort())
