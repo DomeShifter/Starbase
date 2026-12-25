@@ -73,6 +73,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use wordcraft_ui_egui::Services;
+    use wordcraft_ui_egui::theme::InterfaceSize;
 
     fn app() -> WordApp {
         WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::sample::sample_document()), Services::default())
@@ -116,6 +117,51 @@ mod tests {
         restore(&mut reloaded, Some(&stored));
         assert_eq!(reloaded.ui.theme, wordcraft_ui_egui::theme::Appearance::Dark);
         assert_eq!(PrefsSync::new(Some(stored)).changed(&reloaded), None, "restoring doesn't write back");
+    }
+
+    /// Card 540: choices whose only switch was on the engine's Options page start as usual again,
+    /// are stored that way, and leave the choices beside them alone.
+    #[test]
+    fn choices_without_a_switch_start_as_usual() {
+        let kept = json!({
+            "uiScale": 200,
+            "language": "de",
+            "theme": "dark",
+            "printBackgrounds": true,
+            "editing": {"overtype": true, "insertKeyOvertype": true, "typingReplacesSelection": false, "checkSpelling": false, "ignoreNumbers": false},
+        });
+        let mut before = app();
+        before.apply_prefs(UiState::from_json(kept.to_string().as_bytes()).unwrap());
+        let p = &before.session.prefs;
+        assert!(p.overtype && p.insert_key_overtype && !p.typing_replaces_selection, "the names are the engine's");
+        assert_eq!((before.ui.interface_size.percent(), before.ui.language.as_str()), (Some(200), "de"));
+
+        let mut a = app();
+        restore(&mut a, Some(&kept.to_string()));
+        let p = &a.session.prefs;
+        assert_eq!((p.overtype, p.insert_key_overtype, p.typing_replaces_selection), (false, false, true));
+        assert_eq!((a.ui.interface_size, a.ui.language.as_str()), (InterfaceSize::AUTO, "auto"));
+        assert_eq!(a.ui.theme, wordcraft_ui_egui::theme::Appearance::Dark);
+        assert!(a.ui.print_backgrounds && !p.ignore_numbers, "a choice that isn't on the list stays");
+        let stored = PrefsSync::new(Some(kept.to_string())).changed(&a).expect("the repair is stored");
+        assert!(!UiState::from_json(stored.as_bytes()).unwrap().editing.overtype);
+    }
+
+    /// The interface size under its older name is not brought back on the first frame.
+    #[test]
+    fn an_old_interface_size_is_not_brought_back() {
+        for (old, zoom) in [(false, 1.0), (true, 1.5)] {
+            let mut a = app();
+            let kept = r#"{"interfaceSize": 150}"#;
+            if old { a.apply_prefs(UiState::from_json(kept.as_bytes()).unwrap()) } else { restore(&mut a, Some(kept)) }
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                let mut input = egui::RawInput::default();
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
+                ctx.run_ui(input, |ui| a.logic(ui.ctx())).drop_without_applying_deltas();
+            }
+            assert!((ctx.zoom_factor() - zoom).abs() < 0.01, "engine alone: {old}, zoom {}", ctx.zoom_factor());
+        }
     }
 
     #[test]

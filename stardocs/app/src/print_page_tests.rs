@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::json;
 
-use crate::shell_tests::{Win, body_text, keys, run, steps, type_text, window, without_pdf_clock};
+use crate::shell_tests::{Win, body_text, keys, menu, run, steps, type_text, window, without_pdf_clock};
 
 const COLOUR: &str = "Print the page colour";
 const FIELDS: &str = "Update fields before printing";
@@ -191,6 +191,123 @@ fn keys_do_not_change_the_document_behind_print() {
     assert_eq!(body_text(&mut h).trim(), "Some text");
 }
 
+/// Print from the File menu: the click took the keyboard from the page, so the engine's window-wide
+/// shortcuts are the ones that listen.
+fn open_print_from_menu(h: &mut Harness<'static, Win>) {
+    menu(h, &["File", "Print"]);
+    assert!(is_open(h), "File > Print opens Print");
+    assert!(!h.state().app.canvas.focused, "the document hasn't the keyboard");
+}
+
+/// Presses in one drawn frame.
+fn together(h: &mut Harness<'static, Win>, presses: &[(Modifiers, Key)]) {
+    for (modifiers, key) in presses {
+        h.input_mut().events.push(egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: *modifiers });
+    }
+    steps(h, 3);
+}
+
+#[test]
+fn keys_do_not_change_the_document_behind_print_from_the_menu() {
+    let ctrl = Modifiers::COMMAND;
+    let presses = [
+        (ctrl, Key::Z),
+        (ctrl, Key::Y),
+        (ctrl, Key::B),
+        (ctrl, Key::Enter),
+        (ctrl, Key::Backspace),
+        (ctrl | Modifiers::ALT, Key::Num1),
+        (Modifiers::NONE, Key::F5),
+        (Modifiers::NONE, Key::F9),
+    ];
+    for (m, key) in presses {
+        let (mut h, _) = printer("Some text");
+        run(&mut h, "select.all", json!({}));
+        open_print_from_menu(&mut h);
+        let (rev, dialog) = (h.state().app.session.rev(), h.state().app.dialog.is_some());
+        keys(&mut h, m, key);
+        assert_eq!(h.state().app.session.rev(), rev, "{m:?} {key:?}");
+        assert_eq!(h.state().app.dialog.is_some(), dialog, "{m:?} {key:?}");
+        assert_eq!(body_text(&mut h).trim(), "Some text", "{m:?} {key:?}");
+        assert!(is_open(&h), "{m:?} {key:?}");
+    }
+}
+
+#[test]
+fn prints_own_keys_work_from_the_menu() {
+    let (mut h, got) = printer("Some text");
+    open_print_from_menu(&mut h);
+    keys(&mut h, Modifiers::COMMAND, Key::P);
+    assert!(is_open(&h), "Ctrl+P: Print stays");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(got.borrow().len(), 1, "Enter prints");
+    keys(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "Tab reaches the page's controls");
+    h.get(By::new().role(Role::Button).label("Back")).focus();
+    steps(&mut h, 2);
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(!is_open(&h), "Enter on a button presses it");
+    assert_eq!(got.borrow().len(), 1, "and only that button");
+
+    open_print_from_menu(&mut h);
+    keys(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!is_open(&h), "Esc goes back");
+    keys(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(body_text(&mut h).trim(), "", "and then the document's keys are back");
+}
+
+const PRINT: (Modifiers, Key) = (Modifiers::COMMAND, Key::P);
+const UNDO: (Modifiers, Key) = (Modifiers::COMMAND, Key::Z);
+const ESC: (Modifiers, Key) = (Modifiers::NONE, Key::Escape);
+
+#[test]
+fn a_key_right_after_the_one_that_opens_print_changes_nothing() {
+    let (mut h, _) = printer("Some text");
+    assert!(h.state().app.canvas.focused, "the keyboard is on the page");
+    together(&mut h, &[PRINT, UNDO]);
+    assert!(is_open(&h));
+    assert_eq!(body_text(&mut h).trim(), "Some text");
+}
+
+#[test]
+fn a_key_right_after_opening_print_changes_nothing_without_the_keyboard_on_the_page() {
+    let (mut h, _) = printer("Some text");
+    open_print_from_menu(&mut h);
+    // Closed without the way back, which would give the page the keyboard.
+    h.state_mut().app.ui.backstage = false;
+    h.state_mut().app.canvas.want_focus = false;
+    steps(&mut h, 1);
+    assert!(!h.state().app.canvas.focused);
+    together(&mut h, &[PRINT, UNDO]);
+    assert!(is_open(&h));
+    assert_eq!(body_text(&mut h).trim(), "Some text");
+}
+
+#[test]
+fn a_key_in_the_same_moment_as_leaving_print_changes_nothing() {
+    for presses in [[UNDO, ESC], [ESC, UNDO]] {
+        let (mut h, _) = printer("Some text");
+        open_print_from_menu(&mut h);
+        together(&mut h, &presses);
+        assert!(!is_open(&h));
+        assert_eq!(body_text(&mut h).trim(), "Some text", "{presses:?}");
+    }
+}
+
+/// Card 540: overtype kept from an earlier visit has no switch any more, so it may not go on
+/// eating what stands after the caret.
+#[test]
+fn overtype_kept_from_before_does_not_eat_text() {
+    let (mut h, _) = printer("Some text");
+    let kept = json!({"language": "en", "editing": {"overtype": true, "insertKeyOvertype": true}}).to_string();
+    crate::prefs::restore(&mut h.state_mut().app, Some(&kept));
+    keys(&mut h, Modifiers::COMMAND, Key::Home);
+    type_text(&mut h, "X");
+    keys(&mut h, Modifiers::NONE, Key::Insert);
+    type_text(&mut h, "Y");
+    assert_eq!(body_text(&mut h).trim(), "XYSome text");
+}
+
 #[test]
 fn the_menu_search_asked_for_during_print_shows_over_the_document() {
     let (mut h, _) = printer("Some text");
@@ -226,6 +343,59 @@ fn the_page_colour_is_printed_only_when_chosen() {
     assert_eq!(print(&mut h, &got), coloured, "chosen: in colour");
     assert!(h.state().app.session.doc.settings.page_color.is_some(), "the document keeps its colour");
     assert!(h.state().app.prefs().print_backgrounds, "remembered with the other settings");
+}
+
+type Saved = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
+
+/// Files offered as downloads, as in the browser: the name is taken as it is.
+fn downloads(h: &mut Harness<'static, Win>) -> Saved {
+    let got = Saved::default();
+    let seen = got.clone();
+    let services = &mut h.state_mut().app.services;
+    services.pick_save = Some(Box::new(|name: &str| Some(name.to_string())));
+    services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
+        seen.borrow_mut().push((name.to_string(), bytes.to_vec()));
+        Ok(())
+    }));
+    got
+}
+
+/// Presses "Save these pages as PDF" and gives back the one file it made.
+fn save_pdf(h: &mut Harness<'static, Win>, got: &Saved) -> Vec<u8> {
+    got.borrow_mut().clear();
+    press(h, Role::Button, "Save these pages as PDF…");
+    let files = got.borrow();
+    assert_eq!(files.len(), 1, "one press, one file");
+    assert!(files[0].0.ends_with(".pdf"), "{}", files[0].0);
+    without_pdf_clock(&files[0].1)
+}
+
+#[test]
+fn the_saved_pages_follow_the_page_colour_choice() {
+    let (mut h, _) = printer("Some text");
+    let saved = downloads(&mut h);
+    let pdf = |h: &Harness<'static, Win>| without_pdf_clock(&h.state().app.session.print_pdf(&json!({})).unwrap().0);
+    let white = pdf(&h);
+    run(&mut h, "design.pageColor", json!({"color": "FFCC00"}));
+    let coloured = pdf(&h);
+    assert_ne!(white, coloured);
+    open_print(&mut h);
+    assert_eq!(save_pdf(&mut h, &saved), white, "not chosen: white paper");
+    assert!(h.state().app.session.doc.settings.page_color.is_some(), "the document keeps its colour");
+    press(&mut h, Role::CheckBox, COLOUR);
+    assert_eq!(save_pdf(&mut h, &saved), coloured, "chosen: in colour");
+}
+
+#[test]
+fn the_saved_pages_have_updated_fields_when_chosen() {
+    let (mut h, _) = stale_field();
+    let saved = downloads(&mut h);
+    open_print(&mut h);
+    save_pdf(&mut h, &saved);
+    assert_eq!(field(&h), "Old");
+    press(&mut h, Role::CheckBox, FIELDS);
+    save_pdf(&mut h, &saved);
+    assert_eq!(field(&h), "Ada");
 }
 
 /// A document whose author field still says "Old", by an author called Ada.
