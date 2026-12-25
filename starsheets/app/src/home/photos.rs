@@ -1169,7 +1169,42 @@ impl PhotoMode {
         let Some(id) = self.open_when_listed.as_deref() else { return };
         if let Some(i) = self.pics.iter().position(|p| p.id == id) {
             self.open_when_listed = None;
-            self.viewer = Some(Viewer::new(i, self.pics.len()));
+            self.viewer = Some(Viewer::unasked(i, self.pics.len()));
+        }
+    }
+
+    /// The server had no picture `id` at `size` to give.
+    #[cfg(test)]
+    pub(super) fn image_failed(&mut self, id: &str, size: u32) {
+        self.failed.insert((id.to_string(), size));
+    }
+
+    /// Undo of action `serial` is asked for while a picture is open: by Ctrl+Z there (`turn`: what the viewer said with
+    /// it), or by the button beside a message (None). In the editor it is not about the picture behind it.
+    pub(super) fn undo_asked(&mut self, serial: u64, turn: Option<u64>) {
+        if let Some(v) = self.viewer.as_mut().filter(|_| self.editor.is_none()) {
+            v.undo_asked(serial, turn.unwrap_or(v.turn));
+        }
+    }
+
+    /// The server has undone action `serial`: `pics` are back.
+    pub(super) fn undone(&mut self, serial: u64, pics: &[String]) {
+        if let Some(v) = &mut self.viewer {
+            v.undone(serial, pics);
+        }
+    }
+
+    /// Something of picture `i` can be shown at once: a preview of any size.
+    pub(super) fn has_picture(&self, i: usize) -> bool {
+        self.pics.get(i).is_some_and(|p| [SMALL, LARGE, SCREEN, ORIGINAL].iter().any(|s| self.tex.has(&(p.id.clone(), *s))))
+    }
+
+    /// No picture will come for picture `i` (or for its stacked file `raw`): the server can't draw it, or gave none.
+    pub(super) fn no_picture(&self, i: usize, raw: Option<&str>) -> bool {
+        let gave_none = |id: &str| self.failed.contains(&(id.to_string(), LARGE));
+        match raw {
+            Some(id) => gave_none(id),
+            None => self.pics.get(i).is_some_and(|p| matches!(p.state.as_str(), "failed" | "unsupported") || gave_none(&p.id)),
         }
     }
 
