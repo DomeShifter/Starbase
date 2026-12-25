@@ -264,7 +264,7 @@ impl Picker {
         if let Some((t, late)) = self.waiting.take() {
             ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
             out.push(Answer::Insert(t));
-            self.to_page(ctx);
+            self.leave_to_page(ctx);
         }
         if std::mem::take(&mut self.unmeasured) {
             self.recent_now(&h);
@@ -313,7 +313,7 @@ impl Picker {
                     i.events.extend(late);
                 });
                 self.close();
-                self.to_page(ctx);
+                self.leave_to_page(ctx);
                 return out;
             }
             // The first Escape empties the search; what follows it is typed into the empty box.
@@ -338,7 +338,7 @@ impl Picker {
                     out.push(Answer::Insert(e.text.to_string()));
                 }
                 self.typed = false;
-                self.to_page(ctx);
+                self.leave_to_page(ctx);
                 ctx.input_mut(|i| i.events = late);
             }
             Some(Cut::Enter { stay }) => {
@@ -354,7 +354,7 @@ impl Picker {
                     Some(e) => {
                         out.push(Answer::Insert(e.text.to_string()));
                         self.close();
-                        self.to_page(ctx);
+                        self.leave_to_page(ctx);
                         ctx.input_mut(|i| i.events = late);
                     }
                     None => self.carry = late,
@@ -373,7 +373,7 @@ impl Picker {
     }
 
     /// The page has the keyboard from here on (the app gives its page the focus).
-    fn to_page(&mut self, ctx: &Context) {
+    fn leave_to_page(&mut self, ctx: &Context) {
         self.keyboard = Keyboard::Page;
         self.mark = None;
         ctx.memory_mut(|m| m.surrender_focus(Self::box_id()));
@@ -623,6 +623,8 @@ impl Picker {
         let id = Id::unique("starbase_character_picker");
         let layout = egui::Layout::top_down(egui::Align::Min);
         let mut b = ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(search).layout(layout));
+        // The words stand in the middle of the box whatever the app's own spacing is.
+        b.spacing_mut().interact_size.y = size::FIELD_HEIGHT - 2.0 * space::XS;
         let r = search_field_painted(&mut b, look, SALT, &mut self.query, h.hint, view_bar::search_icon);
         if r.has_focus() && self.keyboard == Keyboard::Page {
             self.keyboard = Keyboard::Box;
@@ -656,7 +658,7 @@ impl Picker {
         self.preview(ui, bar.shrink2(vec2(space::L, 0.0)), h);
         if closed {
             self.close();
-            self.to_page(ui.ctx());
+            self.leave_to_page(ui.ctx());
         }
     }
 
@@ -814,6 +816,10 @@ impl Picker {
         let look = h.look;
         if let Some(i) = self.over.or(self.mark.map(|m| m.item)) {
             self.shown = Some(i);
+        }
+        // Nothing found: no character of an earlier search stands under it.
+        if self.list.cells.is_empty() {
+            self.shown = None;
         }
         let Some(e) = self.shown.and_then(|i| self.entry(h.library, i)) else { return };
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("preview").max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));

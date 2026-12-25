@@ -58,11 +58,10 @@ fn used(text: &str) {
 }
 
 /// The keys that type an unseen character without the panel. Only those a browser leaves to the page:
-/// Ctrl+- (the optional hyphen) is its zoom.
+/// Ctrl+- and Ctrl+Shift+- (the two hyphens) also make the whole page smaller there.
 fn shortcut(text: &str) -> Option<&'static str> {
     match text {
         "\u{A0}" => Some("Ctrl+Shift+Space"),
-        "\u{2011}" => Some("Ctrl+Shift+-"),
         _ => None,
     }
 }

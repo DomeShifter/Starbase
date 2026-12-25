@@ -99,6 +99,7 @@ const FINDS: &[(&str, &str)] = &[
     ("euro", "€"),
     ("yen", "¥"),
     ("right arrow", "→"),
+    ("arrow", "→"),
     ("implies", "⇒"),
     ("equilibrium", "⇌"),
     ("tick", "✓"),

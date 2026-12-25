@@ -172,6 +172,7 @@ def add(text):
         lines.append("\t".join([" ".join(f"{ord(c):04X}" for c in text)] + words(text)))
 
 
+arrows = next(texts for tab, texts in TABS if tab == "Arrows")
 for tab, texts in TABS:
     own = []
     for t in dict.fromkeys(texts):
@@ -179,7 +180,8 @@ for tab, texts in TABS:
         if len(t) == 1 and not offered(ord(t)):
             missing.append((tab, t, f"{ord(t):04X}"))
         else:
-            add(t)
+            if tab == "Arrows" or t not in arrows:  # the tones of Phonetic: "arrow" must not find them before →
+                add(t)
             own.append(t)
     tabs.append(tab + "\t" + " ".join(own))
 unseen = [f"{c:04X}\t{name}\t{more}\t\t{use}" for c, name, use, more in UNSEEN]
