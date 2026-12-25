@@ -68,7 +68,7 @@ def run(case):
 
         def settings():
             if case == "docs":
-                s.click_text("File")
+                s.click_text("menu:File")
                 time.sleep(0.4)
             else:
                 s.click_xy(71, 44)
