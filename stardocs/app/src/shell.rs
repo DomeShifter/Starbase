@@ -1815,9 +1815,9 @@ impl Shell {
     }
 
     /// Before the app reads its keys (each host calls it first): while the spelling panel has the keyboard, a
-    /// letter must not reach the text.
+    /// letter must not reach the text. Not while Print covers them both: its keys are its own.
     pub fn before_keys(&mut self, app: &WordApp, ctx: &egui::Context) {
-        if !self.settings.is_open() && !self.palette.is_open() {
+        if !self.settings.is_open() && !self.palette.is_open() && !printing(app) {
             self.spelling.keys(app, ctx);
         }
     }
