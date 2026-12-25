@@ -36,6 +36,27 @@ fn help_about_starbase_opens_our_window_and_the_text_gets_no_keys() {
     assert_eq!(body_text(&mut h).trim(), "Kept");
 }
 
+/// Alt+/ and Alt+Q open the menu search, but not on top of the window.
+#[test]
+fn no_menu_search_over_the_window() {
+    let mut h = window(1400.0);
+    let ctx = h.ctx.clone();
+    for open in [true, false] {
+        if open {
+            starbase_design::about::open(&ctx);
+        } else {
+            keys(&mut h, Modifiers::NONE, Key::Escape);
+        }
+        steps(&mut h, 2);
+        keys(&mut h, Modifiers::ALT, Key::Slash);
+        assert_eq!(h.state().shell.searching(), !open, "Alt+/ with the window open: {open}");
+    }
+    let mut shell = crate::shell::Shell::default();
+    starbase_design::about::open(&ctx);
+    shell.door(&mut h.state_mut().app, &ctx, None, starbase_design::own_doc::Door::Search);
+    assert!(!shell.searching(), "Alt+Q");
+}
+
 /// Every name WordCraft's window has (its File page, key tips and ribbon use them).
 #[test]
 fn wordcrafts_about_gives_way_to_ours() {

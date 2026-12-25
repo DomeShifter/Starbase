@@ -1964,7 +1964,9 @@ impl Shell {
 
     /// Alt+/: every menu command in one searchable list (the shared box); a pick runs as the menu would.
     fn command_search(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
-        self.palette.keys(ctx, false);
+        if !starbase_design::about::is_open(ctx) {
+            self.palette.keys(ctx, false);
+        }
         if !self.palette.is_open() {
             return;
         }

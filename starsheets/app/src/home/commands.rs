@@ -37,7 +37,9 @@ impl Home {
 
     /// Takes Alt+/ and Ctrl+/, draws the box and runs what was picked.
     pub(super) fn commands_ui(&mut self, ctx: &egui::Context) {
-        self.finder.palette.keys(ctx, true);
+        if !starbase_design::about::is_open(ctx) {
+            self.finder.palette.keys(ctx, true);
+        }
         if !self.finder.palette.is_open() {
             return;
         }

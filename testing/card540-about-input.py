@@ -19,21 +19,23 @@ def check(name, ok, detail=""):
         failed.append(name)
 
 
+def click(s, name, target):
+    """A real pointer; at a phone's width the browser's own click: a browser window can't be that narrow,
+    and starbase_ui.origin() then places the pointer beside the page's button."""
+    if name.endswith("-360"):
+        assert s.wait_text(target, 15), target
+        x, y = s.snapshot()["targets"][target][:2]
+        s.pg.mouse.click(x, y)
+        time.sleep(0.8)
+    else:
+        s.click_text(target)
+
+
 def one(s, name, app):
     before = s.pg.url
-    if name.endswith("-360"):
-        # Known on main before card 540 too: below 480 px an instant first click on the picture opens
-        # nothing (measured at 412 and 360). A press with some length, as a finger's, does.
-        x, y = s.snapshot()["targets"]["account:avatar"][:2]
-        s.pg.mouse.move(x, y)
-        time.sleep(0.3)
-        s.pg.mouse.down()
-        time.sleep(0.1)
-        s.pg.mouse.up()
-    else:
-        s.click_text("account:avatar")
+    click(s, name, "account:avatar")
     s.need_text("account:row:about", 15)
-    s.click_text("account:row:about")
+    click(s, name, "account:row:about")
     check(f"{name}: the window opens", s.wait_text("about:close", 15))
     check(f"{name}: in place", s.pg.url == before, s.pg.url)
     time.sleep(0.5)
@@ -43,7 +45,7 @@ def one(s, name, app):
     check(f"{name}: licences served at {href}", got == [200, True], str(got))
     for target, part in (("about:licences", "/licences.html"), ("about:github", "github.com/")):
         with s.pg.context.expect_page(timeout=10000) as new:
-            s.click_text(target)
+            click(s, name, target)
         check(f"{name}: {target} in a new tab", part in new.value.url or part in new.value.evaluate("location.href"), new.value.url)
         new.value.close()
     s.pg.keyboard.press("Escape")

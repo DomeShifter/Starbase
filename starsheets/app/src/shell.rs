@@ -1758,6 +1758,10 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 /// its card ([`crate::smartfill::SmartFill::key`]).
 fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartfill::SmartFill) {
     use egui::{Key, KeyboardShortcut, Modifiers};
+    // Behind the About window they would change cells or open something on top of it.
+    if starbase_design::about::is_open(ctx) {
+        return;
+    }
     // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.
     let held = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: true, .. })));
     let (help, search, comment, smart) = ctx.input_mut(|i| {

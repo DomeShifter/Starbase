@@ -100,16 +100,27 @@ fn close_esc_and_a_click_beside_it_close_it() {
     assert!(h.query_by_label(TITLE).is_none());
 }
 
-/// Typing while it is open changes nothing behind it.
+/// Opened while somebody types in a field: what is typed next doesn't land in it, and the window has
+/// the keyboard from the start.
 #[test]
 fn the_page_behind_gets_no_keys() {
     let mut h = window(vec2(1280.0, 800.0), &Look::LIGHT);
+    key(&mut h, Key::Escape);
+    h.run_steps(2);
+    h.get_by_role(Role::TextInput).focus();
+    h.step();
+    h.event(Event::Text("typed".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().text, "typed", "control: the field had the keyboard");
+    super::open(&h.ctx);
+    h.run_steps(2);
+    assert!(h.get_by_label("Close").is_focused(), "the window has the keyboard at once");
     for _ in 0..3 {
         h.event(Event::Text("x".into()));
         key(&mut h, Key::Tab);
         assert!(h.ctx.memory(|m| m.focused()).is_some(), "the window keeps the keyboard");
     }
-    assert_eq!(h.state().text, "");
+    assert_eq!(h.state().text, "typed");
 }
 
 /// The row in the menu under the user icon opens it itself: the app is told nothing, so no app can
