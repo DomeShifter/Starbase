@@ -407,6 +407,8 @@ pub(super) enum Got {
     Unmerged,
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
+    /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`).
+    AddEnded(u64, Box<Got>),
     /// The "Add photos" picker's months, newest first (pick.rs), then one month's pictures at a time.
     PickerMonths(Json),
     PickerMonth(String, Json),
@@ -651,6 +653,9 @@ pub(super) struct PhotoMode {
     pub flat_builds: u64,
     /// Rotations asked for and not yet answered, and the ones that worked (one Undo for all).
     turning: (usize, Vec<super::undo::Step>),
+    /// The number of that turn (pick.rs `begins`), and the last number given out.
+    turn: u64,
+    acts: u64,
     failed: HashSet<Key>,
     pub frame: u64,
     pub viewer: Option<Viewer>,
@@ -1247,7 +1252,14 @@ impl PhotoMode {
                 Got::Alike(id, v) => self.take_alike(&id, &v),
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
                 Got::Unmerged => self.unmerged(ctx, store),
-                Got::Added(c, n, asked, ids) => self.added(ctx, store, c, n, asked, ids),
+                Got::AddEnded(act, inner) => match *inner {
+                    Got::Added(c, n, asked, ids) => self.added(ctx, store, act, c, n, asked, ids),
+                    other => {
+                        self.out.push(Out::Ended(act, String::new(), Vec::new()));
+                        Self::push(&self.library_inbox, ctx, other);
+                    }
+                },
+                Got::Added(..) => {}
                 Got::PickerMonths(v) => self.take_picker_months(ctx, store, &v),
                 Got::PickerMonth(m, v) => self.take_picker_month(&m, &v),
                 Got::PickerFailed(m, e) => self.picker_failed(ctx, m.as_deref(), e),
@@ -1715,6 +1727,7 @@ impl PhotoMode {
             return;
         }
         self.turning = (ids.len(), Vec::new());
+        self.turn = self.begins();
         for id in ids {
             let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.clone());
             store.call(
@@ -1751,11 +1764,13 @@ impl PhotoMode {
             }
             Err(e) => self.error = Some(format!("Couldn't turn the picture: {e}")),
         }
-        if self.turning.0 == 0 && !self.turning.1.is_empty() {
+        if self.turning.0 == 0 {
             let steps = std::mem::take(&mut self.turning.1);
             let label = format!("Rotated {}", if left { "left" } else { "right" });
-            self.say_undo(ctx, label.clone());
-            self.out.push(Out::Did(label, steps));
+            if !steps.is_empty() {
+                self.say_undo(ctx, label.clone());
+            }
+            self.out.push(Out::Ended(self.turn, label, steps));
         }
     }
 

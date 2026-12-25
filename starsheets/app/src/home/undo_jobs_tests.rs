@@ -388,9 +388,9 @@ fn kittest_card539_undo_during_a_move_to_another_disk_waits_for_it() {
     assert_eq!((moves.borrow().clone(), w.asked()), (vec!["ada/Box".to_string(), "ada/Trips".to_string()], vec!["bin f0".to_string()]));
 }
 
-/// Undo of a move out of a shared drive asks first; "Cancel" undoes nothing, so it can be asked again.
+/// Undo of a move out of a shared drive asks first who has access; when that can't be read, nothing is undone.
 #[test]
-fn kittest_card539_an_undo_declined_at_its_question_is_still_the_next_one() {
+fn kittest_card539_an_undo_whose_question_could_not_be_asked_is_still_the_next_one() {
     let (w, mut d) = start();
     one_deleted_before(&w, &mut d);
     let step = super::undo::Step::File { id: "t1".into(), was: "+tp01/Rota.xlsx".into(), now: "ada/Rota.xlsx".into() };

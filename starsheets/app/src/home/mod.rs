@@ -2431,9 +2431,9 @@ impl Home {
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
                 Reply::Moving(start, v) => {
-                    // Counts as the answer of the move (or the Undo) that started it.
+                    // The move is done when its job is (big_ui); an Undo is on its way.
                     if let Some(g) = start.group {
-                        self.undo.answered(g, None, ctx.input(|i| i.time));
+                        self.undo.runs_as_job(g);
                     } else {
                         self.undo.undoing = None;
                     }
@@ -2484,6 +2484,7 @@ impl Home {
         // Ctrl+V in the grid: make the browser fire its paste event (Firefox fires none on the canvas).
         self.store.paste_catch(folder.is_some() && self.photos.keys_free());
         self.photos.logic(ctx, &self.store, folder);
+        self.photo_ends(ctx);
         self.uploads_pump(ctx);
     }
 
@@ -2693,9 +2694,7 @@ impl Home {
         self.share_notice_ui(&ctx);
         self.note_ui(&ctx);
         // Card 271: an Undo asked while the last change was still out runs now it's done.
-        if self.undo.due() {
-            self.undo(&ctx);
-        }
+        self.undo_due(&ctx);
         self.job_ui(&ctx, page);
         self.big_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.

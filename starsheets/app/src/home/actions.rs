@@ -680,6 +680,20 @@ impl Home {
         self.moves.move_to = Some(mv);
     }
 
+    /// The answers to what was begun in Photos, when the person has gone on to Drive meanwhile.
+    pub(super) fn photo_ends(&mut self, ctx: &egui::Context) {
+        if self.photos.on {
+            return;
+        }
+        for o in std::mem::take(&mut self.photos.out) {
+            match o {
+                photos::Out::Begins(token) => self.undo.begins(token),
+                photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
+                o => self.photos.out.push(o),
+            }
+        }
+    }
+
     /// What Photos asked for (its menu and selection bar): stars, the bin (with Undo), Details.
     pub(super) fn photo_outs(&mut self, ctx: &egui::Context) {
         for o in std::mem::take(&mut self.photos.out) {
@@ -689,16 +703,17 @@ impl Home {
                     // Photos' own listing first: pictures in subfolders/albums aren't in `self.files`.
                     let on = photos::stars_on(&ids, &self.photos.pics, |id| self.file(id).map(|f| f.starred));
                     self.photos.set_starred(&ids, on);
-                    self.undo.record("Favourite".into(), ids.iter().map(|id| undo::Step::Star { id: id.clone(), on }).collect());
+                    let group = self.undo.start("Favourite".into(), ids.len(), false);
                     for id in &ids {
-                        call(
+                        let step = undo::Step::Star { id: id.clone(), on };
+                        call_any(
                             &self.store,
                             &self.inbox,
                             ctx,
                             Method::Post,
                             format!("api/files/{id}/star"),
                             Some(format!("{{\"on\":{on}}}").into_bytes()),
-                            refresh_after,
+                            move |r| Reply::Did(group, r.map(|_| Some(step)).map_err(|e| e.1)),
                         );
                     }
                     let n = ids.len();
@@ -706,10 +721,18 @@ impl Home {
                     let text = if on { format!("{what} added to Starred") } else { format!("{what} taken out of Starred") };
                     self.photos.say_undo(ctx, text);
                 }
-                photos::Out::Did(label, steps) => self.undo.record(label, steps),
+                photos::Out::Begins(token) => self.undo.begins(token),
+                photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
+                photos::Out::Did(label, steps) => {
+                    self.undo.record(label, steps);
+                }
                 photos::Out::Undo => self.undo(ctx),
                 photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
-                photos::Out::Delete(ids, n) => self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin")),
+                photos::Out::Delete(ids, n) => {
+                    // An older note's Undo is not for this delete.
+                    self.photos.pick.note = None;
+                    self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin"));
+                }
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
                 photos::Out::Copy(ids) => self.set_clipboard(ctx, ids.into_iter().map(Item::File).collect(), false),
                 photos::Out::NewFolder => {

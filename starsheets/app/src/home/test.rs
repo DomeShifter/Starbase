@@ -144,7 +144,7 @@ impl Home {
             // Actions Ctrl+Z / Undo can still take back (newest last).
             "undoDone": self.undo.done.len(),
             // Card 271: an Undo asked while the last change was still out, waiting to run.
-            "undoQueued": self.undo.queued,
+            "undoQueued": !self.undo.queued.is_empty(),
             "folders": folders.iter().map(|f| json!({ "path": f.path, "name": name_of(&f.path) })).collect::<Vec<_>>(),
             "files": files
                 .iter()

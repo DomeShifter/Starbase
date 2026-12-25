@@ -297,7 +297,7 @@ impl Home {
         if let Some(all) = self.undo.all_stayed.take() {
             self.error = Some(all);
         }
-        if !self.undo.waiting.contains_key(&group) {
+        if self.undo.only_jobs_left(group) {
             self.refresh(ctx);
             self.reload_access(ctx);
             self.photos.person_files_changed(ctx, &self.store, false);
@@ -315,7 +315,10 @@ impl Home {
                 self.error = Some(said);
             }
             Err(None) => {
-                self.moves.drive_move = None;
+                // Nothing was undone: "Try Undo again" is for the same action.
+                if let Some(action) = self.moves.drive_move.take().and_then(|d| d.undo) {
+                    self.undo.put_back(action);
+                }
                 self.error = Some(if undoing {
                     "Couldn't check who has access, so Undo did nothing: the files stay where they are. Try Undo again.".into()
                 } else {

@@ -161,6 +161,10 @@ pub(in crate::home) enum Out {
     /// The computer's clipboard had no picture: paste Starbase's own Copy, else say why not
     /// (the folder Paste was asked in, and the status from `store::Pasted`).
     PasteOwn(String, String),
+    /// An action was sent, under Photos' own number: Undo waits for its [`Out::Ended`] (card 539).
+    Begins(u64),
+    /// It is answered (label, steps; no steps: it did nothing).
+    Ended(u64, String, Vec<crate::home::undo::Step>),
     /// A Photos action that is done, for Ctrl+Z (label, steps).
     Did(String, Vec<crate::home::undo::Step>),
     /// The note's Undo button (or Ctrl+Z in the viewer).
@@ -466,12 +470,13 @@ impl PhotoMode {
         let (id, name, asked) = (c.id.clone(), c.name.clone(), ids.len() as u64);
         self.used(store, &c.id);
         let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
+        let act = self.begins();
         store.call(
             ctx,
             Method::Post,
             &format!("{}/add", c.api()),
             Some(json!({ "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, answer(a, id, name, asked))),
+            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, Box::new(answer(a, id, name, asked))))),
         );
         self.clear_selection();
     }
@@ -515,24 +520,32 @@ impl PhotoMode {
     /// A new album named `name`, with `ids` in it.
     pub(super) fn new_album(&mut self, ctx: &egui::Context, store: &Backend, name: &str, ids: Vec<String>) {
         let (inbox, ctx2, asked) = (self.library_inbox.clone(), ctx.clone(), ids.len() as u64);
+        let act = self.begins();
         store.call(
             ctx,
             Method::Post,
             "api/photos/albums",
             Some(json!({ "name": name, "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, answer(a, String::new(), String::new(), asked))),
+            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, Box::new(answer(a, String::new(), String::new(), asked))))),
         );
         self.clear_selection();
     }
 
-    /// The server added pictures to an album: the note, and the album list again.
-    pub(super) fn added(&mut self, ctx: &egui::Context, store: &Backend, c: Card, n: u64, asked: u64, ids: Vec<String>) {
+    /// An action is on its way: from now on Undo is for it. Returns its number, for [`Out::Ended`].
+    pub(super) fn begins(&mut self) -> u64 {
+        self.acts += 1;
+        self.out.push(Out::Begins(self.acts));
+        self.acts
+    }
+
+    /// The server added pictures to an album (action `act`): the note, and the album list again.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn added(&mut self, ctx: &egui::Context, store: &Backend, act: u64, c: Card, n: u64, asked: u64, ids: Vec<String>) {
         let text = added_text(&c.name, n, asked);
         self.used(store, &c.id);
         let undo = !ids.is_empty();
-        if undo {
-            self.out.push(Out::Did(format!("Added to {}", c.name), vec![crate::home::undo::Step::AlbumAdd { album: c.id.clone(), ids }]));
-        }
+        let steps = if undo { vec![crate::home::undo::Step::AlbumAdd { album: c.id.clone(), ids }] } else { Vec::new() };
+        self.out.push(Out::Ended(act, format!("Added to {}", c.name), steps));
         self.say(ctx, text, Some(c));
         if let Some(note) = &mut self.pick.note {
             note.undo = undo;
