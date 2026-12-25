@@ -462,7 +462,7 @@ impl PhotoMode {
     }
 
     /// Adds `ids` to album `c`; the server's answer brings the note.
-    pub(super) fn add_to(&mut self, ctx: &egui::Context, store: &Backend, c: &Card, ids: Vec<String>) {
+    pub(in crate::home) fn add_to(&mut self, ctx: &egui::Context, store: &Backend, c: &Card, ids: Vec<String>) {
         let (id, name, asked) = (c.id.clone(), c.name.clone(), ids.len() as u64);
         self.used(store, &c.id);
         let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());

@@ -153,6 +153,8 @@ pub(crate) mod textpreview;
 #[cfg(test)]
 mod typed_list_tests;
 mod undo;
+#[cfg(test)]
+mod undo_jobs_tests;
 mod video;
 mod viewer;
 mod viewopts;
