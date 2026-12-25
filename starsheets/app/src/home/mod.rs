@@ -2667,6 +2667,7 @@ impl Home {
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        starbase_design::browser::install_lost_key_up();
         // Card 570: the photo grid's keys pressed before this frame's click act before it, on the page as it was.
         if self.photo_folder().is_some() && self.photos.keys_first(&ctx, &self.store) {
             self.photo_outs(&ctx);

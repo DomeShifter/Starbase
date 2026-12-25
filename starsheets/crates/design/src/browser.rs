@@ -120,6 +120,49 @@ mod web {
         on_key.forget();
     }
 
+    /// Listens (once) for Delete and L going down on the whole page, before eframe does. When the browser never told that
+    /// the key came up since the last time ([`super::key_up_was_lost`]), it is told now: egui would take the new press for
+    /// the old one still held down, and Photos would ignore it.
+    pub fn install_lost_key_up() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        use std::rc::Rc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(win) = web_sys::window() else { return };
+        // The keys that are down, by their place on the keyboard, and when the browser last said so.
+        let down: Rc<RefCell<HashMap<String, f64>>> = Rc::default();
+        let held = down.clone();
+        let on_up = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+            held.borrow_mut().remove(&e.code());
+        });
+        let on_down = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+            if !matches!(e.key().as_str(), "Delete" | "l" | "L") {
+                return;
+            }
+            let last = down.borrow_mut().insert(e.code(), e.time_stamp());
+            if !super::key_up_was_lost(last, e.time_stamp(), e.repeat()) {
+                return;
+            }
+            let init = web_sys::KeyboardEventInit::new();
+            init.set_key(&e.key());
+            init.set_code(&e.code());
+            init.set_bubbles(true);
+            if let (Some(to), Ok(up)) = (e.target(), web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keyup", &init)) {
+                let _ = to.dispatch_event(&up);
+                // `on_up` has just heard it too.
+                down.borrow_mut().insert(e.code(), e.time_stamp());
+            }
+        });
+        let _ = win.add_event_listener_with_callback_and_bool("keyup", on_up.as_ref().unchecked_ref(), true);
+        let _ = win.add_event_listener_with_callback_and_bool("keydown", on_down.as_ref().unchecked_ref(), true);
+        on_up.forget();
+        on_down.forget();
+    }
+
     fn storage() -> Option<web_sys::Storage> {
         web_sys::window()?.local_storage().ok().flatten()
     }
@@ -210,6 +253,21 @@ pub fn format_chord(key: &str, code: &str, cmd: bool, shift: bool, alt: bool) ->
 pub fn install_format_keys() {
     #[cfg(all(target_arch = "wasm32", feature = "egui", feature = "note"))]
     web::install_format_keys();
+}
+
+/// A key goes down that was down already at `last` (milliseconds, the event's own time): did the browser lose its coming up?
+/// Only when it says itself that this is no repeat, and nothing came for longer than a held key pauses: a mistake here would
+/// make a held Delete take one picture after the other.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn key_up_was_lost(last: Option<f64>, now: f64, repeat: bool) -> bool {
+    !repeat && last.is_some_and(|t| now - t > 1000.0)
+}
+
+/// Repairs a key-up the browser lost, for the keys that count once a press in Photos (see `web::install_lost_key_up`).
+/// Nothing off the browser.
+pub fn install_lost_key_up() {
+    #[cfg(target_arch = "wasm32")]
+    web::install_lost_key_up();
 }
 
 /// Makes F11 toggle full screen like View > Full screen, and keeps the browser's own F11 from
@@ -314,6 +372,14 @@ pub fn forget_all_unsent() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card570_a_lost_key_up_is_told_from_a_held_key() {
+        assert!(!key_up_was_lost(None, 5000.0, false), "the first press");
+        assert!(key_up_was_lost(Some(5000.0), 7000.0, false), "down again long after, and no repeat");
+        assert!(!key_up_was_lost(Some(5000.0), 7000.0, true), "a held key on a page that stood still");
+        assert!(!key_up_was_lost(Some(5000.0), 5600.0, false), "a held key that is not told to be a repeat");
+    }
 
     #[test]
     fn format_chords_are_caught_and_others_left_alone() {
