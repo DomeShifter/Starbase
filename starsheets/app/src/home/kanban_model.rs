@@ -10,6 +10,7 @@ use starbase_design::ui as blocks;
 
 use crate::{house, theme};
 
+pub(in crate::home) mod fields;
 pub(in crate::home) mod merge;
 
 #[cfg(target_arch = "wasm32")]
@@ -41,13 +42,16 @@ pub(super) struct Board {
     pub(super) extra: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Column {
     pub(super) name: String,
     pub(super) limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) colour: Option<[u8; 3]>,
     pub(super) cards: Vec<Card>,
+    /// Fields a newer version wrote that this one doesn't know: kept on save (card 595).
+    #[serde(flatten)]
+    pub(super) extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -119,10 +123,7 @@ impl Default for Board {
             archive: Vec::new(),
             bin: Vec::new(),
             extra: serde_json::Map::new(),
-            columns: ["To do", "In progress", "Done"]
-                .into_iter()
-                .map(|name| Column { name: name.into(), limit: None, colour: None, cards: Vec::new() })
-                .collect(),
+            columns: ["To do", "In progress", "Done"].into_iter().map(|name| Column { name: name.into(), ..Column::default() }).collect(),
         }
     }
 }
@@ -165,8 +166,25 @@ impl Board {
     }
 }
 
-pub(super) fn same_card(a: &Card, b: &Card) -> bool {
+/// The same words on both cards: how a card from before ids is recognised (shared with the server).
+/// Values don't belong here: a tag would make it another card, and it would double (card 595).
+pub(super) fn same_text(a: &Card, b: &Card) -> bool {
     a.title == b.title && a.description == b.description && a.label == b.label && a.due == b.due && a.checklist == b.checklist
+}
+
+/// Nothing on the card was changed: its text, what is filled in and what a newer version wrote.
+pub(super) fn unchanged(a: &Card, b: &Card) -> bool {
+    same_text(a, b) && starsheets_sync::boardfields::same_extra(&a.extra, &b.extra)
+}
+
+/// A new card nobody has put anything on: closing it saves nothing.
+pub(super) fn is_blank(card: &Card) -> bool {
+    card.title.trim().is_empty()
+        && card.description.trim().is_empty()
+        && card.label.is_empty()
+        && card.due.is_empty()
+        && card.checklist.is_empty()
+        && starsheets_sync::boardfields::same_values(card.extra.get(starsheets_sync::boardfields::VALUES), None)
 }
 
 impl Card {
@@ -314,7 +332,7 @@ mod bin_model_tests {
         let a = Card { title: "a".into(), number: Some(3), ..Default::default() };
         let b = Card { uid: 77, ..a.clone() };
         let c = Card { number: Some(4), ..b.clone() };
-        let same = |x: &Card, y: &Card| starsheets_sync::clash::same_card(x.uid, y.uid, x.number, y.number, || same_card(x, y));
+        let same = |x: &Card, y: &Card| starsheets_sync::clash::same_card(x.uid, y.uid, x.number, y.number, || same_text(x, y));
         assert!(same(&a, &b));
         assert!(!same(&a, &c));
     }

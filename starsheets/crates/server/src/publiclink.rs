@@ -748,6 +748,15 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
             if what == "view" && mime.is_none() {
                 return done(page(415, "No preview", "<p>This kind of file can't be shown here.</p>"));
             }
+            if what == "download" && crate::store::is_board(&name) {
+                // Card 595: without the names of who made and changed each card.
+                return read_then(store, &rel, true, move |got| match got {
+                    Ok(data) => attachment(&name, crate::kanbanfields::for_public(data)),
+                    Err((404, _)) => page(404, "File not found", "<p>That file is gone.</p>"),
+                    Err((413, why)) => page(413, "Too big to show", &format!("<p>{why}</p>")),
+                    Err(_) => page(500, "Couldn't read the file", ""),
+                });
+            }
             if what == "download" {
                 return stream_then(store, &rel, move |got| match got {
                     Ok(st) => attachment_stream(&name, st),
