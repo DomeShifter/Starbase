@@ -115,6 +115,26 @@ pub fn first_save_name(typed: &str) -> String {
     format!("{stem}.docx")
 }
 
+/// Whether `bytes` are an OpenDocument package (.odt, .ods, …), which by the standard starts with an
+/// uncompressed `mimetype` entry. Whatever the file is called.
+pub fn is_open_document(bytes: &[u8]) -> bool {
+    let extra = match bytes.get(28..30) {
+        Some(&[a, b]) => usize::from(u16::from_le_bytes([a, b])),
+        _ => return false,
+    };
+    bytes.starts_with(b"PK\x03\x04")
+        && bytes.get(26..28) == Some(&[8, 0])
+        && bytes.get(30..38) == Some(b"mimetype")
+        && bytes.get(38 + extra..).is_some_and(|b| b.starts_with(b"application/vnd.oasis.opendocument"))
+}
+
+/// Whether `bytes` can't be what a file called `path` is: OpenDocument in a Word file, which then
+/// no longer opens (card 540).
+pub fn not_what_it_says(path: &str, bytes: &[u8]) -> bool {
+    let ext = path.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
+    matches!(ext.as_str(), "docx" | "docm" | "dotx" | "dotm") && is_open_document(bytes)
+}
+
 /// The line after a legacy file's first Save when the copy is NOT beside the original: put where
 /// the person chose with the folder icon, or in their own folder because they can't add files to
 /// the original's folder (card 340 S2d).

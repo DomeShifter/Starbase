@@ -50,6 +50,7 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 
 use crate::opening::{self, Got};
+use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
@@ -499,8 +500,14 @@ impl Link {
             services.open_async = Some(Box::new(move |purpose: &str| if purpose == "document" { link.home() } else { pick(purpose) }));
         }
         let link = self.clone();
-        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
-            if !is_document(name) {
+        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
+            // Card 540: nor another format than the open file's.
+            if let Some(why) = own_format::refused(&link.name(), name, bytes, save_as) {
+                link.news(why.clone());
+                link.ctx.request_repaint();
+                return Err(why);
+            }
+            if !own_format::is_document(name) {
                 return download(name, bytes);
             }
             // Card 458: another document is never saved into this file, whoever asks (Ctrl+S goes
@@ -1955,11 +1962,4 @@ fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
             }
         }
     });
-}
-
-/// Whether a saved file is the document itself (a Word or OpenDocument package) rather than an
-/// export.
-fn is_document(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    [".docx", ".docm", ".dotx", ".dotm", ".odt"].iter().any(|e| lower.ends_with(e))
 }
