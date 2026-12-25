@@ -90,12 +90,12 @@ fn matches(stored: &[(&Value, Place)], sent: &[(&Value, Place)]) -> Vec<Option<u
         let same_id = by_uid.get(&id).filter(|_| id != 0);
         let could_be = same_id.or_else(|| by_text.get(&text_key(card))).unwrap_or(&none);
         let allowed = |i: &&usize| !used[**i] && (same_id.is_some() || id == 0 || uid(stored[**i].0) == 0);
-        // Two copies of one card (an old one in the Bin): the one on the same side, then the equal one.
+        // Two copies of one card: a Bin row that was already there is itself; anything else, also a
+        // card on its way to the Bin, is the live one before an old copy in the Bin.
         let likeness = |i: &&usize| {
             let (other, there) = stored[**i];
-            let same_side = (*place == Place::Bin) == (there == Place::Bin);
             let same_delete = *place == Place::Bin && there == Place::Bin && card.get("binned") == other.get("binned");
-            (same_delete, same_side, same_values(card.get(VALUES), other.get(VALUES)) && text(card) == text(other))
+            (same_delete, there != Place::Bin, same_values(card.get(VALUES), other.get(VALUES)) && text(card) == text(other))
         };
         // The first of equals: `max_by_key` alone takes the last.
         let hit = could_be.iter().filter(allowed).rev().max_by_key(likeness).copied();
@@ -143,7 +143,8 @@ fn put(card: &mut Map<String, Value>, key: &str, value: Option<Value>) -> bool {
 }
 
 /// Goes over a save before the Bin's rules do: `old` is the stored board, `sent` the one sent,
-/// `sent_bin` its Bin (taken out of it). True if anything in them was changed.
+/// `sent_bin` its Bin (taken out of it). True if anything in them was changed. Without a stored board
+/// (a file just made, uploaded or copied) the dates that came with it stand, as its texts do.
 pub fn settle(old: &Value, sent: &mut Value, sent_bin: &mut [Value], by: &Saver) -> bool {
     if !old.is_object() {
         return false;

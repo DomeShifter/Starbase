@@ -323,6 +323,45 @@ fn columns_keep_every_setting_and_their_own_cards() {
     assert_eq!(names(&merged(&base, &new, &new).0), ["A:null:0", "B:null:1", "C:null:0", "D:null:1"]);
 }
 
+/// The columns of a board: name and the titles in it.
+fn columns(v: &Value) -> Vec<String> {
+    let titles = |c: &Value| c["cards"].as_array().unwrap().iter().map(|card| card["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    v["columns"].as_array().unwrap().iter().map(|c| format!("{}:{}", c["name"].as_str().unwrap(), titles(c).join("+"))).collect()
+}
+
+/// They took away the empty column I put a card in: the column comes back with my card (card 536),
+/// which never lands in another one.
+#[test]
+fn a_card_put_in_a_column_they_removed_brings_it_back() {
+    let base = board(json!([["A", []], ["B", []], ["C", []]]));
+    for (at, want) in [(0, ["A:new", "B:", "C:"]), (2, ["A:", "B:", "C:new"])] {
+        let (mut mine, mut theirs) = (base.clone(), base.clone());
+        mine["columns"][at]["cards"] = json!([card(1, "new", json!({}))]);
+        theirs["columns"].as_array_mut().unwrap().remove(at);
+        assert_eq!(columns(&merged(&base, &mine, &theirs).0), want);
+    }
+}
+
+/// Both moved the same card: it stays where the saved board has it. A column I took away while they
+/// put a card in it stays, with that card.
+#[test]
+fn a_card_they_moved_stays_there_and_a_column_they_filled_stays() {
+    let base = board(json!([["A", [card(1, "a", json!({}))]], ["B", []], ["C", []]]));
+    let at = |place: usize| {
+        let mut b = base.clone();
+        let taken = b["columns"][0]["cards"].take();
+        b["columns"][0]["cards"] = json!([]);
+        b["columns"][place]["cards"] = taken;
+        b
+    };
+    assert_eq!(columns(&merged(&base, &at(1), &at(2)).0), ["A:", "B:", "C:a"]);
+    let mut mine = base.clone();
+    mine["columns"].as_array_mut().unwrap().remove(1);
+    let mut theirs = base.clone();
+    theirs["columns"][1]["cards"] = json!([card(2, "b", json!({}))]);
+    assert_eq!(columns(&merged(&base, &mine, &theirs).0), ["A:a", "B:b", "C:"]);
+}
+
 /// A change to only a value is a change: the card window saves it, and a new card with only a value
 /// is not empty. Stamps are none.
 #[test]
