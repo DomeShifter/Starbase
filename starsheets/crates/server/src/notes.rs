@@ -160,6 +160,8 @@ fn write_atomic(incoming: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> 
         if incoming.parent().is_some_and(|d| CRASH_BEFORE_RENAME.lock().unwrap().iter().any(|x| x == d)) {
             return Err(io::Error::other("test: crashed before the rename"));
         }
+        #[cfg(test)]
+        crate::nothing_lost_tests::about_to_replace(target);
         fs::rename(&tmp, target)?;
         if let Some(parent) = target.parent()
             && let Ok(d) = fs::File::open(parent)

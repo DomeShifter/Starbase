@@ -14,6 +14,9 @@ use crate::store::Store;
 pub const MAX_WORDS: usize = 5000;
 pub const MAX_LEN: usize = 64;
 
+/// What the person is told when their list can't be read. Never an empty list, and never a "no" to the word.
+pub const UNREADABLE: &str = "Your dictionary can't be read right now, so nothing in it was changed. Try again later.";
+
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn path(store: &Store, username: &str) -> std::path::PathBuf {
