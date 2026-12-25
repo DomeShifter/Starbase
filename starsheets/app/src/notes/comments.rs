@@ -23,6 +23,8 @@ use crate::{house, theme};
 /// Asks for a new comment on the active cell (Insert › Comment, Ctrl+Alt+M), through egui's memory.
 pub const REQUEST: &str = "starsheets_comment";
 const WIDTH: f32 = 300.0;
+/// A comment was put on a cell with a note (card 580): a cell has one place for the two, as in Excel.
+const NOTE_IN_THREAD: &str = "The note on this cell is now the first comment of the thread.";
 
 /// What the box on the card is being written for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,7 +41,16 @@ enum Writing {
 type Thread = (String, String);
 
 fn thread_of(c: &Comment) -> Thread {
-    (c.author.clone(), c.dates.first().cloned().unwrap_or_default())
+    (c.author.clone(), c.dates.first().map(|d| moment(d)).unwrap_or_default())
+}
+
+/// The moment `date` names, the same however it is written: the file gets `…:05.00` in UTC for
+/// what was `…:05Z` here (hundredths, as Excel keeps them). Not a date: as it stands.
+fn moment(date: &str) -> String {
+    let Some(secs) = version_client::iso_secs(date) else { return date.into() };
+    let part = date.split_once('.').map_or("", |(_, f)| f).as_bytes();
+    let digit = |i| part.get(i).filter(|b| b.is_ascii_digit()).map_or('0', |b| char::from(*b));
+    format!("{secs}.{}{}", digit(0), digit(1))
 }
 
 /// A box being written in.
@@ -198,6 +209,9 @@ impl Comments {
         // The box's widgets keep their ids while it is open, also when its sheet comes again as a new one.
         let id = shown.map_or(here.id(), |i| self.drafts[i].at.sheet.id());
         let pointer = ui.ctx().pointer_hover_pos();
+        // The card's ⋮ menu is wider than what is left of the card. While it is open the card stays, and
+        // a press or Escape is the menu's.
+        let menu = self.last.filter(|(c, _)| has(c) && egui::Popup::is_any_open(ui.ctx())).map(|l| l.0);
         let over_card = self.last.filter(|(c, r)| has(c) && pointer.is_some_and(|p| r.contains(p))).map(|l| l.0);
         self.last = None;
         if self.dismissed.is_some_and(|x| x != (uid, d.selection.active)) {
@@ -212,7 +226,7 @@ impl Comments {
         if crate::input::modal_showing(ui.ctx()) {
             return;
         }
-        let Some(cell) = drafting.or(over_card).or(hovered).or(selected) else { return };
+        let Some(cell) = drafting.or(menu).or(over_card).or(hovered).or(selected) else { return };
         let own = At { sheet: here, cell };
         let from_selection = drafting.is_none() && cell == d.selection.active;
         let thread = sh.comments.get(&cell).filter(|c| is_comment(c)).cloned();
@@ -267,22 +281,27 @@ impl Comments {
         // A press outside the card drops an empty draft; one with text in it stays, as in Sheets. A press
         // on a message that came by itself does neither this nor the next.
         let on_bar = starbase_design::ui::message_bar::on_notice_bar(ui.ctx());
-        let pressed_away = !on_bar && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p)));
+        let pressed_away = !on_bar && menu.is_none() && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p)));
         if pressed_away && self.shown().is_some_and(|i| self.drafts[i].text.trim().is_empty()) {
             cancel = true;
         }
         // Esc, or a click away from both the card and its cell, closes a card shown because its
         // cell is selected.
         let away = |p: egui::Pos2| !card.contains(p) && !cell_rect.contains(p);
-        let away_from_cell = !on_bar && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(away));
-        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let away_from_cell = !on_bar && menu.is_none() && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(away));
+        let escape = menu.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
         if from_selection && !self.writing() && (escape || away_from_cell) {
             self.dismissed = Some((uid, cell));
         }
         if let Some((what, text, named)) = send {
-            let (cmd, p) = sent(what, cell, &text);
+            let was = shown.map(|i| self.drafts[i].was.clone()).unwrap_or_default();
+            let (cmd, p) = sent(what, cell, &text, &was);
+            let note = has_note(app, cell);
             match app.run(cmd, p) {
                 Ok(_) => {
+                    if note {
+                        house::toast(ui.ctx(), NOTE_IN_THREAD);
+                    }
                     super::mentions::record(named);
                     cancel = true;
                 }
@@ -358,13 +377,26 @@ fn composer_view(what: Writing, open: bool, focus: bool, people: &[Person]) -> C
     ComposerView { hint, send, open, focus, width: WIDTH, people }
 }
 
-/// The GridCraft command a sent box runs.
-fn sent(what: Writing, cell: CellRef, text: &str) -> (&'static str, serde_json::Value) {
-    let p = json!({ "cell": cell.a1(), "text": text });
+/// Whether `cell` of the sheet in front holds a note with something in it.
+fn has_note(app: &SheetApp, cell: CellRef) -> bool {
+    let note = |c: &Comment| !is_comment(c) && !c.text.trim().is_empty();
+    app.session.active().and_then(|d| d.wb.active()?.comments.get(&cell)).is_some_and(note)
+}
+
+/// The GridCraft command a sent box runs. It says what the person saw, so that the server, where
+/// somebody else's change may be there first, never writes over it either (card 580).
+fn sent(what: Writing, cell: CellRef, text: &str, was: &str) -> (&'static str, serde_json::Value) {
+    let mut p = json!({ "cell": cell.a1(), "text": text });
     match what {
-        Writing::New => ("review.newComment", signed(p)),
+        Writing::New => {
+            p["new"] = json!(true);
+            ("review.newComment", signed(p))
+        }
         // Editing keeps who wrote it.
-        Writing::Edit => ("review.newComment", p),
+        Writing::Edit => {
+            p["was"] = json!(was);
+            ("review.newComment", p)
+        }
         Writing::Reply => ("review.replyComment", signed(p)),
     }
 }

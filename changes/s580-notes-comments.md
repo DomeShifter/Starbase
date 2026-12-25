@@ -1,0 +1,11 @@
+### Fixed
+- Sheets: a comment on a cell that has a note no longer replaces the note. A cell has one place for the two, as in Excel, so the note becomes the first comment of the thread and yours comes under it. Undo brings the note back as it was.
+- Sheets: a note you save no longer overwrites what somebody else wrote in it meanwhile: both texts are kept in the note, and a message says so. Only looking at a note, or emptying one that somebody just changed, leaves theirs alone.
+- Sheets: when two people start a comment on the same cell at the same moment, the second becomes a reply. Before, it overwrote the first. An edit of a comment that somebody changed at that moment is refused, and your text is shown.
+- Sheets: when your access to a file ends while changes are still waiting to be sent, the message lists what you typed.
+- Sheets: after a lost connection, a reply or edit no longer says "deleted or changed" when the comment is the same.
+- Sheets: the whole width of Edit and Delete in a comment's three-dot menu works, and Escape closes only the menu.
+- Sheets: a drop-down with a single item shows that item.
+
+Can now: write a comment on a cell that has a note, and keep both.
+Area: sheets

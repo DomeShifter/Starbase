@@ -23,6 +23,9 @@ pub use comments::thread_rule;
 
 /// Asks to edit the active cell's note (Insert › Note), through egui's memory.
 pub const REQUEST: &str = "starsheets_note";
+/// Somebody changed the note while it was being written (card 580).
+const BOTH_TEXTS: &str = "Someone changed this note while you were writing. Both texts are in it now.";
+const NOTE_KEPT: &str = "Someone changed this note meanwhile, so it was kept.";
 const DEFAULT: (f32, f32) = (230.0, 100.0);
 const MIN: (f32, f32) = (120.0, 48.0);
 const TEXT: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
@@ -79,7 +82,7 @@ impl Notes {
             app.session.active().is_some_and(|d| d.wb.active().and_then(|sh| sh.comments.get(&d.selection.active)).is_some_and(comments::is_comment));
         if comment || asked || dialog {
             // The one still open (scrolled out of view, or this is a shortcut) is saved first.
-            self.save(app);
+            self.save(app, ctx);
         }
         if comment || ((asked || dialog) && on_thread) {
             self.comments.start(app);
@@ -107,7 +110,7 @@ impl Notes {
         let Some(w) = &mut self.editing else { return };
         match w.at.sheet.look(app) {
             Where::InFront => {}
-            Where::Behind => self.save(app),
+            Where::Behind => self.save(app, ctx),
             why => {
                 if !w.typed() || say_lost(app, ctx, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
                     self.editing = None;
@@ -123,22 +126,37 @@ impl Notes {
     }
 
     /// Saves the note being written, if any, to its own sheet and cell; an emptied one is deleted.
-    fn save(&mut self, app: &mut SheetApp) {
+    /// The command says what the note was (`was`), so a change by somebody else is kept, here and
+    /// on the server.
+    fn save(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let Some(w) = &mut self.editing else { return };
         if w.at.sheet.look(app).gone() {
             return; // `settle` shows it
         }
-        let Some(Writing { mut at, text, .. }) = self.editing.take() else { return };
+        let Some(Writing { mut at, text, was }) = self.editing.take() else { return };
+        if text == was {
+            return; // only looked at
+        }
         let now = at.sheet.of(app).and_then(|sh| sh.comments.get(&at.cell));
-        let (delete, same) = (emptied_note_deletes(now), now.is_some_and(|n| n.text == text));
+        let delete = emptied_note_deletes(now);
+        // Somebody's words that are in neither text of this person's.
+        let theirs = now.is_some_and(|n| !n.text.trim().is_empty() && n.text != was && n.text != text);
         let mut p = at.params(app);
+        p["was"] = json!(was);
         if text.trim().is_empty() {
             if delete {
                 app.run_or_alert("review.deleteComment", p);
+                if theirs {
+                    crate::house::toast(ctx, NOTE_KEPT);
+                }
             }
-        } else if !same {
-            p["text"] = json!(&text);
-            if let Err(e) = app.run("review.newNote", p) {
+            return;
+        }
+        p["text"] = json!(&text);
+        match app.run("review.newNote", p) {
+            Ok(_) if theirs => crate::house::toast(ctx, BOTH_TEXTS),
+            Ok(_) => {}
+            Err(e) => {
                 let why = crate::messages::plain_error(&gridcraft_ui_egui::clean_error(&e));
                 app.message = Some((NOT_ENTERED.into(), format!("{why}\n\nYour note on {} was not entered:\n\n{text}", at.cell.a1())));
             }
@@ -184,7 +202,7 @@ impl Notes {
         let Some(cell_rect) = crate::linkcard::cell_rect(app, cell).filter(in_view) else {
             // Scrolled out of view: any press is one outside the card (not one on a message, as below).
             if editing.is_some() && !starbase_design::ui::message_bar::on_notice_bar(ui.ctx()) && ui.input(|i| i.pointer.any_pressed()) {
-                self.save(app);
+                self.save(app, ui.ctx());
             }
             return;
         };
@@ -267,7 +285,7 @@ impl Notes {
             self.focus = true;
         }
         if commit {
-            self.save(app);
+            self.save(app, ui.ctx());
         }
         if let Some((At { cell: c, .. }, rw, rh)) = new_size
             && let Some(d) = app.session.active_mut()

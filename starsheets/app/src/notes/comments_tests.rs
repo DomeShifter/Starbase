@@ -213,7 +213,7 @@ fn sheets_reply_box_mentions_priya() {
     let Some(starbase_design::ui::comment_composer::ComposerEvent::Sent { text, named }) = h.state().1.first().cloned() else {
         panic!("Ctrl+Enter sends: {:?}", h.state().1)
     };
-    let (cmd, p) = sent(Writing::Reply, CellRef::new(6, 1), &text);
+    let (cmd, p) = sent(Writing::Reply, CellRef::new(6, 1), &text, "");
     let recorded = super::super::mentions::record(named);
     assert_eq!((cmd, p["cell"].as_str(), p["text"].as_str()), ("review.replyComment", Some("B7"), Some("Thanks! Adding @Priya")));
     assert_eq!(recorded, Some(("f42".to_string(), json!({ "users": ["priya"] }))));

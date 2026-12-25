@@ -210,7 +210,7 @@ impl Queue {
     /// What was typed among the waiting changes, for the person to read when they are dropped; empty
     /// when nothing was typed.
     pub fn typed_waiting(&self) -> String {
-        String::new()
+        typed_in(&self.pending.iter().collect::<Vec<_>>()).0.unwrap_or_default()
     }
 
     /// Drops the waiting changes (the file is not this person's to change any more).

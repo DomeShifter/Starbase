@@ -651,7 +651,11 @@ fn commands(d: &Draft) -> Result<Vec<(&'static str, Json)>, String> {
             // The colours also go in the rule itself, for chips (and multiple selections, which an
             // "is equal to" rule can't colour); the conditional formats carry them to Excel.
             let colours: Vec<Json> = items.iter().filter_map(|i| i.colour.map(|c| json!({ "item": i.text.trim(), "color": hex(c) }))).collect();
-            let formula1 = items.iter().map(|i| i.text.trim()).collect::<Vec<_>>().join(",");
+            let formula1 = match &items[..] {
+                // One word without quotes is a name or a cell to GridCraft, not a list.
+                [one] => quoted(one.text.trim()),
+                items => items.iter().map(|i| i.text.trim()).collect::<Vec<_>>().join(","),
+            };
             json!({ "type": "list", "formula1": formula1, "multiple": d.multiple, "display": DISPLAY[d.display].1, "itemColors": colours })
         }
         Crit::DropdownRange => {

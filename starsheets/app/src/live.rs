@@ -534,10 +534,19 @@ impl Live {
             ToClient::NoAccess { text } => {
                 self.denied = true;
                 self.disconnect();
+                // What was typed and may never have arrived (card 580).
+                let typed = self.queue.typed_waiting();
                 self.queue.clear();
                 self.people.clear();
                 app.session.read_only = true;
-                app.message = Some(("No access".into(), text));
+                // No longer "being moved": a comment being written would wait for that for ever.
+                self.moving = Default::default();
+                app.message = Some(if typed.is_empty() {
+                    ("No access".into(), text)
+                } else {
+                    let not = "What you typed last may not be in the file";
+                    (crate::messages::NOT_ENTERED.into(), format!("{text}\n\n{not}: {typed}"))
+                });
                 true
             }
             ToClient::Reload => {
