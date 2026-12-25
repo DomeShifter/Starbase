@@ -876,7 +876,8 @@ fn draft_from(
     match dv.kind {
         ValidationKind::List if f1.starts_with('"') => {
             d.crit = pos(Crit::Dropdown);
-            let body = f1.trim_matches('"').replace("\"\"", "\"");
+            // Only the list's own quotes come off: an item may begin or end with one.
+            let body = f1[1..].strip_suffix('"').unwrap_or(&f1[1..]).replace("\"\"", "\"");
             d.items = body.split(',').map(|t| Item { text: t.trim().to_string(), colour: None }).collect();
             // With StarSheets' section only the items it lists have a colour rule; without it
             // (an older file) any "is equal to" rule on the same cells counts.
