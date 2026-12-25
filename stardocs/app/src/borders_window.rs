@@ -25,7 +25,7 @@ const PAPER_LEAST: f32 = 96.0;
 const REST: f32 = 500.0;
 const NOTE_HEIGHT: f32 = 22.0;
 /// The document can't say "no background" over a style's: it is stored as white.
-const STYLE_FILL: &str = "This paragraph's style has a background. None makes it white.";
+const STYLE_FILL: &str = "A style here has a background. None makes it white.";
 /// The words of a paragraph the paper looks at (three lines hold fewer).
 const EXCERPT: usize = 400;
 /// How many selections keep the choice that was applied to them.

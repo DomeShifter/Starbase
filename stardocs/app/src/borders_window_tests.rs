@@ -302,7 +302,7 @@ fn the_note_stands_when_the_last_side_goes() {
 
 #[test]
 fn a_styles_background_is_named_under_none() {
-    let line = "This paragraph's style has a background. None makes it white.";
+    let line = "A style here has a background. None makes it white.";
     for (style, words) in [(false, false), (true, false), (true, true)] {
         let mut h = typed("Some code");
         let doc = &mut h.state_mut().app.session.doc;
