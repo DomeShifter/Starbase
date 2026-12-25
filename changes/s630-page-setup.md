@@ -8,6 +8,7 @@
 - Docs: dragging a margin in the ruler with everything selected changes only that margin.
 - Docs: page changes are no longer written down as suggestions that Reject all could only half take back.
 - Docs: centimetres or inches, and A4 or Letter for a new page, follow the English in your settings and not the browser's language.
+- Every app: Share, Keyboard shortcuts, choosing people and choosing a folder no longer shift for a moment while they open, so a quick click lands on the right button.
 
 Can now: put one table or a few paragraphs on a wide page of their own, and change one margin everywhere without touching the rest.
 Area: docs
