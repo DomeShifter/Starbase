@@ -11,8 +11,10 @@ use axum::http::{HeaderMap, Response, header};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+use starbase_spell::own_words::{self, Change, Entry, Take};
+
 use crate::guard::{self, LIMITS, ip_key};
-use crate::{Ask, Shared, auth, avatar, blocking, error, field, linkpreview, mounts, photos, please_sign_in, send_json, start_fields, store, words};
+use crate::{Ask, Shared, auth, avatar, blocking, error, linkpreview, mounts, photos, please_sign_in, send_json, start_fields, store, words};
 
 /// `library-folders`, `avatar`, `words`, `library-paths`, `server-folders`, `home-start`,
 /// `library-roots`, `link-preview` and `bin-purge`. `me` is the request's person.
@@ -98,30 +100,16 @@ pub(crate) async fn route(
         (["words", ..], _) => {
             // Needs an account: the list belongs to the signed-in person.
             let Some(user) = me else { return Some(please_sign_in(app, headers)) };
-            let (rest, user, word, list) =
-                (path[1..].join("/"), user.username, field(&json, "word"), json.get("words").and_then(Value::as_array).cloned());
-            let m = m.to_string();
-            let r = blocking(app, move |app| -> Result<Value, (u16, String)> {
-                let store = &app.store;
-                match (rest.as_str(), m.as_str()) {
-                    ("", "GET") => words::list(store, &user).map(|w| json!({ "words": w })),
-                    ("", "POST") => words::add(store, &user, &word).map(|w| json!({ "words": w })),
-                    ("import", "POST") => {
-                        let list: Vec<String> = list
-                            .ok_or((400, "Send {\"words\": [...]}.".to_string()))?
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect();
-                        words::import(store, &user, &list).map(|(w, added)| json!({ "words": w, "added": added }))
-                    }
-                    (w, "DELETE") if !w.is_empty() && w != "import" => words::remove(store, &user, w).map(|w| json!({ "words": w })),
-                    _ => Err((405, "method not allowed".to_string())),
-                }
-            })
-            .await;
+            let (rest, user, m) = (path[1..].join("/"), user.username, m.to_string());
+            let whose = user.clone();
+            let r = blocking(app, move |app| words_call(&app.store, &user, &m, &rest, &json)).await;
+            // Every answer says whose words these are, so a page never mixes two people's.
             match r {
-                Some(Ok(v)) => send_json(&v, 200),
-                Some(Err((code, why))) => error(code, &why),
+                Some(Ok(mut v)) => {
+                    v["for"] = whose.into();
+                    send_json(&v, 200)
+                }
+                Some(Err((code, why))) => send_json(&json!({ "error": why, "for": whose }), code),
                 None => error(500, "server error"),
             }
         }
@@ -366,4 +354,50 @@ pub(crate) async fn route(
         }
         _ => return None,
     })
+}
+
+/// One call of `/api/words` (words.rs) for the signed-in `user`.
+fn words_call(store: &store::Store, user: &str, m: &str, rest: &str, body: &Value) -> Result<Value, words::Refused> {
+    let parts = |w: own_words::Words| {
+        let (list, more) = own_words::to_parts(&w);
+        json!({ "words": list, "more": more })
+    };
+    if m != "GET" {
+        words::still_there(store, user)?;
+    }
+    match (rest, m) {
+        ("", "GET") => words::list(store, user).map(parts),
+        ("change", "POST") => {
+            // The page says who it was opened for: another account may be signed in by now.
+            match body["for"].as_str() {
+                Some(who) if who == user => {}
+                Some(_) => return Err((409, "Someone else is signed in now, so your dictionary was not changed.".into())),
+                None => return Err((400, "Say whose words these are (\"for\").".into())),
+            }
+            let wrong = || (400, "Send {\"for\": …, \"remove\": [...], \"add\": [...]}.".to_string());
+            let part = |name: &str| match &body[name] {
+                Value::Null => Ok(&[][..]),
+                v => v.as_array().map(Vec::as_slice).ok_or_else(wrong),
+            };
+            let remove = part("remove")?.iter().map(Take::from_json).collect::<Option<_>>().ok_or_else(wrong)?;
+            let add = part("add")?.iter().map(Entry::from_json).collect::<Option<_>>().ok_or_else(wrong)?;
+            words::change(store, user, &Change { remove, add }).map(|(w, did)| {
+                let mut v = parts(w);
+                v["did"] = did.to_json();
+                v
+            })
+        }
+        ("", "POST") => words::add(store, user, body["word"].as_str().unwrap_or_default()).map(parts),
+        ("import", "POST") => {
+            let list = body["words"].as_array().ok_or((400, "Send {\"words\": [...]}.".to_string()))?;
+            let list: Vec<String> = list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            words::import(store, user, &list).map(|(w, added)| {
+                let mut v = parts(w);
+                v["added"] = added.into();
+                v
+            })
+        }
+        (w, "DELETE") if !w.is_empty() => words::remove(store, user, w).map(parts),
+        _ => Err((405, "method not allowed".to_string())),
+    }
 }

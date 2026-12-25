@@ -1,121 +1,193 @@
-//! The account's own spelling words in Docs. WordCraft keeps them in craft-proof's process-wide
-//! list (`wordcraft_engine::proof`); on the web nothing saves that list, so here it is read from
-//! the server's words API at start-up (`GET /api/words`), again when the page gets the focus back
-//! or Settings opens, and every change ("Add to Dictionary" in the right-click menu, the Proofing
-//! tab, Settings › Spelling) is sent (`POST`/`DELETE`). It is the list Sheets, Slides and Kanban use.
+//! The person's own spelling words in Docs: the one shared book (`starbase_spell::word_sync::Book`, as
+//! in Sheets, Kanban and Slides), read from the account at start-up and again when the page gets the
+//! focus back or Settings opens.
 //!
-//! The bookkeeping is the shared [`Sync`] (one request at a time, in order); the network side is in
-//! `web.rs`.
+//! WordCraft's checker keeps its own process-wide list (`wordcraft_engine::proof`), in small letters.
+//! Once a frame [`step`] takes over what "Add to Dictionary" and the Proofing tab changed there, and
+//! gives it what the book holds. The network side is in `web.rs`.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use starbase_spell::web::WordsError;
-use starbase_spell::word_sync::Change;
-pub use starbase_spell::word_sync::{Op, Sync};
+use starbase_spell::own_words::{Entry, both_apostrophes, import_words, key};
+#[cfg(target_arch = "wasm32")]
+pub use starbase_spell::web::Browser;
+#[cfg(not(target_arch = "wasm32"))]
+pub use starbase_spell::word_sync::Nowhere as Browser;
+use starbase_spell::word_sync::{Answer, Book, Kept, Op};
 use wordcraft_engine::proof;
 
-thread_local! {
-    /// What the page has done so far: for Settings and for the test hook's snapshot (`words`).
-    static INFO: RefCell<Info> = RefCell::new(Info::default());
+#[derive(Default)]
+struct Desk {
+    book: Book,
+    /// The words (by key) WordCraft's list was given.
+    given: BTreeSet<String>,
+    /// WordCraft's list when it was last looked at.
+    seen: Option<u64>,
+    sent_add: u32,
+    sent_remove: u32,
+    failed: u32,
 }
 
-#[derive(Clone, Debug, Default)]
+thread_local! {
+    static DESK: RefCell<Desk> = RefCell::new(Desk::default());
+}
+
+/// What the page has done so far: for Settings and for the test hook's snapshot.
+#[derive(Clone, Debug)]
 pub struct Info {
-    /// "pending" until the first read answered, then "ok", "signed-out" (401) or "offline".
-    pub load: String,
+    /// As typed, sorted.
+    pub words: Vec<String>,
+    pub kept: Kept,
+    /// The account's name is known: words that can't be sent wait for it in this browser.
+    pub named: bool,
     pub sent_add: u32,
     pub sent_remove: u32,
     pub failed: u32,
     /// Why the last request failed, in words.
     pub error: Option<String>,
-    /// Someone asked for a fresh read ([`ask_read`]).
-    pub read_asked: bool,
-    /// A change that didn't reach the account, for the title row ([`take_news`]).
-    news: Option<String>,
-    /// The words here when the first read failed: a later change can't be sent, and that is said.
-    unread_at: u64,
 }
 
 pub fn info() -> Info {
-    INFO.with(|i| i.borrow().clone())
-}
-
-pub fn update_info(f: impl FnOnce(&mut Info)) {
-    INFO.with(|i| f(&mut i.borrow_mut()));
+    DESK.with_borrow(|d| Info {
+        words: d.book.texts(),
+        kept: d.book.kept(),
+        named: d.book.who().is_some(),
+        sent_add: d.sent_add,
+        sent_remove: d.sent_remove,
+        failed: d.failed,
+        error: d.book.error().map(str::to_string),
+    })
 }
 
 /// Read the account's list again (and send what could not be sent before).
 pub fn ask_read() {
-    update_info(|i| i.read_asked = true);
+    DESK.with_borrow_mut(|d| d.book.ask_read());
+}
+
+/// Whose page this is.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn opened_by(who: &str) {
+    DESK.with_borrow_mut(|d| d.book.opened_by(who, &Browser));
 }
 
 /// Why a word added or removed here didn't reach the account, once.
 pub fn take_news() -> Option<String> {
-    INFO.with(|i| i.borrow_mut().news.take())
+    DESK.with_borrow_mut(|d| d.book.take_news())
 }
 
-/// The words in use here, lower case and sorted.
-pub fn mine() -> BTreeSet<String> {
-    proof::user_dictionary().into_iter().map(|w| w.to_lowercase()).collect()
-}
-
-/// Takes `word` out of WordCraft's list, however it was written there.
-pub fn forget(word: &str) {
-    for w in proof::user_dictionary().iter().filter(|w| w.to_lowercase() == word) {
-        proof::remove_word(w);
-    }
-}
-
-/// Takes over what an answer changes in the words in use here.
-fn apply(change: &Change) {
-    change.add.iter().for_each(|w| proof::add_word(w));
-    change.remove.iter().for_each(|w| forget(w));
-}
-
-/// One round of the bookkeeping, the same in the browser and in the tests: takes the answer that
-/// came in, if any, and gives the request to send now.
-pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) -> Option<Op> {
-    if let Some(answer) = answer {
-        let op = sync.out().cloned();
-        apply(&sync.answered(&answer, proof::dictionary_generation(), &mine()));
-        update_info(|i| {
-            i.error = answer.as_ref().err().map(|e| e.message.clone());
-            match (&answer, op) {
-                (Ok(_), op) => {
-                    i.load = "ok".into();
-                    match op {
-                        Some(Op::Add(_)) => i.sent_add += 1,
-                        Some(Op::Import(l)) => i.sent_add += l.len() as u32,
-                        Some(Op::Remove(_)) => i.sent_remove += 1,
-                        _ => {}
-                    }
-                }
-                (Err(e), Some(Op::Read)) if i.load != "ok" => {
-                    i.load = if e.signed_out() { "signed-out" } else { "offline" }.into();
-                    i.unread_at = proof::dictionary_generation();
-                }
-                (Err(e), op) => {
-                    i.failed += 1;
-                    if op != Some(Op::Read) && !e.signed_out() {
-                        i.news = Some(e.said());
-                    }
-                }
-            }
-        });
-    }
-    // Nothing is sent while the list was never read: whoever adds a word now is told why.
-    let now = proof::dictionary_generation();
-    update_info(|i| {
-        if i.load == "offline" && i.unread_at != now {
-            i.unread_at = now;
-            i.news = i.error.clone();
-        }
+/// Adds the words of `text`, as typed: one word (Settings, Add) or many (Import).
+pub fn add(text: &str, many: bool) {
+    let words = if many { import_words(text, 0) } else { vec![text.to_string()] };
+    let words: Vec<Entry> = words.iter().map(|w| Entry::new(w)).collect();
+    DESK.with_borrow_mut(|d| {
+        d.book.add(&words, &Browser);
+        d.give();
     });
-    let read = info().read_asked;
-    let op = sync.next(read, proof::dictionary_generation(), mine);
-    if op == Some(Op::Read) {
-        update_info(|i| i.read_asked = false);
+}
+
+/// Removes a word; gives what [`undo`] takes.
+pub fn remove(word: &str) -> Option<u64> {
+    DESK.with_borrow_mut(|d| {
+        let id = d.book.remove(word, &Browser);
+        d.give();
+        id
+    })
+}
+
+/// Puts back what change `id` really did.
+pub fn undo(id: u64) {
+    DESK.with_borrow_mut(|d| {
+        d.book.undo(id, &Browser);
+        d.give();
+    });
+}
+
+#[cfg(test)]
+pub fn start_again() {
+    DESK.set(Desk::default());
+}
+
+/// How `word` (WordCraft gives it in small letters) is written in `text`: with capitals only when it
+/// never stands there without them.
+fn as_typed(word: &str, text: &str) -> String {
+    let k = key(word);
+    let mut found = None;
+    for w in text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’' | '-' | '\u{300}'..='\u{36f}')) {
+        let w = w.trim_matches(['\'', '’', '-']);
+        if key(w) == k {
+            if !w.chars().any(char::is_uppercase) {
+                return w.to_string();
+            }
+            found.get_or_insert(w);
+        }
     }
-    op
+    found.unwrap_or(word).to_string()
+}
+
+impl Desk {
+    /// Takes over what was changed in WordCraft's list since it was last given ours.
+    fn take_over(&mut self, text: impl Fn() -> String) {
+        let now = proof::dictionary_generation();
+        if self.seen == Some(now) {
+            return;
+        }
+        self.seen = Some(now);
+        let theirs: BTreeSet<String> = proof::user_dictionary().into_iter().collect();
+        let gone: Vec<String> = self.given.iter().filter(|k| !both_apostrophes(k).iter().all(|w| theirs.contains(w))).cloned().collect();
+        for k in gone {
+            self.book.remove(&k, &Browser);
+        }
+        let new: Vec<&String> = theirs.iter().filter(|w| !self.given.contains(&key(w)) && !self.book.words().contains_key(&key(w))).collect();
+        if !new.is_empty() {
+            let text = text();
+            let new: Vec<Entry> = new.into_iter().map(|w| Entry::new(&as_typed(w, &text))).collect();
+            self.book.add(&new, &Browser);
+        }
+    }
+
+    /// Gives WordCraft's list what the book holds.
+    fn give(&mut self) {
+        let ours: BTreeSet<String> = self.book.words().keys().cloned().collect();
+        if ours == self.given {
+            return;
+        }
+        for w in self.given.difference(&ours).flat_map(|k| both_apostrophes(k)) {
+            proof::remove_word(&w);
+        }
+        for w in ours.difference(&self.given).flat_map(|k| both_apostrophes(k)) {
+            proof::add_word(&w);
+        }
+        self.given = ours;
+    }
+}
+
+/// One round, the same in the browser and in the tests: takes the answer that came in, if any, and
+/// gives the request to send now. `text` = the open document's, for how a new word is written.
+pub fn step(answer: Option<Answer>, text: impl Fn() -> String) -> Option<Op> {
+    DESK.with_borrow_mut(|d| {
+        d.take_over(text);
+        if let Some(answer) = answer {
+            match &answer {
+                Ok(l) => {
+                    d.sent_add += l.did.added.len() as u32;
+                    d.sent_remove += l.did.removed.len() as u32;
+                }
+                Err(_) => d.failed += 1,
+            }
+            d.book.answered(answer, &Browser);
+        }
+        let op = d.book.next(&Browser);
+        d.give();
+        op
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn s634_a_word_from_the_right_click_menu_is_kept_as_the_document_writes_it() {
+    let text = "Wrld peace. The NHS and O’Brien’s Wrld; Kita, kita.";
+    for (word, want) in [("wrld", "Wrld"), ("nhs", "NHS"), ("o’brien's", "O’Brien’s"), ("kita", "kita"), ("gone", "gone")] {
+        assert_eq!(as_typed(word, text), want);
+    }
 }

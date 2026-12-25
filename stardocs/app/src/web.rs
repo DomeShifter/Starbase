@@ -171,7 +171,6 @@ pub fn start() {
                     crate::dict::start_loading();
                     // The account's own words, from the server (words.rs).
                     let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
-                    crate::words::update_info(|i| i.load = "pending".into());
                     crate::words::ask_read();
                     Ok(Box::new(WebShell {
                         app,
@@ -183,7 +182,6 @@ pub fn start() {
                         link,
                         test,
                         dark,
-                        words: crate::words::Sync::default(),
                         words_inbox,
                         words_focused: true,
                         grammar,
@@ -231,7 +229,6 @@ struct WebShell {
     test: Option<crate::testhook::TestHook>,
     dark: Rc<Cell<bool>>,
     /// The account's own spelling words (words.rs).
-    words: crate::words::Sync,
     words_inbox: WordsInbox,
     /// The page had the focus last frame (another tab may change the words meanwhile).
     words_focused: bool,
@@ -240,7 +237,7 @@ struct WebShell {
 }
 
 /// The answer of the words request that is out.
-type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
+type WordsInbox = Rc<RefCell<Option<starbase_spell::word_sync::Answer>>>;
 
 thread_local! {
     /// The spelling choice in use on this page (on, language, grammar).
@@ -334,12 +331,16 @@ impl WebShell {
         }
         self.words_focused = focused;
         let answer = self.words_inbox.borrow_mut().take();
-        let Some(op) = crate::words::step(&mut self.words, answer) else { return };
+        if let Some(who) = starbase_design::settings_sync::owner() {
+            crate::words::opened_by(&who);
+        }
+        let doc = &self.app.session.doc;
+        let Some(op) = crate::words::step(answer, || doc.plain_text(wordcraft_doc::StoryRef::Body)) else { return };
         let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let answer = starbase_spell::web::send(&op).await;
             if let Err(e) = &answer {
-                log::warn!("spelling words: {op:?}: {e}");
+                log::warn!("spelling words: {e}");
             }
             *slot.borrow_mut() = Some(answer);
             ctx.request_repaint();

@@ -9,7 +9,7 @@ use starbase_design::settings_catalogue::{App, SECTIONS, Where, first_section, w
 use starbase_design::ui::{
     self, Extra, FrameCfg, Look, SPELLING_WORDS, SpellingAct, SpellingForm, SpellingParts, SpellingView, WordsKept, settings_frame,
 };
-use wordcraft_engine::proof;
+use starbase_spell::word_sync::Kept;
 use wordcraft_ui_egui::WordApp;
 
 use crate::{shell::target, words};
@@ -124,23 +124,23 @@ fn in_drive(ui: &mut egui::Ui, look: &Look, id: &str, title: &str) {
 fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
     let (on, lang, grammar) = starbase_design::settings_view::spell_parts(starbase_design::settings_view::spell_text().as_deref());
     let info = words::info();
-    let kept = match info.load.as_str() {
-        "ok" => WordsKept::Account,
-        "signed-out" => WordsKept::ThisVisit,
-        "offline" => WordsKept::Unread,
-        _ => WordsKept::Loading,
+    let kept = match info.kept {
+        Kept::Server => WordsKept::Account,
+        Kept::SignedOut if info.named => WordsKept::ThisBrowser,
+        Kept::SignedOut => WordsKept::ThisVisit,
+        Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
+        Kept::Unasked | Kept::Loading => WordsKept::Loading,
     };
-    let list: Vec<String> = words::mine().into_iter().collect();
     let failed = info.error.filter(|_| kept != WordsKept::ThisVisit);
     let view = SpellingView {
         on,
         grammar,
         us: lang == "en-US",
-        words: &list,
+        words: &info.words,
         kept,
         error: failed.as_deref(),
         can_retry: failed.is_some(),
-        // words.rs sends one change at a time, in order.
+        // The book sends one change at a time, in order.
         busy: false,
     };
     let parts = SpellingParts {
@@ -160,13 +160,10 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
                 starbase_design::settings_view::spell_save(&text);
                 PICKED.with(|p| *p.borrow_mut() = Some(text));
             }
-            SpellingAct::Add(w) => proof::add_word(&w.trim().to_lowercase()),
-            SpellingAct::Remove(w) => words::forget(&w),
-            SpellingAct::Import(t) => {
-                for w in starbase_spell::own_words::import_words(&t, list.len()) {
-                    proof::add_word(&w);
-                }
-            }
+            SpellingAct::Add(w) => words::add(&w, false),
+            SpellingAct::Remove(w) => form.undo = words::remove(&w),
+            SpellingAct::Undo => form.undo.take().into_iter().for_each(words::undo),
+            SpellingAct::Import(t) => words::add(&t, true),
             SpellingAct::TryAgain => words::ask_read(),
         }
     }

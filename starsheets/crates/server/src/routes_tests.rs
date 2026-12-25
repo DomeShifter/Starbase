@@ -536,6 +536,7 @@ fn library_rows() {
         assert_eq!(owner(m, &["avatar", "boss"]), library, "{m} /api/avatar/boss");
         assert_eq!(owner(m, &["words"]), library, "{m} /api/words");
         assert_eq!(owner(m, &["words", "import"]), library, "{m} /api/words/import");
+        assert_eq!(owner(m, &["words", "change"]), library, "{m} /api/words/change");
     }
     assert_eq!(routes::lookup("POST", &words(&["avatar"])).map(|r| r.body), Some(Kind::Avatar));
     assert_eq!(routes::lookup("GET", &words(&["avatar", "boss"])).map(|r| r.body), Some(Kind::Small));

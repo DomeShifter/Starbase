@@ -45,9 +45,15 @@ pub struct SpellingView<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpellingAct {
-    Choices { on: bool, grammar: bool, us: bool },
+    Choices {
+        on: bool,
+        grammar: bool,
+        us: bool,
+    },
     Add(String),
     Remove(String),
+    /// Undo the removal the app put in [`SpellingForm::undo`].
+    Undo,
     Import(String),
     TryAgain,
 }
@@ -60,6 +66,8 @@ pub struct SpellingForm {
     find: String,
     /// The word just removed: "Undo" puts it back.
     removed: Option<String>,
+    /// The app's own number of that removal.
+    pub undo: Option<u64>,
 }
 
 /// The controls each app has its own look for.
@@ -180,13 +188,14 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
             let r = ui.add_enabled(!view.busy, text_button(look, "Undo"));
             target("spell:undo", &r);
             if r.clicked() {
-                acts.push(SpellingAct::Add(w));
+                acts.push(SpellingAct::Undo);
                 form.removed = None;
             }
         });
     }
-    let needle = form.find.trim().to_lowercase();
-    let shown: Vec<&String> = view.words.iter().filter(|w| w.contains(&needle)).collect();
+    let plain = |w: &str| w.to_lowercase().replace('\u{2019}', "'");
+    let needle = plain(form.find.trim());
+    let shown: Vec<&String> = view.words.iter().filter(|w| plain(w).contains(&needle)).collect();
     if shown.is_empty() {
         note(ui, if view.words.is_empty() { "No words yet." } else { "None of your words match." });
     }

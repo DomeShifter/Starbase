@@ -52,7 +52,7 @@ fn s574_remove_offers_undo_and_undo_waits_for_the_server() {
     h.run();
     h.get_by_label("Undo").click();
     h.run();
-    assert_eq!(h.state().acts[1..], [SpellingAct::Add("zed".into())]);
+    assert_eq!(h.state().acts[1..], [SpellingAct::Undo]);
     assert!(h.query_by_label("Undo").is_none(), "once");
 }
 

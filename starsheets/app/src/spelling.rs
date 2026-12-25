@@ -8,53 +8,35 @@
 //! Browser checkers such as Harper can't work inside cells: StarSheets draws its cells itself (on
 //! a canvas), so there is no text box for them to read.
 //!
-//! Changes go to the account one at a time, in order (`starbase_spell::word_sync`, as in Docs).
-//! The words of an account that is signed out (401) stay in memory and in this browser's
-//! `localStorage` (`starsheets_words`); the old browser-only list is uploaded once and deleted
-//! only after the server answered 200.
+//! The words are the one shared book (`starbase_spell::word_sync::Book`, as in Docs and Slides).
+//! Signed out they stay in this browser (`starsheets_words`); that list goes to the account once.
 
 use std::cell::RefCell;
 
-use starbase_spell::web::WordsError;
-use starbase_spell::word_sync::{Op, Sync};
+use starbase_spell::own_words::{self, Entry};
+#[cfg(target_arch = "wasm32")]
+use starbase_spell::web::Browser;
+#[cfg(not(target_arch = "wasm32"))]
+use starbase_spell::word_sync::Nowhere as Browser;
+use starbase_spell::word_sync::{Book, Kept};
 use starbase_spell::{Language, Options, Speller};
 
-use crate::spellprefs::{self, SpellPrefs};
-
-/// Where the words come from (the desktop app never loads them from a server).
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// Not asked for yet.
-    Unasked,
-    Loading,
-    /// The account's list on the server.
-    Server,
-    /// Signed out (401) or unreachable: this browser's list only.
-    Local,
-}
+use crate::spellprefs::SpellPrefs;
 
 pub struct State {
     pub prefs: SpellPrefs,
     speller: Option<Speller>,
     dict_asked: Option<Language>,
-    /// The account's own words (lower case, sorted).
-    pub words: Vec<String>,
-    pub source: Source,
-    /// The last words-list problem, in words for the Settings tab.
+    /// The person's own words.
+    pub book: Book,
+    /// The version of the book the checker has.
+    seen: u64,
+    /// Why there is no dictionary, in words for the Settings tab.
     pub error: Option<String>,
-    /// What the server holds and the one request that is out: changes go one after the other.
-    sync: Sync,
-    /// Why the account's list couldn't be read, while this browser keeps the words.
-    unread: Option<String>,
-    /// A change that didn't reach the account, for the message bar ([`tell`]).
-    news: Option<String>,
     /// To draw again when an answer comes ([`tell`]).
     ctx: Option<egui::Context>,
-    /// The old browser list is on its way to the account.
-    moving: bool,
-    /// The old browser list went up and was deleted.
-    pub migrated: bool,
+    /// The page had the focus last frame.
+    focused: bool,
     /// Words skipped with "Ignore All" until the page is reloaded.
     ignored: Vec<String>,
     /// Counts every change that can alter what is marked (checker loaded, words, language, on/off),
@@ -72,15 +54,11 @@ impl State {
             prefs: SpellPrefs::load(),
             speller: None,
             dict_asked: None,
-            words: Vec::new(),
-            source: Source::Unasked,
+            book: if cfg!(target_arch = "wasm32") { Book::new(true) } else { Book::no_account() },
+            seen: 0,
             error: None,
-            sync: Sync::default(),
-            unread: None,
-            news: None,
             ctx: None,
-            moving: false,
-            migrated: false,
+            focused: true,
             ignored: Vec::new(),
             generation: 0,
         }
@@ -95,119 +73,57 @@ pub fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 impl State {
     /// Installs a loaded language (with the account's words) unless the language changed meanwhile.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    fn install(&mut self, mut sp: Speller) {
+    fn install(&mut self, sp: Speller) {
         if sp.language() == self.prefs.lang {
-            sp.set_user_words(&self.words);
-            for w in &self.ignored {
-                sp.add_user_word(w);
-            }
             self.speller = Some(sp);
-            self.generation += 1;
+            self.give_words();
         }
     }
 
-    fn set_words(&mut self, mut list: Vec<String>) {
-        list.sort();
-        list.dedup();
-        if let Some(sp) = self.speller.as_mut() {
-            sp.set_user_words(&list);
-            for w in &self.ignored {
-                sp.add_user_word(w);
-            }
-        }
-        self.words = list;
+    fn give_words(&mut self) {
+        self.seen = self.book.version();
         self.generation += 1;
-    }
-}
-
-/// What the browser's own (old) list must do after an answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-enum Old {
-    Keep,
-    /// All of it is on the account now.
-    Drop,
-    /// Signed out meanwhile: the words are kept there again.
-    Store,
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-impl State {
-    /// The next request for the words API, if any: the first read, then one change at a time.
-    fn next_op(&mut self) -> Option<Op> {
-        let read = self.source == Source::Loading;
-        if !read && self.source != Source::Server {
-            return None;
-        }
-        let words = &self.words;
-        self.sync.next(read, self.generation, || words.iter().cloned().collect())
-    }
-
-    /// The request that was out is answered; `old` = the list this browser kept.
-    fn took(&mut self, answer: &Result<Vec<String>, WordsError>, old: &[String]) -> Old {
-        let read = self.sync.out() == Some(&Op::Read);
-        let mut words: std::collections::BTreeSet<String> = self.words.iter().cloned().collect();
-        let change = self.sync.answered(answer, self.generation, &words);
-        words.extend(change.add);
-        words.retain(|w| !change.remove.contains(w));
-        match answer {
-            Ok(list) => {
-                self.error = None;
-                if read {
-                    // One time: the old browser list moves to the account.
-                    self.source = Source::Server;
-                    self.moving = !old.is_empty();
-                    let fit = spellprefs::import_words(&old.join("\n"), words.len());
-                    words.extend(fit);
-                }
-                let all_there = self.moving && words.is_subset(&list.iter().cloned().collect());
-                self.use_words(words);
-                if all_there {
-                    (self.moving, self.migrated) = (false, true);
-                    return Old::Drop;
-                }
-                Old::Keep
-            }
-            Err(e) if read || e.signed_out() => {
-                // Signed out or unreachable: keep to this browser (its old list included).
-                self.moving = false;
-                self.source = Source::Local;
-                self.unread = (!e.signed_out()).then(|| e.message.clone());
-                self.error = self.unread.clone();
-                if read && !words.is_empty() {
-                    self.news = self.unread.clone();
-                }
-                words.extend(old.iter().cloned());
-                self.use_words(words);
-                if read { Old::Keep } else { Old::Store }
-            }
-            Err(e) => {
-                self.moving = false;
-                self.error = Some(e.message.clone());
-                self.news = Some(e.said());
-                self.use_words(words);
-                Old::Keep
-            }
-        }
-    }
-
-    /// Only a real change counts as one: a failed request is sent again after the next change.
-    fn use_words(&mut self, words: std::collections::BTreeSet<String>) {
-        if !self.words.iter().eq(words.iter()) {
-            self.set_words(words.into_iter().collect());
+        let Some(sp) = self.speller.as_mut() else { return };
+        sp.set_user_words(self.book.texts());
+        for w in &self.ignored {
+            sp.add_user_word(w);
         }
     }
 }
 
-/// Once a frame: a word that didn't reach the account's dictionary is said on the message bar.
+/// Runs `f` on the person's words; the checker has them at once, and the account is told.
+pub fn book<R>(f: impl FnOnce(&mut Book) -> R) -> R {
+    let r = here(f);
+    net::pump();
+    r
+}
+
+fn here<R>(f: impl FnOnce(&mut Book) -> R) -> R {
+    with(|s| {
+        let r = f(&mut s.book);
+        if s.book.version() != s.seen {
+            s.give_words();
+        }
+        r
+    })
+}
+
+/// Once a frame: a word that didn't reach the account's dictionary is said on the message bar, and
+/// a page that gets the focus back reads the words again (another tab may have changed them).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn tell(ctx: &egui::Context) {
-    with(|s| {
+    let focused = ctx.input(|i| i.focused);
+    let (news, again) = with(|s| {
         s.ctx.get_or_insert_with(|| ctx.clone());
-        if let Some(news) = s.news.take() {
-            crate::house::toast(ctx, &news);
-        }
+        let back = focused && !std::mem::replace(&mut s.focused, focused);
+        (s.book.take_news(), back && s.book.kept() != Kept::Unasked)
     });
+    if let Some(news) = news {
+        crate::house::toast(ctx, &news);
+    }
+    if again {
+        book(Book::ask_read);
+    }
 }
 
 /// Whether `word` is a word (true while the list hasn't loaded or spelling is off, so nothing is marked).
@@ -308,50 +224,34 @@ pub fn test_state(editing: Option<&str>) -> serde_json::Value {
             "on": s.prefs.on,
             "lang": s.prefs.lang.code(),
             "loaded": s.speller.as_ref().map(|sp| sp.language().code()),
-            "source": format!("{:?}", s.source),
-            "words": s.words,
-            "error": s.error,
-            "migrated": s.migrated,
+            "source": format!("{:?}", s.book.kept()),
+            "words": s.book.texts(),
+            "error": s.book.error().or(s.error.as_deref()),
+            "migrated": s.book.moved(),
             "marked": marked,
         })
     })
 }
 
-/// Add to dictionary: now in the checker, then on the server (or this browser when signed out).
+/// Add to dictionary, as it is written: now in the checker, then on the server.
 pub fn add_word(word: &str) {
-    let w = word.trim().to_lowercase();
-    if w.is_empty() {
-        return;
-    }
-    with(|s| {
-        let mut list = s.words.clone();
-        list.push(w.clone());
-        s.set_words(list);
-    });
-    net::changed();
+    book(|b| b.add(&[Entry::new(word)], &Browser));
 }
 
-/// Removes a word from the account's list.
-pub fn remove_word(word: &str) {
-    with(|s| {
-        let list: Vec<String> = s.words.iter().filter(|x| x.as_str() != word).cloned().collect();
-        s.set_words(list);
-    });
-    net::changed();
+/// Removes a word; gives what [`undo`] takes.
+pub fn remove_word(word: &str) -> Option<u64> {
+    book(|b| b.remove(word, &Browser))
+}
+
+/// Puts back what change `id` really did.
+pub fn undo(id: u64) {
+    book(|b| b.undo(id, &Browser));
 }
 
 /// Adds many words at once (Settings, Import): the cleaned words of `text`.
 pub fn import_text(text: &str) {
-    let list = with(|s| spellprefs::import_words(text, s.words.len()));
-    if list.is_empty() {
-        return;
-    }
-    with(|s| {
-        let mut all = s.words.clone();
-        all.extend(list.iter().cloned());
-        s.set_words(all);
-    });
-    net::changed();
+    let words: Vec<Entry> = own_words::import_words(text, 0).iter().map(|w| Entry::new(w)).collect();
+    book(|b| b.add(&words, &Browser));
 }
 
 /// Starts fetching the words list (once), e.g. when Settings opens.
@@ -393,26 +293,6 @@ mod net {
     use super::*;
     use starbase_spell::web;
 
-    fn old_list() -> Vec<String> {
-        web_sys::window()
-            .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item(spellprefs::OLD_WORDS_KEY).ok().flatten())
-            .map(|t| t.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect())
-            .unwrap_or_default()
-    }
-
-    fn store_old(list: &[String]) {
-        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = s.set_item(spellprefs::OLD_WORDS_KEY, &list.join("\n"));
-        }
-    }
-
-    fn drop_old() {
-        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = s.remove_item(spellprefs::OLD_WORDS_KEY);
-        }
-    }
-
     pub fn load_dictionary() {
         let lang = with(|s| {
             if !s.prefs.on || s.dict_asked == Some(s.prefs.lang) || s.speller.is_some() {
@@ -434,53 +314,21 @@ mod net {
     }
 
     pub fn load_words() {
-        let go = with(|s| {
-            if s.source != Source::Unasked {
-                return false;
-            }
-            s.source = Source::Loading;
-            true
-        });
-        if !go {
-            return;
+        if with(|s| s.book.kept()) == Kept::Unasked {
+            book(Book::ask_read);
         }
-        send_next();
     }
 
-    /// Sends what is waiting, one request at a time: an answer starts the next one.
-    fn send_next() {
-        let Some(op) = with(State::next_op) else { return };
-        wasm_bindgen_futures::spawn_local(async move {
-            let answer = web::send(&op).await;
-            match with(|s| s.took(&answer, &old_list())) {
-                Old::Keep => {}
-                Old::Drop => drop_old(),
-                Old::Store => local_save(),
-            }
+    pub fn pump() {
+        if let Some(who) = starbase_design::settings_sync::owner() {
+            here(|b| b.opened_by(&who, &Browser));
+        }
+        let draw = || {
             if let Some(ctx) = with(|s| s.ctx.clone()) {
                 ctx.request_repaint();
             }
-            send_next();
-        });
-    }
-
-    /// The words were changed here: on to the account, or kept in this browser while there is none.
-    pub fn changed() {
-        if with(|s| s.source) == Source::Server {
-            return send_next();
-        }
-        local_save();
-        with(|s| {
-            if s.unread.is_some() {
-                s.news = s.unread.clone();
-            }
-        });
-    }
-
-    /// The words kept in this browser while signed out.
-    fn local_save() {
-        let list = with(|s| s.words.clone());
-        store_old(&list);
+        };
+        web::pump(|f| here(f), draw);
     }
 }
 
@@ -499,15 +347,9 @@ mod net {
         });
     }
 
-    pub fn load_words() {
-        with(|s| {
-            if s.source == Source::Unasked {
-                s.source = Source::Local;
-            }
-        });
-    }
+    pub fn load_words() {}
 
-    pub fn changed() {}
+    pub fn pump() {}
 }
 
 /// Suggestions for a misspelt word clicked while editing: where to show them, which letters of
@@ -621,7 +463,7 @@ mod tests {
         with(|s| {
             s.prefs = SpellPrefs { on: true, lang: Language::EnGb, grammar: true };
             s.speller = None;
-            s.words.clear();
+            s.book = Book::no_account();
             s.install(Speller::embedded(Language::EnGb));
         });
         assert!(known("colour") && known("London") && known("NHS") && known("cat's"), "good words and names pass");
@@ -645,7 +487,7 @@ mod tests {
         with(|s| {
             s.prefs = SpellPrefs { on: true, lang: Language::EnGb, grammar: true };
             s.speller = None;
-            s.words.clear();
+            s.book = Book::no_account();
             s.install(Speller::embedded(Language::EnGb));
         });
         let text = "teh wrld colour Wrld";

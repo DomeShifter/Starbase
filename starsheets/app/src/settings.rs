@@ -472,11 +472,13 @@ impl SettingsWindow {
 /// The Spelling section (drawn by the design crate, the same in Docs, card 574). Changes apply
 /// straight away (the words are kept on the server as you add them), so Cancel doesn't undo them.
 fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm) {
-    use crate::spelling::{self, Source};
+    use crate::spelling;
     use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, WordsKept, spelling_section};
     use starbase_spell::Language;
+    use starbase_spell::word_sync::{Book, Kept};
     spelling::request_words();
-    let (p, words, source, error) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone()));
+    let (p, words, kept) = spelling::with(|s| (s.prefs, s.book.texts(), s.book.kept()));
+    let (unsent, no_dictionary) = spelling::with(|s| (s.book.error().map(str::to_string), s.error.clone()));
     let parts = SpellingParts {
         look: house::house_look(),
         tick: house::checkbox,
@@ -485,11 +487,14 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
         },
         target: house::target,
     };
-    let kept = match source {
-        Source::Unasked | Source::Loading => WordsKept::Loading,
-        Source::Server => WordsKept::Account,
-        Source::Local => WordsKept::ThisBrowser,
+    let kept = match kept {
+        Kept::Unasked | Kept::Loading => WordsKept::Loading,
+        Kept::Server => WordsKept::Account,
+        Kept::SignedOut => WordsKept::ThisBrowser,
+        Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
     };
+    let can_retry = unsent.is_some();
+    let error = unsent.or(no_dictionary);
     let view = SpellingView {
         on: p.on,
         grammar: p.grammar,
@@ -497,8 +502,8 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
         words: &words,
         kept,
         error: error.as_deref(),
-        can_retry: false,
-        // spelling.rs sends one change at a time, in order.
+        can_retry,
+        // The book sends one change at a time, in order.
         busy: false,
     };
     for act in spelling_section(ui, &parts, form, &view) {
@@ -507,9 +512,10 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
                 spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang: if us { Language::EnUs } else { Language::EnGb } });
             }
             SpellingAct::Add(w) => spelling::add_word(&w),
-            SpellingAct::Remove(w) => spelling::remove_word(&w),
+            SpellingAct::Remove(w) => form.undo = spelling::remove_word(&w),
+            SpellingAct::Undo => form.undo.take().into_iter().for_each(spelling::undo),
             SpellingAct::Import(t) => spelling::import_text(&t),
-            SpellingAct::TryAgain => {}
+            SpellingAct::TryAgain => spelling::book(Book::ask_read),
         }
     }
 }

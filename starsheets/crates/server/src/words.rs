@@ -1,7 +1,9 @@
 //! A person's own spelling words ("my dictionary"): one list per account on the server, shared by
 //! every app and browser. Stored next to the other per-person settings (`people/<name>.words.json`),
-//! lower-case, sorted, at most `MAX_WORDS`. Every change reads, edits and writes under one lock, so
-//! two quick additions never lose one, and the file is replaced atomically (`Store::save_json`).
+//! at most `MAX_WORDS`: `words` = the words by key (small letters, sorted), `more` = how each was typed
+//! and when. The rules are the apps' own (`starbase_spell::own_words`). Every change reads, edits and
+//! writes under one lock, so two quick additions never lose one, and the file is replaced atomically
+//! (`Store::save_json`).
 
 use std::fs;
 use std::io;
@@ -9,10 +11,9 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
-use crate::store::Store;
+use starbase_spell::own_words::{self, Change, Did, Entry, MAX_WORDS, Take, Words};
 
-pub const MAX_WORDS: usize = 5000;
-pub const MAX_LEN: usize = 64;
+use crate::store::Store;
 
 /// What the person is told when their list can't be read. Never an empty list, and never a "no" to the word.
 pub const UNREADABLE: &str = "Your dictionary can't be read right now, so nothing in it was changed. Try again later.";
@@ -27,15 +28,15 @@ fn path(store: &Store, username: &str) -> std::path::PathBuf {
 /// apps then drop it); anything else = unknown, and the apps keep what they have.
 pub type Refused = (u16, String);
 
-/// The words of `username`, sorted. Only a file that doesn't exist is an empty list: one that can't
-/// be read, or holds something else, is refused, so nothing is written over it.
-pub fn list(store: &Store, username: &str) -> Result<Vec<String>, Refused> {
+/// The words of `username`. Only a file that doesn't exist is an empty list: one that can't be read,
+/// or holds something else, is refused, so nothing is written over it.
+pub fn list(store: &Store, username: &str) -> Result<Words, Refused> {
     read(store, username).map(|(words, _)| words)
 }
 
 /// [`list`], and the whole file it came from: a newer server may keep more in it than this one knows,
 /// and that is written back as it was.
-fn read(store: &Store, username: &str) -> Result<(Vec<String>, Map<String, Value>), Refused> {
+fn read(store: &Store, username: &str) -> Result<(Words, Map<String, Value>), Refused> {
     let file = path(store, username);
     let unreadable = |why: &str| {
         eprintln!("A dictionary can't be read ({why}); it is left alone.");
@@ -44,38 +45,19 @@ fn read(store: &Store, username: &str) -> Result<(Vec<String>, Map<String, Value
     let map = store.try_load_json(&file).map_err(|e| unreadable(&e.to_string()))?;
     let Some(words) = map.get("words") else {
         return match fs::symlink_metadata(&file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), map)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Words::new(), map)),
             _ => Err(unreadable("damaged")),
         };
     };
-    let words: Option<Vec<String>> = words.as_array().and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect());
-    let mut words = words.ok_or_else(|| unreadable("damaged"))?;
-    words.sort();
-    words.dedup();
+    let words = own_words::from_parts(words, map.get("more")).ok_or_else(|| unreadable("damaged"))?;
     Ok((words, map))
 }
 
-/// What a word is stored as, or why it is refused.
-pub fn clean(word: &str) -> Result<String, &'static str> {
-    let w = word.trim().to_lowercase();
-    if w.is_empty() {
-        Err("Type a word first.")
-    } else if w.chars().count() > MAX_LEN {
-        Err("That word is too long (64 letters at most).")
-    } else if w.chars().any(char::is_control) {
-        Err("That isn't a word.")
-    } else {
-        Ok(w)
-    }
-}
-
-fn save(store: &Store, username: &str, words: &[String], file: Map<String, Value>) -> Result<(), Refused> {
-    write(store, username, words, file).map_err(not_saved)
-}
-
-fn write(store: &Store, username: &str, words: &[String], mut file: Map<String, Value>) -> io::Result<()> {
+fn write(store: &Store, username: &str, words: &Words, mut file: Map<String, Value>) -> io::Result<()> {
     fs::create_dir_all(store.meta().join("people"))?;
-    file.insert("words".into(), json!(words));
+    let (list, more) = own_words::to_parts(words);
+    file.insert("words".into(), json!(list));
+    file.insert("more".into(), Value::Object(more));
     store.save_json(&path(store, username), &Value::Object(file))
 }
 
@@ -84,57 +66,52 @@ fn not_saved(e: io::Error) -> Refused {
     (500, "Your dictionary couldn't be saved, so nothing in it was changed. Try again.".into())
 }
 
-/// Adds one word; adding a word already there is fine. Returns the new list.
-pub fn add(store: &Store, username: &str, word: &str) -> Result<Vec<String>, Refused> {
-    let w = clean(word).map_err(|why| (400, why.to_string()))?;
+/// Makes one change under the lock: all of it or nothing, in one write. Gives the new list and what
+/// was really done.
+pub fn change(store: &Store, username: &str, change: &Change) -> Result<(Words, Did), Refused> {
+    for e in &change.add {
+        e.check().map_err(|why| (400, why.to_string()))?;
+    }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (mut words, file) = read(store, username)?;
-    if let Err(at) = words.binary_search(&w) {
-        if words.len() >= MAX_WORDS {
-            return Err((400, format!("Your dictionary is full ({MAX_WORDS} words). Remove some first.")));
-        }
-        words.insert(at, w);
-        save(store, username, &words, file)?;
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let did = own_words::apply(&mut words, change, Some(&today));
+    if !did.added.is_empty() || !did.removed.is_empty() {
+        write(store, username, &words, file).map_err(not_saved)?;
+    }
+    Ok((words, did))
+}
+
+/// Adds one word (the route of older pages); adding a word already there is fine.
+pub fn add(store: &Store, username: &str, word: &str) -> Result<Words, Refused> {
+    let (words, did) = change(store, username, &Change { remove: vec![], add: vec![Entry::new(word)] })?;
+    if did.left_out > 0 {
+        return Err((400, format!("Your dictionary is full ({MAX_WORDS} words). Remove some first.")));
     }
     Ok(words)
 }
 
-/// Merges a list of words (the one-time upload of a browser's old words). Words that don't pass
-/// `clean` are skipped, and so are any past the cap. Returns the new list and how many were added.
-pub fn import(store: &Store, username: &str, incoming: &[String]) -> Result<(Vec<String>, usize), Refused> {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut words, file) = read(store, username)?;
-    let before = words.len();
-    for w in incoming.iter().filter_map(|w| clean(w).ok()) {
-        if words.len() >= MAX_WORDS {
-            break;
-        }
-        if let Err(at) = words.binary_search(&w) {
-            words.insert(at, w);
-        }
-    }
-    let added = words.len() - before;
-    if added > 0 {
-        save(store, username, &words, file)?;
-    }
-    Ok((words, added))
+/// Merges a list of words (the route of older pages). Words that can't be kept are skipped, and so
+/// are any past the cap. Returns the new list and how many were added.
+pub fn import(store: &Store, username: &str, incoming: &[String]) -> Result<(Words, usize), Refused> {
+    let add = incoming.iter().map(|w| Entry::new(w)).filter(|e| e.check().is_ok()).collect();
+    change(store, username, &Change { remove: vec![], add }).map(|(words, did)| (words, did.added.len()))
 }
 
-/// Removes one word. Returns the new list (unchanged when it wasn't there).
-pub fn remove(store: &Store, username: &str, word: &str) -> Result<Vec<String>, Refused> {
-    let w = word.trim().to_lowercase();
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut words, file) = read(store, username)?;
-    let n = words.len();
-    words.retain(|x| *x != w);
-    if words.len() != n {
-        save(store, username, &words, file)?;
-    }
-    Ok(words)
+/// Removes one word (the route of older pages). Returns the new list (unchanged when it wasn't there).
+pub fn remove(store: &Store, username: &str, word: &str) -> Result<Words, Refused> {
+    change(store, username, &Change { remove: vec![Take::Word(word.into())], add: vec![] }).map(|(words, _)| words)
 }
 
-/// After the account is removed: the list goes too.
+/// A request that waited while its account was removed: it must not make the file again.
+pub fn still_there(store: &Store, username: &str) -> Result<(), Refused> {
+    if crate::auth::users(store).iter().any(|u| u.username == username) { Ok(()) } else { Err((401, "Please sign in.".into())) }
+}
+
+/// After the account is removed: the list goes too. Under the lock, so a save under way can't bring
+/// it back.
 pub fn forget(store: &Store, username: &str) {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = fs::remove_file(path(store, username));
 }
 
@@ -142,6 +119,9 @@ pub fn forget(store: &Store, username: &str) {
 mod tests {
     use super::*;
 
+    fn keys(w: &Words) -> Vec<&str> {
+        w.keys().map(String::as_str).collect()
+    }
     fn store() -> Store {
         let dir = crate::testapp::temp_folder("words-test");
         fs::create_dir_all(&dir).unwrap();
@@ -154,8 +134,9 @@ mod tests {
         add(&s, "ann", "  Zebra ").unwrap();
         add(&s, "ann", "apple").unwrap();
         let w = add(&s, "ann", "ZEBRA").unwrap();
-        assert_eq!(w, ["apple", "zebra"]);
-        assert_eq!(list(&s, "ann").unwrap(), ["apple", "zebra"]);
+        assert_eq!(keys(&w), ["apple", "zebra"]);
+        assert_eq!(w["zebra"].text, "Zebra", "as it was typed first");
+        assert_eq!(keys(&list(&s, "ann").unwrap()), ["apple", "zebra"]);
     }
 
     #[test]
@@ -172,11 +153,11 @@ mod tests {
         let s = store();
         add(&s, "ann", "kanban").unwrap();
         add(&s, "bob", "gridcraft").unwrap();
-        assert_eq!(list(&s, "ann").unwrap(), ["kanban"]);
-        assert_eq!(list(&s, "bob").unwrap(), ["gridcraft"]);
-        assert_eq!(remove(&s, "ann", "Kanban").unwrap(), Vec::<String>::new());
-        assert_eq!(list(&s, "bob").unwrap(), ["gridcraft"]);
-        assert_eq!(remove(&s, "ann", "nothing").unwrap(), Vec::<String>::new());
+        assert_eq!(keys(&list(&s, "ann").unwrap()), ["kanban"]);
+        assert_eq!(keys(&list(&s, "bob").unwrap()), ["gridcraft"]);
+        assert!(remove(&s, "ann", "Kanban").unwrap().is_empty());
+        assert_eq!(keys(&list(&s, "bob").unwrap()), ["gridcraft"]);
+        assert!(remove(&s, "ann", "nothing").unwrap().is_empty());
     }
 
     #[test]
@@ -194,7 +175,7 @@ mod tests {
         let s = store();
         add(&s, "ann", "b").unwrap();
         let (w, added) = import(&s, "ann", &["a".into(), "B".into(), "".into(), "c".into()]).unwrap();
-        assert_eq!((w, added), (vec!["a".to_string(), "b".into(), "c".into()], 2));
+        assert_eq!((keys(&w), added), (vec!["a", "b", "c"], 2));
     }
 
     #[test]
@@ -210,5 +191,24 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(list(&s, "ann").unwrap().len(), 16);
+    }
+
+    /// Removing an account waits for a save under way, and a save that waited for the removal finds
+    /// nobody to save for.
+    #[test]
+    fn s634_a_removed_account_leaves_no_dictionary_behind() {
+        let s = std::sync::Arc::new(store());
+        add(&s, "ann", "kanban").unwrap();
+        let saving = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gone = {
+            let s = s.clone();
+            std::thread::spawn(move || forget(&s, "ann"))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(path(&s, "ann").exists(), "it waits for the save");
+        drop(saving);
+        gone.join().unwrap();
+        assert!(!path(&s, "ann").exists());
+        assert_eq!(still_there(&s, "ann").unwrap_err().0, 401);
     }
 }

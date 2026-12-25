@@ -11,11 +11,6 @@ use starbase_spell::Language;
 /// since card 142 slice 6b, `starbase_design::settings_view`).
 #[allow(dead_code)]
 pub const KEY: &str = starbase_design::settings_view::SPELL_KEY;
-/// The old browser-only word list (one word per line), moved to the account the first time.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub const OLD_WORDS_KEY: &str = "starsheets_words";
-pub use starbase_spell::own_words::import_words;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpellPrefs {
     pub on: bool,
