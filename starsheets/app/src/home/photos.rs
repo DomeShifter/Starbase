@@ -2067,7 +2067,8 @@ impl PhotoMode {
         }
         // Ctrl/⌘-C copies the selection onto Starbase's clipboard; Ctrl/⌘-V pastes into this folder.
         if free {
-            let (copy, _, paste) = ctx.input_mut(super::input::clip_keys);
+            let words = starbase_design::ui::words_selected(&ctx);
+            let (copy, _, paste) = ctx.input_mut(|i| super::input::clip_keys(i, words));
             if copy && !self.alb.selected.is_empty() {
                 let ids = self.selection();
                 self.act(&ctx, store, Act::Copy, ids, None);

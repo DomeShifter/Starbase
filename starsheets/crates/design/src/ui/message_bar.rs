@@ -108,7 +108,10 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
         Some(r) => area.pivot(Align2::CENTER_BOTTOM).fixed_pos(r.center_bottom() + vec2(0.0, -MESSAGE_BAR_MARGIN)),
         None => area.anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN)),
     };
+    // What stays until it is closed says what went wrong: those words can be copied.
+    let stays = m.until.is_infinite();
     let area = area.show(ctx, |ui| {
+        ui.style_mut().interaction.selectable_labels = stays;
         out = bar_body(ui, look, width, &words, action.as_deref(), second.as_deref(), second.is_none());
     });
     out.bar = Some(area.response.rect);

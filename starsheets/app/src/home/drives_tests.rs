@@ -386,6 +386,17 @@ fn kittest_card303_a_viewer_reads_the_list_and_cannot_change_it() {
     assert!(h.query_by_label("Done").is_none(), "no Done: nothing to save");
 }
 
+/// Card 578: a member's name can be copied, the role beside it shows the arrow.
+#[test]
+fn s578_a_members_name_can_be_copied() {
+    use crate::pointer_check::over;
+    let mut h = open_members("view");
+    starbase_design::ui::arrow_over_words(&h.ctx);
+    h.run_steps(2);
+    assert_eq!(over(&mut h, "Ann Price"), egui::CursorIcon::Text);
+    assert_eq!(over(&mut h, "Manager"), egui::CursorIcon::Default);
+}
+
 /// Leave: the last Manager of a drive with files is refused in the server's words; of an empty
 /// drive the clear warning shows and Enter never confirms; a plain leave goes after a click.
 #[test]

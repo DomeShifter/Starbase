@@ -171,7 +171,7 @@ impl NamesPanel {
             d.range = selection(app);
         }
         if let Some(e) = &d.error {
-            ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+            ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
         }
         let editing = d.old.is_some();
         let labels: &[&str] = if editing { &["Remove", "Cancel", "Done"] } else { &["Cancel", "Done"] };
