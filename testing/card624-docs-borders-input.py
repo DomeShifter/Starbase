@@ -29,7 +29,7 @@ def run(base, testn):
         try:
             with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
                 res = {}
-                win = lambda: s.snapshot("dialogs.borders")
+                win = lambda: s.snapshot("shell.dialogs.borders")
                 shut = lambda: s.wait_for(lambda: win() is None, 10)
 
                 def press(name):
