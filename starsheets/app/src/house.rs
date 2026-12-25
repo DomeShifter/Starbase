@@ -50,14 +50,6 @@ pub fn green_ink() -> Color32 {
 pub const BLUE: Color32 = rgb(d::house::BLUE);
 /// The scroll bar handle (and egui's resting widget fill outside forms).
 pub const SCROLL_HANDLE: Color32 = rgb(d::house::SCROLL_HANDLE);
-/// The scroll bar handle and resting widget fill in the dark look (Photos), dark enough that a
-/// ticked box's light tick shows on it.
-pub const SCROLL_HANDLE_DARK: Color32 = rgb(d::house::SCROLL_HANDLE_DARK);
-
-/// The resting widget fill (scroll handle, tick box) for a look: light grey, or dark grey in the dark look.
-pub fn scroll_handle(v: &egui::Visuals) -> Color32 {
-    if v.dark_mode { SCROLL_HANDLE_DARK } else { SCROLL_HANDLE }
-}
 /// Error text.
 pub const ERROR: Color32 = rgb(d::house::ERROR);
 
@@ -579,13 +571,9 @@ pub fn install(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.spacing.window_margin = Margin::same(XL as i8);
         s.spacing.menu_margin = Margin::symmetric(0, S as i8);
-        // Solid scroll bars, always drawn when a list doesn't fit (egui's default thin ones only
-        // show on hover, so a long list didn't look scrollable).
-        // Solid bars, always drawn when a list doesn't fit (egui's default thin ones only show on
-        // hover, so a long list didn't look scrollable). A solid handle takes the widget fill
-        // colour, so forms keep their white fields inside the scrolling content, not around it.
-        s.spacing.scroll = egui::style::ScrollStyle { bar_width: 10.0, handle_min_length: 24.0, ..egui::style::ScrollStyle::solid() };
-        s.visuals.widgets.inactive.bg_fill = scroll_handle(&s.visuals);
+        // The handle takes the widget fill colour, so forms keep their white fields inside the
+        // scrolling content, not around it.
+        starbase_design::ui::set_scroll_bars(s);
         s.visuals.window_corner_radius = CornerRadius::same(PANEL_RADIUS);
         s.visuals.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
         s.visuals.window_stroke = Stroke::NONE;
@@ -603,11 +591,7 @@ pub fn install(ctx: &egui::Context) {
 /// sets up fonts). Cheap: a check of two values most frames.
 pub fn keep(ctx: &egui::Context) {
     let st = ctx.global_style();
-    if st.spacing.scroll.bar_width != 10.0
-        || st.visuals.window_corner_radius != CornerRadius::same(PANEL_RADIUS)
-        || st.visuals.widgets.inactive.bg_fill != scroll_handle(&st.visuals)
-        || st.animation_time != 0.0
-    {
+    if !starbase_design::ui::has_scroll_bars(&st) || st.visuals.window_corner_radius != CornerRadius::same(PANEL_RADIUS) || st.animation_time != 0.0 {
         install(ctx);
     }
 }
@@ -1434,7 +1418,7 @@ mod tests {
             let r = ratio(w.fg_stroke.color, w.bg_fill);
             assert!(r >= 3.0, "tick on resting box {r:.2}:1, dark={dark}");
             super::keep(&ctx);
-            assert_eq!(ctx.global_style().visuals.widgets.inactive.bg_fill, super::scroll_handle(&v), "keep() leaves it, dark={dark}");
+            assert_eq!(ctx.global_style().visuals.widgets.inactive.bg_fill, starbase_design::ui::scroll_handle(&v), "keep() leaves it, dark={dark}");
         }
         crate::theme::set_photo_dark(false);
     }
