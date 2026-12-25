@@ -6,3 +6,9 @@
 
 Can now: print from Docs without ending up in another program's menus, and choose there whether the page colour goes on the paper.
 Area: docs
+
+### Fixed
+- Docs: the "save a copy" buttons on the Print page no longer touch the open document. Before, a copy as OpenDocument was written over the open Word file, which then could not be opened again; a copy as Word was no copy at all, only a save; and after a copy as Rich Text or XML, further typing was no longer saved. Each button now downloads one file, and the document, its name and its unsaved changes stay as they are.
+- Docs: a save that would put another file format into the open file is refused, and it says so. The server refuses OpenDocument content for a Word file too.
+- Docs: when a copy or PDF from the Print page can't be saved, a message says so.
+- Docs: a picture or file dropped on the Print page no longer goes into the document behind it.
