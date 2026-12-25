@@ -23,7 +23,7 @@ CASES = (ARGS[0] if ARGS else "order,damaged,docs,notebook").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
-CELL = (400, 330)
+CELL = (400, 338)
 res = []
 
 
@@ -91,6 +91,7 @@ def run(case):
             rec("and on the page", spell("words") == ["keptword"], spell("words"))
             return
 
+        w = "wrld"  # short, so the click below lands on it
         with s.setup():
             put("keptword"); put("secondword")
             whole = inside(f"cat {file}")
@@ -98,7 +99,7 @@ def run(case):
             inside(f"cat > {file}", broken)
         if case == "docs":
             with s.setup():
-                s.open("docs", path="/docs/?test=&new=1")
+                s.open("docs")
                 assert s.wait_for(lambda: spell("load") not in (None, "pending"), 40), s.snapshot("spell")
             rec("the list could not be read, it is not empty", spell("load") == "offline", s.snapshot("spell"))
             time.sleep(2)
@@ -109,8 +110,9 @@ def run(case):
             s.click_xy(*CELL)
             pg.keyboard.type(w, delay=60)
             assert s.wait_for(lambda: spell("marked") == [w], 30), s.snapshot("spell")
-            s.click_xy(CELL[0] - 40, CELL[1] - 6)
+            s.click_xy(CELL[0] - 20, CELL[1])  # on the word itself
             time.sleep(0.5)
+            s.shot(f"{BR}-{case}-menu")
         s.click_text(f"Add \u201c{w}\u201d to dictionary")
         said = s.wait_for(lambda: "can't be read" in json.dumps(s.snapshot("account") or {}), 10)
         rec("the page says why it didn't work", said, s.snapshot("account"))
