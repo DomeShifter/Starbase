@@ -300,6 +300,7 @@ impl Home {
         if !self.undo.waiting.contains_key(&group) {
             self.refresh(ctx);
             self.reload_access(ctx);
+            self.photos.person_files_changed(ctx, &self.store, false);
         }
     }
 

@@ -1,0 +1,1019 @@
+//! Card 607: a person's page has the normal photo actions. The whole home screen against a server
+//! that keeps what was binned, put back and starred; its answers have the fields of the real
+//! `GET /api/photos/people`, `people/ID`, `people/ID/faces`, `DELETE /api/files/ID` and `api/bin/restore`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+
+use super::super::batch::BatchAsk;
+use super::super::driver::{Driver, FakeServer, Reply, Req};
+use super::albums::Tab;
+use crate::house;
+use crate::store::Method;
+
+/// The person's pictures, newest first, with the faces in them: two of the faces are in `a`.
+const PICS: [Pic; 4] = [("a", &[11, 12]), ("b", &[13]), ("c", &[14]), ("d", &[15])];
+
+/// A picture's id and the faces of one person in it.
+type Pic = (&'static str, &'static [i64]);
+
+/// The second person of [`two_people`]: `a` is a picture of both.
+const BOB: [Pic; 2] = [("a", &[21]), ("x", &[22])];
+
+struct World {
+    /// The page's key: a named person ("p1") or a group ("g7").
+    key: &'static str,
+    /// The pictures of the page's person, and of Bob ("p2"; none: he isn't there).
+    pics: Vec<Pic>,
+    bob: Vec<Pic>,
+    /// Faces of the page's person still to check.
+    to_check: Cell<usize>,
+    /// The server knows no such person now, whatever is in the bin.
+    lost: Cell<bool>,
+    /// The many-file job: what it does, which ids it takes, and the one picture it refuses.
+    job: RefCell<(String, Vec<String>)>,
+    refuse_one: Cell<&'static str>,
+    binned: RefCell<BTreeSet<String>>,
+    starred: RefCell<BTreeSet<String>>,
+    /// Pictures put back that the server hasn't indexed yet, and the reads until it has.
+    late: RefCell<BTreeSet<String>>,
+    late_reads: Cell<u32>,
+    /// A picture the person's answer leaves out though a face in it is listed.
+    unlisted: Cell<&'static str>,
+    refuse_bin: Cell<bool>,
+    hold: Cell<bool>,
+    /// The bin of picture `a` waits for its answer.
+    hold_bin: Cell<bool>,
+    server: Rc<FakeServer>,
+}
+
+impl World {
+    fn name(&self, key: &str) -> &'static str {
+        match key {
+            "p2" => "Bob",
+            k if k.starts_with('p') => "Ann",
+            _ => "",
+        }
+    }
+
+    fn here(&self, key: &str) -> Vec<Pic> {
+        let all = if key == self.key { &self.pics } else { &self.bob };
+        all.iter().copied().filter(|(id, _)| !self.binned.borrow().contains(*id) && !self.late.borrow().contains(*id)).collect()
+    }
+
+    fn faces(&self, key: &str) -> Vec<Value> {
+        let face = |id: &str, f: i64| json!({"face": f, "id": id, "v": format!("v{id}"), "box": [0.1, 0.1, 0.2, 0.2], "suggest": null, "grp": null});
+        self.here(key).into_iter().flat_map(|(id, fs)| fs.iter().map(move |f| face(id, *f))).collect()
+    }
+
+    /// `GET people/ID` of the page's person.
+    fn person(&self) -> Reply {
+        self.person_of(self.key)
+    }
+
+    fn person_of(&self, key: &str) -> Reply {
+        if self.late_reads.get() > 0 {
+            self.late_reads.set(self.late_reads.get() - 1);
+        } else {
+            self.late.borrow_mut().clear();
+        }
+        let here = self.here(key);
+        if here.is_empty() || self.lost.get() {
+            return Reply::Json(404, json!({"error": "No such person or group."}));
+        }
+        let photos: Vec<Value> = here
+            .iter()
+            .filter(|(id, _)| *id != self.unlisted.get())
+            .map(|(id, _)| {
+                json!({"id": id, "name": format!("{id}.jpg"), "folder": "ada/Trips", "media": "image/jpeg", "size": 9, "modified": 5, "state": "ready",
+                    "v": format!("v{id}"), "taken": "2024-05-01T10:00:00", "width": 300, "height": 200, "starred": self.starred.borrow().contains(*id)})
+            })
+            .collect();
+        let faces = self.faces(key);
+        Reply::Json(
+            200,
+            json!({"id": key, "name": self.name(key), "waiting": 0, "faces_total": faces.len(), "photos_total": photos.len(), "to_check": self.to_check.get(),
+                "sure_line": 60, "version": format!("{:?}", here), "cover": faces[0], "faces": faces, "photos": photos}),
+        )
+    }
+
+    /// The server works through a many-file job at once: `GET api/files/batch/j1` when it is done.
+    fn job_done(&self) -> Value {
+        let (op, ids) = self.job.borrow().clone();
+        let (no, yes): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| op == "bin" && id == self.refuse_one.get());
+        let results: Vec<Value> = yes
+            .iter()
+            .map(|id| {
+                if op == "bin" { json!({"id": id, "bin": id, "original": format!("ada/Trips/{id}.jpg"), "space": "ada"}) } else { json!({"bin": id}) }
+            })
+            .collect();
+        for id in yes {
+            if op == "bin" {
+                self.binned.borrow_mut().insert(id);
+            } else if self.binned.borrow_mut().remove(&id) {
+                self.late.borrow_mut().insert(id);
+                self.late_reads.set(3);
+            }
+        }
+        let failed: Vec<Value> = no.iter().map(|id| json!({"id": id, "why": "You can only look at this file."})).collect();
+        json!({"job": "j1", "op": op, "state": "done", "total": results.len() + failed.len(), "done": results.len() + failed.len(), "results": results, "failed": failed})
+    }
+
+    fn people(&self) -> Value {
+        let card = |key: &str| json!({"id": key, "name": self.name(key), "count": self.here(key).len(), "cover": self.faces(key).first()});
+        let card = if self.bob.is_empty() { json!([card(self.key)]) } else { json!([card(self.key), card("p2")]) };
+        let (people, groups) = if self.key.starts_with('p') { (card, json!([])) } else { (json!([]), card) };
+        json!({"on": true, "can_toggle": true, "missing": [], "progress": {"done": 4, "all": 4, "faces": 5}, "people": people, "groups": groups,
+            "groups_total": 1, "questions": [], "questions_total": 0, "ignored": [], "notfaces": []})
+    }
+
+    fn reads(&self) -> usize {
+        self.server.sent(Method::Get, &format!("api/photos/people/{}", self.key)).len()
+    }
+}
+
+fn body(r: &Req) -> Value {
+    serde_json::from_slice(r.body.as_deref().unwrap_or_default()).unwrap_or_default()
+}
+
+/// Ada looking at the page of `key` (the list first, then a click on the card).
+fn page_of(key: &'static str) -> (Rc<World>, Driver) {
+    page_with(key, PICS.to_vec(), Vec::new())
+}
+
+/// Ann's page, and Bob, who is with her in picture `a`.
+fn two_people() -> (Rc<World>, Driver) {
+    page_with("p1", PICS.to_vec(), BOB.to_vec())
+}
+
+fn page_with(key: &'static str, pics: Vec<Pic>, bob: Vec<Pic>) -> (Rc<World>, Driver) {
+    let server = FakeServer::new();
+    let w = Rc::new(World {
+        key,
+        pics,
+        bob,
+        to_check: Default::default(),
+        lost: Default::default(),
+        job: Default::default(),
+        refuse_one: Default::default(),
+        binned: Default::default(),
+        starred: Default::default(),
+        late: Default::default(),
+        late_reads: Default::default(),
+        unlisted: Default::default(),
+        refuse_bin: Default::default(),
+        hold: Default::default(),
+        hold_bin: Default::default(),
+        server: server.clone(),
+    });
+    server.on(
+        Method::Get,
+        "api/files",
+        json!({"admin": true, "extra_folders": [], "files": [],
+            "folder_info": {"ada": {"id": "62d0cbcfad5e9b4f", "owner": "ada", "role": "owner", "shared": false}},
+            "folders": ["ada", "ada/Trips"], "people": [{"name": "Ada", "username": "ada"}],
+            "shared": {"files": [], "folders": [], "roles": {}}, "space": "ada"}),
+    );
+    server.on(Method::Get, "api/photos", json!({"enabled": true, "photos": [], "waiting": 0, "months": []}));
+    server.on(Method::Get, "api/photos/albums", json!({"albums": []}));
+    let x = w.clone();
+    server.on_fn(Method::Get, "api/photos/people", move |_| Reply::Json(200, x.people()));
+    for key in [key, "p2"] {
+        let x = w.clone();
+        server.on_fn(Method::Get, &format!("api/photos/people/{key}"), move |_| if x.hold.get() { Reply::Hold } else { x.person_of(key) });
+        let x = w.clone();
+        server.on_fn(Method::Get, &format!("api/photos/people/{key}/faces"), move |_| {
+            let f = x.faces(key);
+            Reply::Json(200, json!({"total": f.len(), "from": 0, "sort": "sure", "version": "f", "faces": f}))
+        });
+    }
+    server.on(Method::Get, "api/files/batch", json!([]));
+    let x = w.clone();
+    server.on_fn(Method::Post, "api/files/batch", move |r| {
+        let v = body(r);
+        let ids = if v["op"] == "bin" {
+            v["ids"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect()
+        } else {
+            v["items"].as_array().unwrap().iter().map(|i| i["bin"].as_str().unwrap().to_string()).collect()
+        };
+        *x.job.borrow_mut() = (v["op"].as_str().unwrap().to_string(), ids);
+        let total = x.job.borrow().1.len();
+        Reply::Json(200, json!({"job": "j1", "op": v["op"], "state": "running", "total": total, "done": 0}))
+    });
+    let x = w.clone();
+    server.on_fn(Method::Get, "api/files/batch/j1", move |_| Reply::Json(200, x.job_done()));
+    let all: BTreeSet<&'static str> = w.pics.iter().chain(&w.bob).map(|p| p.0).collect();
+    for id in all {
+        let x = w.clone();
+        server.on_fn(Method::Delete, &format!("api/files/{id}"), move |_| {
+            if x.hold_bin.get() {
+                return Reply::Hold;
+            }
+            if x.refuse_bin.get() {
+                return Reply::Json(403, json!({"error": "You can only look at this file."}));
+            }
+            x.binned.borrow_mut().insert(id.into());
+            Reply::Json(200, json!({"ok": true, "bin": id, "original": format!("ada/Trips/{id}.jpg"), "space": "ada"}))
+        });
+        let x = w.clone();
+        server.on_fn(Method::Post, &format!("api/files/{id}/star"), move |r| {
+            let mut s = x.starred.borrow_mut();
+            if body(r)["on"] == true {
+                s.insert(id.into())
+            } else {
+                s.remove(id)
+            };
+            Reply::Json(200, json!({"ok": true}))
+        });
+    }
+    let x = w.clone();
+    server.on_fn(Method::Post, "api/bin/restore", move |r| {
+        let id = r.query("name").unwrap();
+        x.binned.borrow_mut().remove(&id);
+        x.late.borrow_mut().insert(id);
+        x.late_reads.set(3);
+        Reply::Json(200, json!({"ok": true}))
+    });
+    let mut d = Driver::photos(&server);
+    d.home_mut().photos.go(Tab::People);
+    d.frames(4);
+    press(&mut d, "person:0");
+    d.frames(4);
+    assert_eq!(listed(&d), w.pics.iter().map(|p| p.0).collect::<Vec<_>>(), "the page is open");
+    (w, d)
+}
+
+fn press(d: &mut Driver, name: &str) {
+    let t = house::targets(&d.h.ctx);
+    let c = t.get(name).unwrap_or_else(|| panic!("no {name} on screen; there are {:?}", t.as_object().unwrap().keys().collect::<Vec<_>>()));
+    let at = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+    d.click_at(at);
+    d.frames(3);
+}
+
+fn on_screen(d: &Driver, name: &str) -> bool {
+    house::targets(&d.h.ctx).get(name).is_some()
+}
+
+/// Exactly `label` is on screen (the side menu may have it too, or a longer one).
+fn says(d: &Driver, label: &str) {
+    assert!(d.count_text(label) > 0, "expected {label:?} on screen");
+}
+
+/// `text` is painted. Two message bars in one frame are the same widget to the label search, which
+/// then finds only the last one, while both are painted over each other.
+fn painted(d: &Driver, text: &str) -> bool {
+    fn has(s: &egui::Shape, text: &str) -> bool {
+        match s {
+            egui::Shape::Vec(v) => v.iter().any(|s| has(s, text)),
+            egui::Shape::Text(t) => t.galley.job.text.contains(text),
+            _ => false,
+        }
+    }
+    d.h.output().shapes.iter().any(|c| has(&c.shape, text))
+}
+
+/// The pictures of the page's Photos tab.
+fn listed(d: &Driver) -> Vec<String> {
+    d.home().photos.pics.iter().map(|p| p.id.clone()).collect()
+}
+
+fn starred(d: &Driver) -> Vec<String> {
+    d.home().photos.pics.iter().filter(|p| p.starred).map(|p| p.id.clone()).collect()
+}
+
+/// (Photos N, Faces N) of the page.
+fn counts(d: &Driver) -> (usize, usize) {
+    let p = &d.home().photos.alb.ppl.test_state()["page"];
+    (p["photos_total"].as_u64().unwrap() as usize, p["faces_total"].as_u64().unwrap() as usize)
+}
+
+/// Ticks pictures by place, the first with its round box.
+fn tick(d: &mut Driver, places: &[usize]) {
+    for (n, i) in places.iter().enumerate() {
+        if n > 0 {
+            press(d, &format!("photos:tile:{i}"));
+            continue;
+        }
+        // Nothing is ticked yet: Ctrl+A, then the others off, as a plain click would open the picture.
+        d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        d.frames(2);
+        for k in (0..listed(d).len()).filter(|k| *k != *i) {
+            press(d, &format!("photos:tile:{k}"));
+        }
+    }
+    assert_eq!(d.home().photos.alb.selected.len(), places.len());
+}
+
+fn binned(w: &World) -> Vec<String> {
+    let mut v: Vec<String> = w.server.requests().iter().filter(|r| r.method == Method::Delete).map(|r| r.url.clone()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more() {
+    the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_on("p1", "Ann isn't in these…");
+}
+
+#[test]
+fn the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_without_a_name() {
+    the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_on("g7", "this person isn't in these…");
+}
+
+fn the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more_on(key: &'static str, words: &str) {
+    let (_, mut d) = page_of(key);
+    tick(&mut d, &[0, 1]);
+    says(&d, "2 selected");
+    for label in ["Select all", "Add to album", "Favourite", "Download", "Move to bin"] {
+        says(&d, label);
+    }
+    d.expect_no_text(words);
+    press(&mut d, "photos:sel:more");
+    for label in ["Share", "Info", words] {
+        says(&d, label);
+    }
+    press(&mut d, "people:photos-not");
+    assert_eq!(d.home().photos.alb.ppl.test_state()["fix"]["dialog_photos"], json!(["a", "b"]), "it asks about the ticked pictures");
+    assert!(on_screen(&d, "people:remove-yes"));
+}
+
+#[test]
+fn bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back() {
+    bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_on("p1");
+}
+
+#[test]
+fn bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_without_a_name() {
+    bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_on("g7");
+}
+
+fn bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back_on(key: &'static str) {
+    let (w, mut d) = page_of(key);
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
+    assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "tiles and counts say so");
+    d.frames(20); // 5 s: the message with Undo stays 8
+    assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "and go on saying so");
+    press(&mut d, "message-bar:action");
+    let mut back: Vec<_> = w.server.sent(Method::Post, "api/bin/restore").iter().map(|r| r.query("name").unwrap()).collect();
+    back.sort();
+    assert_eq!(back, ["a", "b"]);
+    // The server lists them a few seconds after it answered; the open page follows by itself.
+    d.frames(80);
+    assert_eq!((listed(&d), counts(&d)), (vec!["a".into(), "b".into(), "c".into(), "d".into()], (4, 5)));
+    let reads = w.reads();
+    d.frames(80);
+    assert_eq!(w.reads(), reads, "and then it stops asking");
+}
+
+#[test]
+fn a_bin_the_server_refuses_puts_the_picture_back_on_the_page() {
+    let (w, mut d) = page_of("p1");
+    w.refuse_bin.set(true);
+    tick(&mut d, &[1]);
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(binned(&w), ["api/files/b"]);
+    d.frames(6);
+    assert_eq!((listed(&d).len(), counts(&d)), (4, (4, 5)));
+}
+
+#[test]
+fn with_their_last_picture_in_the_bin_the_page_stays_for_undo() {
+    let (_, mut d) = page_of("p1");
+    tick(&mut d, &[0, 1, 2, 3]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(6);
+    assert_eq!((listed(&d).len(), counts(&d)), (0, (0, 0)));
+    d.expect_text("No pictures of Ann yet");
+    d.expect_no_text("No such person or group.");
+    press(&mut d, "message-bar:action");
+    d.frames(80);
+    assert_eq!((listed(&d).len(), counts(&d)), (4, (4, 5)));
+}
+
+#[test]
+fn an_answer_from_before_the_last_bin_never_brings_a_picture_back() {
+    let (w, mut d) = page_of("p1");
+    w.hold.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    let Reply::Json(_, old) = w.person() else { unreachable!() };
+    assert_eq!(old["photos"].as_array().unwrap().len(), 3, "a read that still has b");
+    w.hold.set(false);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(4);
+    assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
+    assert!(w.server.answer_held("api/photos/people/p1", |_| Reply::Json(200, old.clone())) >= 1, "the late answer lands now");
+    d.frames(4);
+    assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)));
+}
+
+#[test]
+fn a_read_that_fails_leaves_the_page_as_it_was() {
+    let (w, mut d) = page_of("p1");
+    w.hold.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(w.server.answer_held("api/photos/people/p1", |_| Reply::Json(500, json!({"error": "couldn't read the faces"}))), 1);
+    d.frames(4);
+    assert_eq!((listed(&d), counts(&d)), (vec!["b".into(), "c".into(), "d".into()], (3, 3)));
+}
+
+#[test]
+fn favourite_stars_the_ticked_ones_and_undo_after_a_new_read_still_knows_them() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[1, 2]);
+    press(&mut d, "photos:sel:favourite");
+    assert_eq!(starred(&d), ["b", "c"]);
+    assert_eq!(w.starred.borrow().iter().cloned().collect::<Vec<_>>(), ["b", "c"]);
+    press(&mut d, "message-bar:action");
+    d.frames(20);
+    assert!(w.starred.borrow().is_empty());
+    assert_eq!(starred(&d), [""; 0], "the page shows what the server has");
+}
+
+#[test]
+fn share_of_several_opens_the_share_dialog_on_this_page() {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, "api/photos/albums", json!({"id": "al1", "name": "Shared 2 photos", "count": 2, "added": 2}));
+    tick(&mut d, &[0, 3]);
+    press(&mut d, "photos:sel:more");
+    d.click("Share");
+    d.frames(6);
+    let made = w.server.sent(Method::Post, "api/photos/albums");
+    assert_eq!(made.iter().map(|r| body(r)["files"].clone()).collect::<Vec<_>>(), [json!(["a", "d"])]);
+    assert!(d.home().photos.alb.share.is_open());
+    assert!(d.h.query_by_label_contains("Shared 2 photos").is_some(), "the dialog is drawn");
+}
+
+/// The Faces tab with the faces at `places` ticked.
+fn faces_ticked(d: &mut Driver, places: &[usize]) {
+    let n = counts(d).1;
+    press(d, &format!("tab:Faces {n}"));
+    d.frames(4);
+    press(d, "people:select-faces");
+    for i in places {
+        press(d, &format!("people:face-select:{i}"));
+    }
+    assert_eq!(d.home().photos.alb.ppl.selected.len(), places.len());
+}
+
+#[test]
+fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin() {
+    ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on("p1");
+}
+
+#[test]
+fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_without_a_name() {
+    ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on("g7");
+}
+
+fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on(key: &'static str) {
+    let (w, mut d) = page_of(key);
+    faces_ticked(&mut d, &[0, 1, 2]); // two in a, one in b
+    let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
+    assert!(x("people:hide-selected") < x("people:faces-pictures"), "the face actions come first");
+    let rect = |label: &str| d.h.get_by_label(label).rect();
+    let not = if key == "p1" { "Not Ann…" } else { "Not this person…" };
+    assert!(!rect("3 faces selected").intersects(rect(not)), "the count is not under the buttons");
+    press(&mut d, "people:faces-pictures");
+    says(&d, "2 PICTURES");
+    for label in ["Add to album", "Favourite", "Download", "Share"] {
+        says(&d, label);
+    }
+    d.expect_no_text("Move to bin");
+    press(&mut d, "people:pics-download");
+    let zip = w.server.sent(Method::Post, "api/zip");
+    assert_eq!(zip.iter().map(|r| String::from_utf8(r.body.clone().unwrap()).unwrap()).collect::<Vec<_>>(), ["files=a%2Cb&check=1"]);
+    press(&mut d, "people:faces-pictures");
+    press(&mut d, "people:pics-favourite");
+    assert_eq!(starred(&d), ["a", "b"]);
+    press(&mut d, "people:faces-pictures");
+    press(&mut d, "people:pics-add-to-album");
+    let dialog = |d: &Driver| d.home().photos.pick.test_state()["dialog"]["ids"].clone();
+    assert_eq!(dialog(&d), json!(["a", "b"]));
+    d.key(egui::Key::Escape);
+    d.key(egui::Key::Escape);
+    assert_eq!(dialog(&d), Value::Null, "Esc closes the dialog");
+    assert_eq!(d.home().photos.alb.ppl.selected.len(), 3, "and only the dialog: the faces stay ticked");
+    d.key(egui::Key::Escape);
+    assert!(d.home().photos.alb.ppl.selected.is_empty(), "the next Esc is the faces' own");
+    assert!(binned(&w).is_empty());
+}
+
+#[test]
+fn faces_with_a_picture_that_is_not_listed_offer_nothing_rather_than_a_part() {
+    let (w, mut d) = page_of("p1");
+    w.unlisted.set("b");
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(4);
+    assert_eq!(listed(&d), ["a", "c", "d"]);
+    faces_ticked(&mut d, &[0, 2]); // a and b
+    press(&mut d, "people:faces-pictures");
+    assert!(on_screen(&d, "people:faces-pictures"));
+    d.expect_no_text("Download");
+    d.expect_no_text("Add to album");
+}
+
+#[test]
+fn one_message_at_a_time_and_the_newest_one_shows() {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, "api/photos/people/p1/remove", json!({"id": "p1", "faces": [13]}));
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:favourite");
+    assert!(d.home().photos.pick.note.is_some(), "Photos' own message with Undo is up");
+    // "Ann isn't in these…" about what is still ticked (or c): its message is the newest, so Photos' older one goes.
+    if d.home().photos.alb.selected.is_empty() {
+        tick(&mut d, &[2]);
+    }
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    assert!(d.home().photos.pick.note.is_some(), "Photos' message is still up when the fix is sent");
+    press(&mut d, "people:remove-yes");
+    assert!(d.home().photos.pick.note.is_none(), "the older message is gone");
+    let state = || d.home().photos.alb.ppl.test_state()["fix"].clone();
+    assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "first: {}", state());
+    // A new Photos message now comes first, and the fix's one waits behind it, then comes back.
+    let stars = w.starred.borrow().clone();
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:favourite");
+    assert!(d.home().photos.pick.note.is_some());
+    d.expect_no_text("Took Ann out of 1 picture.");
+    press(&mut d, "message-bar:action");
+    // "Undone: …" is the newest now, alone; then the fix's one comes back.
+    d.frames(4);
+    assert!(d.home().photos.pick.note.is_none());
+    assert!(painted(&d, "Undone: Favourite"));
+    assert!(!painted(&d, "Took Ann out of 1 picture."), "not painted under it");
+    assert_eq!(*w.starred.borrow(), stars, "the second Favourite is undone");
+    // The mouse still rests on the bar, which keeps a message up: it goes once the mouse has left.
+    d.h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    d.frames(30);
+    assert!(!painted(&d, "Undone: Favourite") && painted(&d, "Took Ann out of 1 picture."));
+    assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "second: {}", d.home().photos.alb.ppl.test_state()["fix"]);
+}
+
+#[test]
+fn a_bin_job_that_cannot_start_reads_the_page_again() {
+    let (w, mut d) = page_of("p1");
+    let before = w.reads();
+    let ctx = d.h.ctx.clone();
+    d.home_mut().batch_reply(&ctx, BatchAsk::Started, Err("No room.".into()));
+    d.frames(4);
+    assert_eq!(w.reads(), before + 1, "the page asks again, as nothing was binned");
+    assert_eq!(listed(&d), ["a", "b", "c", "d"]);
+}
+
+/// The server's answer to the bin of `a`, now.
+fn bin_answered(w: &World) -> usize {
+    w.server.answer_held("api/files/a", |_| {
+        w.binned.borrow_mut().insert("a".into());
+        Reply::Json(200, json!({"ok": true, "bin": "a", "original": "ada/Trips/a.jpg", "space": "ada"}))
+    })
+}
+
+#[test]
+fn a_read_that_was_out_when_the_bin_was_clicked_never_brings_the_picture_back() {
+    let (w, mut d) = page_of("p1");
+    w.hold.set(true);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(2);
+    let Reply::Json(_, old) = w.person() else { unreachable!() };
+    assert_eq!(old["photos"].as_array().unwrap().len(), 4, "the read out has a");
+    w.hold_bin.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(listed(&d), ["b", "c", "d"]);
+    assert!(w.server.answer_held("api/photos/people/p1", |_| Reply::Json(200, old.clone())) >= 1, "it lands now, before the bin is answered");
+    d.frames(4);
+    assert_eq!(listed(&d), ["b", "c", "d"], "and changes nothing");
+}
+
+#[test]
+fn a_read_sent_after_the_click_but_before_the_bin_was_answered_never_brings_the_picture_back() {
+    let (w, mut d) = page_of("p1");
+    let Reply::Json(_, old) = w.person() else { unreachable!() };
+    w.hold_bin.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    w.hold.set(true);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(2);
+    assert_eq!(bin_answered(&w), 1);
+    d.frames(4);
+    // The read from before the answer is the first held one; the one the answer sent is the second.
+    let n = Cell::new(0);
+    w.hold.set(false);
+    let held = w.server.answer_held("api/photos/people/p1", |_| {
+        n.set(n.get() + 1);
+        if n.get() == 1 { Reply::Json(200, old.clone()) } else { w.person() }
+    });
+    assert!(held >= 2, "two reads are out: {held}");
+    d.frames(4);
+    assert_eq!(listed(&d), ["b", "c", "d"]);
+}
+
+#[test]
+fn a_read_from_before_undo_never_takes_the_put_back_picture_off_again() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(2);
+    // A read goes out now (the server has the picture in the bin) and its answer is late.
+    w.hold.set(true);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(2);
+    let Reply::Json(_, stale) = w.person() else { unreachable!() };
+    assert_eq!(stale["photos"].as_array().unwrap().len(), 3, "it has no a");
+    w.hold.set(false);
+    press(&mut d, "message-bar:action");
+    d.frames(80);
+    assert_eq!(listed(&d), ["a", "b", "c", "d"], "Undo brought a back");
+    assert!(w.server.answer_held("api/photos/people/p1", |_| Reply::Json(200, stale.clone())) >= 1, "the late answer lands now");
+    d.frames(4);
+    assert_eq!(listed(&d), ["a", "b", "c", "d"], "and changes nothing");
+}
+
+fn ticked(d: &Driver) -> Vec<String> {
+    let mut v: Vec<String> = d.home().photos.alb.selected.iter().cloned().collect();
+    v.sort();
+    v
+}
+
+/// Bob is open and nothing is ticked: no selection bar, and Delete bins nothing.
+fn nothing_ticked_on_bobs_page(w: &World, d: &mut Driver) {
+    d.frames(4);
+    assert_eq!(listed(d), ["a", "x"], "Bob's page is open");
+    assert_eq!(ticked(d), [""; 0], "nothing is ticked on it");
+    assert!(!on_screen(d, "photos:sel:move-to-bin"));
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(w), [""; 0], "Delete takes nothing");
+    assert_eq!(listed(d), ["a", "x"]);
+}
+
+fn bobs_card() -> super::albums::Card {
+    super::albums::Card { id: "p2".into(), name: "Bob".into(), ..Default::default() }
+}
+
+#[test]
+fn a_picture_ticked_on_anns_page_is_not_ticked_on_bobs() {
+    let (w, mut d) = two_people();
+    tick(&mut d, &[0]); // a: both are in it
+    assert_eq!(ticked(&d), ["a"]);
+    press(&mut d, "people:back");
+    press(&mut d, "person:1");
+    nothing_ticked_on_bobs_page(&w, &mut d);
+    // The same key does bin what is ticked here.
+    tick(&mut d, &[1]);
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), ["api/files/x"]);
+}
+
+#[test]
+fn back_to_the_list_leaves_nothing_ticked() {
+    let (_, mut d) = two_people();
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "people:back");
+    assert_eq!(ticked(&d), [""; 0]);
+}
+
+#[test]
+fn going_from_anns_page_straight_to_bobs_leaves_nothing_ticked() {
+    let (w, mut d) = two_people();
+    tick(&mut d, &[0]);
+    // As the photo viewer does it: a click on Bob's face there.
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_open(&ctx, &store, bobs_card());
+    nothing_ticked_on_bobs_page(&w, &mut d);
+}
+
+#[test]
+fn a_merge_that_makes_the_page_another_person_leaves_nothing_ticked() {
+    let (w, mut d) = two_people();
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    tick(&mut d, &[0]);
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(4);
+    assert_eq!(ticked(&d), ["a"], "the same person read again keeps the ticks");
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p2".into()));
+    nothing_ticked_on_bobs_page(&w, &mut d);
+}
+
+#[test]
+fn a_merge_shown_before_its_answer_leaves_nothing_ticked() {
+    let (w, mut d) = two_people();
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    w.server.on(Method::Post, "api/photos/people/merge", json!({"merge": 7, "person": "p2", "pictures": 5}));
+    tick(&mut d, &[0]);
+    // "This is also Bob" on Ann's page: it is Bob's at once, before the server answers.
+    let ann = d.home().photos.alb.open.clone().unwrap();
+    d.home_mut().photos.join(&ctx, &store, &ann, &bobs_card());
+    nothing_ticked_on_bobs_page(&w, &mut d);
+}
+
+/// A name for Ann is still being saved, and is refused once `then` has been done.
+fn refused_after(d: &mut Driver, w: &World, then: impl FnOnce(&mut Driver)) {
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    w.server.on_fn(Method::Post, "api/photos/people/p1/name", |_| Reply::Hold);
+    d.home_mut().photos.people_send(&ctx, &store, "api/photos/people/p1/name", json!({"name": "Anna"}), Some("save that name"));
+    d.frames(2);
+    then(d);
+    assert_eq!(w.server.answer_held("api/photos/people/p1/name", |_| Reply::Json(403, json!({"error": "Not allowed."}))), 1);
+    d.frames(4);
+}
+
+#[test]
+fn a_refused_change_that_puts_ann_back_leaves_nothing_of_bob_ticked() {
+    let (w, mut d) = two_people();
+    refused_after(&mut d, &w, |d| {
+        press(d, "people:back");
+        press(d, "person:1");
+        d.home_mut().photos.alb.selected = ["a".to_string()].into(); // both are in it
+        d.home_mut().photos.alb.ppl.confirm = Some(vec![21]);
+    });
+    assert_eq!(d.home().photos.alb.open.as_ref().map(|c| c.id.as_str()), Some("p1"), "Ann's page is back");
+    assert_eq!((ticked(&d), &d.home().photos.alb.ppl.confirm), (vec![], &None));
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0]);
+}
+
+#[test]
+fn a_refused_change_that_puts_the_list_back_leaves_nothing_to_bin() {
+    let (w, mut d) = two_people();
+    press(&mut d, "people:back");
+    refused_after(&mut d, &w, |d| {
+        press(d, "person:1");
+        d.home_mut().photos.alb.selected = ["x".to_string()].into();
+    });
+    assert!(d.home().photos.alb.open.is_none(), "the list is back");
+    assert_eq!(ticked(&d), [""; 0]);
+    // Nor are the pictures of the page that went still there for Ctrl+A.
+    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.frames(2);
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0], "no picture that is not on screen");
+}
+
+#[test]
+fn ticks_stay_on_their_own_tab() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0]);
+    faces_ticked(&mut d, &[1]);
+    assert_eq!(ticked(&d), [""; 0], "the picture's tick is gone on the Faces tab");
+    press(&mut d, "tab:Photos 4");
+    assert!(d.home().photos.alb.ppl.selected.is_empty(), "and the face's on the Photos tab");
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0]);
+}
+
+/// Ann's page with two faces still to check, a picture ticked.
+fn with_faces_to_check() -> Driver {
+    let (w, mut d) = page_of("p1");
+    w.to_check.set(2);
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    d.frames(4);
+    tick(&mut d, &[0]);
+    d
+}
+
+#[test]
+fn n_to_check_leaves_no_picture_ticked() {
+    let mut d = with_faces_to_check();
+    press(&mut d, "people:to-check");
+    assert_eq!(ticked(&d), [""; 0]);
+}
+
+#[test]
+fn check_faces_in_the_menu_leaves_no_picture_ticked() {
+    let mut d = with_faces_to_check();
+    press(&mut d, "people:more");
+    press(&mut d, "people:menu-not");
+    assert_eq!(ticked(&d), [""; 0]);
+}
+
+#[test]
+fn a_big_bin_job_and_its_undo_leave_on_the_page_exactly_what_the_server_has() {
+    let ids: Vec<&'static str> = (0..23).map(|i| &*format!("k{i:02}").leak()).collect();
+    let faces = |i: usize| -> &'static [i64] { vec![100 + i as i64].leak() };
+    let (w, mut d) = page_with("p1", ids.iter().enumerate().map(|(i, id)| (*id, faces(i))).collect(), Vec::new());
+    w.refuse_one.set("k05");
+    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.frames(2);
+    press(&mut d, "photos:tile:0"); // all but the first: 22, more than BATCH_FROM
+    press(&mut d, "photos:sel:move-to-bin");
+    let sent = w.server.sent(Method::Post, "api/files/batch");
+    assert_eq!(sent.iter().map(|r| body(r)["ids"].as_array().unwrap().len()).collect::<Vec<_>>(), [22], "one job");
+    assert_eq!(binned(&w), [""; 0], "and no picture by itself");
+    d.frames(20);
+    assert_eq!(w.binned.borrow().len(), 21, "the server binned all but the refused one");
+    assert_eq!((listed(&d), counts(&d)), (vec!["k00".into(), "k05".into()], (2, 2)), "the refused one is on the page again");
+    let gone: Vec<String> = w.binned.borrow().iter().cloned().collect();
+    press(&mut d, "job-bar:undo");
+    d.frames(80);
+    let sent = w.server.sent(Method::Post, "api/files/batch");
+    let mut back: Vec<String> = body(&sent[1])["items"].as_array().unwrap().iter().map(|i| i["bin"].as_str().unwrap().to_string()).collect();
+    back.sort();
+    assert_eq!((sent.len(), back), (2, gone), "Undo puts back exactly what the server reported binned");
+    assert_eq!((listed(&d), counts(&d)), (ids.iter().map(|i| i.to_string()).collect(), (23, 23)));
+}
+
+#[test]
+fn no_such_person_while_pictures_are_listed_is_an_error_and_not_an_empty_page() {
+    let (w, mut d) = page_of("p1");
+    w.lost.set(true);
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(6);
+    assert_eq!((listed(&d), counts(&d)), (vec!["b".into(), "c".into(), "d".into()], (3, 3)));
+    assert_eq!(d.home().photos.error.as_deref(), Some("No such person or group."));
+}
+
+#[test]
+fn a_read_from_before_a_big_job_ended_never_brings_its_pictures_back() {
+    let ids: Vec<&'static str> = (0..23).map(|i| &*format!("k{i:02}").leak()).collect();
+    let (w, mut d) = page_with("p1", ids.iter().map(|id| (*id, [7].as_slice())).collect(), Vec::new());
+    let Reply::Json(_, old) = w.person() else { unreachable!() };
+    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    d.frames(2);
+    press(&mut d, "photos:tile:0");
+    w.hold.set(true);
+    press(&mut d, "photos:sel:move-to-bin");
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    let before = w.reads();
+    while w.binned.borrow().is_empty() {
+        d.frames(1);
+        assert!(d.now() < 60.0, "the job ends");
+    }
+    d.frames(2);
+    assert_eq!(w.reads(), before + 1, "the page is read again as soon as the job is done");
+    let n = Cell::new(0);
+    w.server.answer_held("api/photos/people/p1", |_| {
+        n.set(n.get() + 1);
+        if n.get() == 1 { Reply::Json(200, old.clone()) } else { w.person() }
+    });
+    d.frames(1);
+    assert_eq!(listed(&d), ["k00"]);
+}
+
+/// Ticks picture `id` at once: the messages here run out after 8 s.
+fn tick_now(d: &mut Driver, id: &str) {
+    d.home_mut().photos.alb.selected = [id.to_string()].into();
+    d.frames(1);
+}
+
+#[test]
+fn the_bins_message_and_photos_own_never_share_the_spot() {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, "api/photos/people/p1/remove", json!({"id": "p1", "faces": [15]}));
+    let up = |d: &Driver| (d.home().undo.note.is_some(), d.home().photos.pick.note.is_some());
+    tick_now(&mut d, "a");
+    press(&mut d, "photos:sel:favourite");
+    tick_now(&mut d, "b");
+    assert_eq!(up(&d), (false, true), "Photos' own is up when the bin is clicked");
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(up(&d), (true, false), "the bin's is the newest");
+    tick_now(&mut d, "c");
+    press(&mut d, "photos:sel:favourite");
+    assert_eq!(up(&d), (false, true), "now Photos' is");
+    tick_now(&mut d, "a");
+    press(&mut d, "photos:sel:move-to-bin");
+    assert_eq!(up(&d), (true, false));
+    tick_now(&mut d, "d");
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    assert_eq!(up(&d), (true, false), "the bin's is still up when the fix is sent");
+    press(&mut d, "people:remove-yes");
+    assert_eq!(up(&d), (false, false), "a fix of faces is newer");
+    assert!(painted(&d, "Took Ann out of 1 picture."));
+}
+
+#[test]
+fn with_the_question_open_delete_bins_nothing() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    assert!(on_screen(&d, "people:remove-yes"), "the question is open");
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), [""; 0], "the ticked pictures behind it stay");
+    assert_eq!((listed(&d).len(), ticked(&d)), (4, vec!["a".to_string(), "b".into()]));
+    // Without the question the same key does bin them.
+    press(&mut d, "people:remove-cancel");
+    d.frames(2);
+    d.key(egui::Key::Delete);
+    d.frames(4);
+    assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
+}
+
+#[test]
+fn a_question_about_anns_pictures_is_not_asked_on_bobs_page() {
+    let (_, mut d) = two_people();
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    let state = |d: &Driver| d.home().photos.alb.ppl.test_state();
+    let ask = |d: &mut Driver| {
+        tick(d, &[0]);
+        press(d, "photos:sel:more");
+        press(d, "people:photos-not");
+        d.home_mut().photos.alb.ppl.fix.anchor = Some(1);
+        assert_eq!(state(d)["fix"]["dialog_photos"], json!(["a"]));
+    };
+    let gone = |d: &Driver, how: &str| {
+        let s = state(d);
+        assert_eq!((&s["fix"]["dialog_photos"], &s["fix"]["anchor"], &s["confirm"]), (&Value::Null, &Value::Null, &Value::Null), "{how}");
+    };
+    ask(&mut d);
+    d.home_mut().photos.alb.ppl.confirm = Some(vec![11]);
+    d.home_mut().photos.people_open(&ctx, &store, bobs_card());
+    gone(&d, "opened");
+    d.frames(4);
+    assert!(!on_screen(&d, "people:remove-yes"));
+    ask(&mut d);
+    d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
+    gone(&d, "merged");
+}
+
+#[test]
+fn an_answer_about_ann_that_comes_late_says_nothing_on_bobs_page() {
+    let (w, mut d) = two_people();
+    w.hold.set(true);
+    tick(&mut d, &[1]);
+    press(&mut d, "photos:sel:move-to-bin");
+    d.frames(2);
+    w.hold.set(false);
+    press(&mut d, "people:back");
+    press(&mut d, "person:1");
+    d.frames(4);
+    assert_eq!(listed(&d), ["a", "x"], "Bob's page is open");
+    let held = w.server.answer_held("api/photos/people/p1", |_| Reply::Json(404, json!({"error": "No such person or group."})));
+    assert!(held >= 1, "the read of Ann's page is still out");
+    d.frames(4);
+    assert_eq!((d.home().photos.error.as_deref(), listed(&d), counts(&d)), (None, vec!["a".into(), "x".into()], (2, 2)));
+}
+
+#[test]
+fn a_name_being_typed_and_a_tick_stay_while_the_page_is_read_again() {
+    let (w, mut d) = page_of("p1");
+    tick(&mut d, &[0]);
+    press(&mut d, "photos:sel:move-to-bin");
+    press(&mut d, "message-bar:action");
+    tick(&mut d, &[1]);
+    let picked = ticked(&d);
+    press(&mut d, "people:title");
+    d.key(egui::Key::End);
+    d.type_text("ie");
+    let (typed, reads) = (d.home().photos.alb.ppl.text.clone(), w.reads());
+    assert!(typed.ends_with("ie"), "{typed}");
+    d.frames(60);
+    assert!(w.reads() > reads, "the page was read again meanwhile");
+    assert_eq!((d.home().photos.alb.ppl.text.clone(), ticked(&d)), (typed, picked));
+}
+
+#[test]
+fn escape_answers_the_question_and_leaves_the_ticks() {
+    let (_, mut d) = page_of("p1");
+    tick(&mut d, &[0, 1]);
+    press(&mut d, "photos:sel:more");
+    press(&mut d, "people:photos-not");
+    d.key(egui::Key::Escape);
+    d.frames(2);
+    assert!(!on_screen(&d, "people:remove-yes"));
+    assert_eq!(ticked(&d), ["a", "b"], "one Esc, one thing");
+}
+
+#[test]
+fn delete_and_a_way_off_the_page_in_one_frame_bin_nothing_of_the_next_page() {
+    let (w, mut d) = two_people();
+    tick(&mut d, &[0]);
+    let back = house::targets(&d.h.ctx)["people:back"].clone();
+    let at = egui::pos2(back[0].as_f64().unwrap() as f32, back[1].as_f64().unwrap() as f32);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    d.h.event(egui::Event::PointerMoved(at));
+    d.h.event(button(true));
+    d.h.step();
+    d.h.event(button(false));
+    d.h.key_press(egui::Key::Delete);
+    d.frames(1);
+    press(&mut d, "person:1");
+    d.frames(4);
+    assert!(binned(&w).iter().all(|u| u == "api/files/a"), "at most the picture ticked on Ann's page: {:?}", binned(&w));
+    assert_eq!(ticked(&d), [""; 0]);
+}

@@ -229,6 +229,8 @@ impl Home {
             (BatchAsk::Started, Err(e)) => {
                 self.batch.job = None;
                 self.error = Some(e);
+                // Nothing was binned: a person's page shows its pictures again.
+                self.photos.person_files_changed(ctx, &self.store, false);
             }
             (BatchAsk::Status, Ok(v)) => {
                 if let Some(j) = self.batch.job.as_mut().filter(|j| v["job"].as_str() == Some(j.id.as_str())) {
@@ -290,7 +292,9 @@ impl Home {
                 self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
                 // The job is done on the server: the months are asked again in full (see `Months::gone`).
                 self.photos.months.fresh = true;
-                self.photos.list(ctx, &self.store, &f);
+                if !self.photos.person_files_changed(ctx, &self.store, true) {
+                    self.photos.list(ctx, &self.store, &f);
+                }
             }
         }
         let Some(job) = self.batch.job.as_mut() else { return };
