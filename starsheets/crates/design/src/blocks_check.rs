@@ -425,7 +425,7 @@ const OWN_SHORTCUTS: [&str; 1] = ["starsheets/app/src/home/photo_edit/mod.rs"];
 fn writes_shortcuts_itself(src: &str) -> bool {
     // Written out, as `menus` isn't there without egui; `menus_tests` holds the two together.
     let title = "\"Keyboard shortcuts\"";
-    src.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(title) && !l.contains(&format!("Cmd({title}")))
+    working_code(src).into_iter().any(|l| l.contains(title) && !l.contains(&format!("Cmd({title}")))
 }
 
 #[test]
@@ -433,6 +433,7 @@ fn one_keyboard_shortcuts_window() {
     assert!(writes_shortcuts_itself("    house::dialog(ctx, \"mine\", 592.0, \"Keyboard shortcuts\", None, |ui| {"));
     assert!(!writes_shortcuts_itself("/// \"Keyboard shortcuts\"\nc(\"help.shortcuts\", \"Help › Keyboard shortcuts\", \"Ctrl+/\"),"));
     assert!(!writes_shortcuts_itself("Cmd(\"Keyboard shortcuts\", \"x.shortcuts\", NO, \"Ctrl+/\"),"));
+    assert!(!writes_shortcuts_itself("fn a() {}\n#[cfg(test)]\nmod tests {\n    has(\"Keyboard shortcuts\");\n}\n"), "a file's own tests");
     let root = repo_root();
     let mut files = Vec::new();
     for dir in APP_DIRS {
