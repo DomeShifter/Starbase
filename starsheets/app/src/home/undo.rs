@@ -597,7 +597,7 @@ impl Home {
             until: note.until,
         });
         let room = above.map(|top| ctx.content_rect().with_max_y(top));
-        let out = starbase_design::ui::message_bar_at(ctx, crate::theme::look(), &mut msg, room);
+        let out = starbase_design::ui::message_bar::message_bar_at(ctx, crate::theme::look(), &mut msg, room);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
             let which = note.serial;
