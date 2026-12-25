@@ -283,3 +283,54 @@ async fn s632_a_dictionary_that_cannot_be_deleted_keeps_the_name_taken() {
         assert_eq!(d.ask("POST", "/api/users", &new).await.status, 200, "{stuck}: free once it is gone");
     }
 }
+
+/// Two people from before whose usernames begin like a damaged dictionary of ann's: removing ann
+/// takes none of their files, and they keep working. No new account gets such a name.
+#[tokio::test]
+async fn s632_removing_an_account_leaves_a_neighbour_with_an_odd_name_alone() {
+    let (d, _) = with_ann().await;
+    let s = &d.app.store;
+    let odd = ["ann.words.json.damaged-x", "ann.words.json.damaged-2026-12"];
+    let users = s.meta().join("users.json");
+    let mut all = s.load_json(&users);
+    for u in odd {
+        all["users"].as_array_mut().unwrap().push(json!({"username": u, "name": "Odd", "hash": "h", "id": u}));
+    }
+    s.save_json(&users, &Value::Object(all)).unwrap();
+    for u in odd {
+        words::add(s, u, "mine").unwrap();
+        let them = crate::auth::users(s).into_iter().find(|x| x.username == u).unwrap();
+        crate::spaces::set_star(s, &them, "f:x", true).unwrap();
+    }
+    let people = s.meta().join("people");
+    let theirs = || {
+        let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(&people)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| odd.iter().any(|u| e.file_name().to_string_lossy().starts_with(u)))
+            .map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap()))
+            .collect();
+        all.sort();
+        all
+    };
+    let before = theirs();
+    assert_eq!(before.len(), 4, "control: a dictionary and settings each");
+    let got = d.ask("DELETE", "/api/users?username=ann", &Value::Null).await;
+    assert_eq!(got.status, 200, "{:?}", got.json);
+    assert_eq!(theirs(), before, "removing ann took somebody else's files");
+    assert!(crate::kept_by_name::no_left_overs(s, "ann").is_ok(), "theirs are not ann's left-overs");
+    for u in odd {
+        assert_eq!(words::add(s, u, "more").unwrap(), ["mine", "more"]);
+    }
+}
+
+#[tokio::test]
+async fn s632_no_new_username_looks_like_a_dictionary_file() {
+    let d = Desk::new().await;
+    for name in ["ann.words.json.damaged-x", "ann.words.json", "Bo.Words.json.damaged-2026-12-25"] {
+        let got = d.ask("POST", "/api/users", &json!({"username": name, "name": "Odd", "password": "oddpassword"})).await;
+        assert!(got.status != 200 && got.json["error"].as_str().unwrap().contains(".words.json"), "{name}: {} {:?}", got.status, got.json);
+    }
+    let got = d.ask("POST", "/api/users", &json!({"username": "ann.wordsmith", "name": "Ann", "password": "annpassword"})).await;
+    assert_eq!(got.status, 200, "{:?}", got.json);
+}
