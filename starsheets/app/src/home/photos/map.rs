@@ -585,7 +585,7 @@ impl PhotoMode {
         let stacks = cluster(&self.map.pts, w, CLUSTER);
         let middles: Vec<[f32; 2]> = stacks.iter().map(|(at, _)| [at[0] / w, at[1] / w]).collect();
         self.draw_map(&ctx, store, &painter, view, &middles, THUMB / 2.0);
-        self.draw_stacks(ui, &ctx, store, view, strip_h, &resp, &stacks);
+        self.draw_stacks(ui, store, view, strip_h, &resp, &stacks);
         self.map.fine.credit_ui(ui, pos2(view.min.x + 6.0, view.max.y - strip_h - 6.0), view);
         if let Some((_, credit)) = &self.map.tiles
             && self.map.zoom >= TILES_FROM
@@ -796,17 +796,8 @@ impl PhotoMode {
         }
     }
 
-    fn draw_stacks(
-        &mut self,
-        ui: &Ui,
-        ctx: &egui::Context,
-        store: &Backend,
-        view: Rect,
-        strip_h: f32,
-        resp: &egui::Response,
-        stacks: &[([f32; 2], Vec<usize>)],
-    ) {
-        let w = self.map.world_px();
+    fn draw_stacks(&mut self, ui: &Ui, store: &Backend, view: Rect, strip_h: f32, resp: &egui::Response, stacks: &[([f32; 2], Vec<usize>)]) {
+        let (ctx, w) = (&ui.ctx().clone(), self.map.world_px());
         let painter = ui.painter_at(Rect::from_min_max(view.min, pos2(view.max.x, view.max.y - strip_h)));
         self.map.drawn.clear();
         let mut clicked = None;

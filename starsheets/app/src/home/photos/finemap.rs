@@ -554,7 +554,7 @@ impl FineMap {
         if !shown.is_positive() {
             return;
         }
-        let resp = ui.interact(shown, ui.id().with("map_credit"), egui::Sense::click());
+        let resp = ui.interact(shown, ui.scope_id().with("map_credit"), egui::Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, format!("{} (opens in a new tab)", info.credit)));
         painter.rect_filled(r, 4, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
         let text = Rect::from_min_size(r.min + vec2(4.0, 2.0), galley.size());
