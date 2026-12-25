@@ -74,7 +74,7 @@ pub(crate) fn steps(h: &mut Harness<'static, Win>, n: usize) {
 }
 
 /// Clicks the control named `label` exactly.
-fn click(h: &mut Harness<'static, Win>, label: &str) {
+pub(crate) fn click(h: &mut Harness<'static, Win>, label: &str) {
     h.get(By::new().label(label)).click();
     steps(h, 3);
 }
@@ -2703,7 +2703,7 @@ fn red(word: &str) -> bool {
 }
 
 /// Clicks where the test target `name` was drawn (a text field has no label of its own).
-fn click_target(h: &mut Harness<'static, Win>, name: &str) {
+pub(crate) fn click_target(h: &mut Harness<'static, Win>, name: &str) {
     let at = crate::shell::targets(&h.ctx)[name].clone();
     let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
     h.hover_at(at);

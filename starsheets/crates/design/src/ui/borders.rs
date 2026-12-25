@@ -437,3 +437,7 @@ pub fn colour_grid(ui: &mut Ui, look: &Look, rows: &[&[([u8; 3], &str)]], chosen
 fn colour_dot(p: &Painter, look: &Look, at: Pos2, d: f32, colour: Color32) {
     p.circle(at, d / 2.0, colour, Stroke::new(1.0, look.edge));
 }
+
+#[cfg(test)]
+#[path = "borders_tests.rs"]
+mod borders_tests;

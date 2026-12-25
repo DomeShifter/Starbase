@@ -1,0 +1,14 @@
+### Added
+- Docs: Format > Borders and shading is a new window in the look of the rest of Starbase. Its preview shows your own words as they will be, so you see the result before you save it.
+- Docs: Format > Page border puts a border round the pages of the whole document, or of one section.
+
+### Fixed
+- Docs: the same text has one border and one background. A new one replaces the old, however you selected the text; before, boxes lay inside each other and could not be taken off.
+- Docs: a box on several paragraphs is one box round all of them. With the cursor in it you change the whole box, or only this paragraph.
+- Docs: what you don't change stays as it was, also in Word files with different lines on each side.
+- Docs: a frame that comes from a paragraph's style can be taken off, and stays off after saving.
+- Docs: a horizontal line under a paragraph with a box no longer takes the box away.
+- Docs: a page border set from a header or a text box goes to the section you are in.
+
+Can now: put a border or a background on words, paragraphs and pages, see it first, and take all of it off with Remove all.
+Area: docs

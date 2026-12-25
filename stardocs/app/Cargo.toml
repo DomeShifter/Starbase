@@ -26,6 +26,7 @@ starbase-cmdsearch = { path = "../../starsheets/crates/cmdsearch" }
 starbase-clipboard = { path = "../../starsheets/crates/clipboard" }
 starbase-templates = { path = "../../starsheets/crates/templates" }
 log = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 wordcraft-doc = { workspace = true }
 wordcraft-fonts = { workspace = true }
