@@ -68,14 +68,15 @@ pub fn shown(keys: &str) -> &str {
     if OUT.iter().any(|(m, k, _)| *m == mods && k.name() == key) { "" } else { keys }
 }
 
-/// Takes the keys of [`OUT`] out of `events`. `now` is what is held at the end of the frame: a browser
+/// Takes the keys of [`OUT`] out of `events`. `now` is what is held at the end of the frame. A browser
 /// can hand Ctrl+Alt+V over as a paste too, which the engine reads as Paste Special, so that goes as
 /// well. True when Alt+F2 was pressed (not held down): File › Make a copy.
 pub fn take(events: &mut Vec<Event>, now: Modifiers) -> bool {
     let mut copy = false;
-    let special = held(now) == CTRL | ALT;
+    let mut special = held(now) == CTRL | ALT;
     events.retain(|e| match e {
         Event::Key { key, pressed, repeat, modifiers, .. } if is_out(*key, *modifiers) => {
+            special |= *key == Key::V && *pressed;
             copy |= *key == Key::F2 && *pressed && !*repeat;
             false
         }

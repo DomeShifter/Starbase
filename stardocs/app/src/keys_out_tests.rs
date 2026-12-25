@@ -93,10 +93,10 @@ fn a_letter_typed_with_alt_gr_is_typed() {
     type_text(&mut h, "a");
     // Alt Gr is Ctrl+Alt in Windows browsers: Polish Alt Gr+S, N and O.
     for (key, letter) in [(Key::S, "ś"), (Key::N, "ń"), (Key::O, "ó")] {
-        h.input_mut().modifiers = mods(3);
+        h.input_mut().events.push(Event::ModifiersChanged(mods(3)));
         h.input_mut().events.extend([press(key, mods(3), true), Event::Text(letter.into()), press(key, mods(3), false)]);
         steps(&mut h, 2);
-        h.input_mut().modifiers = Modifiers::NONE;
+        h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
         steps(&mut h, 1);
     }
     assert_eq!(body_text(&mut h).trim(), "aśńó");
@@ -106,17 +106,21 @@ fn a_letter_typed_with_alt_gr_is_typed() {
 fn ctrl_alt_v_that_arrives_as_a_paste_does_nothing_and_a_paste_pastes() {
     let mut h = window(1400.0);
     type_text(&mut h, "one ");
-    h.input_mut().modifiers = mods(3);
+    h.input_mut().events.push(Event::ModifiersChanged(mods(3)));
     h.input_mut().events.extend([press(Key::V, mods(3), true), Event::Paste("two".into()), press(Key::V, mods(3), false)]);
     steps(&mut h, 2);
     assert!(h.state().app.dialog.is_none(), "no Paste Special");
     assert_eq!(body_text(&mut h).trim(), "one");
-    h.input_mut().modifiers = mods(1);
+    h.input_mut().events.push(Event::ModifiersChanged(mods(1)));
     h.input_mut().events.extend([press(Key::V, mods(1), true), Event::Paste("two".into()), press(Key::V, mods(1), false)]);
     steps(&mut h, 2);
-    h.input_mut().modifiers = Modifiers::NONE;
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     steps(&mut h, 1);
     assert_eq!(body_text(&mut h).trim(), "one two", "control: Ctrl+V");
+    // Pressed and let go within one frame.
+    let mut quick = vec![press(Key::V, mods(3), true), Event::Paste("two".into()), Event::ModifiersChanged(Modifiers::NONE)];
+    take(&mut quick, Modifiers::NONE);
+    assert_eq!(quick, [Event::ModifiersChanged(Modifiers::NONE)]);
 }
 
 #[test]
