@@ -602,7 +602,13 @@ impl Draw<'_> {
         };
         let icons = [self.icons.up.clone(), self.icons.down.clone()];
         let look = self.look;
-        let out = ui.push_id("count", |ui| ui.horizontal(|ui| find_step_row(ui, look, style, text, can_step, icons, MISTAKE_TIPS)).inner).inner;
+        let count = |ui: &mut Ui| {
+            // The app's own spacing would make the arrows wider than the room kept for them, and the panel with them.
+            let s = ui.spacing_mut();
+            (s.button_padding, s.item_spacing.x, s.interact_size.y) = (egui::Vec2::ZERO, space::XS, size::ROW_HEIGHT);
+            ui.horizontal(|ui| find_step_row(ui, look, style, text, can_step, icons, MISTAKE_TIPS)).inner
+        };
+        let out = ui.push_id("count", count).inner;
         // Each click on an arrow is a step of its own: it changes nothing, and going on fast is what they are for.
         for (stop, r, by) in [(ProofStop::Previous, out.prev, -1), (ProofStop::Next, out.next, 1)] {
             let pressed = r.enabled() && self.st.asked == Some(Asked::Press(stop));
@@ -783,7 +789,9 @@ fn row_style(ui: &mut Ui, look: &Look) {
     let width = ui.available_width();
     menu_style(ui, look, width);
     let st = ui.style_mut();
-    st.spacing.button_padding.x = space::M;
+    // An icon and its padding are one row high, and the label stands as far from it as in the menus.
+    st.spacing.button_padding = vec2(space::M, (MENU_ROW_HEIGHT - ICON_SIZE) / 2.0);
+    st.spacing.icon_spacing = 14.0;
     let w = &mut st.visuals.widgets;
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         state.corner_radius = CornerRadius::same(radius::FIELD);

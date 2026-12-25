@@ -765,10 +765,11 @@ fn keep_app_shortcuts() -> Result<(), String> {
 /// Ctrl+K search box, …). Ctrl+C/V/X stay the browser's: the clipboard events need them, and
 /// Ctrl+Shift+J (browser tools) and Ctrl+N/T/W (which a page can't keep) aren't listed. Letters
 /// are matched by the character typed, digits and brackets by the key's place (`code`), since
-/// Shift changes the character (Ctrl+Shift+7 types "&" on a US keyboard).
+/// Shift changes the character (Ctrl+Shift+7 types "&" on a US keyboard). Plain F7 (Spelling and
+/// grammar) is the browsers' caret browsing: its question box took the next key or click.
 fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> bool {
     if !command {
-        return false;
+        return key == "F7" && !alt && !shift;
     }
     let key = key.to_ascii_lowercase();
     match (alt, shift) {

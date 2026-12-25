@@ -15,6 +15,7 @@ struct App {
     rects: Vec<(ProofStop, Rect)>,
     size: egui::Vec2,
     page: bool,
+    icons: ProofIcons,
 }
 
 fn finding(key: u64, words: &str, suggestions: &[&str]) -> ProofView {
@@ -39,7 +40,7 @@ fn app(view: ProofView) -> Harness<'static, App> {
 }
 
 fn sized(view: ProofView, size: egui::Vec2) -> Harness<'static, App> {
-    let st = App { view, st: ProofState::default(), open: true, acts: vec![], through: vec![], rects: vec![], size, page: false };
+    let st = App { view, st: ProofState::default(), open: true, acts: vec![], through: vec![], rects: vec![], size, page: false, icons: ProofIcons::default() };
     let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(size).build_ui_state(
         |ui, a: &mut App| {
             let ctx = ui.ctx().clone();
@@ -50,7 +51,7 @@ fn sized(view: ProofView, size: egui::Vec2) -> Harness<'static, App> {
                 page.request_focus();
             }
             let area = Rect::from_min_size(egui::Pos2::ZERO, a.size);
-            let out = proof_panel(&ctx, &Look::LIGHT, area, &mut a.open, &mut a.st, &a.view, ProofIcons::default());
+            let out = proof_panel(&ctx, &Look::LIGHT, area, &mut a.open, &mut a.st, &a.view, a.icons.clone());
             a.acts.extend(out.act);
             a.rects = out.stops;
         },
@@ -364,6 +365,30 @@ fn a_low_window_keeps_the_rows_in_sight() {
     press(&mut h, Key::Tab);
     let field = at(&h, ProofStop::Field);
     assert!(field.y < at(&h, ProofStop::Ignore).y, "the field with the keyboard is scrolled into sight: {field:?}");
+}
+
+/// Docs has wider buttons than egui: nothing in the panel may be cut off at its right edge because of it.
+#[test]
+fn with_docs_spacing_nothing_is_wider_than_the_panel() {
+    for (high, many) in [(900.0, 3), (420.0, 8)] {
+        let words = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let mut h = sized(finding(1, "nv", &words[..many]), vec2(1200.0, high));
+        let icon = Some(egui::Image::from_texture((egui::TextureId::default(), vec2(24.0, 24.0))));
+        h.state_mut().icons = ProofIcons { up: icon.clone(), down: icon.clone(), ignore: icon.clone(), add: icon, check: None };
+        h.ctx.all_styles_mut(|s| {
+            s.spacing.button_padding = vec2(12.0, 6.0);
+            s.spacing.item_spacing = vec2(10.0, 6.0);
+            s.spacing.icon_spacing = 4.0;
+        });
+        h.run();
+        let edge = 1200.0 - space::L;
+        for (s, r) in h.state().rects.iter().filter(|(s, _)| *s != ProofStop::Close) {
+            assert!(r.right() <= edge + 0.5, "{s:?} ends at {} of {edge}, {high} high", r.right());
+        }
+        let rect = |s| h.state().rects.iter().find(|(x, _)| *x == s).unwrap().1;
+        assert_eq!(rect(ProofStop::Add).top() - rect(ProofStop::Ignore).top(), 2.0 * MENU_ROW_HEIGHT);
+        assert_eq!(rect(ProofStop::Next).size(), vec2(size::ROW_HEIGHT, size::ROW_HEIGHT));
+    }
 }
 
 #[test]
