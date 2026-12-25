@@ -921,3 +921,87 @@ fn the_waiting_list_leaves_out_a_part_another_tab_is_sending() {
     assert_eq!(list("t2"), 1);
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 535: an upload in pieces lands where a file was removed outside Starbase: it gets an id of its own,
+/// with or without hard links, and after a stop on the way.
+#[test]
+fn an_upload_takes_no_id_of_an_earlier_file() {
+    let bytes = data(3_000);
+    for links in [true, false] {
+        for step in ["", "claimed", "placed", "journal"] {
+            let (dir, store) = store();
+            store.save_index(&[("earlier".to_string(), "ann/Up/f.bin".to_string())].into()).unwrap();
+            NO_HARD_LINKS.with(|c| c.set(!links));
+            let (id, _) = started(&store, "ann", "f.bin", bytes.len(), "k");
+            crash(step);
+            let mut r = put(&store, "ann", &id, 0, &bytes);
+            crash("");
+            if !step.is_empty() {
+                assert!(r.is_err(), "control: links {links}, {step}");
+                snap::forget(&store.index_path());
+                r = put(&store, "ann", &id, 0, &bytes);
+            }
+            NO_HARD_LINKS.with(|c| c.set(false));
+            assert_eq!(code(&r), 201, "links {links}, {step}");
+            let own = json(r)["id"].as_str().unwrap().to_string();
+            assert_ne!(own, "earlier", "links {links}, {step}");
+            assert_eq!(ids_after_restart(&store), [(own, "ann/Up/f.bin".to_string())].into(), "links {links}, {step}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Card 535: the file is there again just before the upload takes its name: it keeps its id, the upload gets
+/// the next name. And when the last step fails, the ids left there are given back.
+#[test]
+fn an_upload_that_does_not_take_the_name_gives_the_ids_back() {
+    let bytes = data(3_000);
+    let earlier = || -> Index { [("earlier".to_string(), "ann/Up/f.bin".to_string())].into() };
+    let (dir, store) = store();
+    store.save_index(&earlier()).unwrap();
+    let (id, _) = started(&store, "ann", "f.bin", bytes.len(), "k");
+    let there = store.full("ann/Up/f.bin");
+    super::tests::next_meanwhile(move || fs::write(there, b"back").unwrap());
+    let v = json(put(&store, "ann", &id, 0, &bytes));
+    assert_eq!(v["name"], "f (2).bin", "{v}");
+    let ids = ids_after_restart(&store);
+    assert_eq!((ids.len(), ids["earlier"].as_str()), (2, "ann/Up/f.bin"));
+    let _ = fs::remove_dir_all(dir);
+    // Without hard links: the part goes away before the rename.
+    let (dir, store) = fresh();
+    store.save_index(&earlier()).unwrap();
+    NO_HARD_LINKS.with(|c| c.set(true));
+    let (id, _) = started(&store, "ann", "f.bin", bytes.len(), "k");
+    let part = store.full("ann/Up").join(format!(".{id}.part.tmp"));
+    super::tests::next_meanwhile(move || super::tests::next_meanwhile(move || fs::remove_file(part).unwrap()));
+    let r = put(&store, "ann", &id, 0, &bytes);
+    NO_HARD_LINKS.with(|c| c.set(false));
+    assert!(code(&r) >= 400, "{}", code(&r));
+    assert_eq!(ids_after_restart(&store), earlier());
+    assert!(visible(&store).is_empty(), "no empty file stays behind");
+    let _ = fs::remove_dir_all(dir);
+    // The disk did link or rename it, but says it failed.
+    for links in [true, false] {
+        let (dir, store) = fresh();
+        store.save_index(&earlier()).unwrap();
+        NO_HARD_LINKS.with(|c| c.set(!links));
+        let (id, _) = started(&store, "ann", "f.bin", bytes.len(), "k");
+        let (part, there) = (store.full("ann/Up").join(format!(".{id}.part.tmp")), store.full("ann/Up/f.bin"));
+        if links {
+            super::tests::next_meanwhile(move || fs::hard_link(part, there).unwrap());
+        } else {
+            super::tests::next_meanwhile(move || super::tests::next_meanwhile(move || fs::rename(part, there).unwrap()));
+        }
+        let mut r = put(&store, "ann", &id, 0, &bytes);
+        if !links {
+            assert!(code(&r) >= 400, "control: the disk said no: {}", code(&r));
+            r = put(&store, "ann", &id, 0, &bytes);
+        }
+        NO_HARD_LINKS.with(|c| c.set(false));
+        assert_eq!(code(&r), 201, "links {links}");
+        assert_eq!(visible(&store), ["f.bin"], "links {links}");
+        let ids = ids_after_restart(&store);
+        assert!(ids.len() == 1 && !ids.contains_key("earlier"), "links {links}: {ids:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
