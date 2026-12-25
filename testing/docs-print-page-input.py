@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Card 540, real input: Docs' File > Print is a page of its own, and nothing opens another of the engine's File pages.
+Kit form, one browser and one theme per run (SBK_BASE / SBK_BROWSER / SBK_LIGHT). On a build from before the card the
+"no other page" and "keys" cases fail: that is the proof that the script sees them.
+The Print page is the engine's canvas and has no named targets, so its few fixed controls are clicked by place."""
+import os, sys, time
+
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session  # noqa: E402
+
+BACK = (60, 36)
+
+
+def main():
+    base = os.environ.get("SBK_BASE")
+    br = os.environ.get("SBK_BROWSER", "chromium")
+    theme = "light" if os.environ.get("SBK_LIGHT") else "dark"
+    testn = int(sys.argv[sys.argv.index("--testn") + 1]) if "--testn" in sys.argv and not base else None
+    res, tag = {}, f"{br}-{theme}"
+    with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
+        s.sign_in(); s.open("docs"); time.sleep(3)
+        s.hook("text.insert", text="Print me"); s.hook("design.pageColor", color="FFE08A"); time.sleep(1)
+        page = lambda: s.snapshot("filePage")  # noqa: E731
+        shown = lambda secs=8: s.wait_for(lambda: page() == "print", secs=secs)  # noqa: E731
+        closed = lambda secs=8: s.wait_for(lambda: page() is None, secs=secs)  # noqa: E731
+
+        s.key("ctrl+p", settle=1.5)
+        res["ctrl+p opens Print"] = bool(shown())
+        time.sleep(1.5); s.shot(f"{tag}-print")
+        s.click_xy(*BACK, name="Back"); res["Back closes Print"] = bool(closed())
+        s.key("ctrl+p", settle=1.5); shown()
+        s.key("Escape", settle=1.0); res["Esc closes Print"] = bool(closed())
+        s.pg.keyboard.type("Z"); time.sleep(1)
+        res["typing goes on in the document"] = "Z" in (s.snapshot("text") or "")
+
+        for k in ("alt+f", "F12", "alt+F2"):
+            s.key(k, settle=1.2); res[f"{k} opens no File page"] = page() is None
+            s.key("Escape", settle=0.6)
+        for p in ("home", "open", "info", "recover", "options"):
+            s.hook("ui.backstage", value=True, page=p); time.sleep(0.8)
+            res[f"{p} does not open"] = page() is None
+            if page() is not None: s.shot(f"{tag}-{p}"); s.hook("ui.backstage", value=False); time.sleep(0.5)
+
+        s.key("ctrl+p", settle=1.5); shown()
+        s.key("Enter", settle=2.0)
+        s.wait_for(lambda: s.pg.evaluate("[...document.querySelectorAll('iframe')].some(f => f.src.startsWith('blob:'))"), secs=15)
+        head = s.pg.evaluate("""async () => { const f = [...document.querySelectorAll('iframe')].find(f => f.src.startsWith('blob:'));
+            if (!f) return ''; const b = new Uint8Array(await (await fetch(f.src)).arrayBuffer());
+            return String.fromCharCode(...b.slice(0, 4)) + ' ' + b.length }""")
+        res["Print hands the browser a PDF"] = head.startswith("%PDF")
+    ok = bool(res) and all(res.values())
+    print(f"{'PASS' if ok else 'FAIL'} [{tag}] {res}", flush=True)
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

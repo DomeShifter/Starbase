@@ -1516,6 +1516,7 @@ impl Shell {
                 "previewing": link.is_some_and(Link::previewing),
             },
         });
+        state["filePage"] = json!(app.ui.backstage.then(|| app.ui.backstage_page.clone()));
         state["find"] = find;
         // Card 418: "live" (the file), "older", "returning" or "not opened".
         state["page"] = json!(link.map(Link::page_word));
