@@ -13,7 +13,7 @@ fn groups() -> Vec<ShortcutGroup> {
         g("Common", &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Copy", "Ctrl+C"), ("Zoom in", "Ctrl++")]),
         g("Rows and columns", &[("Select row", "Shift+Space"), ("Insert row above", "Ctrl+Alt+=")]),
         g("Format", &[("Bold", "Ctrl+B"), ("Version history \u{203a} See the whole version history of this file", "Ctrl+Alt+Shift+H")]),
-        g("Move around", &[("Next sheet", "Alt+Down")]),
+        g("Move around", &[("Bring to front", "Ctrl+Shift+↑")]),
     ]
 }
 
@@ -38,7 +38,8 @@ fn harness((w, h): (f32, f32), look: &'static Look) -> Win {
                 egui::Modal::new(Id::unique("another window")).show(&ctx, |ui| ui.label("Share"));
             }
             st.seen += ctx.input(|i| i.events.iter().filter(|e| is_typing(e)).count());
-            ui.add(egui::TextEdit::singleline(&mut st.text).id(page_box()));
+            let name = ui.label("Page").id;
+            ui.add(egui::TextEdit::singleline(&mut st.text).id(page_box())).labelled_by(name);
         },
         Page::default(),
     );

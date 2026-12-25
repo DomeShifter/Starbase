@@ -360,12 +360,26 @@ fn group_ui(ui: &mut Ui, look: &Look, g: &ShortcutGroup) {
     ui.add_space(space::M);
 }
 
+/// Where an arrow key points. It is painted: the window's font has no arrows.
+fn arrow(key: &str) -> Option<egui::Vec2> {
+    Some(match key {
+        "←" => vec2(-1.0, 0.0),
+        "→" => vec2(1.0, 0.0),
+        "↑" => vec2(0.0, -1.0),
+        "↓" => vec2(0.0, 1.0),
+        _ => return None,
+    })
+}
+
 /// The keycaps' widths and the room left for the name, for a row `width` wide.
 fn cap_widths(ui: &Ui, keys: &[String], width: f32) -> (Vec<f32>, f32) {
     let font = crate::header::font(ui.ctx(), text::BODY);
     let caps: Vec<f32> = keys
         .iter()
-        .map(|k| (ui.painter().layout_no_wrap(k.clone(), font.clone(), egui::Color32::PLACEHOLDER).size().x + space::L).max(CAP_H))
+        .map(|k| match arrow(k) {
+            Some(_) => CAP_H,
+            None => (ui.painter().layout_no_wrap(k.clone(), font.clone(), egui::Color32::PLACEHOLDER).size().x + space::L).max(CAP_H),
+        })
         .collect();
     let taken: f32 = caps.iter().map(|w| w + space::XS).sum();
     (caps, (width - taken - space::S).max(CAP_H))
@@ -384,7 +398,12 @@ fn row_ui(ui: &mut Ui, look: &Look, r: &Shortcut) {
     for (k, w) in r.keys.iter().zip(caps).rev() {
         let cap = egui::Rect::from_min_size(egui::pos2(x - w, rect.center().y - CAP_H / 2.0), vec2(w, CAP_H));
         p.rect(cap, CornerRadius::same(6), look.hover, Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
-        p.text(cap.center(), Align2::CENTER_CENTER, k, font.clone(), look.text);
+        match arrow(k) {
+            Some(to) => p.arrow(cap.center() - to * 6.0, to * 12.0, Stroke::new(1.5, look.text)),
+            None => {
+                p.text(cap.center(), Align2::CENTER_CENTER, k, font.clone(), look.text);
+            }
+        }
         x -= w + space::XS;
     }
     p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, look.edge.gamma_multiply(0.6)));
