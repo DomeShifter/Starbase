@@ -207,3 +207,29 @@ async fn a_docs_save_cannot_use_the_upload_a_new_version_exception() {
         assert_eq!(send(&app, ip, "GET", &url, "", &[], vec![]).await.bytes, newer, "{name}: the new version landed");
     }
 }
+
+/// Card 540: a Word file never takes OpenDocument content, whoever sends it; an .odt does.
+#[tokio::test]
+async fn opendocument_content_never_goes_into_a_word_file() {
+    let app = crate::tests::app(false);
+    let ip = "10.9.8.7";
+    let mut odt = b"PK\x03\x04".to_vec();
+    odt.resize(26, 0);
+    odt.extend_from_slice(b"\x08\0\0\0mimetypeapplication/vnd.oasis.opendocument.text");
+    for (name, taken) in [("A.docx", false), ("B.DOCM", false), ("C.dotx", false), ("D.dotm", false), ("E.odt", true)] {
+        let up = send(&app, ip, "POST", &format!("/api/files?name={name}&as_is=1"), "", &[], DOCX.to_vec()).await;
+        let url = format!("/api/files/{}", up.json["id"].as_str().unwrap());
+        let versions = send(&app, ip, "GET", &format!("{url}/versions"), "", &[], vec![]).await.json;
+        for mode in ["version", "*"] {
+            let now = send(&app, ip, "GET", &url, "", &[], vec![]).await;
+            let seen = if mode == "*" { "*".to_string() } else { now.headers["etag"].to_str().unwrap().trim_matches('"').to_string() };
+            let r = send(&app, ip, "PUT", &url, "", &[("if-match", seen.as_str())], odt.clone()).await;
+            let after = send(&app, ip, "GET", &url, "", &[], vec![]).await.bytes;
+            assert_eq!(r.status, if taken { 200 } else { 422 }, "{name} {mode}: {:?}", r.json);
+            assert!(after == if taken { odt.clone() } else { DOCX.to_vec() }, "{name} {mode}: its bytes");
+        }
+        if !taken {
+            assert_eq!(send(&app, ip, "GET", &format!("{url}/versions"), "", &[], vec![]).await.json, versions, "{name}: no version kept");
+        }
+    }
+}
