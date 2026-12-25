@@ -23,7 +23,8 @@ fn name(bits: u8, key: Key, ctrl: &str) -> String {
             parts.push(word);
         }
     }
-    parts.push(key.name());
+    // The engine and the menus write the character.
+    parts.push(if key == Key::Minus { "-" } else { key.name() });
     parts.join("+")
 }
 
@@ -62,6 +63,24 @@ fn every_key_that_is_out_leaves_everything_as_it_was() {
         assert_eq!(got.borrow().len(), copies, "{engine}: nothing else is saved");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The browser zooms out on the first two as well: a press meant for that left a hyphen in the text.
+#[test]
+fn zooming_out_writes_no_hyphen_and_no_key_hides_text() {
+    for (bits, key) in [(1, Key::Minus), (5, Key::Minus), (5, Key::H)] {
+        let mut h = window(1400.0);
+        type_text(&mut h, "Alpha beta");
+        if key == Key::H {
+            run(&mut h, "select.all", json!({}));
+        }
+        let before = all_of(&mut h);
+        keys(&mut h, mods(bits), key);
+        assert_eq!(all_of(&mut h), before, "{}", name(bits, key, "Ctrl"));
+        // Control: the character itself is typed.
+        type_text(&mut h, "-");
+        assert!(body_text(&mut h).contains('-'), "a typed hyphen");
+    }
 }
 
 #[test]

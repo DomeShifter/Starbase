@@ -84,3 +84,36 @@ fn unequal_columns_are_not_two_and_more_options_opens_the_window() {
     menu(&mut h, &["Format", "Columns", "More options…"]);
     assert!(h.state().app.dialog.is_some());
 }
+
+/// A selection that ends at the very start of the next section has nothing of that section in it: the
+/// tick leaves it out, and so does a pick, whichever way the text was selected.
+#[test]
+fn a_selection_up_to_the_next_section_is_not_in_it() {
+    for backwards in [false, true] {
+        let mut h = three_paragraphs();
+        // The middle paragraph gets two columns of its own, with a gap and a line.
+        let middle = (wordcraft_doc::Pos::body(1, 0), wordcraft_doc::Pos::body(1, 12));
+        h.state_mut().app.session.sel = wordcraft_engine::Selection { anchor: middle.0, focus: middle.1 };
+        run(&mut h, "layout.columns", json!({"count": 2, "separator": true, "space": 20.0}));
+        assert_eq!(columns(&h), [1, 2, 1]);
+        let ends: Vec<usize> = h.state().app.session.doc.sections().iter().map(|(e, _)| *e).collect();
+        let (from, to) = (wordcraft_doc::Pos::body(ends[0] + 1, 0), wordcraft_doc::Pos::body(ends[1] + 1, 0));
+        let sel = |to: wordcraft_doc::Pos| {
+            let from = from.clone();
+            if backwards { wordcraft_engine::Selection { anchor: to, focus: from } } else { wordcraft_engine::Selection { anchor: from, focus: to } }
+        };
+        h.state_mut().app.session.sel = sel(to.clone());
+        steps(&mut h, 2);
+        assert_eq!(ticked(&h), [2], "backwards {backwards}");
+        let rev = h.state().app.session.rev();
+        menu(&mut h, &["Format", "Columns", "Two"]);
+        assert_eq!((columns(&h), h.state().app.session.rev()), (vec![1, 2, 1], rev), "it stands so already");
+        menu(&mut h, &["Format", "Columns", "Three"]);
+        assert_eq!((columns(&h), ticked(&h)), (vec![1, 3, 1], vec![3]), "the next section keeps its own");
+        let c = h.state().app.session.doc.sections()[1].1.columns.clone();
+        assert_eq!((c.separator, c.space), (true, 20.0), "this section's gap and line, not the next one's");
+        // Control: one letter further and the next section counts.
+        h.state_mut().app.session.sel = sel(wordcraft_doc::Pos { off: 1, ..to });
+        assert_eq!(ticked(&h), [0; 0], "backwards {backwards}: they differ");
+    }
+}
