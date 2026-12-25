@@ -543,15 +543,19 @@ fn card570_a_key_waits_until_the_next_picture_was_on_the_screen() {
     }
 }
 
-/// The page draws again by itself, so the next deliberate key finds the picture seen.
+/// The page draws again by itself, so the next deliberate key finds the picture seen. Without any input here: egui draws
+/// once more after a key anyway.
 #[test]
 fn card570_the_page_draws_once_more_by_itself() {
     let mut t = viewer(5, 1);
     t.h.run_steps(10);
-    assert!(!t.h.ctx.has_requested_repaint(), "the page was quiet");
-    t.send(press(Key::Delete, false));
     t.h.step();
-    assert!(t.h.ctx.has_requested_repaint(), "another frame is asked for");
+    assert!(!t.h.ctx.has_requested_repaint(), "the page was quiet");
+    t.pm().pics.remove(1);
+    t.h.step();
+    assert!(t.h.ctx.has_requested_repaint(), "p2 has come: another frame is asked for");
+    t.h.run_steps(3);
+    assert!(!t.h.ctx.has_requested_repaint(), "and the page is quiet again");
 }
 
 /// Quick but deliberate: every key counts.
