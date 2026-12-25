@@ -10,7 +10,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
  notebook  two people with one notebook open: B saves, then A presses Done. B's text stays on the server, A is told, and
            what A typed is still on the page.
 Args: [CASES comma].  Run by starbase-browser-kit."""
-import json, os, secrets, subprocess, sys, time
+import json, os, re, secrets, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
@@ -21,7 +21,8 @@ H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
 CASES = (ARGS[0] if ARGS else "order,damaged,docs,notebook").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
-BOX = f"sstest{os.environ.get('SBK_TESTN') or os.environ.get('TESTN')}"
+PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
+BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
 CELL = (400, 330)
 res = []
 
@@ -71,7 +72,7 @@ def run(case):
                 s.open("sheets")
                 s.click_xy(71, 44)
                 time.sleep(0.5)
-                s.click_text("Settings"); s.click_text("tab:Spelling")
+                s.click_text("Settings"); s.click_text("settings:section:spelling")
                 assert s.wait_for(lambda: spell("source") == "Server" and spell("words") == ["keptword"], 20), s.snapshot("spell")
                 held, done = [], []
                 pg.route("**/api/words", lambda x: held.append(x) if x.request.method == "POST" else x.continue_())
@@ -157,8 +158,15 @@ def notebook(s, rec, js, other, w):
     c2.close()
 
 
+broken = None
 for c in CASES:
-    run(c)
+    try:
+        run(c)
+    except Exception as e:  # the other cases still run; the first one's fault ends the script
+        print(f"STOPPED [{BR}] {c}: {type(e).__name__}: {str(e)[:300]}", flush=True)
+        broken = broken or e
     Session._open = False
+if broken:
+    raise broken
 print(f"{sum(res)}/{len(res)} passed")
 sys.exit(0 if res and all(res) else 1)

@@ -25,7 +25,7 @@ fn asked() -> State {
 fn read(words: &[&str]) -> State {
     let mut s = asked();
     assert_eq!(s.took(&Ok(list(words)), &[]), Old::Keep);
-    assert_eq!((s.source, &s.words, s.next_op()), (Source::Server, &list(words), None));
+    assert_eq!((s.source, &s.words.clone(), s.next_op()), (Source::Server, &list(words), None));
     s
 }
 
@@ -54,12 +54,12 @@ fn s632_a_change_the_server_could_not_make_is_said_and_kept_and_sent_later() {
     have(&mut s, &["kept", "more", "wrld"]);
     assert_eq!(s.next_op(), Some(Op::Import(list(&["more", "wrld"]))), "with the next change");
     s.took(&Ok(list(&["kept", "more", "wrld"])), &[]);
-    assert_eq!((s.error.as_ref(), s.news.as_ref(), s.next_op()), (None, None, None));
+    assert_eq!((s.error.clone(), s.news.clone(), s.next_op()), (None, None, None));
     // The server says no to the word itself: gone here too, and said.
     have(&mut s, &["kept", "long", "more", "wrld"]);
     s.next_op();
     s.took(&err(400), &[]);
-    assert_eq!((&s.words, s.news.is_some(), s.next_op()), (&list(&["kept", "more", "wrld"]), true, None));
+    assert_eq!((&s.words.clone(), s.news.is_some(), s.next_op()), (&list(&["kept", "more", "wrld"]), true, None));
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn s632_a_list_that_cannot_be_read_is_kept_in_this_browser_and_nothing_is_sent()
     let mut s = asked();
     have(&mut s, &["wrld"]);
     assert_eq!(s.took(&err(503), &list(&["old", "wrld"])), Old::Keep, "the browser's list stays");
-    assert_eq!((s.source, &s.words, s.next_op()), (Source::Local, &list(&["old", "wrld"]), None));
+    assert_eq!((s.source, &s.words.clone(), s.next_op()), (Source::Local, &list(&["old", "wrld"]), None));
     assert!(s.news.is_some() && s.unread.is_some(), "the word added meanwhile is not on the account: said");
     // Signed out is no fault: nothing is said.
     let mut s = asked();
@@ -102,7 +102,7 @@ fn s632_signed_out_meanwhile_the_words_stay_in_this_browser() {
     have(&mut s, &["kept", "wrld"]);
     s.next_op();
     assert_eq!(s.took(&err(401), &[]), Old::Store);
-    assert_eq!((s.source, &s.words, s.next_op()), (Source::Local, &list(&["kept", "wrld"]), None));
+    assert_eq!((s.source, &s.words.clone(), s.next_op()), (Source::Local, &list(&["kept", "wrld"]), None));
 }
 
 #[test]
