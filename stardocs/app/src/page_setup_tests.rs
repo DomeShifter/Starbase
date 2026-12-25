@@ -93,13 +93,13 @@ fn everything_selected_and_one_margin_changed_keeps_the_wide_pages_wide() {
     open(&mut h);
     assert_eq!(shown(&mut h)["to"], "Whole");
     pick(&mut h, "margins", "Custom");
-    write(&mut h, "Left", "3");
+    write(&mut h, "Left", "4");
     click_target(&mut h, "page:save");
     assert!(shown(&mut h).is_null(), "{}", shown(&mut h));
     let after = sections(&h);
     assert_eq!(after.len(), 3);
     for (old, new) in before.iter().zip(&after) {
-        assert!((new.margin_left - 3.0 * CM).abs() < 0.01);
+        assert!((new.margin_left - 4.0 * CM).abs() < 0.01, "{} was {}", new.margin_left, old.margin_left);
         assert_eq!((new.page_w, new.page_h, new.landscape), (old.page_w, old.page_h, old.landscape));
         assert_eq!((new.margin_top, new.margin_bottom, new.margin_right), (old.margin_top, old.margin_bottom, old.margin_right));
         assert_eq!(

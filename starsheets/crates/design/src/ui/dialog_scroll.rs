@@ -13,9 +13,11 @@ pub fn dialog_scroll_handle(dark: bool) -> Color32 {
 }
 
 /// The scrolling part of a centred window that has buttons under it: as tall as what is in it, `room`
-/// at most.
+/// at most. egui offers a scroll area only what was left of the window's height one frame ago, less than it
+/// needs by the height of the buttons, so without `min_scrolled_height` the window grew and moved for
+/// several frames after it was seen, and a quick click missed.
 pub fn window_scroll(id: impl egui::AsIdSalt, room: f32) -> egui::ScrollArea {
-    egui::ScrollArea::vertical().id_salt(id).max_height(room).auto_shrink([false, true])
+    egui::ScrollArea::vertical().id_salt(id).max_height(room).min_scrolled_height(room).auto_shrink([false, true])
 }
 
 /// Shows `area` (one vertical scroll area, set up by the caller) with one plain bar: the track is the
