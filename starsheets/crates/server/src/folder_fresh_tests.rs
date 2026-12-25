@@ -362,3 +362,29 @@ async fn a_file_that_is_there_keeps_its_id_versions_and_people() {
     let log = std::fs::read_to_string(w.app.store.meta().join("log.txt")).unwrap_or_default();
     assert!(!log.contains("given up"), "{log}");
 }
+
+// ------------------------------------------------------- the Bin
+
+/// A folder is put back from the Bin to where a later one stood that was removed on the disk. A file in it
+/// that had no id yet has not the access of the later one's file.
+#[tokio::test]
+async fn what_is_put_back_has_not_the_access_of_what_stood_there_later() {
+    let w = World::new().await;
+    w.new_folder("ann", "Box").await;
+    w.new_folder("ann/Box", "Old").await;
+    let own = w.upload("ann/Box/Old", "own.csv").await;
+    std::fs::write(w.disk("ann/Box/Old/x.csv"), b"secret").unwrap(); // outside Starbase, no list since
+    let binned = w.ok(&w.ann, "DELETE", &format!("/api/folders?path={}", enc("ann/Box/Old")), json!(null)).await.json;
+    w.new_folder("ann/Box", "Old").await;
+    let x = w.upload("ann/Box/Old", "x.csv").await;
+    w.ok(&w.ann, "POST", &format!("/api/files/{x}/sharing"), json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(w.bob_sees().await, ["file x.csv"], "control");
+    std::fs::remove_dir_all(w.disk("ann/Box/Old")).unwrap();
+    let name = binned["bin"].as_str().or(binned["name"].as_str()).unwrap_or("Old");
+    w.ok(&w.ann, "POST", &format!("/api/bin/restore?name={}", enc(name)), json!(null)).await;
+    assert_eq!(std::fs::read(w.disk("ann/Box/Old/x.csv")).unwrap(), b"secret", "control: put back");
+    let r = w.ask(&w.bob, "GET", &format!("/api/files/{x}"), json!(null)).await;
+    assert!(r.status >= 400, "the later file's id opens nothing: {}", r.status);
+    assert_eq!(w.bob_sees().await, Vec::<String>::new());
+    assert_eq!(w.app.store.index().get(&own).map(String::as_str), Some("ann/Box/Old/own.csv"), "its own id is back");
+}

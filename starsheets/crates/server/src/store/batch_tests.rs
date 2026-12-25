@@ -833,3 +833,50 @@ fn many_moved_take_no_id_and_give_back_where_nothing_came() {
     assert!(!store.full("ann/Box/p1.jpg").exists());
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 535: three pictures in the Bin (the first without a recorded id), and at each one's place the id of
+/// a later file that was removed outside Starbase. Returns the Bin's items and the later ids.
+#[allow(clippy::type_complexity)]
+fn binned_with_later_ids() -> (PathBuf, Store, Vec<String>, Vec<(String, String)>, Vec<String>) {
+    let (dir, store, ids) = library(3);
+    let items = bin_by_batch(&store, &ids);
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins[&format!("ann/{}", items[0].0)]["files"] = json!({});
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    for (_, at) in &items {
+        fs::write(store.full(at), b"later").unwrap();
+    }
+    let index = store.synced_index().unwrap();
+    let later: Vec<String> = items.iter().map(|(_, at)| index.iter().find(|(_, p)| *p == at).unwrap().0.clone()).collect();
+    assert!(later.iter().all(|l| !ids.contains(l)), "control");
+    for (_, at) in &items {
+        fs::remove_file(store.full(at)).unwrap();
+    }
+    (dir, store, ids, items, later)
+}
+
+/// Card 535: put back one by one or many at once, nothing has the id of what stood there later, and the ids
+/// recorded in the Bin come back.
+#[test]
+fn what_is_put_back_takes_no_id_of_a_later_file() {
+    for many in [true, false] {
+        let (dir, store, ids, items, later) = binned_with_later_ids();
+        if many {
+            let id = restore_job(&store, &items);
+            run(&store, &id);
+        } else {
+            for (name, at) in &items {
+                let q: HashMap<String, String> =
+                    [("space", "ann"), ("name", name), ("expect", at), ("exact", "1")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+                assert!(store.route_said("POST", &["bin".into(), "restore".into()], &q, None, b"").is_ok(), "{name}");
+            }
+        }
+        let index = store.load_index();
+        for (n, (_, at)) in items.iter().enumerate() {
+            assert_eq!(fs::read(store.full(at)).unwrap(), b"x", "control: many {many}: {at} is back");
+            assert!(!index.contains_key(&later[n]), "many {many}: the later file's id at {at}");
+            assert_eq!(index.get(&ids[n]), (n > 0).then_some(at), "many {many}: its own id, when it was recorded");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}

@@ -2263,3 +2263,48 @@ fn ids_left_at_a_claimed_name_go() {
     assert_eq!((store.load_index(), store.load_folders()), (want, folders));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Card 535: put back by a copy from another disk: no id of what stood there later, the recorded ones back.
+#[test]
+fn a_put_back_by_copy_takes_no_id_of_what_stood_there_later() {
+    let (dir, store, library, original) = share_store();
+    fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+    fs::rename(library.join("Big"), dir.join("ann/.bin/Big")).unwrap();
+    fs::write(dir.join("ann/.bin/Note.txt"), b"note").unwrap();
+    let note = original.replace("/Big", "/Note.txt");
+    let deleted = now() as i64;
+    let bins = json!({
+        "ann/Big": {"original": original, "deleted": deleted, "files": {"sub/f1.txt": "own1"}, "folders": {"": "own2"}},
+        "ann/Note.txt": {"original": note, "deleted": deleted, "files": {}, "folders": {}},
+    });
+    store.save_json(&store.bin_index_path(), &bins).unwrap();
+    let mut index = store.load_index();
+    for (id, at) in [("later0", format!("{original}/sub/f0.txt")), ("later1", format!("{original}/sub/f1.txt")), ("later2", note.clone())] {
+        index.insert(id.into(), at);
+    }
+    store.save_index(&index).unwrap();
+    let mut folders = store.load_folders();
+    folders.insert("later3".into(), original.clone());
+    folders.insert("later4".into(), format!("{original}/sub"));
+    store.save_folders(&folders).unwrap();
+    for name in ["Big", "Note.txt"] {
+        GRANT_MOUNTS.with(|g| g.set(true));
+        FORCE_CROSS.with(|c| c.set(true));
+        let (code, v) = call(&store, "POST", &format!("bin/restore?space=ann&name={name}"));
+        FORCE_CROSS.with(|c| c.set(false));
+        GRANT_MOUNTS.with(|g| g.set(false));
+        assert_eq!((code, v["copying"].as_bool()), (200, Some(true)), "{v}");
+        use super::transfer::tests::{jobs_report, progress, until_stalled};
+        let job = v["job"].as_str().unwrap().to_string();
+        until_stalled(
+            || if store.load_json(&store.bin_index_path()).contains_key(&format!("ann/{name}")) { Err(progress(&job)) } else { Ok(()) },
+            || format!("never finished: {}", jobs_report()),
+        );
+    }
+    assert!(library.join("Big/sub/f0.txt").exists() && library.join("Note.txt").exists(), "control: both are back");
+    let (index, folders) = (store.load_index(), store.load_folders());
+    assert!(!index.keys().chain(folders.keys()).any(|id| id.starts_with("later")), "{index:?} {folders:?}");
+    assert_eq!(index.get("own1"), Some(&format!("{original}/sub/f1.txt")));
+    assert_eq!(folders.get("own2"), Some(&original));
+    let _ = fs::remove_dir_all(&dir);
+}
