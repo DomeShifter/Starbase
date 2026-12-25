@@ -25,6 +25,11 @@ impl WordsError {
     pub fn signed_out(&self) -> bool {
         self.status == 401
     }
+
+    /// What the person is told when a change of their words failed.
+    pub fn said(&self) -> String {
+        if self.status == 0 { format!("Your dictionary couldn't be changed: {}.", self.message) } else { self.message.clone() }
+    }
 }
 
 impl std::fmt::Display for WordsError {
@@ -77,7 +82,7 @@ pub fn parse_words(status: u16, body: &str) -> Result<Vec<String>, WordsError> {
         return Err(WordsError { status, message });
     }
     let list = json["words"].as_array().ok_or_else(|| WordsError { status, message: "the words list answer had no words".into() })?;
-    Ok(list.iter().filter_map(|w| w.as_str().map(str::to_string)).collect())
+    Ok(list.iter().filter_map(|w| w.as_str().map(str::to_lowercase)).collect())
 }
 
 /// Builds a [`Speller`] from the fetched file texts.
@@ -136,6 +141,17 @@ mod net {
         words_call("POST", &format!("{WORDS_API}/import"), Some(import_body(words))).await
     }
 
+    /// Sends one request of [`crate::word_sync`].
+    pub async fn send(op: &crate::word_sync::Op) -> Result<Vec<String>, WordsError> {
+        use crate::word_sync::Op;
+        match op {
+            Op::Read => list().await,
+            Op::Add(w) => add(w).await,
+            Op::Import(l) => import(l).await,
+            Op::Remove(w) => remove(w).await,
+        }
+    }
+
     /// Fetches a language's Hunspell files as text: (`.aff`, `.dic`). For an engine that has its
     /// own parser (Slides).
     pub async fn fetch_dictionary_files(lang: Language) -> Result<(String, String), String> {
@@ -160,7 +176,7 @@ mod net {
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{add, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, import, list, remove};
+pub use net::{add, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, import, list, remove, send};
 
 #[cfg(test)]
 mod tests {

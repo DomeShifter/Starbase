@@ -150,6 +150,27 @@ fn place(store: &Store, space: &str) -> Option<Place> {
 /// Writes `bytes` to `target` whole or not at all: a temp file in `.incoming`, flushed to disk,
 /// renamed over, then the folder flushed.
 fn write_atomic(incoming: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_if(incoming, target, bytes, || Ok(true)).map(|_| ())
+}
+
+/// The version of a file as it lies there now, without reading it.
+fn seen_at(path: &Path) -> io::Result<String> {
+    fs::metadata(path).map(|m| Store::file_version(&m))
+}
+
+/// [`write_atomic`] over a notebook that was at `seen` ([`seen_at`]) before it was read: looked at
+/// once more right before the new bytes become the file, as [`Store::write_over`] does for files (a
+/// sync tool may have written it meanwhile). `false`: it changed, and is left as it is.
+fn write_over(incoming: &Path, target: &Path, bytes: &[u8], seen: &str) -> io::Result<bool> {
+    write_if(incoming, target, bytes, || match seen_at(target) {
+        Ok(now) => Ok(now == seen),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    })
+}
+
+/// Writes `bytes` beside `target` and, if `still` says so then, makes it the file.
+fn write_if(incoming: &Path, target: &Path, bytes: &[u8], still: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
     let tmp = incoming.join(format!("{}.copying", random_hex(8)));
     let res = (|| {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
@@ -162,15 +183,18 @@ fn write_atomic(incoming: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> 
         }
         #[cfg(test)]
         crate::nothing_lost_tests::about_to_replace(target);
+        if !still()? {
+            return Ok(false);
+        }
         fs::rename(&tmp, target)?;
         if let Some(parent) = target.parent()
             && let Ok(d) = fs::File::open(parent)
         {
             let _ = d.sync_all();
         }
-        Ok(())
+        Ok(true)
     })();
-    if res.is_err() {
+    if !matches!(res, Ok(true)) {
         let _ = fs::remove_file(&tmp);
     }
     res
@@ -421,7 +445,7 @@ pub(crate) fn stamp_secs(s: &str) -> Option<i64> {
 /// server's own `binned` stamp (never the file's date or the browser's). A binned note with no
 /// stamp, one that can't be read, or one in the future (a clock that was wrong when it was
 /// binned) is stamped now: a full 30 days, never guessed shorter. A notebook written in the last
-/// minute, or that isn't a plain readable notebook, is left as it is this pass. One atomic write
+/// minute, that changes while this looks at it, or that isn't a plain readable notebook, is left as it is this pass. One atomic write
 /// (temp + fsync + rename): a crash leaves the old notebook whole and the next pass tries again.
 /// Returns how many notes went.
 fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
@@ -433,6 +457,7 @@ fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
     if written.is_none_or(|w| w > now - GRACE) {
         return Ok(0);
     }
+    let seen = seen_at(path)?;
     let bytes = fs::read(path)?;
     let Ok(mut book @ Value::Object(_)) = serde_json::from_slice::<Value>(&bytes) else { return Ok(0) };
     let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else { return Ok(0) };
@@ -460,7 +485,9 @@ fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
     let gone = before - list.len();
     if gone > 0 || restamped || repaired {
         let out = serde_json::to_vec(&book).map_err(io::Error::other)?;
-        write_atomic(&pl.incoming, path, &out)?;
+        if !write_over(&pl.incoming, path, &out, &seen)? {
+            return Ok(0);
+        }
     }
     Ok(gone)
 }
@@ -915,18 +942,19 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if body.len() as u64 > MAX {
                         return bad(413, "That notebook is too big to save (25 MB at most).");
                     }
-                    let Ok(now) = fs::read(&full) else { return unavailable() };
+                    let (Ok(seen), Ok(now)) = (seen_at(&full), fs::read(&full)) else { return unavailable() };
                     let current = version(&now);
+                    let changed = |current: Option<String>| Answer {
+                        code: 409,
+                        json: json!({ "error": "This notebook was changed somewhere else.", "etag": current }),
+                        bytes: None,
+                        etag: current,
+                    };
                     let Some(want) = if_match.map(|s| s.trim().trim_matches('"').to_string()) else {
                         return bad(428, "A save needs the version it started from (If-Match).");
                     };
                     if want != current {
-                        return Answer {
-                            code: 409,
-                            json: json!({ "error": "This notebook was changed somewhere else.", "etag": current }),
-                            bytes: None,
-                            etag: Some(current),
-                        };
+                        return changed(Some(current));
                     }
                     // The version check comes first: a stale tab is told "changed elsewhere" whatever it sent.
                     let Ok(mut sent @ Value::Object(_)) = serde_json::from_slice::<Value>(body) else {
@@ -945,8 +973,10 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if body.len() as u64 > MAX {
                         return bad(413, "That notebook is too big to save (25 MB at most).");
                     }
-                    if let Err(e) = write_atomic(&pl.incoming, &full, body) {
-                        return io_err(e);
+                    match write_over(&pl.incoming, &full, body, &seen) {
+                        Ok(true) => {}
+                        Ok(false) => return changed(fs::read(&full).ok().map(|b| version(&b))),
+                        Err(e) => return io_err(e),
                     }
                     let v = version(body);
                     Answer { code: 200, json: json!({ "ok": true, "etag": v }), bytes: None, etag: Some(v) }
@@ -963,7 +993,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if !present {
                         return bad(404, "That notebook can't be found in its folder.");
                     }
-                    let Ok(now) = fs::read(&full) else { return unavailable() };
+                    let (Ok(seen), Ok(now)) = (seen_at(&full), fs::read(&full)) else { return unavailable() };
                     let Ok(mut book @ Value::Object(_)) = serde_json::from_slice::<Value>(&now) else { return unavailable() };
                     // L6: the same ids the app gave duplicate notes; a write below stores them.
                     repair_ids(&mut book);
@@ -1022,8 +1052,11 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if bytes.len() as u64 > MAX {
                         return bad(413, "That notebook is too big to save (25 MB at most).");
                     }
-                    if let Err(e) = write_atomic(&pl.incoming, &full, &bytes) {
-                        return io_err(e);
+                    match write_over(&pl.incoming, &full, &bytes, &seen) {
+                        Ok(true) => {}
+                        // Not 409: the page would let go of what was clicked. This way it is kept for "Try again".
+                        Ok(false) => return bad(500, "This notebook was changed somewhere else just now. Nothing has been changed; try again."),
+                        Err(e) => return io_err(e),
                     }
                     let v = version(&bytes);
                     Answer { code: 200, json: json!({ "ok": true, "etag": v, "was": was, "note": out }), bytes: None, etag: Some(v) }

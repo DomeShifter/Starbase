@@ -82,3 +82,18 @@ fn s574_a_lost_connection_keeps_the_word_and_a_refusal_drops_it() {
     assert_eq!(s.next(false, 3, || set(&["wrld"])), Some(Op::Add("wrld".into())), "and it is sent");
     assert_eq!(s.answered(&err(400), 3, &set(&["wrld"])), Change { add: vec![], remove: list(&["wrld"]) });
 }
+
+/// Card 632: what is sent is a whole entry, so a word can carry more than its letters later.
+#[test]
+fn s632_an_entry_travels_whole() {
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Entry(&'static str, &'static str);
+    let (kept, new) = (Entry("kept", "nl"), Entry("New", "en"));
+    let mut s = Sync::<Entry>::default();
+    s.next(true, 1, BTreeSet::new);
+    let c = s.answered(&Ok(vec![kept.clone()]), 1, &BTreeSet::new());
+    assert_eq!(c, Change { add: vec![kept.clone()], remove: vec![] });
+    assert_eq!(s.next(false, 2, || BTreeSet::from([new.clone()])), Some(Op::Remove(kept)));
+    s.answered(&Ok(vec![]), 2, &BTreeSet::from([new.clone()]));
+    assert_eq!(s.next(false, 2, || BTreeSet::from([new.clone()])), Some(Op::Add(new)));
+}

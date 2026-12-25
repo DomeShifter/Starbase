@@ -104,19 +104,17 @@ pub(crate) async fn route(
             let r = blocking(app, move |app| -> Result<Value, (u16, String)> {
                 let store = &app.store;
                 match (rest.as_str(), m.as_str()) {
-                    ("", "GET") => Ok(json!({ "words": words::list(store, &user) })),
-                    ("", "POST") => words::add(store, &user, &word).map(|w| json!({ "words": w })).map_err(|e| (400, e)),
+                    ("", "GET") => words::list(store, &user).map(|w| json!({ "words": w })),
+                    ("", "POST") => words::add(store, &user, &word).map(|w| json!({ "words": w })),
                     ("import", "POST") => {
                         let list: Vec<String> = list
                             .ok_or((400, "Send {\"words\": [...]}.".to_string()))?
                             .iter()
                             .filter_map(|v| v.as_str().map(str::to_string))
                             .collect();
-                        words::import(store, &user, &list).map(|(w, added)| json!({ "words": w, "added": added })).map_err(|e| (400, e))
+                        words::import(store, &user, &list).map(|(w, added)| json!({ "words": w, "added": added }))
                     }
-                    (w, "DELETE") if !w.is_empty() && w != "import" => {
-                        words::remove(store, &user, w).map(|w| json!({ "words": w })).map_err(|e| (400, e))
-                    }
+                    (w, "DELETE") if !w.is_empty() && w != "import" => words::remove(store, &user, w).map(|w| json!({ "words": w })),
                     _ => Err((405, "method not allowed".to_string())),
                 }
             })

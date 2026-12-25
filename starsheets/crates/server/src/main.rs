@@ -1446,7 +1446,7 @@ mod notes_tests;
 #[cfg(test)]
 mod nothing_lost_tests;
 #[cfg(test)]
-mod words_kept_tests;
-#[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;
+#[cfg(test)]
+mod words_kept_tests;

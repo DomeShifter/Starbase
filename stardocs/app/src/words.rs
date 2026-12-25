@@ -4,16 +4,15 @@
 //! or Settings opens, and every change ("Add to Dictionary" in the right-click menu, the Proofing
 //! tab, Settings › Spelling) is sent (`POST`/`DELETE`). It is the list Sheets, Slides and Kanban use.
 //!
-//! [`Sync`] is the plain bookkeeping, tested natively; the network side is in `web.rs`. One request
-//! is out at a time, so a word removed and put back can't arrive the wrong way round. Every answer
-//! holds the whole list: what changed on the server since the last answer (another tab or app) is
-//! taken over, what changed here since then is kept and sent. A read that failed is no list at all:
-//! nothing is changed and nothing is sent before one has succeeded.
+//! The bookkeeping is the shared [`Sync`] (one request at a time, in order); the network side is in
+//! `web.rs`.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use starbase_spell::web::WordsError;
+use starbase_spell::word_sync::Change;
+pub use starbase_spell::word_sync::{Op, Sync};
 use wordcraft_engine::proof;
 
 thread_local! {
@@ -32,6 +31,10 @@ pub struct Info {
     pub error: Option<String>,
     /// Someone asked for a fresh read ([`ask_read`]).
     pub read_asked: bool,
+    /// A change that didn't reach the account, for the title row ([`take_news`]).
+    news: Option<String>,
+    /// The words here when the first read failed: a later change can't be sent, and that is said.
+    unread_at: u64,
 }
 
 pub fn info() -> Info {
@@ -47,6 +50,11 @@ pub fn ask_read() {
     update_info(|i| i.read_asked = true);
 }
 
+/// Why a word added or removed here didn't reach the account, once.
+pub fn take_news() -> Option<String> {
+    INFO.with(|i| i.borrow_mut().news.take())
+}
+
 /// The words in use here, lower case and sorted.
 pub fn mine() -> BTreeSet<String> {
     proof::user_dictionary().into_iter().map(|w| w.to_lowercase()).collect()
@@ -59,106 +67,18 @@ pub fn forget(word: &str) {
     }
 }
 
-/// One request to the words API.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Op {
-    Read,
-    Add(String),
-    Import(Vec<String>),
-    Remove(String),
-}
-
-/// What an answer changes in the words in use here.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Change {
-    pub add: Vec<String>,
-    pub remove: Vec<String>,
-}
-
-impl Change {
-    pub fn apply(&self) {
-        self.add.iter().for_each(|w| proof::add_word(w));
-        self.remove.iter().for_each(|w| forget(w));
-    }
-}
-
-/// What the server is known to hold and which request is out.
-#[derive(Debug, Default)]
-pub struct Sync {
-    server: BTreeSet<String>,
-    /// A read has succeeded: `server` means something.
-    loaded: bool,
-    out: Option<Op>,
-    /// The list at this generation is the server's, or could not be sent: nothing to do until it changes.
-    rest: Option<u64>,
-}
-
-impl Sync {
-    /// The next request to send, if any. `read` = a fresh read is wanted; `generation` and `mine`
-    /// are WordCraft's list (looked at only when it changed). `None` with `read` = ask again later.
-    pub fn next(&mut self, read: bool, generation: u64, mine: impl FnOnce() -> BTreeSet<String>) -> Option<Op> {
-        if self.out.is_some() {
-            return None;
-        }
-        if read {
-            self.rest = None;
-            self.out = Some(Op::Read);
-        } else if self.loaded && self.rest != Some(generation) {
-            let mine = mine();
-            let add: Vec<String> = mine.difference(&self.server).cloned().collect();
-            self.out = match (self.server.difference(&mine).next(), add.len()) {
-                (Some(w), _) => Some(Op::Remove(w.clone())),
-                (None, 0) => None,
-                (None, 1) => add.into_iter().next().map(Op::Add),
-                (None, _) => Some(Op::Import(add)),
-            };
-            if self.out.is_none() {
-                self.rest = Some(generation);
-            }
-        }
-        self.out.clone()
-    }
-
-    /// The request that was out is answered. Gives what changes here; `generation` = of `mine`.
-    pub fn answered(&mut self, answer: &Result<Vec<String>, WordsError>, generation: u64, mine: &BTreeSet<String>) -> Change {
-        let Some(op) = self.out.take() else { return Change::default() };
-        match answer {
-            Ok(list) => {
-                // What was asked for is done; only what changed here after it still counts as ours.
-                match op {
-                    Op::Read => {}
-                    Op::Add(w) => drop(self.server.insert(w)),
-                    Op::Import(l) => self.server.extend(l),
-                    Op::Remove(w) => drop(self.server.remove(&w)),
-                }
-                let theirs: BTreeSet<String> = list.iter().map(|w| w.to_lowercase()).collect();
-                let add = theirs.iter().filter(|w| !mine.contains(*w) && !self.server.contains(*w)).cloned().collect();
-                let remove = mine.iter().filter(|w| !theirs.contains(*w) && self.server.contains(*w)).cloned().collect();
-                (self.server, self.loaded, self.rest) = (theirs, true, None);
-                Change { add, remove }
-            }
-            // The server says no to the words themselves (too long, the dictionary is full): not kept here either.
-            Err(e) if e.status == 400 => match op {
-                Op::Read => Change::default(),
-                Op::Add(w) => Change { add: vec![], remove: vec![w] },
-                Op::Import(l) => Change { add: vec![], remove: l },
-                Op::Remove(w) => Change { add: vec![w], remove: vec![] },
-            },
-            // Unknown: keep everything, wait for the next change or a fresh read.
-            Err(_) => {
-                self.rest = Some(generation);
-                Change::default()
-            }
-        }
-    }
+/// Takes over what an answer changes in the words in use here.
+fn apply(change: &Change) {
+    change.add.iter().for_each(|w| proof::add_word(w));
+    change.remove.iter().for_each(|w| forget(w));
 }
 
 /// One round of the bookkeeping, the same in the browser and in the tests: takes the answer that
 /// came in, if any, and gives the request to send now.
 pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) -> Option<Op> {
     if let Some(answer) = answer {
-        let op = sync.out.clone();
-        sync.answered(&answer, proof::dictionary_generation(), &mine()).apply();
+        let op = sync.out().cloned();
+        apply(&sync.answered(&answer, proof::dictionary_generation(), &mine()));
         update_info(|i| {
             i.error = answer.as_ref().err().map(|e| e.message.clone());
             match (&answer, op) {
@@ -171,11 +91,27 @@ pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) ->
                         _ => {}
                     }
                 }
-                (Err(e), Some(Op::Read)) if i.load != "ok" => i.load = if e.signed_out() { "signed-out" } else { "offline" }.into(),
-                (Err(_), _) => i.failed += 1,
+                (Err(e), Some(Op::Read)) if i.load != "ok" => {
+                    i.load = if e.signed_out() { "signed-out" } else { "offline" }.into();
+                    i.unread_at = proof::dictionary_generation();
+                }
+                (Err(e), op) => {
+                    i.failed += 1;
+                    if op != Some(Op::Read) && !e.signed_out() {
+                        i.news = Some(e.said());
+                    }
+                }
             }
         });
     }
+    // Nothing is sent while the list was never read: whoever adds a word now is told why.
+    let now = proof::dictionary_generation();
+    update_info(|i| {
+        if i.load == "offline" && i.unread_at != now {
+            i.unread_at = now;
+            i.news = i.error.clone();
+        }
+    });
     let read = info().read_asked;
     let op = sync.next(read, proof::dictionary_generation(), mine);
     if op == Some(Op::Read) {
@@ -183,7 +119,3 @@ pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) ->
     }
     op
 }
-
-#[cfg(test)]
-#[path = "words_tests.rs"]
-mod tests;

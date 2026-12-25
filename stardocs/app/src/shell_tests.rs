@@ -2762,6 +2762,36 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     assert!(server.contains(&"qznew".into()));
     assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
     crate::words::forget("qznew");
+    s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(&mut h);
+}
+
+/// Card 632: called by the test above (WordCraft's word list is one per process).
+fn s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(h: &mut Harness<'static, Win>) {
+    use crate::words::{Op, step, take_news};
+    let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: "Your dictionary can't be read".into() }));
+    let mut news = || crate::shell::take_paste_note(&mut h.state_mut().app);
+    // Other tests may add words to the one list meanwhile, so nothing here counts on being alone.
+    let mut sync = crate::words::Sync::default();
+    crate::words::update_info(|i| i.load = "pending".into());
+    crate::words::ask_read();
+    assert_eq!(step(&mut sync, None), Some(Op::Read));
+    assert_eq!(step(&mut sync, unread()), None);
+    take_news();
+    wordcraft_engine::proof::add_word("qzlater");
+    assert_eq!(step(&mut sync, None), None, "nothing is sent over a list nobody could read");
+    assert_eq!(news().as_deref(), Some("Your dictionary can't be read"));
+    // Read again, now it works: the word goes up. A change that fails after that is said too.
+    crate::words::ask_read();
+    assert_eq!(step(&mut sync, None), Some(Op::Read));
+    match step(&mut sync, Some(Ok(vec![]))) {
+        Some(Op::Add(w)) => assert_eq!(w, "qzlater"),
+        Some(Op::Import(l)) => assert!(l.contains(&"qzlater".to_string()), "{l:?}"),
+        other => panic!("the word goes up: {other:?}"),
+    }
+    step(&mut sync, unread());
+    assert_eq!(take_news().as_deref(), Some("Your dictionary can't be read"));
+    assert!(crate::words::mine().contains("qzlater"), "the word stays in this document's list");
+    crate::words::forget("qzlater");
 }
 
 /// Keys pressed over the window never reach the document, in the frame it opens and closes too.

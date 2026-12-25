@@ -337,14 +337,7 @@ impl WebShell {
         let Some(op) = crate::words::step(&mut self.words, answer) else { return };
         let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            use crate::words::Op;
-            use starbase_spell::web;
-            let answer = match &op {
-                Op::Read => web::list().await,
-                Op::Add(w) => web::add(w).await,
-                Op::Import(l) => web::import(l).await,
-                Op::Remove(w) => web::remove(w).await,
-            };
+            let answer = starbase_spell::web::send(&op).await;
             if let Err(e) = &answer {
                 log::warn!("spelling words: {op:?}: {e}");
             }

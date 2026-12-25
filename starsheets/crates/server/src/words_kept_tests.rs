@@ -88,3 +88,30 @@ async fn a_failed_write_is_not_a_no_to_the_word() {
     let got = d.add("newword").await;
     assert!(got.status >= 500, "{} {:?}", got.status, got.json);
 }
+
+/// A newer server may keep more in this file, and an older one runs again after a step back: it
+/// keeps the fields it doesn't know, and changes nothing when a word isn't plain text.
+#[tokio::test]
+async fn what_a_newer_server_wrote_in_the_dictionary_is_not_lost() {
+    let d = Desk::new().await;
+    d.add("kept").await;
+    let newer = json!({ "format": 2, "details": { "kept": { "language": "nl" } }, "words": ["kept"] });
+    std::fs::write(d.file(), newer.to_string()).unwrap();
+    let stored = || serde_json::from_slice::<Value>(&std::fs::read(d.file()).unwrap()).unwrap();
+    let holds = |words: &[&str]| {
+        let mut want = newer.clone();
+        want["words"] = json!(words);
+        assert_eq!(stored(), want, "only the words changed");
+    };
+    assert_eq!(d.add("newword").await.json["words"], json!(["kept", "newword"]));
+    holds(&["kept", "newword"]);
+    assert_eq!(d.ask("POST", "/api/words/import", &json!({ "words": ["other"] })).await.status, 200);
+    holds(&["kept", "newword", "other"]);
+    assert_eq!(d.ask("DELETE", "/api/words/newword", &Value::Null).await.json["words"], json!(["kept", "other"]));
+    holds(&["kept", "other"]);
+    // Words that are more than text: this server can't tell which is which.
+    let richer = br#"{"words":["plain",{"word":"Kept","language":"nl"}]}"#;
+    std::fs::write(d.file(), richer).unwrap();
+    d.all_refused("words that aren't plain text").await;
+    assert_eq!(std::fs::read(d.file()).unwrap(), richer);
+}

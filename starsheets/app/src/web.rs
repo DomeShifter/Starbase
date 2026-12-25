@@ -267,6 +267,7 @@ impl eframe::App for WebShell {
         crate::settings::follow_account(&mut self.app, self.home.active);
         // Spelling follows the account once it answers (card 142 slice 6b).
         crate::spelling::follow_account(starbase_design::settings_view::spell_read());
+        crate::spelling::tell(ctx);
         // The colour scheme follows the account (card 142 slice 3a), never before the one-time
         // question about this computer's own choices is settled (slice 4).
         if !starbase_design::settings_ask::hold()
