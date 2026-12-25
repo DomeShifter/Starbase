@@ -2264,6 +2264,24 @@ fn ids_left_at_a_claimed_name_go() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Card 535: a claimed name is free again when nothing came there, and stays when something did.
+#[test]
+fn a_claimed_name_is_free_again_when_nothing_came() {
+    let (dir, store, _, _) = walkfail_store();
+    let claim = dir.join("Work/new.xlsx");
+    for came in [false, true] {
+        fs::write(&claim, b"").unwrap();
+        let mut index = store.load_index();
+        let done: R<()> = store.at_claimed(&mut index, "Work/new.xlsx", |_, placed| {
+            *placed = came;
+            Err(Bad::new(500, "no".to_string()))
+        });
+        assert!(done.is_err());
+        assert_eq!(claim.exists(), came, "came: {came}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Card 535: put back by a copy from another disk: no id of what stood there later, the recorded ones back.
 #[test]
 fn a_put_back_by_copy_takes_no_id_of_what_stood_there_later() {
