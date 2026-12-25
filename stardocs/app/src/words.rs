@@ -2,7 +2,7 @@
 //! list (`wordcraft_engine::proof`); on the web nothing saves that list, so here it is read from
 //! the server's words API at start-up (`GET /api/words`), again when the page gets the focus back
 //! or Settings opens, and every change ("Add to Dictionary" in the right-click menu, the Proofing
-//! tab, Settings › Spelling) is sent (`POST`/`DELETE`). It is the list Sheets, Slides and Kanban use.
+//! tab, Settings › Spelling) is sent (`POST`). It is the list Sheets, Slides and Kanban use.
 //!
 //! The bookkeeping is the shared [`Sync`] (one request at a time, in order); the network side is in
 //! `web.rs`.
@@ -31,7 +31,7 @@ pub struct Info {
     pub error: Option<String>,
     /// Someone asked for a fresh read ([`ask_read`]).
     pub read_asked: bool,
-    /// A change that didn't reach the account, for the title row ([`take_news`]).
+    /// A change that didn't reach the account, for the message bar ([`tell`]).
     news: Option<String>,
     /// The words here when the first read failed: a later change can't be sent, and that is said.
     unread_at: u64,
@@ -59,6 +59,14 @@ pub fn take_news() -> Option<String> {
     INFO.with(|i| i.borrow_mut().news.take())
 }
 
+/// Once a frame: says it on the message bar.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn tell(ctx: &egui::Context) {
+    if let Some(news) = take_news() {
+        starbase_design::ui::message_bar::say(ctx, "words", &news, None);
+    }
+}
+
 /// The words in use here, lower case and sorted.
 pub fn mine() -> BTreeSet<String> {
     proof::user_dictionary().into_iter().map(|w| w.to_lowercase()).collect()
@@ -78,13 +86,18 @@ fn apply(change: &Change) {
 }
 
 /// One round of the bookkeeping, the same in the browser and in the tests: takes the answer that
-/// came in, if any, and gives the request to send now.
-pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) -> Option<Op> {
+/// came in, if any, and gives the request to send now. `known` = the page knows whose it is: words
+/// made while nobody was signed in belong to no account and stay on the page.
+pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>, known: bool) -> Option<Op> {
     let mut look = answer.is_some();
+    if !known && matches!(&answer, Some(Err(e)) if e.signed_out()) {
+        sync.nobody();
+    }
     if let Some(answer) = answer {
         let op = sync.out().cloned();
         apply(&sync.answered(&answer, proof::dictionary_generation(), &mine()));
         update_info(|i| {
+            let said_before = i.error.take();
             i.error = answer.as_ref().err().map(|e| e.message.clone());
             match (&answer, op) {
                 (Ok(_), op) => {
@@ -102,9 +115,9 @@ pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) ->
                 }
                 (Err(e), op) => {
                     i.failed += 1;
-                    if let Some(op) = op.filter(|op| *op != Op::Read && !e.signed_out() && (!sync.auto() || e.status == 400)) {
-                        i.news = Some(said(&op, e));
-                    }
+                    // A read by itself is quiet, but whose dictionary this is not any more is said, once.
+                    let whose = || (e.other_person() && said_before != i.error).then(|| e.message.clone());
+                    i.news = op.and_then(|op| said(&op, e, sync.auto())).or_else(whose).or(i.news.take());
                 }
             }
         });

@@ -196,14 +196,102 @@ fn s632_a_word_left_out_is_asked_about_alone() {
     let op = s.next(false, 3, mine).unwrap();
     assert_eq!(op, Op::Add("toolong".into()));
     let no = WordsError { status: 400, message: "Too long.".into() };
-    assert_eq!(said(&op, &no), "\u{201c}toolong\u{201d} was not added to your dictionary. Too long.");
+    assert_eq!(said(&op, &no, true).unwrap(), "\u{201c}toolong\u{201d} was not added to your dictionary. Too long.");
     assert_eq!(s.answered(&Err(no), 3, &mine()), Change { add: vec![], remove: list(&["toolong"]) });
     assert_eq!(s.next(false, 4, || set(&["good"])), None);
 }
 
+/// A change the server refuses for good is taken back here and said once; the others still go up.
 #[test]
-fn s632_this_browsers_list_is_added_to_not_written_over() {
-    let l = |a: &[&str]| list(a);
-    assert_eq!(keep_here(&l(&["old", "other"]), &[], &l(&["wrld"])), l(&["old", "other", "wrld"]), "during the first read");
-    assert_eq!(keep_here(&l(&["old", "other"]), &l(&["old"]), &[]), l(&["other"]), "removed here; another tab's word stays");
+fn s632_a_change_refused_for_good_does_not_stop_the_others() {
+    for status in [400, 403, 405, 413] {
+        let (mut mine, mut server) = (set(&[]), set(&["kept"]));
+        let mut s = read(&["kept"]);
+        mine.insert("later".into());
+        let (mut g, mut told) = (3, vec![]);
+        while let Some(op) = s.next(false, g, || mine.clone()) {
+            let answer = match &op {
+                Op::Remove(_) => err(status),
+                Op::Add(w) => {
+                    server.insert(w.clone());
+                    Ok(server.iter().cloned().collect())
+                }
+                _ => panic!("{op:?}"),
+            };
+            told.extend(answer.as_ref().err().and_then(|e| said(&op, e, s.auto())));
+            let change = s.answered(&answer, g, &mine);
+            mine.extend(change.add);
+            g += 1;
+            assert!(g < 9, "{status}: asked again and again");
+        }
+        assert_eq!((&server, &mine), (&set(&["kept", "later"]), &set(&["kept", "later"])), "{status}");
+        assert_eq!(told, [format!("\u{201c}kept\u{201d} was not removed from your dictionary. error {status}")]);
+        assert!(!s.unsent(&mine) && s.due(900.0, true).is_none(), "{status}: nothing waits");
+    }
+}
+
+/// A whole list refused: each word is asked about alone, so only the one it is about goes.
+#[test]
+fn s632_a_refused_list_is_asked_word_by_word() {
+    let mut s = read(&[]);
+    let mut mine = set(&["bad", "good"]);
+    let op = s.next(false, 3, || mine.clone()).unwrap();
+    assert_eq!((&op, said(&op, &err(413).unwrap_err(), false)), (&Op::Import(list(&["bad", "good"])), None));
+    assert_eq!(s.answered(&err(413), 3, &mine), Change::default());
+    assert_eq!(s.next(false, 3, || mine.clone()), Some(Op::Add("bad".into())));
+    assert_eq!(s.answered(&err(400), 3, &mine), Change { add: vec![], remove: list(&["bad"]) });
+    mine.remove("bad");
+    assert_eq!(s.next(false, 4, || mine.clone()), Some(Op::Add("good".into())));
+}
+
+/// What passes by itself is not a refusal: kept, and tried again.
+#[test]
+fn s632_too_often_or_too_early_is_not_a_refusal() {
+    for status in [0, 408, 425, 429, 500, 503] {
+        let mut s = read(&["kept"]);
+        s.next(false, 3, || set(&["kept", "wrld"]));
+        assert_eq!(s.answered(&err(status), 3, &set(&["kept", "wrld"])), Change::default(), "{status}");
+        s.due(0.0, false);
+        assert_eq!((s.due(2.0, false), s.next(false, 3, || set(&["kept", "wrld"]))), (Some(0.0), Some(Op::Add("wrld".into()))), "{status}");
+    }
+}
+
+/// The page's account is signed out, or another one answers: everything stays, and only a read is
+/// sent until that account answers again.
+#[test]
+fn s632_words_wait_for_the_account_of_the_page() {
+    for status in [401, crate::web::OTHER_PERSON] {
+        let mine = || set(&["kept", "wrld"]);
+        let mut s = read(&["kept"]);
+        s.next(false, 3, mine);
+        assert_eq!(s.answered(&err(status), 3, &mine()), Change::default(), "{status}");
+        assert_eq!((s.next(false, 3, mine), s.due(900.0, true), s.unsent(&mine())), (None, None, true), "{status}");
+        let more = || set(&["kept", "more", "wrld"]);
+        assert_eq!(s.next(false, 4, more), Some(Op::Read), "{status}: a change here only asks who it is now");
+        s.answered(&err(status), 4, &more());
+        assert_eq!(s.next(false, 4, more), None);
+        s.next(true, 4, more);
+        s.answered(&Ok(list(&["kept"])), 4, &more());
+        assert_eq!(s.next(false, 4, more), Some(Op::Import(list(&["more", "wrld"]))), "{status}: back again");
+    }
+}
+
+/// Words made while nobody was signed in belong to no account.
+#[test]
+fn s632_words_made_while_nobody_was_signed_in_stay_on_the_page() {
+    let mine = || set(&["wrld"]);
+    let mut s = Sync::default();
+    s.next(true, 1, mine);
+    s.answered(&err(401), 1, &mine());
+    s.nobody();
+    assert!(s.unsent(&mine()), "closing the page asks first");
+    assert_eq!((s.next(true, 2, mine), s.next(false, 3, mine)), (None, None));
+}
+
+#[test]
+fn s632_a_kept_list_is_stored_for_one_account() {
+    assert_ne!(kept_key("ann"), kept_key("ben"));
+    let l = list(&["a", "o'neil", "two words"]);
+    assert_eq!(read_kept(write_kept(&l).as_deref()), Some(l));
+    assert_eq!((write_kept(&[]), read_kept(None), read_kept(Some("{"))), (None, Some(vec![]), None));
 }

@@ -340,10 +340,12 @@ impl WebShell {
         if let Some(left) = self.words.due(ctx.input(|i| i.time), back).filter(|left| *left > 0.0) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
-        let Some(op) = crate::words::step(&mut self.words, answer) else { return };
+        let op = crate::words::step(&mut self.words, answer, starbase_design::page_person::current().is_some());
+        crate::words::tell(ctx);
+        let Some(op) = op else { return };
         let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = starbase_spell::web::send(&op).await;
+            let answer = starbase_spell::web::send(&op, starbase_design::page_person::other).await;
             if let Err(e) = &answer {
                 log::warn!("spelling words: {op:?}: {e}");
             }

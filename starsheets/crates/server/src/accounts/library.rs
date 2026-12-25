@@ -114,7 +114,9 @@ pub(crate) async fn route(
                             .collect();
                         words::import(store, &user, &list).map(|(w, added)| json!({ "words": w, "added": added }))
                     }
-                    (w, "DELETE") if !w.is_empty() && w != "import" => words::remove(store, &user, w).map(|w| json!({ "words": w })),
+                    // The word comes in the body, so that none can be taken for an address. Pages from before send DELETE.
+                    ("remove", "POST") => words::remove(store, &user, &word).map(|w| json!({ "words": w })),
+                    (w, "DELETE") if !w.is_empty() => words::remove(store, &user, w).map(|w| json!({ "words": w })),
                     _ => Err((405, "method not allowed".to_string())),
                 }
             })

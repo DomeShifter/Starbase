@@ -2686,7 +2686,7 @@ fn s574_file_settings_opens_over_the_document() {
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
 fn serve(sync: &mut crate::words::Sync, server: &mut Vec<String>) {
     let mut answer = None;
-    while let Some(op) = crate::words::step(sync, answer.take()) {
+    while let Some(op) = crate::words::step(sync, answer.take(), true) {
         use crate::words::Op;
         match op {
             Op::Read => {}
@@ -2762,35 +2762,57 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     assert!(server.contains(&"qznew".into()));
     assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
     crate::words::forget("qznew");
-    s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(&mut h);
+    s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(&mut h);
 }
 
 /// Card 632: called by the test above (WordCraft's word list is one per process).
-fn s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(h: &mut Harness<'static, Win>) {
+fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut Harness<'static, Win>) {
     use crate::words::{Op, step, take_news};
     let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: "Your dictionary can't be read".into() }));
-    let mut news = || crate::shell::take_paste_note(&mut h.state_mut().app);
+    let ctx = h.ctx.clone();
+    let news = || {
+        crate::words::tell(&ctx);
+        starbase_design::ui::message_bar::current(&ctx).filter(|m| m.owner == "words").map(|m| m.text)
+    };
     // Other tests may add words to the one list meanwhile, so nothing here counts on being alone.
     let mut sync = crate::words::Sync::default();
     crate::words::update_info(|i| i.load = "pending".into());
     crate::words::ask_read();
-    assert_eq!(step(&mut sync, None), Some(Op::Read));
-    assert_eq!(step(&mut sync, unread()), None);
+    assert_eq!(step(&mut sync, None, true), Some(Op::Read));
+    assert_eq!(step(&mut sync, unread(), true), None);
     take_news();
     wordcraft_engine::proof::add_word("qzlater");
-    assert_eq!(step(&mut sync, None), None, "nothing is sent over a list nobody could read");
+    assert_eq!(step(&mut sync, None, true), None, "nothing is sent over a list nobody could read");
     assert_eq!(news().as_deref(), Some("Your dictionary can't be read"));
     // Read again, now it works: the word goes up. A change that fails after that is said too.
     crate::words::ask_read();
-    assert_eq!(step(&mut sync, None), Some(Op::Read));
-    match step(&mut sync, Some(Ok(vec![]))) {
+    assert_eq!(step(&mut sync, None, true), Some(Op::Read));
+    match step(&mut sync, Some(Ok(vec![])), true) {
         Some(Op::Add(w)) => assert_eq!(w, "qzlater"),
         Some(Op::Import(l)) => assert!(l.contains(&"qzlater".to_string()), "{l:?}"),
         other => panic!("the word goes up: {other:?}"),
     }
-    step(&mut sync, unread());
+    step(&mut sync, unread(), true);
     assert_eq!(take_news().as_deref(), Some("Your dictionary can't be read"));
     assert!(crate::words::mine().contains("qzlater"), "the word stays in this document's list");
+    // Another account answers a look at the list: said, once, and the words here stay.
+    let other = || Some(Err(starbase_spell::web::WordsError { status: starbase_spell::web::OTHER_PERSON, message: "Not yours".into() }));
+    for said in [Some("Not yours"), None] {
+        crate::words::ask_read();
+        assert_eq!(step(&mut sync, None, true), Some(Op::Read));
+        assert_eq!(step(&mut sync, other(), true), None);
+        assert_eq!(take_news().as_deref(), said);
+        assert!(crate::words::mine().contains("qzlater") && crate::words::info().unsent);
+    }
+    // Nobody signed in: the words belong to no account and stay on the page.
+    let mut sync = crate::words::Sync::default();
+    crate::words::ask_read();
+    step(&mut sync, None, false);
+    let out = || Some(Err(starbase_spell::web::WordsError { status: 401, message: "please sign in".into() }));
+    assert_eq!(step(&mut sync, out(), false), None);
+    assert!(crate::words::info().unsent, "closing the page asks first");
+    crate::words::ask_read();
+    assert_eq!(step(&mut sync, None, true), None);
     crate::words::forget("qzlater");
 }
 

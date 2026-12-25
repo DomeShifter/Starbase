@@ -37,6 +37,7 @@ impl Desk {
             ("POST", "/api/words", json!({ "word": "newword" })),
             ("POST", "/api/words/import", json!({ "words": ["newword", "other"] })),
             ("DELETE", "/api/words/kept", Value::Null),
+            ("POST", "/api/words/remove", json!({ "word": "kept" })),
         ] {
             let got = self.ask(method, uri, &body).await;
             assert_eq!((got.status, got.json["error"].as_str()), (503, Some(why)), "{case}: {method} {uri}: {:?}", got.json);
@@ -138,4 +139,21 @@ async fn r632_a_harmless_oddity_does_not_lock_the_dictionary() {
         got.push((what, d.add("newword").await.status));
     }
     assert_eq!(got, [("empty", 200), ("blank", 200), ("mark", 200), ("twice", 200)]);
+}
+
+/// Every word can be taken out again, also one that is a name in the address (`import`), by the pages of
+/// today and by one that was opened before.
+#[tokio::test]
+async fn s632_a_word_that_is_part_of_an_address_can_be_removed() {
+    let d = Desk::new().await;
+    for word in ["import", "remove", "..", "and/or", "o'neil?"] {
+        assert_eq!(d.add(word).await.json["words"], json!([word]));
+        let got = d.ask("POST", "/api/words/remove", &json!({ "word": word })).await;
+        assert_eq!((got.status, &got.json["words"]), (200, &json!([])), "{word}");
+    }
+    for word in ["import", "remove"] {
+        d.add(word).await;
+        let got = d.ask("DELETE", &format!("/api/words/{word}"), &Value::Null).await;
+        assert_eq!((got.status, &got.json["words"]), (200, &json!([])), "an older page: {word}");
+    }
 }

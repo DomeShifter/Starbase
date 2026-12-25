@@ -8,7 +8,11 @@
 //!
 //! When an answer is lost nobody knows whether the server did it: the person's last wish for those
 //! words is sent again (adding and removing are safe to repeat). What failed is tried again by
-//! itself, with a growing gap ([`Sync::due`]).
+//! itself, with a growing gap ([`Sync::due`]). A change refused for good ([`WordsError::refused`]) is
+//! taken back here and said, so it never keeps the others waiting.
+//!
+//! Words belong to the account the page was loaded for. When it is signed out, or another one
+//! answers, everything stays here and only a read is sent until that account answers again.
 
 use std::collections::BTreeSet;
 
@@ -59,6 +63,10 @@ pub struct Sync<E = String> {
     again: bool,
     /// The request that is (or was last) out is a new try by itself.
     auto: bool,
+    /// The page's account is signed out, or another one answered: no change is sent before a read succeeds.
+    stopped: bool,
+    /// Words were made here while nobody was signed in ([`nobody`](Self::nobody)).
+    ownerless: bool,
 }
 
 /// Longest wait between two tries, in seconds.
@@ -78,6 +86,8 @@ impl<E> Default for Sync<E> {
             failed_at: None,
             again: false,
             auto: false,
+            stopped: false,
+            ownerless: false,
         }
     }
 }
@@ -103,7 +113,26 @@ impl<E: Ord + Clone> Sync<E> {
     pub fn unsent(&self, mine: &BTreeSet<E>) -> bool {
         matches!(self.out, Some(Op::Add(_) | Op::Import(_) | Op::Remove(_)))
             || !self.unsure.is_empty()
-            || ((self.loaded || self.fails > 0) && *mine != self.server)
+            || ((self.loaded || self.fails > 0 || self.stopped) && *mine != self.server)
+    }
+
+    /// Nobody is signed in on this page: its words belong to no account, so nothing is sent until it is loaded again.
+    pub fn nobody(&mut self) {
+        self.ownerless = true;
+    }
+
+    pub fn has_nobody(&self) -> bool {
+        self.ownerless
+    }
+
+    /// The account is known to have `w`.
+    pub fn has(&self, w: &E) -> bool {
+        self.server.contains(w) && !self.unsure.contains(w)
+    }
+
+    /// A word was taken away here that the account may still have.
+    pub fn removal_waits(&self, mine: &BTreeSet<E>) -> bool {
+        self.server.iter().chain(&self.unsure).any(|w| !mine.contains(w))
     }
 
     /// Call often: seconds until what failed is tried again; 0 = now, ask [`next`](Self::next).
@@ -125,13 +154,16 @@ impl<E: Ord + Clone> Sync<E> {
     /// The next request to send, if any. `read` = a fresh read is wanted; `generation` and `mine`
     /// are the app's own list (looked at only when it changed). `None` with `read` = ask again later.
     pub fn next(&mut self, read: bool, generation: u64, mine: impl FnOnce() -> BTreeSet<E>) -> Option<Op<E>> {
-        if self.out.is_some() {
+        if self.out.is_some() || self.ownerless {
             return None;
         }
         // Tried again by itself only when nothing else asked for it.
         let auto = std::mem::take(&mut self.auto) && !read && (self.again || self.sent == generation);
         if read || self.again {
             (self.rest, self.again) = (None, false);
+            self.out = Some(Op::Read);
+        } else if self.stopped && self.loaded && self.rest != Some(generation) {
+            // Something changed here: see whose sign-in it is now.
             self.out = Some(Op::Read);
         } else if self.loaded && self.rest != Some(generation) {
             let mine = mine();
@@ -193,24 +225,30 @@ impl<E: Ord + Clone> Sync<E> {
                 let remove = mine.iter().filter(|w| !theirs.contains(*w) && self.server.contains(*w) && !ours(w)).cloned().collect();
                 (self.server, self.loaded, self.rest, self.fails) = (theirs, true, rest, 0);
                 self.unsure.clear();
+                self.stopped = false;
                 Change { add, remove }
             }
-            // The server says no to the words themselves (too long, the dictionary is full): not kept here either.
-            Err(e) if e.status == 400 => {
+            // The server says no for good (too long, the dictionary is full): taken back here too.
+            Err(e) if e.refused() && op != Op::Read => {
+                self.fails = 0;
                 self.unsure.retain(|w| !asked.contains(w));
                 self.alone.retain(|w| !asked.contains(w));
                 match op {
                     Op::Read => Change::default(),
                     Op::Add(w) => Change { add: vec![], remove: vec![w] },
-                    Op::Import(l) => Change { add: vec![], remove: l },
+                    // Which of them it was is found by asking about each alone.
+                    Op::Import(l) => {
+                        self.alone.extend(l);
+                        Change::default()
+                    }
                     Op::Remove(w) => Change { add: vec![w], remove: vec![] },
                 }
             }
             // Unknown: keep everything; a change made meanwhile goes now, the rest when it is due.
             Err(e) => {
                 self.rest = Some(self.sent);
-                if e.signed_out() {
-                    self.fails = 0;
+                if e.signed_out() || e.other_person() {
+                    (self.fails, self.stopped) = (0, true);
                 } else {
                     self.fails += 1;
                     self.unsure.extend(asked);
@@ -221,20 +259,34 @@ impl<E: Ord + Clone> Sync<E> {
     }
 }
 
-/// What the person is told when `op` failed: which word, and why.
-pub fn said(op: &Op, e: &WordsError) -> String {
+/// What the person is told when `op` failed, if anything: which word, and why. `auto` = it was a new
+/// try by itself, so they were told before (not that somebody else is signed in now). Being signed out is no fault.
+pub fn said(op: &Op, e: &WordsError, auto: bool) -> Option<String> {
+    let no = |w: &str, what: &str| Some(format!("\u{201c}{w}\u{201d} was not {what} your dictionary. {}", e.message));
     match op {
-        Op::Add(w) if e.status == 400 => format!("\u{201c}{w}\u{201d} was not added to your dictionary. {}", e.message),
-        _ => e.said(),
+        Op::Read => None,
+        Op::Add(w) if e.refused() => no(w, "added to"),
+        Op::Remove(w) if e.refused() => no(w, "removed from"),
+        // Asked about one by one next.
+        Op::Import(_) if e.refused() => None,
+        _ => ((!auto || e.other_person()) && !e.signed_out()).then(|| e.said()),
     }
 }
 
-/// The words a browser without the account's list keeps in its own storage: `there` = what the
-/// storage holds now (another tab may have written it), changed as this page changed `before` into `now`.
-pub fn keep_here(there: &[String], before: &[String], now: &[String]) -> Vec<String> {
-    let gone = |w: &String| before.contains(w) && !now.contains(w);
-    let all: BTreeSet<String> = there.iter().filter(|w| !gone(w)).chain(now).cloned().collect();
-    all.into_iter().collect()
+/// Where a browser keeps the words of the account `who` that are not on the server yet: a list for
+/// that account alone, read, sent and taken away only for it.
+pub fn kept_key(who: &str) -> String {
+    format!("starbase.words.{who}")
+}
+
+/// The stored text of such a list; `None` = it can't be read, so it is left alone.
+pub fn read_kept(text: Option<&str>) -> Option<Vec<String>> {
+    text.map_or(Some(Vec::new()), |t| serde_json::from_str(t).ok())
+}
+
+/// What to store for `words`; `None` = nothing.
+pub fn write_kept(words: &[String]) -> Option<String> {
+    (!words.is_empty()).then(|| serde_json::json!(words).to_string())
 }
 
 #[cfg(test)]

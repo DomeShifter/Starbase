@@ -4,6 +4,10 @@
 In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
  order     Sheets, Settings > Spelling: a word is added and removed while the adding is still on its way (slow network):
            on the server it must be gone. Before card 632 both were sent at once and the word came back.
+ import    the word "import", taken out again, and a word after it still goes up.
+ persons   words kept in the browser carry the account they belong to: they go up when that account is back. A list from
+           before without a name on it stays where it is.
+ docsfull  Docs: why a word could not be kept shows on the message bar.
  damaged   the dictionary file on the server is cut off. Sheets: "Add to dictionary" says why it didn't work, the file
            keeps every byte; mended, the old words are there and the new one joins them.
  docs      the same file, Docs: its list is "could not be read", never empty, and the file keeps every byte.
@@ -23,7 +27,7 @@ from starbase_ui import Session, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "order,damaged,docs,lost,lostdocs,notebook").split(",")
+CASES = (ARGS[0] if ARGS else "order,import,persons,damaged,docs,lost,lostdocs,docsfull,notebook").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
@@ -61,7 +65,7 @@ def run(case):
             oc = s.b.new_context()
             js(oc.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
             u, p = person(oc, "Nia")
-            other = person(oc, "Oma") if case == "notebook" else None
+            other = person(oc, "Oma") if case in ("notebook", "persons") else None
             oc.close()
             s.sign_in(u, p)
         if case == "notebook":
@@ -80,7 +84,7 @@ def run(case):
                 assert s.wait_for(lambda: spell("source") == "Server" and spell("words") == ["keptword"], 20), s.snapshot("spell")
                 held, done = [], []
                 pg.route("**/api/words", lambda x: held.append(x) if x.request.method == "POST" else x.continue_())
-                pg.on("response", lambda r: done.append((r.request.method, r.status)) if "/api/words" in r.url else None)
+                pg.on("response", lambda r: done.append((r.request.method, r.url.split("/api/")[1], r.status)) if "/api/words" in r.url else None)
                 s.click_text("spell:new")
                 pg.keyboard.type(w, delay=40)
                 s.click_text("spell:add")
@@ -88,11 +92,78 @@ def run(case):
             s.click_text(f"spell:remove:{w}")
             time.sleep(2)
             held[0].continue_()
-            both = s.wait_for(lambda: {"POST", "DELETE"} <= {m for m, _ in done}, 20)
+            both = s.wait_for(lambda: {("POST", "words"), ("POST", "words/remove")} <= {(m, u) for m, u, _ in done}, 20)
             s.need(both, "both changes were answered", done)
             time.sleep(1.5)
             rec("the removed word is gone on the server", on_server() == ["keptword"], (on_server(), done))
             rec("and on the page", spell("words") == ["keptword"], spell("words"))
+            return
+
+        if case in ("import", "persons"):
+            def settings():
+                s.open("sheets")
+                s.click_xy(71, 44)
+                time.sleep(0.5)
+                s.click_text("Settings"); s.click_text("settings:section:spelling")
+                assert s.wait_for(lambda: spell("source") == "Server", 20), s.snapshot("spell")
+
+            def add(word):
+                s.click_text("spell:new")
+                pg.keyboard.type(word, delay=40)
+                s.click_text("spell:add")
+
+        if case == "import":
+            with s.setup():
+                put("keptword")
+                put("import")
+                settings()
+            s.click_text("spell:remove:import")
+            rec("the word is gone on the server", s.wait_for(lambda: on_server() == ["keptword"], 10), on_server())
+            add(w)
+            rec("a word after it goes up", s.wait_for(lambda: w in on_server(), 10), on_server())
+            return
+
+        if case == "persons":
+            NAMELESS = "fromlongago"
+            nameless = lambda: pg.evaluate("localStorage.getItem('starsheets_words')")
+            with s.setup():
+                s.open("sheets")
+                pg.evaluate("w => localStorage.setItem('starsheets_words', w)", NAMELESS)
+                settings()
+                rq.post(s.base + "/api/logout", data="{}", headers=H)
+            add(w)
+            time.sleep(3)
+            s.shot(f"{BR}-persons-first")
+            with s.setup():
+                s.sign_in(*other)
+                settings()
+                time.sleep(4)
+            rec("the other account's list is as it was", on_server() == [], on_server())
+            rec("and so is its page", spell("words") == [], spell("words"))
+            with s.setup():
+                s.sign_in(u, p)
+                settings()
+            rec("back with the first one the word goes up", s.wait_for(lambda: on_server() == [w], 15), on_server())
+            time.sleep(1)
+            rec("and it no longer waits in the browser", not pg.evaluate("w => Object.values(localStorage).some(v => v.includes(w))", w))
+            rec("the list without a name stays where it is", nameless() == NAMELESS, nameless())
+            return
+
+        if case == "docsfull":
+            with s.setup():
+                put("keptword")
+                s.open("docs")
+                s.click_text("menu:File")
+                time.sleep(0.5)
+                s.click_text("Settings"); s.click_text("settings:section:spelling")
+                assert s.wait_for(lambda: spell("userWords") == ["keptword"], 30), s.snapshot("spell")
+                full = json.dumps({"words": sorted("w" + str(100000 + i) for i in range(5000))}).encode()
+                inside(f"cat > {file}", full)
+            s.click_text("spell:new")
+            pg.keyboard.type(w, delay=40)
+            s.click_text("spell:add")
+            rec("the message bar says that the dictionary is full", s.wait_for(lambda: "full" in json.dumps(s.snapshot("bar") or {}), 10), s.snapshot("bar"))
+            s.shot(f"{BR}-docsfull")
             return
 
         if case in ("lost", "lostdocs"):
@@ -111,7 +182,7 @@ def run(case):
                 assert s.wait_for(lambda: here() == ["keptword"], 30), s.snapshot("spell")
                 gone = []
                 def lose(x):
-                    if x.request.method == "DELETE" and not gone:
+                    if x.request.url.endswith("/remove") and not gone:
                         x.fetch()
                         return gone.append(x)
                     x.continue_()

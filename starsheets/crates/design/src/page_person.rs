@@ -48,7 +48,7 @@ pub(crate) fn marks(method: &str, url: &str, origin: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{answered_other, current, install};
+pub use web::{answered_other, current, install, other};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -68,6 +68,13 @@ mod web {
     /// [`super::for_other`] for a reply this page got.
     pub fn answered_other(headers: &web_sys::Headers) -> bool {
         super::for_other(headers.get(super::PERSON).ok().flatten().as_deref(), current().as_deref())
+    }
+
+    /// What is said when a reply answered somebody else than the page's person; `None`: it is their own.
+    pub fn other(headers: &web_sys::Headers) -> Option<String> {
+        let said = headers.get(super::PERSON).ok().flatten()?;
+        let page = current();
+        super::for_other(Some(&said), page.as_deref()).then(|| super::refused(&said, page.as_deref(), false))
     }
 
     /// Wraps `window.fetch`. Call once, before the page's first request.
