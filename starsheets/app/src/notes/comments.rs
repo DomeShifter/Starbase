@@ -260,12 +260,8 @@ impl Comments {
         let top = |high: f32| cell_rect.top().min(window.bottom() - 8.0 - high).max(window.top());
         let high = ui.ctx().memory(|m| m.area_rect(card_id)).map_or(0.0, |r| r.height());
         let at = egui::pos2(cell_rect.right() + 6.0, top(high));
-        let area = egui::Area::new(card_id)
-            .fixed_pos(at)
-            .constrain(false)
-            .pivot(Align2::LEFT_TOP)
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
+        let area =
+            egui::Area::new(card_id).fixed_pos(at).constrain(false).pivot(Align2::LEFT_TOP).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
                 // The house's fields: a thin grey outline, 2 px blue while typing.
                 house::form_style(ui);
                 let out = thread_card(ui, theme::look(), egui::Id::unique(("starsheets_comment_thread", id, first)), &view, role, WIDTH, |ui| {
