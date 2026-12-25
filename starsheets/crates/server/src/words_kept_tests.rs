@@ -83,10 +83,14 @@ async fn no_dictionary_yet_is_an_empty_one() {
 #[tokio::test]
 async fn a_failed_write_is_not_a_no_to_the_word() {
     let d = Desk::new().await;
-    // The folder of the file is a file, so nothing can be written there.
-    std::fs::write(d.app.store.meta().join("people"), b"in the way").unwrap();
+    d.add("kept").await;
+    let before = std::fs::read(d.file()).unwrap();
+    // The dictionary reads well, but the new one can't be written beside it: a folder has that name.
+    std::fs::create_dir(d.file().with_file_name("boss.words.json.tmp")).unwrap();
     let got = d.add("newword").await;
-    assert!(got.status >= 500, "{} {:?}", got.status, got.json);
+    assert_eq!(got.status, 500, "{:?}", got.json);
+    assert!(got.json["error"].as_str().unwrap().contains("couldn't be saved"), "{:?}", got.json);
+    assert_eq!(std::fs::read(d.file()).unwrap(), before);
 }
 
 /// A newer server may keep more in this file, and an older one runs again after a step back: it
