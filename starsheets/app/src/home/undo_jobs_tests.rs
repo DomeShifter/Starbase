@@ -340,6 +340,8 @@ fn kittest_card539_the_bars_undo_is_for_what_the_bar_says() {
     ends(&w, &mut d, 2);
     keys(&mut d, &[UNDO]);
     assert_eq!((w.started().len(), w.asked()), (2, vec!["bin f0".to_string(), "back f0".to_string()]), "the big delete is undone already");
+    keys(&mut d, &[UNDO]);
+    assert_eq!((w.started().len(), w.asked().len()), (2, 2), "and nothing is left to undo, not that delete once more");
 }
 
 /// A second tab (or a reloaded page) shows the job that runs, but the delete is not its own.
