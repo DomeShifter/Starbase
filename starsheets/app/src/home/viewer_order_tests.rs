@@ -44,26 +44,44 @@ fn pic(id: &str) -> Pic {
     Pic { id: id.into(), name: format!("{id}.jpg"), media: "image/jpeg".into(), width: 300, height: 200, ..Default::default() }
 }
 
+/// The pictures whose preview hasn't come yet; all others have one.
+type Slow = Rc<RefCell<Vec<String>>>;
+
 struct T {
     h: egui_kittest::Harness<'static, (PhotoMode, Backend)>,
     rec: Rc<Rec>,
+    slow: Slow,
 }
 
 /// `n` pictures p0, p1, .. with number `at` open.
 fn viewer(n: usize, at: usize) -> T {
+    slow_viewer(n, at, &[])
+}
+
+/// The same; the previews of `slow` haven't come yet.
+fn slow_viewer(n: usize, at: usize, slow: &[&str]) -> T {
+    let slow: Slow = Rc::new(RefCell::new(slow.iter().map(|s| s.to_string()).collect()));
+    let late = slow.clone();
     let rec = Rc::new(Rec::default());
     let mut pm = PhotoMode::default();
     pm.on = true;
     pm.pics = (0..n).map(|i| pic(&format!("p{i}"))).collect();
     pm.viewer = Some(Viewer::new(at, n));
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.05).build_ui_state(
-        |u, (pm, store): &mut (PhotoMode, Backend)| {
+        move |u, (pm, store): &mut (PhotoMode, Backend)| {
+            for p in pm.pics.iter().filter(|p| !late.borrow().contains(&p.id)) {
+                let k = (p.id.clone(), SMALL);
+                if !pm.tex.has(&k) {
+                    let t = u.ctx().load_texture(&p.id, egui::ColorImage::filled([3, 2], Color32::GRAY), Default::default());
+                    pm.tex.insert(k, t, 0);
+                }
+            }
             ui(pm, &u.ctx().clone(), store);
         },
         (pm, Backend(rec.clone())),
     );
     h.run_steps(3);
-    T { h, rec }
+    T { h, rec, slow }
 }
 
 fn press(key: Key, shift: bool) -> [egui::Event; 2] {
@@ -753,4 +771,145 @@ fn card570_undo_shows_the_picture_that_came_back() {
     t.h.run_steps(3);
     assert_eq!(t.open().as_deref(), Some("p2"), "typing in Info");
     assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.as_str()), Some("Grandma"));
+}
+
+// ------------------------------------------------------------ card 570: a slow line
+
+/// Both ways to bin the picture shown.
+fn bin_it(t: &mut T, click: bool) {
+    let bin = t.target("viewer:bin");
+    if click { t.click(bin) } else { t.send(press(Key::Delete, false)) }
+}
+
+/// Only "Loading" was ever shown of p2: Delete is not for it, however long after. Once its preview was on the screen it is.
+#[test]
+fn card570_delete_waits_until_something_of_the_picture_was_on_the_screen() {
+    // How p2 becomes the open one: p1 is binned, or an arrow asks for it, or it is opened from the grid.
+    for way in ["binned", "arrow", "opened"] {
+        for click in [false, true] {
+            let what = format!("{way}, click: {click}");
+            let mut t = slow_viewer(5, if way == "opened" { 2 } else { 1 }, &["p2"]);
+            let bin = t.target("viewer:bin");
+            t.hover(bin);
+            match way {
+                "binned" => t.keys(&[Key::Delete], true),
+                "arrow" => t.keys(&[Key::ArrowRight], true),
+                _ => {}
+            }
+            t.h.run_steps(20);
+            let before = t.asked().len();
+            assert_eq!(t.open().as_deref(), Some("p2"), "{what}");
+            bin_it(&mut t, click);
+            t.h.run_steps(4);
+            assert_eq!(t.asked().len(), before, "{what}: nothing of p2 was shown yet");
+            // The preview comes: a Delete of the frame it is first drawn in, or of the next, was pressed before it was seen.
+            t.slow.borrow_mut().clear();
+            for _ in 0..2 {
+                bin_it(&mut t, click);
+                t.h.step();
+                assert_eq!(t.asked().len(), before, "{what}: p2 is only just being drawn");
+            }
+            t.h.run_steps(2);
+            assert_eq!(t.asked().len(), before, "{what}: and nothing is kept for later");
+            bin_it(&mut t, click);
+            t.h.run_steps(3);
+            assert_eq!(t.asked().last().map(String::as_str), Some("bin p2"), "{what}: p2 was seen");
+        }
+    }
+}
+
+/// The button went down, or Delete was pressed behind a click, before the preview was seen: still for none.
+#[test]
+fn card570_what_was_pressed_before_the_preview_came_stays_for_none() {
+    let mut t = slow_viewer(5, 2, &["p2"]);
+    let bin = t.target("viewer:bin");
+    t.hover(bin);
+    t.button(bin, true);
+    t.h.run_steps(2);
+    t.slow.borrow_mut().clear();
+    t.h.run_steps(5);
+    t.button(bin, false);
+    t.h.run_steps(3);
+    assert_eq!(t.asked(), Vec::<String>::new(), "the button was down before");
+    t.click(bin);
+    t.h.run_steps(3);
+    assert_eq!(t.asked(), ["bin p2"], "the next click counts");
+
+    let mut t = slow_viewer(5, 2, &["p2"]);
+    let empty = pos2(640.0, 780.0);
+    t.hover(empty);
+    t.slow.borrow_mut().clear();
+    t.h.step();
+    t.click(empty);
+    t.send(press(Key::Delete, false));
+    t.h.run_steps(4);
+    assert_eq!(t.asked(), Vec::<String>::new(), "Delete behind a click, pressed while the preview was being drawn");
+}
+
+/// While p2 loads, only what takes it away waits: arrows, Escape, Close, the star and turning go on.
+#[test]
+fn card570_the_other_keys_go_on_while_a_picture_loads() {
+    let mut t = slow_viewer(5, 1, &["p2"]);
+    t.keys(&[Key::ArrowRight], true);
+    t.keys(&[Key::F, Key::R], false);
+    assert_eq!(t.asked(), ["star p2", "turn p2"]);
+    t.keys(&[Key::ArrowRight, Key::Delete], true);
+    assert_eq!((t.asked()[1].as_str(), t.open().as_deref()), ("bin p3", Some("p4")), "the arrow, then Delete: p3 has its preview");
+    for close in ["Escape", "the button"] {
+        let mut t = slow_viewer(5, 2, &["p2"]);
+        if close == "Escape" {
+            t.send(press(Key::Escape, false));
+        } else {
+            let at = t.target("viewer:close");
+            t.hover(at);
+            t.click(at);
+        }
+        t.h.run_steps(2);
+        assert_eq!(t.open(), None, "{close}");
+    }
+}
+
+/// Delete is never dead for good: a film, a file without a preview, a preview that failed and one that never comes.
+#[test]
+fn card570_delete_counts_in_the_end_whatever_the_preview_does() {
+    for what in ["a film", "no preview", "not supported", "failed", "never comes"] {
+        for click in [false, true] {
+            let mut t = slow_viewer(5, 1, &["p2"]);
+            match what {
+                "a film" => t.pm().pics[2].media = "video/mp4".into(),
+                "no preview" => t.pm().pics[2].state = "failed".into(),
+                "not supported" => t.pm().pics[2].state = "unsupported".into(),
+                "failed" => t.pm().image_failed("p2", LARGE),
+                _ => {}
+            }
+            let bin = t.target("viewer:bin");
+            t.hover(bin);
+            t.keys(&[Key::ArrowRight], true);
+            if what == "never comes" {
+                bin_it(&mut t, click);
+                t.h.run_steps(20 * 14);
+                assert_eq!(t.asked(), Vec::<String>::new(), "after 14 seconds the page still says Loading");
+                t.h.run_steps(20 * 2);
+            }
+            bin_it(&mut t, click);
+            t.h.run_steps(3);
+            assert_eq!(t.asked(), ["bin p2"], "{what}, click: {click}");
+        }
+    }
+}
+
+/// A preview that never comes: the page draws the new words by itself, and is quiet until then and afterwards.
+#[test]
+fn card570_a_loading_picture_does_not_keep_the_page_busy() {
+    let mut t = slow_viewer(5, 2, &["p2"]);
+    t.h.run_steps(10);
+    let mut busy = 0;
+    for _ in 0..40 {
+        t.h.step();
+        busy += t.h.ctx.has_requested_repaint() as usize;
+    }
+    assert_eq!(busy, 0, "a page that only waits draws nothing");
+    t.slow.borrow_mut().clear();
+    t.h.step();
+    assert!(t.h.ctx.has_requested_repaint(), "the preview is drawn: one more frame, so that the next Delete counts");
 }

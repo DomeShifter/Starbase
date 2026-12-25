@@ -1039,3 +1039,71 @@ fn kittest_card570_undo_in_the_viewer_opens_the_picture_that_came_back() {
         }
     }
 }
+
+/// Bob's pictures with p1 binned in the viewer, p2 open, and putting back answered only when the test says so.
+fn binned_p1() -> T {
+    let mut t = grid(Tab::Photos);
+    t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
+    t.d.server.on_fn(Method::Post, "api/bin/restore", |_| Reply::Hold);
+    t.d.home_mut().photos.viewer = Some(super::viewer::Viewer::new(0, 4));
+    t.d.frames(4);
+    t.press(&[DEL], true);
+    t.d.frames(6);
+    assert_eq!((t.asked(), t.open().as_deref()), (vec!["bin p1".to_string()], Some("p2")));
+    t
+}
+
+impl T {
+    /// The server puts p1 back, or refuses; the list with p1 in it comes either way (somebody else put it back then).
+    fn answer_back(&mut self, refused: bool) {
+        self.here.borrow_mut().insert("p1".into());
+        let answer = if refused { json!({"error": "It isn't in the Bin any more."}) } else { json!({"ok": true}) };
+        assert_eq!(self.d.server.answer_held("api/bin/restore", |_| Reply::Json(if refused { 409 } else { 200 }, answer.clone())), 1);
+        self.d.frames(4);
+        let (ctx, store) = (self.d.h.ctx.clone(), self.d.home().store.clone());
+        let folder = self.d.home().photos.folder.clone().unwrap_or_default();
+        self.d.home_mut().photos.list(&ctx, &store, &folder);
+        self.rest();
+        assert!(self.listed().contains(&"p1".to_string()), "p1 is listed again");
+    }
+}
+
+/// Undo of something else never moves the viewer: p1 is still being put back when an arrow, a star and Undo of the star come.
+#[test]
+fn kittest_card570_undo_of_a_star_does_not_open_the_picture_put_back_before() {
+    let mut t = binned_p1();
+    t.press(&[CTRL_Z], true);
+    t.press(&[K(Key::ArrowRight)], true);
+    t.press(&[K(Key::F)], true);
+    t.press(&[CTRL_Z], true);
+    assert_eq!(t.open().as_deref(), Some("p3"));
+    t.answer_back(false);
+    assert_eq!(t.asked(), ["bin p1", "back p1", "star p3", "star p3"], "both Undos were done");
+    assert_eq!(t.open().as_deref(), Some("p3"), "the picture with the star stays open");
+}
+
+/// An Undo the server refused is over: the picture coming back some other way later moves nothing.
+#[test]
+fn kittest_card570_a_refused_undo_moves_nothing_later() {
+    let mut t = binned_p1();
+    t.press(&[CTRL_Z], true);
+    t.answer_back(true);
+    assert_eq!(t.open().as_deref(), Some("p2"));
+}
+
+/// The Undo button beside the message, clicked while p2 is in the editor: p2 is still the open one when the editor closes.
+#[test]
+fn kittest_card570_undo_clicked_in_the_editor_moves_nothing_afterwards() {
+    let mut t = binned_p1();
+    t.press(&[K(Key::E)], true);
+    assert!(t.d.home().photos.editor.is_some(), "the editor is open");
+    let at = house::targets(&t.d.h.ctx)["message:undo"].clone();
+    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    t.send_together([true, false].map(|down| button(at, PointerButton::Primary, down)).to_vec());
+    t.d.frames(4);
+    assert_eq!(t.asked(), ["bin p1", "back p1"], "the click was an Undo");
+    t.d.home_mut().photos.editor = None;
+    t.d.frames(2);
+    t.answer_back(false);
+    assert_eq!(t.open().as_deref(), Some("p2"));
+}

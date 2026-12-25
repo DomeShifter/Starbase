@@ -1171,6 +1171,12 @@ impl PhotoMode {
         }
     }
 
+    /// The server had no picture `id` at `size` to give.
+    #[cfg(test)]
+    pub(super) fn image_failed(&mut self, id: &str, size: u32) {
+        self.failed.insert((id.to_string(), size));
+    }
+
     /// The Undo button beside a message, pressed while a picture is open (Ctrl+Z there is the viewer's own key).
     pub(super) fn undo_button(&mut self) {
         if let Some(v) = &mut self.viewer {
