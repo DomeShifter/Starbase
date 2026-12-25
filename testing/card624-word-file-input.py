@@ -2,9 +2,8 @@
 """Card 624: a Word file with borders keeps everything that wasn't changed, in the real app with real clicks.
 word-borders.docx (written by hand with Word's markup, not by Word) is put in Drive and opened; one paragraph gets another
 border colour. The saved file is compared with the ORIGINAL, paragraph by paragraph: borders, background, style, text,
-boxes round words, highlight, page border. One Ctrl+Z brings the file back; after a reload the new colour is there.
-Known before this card: thin-and-thick lines are read as another line, so that one paragraph is compared with the file
-as Docs saves it after Ctrl+Z.
+boxes round words, highlight, page border, and the frame a style draws. One Ctrl+Z brings the file back; after a reload
+the new colour is there.
     card624-word-file-input.py --testn 54 [--browsers chromium]
 """
 import io, os, sys, time, zipfile
@@ -31,7 +30,9 @@ def fill(e):
 
 
 def read(data):
-    root = ET.fromstring(zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml"))
+    z = zipfile.ZipFile(io.BytesIO(data))
+    root = ET.fromstring(z.read("word/document.xml"))
+    framed = [s for s in ET.fromstring(z.read("word/styles.xml")).iter(W + "style") if s.get(W + "styleId") == "Framed"]
     out = []
     for p in root.iter(W + "p"):
         pr = p.find(W + "pPr")
@@ -49,13 +50,16 @@ def read(data):
         out.append({"style": style.get(W + "val") if style is not None else None, "background": fill(get("shd")), "runs": runs,
                     **{k: line(box.find(W + k)) if box is not None else None for k in SIDES}})
     pg = root.find(f".//{W}pgBorders")
-    return out, {k: line(pg.find(W + k)) for k in SIDES[:4]} if pg is not None else None
+    rest = {"page " + k: line(pg.find(W + k)) for k in SIDES[:4]} if pg is not None else {}
+    for s in framed:
+        rest |= {"style " + k: line(s.find(f"{W}pPr/{W}pBdr/{W}{k}")) for k in SIDES} | {"style background": fill(s.find(f"{W}pPr/{W}shd"))}
+    return out, rest
 
 
 def differences(a, b):
     out = [f"{len(a[0])} paragraphs became {len(b[0])}"] if len(a[0]) != len(b[0]) else []
     out += [(i, k, x[k], y[k]) for i, (x, y) in enumerate(zip(a[0], b[0])) for k in x if x[k] != y[k]]
-    return out + ([("page", a[1], b[1])] if a[1] != b[1] else [])
+    return out + [(k, a[1].get(k), b[1].get(k)) for k in sorted(a[1] | b[1]) if a[1].get(k) != b[1].get(k)]
 
 
 def one(br, base, testn, data):
@@ -63,7 +67,7 @@ def one(br, base, testn, data):
     with Session(br, testn=testn, base=base, outdir="shots") as s:
         s.sign_in("ada")
         r = s.ctx.request.post(s.base + f"/api/files?folder=ada&name=word-borders-{br}-{int(time.time())}.docx&as_is=1", data=data)
-        s.need(r.status == 200, "the Word file is in Drive", r.status)
+        s.need(r.status in (200, 201), "the Word file is in Drive", r.status)
         fid = r.json()["id"]
         path = f"/docs/?file={fid}&test"
 
@@ -87,7 +91,7 @@ def one(br, base, testn, data):
         s.open("docs", path=path); time.sleep(3)
         r = s.ctx.request.get(s.base + f"/api/files/{fid}")
         res["opening it doesn't write it"] = r.body() == data
-        first = read(data); s.need(len(first[0]) == 7 and first[1], "the seed is read", first)
+        first = read(data); s.need(len(first[0]) == 7 and len(first[1]) == 10 and first[1]["style top"] and first[1]["page top"], "the seed is read", first)
         s.hook("select.range", anchor={"block": 0, "off": 3}, focus={"block": 0, "off": 3}); time.sleep(0.7)
         show(); s.shot(f"{br}-word-1-open"); press("colour"); press("colour:Red"); s.shot(f"{br}-word-2-red"); press("save")
         res["closed"] = bool(s.wait_for(lambda: win() is None, 10))
@@ -100,7 +104,7 @@ def one(br, base, testn, data):
         res["one Ctrl+Z brings the paragraph back"] = back[0][0] == first[0][0]
         known = differences(first, back)
         print(f"[{br}] original against the file after Ctrl+Z:", known, flush=True)
-        res["nothing else differs from the original (thin-and-thick apart)"] = all(d[0] == 5 for d in known)
+        res["nothing differs from the original then"] = known == []
         changed = differences(back, red)
         print(f"[{br}] what the change did:", changed, flush=True)
         res["only the four colours changed"] = [d[:2] for d in changed] == [(0, k) for k in SIDES[:4]] and all(
