@@ -128,13 +128,13 @@ impl FieldsWindow {
             Name::Of(at) => there(at),
             Name::NewTag(field) => there(&At::field(field)),
         };
-        if self.draft.as_ref().is_some_and(|d| !known(&d.what)) {
-            if let Some(draft) = self.draft.take().filter(|d| d.text.trim() != d.was) {
-                self.said = match draft.what {
-                    Name::Of(_) => format!("Someone else deleted \u{201c}{}\u{201d}. The name you typed is not saved.", draft.was),
-                    Name::NewTag(_) => "Someone else deleted this field. The tag you typed is not saved.".into(),
-                };
-            }
+        if self.draft.as_ref().is_some_and(|d| !known(&d.what))
+            && let Some(draft) = self.draft.take().filter(|d| d.text.trim() != d.was)
+        {
+            self.said = match draft.what {
+                Name::Of(_) => format!("Someone else deleted \u{201c}{}\u{201d}. The name you typed is not saved.", draft.was),
+                Name::NewTag(_) => "Someone else deleted this field. The tag you typed is not saved.".into(),
+            };
         }
         self.ask = self.ask.take().filter(there);
         self.asks &= self.ask.is_some();
