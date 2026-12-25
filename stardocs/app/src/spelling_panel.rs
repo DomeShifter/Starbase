@@ -248,6 +248,25 @@ impl SpellingPanel {
         app.canvas.want_focus = true;
     }
 
+    /// The keyboard is the panel's from now on, also while it still looks for the first mistake.
+    pub fn take_keyboard(&mut self) {
+        self.st.take_keyboard();
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.open && self.st.holds_keyboard()
+    }
+
+    /// Another panel takes its place, and the keyboard: as [`Self::close`], but the page doesn't get it.
+    pub fn give_way(&mut self, app: &mut WordApp, ctx: &egui::Context) {
+        if let Some(id) = ctx.memory(|m| m.focused()).filter(|id| self.st.owns(*id)) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        self.close(app);
+        app.canvas.want_focus = false;
+        app.canvas.focused = false;
+    }
+
     /// Reads the mistake at the cursor. `asked`: by a press of ours, so it counts as another one.
     fn read(&mut self, app: &WordApp, asked: bool) {
         let was = self.stamp.replace(Stamp::of(app));

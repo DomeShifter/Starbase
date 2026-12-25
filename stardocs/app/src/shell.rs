@@ -731,6 +731,8 @@ struct Flags {
     emoji: bool,
     /// Asks for Insert › Special characters.
     characters: bool,
+    /// F7 in the search of Special characters asks for Spelling and grammar.
+    spelling: bool,
     /// Asks for Format › Borders and shading, or Page border.
     borders: bool,
     page_border: bool,
@@ -1750,18 +1752,9 @@ impl Shell {
         self.synonyms.before(app, ui.ctx());
         crate::borders::install(&mut app.session);
         own_about(app, ui.ctx());
-        // One panel at a time: it goes when a dialog or the version history opens.
-        let busy = self.history.open
-            || self.settings.is_open()
-            || self.borders.is_open()
-            || self.shortcuts.open
-            || self.emoji.open
-            || self.new_popup.is_some()
-            || self.share.is_open()
-            || self.restart.is_some()
-            || self.custom.is_some()
-            || starbase_design::about::is_open(ui.ctx());
-        self.characters.follow(app, ui.ctx(), busy || self.palette.is_open());
+        // Special characters goes when a dialog or the version history opens.
+        let busy = self.window_over(ui.ctx());
+        self.characters.follow(app, ui.ctx(), busy || self.palette.is_open(), self.spelling.has_keyboard());
         // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
         // that would change a document nobody can see at that moment (card 540).
         if let Some(why) = app.copy_failed.take() {
@@ -1864,9 +1857,12 @@ impl Shell {
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         if std::mem::take(&mut self.flags.characters) {
+            // One panel at a time. What was typed as a correction and not used goes, as for Comments.
+            self.spelling.give_way(app, ui.ctx());
             self.characters.open_next(app, ui.ctx());
         }
-        self.word_count.window(app, ui.ctx());
+        let panel = self.spelling.has_keyboard() || self.characters.picker.has_keyboard();
+        self.word_count.window(app, ui.ctx(), !panel);
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
             target(ui.ctx(), &name, rect);
         }
@@ -1946,12 +1942,25 @@ impl Shell {
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::F7, .. })));
         } else if !self.palette.is_open() && !printing(app) {
             self.spelling.keys(app, ctx);
+            self.flags.spelling |= self.characters.takes_f7(ctx);
         }
     }
 
-    /// Whether one of Docs' own windows stands over the document.
+    /// Whether one of Docs' own windows that take all keys stands over the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.settings.is_open() || self.borders.is_open() || starbase_design::about::is_open(ctx)
+        self.settings.is_open() || self.borders.is_open() || self.word_count.is_open() || starbase_design::about::is_open(ctx)
+    }
+
+    /// Whether any window of Docs' own, or the version history, is open.
+    fn window_over(&self, ctx: &egui::Context) -> bool {
+        self.covered(ctx)
+            || self.history.open
+            || self.shortcuts.open
+            || self.emoji.open
+            || self.new_popup.is_some()
+            || self.share.is_open()
+            || self.restart.is_some()
+            || self.custom.is_some()
     }
 
     /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
@@ -1972,10 +1981,18 @@ impl Shell {
             self.spelling.close(app);
         }
         self.comments_were_on = comments;
-        if app.take_proofing_ask() && !self.history.open {
+        let f7 = std::mem::take(&mut self.flags.spelling);
+        if (app.take_proofing_ask() || f7) && !self.history.open {
             match refused {
                 Some(why) => crate::spelling_panel::say(ui.ctx(), why),
-                None => self.spelling.ask(app),
+                None => {
+                    self.spelling.ask(app);
+                    if f7 || self.characters.picker.is_open() {
+                        // One panel at a time, and the keyboard goes from the one to the other.
+                        self.characters.give_way(app);
+                        self.spelling.take_keyboard();
+                    }
+                }
             }
         }
         let covered = self.covered(ui.ctx());
@@ -2088,9 +2105,6 @@ impl Shell {
 
     /// StarDocs' own shortcuts, taken before WordCraft sees the keys.
     fn keys(&mut self, app: &mut WordApp, ctx: &egui::Context) {
-        if self.word_count.is_open() {
-            return;
-        }
         use egui::{Key, KeyboardShortcut, Modifiers};
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let ctrl_alt = Modifiers::COMMAND | Modifiers::ALT;
@@ -2145,7 +2159,7 @@ impl Shell {
         // Docs' superscript and subscript, which the menu names. Not with Alt: Alt Gr with these types a
         // character on some keyboards. After Ctrl+Shift+. and Ctrl+Shift+, above, which these would match.
         for (k, id) in [(Key::Period, "format.superscript"), (Key::Comma, "format.subscript")] {
-            if ctx.input_mut(|i| !i.modifiers.alt && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k))) {
+            if ctx.input_mut(|i| !i.modifiers.alt && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k))) && !in_box {
                 run(app, id, json!({}));
             }
         }
@@ -2189,18 +2203,8 @@ impl Shell {
             || v.format_shape_pane
             || v.styles_pane
             || printing(app)
-            || self.word_count.is_open()
-            || self.settings.is_open()
-            || self.borders.is_open()
-            || self.shortcuts.open
-            || self.emoji.open
-            || self.history.open
-            || self.share.is_open()
+            || self.window_over(ctx)
             || self.palette.is_open()
-            || self.new_popup.is_some()
-            || self.custom.is_some()
-            || self.restart.is_some()
-            || starbase_design::about::is_open(ctx)
             || egui::Popup::is_any_open(ctx)
     }
 

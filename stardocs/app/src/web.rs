@@ -403,10 +403,10 @@ impl eframe::App for WebShell {
         let busy = self.shell.busy(&self.app, ctx);
         self.page_units.frame(&mut self.app, busy);
         self.shell.before_engine(&mut self.app, ctx, self.link.as_ref());
+        self.shell.before_keys(&self.app, ctx);
         // Card 458: the keys by which the engine would put another document on the page do what our
         // own menu does.
         let mac = ctx.os().is_mac();
-        self.shell.before_keys(&self.app, ctx);
         if self.link.is_some()
             && let Some(door) = ctx.input_mut(|i| starbase_design::own_doc::take_doors(&mut i.events, mac))
         {

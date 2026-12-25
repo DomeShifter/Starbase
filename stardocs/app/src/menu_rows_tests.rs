@@ -15,7 +15,8 @@ fn all(h: &Harness<'static, Win>) -> Vec<(String, &'static str, &'static str)> {
 }
 
 /// Rows that may open a window for somebody who can't change the document: it changes nothing there.
-const READING: &[&str] = &["ui.dialog:wordCount", "tools.search"];
+/// AutoCorrect's window sets the person's own choices, which are not in the document.
+const READING: &[&str] = &["ui.dialog:wordCount", "tools.search", "tools.autocorrect"];
 /// The modes themselves: a mode is not a change to the text.
 const MODES: &[&str] = &["stardocs.editing", "stardocs.suggesting", "stardocs.viewing"];
 
@@ -128,7 +129,8 @@ fn a_row_without_settings_does_something_or_is_grey() {
             let shell = h.state_mut().state();
             let format = h.state_mut().app.run("format.state", json!({})).unwrap();
             let s = &h.state().app.session;
-            format!("{} {:?} {} {view} {format} {shell}", s.rev(), s.sel, h.state().app.dialog.is_some())
+            let characters = h.state().shell.characters.picker.is_open();
+            format!("{} {:?} {} {characters} {view} {format} {shell}", s.rev(), s.sel, h.state().app.dialog.is_some())
         };
         let before = state(&mut h);
         let w = h.state_mut();

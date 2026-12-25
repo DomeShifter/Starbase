@@ -288,7 +288,7 @@ fn toolbar_click_gives_the_keyboard_back_to_the_page() {
 /// The open menu's entry worded `label`. A menu entry is named "wording shortcut", and some
 /// toolbar buttons share Docs' wording ("Increase font size"), so buttons already on screen
 /// before any menu opened don't count.
-fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
+pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
     let toolbar = &h.state().toolbar;
     let named = |n: &egui_kittest::Node<'_>| {
         let l = n.accesskit_node().label().unwrap_or_default();

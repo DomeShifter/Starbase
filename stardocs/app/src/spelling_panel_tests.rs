@@ -628,6 +628,12 @@ fn characters_have_it(h: &mut H, way: &str) {
     assert_eq!(panel(h)["open"], false, "{way}: and it alone");
 }
 
+/// A row of the open menu, also one that shows its keys.
+fn tap_row(h: &mut H, label: &str) {
+    let at = crate::shell_tests::entry(h, label).rect().center();
+    tap_at(h, at);
+}
+
 /// Insert › Special characters, with the mouse.
 fn characters(h: &mut H) {
     tap(h, "Insert");
@@ -698,7 +704,10 @@ fn the_panel_takes_the_place_of_special_characters() {
             characters(&mut h);
             type_text(&mut h, "ti");
             if in_page {
-                tap_at(&mut h, egui::pos2(500.0, 700.0));
+                // On the page, not on the characters over it.
+                let over = picker(&h).rect().unwrap().expand(20.0);
+                let at = [500.0, 700.0, 900.0].map(|x| egui::pos2(x, 700.0)).into_iter().find(|p| !over.contains(*p)).unwrap();
+                tap_at(&mut h, at);
                 assert!(picker(&h).is_open() && !picker(&h).has_keyboard());
             }
             spelling_by(&mut h, way);
@@ -766,7 +775,7 @@ fn word_count_over_the_panel_gives_the_keyboard_back_to_it() {
         }
         let sel = h.state().app.session.sel.clone();
         tap(&mut h, "Tools");
-        tap(&mut h, "Word count");
+        tap_row(&mut h, "Word count");
         let open = |h: &mut H| h.state_mut().state()["dialogs"]["wordCount"].clone();
         assert_eq!(open(&mut h), true);
         type_text(&mut h, "x");
@@ -790,7 +799,7 @@ fn word_count_closes_special_characters() {
     let mut h = typed("One");
     characters(&mut h);
     tap(&mut h, "Tools");
-    tap(&mut h, "Word count");
+    tap_row(&mut h, "Word count");
     assert_eq!((h.state_mut().state()["dialogs"]["wordCount"].clone(), picker(&h).is_open()), (json!(true), false));
     press(&mut h, Key::Escape);
     steps(&mut h, 3);
