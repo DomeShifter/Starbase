@@ -756,6 +756,7 @@ pub(crate) mod failed_reads;
 mod file_list;
 #[cfg(test)]
 mod file_list_tests;
+mod free_place;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]
 mod fold_unlocked_tests;
@@ -2863,12 +2864,6 @@ impl Store {
         transfer::crash_at(2)?;
         crate::photolink::folder_moved(self, old, new);
         let mut folders = self.load_folders();
-        // Card 535: an id left at `new` by a folder that went outside Starbase (a linked folder is
-        // never walked) is not this folder's. Only while its own ids are still at `old`: on a redo
-        // after a crash they may be at `new` already.
-        if folders.values().any(|p| transfer::inside(p, old)) {
-            folders.retain(|_, p| !transfer::inside(p, new));
-        }
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)?;
         transfer::crash_at(3)
@@ -3971,7 +3966,7 @@ impl Store {
     /// placeholder that is still empty and untouched. A placeholder that itself becomes the
     /// person's file (written into in place) must never be journaled: an entry that outlived
     /// the request would delete their genuinely empty file. So there are two doors:
-    /// [`Self::claim_name`] / [`Self::claim_folder`] (final, never journaled) and
+    /// [`Self::claim_name`] / [`Self::new_folder`] (final, never journaled) and
     /// [`Self::reserve_name`] / [`Self::reserve_exact`] (to be replaced, journaled).
     ///
     /// Reserves a free file name in `folder` (stem.ext, stem (2).ext, …) by creating it
@@ -4012,33 +4007,6 @@ impl Store {
         use std::os::unix::fs::OpenOptionsExt;
         let make = |f: &Path| fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(f).map(drop);
         if replaced { self.claim_journaled(relpath, make) } else { make(&self.full(relpath)) }
-    }
-
-    /// Creates a free folder name in `parent` ("Name", "Name (2)", …). The folder made IS the
-    /// person's new folder (nothing replaces it), so it is never journaled (card 277 M1).
-    fn claim_folder(&self, parent: &str, name: Option<&str>) -> R<String> {
-        let name = if name.unwrap_or("").is_empty() { "New folder".to_string() } else { clean_name(name) };
-        if self.spaces && join(parent, &name) == crate::mounts::account_mount_dir(parent) && !parent.contains('/') {
-            return Err(Bad::new(403, "The deployment manages this mount folder."));
-        }
-        for n in 1..10000 {
-            let candidate = numbered(&name, n, "");
-            match self.make_dir(&join(parent, &candidate)) {
-                Ok(()) => return Ok(join(parent, &candidate)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Err(Bad::new(409, "no free name"))
-    }
-
-    /// Makes the folder `rel` (with a test seam).
-    fn make_dir(&self, rel: &str) -> io::Result<()> {
-        #[cfg(test)]
-        if tests::MAKE_FAILS.with(|f| f.borrow().iter().any(|d| d == rel)) {
-            return Err(io::Error::other("injected: the disk refuses the folder"));
-        }
-        fs::create_dir(self.full(rel))
     }
 
     fn free_folder_name(&self, parent: &str, name: &str) -> R<String> {
@@ -4651,20 +4619,7 @@ impl Store {
             if self.spaces && parent.is_empty() {
                 return Err(Bad::new(400, "Folders go inside someone's own folder."));
             }
-            let made = self.claim_folder(&parent, qs(q, "name"))?;
-            // Card 187: no walk per request, so the new folder gets its id now (write-through).
-            let mut ids = self.load_folders();
-            // A held id at that path is not this new folder's (card 177 r3): it gets its own.
-            let known = ids.iter().find(|(id, p)| **p == made && !self.held('d', id)).map(|(id, _)| id.clone());
-            let id = match known {
-                Some(id) => id,
-                None => {
-                    let id = random_hex(8);
-                    ids.insert(id.clone(), made.clone());
-                    self.save_folders(&ids)?;
-                    id
-                }
-            };
+            let (made, id) = self.new_folder(index, &parent, qs(q, "name"))?;
             // Card 535: its id, as the file list gives it (only with accounts), so what is done
             // to it next names this very folder.
             return Ok(Reply::Json(if self.spaces { json!({"path": made, "id": id}) } else { json!({"path": made}) }, 201));
@@ -4714,7 +4669,7 @@ impl Store {
                 let parent = parent_of(&path);
                 let free = if qs(q, "exact") == Some("1") { self.exact_folder_name(&parent, &want)? } else { self.free_folder_name(&parent, &want)? };
                 let new = join(&parent, &free);
-                self.move_folder(index, &path, &new)?;
+                self.into_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
                 crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 ok(json!({"path": new, "id": fid}))
             }
@@ -4739,13 +4694,13 @@ impl Store {
                 let cross = crosses(&self.full(&path), &self.full(&to));
                 if action == "copy" && !cross && transfer::small(&self.full(&path)) {
                     // A small copy on one disk: done now, as before.
-                    transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?;
+                    self.into_free_place(index, &new, |_| Ok(transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?))?;
                     return ok(json!({"path": new}));
                 }
                 if action == "copy" || cross {
                     return self.begin_transfer(action == "copy", &path, &new, None, by.who.as_str());
                 }
-                self.move_folder(index, &path, &new)?;
+                self.into_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new.clone())]);
                 ok(json!({"path": new, "id": fid}))
             }

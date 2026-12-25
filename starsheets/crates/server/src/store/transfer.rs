@@ -699,8 +699,21 @@ impl Store {
                 Ok(Step::More)
             }
             "finishing" => {
-                let dst = self.full(s(&rec, "target"));
-                fs::rename(&stage, &dst)?;
+                let target = s(&rec, "target").to_string();
+                let dst = self.full(&target);
+                let mut index = self.load_index();
+                // Card 535: a folder has none of the access of an earlier one at that place.
+                let left = match (rec["dir"].as_bool(), probe(self.lstat(&target))) {
+                    (Some(true), Probe::Absent) => self.forget_left(&mut index, &target)?,
+                    (Some(true), Probe::Unknown(e)) => return Err(e),
+                    _ => None,
+                };
+                if let Err(e) = fs::rename(&stage, &dst) {
+                    return Err(match left {
+                        Some(before) => self.take_back(before, &mut index, e, Ok(())),
+                        None => e,
+                    });
+                }
                 let staged_side = sidecar_of(&stage);
                 if fs::symlink_metadata(&staged_side).is_ok_and(|m| m.is_file()) {
                     let to = sidecar_of(&dst);
