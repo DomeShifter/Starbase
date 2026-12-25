@@ -200,7 +200,7 @@ def main():
         at(pa, "H2"); check(wait(lambda: items(pa) == ["Yes"], 10), f"{b} 6: a drop-down of one item", items(pa))
         # 7
         comment_box(pb, "D19", "My last words here"); pb.evaluate("window.__lagOut = 600000"); click(pb, "Comment")
-        access({"bob": "remove"}); box = wait(lambda: state(pb).get("message"), 20) or {}
+        access({"bob": "remove"}); pb.bring_to_front(); box = wait(lambda: state(pb).get("message"), 20) or {}
         shot(pb, "7-no-access")
         check("My last words here" in box.get("text", ""), f"{b} 7: the message after losing access has Ben's words", box)
         # The check itself sees missing words.
