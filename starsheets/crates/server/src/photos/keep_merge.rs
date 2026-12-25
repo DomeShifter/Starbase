@@ -617,7 +617,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
 pub(super) type Done = Result<(Value, Option<(String, Side)>), Response<Body>>;
 
 #[path = "keep_moves.rs"]
-mod moves;
+pub mod moves;
 
 #[path = "keep_fill.rs"]
 mod fill;

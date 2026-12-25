@@ -90,7 +90,7 @@ pub(crate) fn release_locked(store: &Store, username: &str) -> std::io::Result<(
 
 /// Where `username`'s Undo of Keep is kept.
 pub(crate) fn undo_file(store: &Store, username: &str) -> PathBuf {
-    photos::keep_moves::undo_file(store, username)
+    photos::keep_merge::moves::undo_file(store, username)
 }
 
 /// The name of album `key` ("owner/id") and `me`'s role in it, through the member list only.
