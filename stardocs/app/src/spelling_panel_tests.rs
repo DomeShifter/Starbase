@@ -132,7 +132,8 @@ fn a_click_on_a_suggestion_right_after_typing_in_the_word_changes_nothing() {
     steps(&mut h, 4);
     assert_eq!((words(&mut h).as_str(), panel(&mut h)["keyboard"].clone()), ("teh", json!(false)));
     h.input_mut().events.extend([Event::Text("x".into()), Event::PointerMoved(row)]);
-    steps(&mut h, 1);
+    // The letter is in the text in the first frame; the panel could read it in the second.
+    steps(&mut h, 2);
     assert_eq!((words(&mut h).as_str(), text(&mut h).as_str()), ("teh", "The tehx cat."), "it waits while somebody types");
     h.input_mut().events.push(button(row, true));
     h.input_mut().events.push(button(row, false));
