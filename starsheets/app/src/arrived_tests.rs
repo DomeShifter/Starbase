@@ -40,6 +40,9 @@ fn page() -> Sheets {
 
 fn page_sized(w: f32, h: f32) -> Sheets {
     arrived::empty();
+    // As web.rs. The font is one for the whole test program: without this it was the one of whichever
+    // test came before, and with it every width and height here.
+    crate::fonts::install();
     let mut session = Session::new();
     session.new_workbook();
     let mut app = SheetApp::new(session, Services::default());
@@ -393,7 +396,8 @@ fn fields(h: &Sheets) -> Vec<(egui::Rect, String)> {
     all
 }
 
-/// A cell with a comment of four lines, selected: its card shows, over the bar if `with` one.
+/// A cell with a long comment, selected: its card shows, over the bar if `with` one. And the place of
+/// its Reply field, then only the part that is over the bar.
 fn with_comment(at: &str, with: bool) -> (Sheets, egui::Rect) {
     let mut h = page();
     put(&mut h, at, "kept");
@@ -405,9 +409,11 @@ fn with_comment(at: &str, with: bool) -> (Sheets, egui::Rect) {
         arrives(&h, LATE);
     }
     h.run_steps(4);
-    let reply = fields(&h).last().expect("the card has a Reply field").0;
+    let mut reply = fields(&h).last().expect("the card has a Reply field").0;
     if with {
-        assert!(spot(&h, "arrived").unwrap().contains(reply.center()), "{at}: control, Reply {reply:?} is over the bar");
+        let bar = spot(&h, "arrived").unwrap();
+        assert!(reply.intersect(bar).height() > 4.0, "{at}: control, Reply {reply:?} is over the bar {bar:?}");
+        reply = reply.intersect(bar);
     }
     (h, reply)
 }
