@@ -78,11 +78,11 @@ pub(super) fn role_word(role: &str) -> &'static str {
     }
 }
 
-/// The item's sharing address (the Share window posts to the same one).
+/// The item's sharing address; a folder's has the id it was chosen with (chosen_folder.rs).
 pub(super) fn sharing_url(item: &Item) -> String {
     match item {
         Item::File(id) => format!("api/files/{id}/sharing"),
-        Item::Folder(p) => format!("api/folders/sharing?path={}", enc(p)),
+        Item::Folder(p) => format!("api/folders/sharing?{}", p.query()),
     }
 }
 
