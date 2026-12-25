@@ -6,11 +6,12 @@ struct T {
     words: Vec<String>,
     kept: WordsKept,
     busy: bool,
+    failed: bool,
     acts: Vec<SpellingAct>,
 }
 
 fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
-    let t = T { form: SpellingForm::default(), words: words.iter().map(|w| w.to_string()).collect(), kept, busy: false, acts: vec![] };
+    let t = T { form: SpellingForm::default(), words: words.iter().map(|w| w.to_string()).collect(), kept, busy: false, failed: false, acts: vec![] };
     let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).build_ui_state(
         |ui, t: &mut T| {
             let parts = SpellingParts {
@@ -24,7 +25,7 @@ fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
                 target: |_, _, _| {},
             };
             form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
-            let error = (t.kept == WordsKept::Unread).then_some("the server can't be reached");
+            let error = (t.failed || t.kept == WordsKept::Unread).then_some("the server can't be reached");
             let view =
                 SpellingView { on: true, grammar: true, us: false, words: &t.words, kept: t.kept, error, can_retry: error.is_some(), busy: t.busy };
             let acts = spelling_section(ui, &parts, &mut t.form, &view);
@@ -132,4 +133,26 @@ fn s632_words_kept_here_meanwhile_say_why() {
     assert!(h.query_by_label("My words (kept in this browser until your account's list can be read)").is_some());
     assert!(h.query_by_label_contains("not signed in").is_none());
     assert!(h.query_by_label("Remove kanban").is_some());
+}
+
+/// What failed comes and goes by itself (it is tried again): nobody's click may land beside Undo, or
+/// on another word's Remove, because of it.
+#[test]
+fn s632_a_failure_moves_nothing_under_the_pointer() {
+    for kept in [WordsKept::Account, WordsKept::BrowserMeanwhile] {
+        let mut h = harness(&["kanban", "starbase", "zed"], kept);
+        h.get_by_label("Remove zed").click();
+        h.run();
+        h.state_mut().words.retain(|w| w != "zed");
+        h.run();
+        let places = |h: &Harness<'static, T>| ["Undo", "Add", "Remove kanban", "Remove starbase"].map(|l| h.get_by_label(l).rect());
+        let before = places(&h);
+        h.state_mut().failed = true;
+        h.run();
+        assert!(h.query_by_label("the server can't be reached").is_some() && h.query_by_label("Try again").is_some(), "{kept:?}: it is said");
+        assert_eq!(places(&h), before, "{kept:?}");
+        h.state_mut().failed = false;
+        h.run();
+        assert_eq!(places(&h), before, "{kept:?}: gone again");
+    }
 }
