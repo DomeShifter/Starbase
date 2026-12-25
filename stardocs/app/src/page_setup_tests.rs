@@ -5,7 +5,7 @@ use std::io::Read;
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::{Value, json};
 use wordcraft_doc::section::{PageVAlign, SectionProps};
 use wordcraft_doc::{Document, Path, StoryRef};
