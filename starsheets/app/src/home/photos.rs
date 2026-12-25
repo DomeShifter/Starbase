@@ -384,12 +384,14 @@ pub(super) enum Got {
     /// Clear many's reply (card 302 B2).
     DupsKeptMany(Json),
     Opened(albums::Tab, String, Json),
-    /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
-    /// accounts on this server.
-    AlbumMembers(String, Json),
-    AlbumUsers(Json),
-    /// The album's sharing was saved (album OWNER/ID).
-    AlbumShared(String),
+    /// An album's Share dialog (share.rs): its members (which opening of it, the album),
+    /// and the accounts on this server.
+    AlbumMembers(u64, Json),
+    AlbumUsers(u64, Json),
+    /// The album's sharing was saved (which opening of the window).
+    AlbumShared(u64),
+    /// A request of the album's Share window failed: which opening of it, and why.
+    AlbumShareFailed(u64, String),
     /// The album made to share several pictures (card 127 step 10).
     ShareNew(Json),
     /// An album changed: ask again.
@@ -1269,10 +1271,15 @@ impl PhotoMode {
                 }
                 Got::Opened(albums::Tab::People, ..) if self.alb.ppl.instant.busy() => {}
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
-                Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
-                Got::AlbumUsers(v) => self.alb.share.take_users(&v),
-                Got::AlbumShared(key) => {
-                    self.alb.share.saved(ctx, &key);
+                Got::AlbumMembers(opening, v) => self.alb.share.take_members(opening, &v),
+                Got::AlbumUsers(opening, v) => self.alb.share.take_users(opening, &v),
+                Got::AlbumShareFailed(opening, e) => {
+                    if !self.alb.share.failed(opening, &e) {
+                        self.error = Some(e);
+                    }
+                }
+                Got::AlbumShared(opening) => {
+                    self.alb.share.saved(ctx, opening);
                     self.alb.changed(ctx, store, &self.library_inbox);
                 }
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),
@@ -1465,7 +1472,6 @@ impl PhotoMode {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY));
                 }
                 Got::Error(e) => {
-                    self.alb.share.failed(&e);
                     self.loading = false;
                     self.error = Some(e);
                 }

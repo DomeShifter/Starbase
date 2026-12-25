@@ -158,6 +158,7 @@ pub(super) struct Kanban {
     base: Option<Board>,
     /// The board as sent by the save that is in flight; becomes `base` once it is saved.
     saving: Option<Board>,
+    unanswered: kanban_save::Unanswered,
     /// A plain note after a merge where both people changed the same card(s).
     notice: Option<String>,
     merges: u32,
@@ -506,12 +507,14 @@ impl Kanban {
             let bin_op = std::mem::take(&mut self.bin_op);
             match response {
                 Response::Opened(board, version) => {
+                    self.unanswered.clear();
                     self.base = Some(board.clone());
                     self.board = Some(board);
                     self.version = version;
                 }
                 Response::Saved(version, stamps) => {
                     self.version = version;
+                    self.unanswered.clear();
                     if let Some(mut saved) = self.saving.take() {
                         // Edits made while the save was out are still unsaved; the stamps in the
                         // answer go onto the saved board and the one on screen (never a read back).
@@ -699,11 +702,17 @@ impl Kanban {
             self.dragging = None;
             say(&mut self.notice, why);
         }
-        if let Some(Err(why)) = self.column.as_mut().map(|c| c.follow(&board)) {
-            self.column = None;
-            say(&mut self.notice, why);
+        match self.column.as_mut().map(|c| c.follow(&board)) {
+            Some(Err(why)) => {
+                self.column = None;
+                say(&mut self.notice, why);
+            }
+            Some(Ok(Some(both))) => say(&mut self.notice, both),
+            _ => {}
         }
         self.unseen = true;
+        // A save still under way is refused from here on: it names the version before this one.
+        self.unanswered.clear();
         self.base = Some(board.clone());
         self.board = Some(board);
         self.version = version;
@@ -716,9 +725,7 @@ impl Kanban {
         self.saving = None;
         self.request(ctx, Method::Get, format!("api/files/{}", enc(&self.id)), None, None, |headers, bytes| {
             let version = headers.get("ETag").ok().flatten().ok_or("The board version is unavailable.")?;
-            let mut board: Board = serde_json::from_slice(&bytes).map_err(|_| "This file is not a valid Kanban board.")?;
-            board.normalize_numbering();
-            Ok(Response::Theirs(board, version.trim_matches('"').into()))
+            Ok(Response::Theirs(Board::from_file(&bytes)?, version.trim_matches('"').into()))
         });
     }
 
@@ -726,7 +733,7 @@ impl Kanban {
     /// saved again by the normal autosave. Nothing either person did is dropped.
     fn merge_in(&mut self, theirs: Board, version: String) {
         let Some(mut mine) = self.board.clone() else { return self.take_board(theirs, version) };
-        let base = self.base.take().unwrap_or_else(|| mine.clone());
+        let base = self.unanswered.base(self.base.take().unwrap_or_else(|| mine.clone()), &theirs);
         // Card 94: the open card's text was copied into `mine` by commit_editor. If someone else
         // archived or removed that card, put its old text back for the merge, so the merge cannot
         // bring the card back; the text stays in the card window until the user chooses.
@@ -781,10 +788,7 @@ impl Kanban {
             {
                 let version: String = version.trim_matches('"').into();
                 if version != known {
-                    polled.board = serde_json::from_slice::<Board>(&bytes).ok().map(|mut board| {
-                        board.normalize_numbering();
-                        board
-                    });
+                    polled.board = Board::from_file(&bytes).ok();
                 }
                 polled.version = Some(version);
             }
@@ -873,9 +877,7 @@ impl Kanban {
         let mut app = Self { id: id.into(), name: name.into(), writable, ..Self::default() };
         app.request(ctx, Method::Get, format!("api/files/{}", enc(id)), None, None, |headers, bytes| {
             let version = headers.get("ETag").ok().flatten().ok_or("The board version is unavailable.")?;
-            let mut board: Board = serde_json::from_slice(&bytes).map_err(|_| "This file is not a valid Kanban board.")?;
-            board.normalize_numbering();
-            Ok(Response::Opened(board, version.trim_matches('"').into()))
+            Ok(Response::Opened(Board::from_file(&bytes)?, version.trim_matches('"').into()))
         });
         app
     }
@@ -899,6 +901,7 @@ impl Kanban {
         }
         let Ok(bytes) = serde_json::to_vec(board) else { return };
         self.saving = Some(board.clone());
+        self.unanswered.sent(board);
         self.request(ctx, Method::Put, format!("api/files/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
             let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the saved board version.")?;
             Ok(Response::Saved(Self::get_string(&value, "version")?, value["stamps"].clone()))
@@ -1232,6 +1235,8 @@ impl Kanban {
         let (Some(undo), Some(board)) = (self.undo.take(), &mut self.board) else { return };
         if kanban_save::undo_card(board, undo) {
             self.dirty = true;
+        } else {
+            say(&mut self.notice, "The card was changed or taken away since, so Undo changed nothing.".into());
         }
     }
 
@@ -1438,8 +1443,9 @@ impl Kanban {
             && *i < board.columns[*from].cards.len()
         {
             // The edits were just copied in by commit_editor, so the Bin copy keeps them.
-            let card = board.columns[*from].cards.remove(*i);
+            let mut card = board.columns[*from].cards.remove(*i);
             if delete {
+                card.from_column = Some(board.columns[*from].uid);
                 let column = board.columns[*from].name.clone();
                 super::kanban_bin::to_bin(board, card, &column);
             } else {

@@ -24,15 +24,9 @@ const ITEM_REQUEST: &str = "starsheets_share_item";
 /// The message bar owner for "Shared with … · Undo".
 const BAR: &str = "starsheets-share";
 
-/// Opens the Share dialog for a file (by id) or a folder (by path) from the home screen.
-/// `link_dir`: what a folder's link names it by (card 252: its id and own name, never its path;
-/// `Home::folder_link`); unused for a file.
-pub fn share_item(ctx: &egui::Context, folder: bool, key: &str, link_dir: &str, name: &str) {
-    let (url, link) = if folder {
-        (format!("api/folders/sharing?path={}", crate::files::enc(key)), format!("?dir={}", crate::files::enc(link_dir)))
-    } else {
-        (format!("api/files/{key}/sharing"), format!("?file={key}"))
-    };
+/// Opens the Share dialog for a file or a folder from the home screen: its sharing address and its
+/// page link (`home::panel::share_addresses`).
+pub fn share_item(ctx: &egui::Context, (url, link): (String, String), name: &str) {
     ctx.data_mut(|m| m.insert_temp(egui::Id::unique(ITEM_REQUEST), (url, link, name.to_string())));
 }
 

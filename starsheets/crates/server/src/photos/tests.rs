@@ -409,6 +409,8 @@ fn a_can_view_server_folder_only_the_viewer_listed_is_scanned() {
     use crate::mounts::{self, Kind};
     let (store, svc) = with_pictures();
     let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    // A new account starts without a folder (kept_by_name.rs).
+    std::fs::remove_dir_all(store.full("bob")).unwrap();
     let bob = crate::auth::add_hashed(&store, "bob", "Bob", String::new()).unwrap();
     let root = "ann/starbase-mounts/Media";
     for name in ["one.jpg", "two.jpg"] {
@@ -833,12 +835,16 @@ mod preview_lock_tests;
 mod progress_route_tests;
 #[path = "rank_speed_tests.rs"]
 mod rank_speed_tests;
+#[path = "removed_name_tests.rs"]
+mod removed_name_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "search_months_tests.rs"]
 mod search_months_tests;
 #[path = "settle_scan_tests.rs"]
 mod settle_scan_tests;
+#[path = "shared_albums_kept_tests.rs"]
+mod shared_albums_kept_tests;
 #[path = "shared_albums_tests.rs"]
 mod shared_albums_tests;
 #[path = "shared_page_paging_tests.rs"]

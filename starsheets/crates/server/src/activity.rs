@@ -110,6 +110,9 @@ pub fn from_sharing(body: &Value) -> Vec<(&'static str, String)> {
             });
         }
     }
+    if body.get("everyone").is_some_and(|v| v == "remove") {
+        out.push(("unshared", "everyone".to_string()));
+    }
     if let Some(link) = body.get("link").and_then(Value::as_str) {
         out.push(("link", link.to_string()));
     }
