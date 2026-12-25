@@ -201,6 +201,62 @@ fn a_change_by_someone_else_waits_for_another_look() {
     assert!(p.shading.is_some() && p.borders.is_some(), "both changes are there");
 }
 
+/// Another document comes under the open window, its cursor in the same kind of empty line.
+#[test]
+fn another_document_closes_the_window() {
+    for page in [false, true] {
+        let mut h = typed("One\n");
+        click(&mut h, "Format");
+        click(&mut h, if page { "Page border" } else { "Borders and shading" });
+        click_target(&mut h, "borders:box");
+        let at = crate::shell::targets(&h.ctx)["borders:save"].clone();
+        let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+        h.hover_at(at);
+        h.drag_at(at);
+        steps(&mut h, 2);
+        h.state_mut().app.session.set_document(wordcraft_doc::Document::from_text("\nSomebody else's text"));
+        let before = h.state().app.session.doc.clone();
+        // The click ends on what was Save, and a key comes in the same frame.
+        h.drop_at(at);
+        h.key_press(Key::Enter);
+        steps(&mut h, 3);
+        assert!(shown(&mut h).is_null(), "closed (page border: {page})");
+        assert!(h.state().app.session.doc.same_content(&before), "the other document is as it was");
+    }
+}
+
+#[test]
+fn a_box_round_all_the_words_inside_a_border_is_named_in_the_note() {
+    let mut h = typed("Take this home");
+    open(&mut h);
+    click_target(&mut h, "borders:box");
+    click_target(&mut h, "borders:save");
+    select(&mut h, (0, 0), (0, 14));
+    run(&mut h, "format.border", json!({}));
+    open(&mut h);
+    click_target(&mut h, "borders:colour");
+    click_target(&mut h, "borders:colour:Red");
+    assert_eq!(shown(&mut h)["note"], "The box around “Take this home” stays.");
+    click_target(&mut h, "borders:note:action");
+    click_target(&mut h, "borders:save");
+    let words = |h: &Harness<'static, Win>| {
+        h.state().app.session.doc.para(StoryRef::Body, &Path::top(0)).unwrap().run_ranges().any(|(_, c)| c.border.is_some())
+    };
+    assert!(borders(&h, 0).is_some() && !words(&h));
+}
+
+/// A style's colour behind the words can't be taken off here, so Remove all doesn't offer it.
+#[test]
+fn remove_all_is_not_offered_for_what_a_style_shades() {
+    let mut h = typed("Some code");
+    let doc = &mut h.state_mut().app.session.doc;
+    std::sync::Arc::make_mut(&mut doc.styles).get_mut("Quote").unwrap().chr.shading = Some(Rgb(230, 230, 230));
+    doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.style = Some("Quote".into());
+    select(&mut h, (0, 0), (0, 4));
+    open(&mut h);
+    assert!(h.query(By::new().label("Remove all")).is_none());
+}
+
 #[test]
 fn a_box_round_words_can_be_taken_off_in_the_note() {
     let mut h = typed("Here is a boxed word");
@@ -258,7 +314,7 @@ fn the_page_border_goes_to_this_section_or_all() {
     click(&mut h, "Format");
     click(&mut h, "Page border");
     let s = shown(&mut h);
-    assert_eq!((&s["parts"], &s["part"]), (&json!(["Whole document", "This section"]), &json!(0)));
+    assert_eq!((&s["parts"], &s["part"]), (&json!(["Whole document", "This section, page 2"]), &json!(0)));
     click_target(&mut h, "borders:part:1");
     click_target(&mut h, "borders:box");
     click_target(&mut h, "borders:save");

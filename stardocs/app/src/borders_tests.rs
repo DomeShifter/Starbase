@@ -5,6 +5,8 @@
 //! sides, a box round words, a style with a frame, lines between paragraphs, thin-and-thick lines).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
+use std::sync::Arc;
+
 use serde_json::json;
 use wordcraft_doc::para::Paragraph;
 use wordcraft_doc::props::{Border, BorderStyle, Borders, Highlight, ParaProps, Rgb};
@@ -16,6 +18,7 @@ use crate::borders::{self, APPLY, APPLY_PAGE, Kind, Paint, Patch, Seen};
 const BODY: StoryRef = StoryRef::Body;
 const RED: Rgb = Rgb(255, 0, 0);
 const YELLOW: Rgb = Rgb(255, 255, 0);
+const GREY: Rgb = Rgb(230, 230, 230);
 
 fn session(text: &str) -> Session {
     let mut s = Session::new(Document::from_text(text));
@@ -81,6 +84,28 @@ fn kinds(s: &Session) -> (Vec<Kind>, usize) {
     (t.list.iter().map(|t| t.kind).collect(), t.first)
 }
 
+/// One paragraph whose style shades its text, or draws the paragraph's border.
+fn styled(text: &str, style: impl Fn(&mut wordcraft_doc::styles::Style)) -> Session {
+    let mut s = session(text);
+    style(Arc::make_mut(&mut s.doc.styles).get_mut("Quote").unwrap());
+    for i in 0..text.split('\n').count() {
+        s.doc.para_mut(BODY, &Path::top(i)).unwrap().props.style = Some("Quote".into());
+    }
+    s
+}
+
+/// Behind each piece of a paragraph's text: stored on the text itself, drawn by the page, and
+/// drawn by the window's preview.
+fn behind(doc: &Document, i: usize) -> Vec<(Option<Rgb>, Option<Rgb>, Option<Rgb>)> {
+    let p = para(doc, i);
+    let style = p.props.style.as_deref();
+    let page = |c| {
+        let c = doc.styles.resolve_char(style, c);
+        c.highlight.or(c.shading)
+    };
+    p.run_ranges().map(|(_, c)| (c.shading, page(c), borders::char_fill(&doc.styles, style, c))).collect()
+}
+
 // ----- One place, one border -----
 
 /// James's own case: the same words boxed through a word selection, the whole paragraph and a cursor.
@@ -112,6 +137,42 @@ fn a_new_background_replaces_the_highlight_behind_all_the_words() {
     let p = para(&s.doc, 0);
     assert_eq!(p.props.shading, Some(RED));
     assert!(p.run_ranges().all(|(_, c)| c.highlight.is_none() && c.shading.is_none()));
+}
+
+/// The style's grey behind the text is not the person's to change here: nothing is written on the
+/// words, above all no white, and the preview draws what the page draws.
+#[test]
+fn a_new_background_writes_nothing_on_words_a_style_shades() {
+    let mut s = styled("Some code", |q| q.chr.shading = Some(GREY));
+    apply(&mut s, &background(YELLOW));
+    for doc in [&s.doc, &reopened(&s)] {
+        assert_eq!(para(doc, 0).props.shading, Some(YELLOW));
+        assert_eq!(behind(doc, 0), [(None, Some(GREY), Some(GREY))]);
+        assert_eq!(para(doc, 0).mark.shading, None);
+    }
+}
+
+#[test]
+fn no_background_on_words_a_style_shades_writes_no_white() {
+    let mut s = styled("Some code", |q| (q.chr.shading, q.para.shading) = (Some(GREY), Some(YELLOW)));
+    let before = paras(&s.doc);
+    select(&mut s, (0, 0), (0, 4));
+    let off = Patch { background: Some(Paint::None), ..Patch::default() };
+    apply(&mut s, &off);
+    assert_eq!(paras(&s.doc), before, "nothing of their own to take off");
+    apply(&mut s, &background(RED));
+    assert_eq!(behind(&s.doc, 0), [(Some(RED), Some(RED), Some(RED)), (None, Some(GREY), Some(GREY))]);
+    apply(&mut s, &off);
+    assert_eq!(behind(&s.doc, 0), [(None, Some(GREY), Some(GREY))], "their own colour goes, the style's stays");
+}
+
+/// White behind words, from a file: the page draws it over the paragraph's colour, so the preview does.
+#[test]
+fn the_preview_draws_white_behind_words() {
+    let mut s = styled("Some code", |q| q.chr.shading = Some(GREY));
+    s.doc.para_mut(BODY, &Path::top(0)).unwrap().format(0, 9, &|c| c.shading = Some(Rgb(255, 255, 255))).unwrap();
+    let white = Some(Rgb(255, 255, 255));
+    assert_eq!(behind(&s.doc, 0), [(white, white, white)]);
 }
 
 #[test]
@@ -241,6 +302,72 @@ fn a_new_colour_changes_the_colour_and_nothing_else() {
     }
 }
 
+/// Another colour, line or thickness never makes another shape: a box round all the words stays one.
+#[test]
+fn a_box_round_all_the_words_stays_round_the_words_until_box_is_chosen() {
+    let only = |f: &dyn Fn(&mut Patch)| {
+        let mut p = Patch::default();
+        f(&mut p);
+        p
+    };
+    let changes = [only(&|p| p.color = Some(Paint::Is(RED))), only(&|p| p.line = Some(BorderStyle::Dashed)), only(&|p| p.width = Some(3.0))];
+    for patch in changes {
+        let mut s = session("Take this home");
+        select(&mut s, (0, 0), (0, 14));
+        s.run("format.border", &json!({})).unwrap();
+        let old = para(&s.doc, 0).run_ranges().next().unwrap().1.border.unwrap();
+        apply(&mut s, &patch);
+        let doc = reopened(&s);
+        assert_eq!((shown(&doc, 0), char_borders(&doc, 0)), (None, 1), "{patch:?}");
+        let new = para(&doc, 0).run_ranges().next().unwrap().1.border.unwrap();
+        let want = Border {
+            color: patch.color.map_or(old.color, Paint::rgb),
+            style: patch.line.unwrap_or(old.style),
+            width: patch.width.unwrap_or(old.width),
+            ..old
+        };
+        assert_eq!(new, want);
+        apply(&mut s, &a_box());
+        assert_eq!((shown(&s.doc, 0).is_some(), char_borders(&s.doc, 0)), (true, 0), "Box is the paragraph's");
+    }
+}
+
+/// An old document: the paragraph has a border and all its words have a box in it.
+#[test]
+fn a_new_colour_leaves_a_box_inside_the_border_alone() {
+    let mut s = session("Take this home");
+    apply(&mut s, &a_box());
+    select(&mut s, (0, 0), (0, 14));
+    s.run("format.border", &json!({})).unwrap();
+    let inner = para(&s.doc, 0).run_ranges().next().unwrap().1.border;
+    apply(&mut s, &Patch { color: Some(Paint::Is(RED)), ..Patch::default() });
+    assert_eq!(shown(&s.doc, 0).unwrap().top.unwrap().color, Some(RED));
+    assert_eq!(para(&s.doc, 0).run_ranges().next().unwrap().1.border, inner);
+}
+
+/// Only Top is chosen: the other sides, their distances and the line between stay each paragraph's own.
+#[test]
+fn a_side_changes_that_side_and_nothing_else() {
+    let mut s = session("One\nTwo\nThree\nFour");
+    let line = |space: f32| Some(Border { space, ..Border::single(1.0) });
+    let own = [
+        Borders { between: line(1.0), ..Borders::default() },
+        Borders { left: line(9.0), ..Borders::default() },
+        Borders { left: line(2.0), bottom: line(3.0), ..Borders::default() },
+        Borders::default(),
+    ];
+    for (i, b) in own.iter().enumerate() {
+        s.doc.para_mut(BODY, &Path::top(i)).unwrap().props.borders = Some(*b).filter(|b| *b != Borders::default());
+    }
+    select(&mut s, (0, 0), (3, 4));
+    apply(&mut s, &Patch { sides: [Some(true), None, None, None], ..Patch::default() });
+    for (i, b) in own.iter().enumerate() {
+        let now = para(&s.doc, i).props.borders.unwrap();
+        assert!(now.top.is_some_and(|t| t.is_visible()), "paragraph {i}");
+        assert_eq!(Borders { top: None, ..now }, *b, "paragraph {i}");
+    }
+}
+
 /// Opened, one thing changed, saved: everything else is as in the file saved without a change.
 #[test]
 fn a_word_file_differs_only_where_it_was_changed() {
@@ -327,6 +454,32 @@ fn one_side_of_a_styles_border_off_keeps_the_others() {
     let b = shown(&reopened(&s), 2).unwrap();
     assert!(!b.top.is_some_and(|b| b.is_visible()));
     assert!([b.bottom, b.left, b.right].iter().all(|b| b.is_some_and(|b| b.is_visible())));
+}
+
+/// Top of a style's frame was taken off; another colour later doesn't bring it back.
+#[test]
+fn a_side_taken_off_a_style_stays_off_when_the_colour_changes() {
+    let mut s = word_file();
+    select(&mut s, (2, 1), (2, 1));
+    apply(&mut s, &Patch { sides: [Some(false), None, None, None], ..Patch::default() });
+    apply(&mut s, &Patch { color: Some(Paint::Is(RED)), ..Patch::default() });
+    for doc in [&s.doc, &reopened(&s)] {
+        let b = shown(doc, 2).unwrap();
+        assert!(!b.top.is_some_and(|b| b.is_visible()));
+        assert_eq!([b.bottom, b.left, b.right].map(|b| b.unwrap().color), [Some(RED); 3]);
+    }
+}
+
+/// None takes a style's line between paragraphs off too, and it stays off.
+#[test]
+fn a_styles_line_between_taken_off_stays_off() {
+    let line = Border::single(1.0);
+    let mut s = styled("One\nTwo", |q| q.para.borders = Some(Borders { between: Some(line), ..Borders::box_(line) }));
+    select(&mut s, (0, 0), (1, 3));
+    apply(&mut s, &none());
+    for doc in [&s.doc, &reopened(&s)] {
+        assert_eq!([shown(doc, 0), shown(doc, 1)], [None, None]);
+    }
 }
 
 #[test]
