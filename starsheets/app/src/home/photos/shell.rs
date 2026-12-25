@@ -1125,7 +1125,7 @@ impl Home {
             self.photos.set_scope(&ctx, &self.store, grid_scope(library, side));
         }
         if out.share {
-            self.open_share(&ctx, &Item::Folder(self.dir(&current)), name_of(&current));
+            self.open_share(&ctx, &super::super::Item::Folder(self.dir(&current)), name_of(&current));
         }
         if out.slideshow {
             self.photos.slideshow(&ctx);
