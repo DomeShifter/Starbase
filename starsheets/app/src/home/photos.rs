@@ -1192,9 +1192,9 @@ impl PhotoMode {
         }
     }
 
-    /// Something of picture `i` can be shown at once: a preview of any size, or a film's player.
+    /// Something of picture `i` can be shown at once: a preview of any size.
     pub(super) fn has_picture(&self, i: usize) -> bool {
-        self.pics.get(i).is_some_and(|p| p.is_video() || [SMALL, LARGE, SCREEN, ORIGINAL].iter().any(|s| self.tex.has(&(p.id.clone(), *s))))
+        self.pics.get(i).is_some_and(|p| [SMALL, LARGE, SCREEN, ORIGINAL].iter().any(|s| self.tex.has(&(p.id.clone(), *s))))
     }
 
     /// No picture will come for picture `i` (or for its stacked file `raw`): the server can't draw it, or gave none.
