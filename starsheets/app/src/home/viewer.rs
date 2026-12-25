@@ -530,7 +530,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     v.raw = !v.raw;
                 }
             }
-            Some(Does::Undo) => pm.out.push(super::photos::Out::Undo),
+            Some(Does::Undo) => pm.out.push(super::photos::Out::Undo(None)),
             Some(Does::Escape) => open = v.escape(),
             Some(Does::Step(by)) => {
                 v.step(by);
@@ -818,7 +818,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                         #[cfg(target_arch = "wasm32")]
                         {
                             let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
-                            crate::share::share_item(ctx, false, &id, "", &name);
+                            crate::share::share_item(ctx, super::panel::share_addresses(&super::Item::File(id.clone()), ""), &name);
                         }
                     }
                 }

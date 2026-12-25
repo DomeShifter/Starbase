@@ -449,8 +449,7 @@ impl eframe::App for WebShell {
         // `run_logic` tick that still sees the previous shown frame's RawInput.
         if ui.ctx().current_pass_index() == 0 {
             let ctx = ui.ctx().clone();
-            let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-            for f in dropped {
+            for f in crate::shell::take_drops(&self.app, &ctx) {
                 let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 if let Some(link) = &self.link
                     && !crate::opening::drop_belongs(&name)
@@ -475,6 +474,7 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
         self.app.ui(ui);
+        crate::shell::own_about(&mut self.app, ui.ctx());
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
         }
@@ -863,6 +863,7 @@ fn trigger_save_file_picker(
                 }
                 Err(e) => {
                     log::error!("couldn't write {name}: {e}");
+                    crate::shell::say_copy_failed(&ctx, &format!("Couldn't save {name}: {e}"));
                     SaveOutcome::Failed(e)
                 }
             },

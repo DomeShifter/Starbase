@@ -98,6 +98,8 @@ mod hidepath;
 mod home_start_tests;
 mod imports;
 mod kanbanbin;
+mod kanbanfields;
+mod kept_by_name;
 #[cfg(test)]
 mod legacy_save_tests;
 #[cfg(test)]
@@ -836,8 +838,9 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     // it can change (listcache::scope_of; no person = every list).
     let me = req.extensions().get::<Me>().and_then(|m| m.0.as_ref()).map(|u| u.username.clone());
     let method = req.method().as_str().to_string();
+    let id = me.as_deref().map(|u| auth::account_id(&app.store, u)).unwrap_or_default();
     let mut out = handle_inner(State(app), req).await;
-    page_person::name(&mut out, me.as_deref());
+    page_person::name(&mut out, me.as_deref().map(|u| (u, id.as_str())));
     if let Some(root) = root {
         photos::lookalike_cache::changed(&root);
     }
@@ -1192,7 +1195,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         })
         .await;
     }
-    let (q, by) = match gate(&app, &m, &p, q, me.clone(), &body).await {
+    let (q, mut by) = match gate(&app, &m, &p, q, me.clone(), &body).await {
         Ok(passed) => passed,
         Err(resp) => {
             // Sharing is answered inside the gate: open live rooms check access straight away.
@@ -1213,6 +1216,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             return resp;
         }
     };
+    by.knows_fields = headers.get(starsheets_sync::boardfields::HEADER).is_some_and(|v| v.as_bytes() == b"1");
     let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
     // A file replaced through the API (a version restored) is read again by its live room.
     let restored = m == "POST" && p.len() == 5 && p[0] == "files" && p[2] == "versions" && p[4] == "restore";
@@ -1435,6 +1439,8 @@ mod tests;
 
 #[cfg(test)]
 mod kanbanbin_route_tests;
+#[cfg(test)]
+mod kanbanfields_route_tests;
 #[cfg(test)]
 mod notes_bin_items_tests;
 #[cfg(test)]

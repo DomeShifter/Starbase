@@ -35,6 +35,7 @@ mod download;
 mod emoji;
 mod find_row;
 mod icons;
+mod line_spacing;
 mod looks;
 mod mystyles;
 mod pasting;
@@ -51,6 +52,7 @@ mod who;
 mod wordcount;
 
 mod opening;
+mod own_format;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -101,6 +103,8 @@ use localfile as server;
 use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod about_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -108,11 +112,17 @@ mod drawn_characters_tests;
 // Card 524: a comment inside a field stays on its words.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod field_comments_tests;
+// Card 619: the line spacing menu, in the toolbar and in Format.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod line_spacing_tests;
 // Card 517: an emoji typed in Word is kept.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_paste_tests;
+// Scroll bars that show wherever the pointer is.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod scroll_bars_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod word_emoji_tests;
 // Card 499: the server's blank document and templates, read by the real engine.
@@ -131,6 +141,12 @@ mod paste_table_tests;
 mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
+// Card 540: File > Print is the only one of the engine's File pages.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_page_tests;
+// Card 540: a copy saved from Print is a download and changes nothing about the open file.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_copy_tests;
 // Card 458: only the file's own document is saved.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod own_tests;

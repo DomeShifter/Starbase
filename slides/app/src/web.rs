@@ -225,6 +225,7 @@ impl eframe::App for WebShell {
         let mac = ctx.os().is_mac();
         if let Some(link) = &self.link
             && let Some(door) = ctx.input_mut(|i| starbase_design::own_doc::take_doors(&mut i.events, mac))
+            && !starbase_design::about::is_open(ctx)
         {
             self.shell.door(&mut self.app, link, door);
         }
@@ -308,6 +309,7 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, drive);
         crate::waiting::page(&mut self.app, ui, drive, starbase_design::ui::Look::pick(self.shell.mode.is_dark()));
+        self.shell.own_windows(&mut self.app, ui.ctx());
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
         }

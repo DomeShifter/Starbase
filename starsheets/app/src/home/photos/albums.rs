@@ -417,7 +417,7 @@ pub(super) fn get_or(
 
 /// Like [`get`], a POST whose JSON answer is wanted (descriptive search, card 144).
 pub(super) fn post_get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str, body: Json, wrap: impl FnOnce(Json) -> Got + 'static) {
-    post_get_then(ctx, store, inbox, url, body, wrap, || {});
+    post_get_or(ctx, store, inbox, url, body, wrap, Got::Error);
 }
 
 /// [`post_get`]; `then` runs when the request is over, however it went, before the page is told.
@@ -430,6 +430,35 @@ pub(super) fn post_get_then(
     wrap: impl FnOnce(Json) -> Got + 'static,
     then: impl FnOnce() + 'static,
 ) {
+    post_answered(ctx, store, inbox, url, body, move |r| {
+        let g = r.map_or_else(Got::Error, wrap);
+        then();
+        g
+    });
+}
+
+/// [`post_get`] with its own answer for a failure.
+pub(super) fn post_get_or(
+    ctx: &egui::Context,
+    store: &Backend,
+    inbox: &Inbox,
+    url: &str,
+    body: Json,
+    wrap: impl FnOnce(Json) -> Got + 'static,
+    fail: impl FnOnce(String) -> Got + 'static,
+) {
+    post_answered(ctx, store, inbox, url, body, move |r| r.map_or_else(fail, wrap));
+}
+
+/// A POST whose answer, the JSON or why it failed, `answer` turns into what the page is told.
+fn post_answered(
+    ctx: &egui::Context,
+    store: &Backend,
+    inbox: &Inbox,
+    url: &str,
+    body: Json,
+    answer: impl FnOnce(Result<Json, String>) -> Got + 'static,
+) {
     let (inbox, ctx2) = (inbox.clone(), ctx.clone());
     store.call(
         ctx,
@@ -437,16 +466,14 @@ pub(super) fn post_get_then(
         url,
         Some(body.to_string().into_bytes()),
         Box::new(move |a| {
-            let g = match a {
-                Ok((200, b)) => wrap(serde_json::from_slice(&b).unwrap_or_default()),
+            let r = match a {
                 Ok((s, b)) => {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                    Got::Error(crate::home::photos::said(&v, s))
+                    if s == 200 { Ok(v) } else { Err(crate::home::photos::said(&v, s)) }
                 }
-                Err(e) => Got::Error(e),
+                Err(e) => Err(e),
             };
-            then();
-            PhotoMode::push(&inbox, &ctx2, g);
+            PhotoMode::push(&inbox, &ctx2, answer(r));
         }),
     );
 }

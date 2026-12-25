@@ -4,11 +4,13 @@
 // Only the browser build has the Kanban page that calls these; the desktop build tests them.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use starbase_design::ui::SaveNote;
+use starsheets_sync::boardfields::STAMPS;
 
-use super::kanban_model::{self, Board, Card, same_card};
+use super::kanban_model::{self, Board, Card, is_blank, unchanged};
 
 /// Card 331 B12: where finished requests leave their answers for the screen. A queue, so a
 /// later answer never overwrites one nobody has read yet (a save's answer was lost that way).
@@ -111,6 +113,44 @@ pub(super) fn heard(retries: &mut u32, answered: bool) {
     }
 }
 
+/// The saves of this tab that nobody has answered yet, each as a fingerprint of its board. One of them may
+/// have arrived all the same.
+#[derive(Default)]
+pub(super) struct Unanswered(Vec<u64>);
+
+impl Unanswered {
+    pub(super) fn sent(&mut self, board: &Board) {
+        let print = fingerprint(board);
+        if !self.0.contains(&print) {
+            self.0.push(print);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// What to merge from: the server's board itself if it is a save of mine whose answer was lost. What I
+    /// did after it is then a change of my own, and nobody else's work is in it.
+    pub(super) fn base(&self, base: Board, theirs: &Board) -> Board {
+        if self.0.contains(&fingerprint(theirs)) { theirs.clone() } else { base }
+    }
+}
+
+/// A board without what the server itself writes on it.
+fn fingerprint(board: &Board) -> u64 {
+    let mut board = board.clone();
+    board.normalize_numbering();
+    board.extra.remove("gone");
+    for card in board.columns.iter_mut().flat_map(|c| &mut c.cards).chain(&mut board.archive).chain(&mut board.bin) {
+        card.extra.retain(|key, _| !STAMPS.contains(&key.as_str()));
+        (card.binned, card.deleted_by, card.deleted_by_id, card.from, card.from_column) = Default::default();
+    }
+    let mut hash = DefaultHasher::new();
+    serde_json::to_value(&board).unwrap_or_default().hash(&mut hash);
+    hash.finish()
+}
+
 /// An open card window: (column it came from, its index there or `None` for a new card,
 /// column it goes to, the working copy).
 pub(super) type Editor = (usize, Option<usize>, usize, Card);
@@ -186,7 +226,7 @@ pub(super) fn commit_card(board: &mut Board, editor: &mut Editor) -> Commit {
     let at = match *index {
         Some(i) => {
             let Some(current) = board.columns.get(*from).and_then(|c| c.cards.get(i)) else { return Commit::Nothing };
-            if *from == *to && same_card(current, card) {
+            if *from == *to && unchanged(current, card) {
                 return Commit::Unchanged;
             }
             // A save gave this card its id while the window was open (card 536): it keeps that one.
@@ -203,12 +243,7 @@ pub(super) fn commit_card(board: &mut Board, editor: &mut Editor) -> Commit {
             }
         }
         None => {
-            if card.title.trim().is_empty()
-                && card.description.trim().is_empty()
-                && card.label.is_empty()
-                && card.due.is_empty()
-                && card.checklist.is_empty()
-            {
+            if is_blank(card) {
                 return Commit::Nothing;
             }
             if card.uid == 0 {
@@ -226,13 +261,25 @@ pub(super) fn commit_card(board: &mut Board, editor: &mut Editor) -> Commit {
     Commit::Saved
 }
 
-/// Undo on "Changes saved": the card goes back to how it was when its window opened (a card that
-/// was new is taken off again). Other cards are not touched. True if the board changed.
-pub(super) fn undo_card(board: &mut Board, uid: u64, before: Option<Card>) -> bool {
+/// What Undo on "Changes saved" takes back: the card as its window opened (`None`: it was new) and
+/// as it was left.
+pub(super) struct CardUndo {
+    pub(super) uid: u64,
+    pub(super) before: Option<Card>,
+    pub(super) after: Card,
+}
+
+/// Undo on "Changes saved": what was changed in the window goes back, except where somebody else
+/// has changed it again since (card 595); a card that was new is taken off again, unless somebody has
+/// worked on it since (card 536). Other cards are not touched. True if the board changed.
+pub(super) fn undo_card(board: &mut Board, undo: CardUndo) -> bool {
+    let CardUndo { uid, before, after } = undo;
+    let fields = kanban_model::fields::fields(board).to_vec();
     for column in &mut board.columns {
         if let Some(i) = column.cards.iter().position(|c| c.uid == uid) {
             match before {
-                Some(card) => column.cards[i] = Card { uid, ..card },
+                Some(before) => column.cards[i] = kanban_model::fields::take_back(&after, &before, &column.cards[i], &fields),
+                None if !unchanged(&column.cards[i], &after) => return false,
                 None => drop(column.cards.remove(i)),
             }
             return true;
@@ -264,7 +311,7 @@ pub(super) fn place_open_card(old: Option<&Board>, board: &Board, editor: Editor
     match place {
         Some((column, Some(i), _)) => {
             if let (Some(base), Some(theirs)) = (base, board.columns.get(column).and_then(|c| c.cards.get(i))) {
-                let (merged, clash) = kanban_model::merge::merge_card(base, &card, theirs);
+                let (merged, clash) = kanban_model::merge::merge_card(base, &card, theirs, kanban_model::fields::fields(board));
                 if clash {
                     placed.clash = Some(merged.title.clone());
                 }
@@ -397,13 +444,14 @@ mod tests {
         let mut editor = open(&b);
         editor.3.title = "Wrong card".into();
         commit_card(&mut b, &mut editor);
-        assert!(undo_card(&mut b, 1, Some(before)));
+        let after = editor.3.clone();
+        assert!(undo_card(&mut b, CardUndo { uid: 1, before: Some(before), after: after.clone() }));
         assert_eq!(b.columns[0].cards[0].title, "Shared");
         let mut new = (0, None, 0, Card { title: "New".into(), ..Card::default() });
         commit_card(&mut b, &mut new);
-        assert!(undo_card(&mut b, new.3.uid, None));
+        assert!(undo_card(&mut b, CardUndo { uid: new.3.uid, before: None, after: new.3 }));
         assert_eq!(b.columns[0].cards.len(), 1);
-        assert!(!undo_card(&mut b, 999, None), "unknown card: nothing changes");
+        assert!(!undo_card(&mut b, CardUndo { uid: 999, before: None, after }), "unknown card: nothing changes");
     }
 
     /// Someone else archived (or removed) the open card: the window says so and keeps the text.

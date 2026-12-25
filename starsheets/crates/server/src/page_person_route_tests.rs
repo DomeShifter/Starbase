@@ -12,6 +12,7 @@ use super::*;
 
 const PAGE: &str = "x-starbase-page-person";
 const PERSON: &str = "x-starbase-person";
+const ACCOUNT: &str = "x-starbase-account";
 /// Not 401, 403, 404, 409 or 502-504: no app takes it for signed out, no access, a conflict or offline.
 const REFUSED: u16 = 422;
 /// Requests that sign a person in or out: they must work from anybody's page.
@@ -198,14 +199,22 @@ async fn page_person_is_ignored_with_sign_in_off() {
     let app = super::tests::app(false);
     let g = send(&app, "10.4.2.4", "POST", "/api/files?name=t.txt&as_is=1", "", &[SAME, (PAGE, "ann")], b"x".to_vec()).await;
     assert_eq!(g.status, 201, "{:?}", g.json);
-    assert!(g.headers.get(PERSON).is_none());
+    assert!(g.headers.get(PERSON).is_none() && g.headers.get(ACCOUNT).is_none());
 }
 
 /// The page learns whose it is from the replies it is made of, never from one a browser may keep.
 #[tokio::test]
 async fn page_person_replies_name_the_person_only_when_never_kept() {
     let w = world("s424h").await;
-    let name = |g: &Got| g.headers.get(PERSON).map(|v| v.to_str().unwrap().to_string());
+    let own = |who: &str| auth::account_id(&w.app.store, who);
+    // The account's id is said with the name, always the same person's, and in no other reply.
+    let name = |g: &Got| {
+        let get = |h: &str| g.headers.get(h).map(|v| v.to_str().unwrap().to_string());
+        let who = get(PERSON);
+        assert_eq!(get(ACCOUNT), who.as_deref().map(own));
+        who
+    };
+    assert_ne!(own("s424hann"), own("s424hben"));
     let made = w.ask("POST", "/api/files?name=t.docx&as_is=1", &w.ann, None, &[], b"PK").await;
     let file = format!("/api/files/{}", made.json["id"].as_str().unwrap());
     for uri in ["/api/info", "/api/files", "/api/notes", file.as_str()] {

@@ -958,6 +958,7 @@ impl eframe::App for NativeShell {
         crate::dvpanel::delete_key(&mut self.app);
         self.input.before_grid(&ctx, focus_at_start);
         self.app.ui(ui);
+        crate::shell::own_about(&mut self.app, &ctx);
         self.messages.wake(&self.app, &ctx);
         self.input.after_grid(&ctx);
         self.side_panels(&ctx);
