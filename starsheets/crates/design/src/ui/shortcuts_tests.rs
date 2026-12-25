@@ -199,6 +199,21 @@ fn letters_after_an_esc_in_one_frame_are_for_the_page() {
     assert_eq!(h.state().text, "oneb");
 }
 
+/// The same while the search box hasn't got the keyboard: only what came before the Esc is for it.
+#[test]
+fn letters_after_an_esc_are_for_the_page_wherever_the_keyboard_is() {
+    let mut h = open_from_text(&Look::DARK);
+    let field = h.state().window.field.unwrap();
+    h.ctx.memory_mut(|m| m.surrender_focus(field));
+    h.state_mut().seen = 0;
+    h.event(Event::Text("a".into()));
+    h.event(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.event(Event::Text("b".into()));
+    h.step();
+    assert!(!h.state().window.open);
+    assert_eq!((h.state().window.search.as_str(), h.state().seen), ("a", 1), "a was searched for, b reached the page");
+}
+
 #[test]
 fn without_a_cursor_before_the_page_reads_the_keys_again() {
     let mut h = harness(SIZES[0], &Look::DARK);

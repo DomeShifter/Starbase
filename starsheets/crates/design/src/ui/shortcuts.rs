@@ -145,10 +145,10 @@ impl ShortcutsWindow {
             self.search.clear();
             self.before = self.give_back.take().map(|(id, _)| id).or_else(|| ctx.memory(|m| m.focused()));
         }
-        // What is typed while another part of the window (or of the page) has the keyboard.
-        let late = self.take_typed(ctx);
         // What comes after an Esc in the same frame is no longer meant for this window.
         let after = split_at_escape(ctx);
+        // What is typed while another part of the window (or of the page) has the keyboard.
+        let late = self.take_typed(ctx);
         let (out, closed) = self.draw(ctx, look, groups(), icon, opening || late);
         ctx.input_mut(|i| i.events.retain(|e| !is_typing(e)));
         if closed {
