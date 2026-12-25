@@ -536,3 +536,86 @@ fn a_card_out_of_sight_keeps_its_height() {
         assert_eq!(heights[i], heights[i % 2], "card {i}: {heights:?}");
     }
 }
+
+/// Words that name no tag, then a click in another box of the card: where do the letters go?
+#[test]
+fn letters_go_where_somebody_clicked() {
+    struct N {
+        s: State,
+        notes: String,
+    }
+    let s = N { s: State { board: sample(), list: TagList::default(), writable: true, acts: Vec::new() }, notes: String::new() };
+    let mut h = Harness::builder().with_accessibility_check(false).with_size(vec2(900.0, 700.0)).build_ui_state(
+        |ui, x: &mut N| {
+            let ctx = ui.ctx().clone();
+            egui::Modal::new(egui::Id::unique("card")).show(&ctx, |ui| {
+                ui.set_width(280.0);
+                let r = ui.add(egui::TextEdit::multiline(&mut x.notes).id(egui::Id::unique("notes")));
+                house::target(ui.ctx(), "notes", r.rect);
+                let mut card = x.s.board.columns[0].cards[0].clone();
+                let act = boxes(ui, theme::look(), &x.s.board, &mut card, true, &mut x.s.list);
+                x.s.board.columns[0].cards[0] = card;
+                x.s.acts.extend(act);
+            });
+        },
+        s,
+    );
+    h.run_steps(4);
+    click(&mut h, "notes");
+    keys(&mut h, "a", None);
+    assert_eq!(h.state().notes, "a", "control: the notes take letters");
+    let at = spot(&h, "kanban:field:Place").right_center() - vec2(14.0, 0.0);
+    mouse(&mut h, at, Some(true));
+    mouse(&mut h, at, Some(false));
+    h.run_steps(3);
+    keys(&mut h, "Gar", None);
+    assert_eq!(h.state().s.list.state(), Some(("place", "Gar")));
+    let mut seen_at = Vec::new();
+    for word in ["one", "two"] {
+        click(&mut h, "notes");
+        keys(&mut h, word, None);
+        seen_at.push((h.state().notes.clone(), h.state().s.list.state().map(|l| l.1.to_string())));
+        if word == "one" {
+            assert_eq!(seen_at[0].1.as_deref(), Some("Gar"), "still asked about: {seen_at:?}");
+            keys(&mut h, "", Some(Key::Enter));
+        }
+    }
+    keys(&mut h, "", Some(Key::Enter));
+    let x = h.state();
+    assert!(x.notes.contains("one") && x.notes.contains("two") && x.s.acts.is_empty(), "{seen_at:?} acts {:?}", x.s.acts);
+}
+
+/// The height of a card's chips row, in sight and out of it, with "+N" and a label behind the tags.
+#[test]
+fn a_card_out_of_sight_keeps_its_height_with_a_label_behind_the_tags() {
+    let mut bad = Vec::new();
+    for n in [3usize, 9, 10, 11, 12, 20, 101] {
+        for len in 1..22usize {
+            for width in [200.0f32, 258.0, 280.0] {
+                let tags: Vec<Tag> = (0..n).map(|i| Tag { name: format!("{}{i}", "x".repeat(4 + (i * 7) % 9)), ..Tag::default() }).collect();
+                let label = "l".repeat(len);
+                let mut h = Harness::builder().with_size(vec2(width, 150.0)).build_ui_state(
+                    |ui, tops: &mut Vec<f32>| {
+                        tops.clear();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for i in 0..8 {
+                                let r = ui.horizontal_wrapped(|ui| {
+                                    front(ui, theme::look(), &tags, &format!("0:{i}"));
+                                    starbase_design::ui::label_chip(ui, &label, None);
+                                });
+                                tops.push(r.response.rect.height());
+                            }
+                        });
+                    },
+                    Vec::new(),
+                );
+                h.run_steps(2);
+                let t = h.state();
+                if t[0] != t[7] {
+                    bad.push((n, len, width as i32, t[0], t[7]));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} differ, first {:?}", bad.len(), &bad[..bad.len().min(6)]);
+}
