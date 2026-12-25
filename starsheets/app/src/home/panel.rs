@@ -90,10 +90,11 @@ pub(super) fn sharing_url(item: &Item) -> String {
 /// what a folder's link names it by (card 252: its id and own name, never its path;
 /// [`Home::folder_link`]); unused for a file.
 pub(in crate::home) fn share_addresses(item: &Item, link_dir: &str) -> (String, String) {
-    match item {
-        Item::File(id) => (sharing_url(item), format!("?file={id}")),
-        Item::Folder(p) => (format!("api/folders/sharing?path={}", enc(p)), format!("?dir={}", enc(link_dir))),
-    }
+    let page = match item {
+        Item::File(id) => format!("?file={id}"),
+        Item::Folder(_) => format!("?dir={}", enc(link_dir)),
+    };
+    (sharing_url(item), page)
 }
 
 fn people(user: &str, role: &str) -> Json {
