@@ -1915,7 +1915,7 @@ impl Home {
 
     /// The board the address names can't be opened: said in its place (card 647), and the address keeps it.
     fn board_not_here(&mut self, id: &str) {
-        let why = kanban_open::not_listed(self.load_failed.is_some());
+        let why = kanban_open::not_listed(self.load_failed.as_deref());
         self.kanban = Some(Kanban { id: id.to_string(), not_here: Some(why), ..Kanban::default() });
     }
 

@@ -373,6 +373,6 @@ fn an_open_card_from_before_ids_keeps_the_id_a_save_gave_it() {
 #[test]
 fn only_a_list_that_was_read_says_that_a_board_is_not_there() {
     use starbase_design::ui::not_open::Why;
-    assert_eq!(not_listed(false), Why::NotHere);
-    assert_eq!(not_listed(true), Why::Away);
+    assert_eq!(not_listed(None), Why::NotHere);
+    assert_eq!(not_listed(Some("disk full")), Why::Trouble("disk full".into()));
 }

@@ -16,8 +16,8 @@ use super::kanban_model::{Board, Card, CardPosition, Column, new_uid};
 
 /// Card 647: why the board the address names could not be found. Only a list that was really read can
 /// say that it isn't in it.
-pub(super) fn not_listed(list_failed: bool) -> Why {
-    if list_failed { Why::Away } else { Why::NotHere }
+pub(super) fn not_listed(list_failed: Option<&str>) -> Why {
+    list_failed.map_or(Why::NotHere, |why| Why::Trouble(why.into()))
 }
 
 fn card_at(board: &Board, (column, i): CardPosition) -> Option<&Card> {

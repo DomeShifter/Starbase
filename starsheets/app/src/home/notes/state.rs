@@ -19,6 +19,8 @@ pub(super) enum Response {
     Opened(Notebook, String),
     Saved(String),
     Failed(String),
+    /// The server has no such notebook for this person (card 647), in its words.
+    NotHere(String),
     /// Refused with [`needs_sign_in`], in the server's words.
     SignIn(String),
     /// An `api/notes` answer to a list, a notebook action or the Share window: the request's
@@ -702,6 +704,13 @@ impl Notes {
                         self.sent = None;
                     }
                     Response::Failed(error) => {
+                        self.sent = None;
+                        self.error = Some(error);
+                        self.waits_for_sign_in = false;
+                    }
+                    // It never was on the page: said in its place. One that is open stays in sight.
+                    Response::NotHere(_) if self.book.is_none() => self.not_here = Some((self.id.clone(), Why::NotHere)),
+                    Response::NotHere(error) => {
                         self.sent = None;
                         self.error = Some(error);
                         self.waits_for_sign_in = false;

@@ -111,7 +111,11 @@ impl Notes {
                     if status == 401 {
                         crate::account::ask_sign_in();
                     }
-                    if needs_sign_in(status) { Ok(Response::SignIn(words)) } else { Err(words) }
+                    match status {
+                        _ if needs_sign_in(status) => Ok(Response::SignIn(words)),
+                        403 | 404 => Ok(Response::NotHere(words)),
+                        _ => Err(words),
+                    }
                 }
                 Err(error) => Err(error),
             };

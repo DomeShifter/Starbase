@@ -170,6 +170,11 @@ def hidden(r):
         t = r.targets()[PAGE]
         shots.append((t, s.pg.screenshot(clip={"x": 200, "y": 200, "width": 880, "height": 500})))
     print("  the server:", said, flush=True)
+    if shots[0] != shots[1]:
+        print("  places:", shots[0][0], shots[1][0], flush=True)
+        for i, (_, png) in enumerate(shots):
+            with open(f"shots/{r.app}-hidden-{i}.png", "wb") as f:
+                f.write(png)
     r.res["the server says the same"] = said[0] == said[1]
     r.res["the page is the same"] = shots[0] == shots[1]
 
@@ -289,11 +294,11 @@ def kanban(r):
         r.res["still in Kanban"] = s.snapshot("home.view") == {"kind": "board"}
         s.shot("kanban-boards")
         return
-    s.pg.route(re.compile(r"/api/files(\?.*)?$"), lambda route: route.abort())
+    s.pg.route(re.compile(r"/api/files(\?.*)?$"), lambda route: route.fulfill(status=500, body='{"error":"disk full"}', headers=J))
     s.open(path=f"/?test&board={fid}")
     r.res["it is said"] = r.has(PAGE)
     s.shot("kanban-away")
-    r.res["not called gone"] = k("notHere") == "Away"
+    r.res["not called gone"] = (k("notHere") or "").startswith("Trouble")
     s.pg.unroute_all()
     r.press(AGAIN)
     r.res["then it opens"] = bool(s.wait_for(lambda: k("open") and k("id") == fid, 20))

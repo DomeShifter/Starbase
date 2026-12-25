@@ -1777,6 +1777,21 @@ mod tests {
         assert!(h.state().todo.contains(&Todo::Open("nb2".into())));
     }
 
+    /// The list still had it, and the server says that it isn't there.
+    #[test]
+    fn card647_a_notebook_deleted_since_the_list_came_says_so() {
+        let mut n = listed(vec![row("nb1", "Mine", "owner", "me"), row("nb2", "Gone", "owner", "me")]);
+        n.id = "nb2".into();
+        n.take_answers(vec![("nb2".into(), Response::NotHere("not yours".into()))]);
+        assert!(body_of(n).query_by_label("This notebook isn't open").is_some());
+        // Deleted while it is open: what is on the page stays, and the refusal is said.
+        let mut n = listed(vec![row("nb1", "Mine", "owner", "me")]);
+        n.id = "nb1".into();
+        n.book = Some(book::Notebook::default());
+        n.take_answers(vec![("nb1".into(), Response::NotHere("not yours".into()))]);
+        assert_eq!((n.not_here.is_none(), n.error.as_deref()), (true, Some("not yours")));
+    }
+
     /// Back or Forward to a notebook that is gone: the list, the Bin and an Undo stay.
     #[test]
     fn card647_looking_for_another_notebook_keeps_what_is_known_of_all() {
