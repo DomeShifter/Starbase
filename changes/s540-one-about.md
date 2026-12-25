@@ -8,4 +8,4 @@
 - Slides: "Search the menus" (Alt+/) is now the same search box as in Docs and Sheets, and shows in which menu a command lives.
 
 Can now: see which version of Starbase you have, from any app.
-Area: all apps
+Area: All

@@ -1418,8 +1418,17 @@ struct SearchEntry {
 
 /// DeckCraft's commands the menu search leaves out: its File view, its own About, update check and
 /// command list, and the ways by which it would open or close a presentation (our menus do those).
-const NOT_SEARCHED: &[&str] =
-    &["app.about", "app.backstage", "app.home", "app.checkUpdates", "app.palette", "app.openDialog", "app.closePresentation", "file.new", "file.close"];
+const NOT_SEARCHED: &[&str] = &[
+    "app.about",
+    "app.backstage",
+    "app.home",
+    "app.checkUpdates",
+    "app.palette",
+    "app.openDialog",
+    "app.closePresentation",
+    "file.new",
+    "file.close",
+];
 
 fn search_entries(app: &SlideApp) -> Vec<SearchEntry> {
     fn walk(items: &'static [Item], path: &str, out: &mut Vec<SearchEntry>) {

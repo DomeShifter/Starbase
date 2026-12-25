@@ -29,7 +29,15 @@ pub enum NoFile {
 pub fn works_without(id: &str) -> bool {
     matches!(
         id,
-        "slides.home" | "slides.new" | "slides.share" | "slides.history" | "slides.rename" | "slides.compact" | "slides.fullscreen" | "slides.theme" | "slides.about"
+        "slides.home"
+            | "slides.new"
+            | "slides.share"
+            | "slides.history"
+            | "slides.rename"
+            | "slides.compact"
+            | "slides.fullscreen"
+            | "slides.theme"
+            | "slides.about"
     )
 }
 
