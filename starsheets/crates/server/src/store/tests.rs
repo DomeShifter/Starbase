@@ -1973,3 +1973,22 @@ fn a_folder_that_could_not_be_made_takes_no_ids_away() {
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(dir.with_extension("deep"));
 }
+
+/// Card 535: the end of a long copy runs in the background, where no request has looked at the records
+/// first. When the folder ids can't be read there, that is an error, not "no id was left here".
+#[test]
+fn ids_that_cannot_be_read_are_not_taken_for_none() {
+    let (dir, store, files, folders) = walkfail_store();
+    fs::rename(dir.join("Work/Deep"), dir.with_extension("deep")).unwrap();
+    let mut index = store.load_index();
+    index.retain(|_, p| p != "Work/Deep/b.xlsx"); // only the folder's own id is left there
+    let record = store.folders_path();
+    forget_kept(&record);
+    fail_read_anywhere(&record, 0);
+    let left = store.forget_left(&mut index, "Work/Deep");
+    assert!(end_fail_anywhere(&record), "control: the read did fail");
+    assert!(left.is_err(), "refused");
+    assert_eq!((store.load_index(), store.load_folders()), (files, folders), "every id is as it was");
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir.with_extension("deep"));
+}

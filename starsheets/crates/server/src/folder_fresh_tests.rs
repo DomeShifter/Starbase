@@ -229,6 +229,8 @@ async fn a_new_folder_takes_nothing_from_folders_that_are_there() {
     std::fs::rename(w.disk("ann/Else"), w.disk("ann/Old")).unwrap();
     let r = w.new_folder("ann", "Old").await;
     assert_eq!(r.json["path"], "ann/Old (2)");
+    // A free place whose name is how the others begin.
+    assert_eq!(w.new_folder("ann", "Ol").await.json["path"], "ann/Ol");
     let after = w.app.store.folder_index();
     assert!(before.iter().all(|(id, p)| after.get(id) == Some(p)), "all as before: {before:?} {after:?}");
     assert_eq!(w.bob_sees().await, ["Old", "Sub"], "Old is still shared with bob, the new one is not");

@@ -332,19 +332,22 @@ fn kittest_card535_a_refused_copy_reads_the_list_again() {
         let mut then = list(THEN);
         then["files"] = json!([]);
         d.home_mut().files.clear();
-        s.on(Method::Get, "api/files", then);
+        s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
         if photos {
             d.home_mut().photo_paste_from = d.home().clipboard.clone();
             d.home_mut().photo_paste_own(&ctx, "ada/Other".into(), "mine");
         } else {
             d.home_mut().paste_into(&ctx, "ada/Other".into());
         }
-        d.frames(6);
+        d.frames(3);
         assert_eq!(folder_writes(&s).len(), n, "control: the copy was asked for");
+        assert!(d.home().load_failed.is_none(), "photos {photos}, {n} refused: no page saying the list failed while it is read");
+        s.on(Method::Get, "api/files", then.clone());
+        assert_eq!(s.answer_held("api/files", |_| Reply::Json(200, then.clone())), 1, "photos {photos}, {n} refused: one read is out");
+        d.frames(3);
         let reads = s.sent(Method::Get, "api/files").len() - before;
         assert!((1..=2).contains(&reads), "photos {photos}, {n} refused: {reads} reads of the list");
         assert!(d.home().folder("ada/Mine").is_some(), "photos {photos}: the page shows what is there now");
-        assert!(d.home().load_failed.is_none(), "photos {photos}, {n} refused: the list itself is well");
         assert!(said(&d).contains("\u{201c}Trip\u{201d}"), "photos {photos}: and why nothing was copied: {:?}", said(&d));
     }
     let (s, mut d) = drive(FIRST);
