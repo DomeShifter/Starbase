@@ -19,6 +19,38 @@ def check(name, ok, detail=""):
         failed.append(name)
 
 
+def one(s, name, app):
+    before = s.pg.url
+    if name.endswith("-360"):
+        # Known on main before card 540 too: below 480 px an instant first click on the picture opens
+        # nothing (measured at 412 and 360). A press with some length, as a finger's, does.
+        x, y = s.snapshot()["targets"]["account:avatar"][:2]
+        s.pg.mouse.move(x, y)
+        time.sleep(0.3)
+        s.pg.mouse.down()
+        time.sleep(0.1)
+        s.pg.mouse.up()
+    else:
+        s.click_text("account:avatar")
+    s.need_text("account:row:about", 15)
+    s.click_text("account:row:about")
+    check(f"{name}: the window opens", s.wait_text("about:close", 15))
+    check(f"{name}: in place", s.pg.url == before, s.pg.url)
+    time.sleep(0.5)
+    s.shot(f"about-{name}")
+    href = ("../" if app in ("docs", "slides") else "") + "licences.html"
+    got = s.pg.evaluate("async h => { const r = await fetch(h); return [r.status, (await r.text()).includes('DeckCraft')]; }", href)
+    check(f"{name}: licences served at {href}", got == [200, True], str(got))
+    for target, part in (("about:licences", "/licences.html"), ("about:github", "github.com/")):
+        with s.pg.context.expect_page(timeout=10000) as new:
+            s.click_text(target)
+        check(f"{name}: {target} in a new tab", part in new.value.url or part in new.value.evaluate("location.href"), new.value.url)
+        new.value.close()
+    s.pg.keyboard.press("Escape")
+    time.sleep(0.5)
+    check(f"{name}: Esc closes it", "about:close" not in (s.snapshot().get("targets") or {}))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--testn")
@@ -34,24 +66,11 @@ def main():
                 name = f"{app}-{th}-{width}"
                 s.pg.set_viewport_size({"width": width, "height": 800})
                 s.open(app, path=PATHS.get(app))
-                before = s.pg.url
-                s.click_text("account:avatar")
-                s.click_text("account:row:about")
-                check(f"{name}: the window opens", s.wait_text("about:close", 15))
-                check(f"{name}: in place", s.pg.url == before, s.pg.url)
-                time.sleep(0.5)
-                s.shot(f"about-{name}")
-                href = ("../" if app in ("docs", "slides") else "") + "licences.html"
-                got = s.pg.evaluate("async h => { const r = await fetch(h); return [r.status, (await r.text()).includes('DeckCraft')]; }", href)
-                check(f"{name}: licences served at {href}", got == [200, True], str(got))
-                for target, part in (("about:licences", "/licences.html"), ("about:github", "github.com/")):
-                    with s.pg.context.expect_page(timeout=10000) as new:
-                        s.click_text(target)
-                    check(f"{name}: {target} in a new tab", part in new.value.url or part in new.value.evaluate("location.href"), new.value.url)
-                    new.value.close()
-                s.pg.keyboard.press("Escape")
-                time.sleep(0.5)
-                check(f"{name}: Esc closes it", "about:close" not in (s.snapshot().get("targets") or {}))
+                try:
+                    one(s, name, app)
+                except Exception as e:  # one app must not hide the others
+                    s.shot(f"about-{name}-FAILED")
+                    check(f"{name}: finished", False, repr(e)[:200])
     print("FAILED " + ", ".join(failed) if failed else "ALL PASS", flush=True)
     sys.exit(1 if failed else 0)
 
