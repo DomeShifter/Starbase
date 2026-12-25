@@ -399,7 +399,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Ungroup", "arrange.ungroup", NO, "Ctrl+Shift+G"),
         ],
     ),
-    ("Help", &[Cmd("Search the menus", "app.palette", NO, "Alt+/"), Cmd("About the slide engine (DeckCraft)", "app.about", NO, "")]),
+    ("Help", &[Cmd("Search the menus", "app.palette", NO, "Alt+/"), Sep, Cmd(starbase_design::about::TITLE, "slides.about", NO, "")]),
 ];
 
 /// What `format.state` reads: which presentation, its revision (every edit, undo and redo bumps it) and the selection.
@@ -447,6 +447,10 @@ pub struct Shell {
     made_id: Option<String>,
     /// Alt+/ was taken out of the raw input (see [`take_alt_slash`]): open the menu search.
     pub search_key: bool,
+    /// The menu search itself, the box every app shares.
+    search: starbase_cmdsearch::Palette,
+    /// Help › About Starbase was chosen: the window opens this frame.
+    about: bool,
     /// The rename box's text while renaming.
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
@@ -517,6 +521,7 @@ impl Shell {
             self.mode = if dark.get() { Mode::Dark } else { Mode::Light };
         }
         let pal = self.palette();
+        self.own_windows(app, &ctx);
         crate::theme::sync(app, pal.dark);
         starbase_design::ui::arrow_over_words(&ctx);
         // Card 129: the selected slide in the strip is outlined in the house accent (blue), not DeckCraft's orange.
@@ -550,11 +555,12 @@ impl Shell {
         }
         // Ctrl+Shift+F hides or shows the menus, as in Docs and Google Slides.
         let flip = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F);
-        if ctx.input_mut(|i| i.consume_shortcut(&flip)) {
+        let about = starbase_design::about::is_open(&ctx);
+        if !about && ctx.input_mut(|i| i.consume_shortcut(&flip)) {
             self.set_compact(!self.compact);
         }
         // Alt+/ opens the menu search, as in Docs and Sheets.
-        if std::mem::take(&mut self.search_key) {
+        if std::mem::take(&mut self.search_key) && !about {
             self.run(app, drive, "app.palette", json!({}));
         }
         egui::Panel::top("slides_head").frame(starbase_design::header::frame(pal.head, 6)).show(ui, |ui| {
@@ -587,6 +593,58 @@ impl Shell {
                 let data = deckcraft_engine::cmd::base64_encode(&bytes);
                 self.run(app, drive, "insert.picture", json!({"name": name, "data": data}));
             }
+        }
+        self.menu_search(app, &ctx, drive, &pal);
+        if std::mem::take(&mut self.about) {
+            starbase_design::about::open(&ctx);
+        }
+        for (name, rect) in starbase_design::about::ui(&ctx, starbase_design::ui::Look::pick(pal.dark), "../") {
+            target(&ctx, &name, rect);
+        }
+    }
+
+    /// DeckCraft's own About (a box, and a page of its File view) and its own command list, which names
+    /// that About, are never shown: ours are. Called before and after DeckCraft draws.
+    pub fn own_windows(&mut self, app: &mut SlideApp, ctx: &egui::Context) {
+        use deckcraft_ui_egui::backstage::Page;
+        let mut about = false;
+        if app.dialog.as_ref().is_some_and(|d| d.id == "about") {
+            app.dialog = None;
+            about = true;
+        }
+        if let Some(file) = app.backstage.as_mut().filter(|b| b.page == Page::About) {
+            file.page = Page::Home;
+            app.close_backstage();
+            about = true;
+        }
+        if about {
+            starbase_design::about::take_over(ctx);
+        }
+        if app.palette.take().is_some() {
+            self.search.open(starbase_cmdsearch::Mode::Search);
+            ctx.request_discard("the shared menu search instead of DeckCraft's");
+        }
+    }
+
+    /// Help › Search the menus (Alt+/): our menus' entries, then DeckCraft's other commands.
+    fn menu_search(&mut self, app: &mut SlideApp, ctx: &egui::Context, drive: Option<&dyn Drive>, pal: &Palette) {
+        self.search.settle(ctx);
+        if !self.search.is_open() {
+            return;
+        }
+        let all = search_entries(app);
+        let commands: Vec<starbase_cmdsearch::Command> = all
+            .iter()
+            .enumerate()
+            .map(|(i, e)| starbase_cmdsearch::Command::new(i.to_string(), e.label.clone(), e.keys).enabled(self.allowed(app, drive, e.id)))
+            .collect();
+        let look = starbase_cmdsearch::Look { card: pal.menu, text: pal.text, dim: pal.text_dim, hover: pal.menu_hover, radius: 8 };
+        let picked = self.search.ui(ctx, &look, &commands);
+        for (name, x, y) in starbase_cmdsearch::targets(ctx) {
+            target(ctx, &name, egui::Rect::from_center_size(egui::pos2(x, y), egui::Vec2::ZERO));
+        }
+        if let Some(e) = picked.and_then(|i| i.parse::<usize>().ok()).and_then(|i| all.get(i)) {
+            self.run(app, drive, e.id, params(e.params));
         }
     }
 
@@ -1216,6 +1274,10 @@ impl Shell {
             d.say_not_open();
             return Err(NOT_OPEN.into());
         }
+        if id == "app.palette" {
+            self.search.open(starbase_cmdsearch::Mode::Search);
+            return Ok(Value::Null);
+        }
         match id.strip_prefix("slides.") {
             Some(own) => self.own(app, drive, own, p),
             None => app.run(id, p),
@@ -1240,6 +1302,7 @@ impl Shell {
     /// Our own commands.
     fn own(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) -> Result<Value, String> {
         match id {
+            "about" => self.about = true,
             "compact" => self.set_compact(!self.compact),
             "fullscreen" => starbase_design::browser::toggle_fullscreen(),
             "new" => match drive {
@@ -1347,6 +1410,58 @@ impl Shell {
     }
 }
 
+/// One line of the menu search.
+struct SearchEntry {
+    label: String,
+    id: &'static str,
+    params: &'static str,
+    keys: &'static str,
+}
+
+/// DeckCraft's commands the menu search leaves out: its File view, its own About, update check and
+/// command list, and the ways by which it would open or close a presentation (our menus do those).
+const NOT_SEARCHED: &[&str] = &[
+    "app.about",
+    "app.backstage",
+    "app.home",
+    "app.checkUpdates",
+    "app.palette",
+    "app.openDialog",
+    "app.closePresentation",
+    "file.new",
+    "file.close",
+];
+
+fn search_entries(app: &SlideApp) -> Vec<SearchEntry> {
+    fn walk(items: &'static [Item], path: &str, out: &mut Vec<SearchEntry>) {
+        for item in items {
+            match item {
+                Cmd(label, id, params, keys) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys }),
+                Check(label, id, params, _) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys: "" }),
+                Sub(label, inner) => walk(inner, &format!("{path} › {label}"), out),
+                Sep | Themes | Desktop => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (menu, items) in MENUS {
+        walk(items, menu, &mut out);
+    }
+    let ours: std::collections::BTreeSet<&str> = out.iter().map(|e| e.id).collect();
+    let engine = app.session.commands().into_iter().filter(|c| c.enabled).map(|c| (c.id, c.label, c.params));
+    let window = deckcraft_ui_egui::UI_COMMANDS.iter().map(|c| (c.0, c.1, c.3));
+    let mut names = std::collections::BTreeSet::new();
+    // The window's commands first: where both have a name, the engine's needs a path nobody can give here.
+    let rest: Vec<SearchEntry> = window
+        .chain(engine)
+        .filter(|(id, _, params)| !ours.contains(id) && !NOT_SEARCHED.contains(id) && !deckcraft_engine::cmd::needs_arguments(params))
+        .filter(|(_, label, _)| names.insert(*label))
+        .map(|(id, label, _)| SearchEntry { label: label.to_string(), id, params: NO, keys: "" })
+        .collect();
+    out.extend(rest);
+    out
+}
+
 /// What the save-state icon shows for this presentation.
 fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
     use starbase_savestate::{SaveInfo, SaveKind};
@@ -1404,7 +1519,7 @@ const READ_ONLY_OK: &[&str] = &[
     "slides.new",
     "app.exportDialog",
     "app.palette",
-    "app.about",
+    "slides.about",
     "edit.copy",
     "edit.selectAll",
     "slide.next",
@@ -1507,6 +1622,7 @@ fn menu_width(ui: &Ui, items: &[Item]) -> f32 {
 /// The icon at the left of a menu entry, as in Docs and Sheets' menus (none: the column stays blank).
 fn menu_icon(id: &str, label: &str) -> Option<&'static str> {
     Some(match (id, label) {
+        ("slides.about", _) => "info",
         ("slides.new", _) => "note_add",
         ("slides.home", _) => "folder_open",
         ("slides.share", _) => "share",

@@ -181,7 +181,7 @@ static MENU_ICONS: &[(&str, &str)] = &[
     // Help
     ("Search the menus", "search"),
     ("Keyboard shortcuts", "keyboard"),
-    ("About Starbase Docs", "info"),
+    (starbase_design::about::TITLE, "info"),
 ];
 
 /// The page's right-click menus (WordCraft's, StarDocs 0021): WordCraft's Word-style Title Case

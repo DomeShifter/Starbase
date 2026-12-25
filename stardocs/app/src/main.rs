@@ -105,6 +105,8 @@ use localfile as server;
 use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod about_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 // Card 624: what Borders and shading changes, and what it leaves alone.
 #[cfg(all(test, not(target_arch = "wasm32")))]

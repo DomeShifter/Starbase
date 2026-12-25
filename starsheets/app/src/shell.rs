@@ -336,6 +336,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sep,
             Cmd("Function list", "formulas.insertFunction", ""),
             Cmd("Keyboard shortcuts", "panel:shortcuts", "Ctrl+/"),
+            Sep,
+            Cmd(starbase_design::about::TITLE, ABOUT, ""),
         ],
     ),
 ];
@@ -690,9 +692,32 @@ fn tool_button(ui: &mut Ui, name: &str, tip: &str, on: bool) -> egui::Response {
     ui.add(b.min_size(vec2(28.0, 28.0))).on_hover_text(tip)
 }
 
+/// Help › About Starbase.
+const ABOUT: &str = "panel:about";
+
+/// GridCraft's own About (its File page and ribbon have one) is never shown: ours is.
+pub(crate) fn own_about(app: &mut SheetApp, ctx: &egui::Context) {
+    if app.dialog.as_ref().is_some_and(|d| d.name == "about") {
+        app.dialog = None;
+        starbase_design::about::take_over(ctx);
+    }
+}
+
+/// The About window, over a sheet or Drive; the page behind it gets no keys.
+pub(crate) fn about_ui(ctx: &egui::Context) {
+    if starbase_design::about::is_open(ctx) {
+        crate::input::note_modal(ctx);
+    }
+    for (name, rect) in starbase_design::about::ui(ctx, theme::look(), "") {
+        crate::house::target(ctx, &name, rect);
+    }
+}
+
 impl Shell {
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        own_about(app, &ctx);
+        about_ui(&ctx);
         self.custom.ui(app, &ctx);
         self.currency.ui(app, &ctx);
         if let Some(found) = self.help.ui(app, &ctx) {
@@ -1412,6 +1437,7 @@ pub const MENU_ICONS: &[(&str, &str)] = &[
     ("Accessibility", "accessibility_new"),
     ("Calculate now", "calculate"),
     ("Function list", "functions"),
+    (starbase_design::about::TITLE, "info"),
     ("Rotation", "text_rotation_angleup"),
     ("Font size", "format_size"),
     ("Sort range", "sort"),
@@ -1696,6 +1722,8 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::protectpanel::REQUEST), -1i64));
     } else if id == "panel:customnumber" {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::customnumber::REQUEST), true));
+    } else if id == ABOUT {
+        starbase_design::about::open(ctx);
     } else if id == "panel:fullscreen" {
         starbase_design::browser::toggle_fullscreen();
     } else if id == "panel:compact" {
@@ -1730,6 +1758,10 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 /// its card ([`crate::smartfill::SmartFill::key`]).
 fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartfill::SmartFill) {
     use egui::{Key, KeyboardShortcut, Modifiers};
+    // Behind the About window they would change cells or open something on top of it.
+    if starbase_design::about::is_open(ctx) {
+        return;
+    }
     // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.
     let held = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: true, .. })));
     let (help, search, comment, smart) = ctx.input_mut(|i| {
@@ -2091,6 +2123,7 @@ mod tests {
             "panel:compact",
             "panel:shortcuts",
             "panel:searchMenus",
+            ABOUT,
             "panel:alternatingColours",
             "panel:smartFill",
             "panel:smartFillToggle",

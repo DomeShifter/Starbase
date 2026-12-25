@@ -157,6 +157,11 @@ fn with_settings(mut v: Value) -> Value {
     v
 }
 
+fn cmdsearch_state(ctx: &egui::Context) -> Value {
+    let s = starbase_cmdsearch::last_state(ctx);
+    json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "hints": s.hints, "recents": s.recents })
+}
+
 fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &egui::Context) -> Value {
     let docs: Vec<Value> = app.session.documents().iter().map(|d| json!({"title": d.title(), "dirty": d.is_dirty(), "path": d.path})).collect();
     let (slides, current) = app.session.active().map(|d| (d.doc.slides.len(), d.selection.slide)).unwrap_or((0, 0));
@@ -176,9 +181,9 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
         "view": serde_json::to_value(app.ui.view).unwrap_or_default(),
         "notes": app.ui.notes,
         "pane": app.ui.pane,
-        "palette": app.palette.is_some(),
         // The command search ("Search the menus", Alt+/), under the key Sheets and Docs use.
-        "cmdsearch": { "open": app.palette.is_some() },
+        "cmdsearch": cmdsearch_state(ctx),
+        "about": starbase_design::about::is_open(ctx),
         "tool": serde_json::to_value(&app.session.tool.kind).unwrap_or_default(),
         "format": format,
         "showing": app.show.is_some(),
