@@ -206,7 +206,7 @@ impl ColumnEditor {
             return Err(format!(
                 "Someone else removed the column \u{201c}{}\u{201d} while its settings were open, so they were closed.{}",
                 self.was.0,
-                typed.then(|| unused_name(self.name.trim())).unwrap_or_default()
+                if typed { unused_name(self.name.trim()) } else { String::new() }
             ));
         };
         let now = (column.name.clone(), column.limit.unwrap_or_default(), column.colour);
