@@ -575,7 +575,7 @@ fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
     rec.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
-fn inside(p: &str, top: &str) -> bool {
+pub(super) fn inside(p: &str, top: &str) -> bool {
     !top.is_empty() && (p == top || p.starts_with(&format!("{top}/")))
 }
 

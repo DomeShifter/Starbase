@@ -184,7 +184,7 @@ impl Home {
             // does, `home:delete` {files, folders} bins, `home:undo` is Ctrl+Z.
             "home:move" | "home:delete" => {
                 let list = |k: &str| params.get(k).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_string);
-                let items: Vec<Item> = list("files").map(Item::File).chain(list("folders").map(Item::Folder)).collect();
+                let items: Vec<Item> = list("files").map(Item::File).chain(list("folders").map(|p| Item::Folder(self.dir(&p)))).collect();
                 if items.is_empty() {
                     return Err(format!("{id} needs {{files}} or {{folders}}"));
                 }
@@ -200,7 +200,7 @@ impl Home {
             // file as itself, else one zip); says which address it fetches.
             "home:download" => {
                 let list = |k: &str| params.get(k).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_string);
-                let items: Vec<Item> = list("files").map(Item::File).chain(list("folders").map(Item::Folder)).collect();
+                let items: Vec<Item> = list("files").map(Item::File).chain(list("folders").map(|p| Item::Folder(self.dir(&p)))).collect();
                 if items.is_empty() {
                     return Err("home:download needs {files} or {folders}".into());
                 }

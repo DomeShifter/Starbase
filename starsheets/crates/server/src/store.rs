@@ -2863,6 +2863,12 @@ impl Store {
         transfer::crash_at(2)?;
         crate::photolink::folder_moved(self, old, new);
         let mut folders = self.load_folders();
+        // Card 535: an id left at `new` by a folder that went outside Starbase (a linked folder is
+        // never walked) is not this folder's. Only while its own ids are still at `old`: on a redo
+        // after a crash they may be at `new` already.
+        if folders.values().any(|p| transfer::inside(p, old)) {
+            folders.retain(|_, p| !transfer::inside(p, new));
+        }
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)?;
         transfer::crash_at(3)
@@ -4640,11 +4646,19 @@ impl Store {
             // Card 187: no walk per request, so the new folder gets its id now (write-through).
             let mut ids = self.load_folders();
             // A held id at that path is not this new folder's (card 177 r3): it gets its own.
-            if !ids.iter().any(|(id, p)| *p == made && !self.held('d', id)) {
-                ids.insert(random_hex(8), made.clone());
-                self.save_folders(&ids)?;
-            }
-            return Ok(Reply::Json(json!({"path": made}), 201));
+            let known = ids.iter().find(|(id, p)| **p == made && !self.held('d', id)).map(|(id, _)| id.clone());
+            let id = match known {
+                Some(id) => id,
+                None => {
+                    let id = random_hex(8);
+                    ids.insert(id.clone(), made.clone());
+                    self.save_folders(&ids)?;
+                    id
+                }
+            };
+            // Card 535: its id, as the file list gives it (only with accounts), so what is done
+            // to it next names this very folder.
+            return Ok(Reply::Json(if self.spaces { json!({"path": made, "id": id}) } else { json!({"path": made}) }, 201));
         }
         let path = rel(qs(q, "path"))?;
         if path.is_empty() {
@@ -4660,7 +4674,8 @@ impl Store {
             return Err(Bad::new(403, "The deployment manages this mount folder."));
         }
         let folder_ids = self.synced_folders()?;
-        let fid = folder_ids.iter().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
+        // The last one, as the lists give it, where an id was left behind at this path (card 535).
+        let fid = folder_ids.iter().rev().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
         // ?id=<the folder's id> (an Undo): the folder at `path` must still be the one the action
         // being undone moved or renamed, not another that has taken its name since.
         if qs(q, "id").is_some_and(|want| want != fid) {
