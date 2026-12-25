@@ -571,7 +571,7 @@ impl Book {
     /// Nothing can be sent now: words to add wait, everything else is given up, and the person is
     /// told once (`quiet` = not about the words that wait).
     fn stop(&mut self, why: &str, quiet: bool, shelf: &dyn Shelf) {
-        let (mut say, mut waits) = (false, false);
+        let (mut say, mut waits, mut gone) = (false, false, Vec::new());
         for mut w in std::mem::take(&mut self.queue) {
             if w.waits() {
                 say |= !quiet && !w.said;
@@ -582,8 +582,14 @@ impl Book {
                 self.unput(w.change.add.iter().map(Entry::key).chain(w.change.remove.iter().map(Take::key)), shelf);
             } else {
                 say = true;
+                if w.change.add.is_empty() {
+                    gone.extend(w.change.remove.iter().map(Take::key));
+                }
             }
         }
+        // Taken out again while it was on its way up: then it doesn't wait either.
+        self.queue.iter_mut().for_each(|w| w.change.add.retain(|e| !gone.contains(&e.key())));
+        self.unput(gone, shelf);
         if say {
             let later = if waits { " Words you add are kept in this browser until then." } else { "" };
             self.news = Some(format!("{why}{later}"));
@@ -668,8 +674,10 @@ fn texts(words: &Words) -> Vec<String> {
 pub fn keep_here(there: &[String], before: &[String], now: &[String]) -> Vec<String> {
     let keys = |l: &[String]| l.iter().map(|w| key(w)).collect::<BTreeSet<_>>();
     let (before, after) = (keys(before), keys(now));
-    let all: BTreeSet<String> = there.iter().filter(|w| !before.contains(&key(w)) && !after.contains(&key(w))).chain(now).cloned().collect();
-    all.into_iter().collect()
+    let mut all: Vec<String> = there.iter().filter(|w| !before.contains(&key(w)) && !after.contains(&key(w))).chain(now).cloned().collect();
+    all.sort_by_key(|w| key(w));
+    all.dedup();
+    all
 }
 
 /// Request body of a change.
