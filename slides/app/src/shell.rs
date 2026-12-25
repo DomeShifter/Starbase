@@ -526,6 +526,8 @@ impl Shell {
         if ctx.options(|o| o.theme_preference) != want {
             ctx.set_theme(want);
         }
+        // Bars that show whenever something doesn't fit, as in the other apps.
+        starbase_design::ui::keep_scroll_bars(&ctx);
         crate::pasteprompt::before(&ctx);
         if app.show.is_some() {
             self.presenting = self.presenter.get();
