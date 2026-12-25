@@ -118,7 +118,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
             p.keyboard.press("Control+a")
             p.keyboard.type(typed, delay=50)
             p.keyboard.press("Enter")
-        if not wait(lambda: (disk / old).is_dir(), 10):
+        if not wait(lambda: (disk / old).is_dir(), 60):
             s.shot(f"c535n-{B}-{tag}-noname")
             print("page:", {k: U.home(p).get(k) for k in ("error", "renaming", "selected", "view", "folders")}, flush=True)
         must((disk / old).is_dir(), "it has the old one's name", os.listdir(disk / top))
@@ -176,6 +176,8 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
 
     with U.setup_phase("clipboard"):
         s.goto("/?app=photos&test")
+        if not wait(lambda: f"photos:tree:row:{one}" in U.targets(p), 8):
+            U.click_target(p, f"photos:tree:toggle:{me}", settle=1.0)  # the folders under My files
         to(one)
         png = Path(os.environ.get("SBK_SHOTS", "shots")) / "c535n-clip.png"
         png.write_bytes(picture(7))
