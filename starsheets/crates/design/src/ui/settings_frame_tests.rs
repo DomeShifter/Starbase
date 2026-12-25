@@ -3,7 +3,13 @@ use super::*;
 use crate::settings_catalogue::Group;
 
 fn cfg<'a>(owner: bool, pending: &'a [&'static str]) -> FrameCfg<'a> {
-    FrameCfg { here: App::Sheets, owner, on: Where::Web, extras: &[Extra { id: "spelling", title: "Spelling", after: "appearance" }], pending }
+    FrameCfg {
+        here: App::Sheets,
+        owner,
+        on: Where::Web,
+        extras: &[Extra { id: "spelling", title: "Spelling", after: "appearance", words: crate::ui::SPELLING_WORDS }],
+        pending,
+    }
 }
 
 #[test]

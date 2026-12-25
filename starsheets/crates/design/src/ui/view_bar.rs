@@ -193,9 +193,9 @@ pub fn info_row<R>(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui) -> R) -
     .inner
 }
 
-/// A plain Info value (wraps).
+/// A plain Info value (wraps), which can be copied.
 pub fn info_text(ui: &mut Ui, v: &str) -> Response {
-    ui.add(egui::Label::new(RichText::new(v).size(text::BODY).color(VIEW_TEXT)).wrap())
+    ui.add(super::copyable(RichText::new(v).size(text::BODY).color(VIEW_TEXT)).wrap())
 }
 
 /// A small grey line under an Info value.
@@ -206,11 +206,13 @@ pub fn info_note(ui: &mut Ui, v: &str) -> Response {
 /// An Info value that is a link: accent colour, hand pointer, underlined under the pointer.
 pub fn info_link(ui: &mut Ui, v: &str) -> Response {
     let r = ui.add(egui::Label::new(RichText::new(v).size(text::BODY).color(VIEW_LINK)).sense(Sense::click()));
-    link_hover(ui, r)
+    link_hover(ui, r, v)
 }
 
-/// The link look (hand pointer, underline on hover) for any response, e.g. an icon + name row.
-pub fn link_hover(ui: &Ui, r: Response) -> Response {
+/// The link look (hand pointer, underline on hover) for any response, e.g. an icon + name row; `name` says
+/// where it goes.
+pub fn link_hover(ui: &Ui, r: Response, name: &str) -> Response {
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), name));
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.hovered() {
         ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, VIEW_LINK));
@@ -289,7 +291,7 @@ pub fn info_chip(ui: &mut Ui, label: &str, removable: bool) -> (Response, Option
                 ui.add(egui::Label::new(RichText::new(label).size(text::NOTE).color(VIEW_TEXT)).extend());
                 if removable {
                     let (b, r) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-                    let r = r.on_hover_text(format!("Remove \"{label}\"")).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let r = r.on_hover_text(format!("Remove \"{label}\""));
                     if r.hovered() {
                         ui.painter().circle_filled(b.center(), 10.0, HOVER);
                     }
@@ -310,7 +312,6 @@ pub fn info_add_pill(ui: &mut Ui, paint: PaintIcon<'_>, label: &str) -> Response
     let font = egui::FontId::proportional(text::NOTE);
     let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), VIEW_TEXT).size().x;
     let (rect, r) = ui.allocate_exact_size(vec2(space::M + 16.0 + space::XS + w + space::M, CHIP_H), Sense::click());
-    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     back(ui, &r, None);
     ui.painter().rect_stroke(rect.shrink(0.5), CornerRadius::same(CHIP_H as u8 / 2), Stroke::new(1.0, OUTLINE), StrokeKind::Inside);
     paint(ui, Rect::from_center_size(pos2(rect.left() + space::M + 8.0, rect.center().y), vec2(16.0, 16.0)), VIEW_TEXT);

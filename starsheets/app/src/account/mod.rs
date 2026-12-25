@@ -136,6 +136,7 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
             | "refocus"
             | "settings"
             | "photos-settings"
+            | "folders"
             | "faces-settings"
             | "photos-scan"
             | "server-settings"
@@ -1632,7 +1633,7 @@ impl Account {
 
     fn messages(&self, ui: &mut Ui) {
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+            ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
         }
         if let Some(d) = &self.done {
             ui.label(RichText::new(d).size(house::NOTE).color(house::GREEN));
@@ -1750,7 +1751,7 @@ impl Account {
         // Card #145: where this account's My files really is, by the data folder's own name (never a host path).
         let username = me().map(|m| m.username).unwrap_or_default();
         let stored = stored_line(location, &username);
-        let line = ui.label(RichText::new(&stored).small().color(theme::text_dim()));
+        let line = ui.add(starbase_design::ui::copyable(RichText::new(&stored).small().color(theme::text_dim())));
         house::target(ctx, "settings:storage:stored", line.rect);
         STORAGE_STORED.with(|s| *s.borrow_mut() = stored);
         house::gap(ui);
@@ -2270,7 +2271,8 @@ impl Account {
             if !owner {
                 // Card 118: a person who cannot add server folders is told who can.
                 house::gap(ui);
-                let r = ui.label(RichText::new("Need a folder that isn't listed? Ask the owner of this server.").weak());
+                let words = RichText::new("Need a folder that isn't listed? Ask the owner of this server.").weak();
+                let r = ui.add(starbase_design::ui::copyable(words));
                 house::target(ctx, "settings:folders:ask-owner", r.rect);
             }
             if owner {
@@ -2660,7 +2662,7 @@ impl Account {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(RichText::new(title).small().weak());
-            let path = ui.label(RichText::new(&shown).strong());
+            let path = ui.add(starbase_design::ui::copyable(RichText::new(&shown).strong()));
             house::target(ctx, &format!("{t}:path"), path.rect);
             let tone = match &answer {
                 Some(PathAnswer::Refused(why)) => Some((starbase_design::ui::MessageTone::Problem, why.clone())),
@@ -3311,7 +3313,7 @@ impl Account {
                 );
                 ui.add_space(house::S);
                 for c in &codes {
-                    ui.label(RichText::new(c).monospace().size(house::BODY).color(theme::text()));
+                    ui.add(starbase_design::ui::copyable(RichText::new(c).monospace().size(house::BODY).color(theme::text())));
                 }
                 ui.add_space(house::S);
                 let done = ui.add(house::secondary("Done"));
@@ -3352,7 +3354,9 @@ impl Account {
                         }
                     }
                     ui.add_space(house::XS);
-                    ui.label(RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text()));
+                    ui.add(starbase_design::ui::copyable(
+                        RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text()),
+                    ));
                     ui.add_space(house::S);
                     house::note(ui, "2. Type the 6-digit code it shows.");
                     let r = Self::field(ui, &mut self.code, "6-digit code", false);
