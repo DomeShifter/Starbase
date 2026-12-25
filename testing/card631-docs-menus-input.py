@@ -45,10 +45,11 @@ def one(br, theme, base, testn):
         s.key("ctrl+a")
         look = lambda: (s.snapshot("text"), s.snapshot("selectedText"), s.snapshot("view"), dialogs().get("wordcraft"))  # noqa: E731
         first = look()
-        need = "alpha beta gamma" in (first[0] or "")
+        need = "alpha beta gamma" in (first[0] or "").lower()  # the first letter may get its capital
         say("typed", need, repr(first[0]))
         changed = []
         for k in OUT:
+            print(f"  [{tag}] key {k}", flush=True)
             s.key(k, settle=0.5)
             now = look()
             if now != first:
