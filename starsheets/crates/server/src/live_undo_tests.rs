@@ -301,7 +301,7 @@ fn note_and_comment_delete_against_an_unseen_reply() {
     let mut a = join(&app, &file, "a");
     let comment = json!({"cell": "A1", "text": "a's", "author": "A", "new": true});
     assert_eq!(does(&app, &file, &mut a, "review.newComment", comment), None);
-    assert_eq!(does(&app, &file, &mut a, "review.newNote", json!({"cell": "C1", "text": "before it", "was": ""})), None);
+    assert_eq!(does(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "before it"})), None);
     let mut b = join(&app, &file, "b");
     assert_eq!(does(&app, &file, &mut b, "review.replyComment", json!({"cell": "A1", "text": "b's", "author": "B"})), None);
     assert_eq!(does(&app, &file, &mut a, "review.deleteComment", json!({"cell": "A1"})), None);
@@ -309,7 +309,7 @@ fn note_and_comment_delete_against_an_unseen_reply() {
     // Nothing went, so Undo is for what a did before.
     press(&app, &file, &mut a, false);
     assert_eq!(answer(&mut a), None);
-    assert!(entries(&app, &file, "C1").is_empty());
+    assert_eq!(at(&app, &file, "C1"), "");
     assert_eq!(entries(&app, &file, "A1").len(), 2);
     // b has seen both.
     assert_eq!(does(&app, &file, &mut b, "review.deleteComment", json!({"cell": "A1"})), None);
