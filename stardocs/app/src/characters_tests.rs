@@ -692,10 +692,10 @@ fn quick_picks_in_a_text_box_are_an_undo_step_each() {
         }
         // A pick after an Undo: nothing that was undone comes back with it.
         frame(&mut h, vec![key(Key::Z, Modifiers::COMMAND, true)]);
-        pick(&mut h, "÷");
-        assert_eq!(read(&h), "anote±÷", "{place}: a pick after an Undo");
+        pick(&mut h, "±");
+        assert_eq!(read(&h), "anote±±", "{place}: a pick after an Undo");
         frame(&mut h, vec![key(Key::Y, Modifiers::COMMAND, true)]);
-        assert_eq!(read(&h), "anote±÷", "{place}: nothing to do again");
+        assert_eq!(read(&h), "anote±±", "{place}: nothing to do again");
         untouched(&mut h, place);
     }
 }

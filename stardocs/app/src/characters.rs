@@ -223,9 +223,15 @@ impl Characters {
         let answered = !answers.is_empty();
         let mut typed = Vec::new();
         for a in answers {
-            if let Place::Box(_) = self.place {
+            if let Place::Box(id) = self.place {
                 // The box types it itself, at its own caret and with its own Undo.
                 let undo = |shift| Modifiers { shift, ..Modifiers::COMMAND };
+                // egui makes a step only after a second's rest. Undo and Redo of what came since the
+                // last one make it now, so that this pick is not joined to it.
+                let unsaved = || egui::TextEdit::load_state(ctx, id).is_some_and(|s| s.undoer().is_in_flux());
+                if typed.is_empty() && matches!(a, Answer::Insert(_)) && unsaved() {
+                    typed.extend([press(Key::Z, undo(false)), press(Key::Z, undo(true))]);
+                }
                 typed.push(match a {
                     Answer::Insert(t) => {
                         used(&t);
@@ -242,6 +248,8 @@ impl Characters {
                     run(app, COMMAND, json!({ "char": t }));
                     used(&t);
                 }
+                // The pick went into a box that is not there now: the document has nothing to take back.
+                Answer::Undo | Answer::Redo if self.place == Place::Nowhere => {}
                 Answer::Undo => run(app, "edit.undo", json!({})),
                 Answer::Redo => run(app, "edit.redo", json!({})),
             }
