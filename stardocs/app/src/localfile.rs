@@ -867,6 +867,7 @@ impl Link {
 
 /// An export or File › Download: the system's Save dialog, on its own thread so the window
 /// keeps drawing; the file is written when a place is chosen.
+#[cfg(not(test))]
 fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
     let (name, bytes) = (name.to_string(), bytes.to_vec());
     std::thread::Builder::new()
@@ -881,6 +882,24 @@ fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
         })
         .map(|_| ())
         .map_err(|e| format!("couldn't show the Save dialog: {e}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files a test's window handed out ([`save_elsewhere`]).
+    pub static HANDED_OUT: RefCell<Vec<(String, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    /// Why the next ones fail.
+    pub static HAND_OUT_FAILS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// No system dialog in a test: what would be saved is kept in [`HANDED_OUT`].
+#[cfg(test)]
+fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
+    if let Some(why) = HAND_OUT_FAILS.get() {
+        return Err(why.into());
+    }
+    HANDED_OUT.with_borrow_mut(|all| all.push((name.to_string(), bytes.to_vec())));
+    Ok(())
 }
 
 /// A fresh folder for a test.
