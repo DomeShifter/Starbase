@@ -126,8 +126,10 @@ def main():
             api, p = new()
             def drag():
                 p.mouse.move(*at(p, "kanban:grip:1:0")); p.mouse.down(); p.mouse.move(*at(p, "kanban:drop:2"), steps=12); time.sleep(0.3); p.mouse.up()
-            def ben(b): b["columns"][2]["name"] = "Finished"; b["columns"].insert(0, b["columns"].pop())
-            crossed(p, drag, lambda: put(api, ben, old_tab=True))
+            # An old tab saves each action. Both in ONE save of an empty column can't be told from "removed, and a new one made".
+            def named(b): b["columns"][2]["name"] = "Finished"
+            def moved(b): b["columns"].insert(0, b["columns"].pop())
+            crossed(p, drag, lambda: (put(api, named, old_tab=True), put(api, moved, old_tab=True)))
             return verdict(p, api, [("Finished", ["one"]), ("Ideas", []), ("Doing", ["two"])])
 
         def two_pages_old_board():
