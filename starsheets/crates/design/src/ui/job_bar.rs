@@ -354,6 +354,14 @@ pub fn job_bar_width(content_width: f32) -> f32 {
     (content_width - 2.0 * space::L).clamp(0.0, JOB_BAR_MAX_WIDTH)
 }
 
+/// The top of the job bar on the page now (drawn in this pass or the one before), if there is one:
+/// the message bar sits above it, so that the job bar's own buttons stay in reach (card 539).
+pub(super) fn job_bar_top(ctx: &egui::Context) -> Option<f32> {
+    let now = ctx.cumulative_pass_nr();
+    let (pass, top) = ctx.data(|d| d.get_temp::<(u64, f32)>(egui::Id::unique("starbase_job_bar_top")))?;
+    (pass + 1 >= now).then_some(top)
+}
+
 /// Draws `bar` with its bottom-left corner at `bottom_left` (the page content's left edge, a gap
 /// above the window's bottom), `width` wide, floating over the page.
 pub fn job_bar(ctx: &egui::Context, bottom_left: Pos2, width: f32, bar: &JobBar) -> JobBarOut {
@@ -363,6 +371,8 @@ pub fn job_bar(ctx: &egui::Context, bottom_left: Pos2, width: f32, bar: &JobBar)
         out = job_bar_in(ui, width, bar);
     });
     out.bar = Some(shown.response.rect);
+    let (pass, top) = (ctx.cumulative_pass_nr(), shown.response.rect.top());
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("starbase_job_bar_top"), (pass, top)));
     if bar.state == JobState::Running {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
