@@ -388,8 +388,8 @@ fn show(ctx: &Context, said: &Said, paper: &Paper, room: &Room, open: bool) -> R
 fn arrow(ui: &mut egui::Ui, at: Pos2, function: &str, open: bool) {
     let rect = Rect::from_min_size(at, Vec2::splat(ARROW));
     let name = format!("How to use {function}");
-    let r = ui.interact(rect, ui.id().with("arrow"), Sense::CLICK);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, &name));
+    let r = ui.interact(rect, ui.scope_id().with("arrow"), Sense::CLICK);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &name));
     let look = theme::look();
     if r.hovered() || open {
         ui.painter().rect_filled(rect, 4.0, if r.hovered() { look.selected } else { look.hover });
