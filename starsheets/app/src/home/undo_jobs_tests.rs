@@ -405,7 +405,7 @@ fn kittest_card539_undo_during_a_move_to_another_disk_waits_for_it() {
 /// Undo of a move out of a shared drive asks first who has access; when that can't be read, nothing is undone.
 #[test]
 fn kittest_card539_an_undo_whose_question_could_not_be_asked_is_still_the_next_one() {
-    for (code, said) in [(503, "Try Undo again"), (409, "That drive is busy.")] {
+    for (code, said) in [(500, "Try Undo again"), (409, "That drive is busy.")] {
         undo_refused_at_its_question(code, said);
     }
 }
