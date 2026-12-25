@@ -446,7 +446,9 @@ impl Notes {
             return self.bin_page(ui);
         }
         let opening = self.todo.iter().any(|t| matches!(t, Todo::Open(_)));
-        if self.book.is_none() && ((self.finding && self.shelf.reach != Reach::Unavailable) || self.pending || opening || self.shelf.reach == Reach::Loading) {
+        if self.book.is_none()
+            && ((self.finding && self.shelf.reach != Reach::Unavailable) || self.pending || opening || self.shelf.reach == Reach::Loading)
+        {
             let _ = house::status_line(ui, house::Status::Loading, "Opening your notebook…");
             return None;
         }
@@ -1767,7 +1769,11 @@ mod tests {
         assert!(h.query_by_label("This notebook isn't open").is_none());
         assert!(h.query_by_label("Notes can't be reached right now").is_some());
         // Once it answers, the one the address names opens after all.
-        h.state_mut().reply("list", 200, &serde_json::json!({ "state": "ok", "rows": [row("nb1", "Mine", "owner", "me"), row("nb2", "Named", "owner", "me")] }));
+        h.state_mut().reply(
+            "list",
+            200,
+            &serde_json::json!({ "state": "ok", "rows": [row("nb1", "Mine", "owner", "me"), row("nb2", "Named", "owner", "me")] }),
+        );
         assert!(h.state().todo.contains(&Todo::Open("nb2".into())));
     }
 

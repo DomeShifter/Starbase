@@ -441,7 +441,14 @@ impl Notes {
     /// Looks for the notebook the address names; what Notes knows of all notebooks stays (card 647).
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn find_named(&mut self, id: &str) -> Notes {
-        let mut next = self.next_book(&ShelfRow { id: String::new(), name: String::new(), count: None, role: String::new(), owner: String::new(), state: String::new() });
+        let mut next = self.next_book(&ShelfRow {
+            id: String::new(),
+            name: String::new(),
+            count: None,
+            role: String::new(),
+            owner: String::new(),
+            state: String::new(),
+        });
         next.look_for(id);
         next
     }

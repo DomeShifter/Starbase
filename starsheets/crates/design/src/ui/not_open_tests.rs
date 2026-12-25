@@ -112,7 +112,13 @@ fn many_kept_copies_can_all_be_reached() {
     let kept = (0..20).map(|i| KeptHere::Copy(format!("copy {i}"))).collect();
     let mut h = window(Thing::Document, Why::NotHere, false, kept, false, (1200.0, 700.0));
     h.event(Event::PointerMoved(Pos2::new(600.0, 400.0)));
-    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -5000.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Default::default(),
+        source: egui::MouseWheelSource::Unknown,
+    });
     h.run_steps(30);
     click(&mut h, "page:not-open:kept:19");
     assert_eq!(h.state().pressed, [Act::Download(19)]);

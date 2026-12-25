@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::notopen::{Absent, NOT_OPEN};
 use crate::filename::{copy_name, display_name, rename_to, stem};
+use crate::notopen::{Absent, NOT_OPEN};
 use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
