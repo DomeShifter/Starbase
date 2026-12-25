@@ -59,8 +59,8 @@ async fn others_pictures_still_open_where_they_live() {
 /// member, the folder lying in somebody else's space, "Can change" and "Can view".
 #[tokio::test]
 async fn a_server_folder_taken_back_leaves_every_view_at_once() {
-    for (who, home, access) in [("ada", "bob", "change"), ("bob", "ada", "view")] {
-        let w = world(&format!("own-548-back-{who}")).await;
+    for (who, home, access) in [("ada", "bob", "change"), ("bob", "ada", "change"), ("bob", "ada", "view")] {
+        let w = world(&format!("own-548-back-{who}-{access}")).await;
         let own: BTreeSet<String> = five(&format!("{who}/Pics")).into_iter().collect();
         // Only their own Pics, said in Settings: adding a folder to an account that never chose saves
         // "all of My files", which would switch Photos on for the rest of it as well.
@@ -82,7 +82,13 @@ async fn a_server_folder_taken_back_leaves_every_view_at_once() {
         // Control: every screen holds the given pictures.
         let both: BTreeSet<String> = own.union(&given).cloned().collect();
         assert_eq!(w.library(who), both, "{who}: the rule");
-        let s = screens(&w, who).await;
+        let mut s = screens(&w, who).await;
+        // The place of somebody else's picture is not told to who may only view it: not in Places.
+        let placed = access == "change";
+        if !placed {
+            assert_eq!(s.places, own, "{who}: view only, no places");
+            s.places = both.clone();
+        }
         agree(who, &both, &s);
         assert_eq!((s.duplicates, s.lookalikes), (pairs(&both), contents(&both).len() as u64), "{who}: Duplicates and Look-alikes");
         let one = new[&format!("{dir}/u1.jpg")].clone();
@@ -112,6 +118,7 @@ async fn a_server_folder_taken_back_leaves_every_view_at_once() {
         .map(str::to_string)
         .to_vec();
         views.extend(moments);
+        views.retain(|url| placed || !url.contains("/places"));
         // Asked twice each: the second answer is the remembered one, and it holds the pictures.
         for _ in 0..2 {
             for url in &views {
@@ -136,7 +143,9 @@ async fn a_server_folder_taken_back_leaves_every_view_at_once() {
         // Who may see what has changed: an open list gets the whole list anew, never "what changed".
         assert_eq!((&news["full"], w.paths_in(&news["photos"])), (&json!(true), own.clone()), "{who}: the open list: {news}");
         gone("the changes", &news);
-        for url in views.iter().map(String::as_str).chain(["/api/photos/lookalikes", "/api/photos/albums", "/api/photos/shared"]) {
+        for url in
+            views.iter().map(String::as_str).chain(["/api/photos/places?all=1", "/api/photos/lookalikes", "/api/photos/albums", "/api/photos/shared"])
+        {
             // A moment that had only their pictures too may be gone itself.
             let g = get(&w.app, url, Some(who), &[]).await;
             assert!(g.status == 200 || url.contains("event="), "{who}: {url}: {} {}", g.status, g.json);
