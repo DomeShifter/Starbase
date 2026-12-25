@@ -67,6 +67,8 @@ mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
 mod kanban_bin;
+#[cfg(test)]
+mod kanban_fields_tests;
 mod kanban_model;
 mod kanban_open;
 #[cfg(test)]

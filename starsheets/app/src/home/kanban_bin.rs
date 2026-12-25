@@ -4,7 +4,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
-use super::kanban_model::{Board, Card, new_uid, same_card};
+use super::kanban_model::{Board, Card, new_uid, unchanged};
 
 /// Review L4 (2f): the words shown when "Delete forever" can't be sent for a card from before ids.
 pub(super) const LEGACY_FORGET: &str = "This card was made before cards had their own id, so it can't be deleted forever by hand. It is still in the Bin and goes by itself after 30 days.";
@@ -232,7 +232,7 @@ pub(super) fn restore_from_bin(board: &mut Board, index: usize) {
     let mut card = board.bin.remove(index);
     if twin {
         let live = board.columns.iter().flat_map(|c| &c.cards).chain(&board.archive).find(|c| c.uid == card.uid);
-        if live.is_some_and(|l| same_card(l, &card)) {
+        if live.is_some_and(|l| unchanged(l, &card)) {
             return;
         }
         card.uid = new_uid();
@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn a_stale_delete_of_a_card_deleted_forever_ends_after_one_save() {
         use super::super::kanban_model::Column;
-        let col = |cards| Column { name: "To do".into(), limit: None, colour: None, cards };
+        let col = |cards| Column { name: "To do".into(), cards, ..Column::default() };
         let mut stale = Board::default();
         stale.columns = vec![col(vec![card(1, "a"), card(9, "X")])];
         let mut mine = stale.clone();

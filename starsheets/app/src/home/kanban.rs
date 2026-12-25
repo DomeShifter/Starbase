@@ -4,18 +4,19 @@ use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
 use starbase_design::ui as blocks;
+use starsheets_sync::boardfields::HEADER;
 
 use super::{
     Home,
     header::{self, Workspace},
     items::is_board,
-    kanban_model::{self, Board, Card, merge_notice, new_uid, remote_note, same_card, target},
+    kanban_model::{self, Board, Card, is_blank, merge_notice, new_uid, remote_note, target, unchanged},
     kanban_open::{self, CardAt, ColumnAct, ColumnEditor, Renaming, own_ids, say},
     kanban_save,
 };
 
 use crate::{
-    files::{Method, TIMED_OUT, enc, fetch_with_timeout},
+    files::{Method, TIMED_OUT, enc, fetch_saying, fetch_with_timeout},
     house, theme,
 };
 
@@ -145,9 +146,9 @@ pub(super) struct Kanban {
     ask_unsaved: bool,
     /// Someone else "archived" or "removed" the open card: ask before saving anything.
     gone: Option<&'static str>,
-    /// The shared Undo bar ("Changes saved · Undo") and the card it puts back (uid, card as opened).
+    /// The shared Undo bar ("Changes saved · Undo") and the card it puts back (as opened and as left).
     message: Option<blocks::Message>,
-    undo: Option<(u64, Option<Card>)>,
+    undo: Option<kanban_save::CardUndo>,
     /// A viewer's notes page (card 171): its links last frame, and the last link a click opened.
     note_page: (Vec<String>, Option<String>),
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
@@ -476,7 +477,7 @@ impl Kanban {
         self.epoch = self.epoch.wrapping_add(1);
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let response = match fetch_with_timeout(method, &url, bytes, version, Some(REQUEST_TIMEOUT_MS)).await {
+            let response = match fetch_saying(method, &url, bytes, version, Some(REQUEST_TIMEOUT_MS), Some((HEADER, "1"))).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 Ok((409, _, _)) => Ok(Response::Conflict),
                 Ok((status, _, bytes)) => {
@@ -644,11 +645,9 @@ impl Kanban {
     fn has_local_edit(&self) -> bool {
         let card_edited = match (&self.editor, &self.board) {
             (Some((from, Some(index), _, card)), Some(board)) => {
-                board.columns.get(*from).and_then(|c| c.cards.get(*index)).is_none_or(|original| !same_card(original, card))
+                board.columns.get(*from).and_then(|c| c.cards.get(*index)).is_none_or(|original| !unchanged(original, card))
             }
-            (Some((_, None, _, card)), _) => {
-                !(card.title.is_empty() && card.description.is_empty() && card.label.is_empty() && card.due.is_empty() && card.checklist.is_empty())
-            }
+            (Some((_, None, _, card)), _) => !is_blank(card),
             _ => false,
         };
         self.dirty || self.pending || self.dragging.is_some() || self.renaming.is_some() || self.column.is_some() || card_edited
@@ -671,6 +670,10 @@ impl Kanban {
                 );
             }
             if let Some(base) = placed.base {
+                // Card 595: what somebody else changed meanwhile is not mine to undo.
+                if let (Some(opened), Some(mine), Some(now)) = (&mut self.opened, &self.editor_base, &base) {
+                    *opened = kanban_model::fields::take_back(mine, opened, now, kanban_model::fields::fields(&board));
+                }
                 self.editor_base = base;
             }
             if placed.gone.is_some() {
@@ -729,6 +732,16 @@ impl Kanban {
         // bring the card back; the text stays in the card window until the user chooses.
         kanban_save::keep_gone_card_out(&mut mine, &base, &theirs, self.editor.as_ref());
         let merged = kanban_model::merge::merge(&base, &mine, &theirs);
+        // Card 595: a tag both made under one name is one tag now, also on the card that is open.
+        let open = self.editor.as_mut().map(|(_, _, _, card)| card);
+        let undo = self.undo.as_mut().map(|u| (u.before.as_mut(), Some(&mut u.after)));
+        let (before, after) = undo.unwrap_or_default();
+        for card in [open, self.editor_base.as_mut(), self.opened.as_mut(), before, after].into_iter().flatten() {
+            merged.folded.apply(card);
+        }
+        for note in merged.notes {
+            say(&mut self.notice, note);
+        }
         if !merged.conflicts.is_empty() {
             let n = merged.conflicts.len();
             let line = format!(
@@ -1197,7 +1210,7 @@ impl Kanban {
             let mut msg = blocks::Message::new(now, "kanban", "Changes saved", (card.uid != 0).then_some("Undo"));
             msg.until = now + 6.0;
             self.message = Some(msg);
-            self.undo = Some((card.uid, self.opened.clone()));
+            self.undo = Some(kanban_save::CardUndo { uid: card.uid, before: self.opened.clone(), after: card.clone() });
         }
         self.editor = None;
         self.reset_card_state();
@@ -1216,8 +1229,8 @@ impl Kanban {
     /// Undo on "Changes saved": the card goes back to how it was when its window opened (a card
     /// that was new is taken off again). Other cards are not touched.
     fn undo_card(&mut self) {
-        let (Some((uid, before)), Some(board)) = (self.undo.take(), &mut self.board) else { return };
-        if kanban_save::undo_card(board, uid, before) {
+        let (Some(undo), Some(board)) = (self.undo.take(), &mut self.board) else { return };
+        if kanban_save::undo_card(board, undo) {
             self.dirty = true;
         }
     }
@@ -1392,7 +1405,7 @@ impl Kanban {
         }
         // Card 94: the working copy is saved after a pause in typing (at most every 10 s), at once
         // when a field is left or a one-click change is made, and before the window closes.
-        let changed = self.last_draft.as_ref().is_some_and(|d| !same_card(d, &draft));
+        let changed = self.last_draft.as_ref().is_some_and(|d| !unchanged(d, &draft));
         self.last_draft = Some(draft.clone());
         if changed {
             self.save_timer.touch(now);

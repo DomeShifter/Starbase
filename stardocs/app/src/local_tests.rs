@@ -14,10 +14,10 @@ use wordcraft_ui_egui::{Services, WordApp};
 
 use crate::localfile::{Folders, Link, LocalFile, Saved, temp_dir};
 
-struct Win {
-    app: WordApp,
+pub(crate) struct Win {
+    pub(crate) app: WordApp,
     shell: crate::shell::Shell,
-    link: Link,
+    pub(crate) link: Link,
     /// The window title last sent (native.rs's `keep_title`).
     title: String,
     /// Each frame's window titles, in the order sent, for frames that sent any.
@@ -25,14 +25,14 @@ struct Win {
 }
 
 /// A clock the test moves on by hand (milliseconds).
-type Clock = Rc<Cell<f64>>;
+pub(crate) type Clock = Rc<Cell<f64>>;
 
 fn folders(dir: &Path) -> Folders {
     Folders { documents: dir.join("home/Documents/Starbase"), data: dir.join("home/data") }
 }
 
 /// The window on `file` (or a new document), as native.rs sets it up.
-fn window(dir: &Path, file: Option<PathBuf>, clock: &Clock) -> Harness<'static, Win> {
+pub(crate) fn window(dir: &Path, file: Option<PathBuf>, clock: &Clock) -> Harness<'static, Win> {
     window_sized(dir, file, clock, 1400.0)
 }
 
@@ -70,7 +70,7 @@ fn window_store(dir: &Path, store: Box<dyn crate::localfile::Store>, open: bool,
     h
 }
 
-fn steps(h: &mut Harness<'static, Win>, n: usize) {
+pub(crate) fn steps(h: &mut Harness<'static, Win>, n: usize) {
     for _ in 0..n {
         let mut raw = std::mem::take(h.input_mut());
         let ctx = h.ctx.clone();
@@ -93,23 +93,23 @@ fn steps(h: &mut Harness<'static, Win>, n: usize) {
     }
 }
 
-fn type_text(h: &mut Harness<'static, Win>, text: &str) {
+pub(crate) fn type_text(h: &mut Harness<'static, Win>, text: &str) {
     h.input_mut().events.push(Event::Text(text.into()));
     steps(h, 3);
 }
 
 /// Lets the quiet moment pass, so the window saves by itself.
-fn wait_for_save(h: &mut Harness<'static, Win>, clock: &Clock) {
+pub(crate) fn wait_for_save(h: &mut Harness<'static, Win>, clock: &Clock) {
     clock.set(clock.get() + 3000.0);
     steps(h, 3);
 }
 
-fn body_text(h: &Harness<'static, Win>) -> String {
+pub(crate) fn body_text(h: &Harness<'static, Win>) -> String {
     h.state().app.session.doc.plain_text(wordcraft_doc::StoryRef::Body)
 }
 
 /// A Word file holding `text`, as another program would leave it.
-fn fixture(path: &Path, text: &str) {
+pub(crate) fn fixture(path: &Path, text: &str) {
     fixture_zoomed(path, text, None);
 }
 
@@ -122,7 +122,7 @@ fn fixture_zoomed(path: &Path, text: &str, zoom: Option<u32>) {
     std::fs::write(path, bytes).unwrap();
 }
 
-fn files_in(dir: &Path) -> Vec<String> {
+pub(crate) fn files_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     names
