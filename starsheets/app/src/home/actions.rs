@@ -346,23 +346,25 @@ impl Home {
     /// "Copy image" elsewhere) when there are any, else Starbase's own Copy. The menu: Starbase's own
     /// Copy when there is one (no permission question), else the computer's clipboard (https only).
     fn photo_paste(&mut self, ctx: &egui::Context, key: bool) {
-        if self.photo_folder().is_none() {
+        let Some(folder) = self.photo_folder() else {
             self.photo_paste_log = Some("no folder".into());
             return;
-        }
+        };
         self.photo_paste_menu = !key;
+        // The answer comes later: what a Ctrl+C after this copies is not for this Paste (card 570).
+        self.photo_paste_from = self.clipboard.clone();
         if key {
             // The Ctrl+V the "Press Ctrl+V now" card waited for (its paste carries no text, so
             // the card's own check doesn't see it).
             starbase_clipboard::close_prompt();
             self.photo_paste_log = Some("computer clipboard (Ctrl+V)".into());
-            return self.photos.paste_os_pictures(ctx, &self.store, true);
+            return self.photos.paste_os_pictures(ctx, &self.store, true, folder);
         }
         match photo_menu_route(self.clipboard.is_some(), self.store.can_read_clipboard(), false) {
-            PasteRoute::Own(_) => self.photo_paste_own(ctx, "mine"),
+            PasteRoute::Own(_) => self.photo_paste_own(ctx, folder, "mine"),
             PasteRoute::Read => {
                 self.photo_paste_log = Some("computer clipboard (menu)".into());
-                self.photos.paste_os_pictures(ctx, &self.store, false);
+                self.photos.paste_os_pictures(ctx, &self.store, false, folder);
             }
             PasteRoute::Prompt => {
                 self.photo_paste_log = Some("prompt".into());
@@ -372,10 +374,9 @@ impl Home {
     }
 
     /// No picture came from the computer's clipboard (`status`, see `store::Pasted`): paste
-    /// Starbase's own Copy into the open Photos folder, or say why nothing was pasted.
-    fn photo_paste_own(&mut self, ctx: &egui::Context, status: &str) {
-        let Some(folder) = self.photo_folder() else { return };
-        let Some((items, cut)) = self.clipboard.clone() else {
+    /// Starbase's own Copy into `folder` (the one Paste was asked in), or say why nothing was pasted.
+    fn photo_paste_own(&mut self, ctx: &egui::Context, folder: String, status: &str) {
+        let Some((items, cut)) = self.photo_paste_from.clone() else {
             // A menu Paste whose read the browser refused: the card, then Ctrl+V (Paste standard).
             if self.photo_paste_menu && photo_menu_route(false, true, status == "denied") == PasteRoute::Prompt {
                 self.photo_paste_log = Some(format!("prompt ({status})"));
@@ -389,7 +390,12 @@ impl Home {
         };
         self.photo_paste_log = Some(format!("{} {} -> {folder}", if cut { "move" } else { "copy" }, items.len()));
         if cut {
-            return self.paste_into(ctx, folder);
+            // Cut items move once.
+            if self.clipboard == self.photo_paste_from {
+                self.clipboard = None;
+            }
+            self.photo_paste_from = None;
+            return self.send_to(ctx, items, folder, true);
         }
         for item in items {
             let url = match &item {
@@ -721,7 +727,7 @@ impl Home {
                     }
                 }
                 photos::Out::Paste(key) => self.photo_paste(ctx, key),
-                photos::Out::PasteOwn(status) => self.photo_paste_own(ctx, &status),
+                photos::Out::PasteOwn(folder, status) => self.photo_paste_own(ctx, folder, &status),
             }
         }
     }
