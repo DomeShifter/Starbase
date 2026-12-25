@@ -47,7 +47,7 @@ class App:
             return snap["text"].strip()
         if self.app == "sheets":
             return json.dumps([snap["cell"], snap.get("grid")], sort_keys=True)
-        return json.dumps([snap["shapeDump"], len(snap["slides"]), snap["current"]], sort_keys=True)
+        return json.dumps([snap["shapeDump"], snap["slides"], snap["current"]], sort_keys=True)
 
     def searching(self):
         find = {"docs": "shell.dialogs.cmdsearch"}.get(self.app, "cmdsearch")
