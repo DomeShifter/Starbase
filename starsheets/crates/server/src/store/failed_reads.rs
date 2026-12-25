@@ -29,6 +29,10 @@ const BACK_UNSURE: &str = "This couldn't be saved and is back where it was. Chec
 /// What the person is told when many files moved and something about them could not be saved.
 const LANDED: &str = "The files are at their new place, but not everything about them could be saved. Check who they are shared with.";
 
+/// What the person is told when nothing could be put at a place, and the ids of what was there before
+/// could not be written back either.
+const NOT_PUT: &str = "This couldn't be put there. If what had that name before comes back, check who it is shared with.";
+
 #[derive(Debug)]
 struct NotSaved(&'static str);
 
@@ -50,6 +54,10 @@ pub(super) fn half_done() -> io::Error {
 
 pub(super) fn back_unsure() -> io::Error {
     io::Error::other(NotSaved(BACK_UNSURE))
+}
+
+pub(super) fn not_put() -> io::Error {
+    io::Error::other(NotSaved(NOT_PUT))
 }
 
 /// `e` came after a change was made: the person is told what did happen.

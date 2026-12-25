@@ -290,14 +290,19 @@ pub(crate) fn copy_run(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
     }
     if m.is_dir() {
         fs::create_dir(dst)?;
-        for e in fs::read_dir(src)? {
-            let e = e?;
-            copy_run(&e.path(), &dst.join(e.file_name()), run)?;
-        }
-        Ok(())
+        copy_into(src, dst, run)
     } else {
         copy_file(src, dst, run)
     }
+}
+
+/// What is in the folder `src`, into the folder `dst`.
+pub(crate) fn copy_into(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
+    for e in fs::read_dir(src)? {
+        let e = e?;
+        copy_run(&e.path(), &dst.join(e.file_name()), run)?;
+    }
+    Ok(())
 }
 
 /// A folder small enough to copy at once on one disk (a bounded look: at most
@@ -711,10 +716,10 @@ impl Store {
                 #[cfg(test)]
                 super::tests::meanwhile();
                 if let Err(e) = fs::rename(&stage, &dst) {
-                    return Err(match left {
-                        Some(before) => self.take_back(before, &mut index, e, Ok(())),
-                        None => e,
-                    });
+                    if let Some(before) = left {
+                        self.give_back(before, &mut index, &target)?;
+                    }
+                    return Err(e);
                 }
                 let staged_side = sidecar_of(&stage);
                 if fs::symlink_metadata(&staged_side).is_ok_and(|m| m.is_file()) {

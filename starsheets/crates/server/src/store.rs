@@ -4669,7 +4669,7 @@ impl Store {
                 let parent = parent_of(&path);
                 let free = if qs(q, "exact") == Some("1") { self.exact_folder_name(&parent, &want)? } else { self.free_folder_name(&parent, &want)? };
                 let new = join(&parent, &free);
-                self.at_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
+                self.at_free_place(index, &new, |index, placed| self.move_folder(index, &path, &new, placed))?;
                 crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 ok(json!({"path": new, "id": fid}))
             }
@@ -4694,13 +4694,16 @@ impl Store {
                 let cross = crosses(&self.full(&path), &self.full(&to));
                 if action == "copy" && !cross && transfer::small(&self.full(&path)) {
                     // A small copy on one disk: done now, as before.
-                    self.at_free_place(index, &new, |_| Ok(transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?))?;
+                    self.at_free_place(index, &new, |_, placed| {
+                        self.make_top(&new, placed)?;
+                        Ok(transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default())?)
+                    })?;
                     return ok(json!({"path": new}));
                 }
                 if action == "copy" || cross {
                     return self.begin_transfer(action == "copy", &path, &new, None, by.who.as_str());
                 }
-                self.at_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
+                self.at_free_place(index, &new, |index, placed| self.move_folder(index, &path, &new, placed))?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new.clone())]);
                 ok(json!({"path": new, "id": fid}))
             }
@@ -4724,15 +4727,17 @@ impl Store {
     }
 
     /// Folder `path` becomes `new` (a free name) on the same disk, with the ids of everything in
-    /// it; into or out of a shared drive its sharing ends. Whole or not at all (card 514).
-    fn move_folder(&self, index: &mut Index, path: &str, new: &str) -> R<()> {
+    /// it; into or out of a shared drive its sharing ends. Whole or not at all (card 514): `placed`
+    /// says whether it is at `new` at the end.
+    fn move_folder(&self, index: &mut Index, path: &str, new: &str, placed: &mut bool) -> R<()> {
         let before = self.before_move(index, path, new)?;
         fs::rename(self.full(path), self.full(new))?;
+        *placed = true;
         if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
             let back = back_to(&self.full(new), &self.full(path));
-            let there = back.is_ok();
+            *placed = back.is_err();
             let e = self.take_back(before, index, e, back);
-            if there {
+            if !*placed {
                 crate::photolink::folder_moved(self, new, path);
             }
             return Err(e.into());

@@ -7,8 +7,12 @@
 //! halfway, there is no folder yet that anybody could see.
 //!
 //! The earlier folder may also be only away (its storage not mounted). So nothing is forgotten unless
-//! the disk says "not found" (any other answer refuses), and when no folder comes there after all, the
-//! ids go back ([`whole_change`]). Callers hold the store lock throughout.
+//! the disk says "not found" (any other answer refuses), and when this operation put nothing there
+//! after all, the ids go back ([`Store::give_back`]), whatever is at the place by then. Callers hold the
+//! store lock throughout.
+//!
+//! The ids given up are written to the server log first, with their paths: when the earlier folder comes
+//! back later, or the server stopped in between, its sharing can be put right by hand.
 
 use super::*;
 
@@ -23,17 +27,34 @@ impl Store {
             return Ok(None);
         }
         let before = self.before(index, &[])?;
+        let of = |ids: &Index| ids.iter().filter(|(_, p)| left(p)).map(|(id, p)| (id.clone(), json!(p))).collect::<Map<_, _>>();
+        let ids = json!({"folders": of(&folders), "files": of(index)});
+        crate::log::note(self, &format!("something new goes to {path:?}, the ids left there are given up: {ids}"));
         index.retain(|_, p| !left(p));
         folders.retain(|_, p| !left(p));
         match self.save_index(index).and_then(|()| self.save_folders(&folders)) {
             Ok(()) => Ok(Some(before)),
-            Err(e) => Err(self.take_back(before, index, e, Ok(()))),
+            Err(e) => {
+                self.give_back(before, index, path)?;
+                Err(e)
+            }
         }
     }
 
+    /// Nothing was put at `path` after all: the ids [`Self::forget_left`] took away are there again.
+    /// Err (words for the person) when they could not be written.
+    pub(super) fn give_back(&self, before: whole_change::Before, index: &mut Index, path: &str) -> io::Result<()> {
+        let e = self.take_back(before, index, io::Error::other("nothing was put there"), Ok(()));
+        let failed = failed_reads::is_not_saved(&e);
+        let how = if failed { "could not be saved, so they are not given back" } else { "are given back" };
+        crate::log::note(self, &format!("nothing was put at {path:?}, the ids left there {how}"));
+        if failed { Err(failed_reads::not_put()) } else { Ok(()) }
+    }
+
     /// Runs `put`, which puts a folder at `path`, without the ids left there. Refused when something
-    /// is there now, or when the disk can't say.
-    pub(super) fn at_free_place<T>(&self, index: &mut Index, path: &str, put: impl FnOnce(&mut Index) -> R<T>) -> R<T> {
+    /// is there now, or when the disk can't say. `put` sets its flag once something of its own is
+    /// there (and clears it when that went away again): only then do the ids stay away.
+    pub(super) fn at_free_place<T>(&self, index: &mut Index, path: &str, put: impl FnOnce(&mut Index, &mut bool) -> R<T>) -> R<T> {
         match probe(self.lstat(path)) {
             Probe::Absent => {}
             Probe::Present(_) => return Err(Bad::new(409, format!("Something called \u{201c}{}\u{201d} is there now.", base_of(path)))),
@@ -42,12 +63,12 @@ impl Store {
         let left = self.forget_left(index, path)?;
         #[cfg(test)]
         tests::meanwhile();
-        put(index).inspect_err(|bad| {
-            // Half a folder may be there: then the ids stay away from it.
-            if let (Some(before), Probe::Absent) = (left, probe(self.lstat(path))) {
-                self.take_back(before, index, io::Error::other(bad.msg.clone()), Ok(()));
-            }
-        })
+        let mut placed = false;
+        let done = put(index, &mut placed);
+        if let (Err(_), Some(before), false) = (&done, left, placed) {
+            self.give_back(before, index, path)?;
+        }
+        done
     }
 
     /// Makes a new folder in `parent` under a free name ("Name", "Name (2)", …), with an id of its
@@ -62,7 +83,7 @@ impl Store {
             if matches!(probe(self.lstat(&path)), Probe::Present(_)) {
                 continue;
             }
-            self.at_free_place(index, &path, |_| Ok(self.make_dir(&path)?))?;
+            self.at_free_place(index, &path, |_, placed| self.make_top(&path, placed))?;
             let mut ids = self.load_folders();
             let id = random_hex(8);
             ids.insert(id.clone(), path.clone());
@@ -70,6 +91,13 @@ impl Store {
             return Ok((path, id));
         }
         Err(Bad::new(409, "no free name"))
+    }
+
+    /// Makes the folder `rel`, for [`Self::at_free_place`].
+    pub(super) fn make_top(&self, rel: &str, placed: &mut bool) -> R<()> {
+        self.make_dir(rel)?;
+        *placed = true;
+        Ok(())
     }
 
     /// Makes the folder `rel` (with a test seam).
