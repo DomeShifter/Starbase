@@ -38,10 +38,11 @@ impl PhotoMode {
     }
 
     /// Paste: the pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's).
-    /// The answer comes back as `Got::OsPaste`, also when there is nothing (never silent).
-    pub(in crate::home) fn paste_os_pictures(&self, ctx: &egui::Context, store: &Backend, from_key: bool) {
+    /// The answer comes back as `Got::OsPaste`, also when there is nothing (never silent), with the
+    /// `folder` it was asked in: another one may be open by then.
+    pub(in crate::home) fn paste_os_pictures(&self, ctx: &egui::Context, store: &Backend, from_key: bool, folder: String) {
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-        store.paste_pictures(from_key, Box::new(move |got| PhotoMode::push(&inbox, &ctx, Got::OsPaste(got))));
+        store.paste_pictures(from_key, Box::new(move |got| PhotoMode::push(&inbox, &ctx, Got::OsPaste(folder, got))));
     }
 
     /// A file came from the picker: line it up.

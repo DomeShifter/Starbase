@@ -766,3 +766,22 @@ fn a_day_picked_after_a_column_left() {
 fn a_day_picked_after_a_row_below() {
     with_the_calendar_open("home.insertRows", rows("8:8"), true);
 }
+
+/// Card 529: joined again, a value of hers in the same row turns out not to be in the file. Nobody
+/// moved anything: the cell she types in stays open. When Ben did move rows, it is parked as ever.
+#[test]
+fn open_cell_stays_when_her_own_value_beside_it_was_refused() {
+    for ben_moves in [false, true] {
+        let mut room = Room::new(&[]);
+        room.ada_does(&[("cell.set", json!({"cell": "D4", "input": "refused"}))]);
+        room.ada_types("r3", Value);
+        if ben_moves {
+            room.ben_does("home.insertRows", json!({"rows": "2:2"}));
+        }
+        let now = copy(&room.server);
+        let done = sync::taken::Done { upto: 1, unsure_to: 0, refused: vec![(1, "why".into())] };
+        room.gets(None, |q, s, seq| q.welcome(s, seq, now, &done));
+        room.frame();
+        room.enter_and_check("joined again", "r3", Value, if ben_moves { Parks } else { Enters });
+    }
+}

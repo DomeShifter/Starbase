@@ -569,7 +569,8 @@ impl Home {
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Rename(id, name))) => {
                 let path = id.strip_prefix("e:").or_else(|| id.strip_prefix("s:")).unwrap_or(&id).to_string();
-                self.commit_rename(&ctx, &crate::home::Item::Folder(path), &name, false);
+                let item = self.tree_named(&path);
+                self.commit_rename(&ctx, &item, &name, false);
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(_))) | None => {}
             Some(foldertree::MenuEvent::View(key)) if key == "bin" => {
@@ -1327,6 +1328,24 @@ mod tests {
         assert_eq!(ids(&sh), ["b", "e"]);
         sh.query.clear();
         assert_eq!(ids(&sh).len(), 5);
+    }
+
+    /// Card 535: the name typed goes to the folder whose menu was opened, also when the list has
+    /// another folder at that path by the time Enter is pressed.
+    #[test]
+    fn kittest_card535_photos_tree_rename_sends_the_id_it_was_opened_with() {
+        use crate::home::sidebar::tests::{recording, row_menu_pick, type_enter};
+        let mut home = photos_family(true);
+        let rec = recording(&mut home);
+        home.photos.ftree.expanded.insert("me".into());
+        let give = |home: &mut Home, id: &str| home.folders.iter_mut().find(|f| f.path == "me/Holidays").expect("listed").id = id.into();
+        give(&mut home, "old");
+        let mut h = photos_menu(home);
+        row_menu_pick(&mut h, "photos:tree:row:me/Holidays", "Rename");
+        give(h.state_mut(), "new");
+        type_enter(&mut h, " 2");
+        let want = "api/folders/rename?path=me%2FHolidays&id=old&name=Holidays%202";
+        assert!(rec.0.borrow().iter().any(|u| u == want), "{:?}", rec.0.borrow());
     }
 
     // ---- card 170 step 6: Photos drawn through the shared side menu ----

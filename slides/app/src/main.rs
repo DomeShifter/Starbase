@@ -26,6 +26,7 @@ mod icons;
 mod pasteprompt;
 mod shell;
 mod theme;
+mod waiting;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;

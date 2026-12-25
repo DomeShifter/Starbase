@@ -131,6 +131,8 @@ fn s578_photos_ctrl_c_copies_marked_words_and_otherwise_the_pictures() {
     let store = Backend::default();
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 900.0)).with_accessibility_check(false).build_ui_state(
         move |ui, p: &mut PhotoMode| {
+            // The order of the home screen: the keys before anything is drawn (card 570).
+            p.keys_first(&ui.ctx().clone(), &store);
             ui.add(starbase_design::ui::copyable(WORDS));
             p.logic(&ui.ctx().clone(), &store, None);
             p.grid(ui, &store);
