@@ -112,6 +112,36 @@ fn a_correction_for_words_that_are_gone_changes_nothing() {
     assert_eq!(words(&mut h), "adn", "it shows what is there now");
 }
 
+/// Safety rules 1 and 6: while somebody types in the page the panel waits, and still shows the word as it
+/// was. A click on a suggestion then changes nothing: the word is another one by now.
+#[test]
+fn a_click_on_a_suggestion_right_after_typing_in_the_word_changes_nothing() {
+    let mut h = open("The teh cat.");
+    let end = h.state().app.session.sel.ordered().1.clone();
+    let row = {
+        let at = crate::shell::targets(&h.ctx)["spelling:suggestion0"].clone();
+        egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32)
+    };
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let page = egui::pos2(300.0, 600.0);
+    for pressed in [true, false] {
+        h.input_mut().events.extend([Event::PointerMoved(page), button(page, pressed)]);
+        steps(&mut h, 1);
+    }
+    h.state_mut().app.session.sel = Selection::caret(end);
+    steps(&mut h, 4);
+    assert_eq!((words(&mut h).as_str(), panel(&mut h)["keyboard"].clone()), ("teh", json!(false)));
+    h.input_mut().events.extend([Event::Text("x".into()), Event::PointerMoved(row)]);
+    steps(&mut h, 1);
+    assert_eq!((words(&mut h).as_str(), text(&mut h).as_str()), ("teh", "The tehx cat."), "it waits while somebody types");
+    h.input_mut().events.push(button(row, true));
+    h.input_mut().events.push(button(row, false));
+    steps(&mut h, 1);
+    assert_eq!(text(&mut h), "The tehx cat.");
+    steps(&mut h, 4);
+    assert_eq!((words(&mut h).as_str(), text(&mut h).as_str()), ("tehx", "The tehx cat."), "it shows what is there now");
+}
+
 /// Safety rule 2, over the document: a held Enter corrects one word.
 #[test]
 fn a_held_enter_corrects_one_word() {

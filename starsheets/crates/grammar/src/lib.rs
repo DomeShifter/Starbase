@@ -266,9 +266,13 @@ impl Feeder {
     pub fn receive(&mut self, msg: &str) -> Vec<(String, Vec<Finding>)> {
         // The server route answers `"off": true` (with empty results) when it has no checker.
         let off = serde_json::from_str::<Value>(msg).ok().and_then(|v| v.get("off")?.as_bool()) == Some(true);
+        let answered = self.answered;
         let out = self.receive_reply(msg);
         if off && self.state != State::Failed {
             self.state = State::Off;
+        } else if self.answered != answered {
+            // It answers again after a failed call.
+            self.error = None;
         }
         out
     }
@@ -285,8 +289,6 @@ impl Feeder {
                 let Some((_, texts)) = self.in_flight.take_if(|(want, texts)| *want == id && texts.len() == results.len()) else {
                     return Vec::new();
                 };
-                // It answers again after a failed call.
-                self.error = None;
                 self.answered = self.answered.saturating_add(texts.len() as u64);
                 let out: Vec<(String, Vec<Finding>)> = texts
                     .into_iter()
@@ -380,6 +382,20 @@ mod tests {
         assert_eq!(f.state(), State::Off);
         assert!(!f.wants_work());
         assert_eq!(f.error, Some("offline".into()));
+    }
+
+    /// After a failed call the error stands until a real answer: one for an older question doesn't count.
+    #[test]
+    fn an_answer_ends_the_error_of_a_failed_call() {
+        let mut f = Feeder::default();
+        f.ready();
+        let old = parse_request(&f.send(Dialect::British, vec!["One.".into()]).unwrap()).unwrap().0;
+        f.retry("offline");
+        let new = parse_request(&f.send(Dialect::British, vec!["One.".into()]).unwrap()).unwrap().0;
+        f.receive(&format!(r#"{{"id":{old},"results":[[]]}}"#));
+        assert_eq!(f.error, Some("offline".into()));
+        assert_eq!(f.receive(&format!(r#"{{"id":{new},"results":[[]]}}"#)).len(), 1);
+        assert_eq!(f.error, None);
     }
 
     #[test]
