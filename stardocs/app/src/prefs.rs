@@ -169,7 +169,11 @@ mod tests {
         for (old, zoom) in [(false, 1.0), (true, 1.5)] {
             let mut a = app();
             let kept = r#"{"interfaceSize": 150}"#;
-            if old { a.apply_prefs(UiState::from_json(kept.as_bytes()).unwrap()) } else { restore(&mut a, Some(kept)) }
+            if old {
+                a.apply_prefs(UiState::from_json(kept.as_bytes()).unwrap())
+            } else {
+                restore(&mut a, Some(kept))
+            }
             let ctx = egui::Context::default();
             for _ in 0..3 {
                 let mut input = egui::RawInput::default();
