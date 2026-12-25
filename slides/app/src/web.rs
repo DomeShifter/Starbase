@@ -266,10 +266,7 @@ impl eframe::App for WebShell {
             });
         }
         starbase_design::copy_out::begin(ctx, &mut raw.events);
-        if crate::shell::take_alt_slash(&mut raw.events) {
-            self.shell.search_key = true;
-            ctx.request_repaint();
-        }
+        self.shell.help_keys(&self.app, ctx, &mut raw.events);
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
         for f in std::mem::take(&mut raw.dropped_files) {

@@ -6,9 +6,9 @@ use serde_json::json;
 
 use crate::shell::{self, Shell};
 
-type Sheet = Harness<'static, (SheetApp, Shell, crate::input::Router)>;
+pub(crate) type Sheet = Harness<'static, (SheetApp, Shell, crate::input::Router)>;
 
-fn sheet() -> Sheet {
+pub(crate) fn sheet() -> Sheet {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
     let app = SheetApp::new(session, Services::default());

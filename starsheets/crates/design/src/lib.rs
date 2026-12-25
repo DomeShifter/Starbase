@@ -725,6 +725,8 @@ mod lookalike_lost_ticks_tests;
 pub mod lookalike_rule;
 /// Card 319 v3: Look-alikes versions (stars around each best copy), pure.
 pub mod lookalike_versions;
+#[cfg(feature = "egui")]
+pub mod menus;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;

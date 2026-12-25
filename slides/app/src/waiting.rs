@@ -38,6 +38,7 @@ pub fn works_without(id: &str) -> bool {
             | "slides.fullscreen"
             | "slides.theme"
             | "slides.about"
+            | "slides.shortcuts"
     )
 }
 

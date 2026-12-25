@@ -14,9 +14,9 @@ use serde_json::json;
 use crate::shell::{Drive, Saved, Shell};
 use crate::theme::Mode;
 
-struct State {
-    app: SlideApp,
-    shell: Shell,
+pub(crate) struct State {
+    pub(crate) app: SlideApp,
+    pub(crate) shell: Shell,
 }
 
 fn app_with(services: Services) -> SlideApp {
@@ -200,7 +200,7 @@ fn download_hands_over_a_pptx() {
 }
 
 /// A pretend server link, to see the title row and what a viewer may do.
-struct FakeDrive {
+pub(crate) struct FakeDrive {
     view_only: bool,
     /// Card 303: the drive reason and the not-saved line a demotion brings.
     reason: Option<String>,
@@ -253,7 +253,7 @@ impl Drive for FakeDrive {
     }
 }
 
-fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
+pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
         |ui, (s, d): &mut (State, FakeDrive)| {
             starbase_design::header::note_root(ui);
