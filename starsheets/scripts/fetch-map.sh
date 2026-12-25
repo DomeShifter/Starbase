@@ -2,6 +2,7 @@
 # Fetches the world map that goes into the Docker images (card 45) and checks it byte for byte.
 #   starsheets/scripts/fetch-map.sh DIR              into DIR, from this project's releases
 #   starsheets/scripts/fetch-map.sh DIR --from DIR2  from a folder (a map you cut yourself)
+#   starsheets/scripts/fetch-map.sh --image ROOT [--from DIR2]  into ROOT/usr/share/starbase/map, for `COPY ROOT/ /`
 #   starsheets/scripts/fetch-map.sh --published      only asks whether the listed files can be had
 #   starsheets/scripts/fetch-map.sh --self-test
 # Which file, how large and which checksum: starsheets/map/maps.json, the one place that says so.
@@ -42,11 +43,21 @@ fetch() { # DIR [FROM]
   got=$(sha256sum "$dir/$file"); got=${got%% *}
   [ "$got" = "$sha" ] || { rm -f "$dir/$file"; die "$file has checksum $got, maps.json says $sha"; }
   [ "$dir" -ef "$here/map" ] || cp "$here/map/README.txt" "$here/map/LICENSE-ODbL-1.0.txt" "$dir/"
-  # Always the same times and rights, so that the image's map layer stays the same from one release
-  # to the next and nobody downloads it again.
   chmod 644 "$dir"/*; chmod 755 "$dir"
   touch -d "$version-01T00:00:00Z" "$dir"/* "$dir"
+  when=$version-01T00:00:00Z
   echo "fetch-map: $file, $bytes bytes, checksum right"
+}
+
+# The map with all the folders above it, always with the same times and rights: only then has the
+# image's map layer the same checksum in every release, and nobody downloads it again. (Folders that
+# Docker makes itself get the time of the build.)
+image() { # ROOT [FROM]
+  local root=$1
+  [ ! -e "$root" ] || die "$root exists already"
+  fetch "$root/usr/share/starbase/map" "${2:-}"
+  find "$root" -type d -exec chmod 755 {} +
+  find "$root" -exec touch -d "$when" {} +
 }
 
 published() {
@@ -68,6 +79,8 @@ self_test() {
   run() { MAPS_JSON="$t/maps.json" "$0" "$t/out" --from "$t/src" 2>&1 || true; }
   one 5 "$sha"; run | grep -q "checksum right" || { echo "self-test FAILED: a good map was refused"; exit 1; }
   [ "$(stat -c %Y "$t/out/m.pmtiles")" = "$(date -d 2026-12-01T00:00:00Z +%s)" ] || { echo "self-test FAILED: the time isn't fixed"; exit 1; }
+  MAPS_JSON="$t/maps.json" "$0" --image "$t/root" --from "$t/src" > /dev/null
+  [ "$(find "$t/root" -printf '%TY-%Tm-%Td %m\n' | sort -u | tr '\n' ' ')" = "2026-12-01 644 2026-12-01 755 " ] || { echo "self-test FAILED: a folder's time or rights aren't fixed"; exit 1; }
   one 6 "$sha"; run | grep -q "has 5 bytes" && [ ! -e "$t/out/m.pmtiles" ] || { echo "self-test FAILED: a wrong size was taken"; exit 1; }
   one 5 "${sha/[0-9]/x}"; run | grep -q "has checksum" && [ ! -e "$t/out/m.pmtiles" ] || { echo "self-test FAILED: a wrong checksum was taken"; exit 1; }
   one 5 "$sha"; rm "$t/src/m.pmtiles"; run | grep -q "isn't in" || { echo "self-test FAILED: a missing map was taken"; exit 1; }
@@ -77,6 +90,7 @@ self_test() {
 case "${1:-}" in
   --self-test) self_test ;;
   --published) published ;;
-  "" | -*) sed -n '2,8p' "$0"; exit 2 ;;
+  --image) case "${3:-}" in --from) image "${2:?a folder}" "${4:?a folder}" ;; "") image "${2:?a folder}" ;; *) die "unknown: $3" ;; esac ;;
+  "" | -*) sed -n '2,9p' "$0"; exit 2 ;;
   *) case "${2:-}" in --from) fetch "$1" "${3:?a folder}" ;; "") fetch "$1" ;; *) die "unknown: $2" ;; esac ;;
 esac

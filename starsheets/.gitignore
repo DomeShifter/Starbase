@@ -6,3 +6,4 @@
 /app/dictionary/
 *.cj
 /map/*.pmtiles
+/map-image/

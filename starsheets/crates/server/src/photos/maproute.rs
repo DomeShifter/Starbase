@@ -84,12 +84,14 @@ enum What {
     Names,
 }
 type Spot = (What, u8, u32, u32);
+/// Unpacked pieces by level, column and row; None: nothing there (open sea).
+type Pieces = Kept<(u8, u32, u32), Arc<Option<Piece>>>;
 
 /// A map in use, with what was made of it lately.
 pub(super) struct Map {
     file: MapFile,
     version: String,
-    pieces: Mutex<Kept<(u8, u32, u32), Arc<Option<Piece>>>>,
+    pieces: Mutex<Pieces>,
     replies: Mutex<Kept<Spot, Bytes>>,
     /// A damaged piece was reported (once is enough, and the report doesn't say which).
     told: AtomicBool,

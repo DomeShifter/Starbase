@@ -355,7 +355,7 @@ jobs:
           (cd site && zip -qr "../starsheets-web-$VERSION.zip" .)
           ../scripts/precompress.sh site
       - name: The world map for Photos > Places (stops here when it can't be had or is another file)
-        run: scripts/fetch-map.sh map
+        run: scripts/fetch-map.sh --image map-image
       - uses: docker/setup-qemu-action@v4
         with:
           image: mirror.gcr.io/tonistiigi/binfmt:latest
