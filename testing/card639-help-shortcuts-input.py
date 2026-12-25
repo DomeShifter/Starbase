@@ -179,8 +179,14 @@ def window(a):
         check(f"{a.name}: the open cell goes on", s.snapshot("cell.input") == "Kepton", s.snapshot("cell"))
     if a.pick("Keyboard shortcuts"):
         check(f"{a.name}: the row opens the window", a.shown())
-        s.key("Escape")
+        s.key("Escape", settle=0)
+        if a.app == "docs":
+            subprocess.run(["xdotool", "type", "--delay", "0", "at once"], check=True)
         a.shown(False)
+        time.sleep(0.6)
+        if a.app == "docs":  # opened from the menu, nothing had the keyboard: the text gets it all the same
+            now = a.content()
+            check(f"{a.name}: typed at once after a window from the menu: in the text", now == before + "at once", now)
 
 
 def over(a):
