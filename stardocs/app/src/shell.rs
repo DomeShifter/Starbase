@@ -2159,7 +2159,13 @@ impl Shell {
         // Docs' superscript and subscript, which the menu names. Not with Alt: Alt Gr with these types a
         // character on some keyboards. After Ctrl+Shift+. and Ctrl+Shift+, above, which these would match.
         for (k, id) in [(Key::Period, "format.superscript"), (Key::Comma, "format.subscript")] {
-            if ctx.input_mut(|i| !i.modifiers.alt && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k))) && !in_box {
+            // The modifiers of the press itself: those of the frame may be let go again by now.
+            let pressed = ctx.input_mut(|i| {
+                let all = i.events.len();
+                i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, modifiers: m, .. } if *key == k && m.command && !m.alt));
+                i.events.len() < all
+            });
+            if pressed && !in_box {
                 run(app, id, json!({}));
             }
         }
