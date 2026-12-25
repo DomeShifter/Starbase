@@ -46,6 +46,11 @@ impl From<&str> for Dir {
 }
 
 impl Dir {
+    /// Its id ("" where the server gives none).
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
     /// A folder just made: the server's answer to New folder.
     pub(super) fn made(answer: &[u8]) -> Dir {
         let v: Json = serde_json::from_slice(answer).unwrap_or_default();
