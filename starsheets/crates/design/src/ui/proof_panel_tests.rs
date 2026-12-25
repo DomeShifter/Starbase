@@ -124,11 +124,16 @@ fn without_suggestions_the_field_has_the_words_all_selected() {
 #[test]
 fn a_held_key_does_nothing_more() {
     let mut h = focused(finding(1, "nv", &["v"]));
-    press(&mut h, Key::Enter);
-    for n in 2..6 {
+    // Not let go: egui works out itself what is a repeat, from the keys that are down.
+    h.input_mut().events.push(key(Key::Enter, false, Modifiers::NONE));
+    h.step();
+    for n in 2..4 {
         h.state_mut().view = finding(n, "nv", &["v"]);
-        h.input_mut().events.push(key(Key::Enter, true, Modifiers::NONE));
-        h.step();
+        // More than one frame each: in its first frame every press is dropped.
+        for _ in 0..3 {
+            h.input_mut().events.push(key(Key::Enter, true, Modifiers::NONE));
+            h.step();
+        }
     }
     h.run();
     assert_eq!(h.state().acts, [ProofAct::Change(1, "v".into())]);
