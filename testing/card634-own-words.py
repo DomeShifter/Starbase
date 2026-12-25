@@ -8,6 +8,11 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
  reload   Sheets, the dictionary can't be read: a word added from the cell menu waits, the page is reloaded, and once
           the file is mended the word is on the account with its capitals.
  account  another person signs in in the same browser: a word added on the page still open never lands in their list.
+ lost     Sheets: the server removes a word but its answer never comes; Undo must put it back on the server as it was.
+          Then without a connection a word is added: closing asks nothing, the word waits in the browser, and goes up by
+          itself when the connection is back.
+ damaged  Docs, the file is damaged: "Start a new dictionary" is there; the damaged file is kept aside byte for byte, and
+          the list can be added to again.
  slides   Slides: a dictionary that can't be read is said to be so, never empty; mended, the words are there.
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import json, os, re, secrets, subprocess, sys, time
@@ -19,7 +24,7 @@ from starbase_ui import Session, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,slides").split(",")
+CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,lost,damaged,slides").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
@@ -64,10 +69,10 @@ def run(case):
         put = lambda word: js(rq.post(s.base + "/api/words", data=json.dumps({"word": word}), headers=H))
         file = f"/data/.starsheets/people/{u}.words.json"
         typed = w.capitalize()
-        here = lambda: spell("myWords" if case == "docs" else "words") or []
+        here = lambda: spell("myWords" if case in ("docs", "damaged") else "words") or []
 
-        def settings():
-            if case == "docs":
+        def settings(ready="spell:new"):
+            if case in ("docs", "damaged"):
                 s.click_text("menu:File")
                 time.sleep(0.4)
             else:
@@ -75,7 +80,7 @@ def run(case):
                 time.sleep(0.5)
             s.click_text("Settings")
             s.click_text("settings:section:spelling")
-            s.need_text("spell:new")
+            s.need_text(ready)
 
         def add(word):
             s.click_text("spell:new")
@@ -101,6 +106,62 @@ def run(case):
                 s.need(s.wait_for(lambda: "import" in words()["words"], 15), "import is a word", words())
                 s.click_text("spell:remove:import")
                 rec("the word import can be removed", s.wait_for(lambda: words()["words"] == [w], 15), words())
+            return
+
+        if case == "lost":
+            kept = lambda: ((words().get("more") or {}).get("kept") or {})
+            asks = lambda: pg.evaluate("!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+            with s.setup():
+                s.open("sheets")
+                settings()
+                add("Kept")
+                assert s.wait_for(lambda: kept().get("as") == "Kept", 15), words()
+                before, gone = kept(), []
+
+                def lose(x):
+                    if x.request.method != "GET" and not gone:
+                        x.fetch()
+                        gone.append(1)
+                        return x.abort()
+                    x.continue_()
+                pg.route(re.compile("/api/words"), lose)
+            s.click_text("spell:remove:Kept")
+            s.need(s.wait_for(lambda: gone and words()["words"] == [], 15), "the server took the word out, the page never heard", words())
+            s.need(s.wait_for(lambda: spell("error") is None and here() == [] and spell("source") == "Server", 15), "the page has looked again", s.snapshot("spell"))
+            pg.wait_for_timeout(700)
+            s.click_text("spell:undo")
+            rec("Undo puts it back as it was", s.wait_for(lambda: kept() == before, 20), (before, words()))
+            with s.setup():
+                pg.unroute(re.compile("/api/words"))
+                s.ctx.set_offline(True)
+            add(typed)
+            pg.wait_for_timeout(4000)
+            rec("without a connection the word stays on the page", typed in here(), here())
+            waits = pg.evaluate("Object.entries(localStorage).filter(e => e[0].startsWith('starbase.words.')).map(e => e[1]).join()")
+            rec("it waits in this browser", typed in waits, waits)
+            rec("so closing the page asks nothing", not asks())
+            s.shot(f"{BR}-lost-offline")
+            s.ctx.set_offline(False)
+            rec("the connection is back: it goes up by itself", s.wait_for(lambda: w in words()["words"], 15), words())
+            return
+
+        if case == "damaged":
+            with s.setup():
+                put("keptword")
+                broken = inside(f"cat {file}")[:-6]
+                inside(f"cat > {file}", broken)
+                s.open("docs")
+                settings("spell:start-new")
+            pg.wait_for_timeout(700)
+            s.shot(f"{BR}-damaged")
+            rec("nothing was touched yet", inside(f"cat {file}") == broken and not inside(f"ls {file}.damaged-* 2>/dev/null || true"))
+            s.click_text("spell:start-new")
+            s.need_text("spell:new")
+            rec("the damaged file is kept aside, every byte", inside(f"cat {file}.damaged-*") == broken, inside(f"ls /data/.starsheets/people"))
+            pg.wait_for_timeout(700)
+            add(typed)
+            rec("the new dictionary takes words", s.wait_for(lambda: ((words().get("more") or {}).get(w) or {}).get("as") == typed, 15), words())
+            s.shot(f"{BR}-damaged-new")
             return
 
         if case == "slides":
