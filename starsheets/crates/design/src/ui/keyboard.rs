@@ -6,6 +6,8 @@ use egui::{Id, Rect, Response, Ui};
 #[derive(Clone, Copy)]
 struct Kept {
     pass: u64,
+    /// It opened while something lay over it, and hasn't asked yet.
+    opening: bool,
     /// The box is to get the keyboard and doesn't have it yet.
     wants: bool,
 }
@@ -13,6 +15,9 @@ struct Kept {
 /// Call it right after drawing a text box that can be typed in as soon as it is there. The box asks
 /// for the keyboard once, when it opens. It asks again only after a press inside `own` (its window)
 /// and when a window that lay over it closes, and then never while another box has the keyboard.
+///
+/// Enter ends the typing in a box of one line. A box that should stay after it (nothing to take yet)
+/// is drawn with `return_key(None)`.
 ///
 /// `own`: [`Rect::EVERYTHING`] for a box in a modal window, [`Rect::NOTHING`] for a box that a press
 /// elsewhere ends. `again`: as if the box had just opened (it stays for the next name, or for one
@@ -24,9 +29,11 @@ pub fn keep_keys(ui: &Ui, r: &Response, own: Rect, again: bool) {
     let id = Id::unique(("starbase_keep_keys", r.id));
     let pass = ctx.cumulative_pass_nr();
     let was = ctx.data(|d| d.get_temp::<Kept>(id));
-    let opened = again || was.is_none_or(|k| pass > k.pass + 1);
+    let opened = again || was.is_none_or(|k| k.opening || pass > k.pass + 1);
     let mut wants = opened || was.is_some_and(|k| k.wants);
-    if super::is_covered(ui) {
+    // A window over another one counts as covered in its first frame: egui knows the top one from the frame before.
+    let covered = super::is_covered(ui);
+    if covered {
         wants = true;
         // Nothing says when the window above closes; without a look now and then the first letter after it is lost.
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -46,7 +53,7 @@ pub fn keep_keys(ui: &Ui, r: &Response, own: Rect, again: bool) {
             ctx.request_repaint();
         }
     }
-    ctx.data_mut(|d| d.insert_temp(id, Kept { pass, wants }));
+    ctx.data_mut(|d| d.insert_temp(id, Kept { pass, opening: opened && covered, wants }));
 }
 
 #[cfg(test)]
@@ -171,6 +178,56 @@ mod tests {
                 assert_eq!((p.kept.as_str(), p.other.as_str()), ("ab", "bb"), "kept first {first}, one frame {together}");
             }
         }
+    }
+
+    /// The new window's box is typed in, whatever has the keyboard under it and whichever is drawn first.
+    #[test]
+    fn a_box_that_opens_over_another_one_gets_the_keyboard_and_the_other_gets_it_back() {
+        for (first, under_keeps) in [(false, false), (false, true), (true, false), (true, true)] {
+            let ctx = egui::Context::default();
+            let (mut under, mut over) = (String::new(), String::new());
+            for i in 0..24 {
+                let events = if [5, 12, 13, 22].contains(&i) { vec![Event::Text("x".into())] } else { vec![] };
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    for new in [first, !first] {
+                        if new && (8..16).contains(&i) {
+                            egui::Modal::new(Id::unique("over")).show(ui.ctx(), |ui| {
+                                let r = ui.text_edit_singleline(&mut over);
+                                keep_keys(ui, &r, Rect::EVERYTHING, false);
+                            });
+                        } else if !new {
+                            egui::Modal::new(Id::unique("under")).show(ui.ctx(), |ui| {
+                                let r = ui.text_edit_singleline(&mut under);
+                                if under_keeps {
+                                    keep_keys(ui, &r, Rect::EVERYTHING, false);
+                                } else if i == 2 {
+                                    r.request_focus();
+                                }
+                            });
+                        }
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            let back = if under_keeps { "xx" } else { "x" };
+            assert_eq!((under.as_str(), over.as_str()), (back, "xx"), "new one drawn first {first}, the other keeps the keys {under_keeps}");
+        }
+    }
+
+    #[test]
+    fn a_box_that_goes_away_leaves_the_keyboard_to_the_next_press() {
+        let mut p = Page::default();
+        p.types("a");
+        p.press(p.spots[1]);
+        p.types("b");
+        p.press(p.spots[0]);
+        p.closed = true;
+        p.types("c");
+        assert_eq!((p.kept.as_str(), p.other.as_str()), ("a", "b"));
+        p.press(p.spots[1]);
+        p.types("d");
+        assert_eq!((p.kept.as_str(), p.other.as_str()), ("a", "bd"));
     }
 
     #[test]

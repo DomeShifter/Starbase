@@ -172,6 +172,7 @@ impl CopyTo {
                 let r = ui.add(
                     house::field(&mut self.search, house::BODY)
                         .hint_text("Search spreadsheets")
+                        .return_key(None)
                         .desired_width(f32::INFINITY)
                         .min_size(vec2(0.0, house::FIELD_HEIGHT)),
                 );
