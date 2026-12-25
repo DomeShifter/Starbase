@@ -480,14 +480,23 @@ fn a_typed_tag_is_not_dropped_when_the_list_is_left() {
         }
         h.run_steps(3);
     };
+    // At the arrow: the middle of a box with two tags is the cross of one.
+    let open_list = |h: &mut Harness<'_, State>| {
+        let at = spot(h, "kanban:field:Place").right_center() - vec2(14.0, 0.0);
+        for down in [true, false] {
+            mouse(h, at, Some(down));
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().list.state(), Some(("place", "")), "the list is open");
+    };
     let mut h = window(sample(), true);
     for (typed, want) in [("docs ", json!(["old", "p1", "p2"])), ("DOCS", json!(["old", "p1", "p2"]))] {
-        click(&mut h, "kanban:field:Place");
+        open_list(&mut h);
         keys(&mut h, typed, None);
         outside(&mut h);
         assert_eq!((on(&h)["place"].clone(), h.state().list.state()), (want, None), "{typed}: there, and not taken off again");
     }
-    click(&mut h, "kanban:field:Place");
+    open_list(&mut h);
     keys(&mut h, "Do", None);
     outside(&mut h);
     assert_eq!(h.state().list.state(), Some(("place", "Do")));
