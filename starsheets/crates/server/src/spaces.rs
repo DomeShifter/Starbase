@@ -158,7 +158,8 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
 /// there; something that can't be looked at counts as there.
 pub fn no_left_overs(store: &Store, username: &str) -> Result<(), String> {
     let mut left = Vec::new();
-    for path in [crate::photolink::albums_file(store, username), prefs_path(store, username), crate::words::path(store, username)] {
+    let read_only = prefs_path(store, username);
+    for path in [crate::photolink::albums_file(store, username), read_only, crate::words::path(store, username)] {
         if !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             left.push(path.strip_prefix(store.meta()).unwrap_or(&path).display().to_string());
         }

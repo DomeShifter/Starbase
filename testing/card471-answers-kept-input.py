@@ -3,7 +3,8 @@
 Real clicks, plain http; every person is an account made for this run, except ada (who owns the server).
 a  Ada has a file's Sharing tab open; Bob, who may change the file, adds Cleo; Ada asks to stop sharing. The question names
    Cleo too, and after Yes she can't open the file; the page she has it open in is cut off. A file in a shared folder: the
-   question says who keeps it through the folder.
+   question says who keeps it through the folder. (The question's words: look at the two pictures; their test is
+   panel_question_tests.rs.)
 b  An album's Share window: link off and Bob out, and the request fails: the window stays with both choices and the server
    has changed nothing. Save again: both are kept.
 c  Two people have the same album's Share window open and each changes somebody else: both changes are kept.
