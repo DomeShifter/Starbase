@@ -193,20 +193,15 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
         .collect();
     for (my_place, card) in mine_cards {
         let base_place = find(base, &card);
-        let old = base_place.and_then(|at| cards(base).find(|(p, _)| *p == at)).map(|(_, c)| c.clone()).unwrap_or_default();
+        // New on both sides: my own save whose answer was lost, or both took it out of the Bin.
+        let was = cards(base).find(|(p, _)| Some(*p) == base_place).map(|(_, c)| c);
+        let old = was.or_else(|| base.bin.iter().find(|c| same_id(c, &card))).cloned().unwrap_or_default();
         if !all_fields.is_empty() {
             fields::say_deleted(&old, &card, fields::fields(base), &all_fields, &mut notes);
         }
-        let Some(base_place) = base_place else {
-            if find(&out, &card).is_none() {
-                let place = columns.place(&mut out, my_place, &mut notes);
-                insert(&mut out, place, card);
-            }
-            continue;
-        };
         let Some(mut place) = find(&out, &card) else {
-            if !unchanged(&card, &old) {
-                // They deleted it, I changed it: keep my version.
+            if base_place.is_none() || !unchanged(&card, &old) {
+                // New, or they deleted it and I changed it: keep my version.
                 let place = columns.place(&mut out, my_place, &mut notes);
                 insert(&mut out, place, card);
             }
@@ -231,7 +226,10 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
             }
         }
         // My move wins when they left the card where it was.
-        if in_base(my_place) != (base_place.0.map(Some), base_place.1) && left_there(place.0, base_place.0) {
+        if let Some(base_place) = base_place
+            && in_base(my_place) != (base_place.0.map(Some), base_place.1)
+            && left_there(place.0, base_place.0)
+        {
             let moved = remove(&mut out, place);
             place = columns.place(&mut out, my_place, &mut notes);
             insert(&mut out, place, moved);

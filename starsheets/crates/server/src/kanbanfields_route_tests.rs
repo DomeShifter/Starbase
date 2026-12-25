@@ -460,7 +460,7 @@ async fn only_a_card_that_went_to_another_column_has_moved() {
 /// request. Its column gets another name before the card is restored.
 async fn restore_after_a_rename(by_op: bool) {
     let s = Site::new(&board(json!([["A", []], ["B", [card(1, "a")]]]))).await;
-    let ids = crate::kanbancolumns::ids(&s.read().await);
+    let ids = starsheets_sync::boardcolumns::of_board(&s.read().await);
     let known = |mut b: Value| {
         for (c, id) in b["columns"].as_array_mut().unwrap().iter_mut().zip(&ids) {
             c["uid"] = json!(id);

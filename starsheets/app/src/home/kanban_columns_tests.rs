@@ -299,14 +299,25 @@ fn lost_answer_new_card_keeps_later_typing() {
     assert!(serde_json::to_string(&m.board).unwrap().contains("much more"), "later typing dropped; notes {:?} conflicts {:?}", m.notes, m.conflicts);
 }
 
-/// The same with a column renamed twice.
+/// The same with a column renamed twice: the server's board is my own save, with its dates on it, so the
+/// second name is a change to that. With somebody else's work in it too it is not.
 #[test]
 fn lost_answer_second_rename_is_kept() {
-    let base = opened(&[column(11, "A", &[])]);
-    let landed = opened(&[column(11, "Busy", &[])]);
-    let mine = opened(&[column(11, "Busier", &[])]);
-    let m = merge(&base, &mine, &landed);
-    assert_eq!(m.board.columns[0].name, "Busier", "notes {:?}", m.notes);
+    let base = opened(&[column(11, "A", &[card(1, "one")])]);
+    let sent = opened(&[column(11, "Busy", &[card(1, "one, better")])]);
+    let mine = opened(&[column(11, "Busier", &[card(1, "one, better")])]);
+    let mut stamped = card(1, "one, better");
+    stamped["changed"] = json!({"at": "2026-12-25T10:00:00Z", "by": "ada", "by_id": "x"});
+    let landed = opened(&[column(11, "Busy", &[stamped])]);
+    let mut lost = kanban_save::Unanswered::default();
+    lost.sent(&sent);
+    let m = merge(&lost.base(base.clone(), &landed), &mine, &landed);
+    assert_eq!((m.board.columns[0].name.as_str(), m.notes), ("Busier", vec![]));
+    let mut more = landed;
+    more.columns[0].limit = Some(3);
+    assert_eq!(lost.base(base.clone(), &more).columns[0].name, "A");
+    lost.clear();
+    assert_eq!(lost.base(base, &sent).columns[0].name, "A", "answered since");
 }
 
 /// Both take one card out of the Bin; I also write on it.
@@ -318,6 +329,7 @@ fn restored_by_both_keeps_my_typing() {
     let mine = opened(&[column(11, "A", &[said(5, "first and much more")])]);
     let m = merge(&base, &mine, &theirs);
     assert!(serde_json::to_string(&m.board).unwrap().contains("much more"), "typing dropped; notes {:?}", m.notes);
+    assert!(m.conflicts.is_empty(), "only I changed it");
 }
 
 /// Its settings are open on a column both made: the window goes along to the one that stays.

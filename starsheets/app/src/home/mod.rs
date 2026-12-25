@@ -77,6 +77,8 @@ mod kanban_open;
 mod kanban_open_tests;
 #[cfg(test)]
 mod kanban_other_person_tests;
+#[cfg(test)]
+mod kanban_random_tests;
 mod kanban_save;
 mod kanban_spell;
 #[cfg(test)]

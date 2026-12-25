@@ -171,6 +171,8 @@ pub(super) enum ColumnAct {
 pub(super) struct ColumnEditor {
     index: Option<usize>,
     uid: u64,
+    /// The ids of the columns that were there with it.
+    known: Vec<u64>,
     was: (String, usize, Option<[u8; 3]>),
     pub(super) name: String,
     pub(super) limit: usize,
@@ -181,14 +183,19 @@ pub(super) struct ColumnEditor {
 /// this name and the merge kept theirs: then it is the one of that name `old` didn't have.
 pub(super) fn same_column(old: &Board, newer: &Board, at: usize) -> Option<usize> {
     let column = old.columns.get(at)?;
-    newer.column(column.uid).or_else(|| newer.columns.iter().position(|c| c.name == column.name && old.column(c.uid).is_none()))
+    column_in(newer, (column.uid, &column.name), |id| old.column(id).is_some())
+}
+
+fn column_in(newer: &Board, (uid, name): (u64, &str), known: impl Fn(u64) -> bool) -> Option<usize> {
+    newer.column(uid).or_else(|| newer.columns.iter().position(|c| c.name == name && !known(c.uid)))
 }
 
 impl ColumnEditor {
     pub(super) fn open(board: &Board, index: usize) -> Self {
         let Some(column) = board.columns.get(index) else { return Self::default() };
         let was = (column.name.clone(), column.limit.unwrap_or_default(), column.colour);
-        Self { index: Some(index), uid: column.uid, name: was.0.clone(), limit: was.1, colour: was.2, was }
+        let known = board.columns.iter().map(|c| c.uid).collect();
+        Self { index: Some(index), uid: column.uid, known, name: was.0.clone(), limit: was.1, colour: was.2, was }
     }
 
     pub(super) fn index(&self) -> Option<usize> {
@@ -202,7 +209,9 @@ impl ColumnEditor {
             return Ok(None);
         }
         let typed = !self.name.trim().is_empty() && self.name != self.was.0;
-        let Some((i, column)) = newer.column(self.uid).and_then(|i| Some((i, newer.columns.get(i)?))) else {
+        let Some((i, column)) =
+            column_in(newer, (self.uid, &self.was.0), |id| self.known.contains(&id)).and_then(|i| Some((i, newer.columns.get(i)?)))
+        else {
             return Err(format!(
                 "Someone else removed the column \u{201c}{}\u{201d} while its settings were open, so they were closed.{}",
                 self.was.0,
@@ -233,7 +242,8 @@ impl ColumnEditor {
                 self.was.0
             )
         });
-        self.index = Some(i);
+        (self.index, self.uid) = (Some(i), column.uid);
+        self.known = newer.columns.iter().map(|c| c.uid).collect();
         self.was = now;
         Ok(said)
     }

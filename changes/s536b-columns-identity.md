@@ -4,6 +4,8 @@
 - Kanban: when you and somebody else change the same setting of a column, a note says which one was not used.
 - Kanban: Undo after adding a card leaves the card if somebody else has worked on it since.
 - Kanban: a card restored from the Bin goes back to its own column, also when that column has another name now.
+- Kanban: when the connection drops just as a new card is saved and you type on, what you typed after that stays. Before, it could disappear without a word.
+- Kanban: when you and somebody else take the same card out of the Bin at once, what you then write on it stays.
 
 Can now: change Kanban columns while somebody else does too
 Area: Kanban

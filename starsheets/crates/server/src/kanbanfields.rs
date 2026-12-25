@@ -62,8 +62,9 @@ fn list<'a>(board: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 
 /// Every card in the columns and the archive, in the order of [`cards_mut`].
 fn live(board: &Value) -> Vec<(&Value, Place)> {
-    let columns =
-        list(board, "columns").zip(crate::kanbancolumns::ids(board)).flat_map(|(c, id)| list(c, "cards").map(move |card| (card, Place::Column(id))));
+    let columns = list(board, "columns")
+        .zip(starsheets_sync::boardcolumns::of_board(board))
+        .flat_map(|(c, id)| list(c, "cards").map(move |card| (card, Place::Column(id))));
     columns.chain(list(board, "archive").map(|card| (card, Place::Archive))).collect()
 }
 

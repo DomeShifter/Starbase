@@ -4,9 +4,11 @@
 // Only the browser build has the Kanban page that calls these; the desktop build tests them.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use starbase_design::ui::SaveNote;
+use starsheets_sync::boardfields::STAMPS;
 
 use super::kanban_model::{self, Board, Card, is_blank, unchanged};
 
@@ -109,6 +111,44 @@ pub(super) fn heard(retries: &mut u32, answered: bool) {
     } else {
         *retries += 1;
     }
+}
+
+/// The saves of this tab that nobody has answered yet, each as a fingerprint of its board. One of them may
+/// have arrived all the same.
+#[derive(Default)]
+pub(super) struct Unanswered(Vec<u64>);
+
+impl Unanswered {
+    pub(super) fn sent(&mut self, board: &Board) {
+        let print = fingerprint(board);
+        if !self.0.contains(&print) {
+            self.0.push(print);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// What to merge from: the server's board itself if it is a save of mine whose answer was lost. What I
+    /// did after it is then a change of my own, and nobody else's work is in it.
+    pub(super) fn base(&self, base: Board, theirs: &Board) -> Board {
+        if self.0.contains(&fingerprint(theirs)) { theirs.clone() } else { base }
+    }
+}
+
+/// A board without what the server itself writes on it.
+fn fingerprint(board: &Board) -> u64 {
+    let mut board = board.clone();
+    board.normalize_numbering();
+    board.extra.remove("gone");
+    for card in board.columns.iter_mut().flat_map(|c| &mut c.cards).chain(&mut board.archive).chain(&mut board.bin) {
+        card.extra.retain(|key, _| !STAMPS.contains(&key.as_str()));
+        (card.binned, card.deleted_by, card.deleted_by_id, card.from, card.from_column) = Default::default();
+    }
+    let mut hash = DefaultHasher::new();
+    serde_json::to_value(&board).unwrap_or_default().hash(&mut hash);
+    hash.finish()
 }
 
 /// An open card window: (column it came from, its index there or `None` for a new card,

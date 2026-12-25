@@ -158,6 +158,7 @@ pub(super) struct Kanban {
     base: Option<Board>,
     /// The board as sent by the save that is in flight; becomes `base` once it is saved.
     saving: Option<Board>,
+    unanswered: kanban_save::Unanswered,
     /// A plain note after a merge where both people changed the same card(s).
     notice: Option<String>,
     merges: u32,
@@ -506,12 +507,14 @@ impl Kanban {
             let bin_op = std::mem::take(&mut self.bin_op);
             match response {
                 Response::Opened(board, version) => {
+                    self.unanswered.clear();
                     self.base = Some(board.clone());
                     self.board = Some(board);
                     self.version = version;
                 }
                 Response::Saved(version, stamps) => {
                     self.version = version;
+                    self.unanswered.clear();
                     if let Some(mut saved) = self.saving.take() {
                         // Edits made while the save was out are still unsaved; the stamps in the
                         // answer go onto the saved board and the one on screen (never a read back).
@@ -708,6 +711,8 @@ impl Kanban {
             _ => {}
         }
         self.unseen = true;
+        // A save still under way is refused from here on: it names the version before this one.
+        self.unanswered.clear();
         self.base = Some(board.clone());
         self.board = Some(board);
         self.version = version;
@@ -728,7 +733,7 @@ impl Kanban {
     /// saved again by the normal autosave. Nothing either person did is dropped.
     fn merge_in(&mut self, theirs: Board, version: String) {
         let Some(mut mine) = self.board.clone() else { return self.take_board(theirs, version) };
-        let base = self.base.take().unwrap_or_else(|| mine.clone());
+        let base = self.unanswered.base(self.base.take().unwrap_or_else(|| mine.clone()), &theirs);
         // Card 94: the open card's text was copied into `mine` by commit_editor. If someone else
         // archived or removed that card, put its old text back for the merge, so the merge cannot
         // bring the card back; the text stays in the card window until the user chooses.
@@ -896,6 +901,7 @@ impl Kanban {
         }
         let Ok(bytes) = serde_json::to_vec(board) else { return };
         self.saving = Some(board.clone());
+        self.unanswered.sent(board);
         self.request(ctx, Method::Put, format!("api/files/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
             let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the saved board version.")?;
             Ok(Response::Saved(Self::get_string(&value, "version")?, value["stamps"].clone()))
