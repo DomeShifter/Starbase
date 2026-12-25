@@ -683,8 +683,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
     }
     egui::Area::new(egui::Id::unique("photo_viewer")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        // The arrows at the sides ask for a picture, like the arrow keys: they are for whichever is open.
+        let arrows = ui.new_child(egui::UiBuilder::new().max_rect(screen));
         if dead {
-            // No button takes it.
+            // No other button takes it.
             ui.disable();
         }
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
@@ -1125,10 +1127,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         if n > 1 {
             for (icon, by, x) in [("white_chevron_left", -1, rect.left() + 36.0), ("white_chevron_right", 1, rect.right() - 36.0 - beside)] {
                 let r = Rect::from_center_size(pos2(x, area.center().y), vec2(48.0, 48.0));
-                let hit = ui.interact(r, egui::Id::unique(("photo_arrow", by)), Sense::click());
+                let hit = arrows.interact(r, egui::Id::unique(("photo_arrow", by)), Sense::click());
                 painter.circle_filled(r.center(), 24.0, Color32::from_black_alpha(if hit.hovered() { 180 } else { 110 }));
                 if let Some(img) = crate::icons::icon(icon) {
-                    img.paint_at(ui, Rect::from_center_size(r.center(), vec2(32.0, 32.0)));
+                    img.paint_at(&arrows, Rect::from_center_size(r.center(), vec2(32.0, 32.0)));
                 }
                 if hit.clicked() && !edit {
                     v.step(by);
