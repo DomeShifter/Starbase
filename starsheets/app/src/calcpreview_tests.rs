@@ -55,9 +55,9 @@ fn an_answer_looks_as_it_will_in_the_cell() {
     let mut s = sheet();
     assert_eq!(said(&s, "=DATE(2026,1,3"), answer("1/3/2026"), "a date, not its number");
     assert_eq!(said(&s, "=TIME(13,5,0"), answer("1:05 PM"));
-    s.execute("style.set", json!({"range": "D5", "numFmt": "$#,##0.00"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "D5", "code": "$#,##0.00"})).unwrap();
     assert_eq!(said(&s, "=A1*100"), answer("$4,000.00"), "the cell's own format");
-    s.execute("style.set", json!({"range": "D5", "numFmt": "@"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "D5", "code": "@"})).unwrap();
     assert_eq!(said(&s, "=A1*100"), Found::Nothing, "a text cell keeps the formula as text");
 }
 

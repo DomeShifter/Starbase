@@ -68,7 +68,9 @@ pub fn place(before: &str, separator: char) -> Place {
         if c.is_whitespace() {
             return;
         }
-        if c != ')' && let Some(o) = open.last_mut() {
+        if c != ')'
+            && let Some(o) = open.last_mut()
+        {
             o.empty = false;
         }
         fresh = false;

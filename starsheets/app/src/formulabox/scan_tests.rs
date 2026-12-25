@@ -55,10 +55,16 @@ fn a_selected_part_is_only_read_when_it_stands_alone() {
 #[test]
 fn a_signature_becomes_parts() {
     let s = Signature::parse("SUMIFS(sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...)").unwrap();
-    assert_eq!(s.tokens.iter().map(|t| t.shown.as_str()).collect::<Vec<_>>().join(", "), "sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], …");
+    assert_eq!(
+        s.tokens.iter().map(|t| t.shown.as_str()).collect::<Vec<_>>().join(", "),
+        "sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], …"
+    );
     assert_eq!(s.required(), 3);
     let names: Vec<&str> = (0..9).map(|i| s.tokens[s.token_at(i).unwrap()].name.as_str()).collect();
-    assert_eq!(names, ["sum_range", "criteria_range1", "criteria1", "criteria_range2", "criteria2", "criteria_range2", "criteria2", "criteria_range2", "criteria2"]);
+    assert_eq!(
+        names,
+        ["sum_range", "criteria_range1", "criteria1", "criteria_range2", "criteria2", "criteria_range2", "criteria2", "criteria_range2", "criteria2"]
+    );
 
     let s = Signature::parse("IFS(test1, value1, ...)").unwrap();
     assert_eq!((0..5).map(|i| s.token_at(i).unwrap()).collect::<Vec<_>>(), [0, 1, 0, 1, 0]);

@@ -49,8 +49,7 @@ fn every_text_belongs_to_a_function_and_names_its_parts() {
             wrong.push(format!("{name}: {signature} is explained as {:?}", h.parts.iter().map(|p| &p.name).collect::<Vec<_>>()));
         }
     }
-    let missing: Vec<&str> =
-        functions.iter().map(|(n, _)| n.as_str()).filter(|n| !ALL.contains_key(*n) && !INTERNAL.contains(n)).collect();
+    let missing: Vec<&str> = functions.iter().map(|(n, _)| n.as_str()).filter(|n| !ALL.contains_key(*n) && !INTERNAL.contains(n)).collect();
     println!("{} functions explained, {} still without texts: {}", ALL.len(), missing.len(), missing.join(" "));
     assert!(!ALL.is_empty(), "the texts could be read");
     wrong.sort();
@@ -114,7 +113,7 @@ fn every_example_gives_an_answer() {
             if matches!(v, Value::Error(_)) && !LATER.contains(&name.as_str()) {
                 wrong.push(format!("{name}: {} gives {}", h.example, v.display()));
             }
-            s.execute("range.clear", json!({"range": at, "what": "all"})).unwrap();
+            s.execute("edit.clearAll", json!({"range": at})).unwrap();
         }
     }
     wrong.sort();

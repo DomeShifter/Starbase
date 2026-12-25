@@ -281,11 +281,11 @@ fn in_a_low_window_the_details_scroll_inside() {
 #[test]
 fn on_another_sheet_it_stands_under_the_formula_bar() {
     let mut h = harness("D5");
-    h.state_mut().0.session.execute("sheet.add", json!({})).unwrap();
-    h.state_mut().0.session.execute("sheet.select", json!({"index": 0})).unwrap();
+    h.state_mut().0.session.execute("home.insertSheet", json!({})).unwrap();
+    h.state_mut().0.session.execute("sheet.activate", json!({"sheet": 0})).unwrap();
     h.run_steps(3);
     begin(&mut h, true, "=SUM(");
-    h.state_mut().0.session.execute("sheet.select", json!({"index": 1})).unwrap();
+    h.state_mut().0.session.execute("sheet.activate", json!({"sheet": 1})).unwrap();
     h.run_steps(4);
     let (b, bar) = (rect(&h), bar(&h));
     assert!((b.top() - bar.bottom() - GAP).abs() < 1.0 && (b.left() - bar.left()).abs() < 1.0, "{b:?} under {bar:?}");

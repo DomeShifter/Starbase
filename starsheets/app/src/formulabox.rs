@@ -370,12 +370,15 @@ fn show(ctx: &Context, said: &Said, paper: &Paper, room: &Room, open: bool) -> R
             ui.painter().hline(rect.left() + PAD..=rect.right() - PAD, y, egui::Stroke::new(1.0, line));
             let name = said.call.as_ref().map(|c| c.signature.name.clone());
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(body.shrink2(vec2(0.0, 1.0))));
-            egui::ScrollArea::vertical().id_salt(("starsheets_formula_more", name)).max_height(body.height() - 2.0).auto_shrink(false).show(&mut inside, |ui| {
-                let (all, _) = ui.allocate_exact_size(vec2(body.width(), paper.more_height - 2.0), Sense::empty());
-                for (d, g) in &paper.more {
-                    put(ui, all.min + vec2(PAD, 0.0) + *d, g);
-                }
-            });
+            egui::ScrollArea::vertical().id_salt(("starsheets_formula_more", name)).max_height(body.height() - 2.0).auto_shrink(false).show(
+                &mut inside,
+                |ui| {
+                    let (all, _) = ui.allocate_exact_size(vec2(body.width(), paper.more_height - 2.0), Sense::empty());
+                    for (d, g) in &paper.more {
+                        put(ui, all.min + vec2(PAD, 0.0) + *d, g);
+                    }
+                },
+            );
         }
     });
     rect
