@@ -400,6 +400,11 @@ pub(crate) async fn gate(
                         if sub == ["sharing"] && (path == home || (!path.contains('/') && !path.is_empty())) {
                             return Err(error(400, "Share the folders inside it instead."));
                         }
+                        // The folder the page chose (card 471, as store.rs does for the other actions).
+                        if sub == ["sharing"] && q.get("id").is_some_and(|want| *want != id) {
+                            let name = path.rsplit('/').next().unwrap_or_default();
+                            return Err(error(409, &format!("\u{201c}{name}\u{201d} has been moved or renamed since. Its sharing is as it was.")));
+                        }
                         return Err(match (sub, m.as_str()) {
                             (["sharing"], "GET") => {
                                 need(role, Role::View)?;
