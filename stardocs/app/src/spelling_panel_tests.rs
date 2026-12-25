@@ -483,8 +483,7 @@ fn a_border_window_over_the_panel_gives_the_keyboard_back_to_it() {
 #[test]
 fn a_border_window_gives_the_keyboard_back_to_the_page_when_that_had_it() {
     let mut h = open("See teh cat.");
-    let page = h.state().app.canvas.viewport.unwrap();
-    tap_at(&mut h, egui::pos2(page.left() + 0.4 * page.width(), page.bottom() - 60.0));
+    tap_at(&mut h, egui::pos2(500.0, 700.0));
     assert_eq!(panel(&mut h)["keyboard"], false);
     h.state_mut().app.run("caret.docEnd", json!({})).unwrap();
     steps(&mut h, 3);
@@ -571,7 +570,7 @@ fn a_slow_search_is_dropped_for_an_open_menu() {
         }
         assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: it is open");
         searched(&mut h);
-        assert_eq!((&h.state().app.session.sel, words(&mut h).as_str()), (&sel, "-"), "{menu}: the search was dropped");
+        assert_eq!((words(&mut h).as_str(), &h.state().app.session.sel), ("-", &sel), "{menu}: the search was dropped");
         assert_eq!(panel(&mut h)["keyboard"], false, "{menu}");
         press(&mut h, Key::Enter);
         assert_eq!(text(&mut h), before, "{menu}: Enter corrected nothing");
