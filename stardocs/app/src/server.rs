@@ -757,7 +757,7 @@ impl Link {
                         self.state.borrow_mut().absent.opened();
                     }
                     Some(why) => {
-                        self.absent(a.cycle, crate::saves::not_opened(&why));
+                        self.absent(a.cycle, crate::saves::not_opened(why));
                         self.owns(opening::blank(app));
                         self.no_document(a.cycle, format!("Couldn't open the document ({why})"));
                     }

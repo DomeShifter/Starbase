@@ -15,10 +15,10 @@
   notes:back  Back to a notebook deleted meanwhile. WANTED: said.
   pictures   every page, light and dark (only when asked for).
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [app:case,...]."""
-import html, io, json, os, re, secrets, sys, time, traceback, zipfile
+import io, json, os, re, secrets, sys, time, traceback, zipfile
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-from starbase_ui import Session, click_target, targets, wait_target  # noqa: E402
+from starbase_ui import Session, click_target, targets  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 EDITORS = {"sheets": ("/", "sheet", "xlsx"), "docs": ("/docs/", "doc", "docx"), "slides": ("/slides/", "slides", "pptx")}
@@ -65,17 +65,23 @@ class Run:
         self.s.pg.wait_for_timeout(1500)
         return name not in targets(self.s.pg)
 
+    def press(self, name):
+        assert self.has(name, 5), f"no button {name}"
+        click_target(self.s.pg, name, secs=5)
+
     def type(self, text):
+        """In Slides a new slide: there is nothing to type into on an empty one."""
         s = self.s
         if self.app == "slides":
-            s.pg.mouse.dblclick(758, 282)
-        else:
-            s.click_xy(640, 420, settle=0.3)
+            try:
+                s.hook("slide.new")
+            except Exception as e:
+                print("  slide.new:", str(e)[:120], flush=True)
+            return
+        s.click_xy(640, 420, settle=0.3)
         s.pg.keyboard.type(text, delay=25)
         if self.app == "sheets":
             s.pg.keyboard.press("Enter")
-        if self.app == "slides":
-            s.pg.keyboard.press("Escape")
 
     def nothing_goes(self):
         """Typing and Ctrl+S: nothing is sent, no file is made."""
@@ -91,11 +97,20 @@ class Run:
         if new:
             print("  sent:", new[:5], flush=True)
 
-    def opened(self):
-        """The file is on the page: what is typed gets to the server."""
-        n = len(self.sent)
+    def server(self, fid):
+        """The words of the file on the server (Slides: how many slides)."""
+        r = self.rq.get(f"{self.s.base}/api/files/{fid}")
+        assert r.status == 200, f"reading it: {r.status}"
+        z = zipfile.ZipFile(io.BytesIO(r.body()))
+        if self.app == "slides":
+            return len([n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)])
+        return " ".join(re.sub(r"<[^>]+>", "", z.read(n).decode()) for n in z.namelist() if re.match(r"(word/document|xl/sharedStrings|xl/worksheets/sheet\d+)\.xml$", n))
+
+    def opened(self, fid):
+        """The file is on the page: what is typed gets into it."""
+        n = self.server(fid)
         self.type("HERE")
-        return bool(self.s.wait_for(lambda: len(self.sent) > n, 20))
+        return bool(self.s.wait_for(lambda: self.server(fid) > n if self.app == "slides" else "HERE" in self.server(fid), 40, 1))
 
 
 def whole(r):
@@ -103,7 +118,7 @@ def whole(r):
     r.go(fid)
     r.s.pg.wait_for_timeout(5000)
     r.res["no such page"] = r.lacks(PAGE)
-    r.res["typing is sent"] = r.opened()
+    r.res["typing is sent"] = r.opened(fid)
 
 
 def gone(r):
@@ -115,7 +130,7 @@ def gone(r):
     r.res["no Try again"] = r.lacks(AGAIN)
     r.nothing_goes()
     r.res["still said"] = r.has(PAGE, 3)
-    click_target(r.s.pg, HOME, secs=5)
+    r.press(HOME)
     r.res["leads to Drive"] = bool(r.s.wait_for(lambda: "file=" not in r.s.pg.url and "/docs/" not in r.s.pg.url and "/slides/" not in r.s.pg.url, 20))
 
 
@@ -125,7 +140,7 @@ def new(r):
     r.go(fid)
     r.res["it is said"] = r.has(NEW)
     before = set(targets(r.s.pg))
-    click_target(r.s.pg, NEW, secs=5)
+    r.press(NEW)
     r.s.pg.wait_for_timeout(2500)
     r.s.shot(f"{r.app}-new")
     more = sorted(set(targets(r.s.pg)) - before)
@@ -166,14 +181,14 @@ def away(r):
         cut[0] = False
     else:
         r.res["Try again is there"] = r.has(AGAIN, 3)
-        click_target(s.pg, AGAIN, secs=5)
+        r.press(AGAIN)
         s.pg.wait_for_timeout(3000)
         r.res["still away, still said"] = r.has(PAGE, 5)
         cut[0] = False
-        click_target(s.pg, AGAIN, secs=5)
+        r.press(AGAIN)
     r.res["then it opens"] = bool(s.wait_for(lambda: PAGE not in targets(s.pg), 40))
     s.pg.wait_for_timeout(3000)
-    r.res["and typing is sent"] = r.opened()
+    r.res["and typing is sent"] = r.opened(fid)
 
 
 def damaged(r):
@@ -192,7 +207,7 @@ def vanish(r):
     s, fid = r.s, r.make()
     r.go(fid)
     s.pg.wait_for_timeout(4000)
-    s.need(r.opened(), "typing is sent")
+    s.need(r.opened(fid), "typing is sent")
     s.pg.wait_for_timeout(4000)
     r.delete(fid)
     r.type("AFTER")
@@ -217,9 +232,9 @@ def kept(r):
     r.res["the copy is offered"] = r.has(KEPT, 5)
     s.shot("docs-kept")
     with s.pg.expect_download(timeout=15000) as d:
-        click_target(s.pg, KEPT, secs=5)
+        r.press(KEPT)
     z = zipfile.ZipFile(d.value.path())
-    r.res["with the words"] = "KEPTWORDS" in html.unescape(re.sub(r"<[^>]+>", "", z.read("word/document.xml").decode()))
+    r.res["with the words"] = "KEPTWORDS" in re.sub(r"<[^>]+>", "", z.read("word/document.xml").decode())
     r.res["and it stays in the browser"] = s.pg.evaluate(COPIES) == n > 0
 
 
@@ -263,7 +278,7 @@ def kanban(r):
         r.res["as not there"] = k("notHere") == "NotHere" and not k("open")
         r.res["in Kanban"] = s.snapshot("home.top.app") == "kanban"
         r.res["the address keeps it"] = f"board={fid}" in s.pg.url
-        click_target(s.pg, HOME, secs=5)
+        r.press(HOME)
         r.res["the button leads to the boards"] = bool(s.wait_for(lambda: PAGE not in targets(s.pg) and "board=" not in s.pg.url, 10))
         r.res["still in Kanban"] = s.snapshot("home.view") == {"kind": "board"}
         s.shot("kanban-boards")
@@ -274,7 +289,7 @@ def kanban(r):
     s.shot("kanban-away")
     r.res["not called gone"] = k("notHere") == "Away"
     s.pg.unroute_all()
-    click_target(s.pg, AGAIN, secs=5)
+    r.press(AGAIN)
     r.res["then it opens"] = bool(s.wait_for(lambda: k("open") and k("id") == fid, 20))
 
 
@@ -290,7 +305,7 @@ def notes(r):
         r.res["it is said"] = r.has(PAGE)
         s.shot("notes-gone")
         r.res["no other notebook opens"] = n("notHere") == "NotHere" and n("id") != a
-        click_target(s.pg, HOME, secs=5)
+        r.press(HOME)
         r.res["the button opens Notes"] = bool(s.wait_for(lambda: PAGE not in targets(s.pg) and n("id") == a, 15))
         return
     if r.case == "away":
