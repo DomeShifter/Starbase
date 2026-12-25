@@ -17,7 +17,8 @@ struct Page {
 fn window(size: egui::Vec2, look: &'static Look) -> Harness<'static, Page> {
     let mut h = Harness::builder().with_size(size).build_ui_state(
         move |ui, p: &mut Page| {
-            ui.add(egui::TextEdit::singleline(&mut p.text));
+            let name = ui.label("Page").id;
+            ui.add(egui::TextEdit::singleline(&mut p.text)).labelled_by(name);
             p.targets = super::ui(ui.ctx(), look, "../");
         },
         Page::default(),

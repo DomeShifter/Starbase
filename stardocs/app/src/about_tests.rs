@@ -49,7 +49,7 @@ fn wordcrafts_about_gives_way_to_ours() {
 
 #[test]
 fn no_menu_names_an_engine() {
-    let all = crate::shell::menu_paths();
+    let all = crate::shell::menu_paths(&window(1400.0).state().app);
     assert!(all.len() > 100, "control: {}", all.len());
     let about: Vec<String> = all.into_iter().filter(|p| p.contains("About") || p.contains("Craft")).collect();
     assert_eq!(about, ["Help › About Starbase"]);

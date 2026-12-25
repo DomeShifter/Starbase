@@ -1219,8 +1219,8 @@ fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'st
 }
 
 #[cfg(test)]
-pub(crate) fn menu_paths() -> Vec<String> {
-    menu_commands().into_iter().map(|c| c.0).collect()
+pub(crate) fn menu_paths(app: &WordApp) -> Vec<String> {
+    menu_commands(app).into_iter().map(|c| c.0).collect()
 }
 
 fn cmdsearch_state(ctx: &egui::Context) -> Value {
