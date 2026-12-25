@@ -143,14 +143,14 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         base_stars, base_turn = stars(), turned()
         x, y = rightmenu("rotate left")
     # The turns wait at the network until the star is set, so that it really comes in between.
-    held = []
-    p.route("**/api/photos/rotate/*", lambda r: held.append(r))
+    held, holding = [], [True]
+    p.route("**/api/photos/rotate/*", lambda r: held.append(r) if holding[0] else r.continue_())
     p.mouse.click(x, y)
     wait(lambda: p.wait_for_timeout(50) or len(held) > 0, 10)
     p.mouse.click(*U.targets(p)["photos:tile-star:0"][:2])
     wait(lambda: stars() != base_stars, 5)
     print("turns held back:", len(held), flush=True)
-    p.unroute("**/api/photos/rotate/*")
+    holding[0] = False
     for r in held:
         r.continue_()
     said = wait(lambda: "Rotated" in json.dumps(photos()), 20)
