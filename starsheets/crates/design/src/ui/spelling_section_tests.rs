@@ -12,7 +12,15 @@ struct T {
 }
 
 fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
-    let t = T { form: SpellingForm::default(), words: words.iter().map(|w| w.to_string()).collect(), kept, busy: false, damaged: false, failed: false, acts: vec![] };
+    let t = T {
+        form: SpellingForm::default(),
+        words: words.iter().map(|w| w.to_string()).collect(),
+        kept,
+        busy: false,
+        damaged: false,
+        failed: false,
+        acts: vec![],
+    };
     let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).build_ui_state(
         |ui, t: &mut T| {
             let parts = SpellingParts {
@@ -27,8 +35,17 @@ fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
             };
             form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
             let error = (t.failed || t.kept == WordsKept::Unread).then_some("the server can't be reached");
-            let view =
-                SpellingView { on: true, grammar: true, us: false, words: &t.words, kept: t.kept, error, can_retry: error.is_some(), damaged: t.damaged, busy: t.busy };
+            let view = SpellingView {
+                on: true,
+                grammar: true,
+                us: false,
+                words: &t.words,
+                kept: t.kept,
+                error,
+                can_retry: error.is_some(),
+                damaged: t.damaged,
+                busy: t.busy,
+            };
             let acts = spelling_section(ui, &parts, &mut t.form, &view);
             t.acts.extend(acts);
         },
@@ -112,8 +129,17 @@ fn s574_the_list_keeps_its_height_in_the_settings_window() {
             language: |_, _, _| {},
             target: |_, _, _| {},
         };
-        let view =
-            SpellingView { on: true, grammar: true, us: false, words: &words, kept: WordsKept::Account, error: None, can_retry: false, damaged: false, busy: false };
+        let view = SpellingView {
+            on: true,
+            grammar: true,
+            us: false,
+            words: &words,
+            kept: WordsKept::Account,
+            error: None,
+            can_retry: false,
+            damaged: false,
+            busy: false,
+        };
         let extra = Extra { id: "spelling", title: "Spelling", after: "appearance", words: SPELLING_WORDS };
         let cfg = FrameCfg { here: App::Docs, owner: false, on: Where::Web, extras: &[extra], pending: &[] };
         settings_frame(ui.ctx(), &Look::LIGHT, &cfg, "spelling", &mut String::new(), 0, |ui, _| {

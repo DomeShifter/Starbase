@@ -406,7 +406,9 @@ fn send_preview_on_leave() -> Result<(), String> {
 fn guard_unload(dirty: Rc<Cell<bool>>) -> Result<(), String> {
     let window = web_sys::window().ok_or("no window")?;
     let guard = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
-        if !starbase_design::crash::reloading() && crate::shell::should_guard_unload(dirty.get() || crate::spelling::unsent(), crate::server::unsaved()) {
+        if !starbase_design::crash::reloading()
+            && crate::shell::should_guard_unload(dirty.get() || crate::spelling::unsent(), crate::server::unsaved())
+        {
             e.prevent_default();
             e.set_return_value("unsaved");
         }

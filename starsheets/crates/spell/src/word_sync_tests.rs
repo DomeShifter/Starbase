@@ -269,7 +269,8 @@ fn s634_a_list_that_cannot_be_read_is_not_an_empty_one() {
     let mut b = Book::new(false);
     b.ask_read();
     w.fail(&mut b, 503, false);
-    assert_eq!((b.kept(), b.error(), b.next(&w.mem)), (Kept::Unread, Some("no 503"), None));
+    assert_eq!((b.kept(), b.error()), (Kept::Unread, Some("no 503")));
+    assert_eq!(b.next(&w.mem), None);
     b.add(&one("Wrld"), &w.mem);
     w.fail(&mut b, 503, false);
     assert!(b.take_news().is_some() && w.waits("ann") == 1);

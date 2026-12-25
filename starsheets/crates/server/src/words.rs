@@ -83,6 +83,7 @@ pub fn change(store: &Store, username: &str, change: &Change) -> Result<(Words, 
         e.check().map_err(|why| (400, why.to_string()))?;
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    still_there(store, username)?;
     let (mut words, file) = read(store, username)?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let did = own_words::apply(&mut words, change, Some(&today));
@@ -113,8 +114,8 @@ pub fn remove(store: &Store, username: &str, word: &str) -> Result<Words, Refuse
     change(store, username, &Change { remove: vec![Take::Word(word.into())], add: vec![] }).map(|(words, _)| words)
 }
 
-/// A request that waited while its account was removed: it must not make the file again.
-pub fn still_there(store: &Store, username: &str) -> Result<(), Refused> {
+/// Asked under the lock: a request that waited while its account was removed must not make the file again.
+fn still_there(store: &Store, username: &str) -> Result<(), Refused> {
     if crate::auth::users(store).iter().any(|u| u.username == username) { Ok(()) } else { Err((401, "Please sign in.".into())) }
 }
 
@@ -123,6 +124,7 @@ pub fn still_there(store: &Store, username: &str) -> Result<(), Refused> {
 /// asking twice does no harm; one the storage can't give now is not damaged, and is refused.
 pub fn start_again(store: &Store, username: &str) -> Result<Words, Refused> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    still_there(store, username)?;
     match read(store, username) {
         Err((_, why)) if why == DAMAGED => {}
         r => return r.map(|(words, _)| words),
@@ -187,7 +189,11 @@ mod tests {
     fn store() -> Store {
         let dir = crate::testapp::temp_folder("words-test");
         fs::create_dir_all(&dir).unwrap();
-        Store { root: dir, keep: 3, spaces: true }
+        let s = Store { root: dir, keep: 3, spaces: true };
+        for u in ["boss", "ann", "bob"] {
+            crate::auth::add(&s, u, u, "a-long-enough-password").unwrap();
+        }
+        s
     }
 
     #[test]
@@ -255,22 +261,23 @@ mod tests {
         assert_eq!(list(&s, "ann").unwrap().len(), 16);
     }
 
-    /// Removing an account waits for a save under way, and a save that waited for the removal finds
-    /// nobody to save for.
+    /// A save that waited while the account was removed finds nobody to save for, whichever of the
+    /// two gets the lock first.
     #[test]
     fn s634_a_removed_account_leaves_no_dictionary_behind() {
         let s = std::sync::Arc::new(store());
         add(&s, "ann", "kanban").unwrap();
-        let saving = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let gone = {
-            let s = s.clone();
-            std::thread::spawn(move || forget(&s, "ann"))
-        };
+        let busy = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::auth::remove(&s, "ann").unwrap();
+        let (to_save, to_forget) = (s.clone(), s.clone());
+        let saving = std::thread::spawn(move || add(&to_save, "ann", "late"));
+        let gone = std::thread::spawn(move || forget(&to_forget, "ann"));
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(path(&s, "ann").exists(), "it waits for the save");
-        drop(saving);
-        gone.join().unwrap();
+        assert!(path(&s, "ann").exists(), "both wait for the lock");
+        drop(busy);
+        assert_eq!(saving.join().unwrap().map_err(|(code, _)| code), Err(401));
+        gone.join().unwrap().unwrap();
         assert!(!path(&s, "ann").exists());
-        assert_eq!(still_there(&s, "ann").unwrap_err().0, 401);
+        assert_eq!(start_again(&s, "ann").map_err(|(code, _)| code), Err(401));
     }
 }

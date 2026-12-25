@@ -368,9 +368,6 @@ fn words_call(store: &store::Store, user: &str, m: &str, rest: &str, body: &Valu
         let (list, more) = own_words::to_parts(&w);
         json!({ "words": list, "more": more })
     };
-    if m != "GET" {
-        words::still_there(store, user)?;
-    }
     // The page says who it was opened for: another account may be signed in by now.
     let mine = || match body["for"].as_str() {
         Some(who) if who == user => Ok(()),

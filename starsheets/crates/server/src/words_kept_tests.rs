@@ -272,13 +272,10 @@ async fn s634_no_new_dictionary_when_the_damaged_one_cannot_be_kept() {
     assert_eq!(std::fs::read(d.file()).unwrap(), b"{\"words\":[\"kept\"");
 }
 
-/// A save that waited while the account was removed must not make the file again.
 #[tokio::test]
-async fn s634_removing_an_account_waits_for_a_save_and_no_save_brings_it_back() {
+async fn s634_forgetting_a_dictionary_takes_the_file() {
     let d = Desk::new().await;
     d.add("kept").await;
-    assert_eq!(words::still_there(&d.app.store, "boss"), Ok(()));
-    assert_eq!(words::still_there(&d.app.store, "gone").map_err(|(code, _)| code), Err(401));
     words::forget(&d.app.store, "boss").unwrap();
     assert!(!d.file().exists());
     assert_eq!(words::forget(&d.app.store, "boss").map_err(|e| e.kind()), Ok(()), "nothing there is fine");
