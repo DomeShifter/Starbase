@@ -388,12 +388,20 @@ fn a_very_long_formula_leaves_the_sheet_tabs_free() {
     let mut h = harness_at("D5", vec2(1200.0, 420.0));
     begin(&mut h, false, "=SUM(");
     let mut seen = Vec::new();
-    for _ in 0..30 {
+    for i in 0..30 {
         let more = "A1+A2+A3+".repeat(12);
         h.input_mut().events.push(Event::Text(more));
         h.run_steps(3);
         let cells = h.state().0.grid.cells_rect.unwrap();
-        let (b, editor) = (h.state().1.last.map(|l| l.0), cell_editor(&h.ctx).unwrap());
+        let (b, editor) = (h.state().1.last.map(|l| l.0), cell_editor(&h.ctx));
+        let Some(editor) = editor else {
+            panic!(
+                "{i}: {seen:?} {:?} {:?} {:?}",
+                text(&h).len(),
+                h.ctx.data(|d| d.get_temp::<(bool, u64)>(Id::unique("gridcraft.cell_editor.shown"))),
+                cell_rect(&h, "D5")
+            );
+        };
         assert!(b.is_none_or(|b| cells.expand(0.5).contains_rect(b) && !b.intersects(editor.shrink(1.0))), "{b:?} in {cells:?}, editor {editor:?}");
         seen.push(b.is_some());
     }
@@ -407,8 +415,8 @@ fn line_one_follows_the_language_of_the_formula() {
         let said = Said { call: Called::find("SUM", 0, locale), label: "x".into(), value: None };
         Paper::new(&h.ctx, &said, false, 600.0).one.unwrap().text().to_string()
     };
-    assert_eq!(of(&h, FormulaLocale::En), "SUM(number1, [number2], ...)");
-    assert_eq!(of(&h, FormulaLocale::Es), "SUMA(number1; [number2]; ...)");
+    assert_eq!(of(&h, FormulaLocale::En), "SUM(number1, [number2], …)");
+    assert_eq!(of(&h, FormulaLocale::Es), "SUMA(number1; [number2]; …)");
     // And the box takes the language from the edit.
     h.state_mut().0.editor.as_mut().unwrap().locale = FormulaLocale::Es;
     type_on(&mut h, "A1;");

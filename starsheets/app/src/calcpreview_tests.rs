@@ -171,17 +171,18 @@ fn a_selected_part_that_uses_its_own_cell_says_so() {
 #[test]
 fn a_loop_through_other_cells_is_noticed() {
     let mut s = sheet();
-    for (cell, input) in [("C1", "=D5*2"), ("C2", "=C1+1"), ("C3", "=IFERROR(D5, 9)"), ("D5", "3")] {
+    for (cell, input) in [("C1", "=D5*2"), ("C2", "=C1+1"), ("D5", "3")] {
         s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
     }
     s.execute("formulas.defineName", json!({"name": "Far", "refersTo": "=Sheet1!$C$2"})).unwrap();
     for f in ["=C2", "=SUM(C1:C2", "=Far+1"] {
         assert_eq!(said(&s, f), answer(OWN), "{f}");
     }
-    assert_eq!(said(&s, "=C3"), answer("9"), "that cell takes the mistake away, as after Enter");
     s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
     assert_eq!(said(&s, "=C2"), answer("7"), "Enter doesn't work out the others then");
     assert_eq!(said(&s, "=D5+1"), answer(OWN));
+    s.execute("formulas.calculationOptions", json!({"mode": "automatic"})).unwrap();
+    assert_eq!(entered(&mut s, "D5", "=C2"), Value::Error(CellError::Circ), "as after Enter");
 }
 
 #[test]

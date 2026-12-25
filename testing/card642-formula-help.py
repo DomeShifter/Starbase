@@ -6,6 +6,7 @@ In SBK_BROWSER (chromium or firefox):
           formula; arrow keys still pick cells; the arrow opens and folds; F1 does the same and opens no browser help.
  keys     Tab, Enter and Esc as before; the list of function names has the place to itself.
  places   another sheet, a frozen row, the last row and column, a low window: the box is on screen, never over the cell or bar.
+ own      a sum over its own cell says so while it is typed, and the cell shows the error after Enter.
  setting  "Show the answer while typing" off: the help stays, the answer goes; opened is remembered after a reload.
  tap      (Chromium) a tap on the arrow while typing.
  looks    pictures in light and dark.
@@ -18,7 +19,7 @@ from starbase_ui import Session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "clicks,keys,places,setting,tap,looks").split(",")
+CASES = (ARGS[0] if ARGS else "clicks,keys,own,places,setting,tap,looks").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 DATA = {"A21": "Ship", "B21": "Where", "C21": "Cost", "A22": "Defiant", "B22": "Home planets", "C22": "40", "A23": "Falcon", "B23": "Trading",
         "C23": "62", "A24": "Rocinante", "B24": "Belt", "C24": "46", "A26": "Notes", "A27": "Fuel", "C27": "18", "A28": "Crew", "C28": "12"}
@@ -129,6 +130,17 @@ def run(case, theme="light"):
             start("D24", "=C22*2")
             is_("a formula without a function: only the answer", lambda: (box().get("function"), box().get("value")), (None, "80"))
             s.key("Escape")
+        if case == "own":
+            for bar in (False, True):
+                w = "formula bar" if bar else "cell"
+                s.hook("cell.set", cell="C25", input="")
+                start("C25", "=SUM(C22:C24", bar)
+                is_(f"{w}: the cells above it", lambda: (box().get("label"), box().get("value")), ("Answer so far:", "148"))
+                s.key("BackSpace"); typed("5")
+                is_(f"{w}: with its own cell in it", lambda: (text(), box().get("value")), ("=SUM(C22:C25", "uses its own cell"))
+                typed(")"); s.key("Return")
+                s.hook("selection.set", cell="C25")
+                is_(f"{w}: and Enter gives the error", lambda: (s.snapshot("cell.input"), s.snapshot("cell.value")), ("=SUM(C22:C25)", "#CIRC!"))
         if case == "places":
             bar = s.snapshot("formulaBar")
             s.hook("home.insertSheet"); s.hook("sheet.activate", sheet=0)
@@ -186,7 +198,7 @@ def run(case, theme="light"):
         if case == "looks":
             # Room for the opened box under row 25; from row 34 it still opens upwards.
             s.pg.set_viewport_size({"width": 1280, "height": 1100}); s.pg.wait_for_timeout(800)
-            for name, first in (("started", "=SUM("), ("typing", "=SUM(C22:C24"), ("no-function", "=C22*2"), ("mistake", "=C22/D1"), ("vlookup", "=VLOOKUP(A23")):
+            for name, first in (("started", "=SUM("), ("typing", "=SUM(C22:C24"), ("no-function", "=C22*2"), ("mistake", "=C22/D1"), ("own-cell", "=SUM(C22:C25"), ("vlookup", "=VLOOKUP(A23")):
                 start("C25", first); s.shot(f"{theme}-{name}")
                 if name in ("typing", "vlookup"):
                     s.key("F1"); s.pg.wait_for_timeout(400); s.shot(f"{theme}-{name}-open"); s.key("F1")
