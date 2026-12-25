@@ -99,7 +99,7 @@ OWN = {  # our own search words: they count as much as the name
     "☒": "checkbox ballot x", "★": "favourite rating", "☆": "favourite rating outline empty", "●": "dot filled bullet", "○": "dot empty bullet", "■": "filled box bullet", "□": "empty box",
     "£": "gbp sterling quid money uk", "€": "eur money", "$": "usd money", "¥": "jpy cny yuan", "→": "next leads to then", "⇒": "implies therefore", "⇔": "if and only if iff",
     "⇌": "equilibrium reversible reaction", "↵": "enter return", "ß": "german eszett ss", "ẞ": "german eszett", "ñ": "enye spanish", "ç": "french", "ø": "danish norwegian",
-    "å": "ring danish swedish", "ł": "polish", "№": "no", "‰": "per thousand", "#": "hash", "@": "at", "*": "star", "&": "and", "%": "per cent", "~": "about", "♥": "love", "♪": "music",
+    "å": "ring danish swedish", "ł": "polish", "№": "no", "‰": "per thousand", "#": "hash", "@": "at", "&": "and", "%": "per cent", "~": "about", "♥": "love", "♪": "music",
     "♫": "music", "♯": "music", "♭": "music", "♀": "woman", "♂": "man", "‽": "question exclamation", "ʃ": "sh", "ʒ": "zh", "θ": "th", "ð": "th", "ŋ": "ng", "ʧ": "ch", "ː": "long colon",
 }
 ACCENTS = {"DIAERESIS": "umlaut two dots", "TILDE": "squiggle", "CARON": "hacek", "CEDILLA": "tail", "MACRON": "bar line"}

@@ -286,8 +286,10 @@ fn press_on(h: &mut Harness<'static, Win>, t: &str) -> Event {
 fn letters_in_the_first_frame_are_the_search() {
     let mut h = window();
     frame(&mut h, vec![text("tick")]);
+    assert_eq!(h.state().left, "", "not one letter is left for the page");
+    // egui measures a new panel in its first frame; the letters are in the box in the next one.
+    frame(&mut h, vec![]);
     assert_eq!(h.state().p.query(), "tick");
-    assert_eq!(h.state().left, "");
     assert_eq!(h.state().p.marked(special_characters()), Some("✓"));
 }
 
@@ -507,6 +509,7 @@ fn a_code_no_font_has_says_so() {
 fn a_tab_jumps_and_follows() {
     use egui_kittest::kittest::{By, NodeT, Queryable};
     let mut h = window();
+    frame(&mut h, vec![]);
     frame(&mut h, vec![]);
     let on = |h: &Harness<'static, Win>| {
         let l = special_characters();
