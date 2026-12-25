@@ -4,7 +4,7 @@
 Run:  account-menu-input.py --testn N [--apps drive,photos,sheets,docs,slides] [--browsers chromium,firefox]
 Per browser, a fresh user (made by the owner ada through POST /api/users, as two-step-input.py does):
   1. In each app: click the picture -> the menu shows "Your profile", "Sign-in and security…",
-     "Settings…" and "Sign out" (test targets account:row:profile/security/settings/signout).
+     "Settings…", "About Starbase" and "Sign out" (test targets account:row:profile/security/settings/about/signout).
   2. Drive: "Sign-in and security…" opens ONE window with the three sections (targets
      security:title:key, security:title:verified_user, security:title:devices); ✕ closes it.
   3. Drive: "Your profile" opens the profile window with the picture first
@@ -51,7 +51,7 @@ def step(name, fn):
         rec(name, False, repr(e)[:200])
 
 
-MENU_ROWS = ["account:row:profile", "account:row:security", "account:row:settings", "account:row:signout"]
+MENU_ROWS = ["account:row:profile", "account:row:security", "account:row:settings", "account:row:about", "account:row:signout"]
 SECTIONS = ["security:title:key", "security:title:verified_user", "security:title:devices"]
 PATHS = {"photos": "/?app=photos&test", "kanban": "/?app=kanban&test", "notes": "/?app=notes&test"}
 

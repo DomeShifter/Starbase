@@ -68,6 +68,8 @@ mod items;
 mod kanban;
 mod kanban_bin;
 #[cfg(test)]
+mod kanban_columns_tests;
+#[cfg(test)]
 mod kanban_fields_tests;
 mod kanban_model;
 mod kanban_open;
@@ -75,6 +77,8 @@ mod kanban_open;
 mod kanban_open_tests;
 #[cfg(test)]
 mod kanban_other_person_tests;
+#[cfg(test)]
+mod kanban_random_tests;
 mod kanban_save;
 mod kanban_spell;
 #[cfg(test)]

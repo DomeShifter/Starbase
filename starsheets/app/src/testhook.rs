@@ -463,6 +463,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         // Card 216: where the shared top bar drew the logo, search box and account picture.
         "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "cmdsearch": crate::house::cmdsearch_state(ctx),
+        "about": starbase_design::about::is_open(ctx),
         "account": crate::account::test_state(ctx),
         "file": doc.display_title(),
         "fileId": linked.map(|(_, id)| id),
