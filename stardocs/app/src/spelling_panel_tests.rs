@@ -614,3 +614,214 @@ fn a_slow_search_asked_from_a_menu_goes_on() {
     searched(&mut h);
     assert_eq!(words(&mut h), "wrod");
 }
+
+// Where cards 621, 626 and 631 meet: Special characters and this panel take each other's place, and Word count
+// is a window of Docs' own.
+
+fn picker(h: &H) -> &starbase_design::ui::character_picker::Picker {
+    &h.state().shell.characters.picker
+}
+
+/// What is typed goes to the search of Special characters, and nowhere else.
+fn characters_have_it(h: &mut H, way: &str) {
+    assert_eq!((picker(h).is_open(), picker(h).has_keyboard()), (true, true), "{way}: Special characters is open");
+    assert_eq!(panel(h)["open"], false, "{way}: and it alone");
+}
+
+/// Insert › Special characters, with the mouse.
+fn characters(h: &mut H) {
+    tap(h, "Insert");
+    tap(h, "Special characters");
+}
+
+fn f7_event(repeat: bool) -> Event {
+    Event::Key { key: Key::F7, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE }
+}
+
+/// The row in Tools, the button in the toolbar (the same name, above it) and F7.
+fn spelling_by(h: &mut H, way: &str) {
+    if way == "F7" {
+        return f7(h);
+    }
+    if way == "menu" {
+        tap(h, "Tools");
+    }
+    let all = h.query_all(By::new().label("Spelling and grammar")).map(|n| n.rect().center());
+    let at = all.max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    tap_at(h, at);
+}
+
+#[test]
+fn special_characters_takes_the_place_of_the_panel() {
+    for typed in ["", "tea"] {
+        let mut h = open("See teh cat.");
+        if !typed.is_empty() {
+            type_text(&mut h, typed);
+            assert_eq!(panel(&mut h)["typed"], json!(typed));
+        }
+        characters(&mut h);
+        characters_have_it(&mut h, typed);
+        type_text(&mut h, "check mark");
+        assert_eq!((picker(&h).query(), text(&mut h).as_str()), ("check mark", "See teh cat."), "the search got it all");
+        let sign = picker(&h).marked(starbase_design::ui::character_picker::special_characters()).unwrap();
+        press(&mut h, Key::Enter);
+        type_text(&mut h, "!");
+        assert_eq!(text(&mut h), format!("See teh{sign}! cat."), "behind the word that was shown, which stays");
+        // Opened again it begins afresh: the half-typed correction went, as when Comments comes.
+        f7(&mut h);
+        assert_ne!(panel(&mut h)["typed"], json!("tea"));
+    }
+}
+
+/// Asked for without a click, so with the keyboard still in the panel's field: a character goes in the text, not
+/// in the field that has gone.
+#[test]
+fn a_character_after_the_panels_field_goes_in_the_text() {
+    let mut h = open("See teh cat.");
+    type_text(&mut h, "tea");
+    let w = h.state_mut();
+    w.shell.row(&mut w.app, crate::characters::COMMAND, json!({}));
+    steps(&mut h, 4);
+    characters_have_it(&mut h, "from the field");
+    type_text(&mut h, "check mark");
+    press(&mut h, Key::Enter);
+    let after = text(&mut h);
+    assert!(after.starts_with("See teh") && after.ends_with(" cat.") && after.chars().count() == 13, "{after}");
+}
+
+#[test]
+fn the_panel_takes_the_place_of_special_characters() {
+    for way in ["menu", "button", "F7"] {
+        for in_page in [false, true] {
+            let mut h = typed("See teh cat.");
+            characters(&mut h);
+            type_text(&mut h, "ti");
+            if in_page {
+                tap_at(&mut h, egui::pos2(500.0, 700.0));
+                assert!(picker(&h).is_open() && !picker(&h).has_keyboard());
+            }
+            spelling_by(&mut h, way);
+            let p = panel(&mut h);
+            assert!(!picker(&h).is_open(), "{way}, {in_page}: one panel at a time");
+            assert_eq!((words(&mut h).as_str(), &p["keyboard"]), ("teh", &json!(true)), "{way}, {in_page}");
+            type_text(&mut h, "tea");
+            assert_eq!((panel(&mut h)["typed"].clone(), text(&mut h)), (json!("tea"), "See teh cat.".into()), "{way}, {in_page}");
+            press(&mut h, Key::Enter);
+            assert_eq!(text(&mut h), "See tea cat.");
+        }
+    }
+}
+
+/// Letters around F7 in one frame: the one before was the search's, the one after is nobody's. A held F7 is one
+/// press.
+#[test]
+fn letters_around_f7_in_special_characters_never_reach_the_text() {
+    let mut h = typed("See teh cat adn dog.");
+    characters(&mut h);
+    h.input_mut().events.extend([Event::Text("a".into()), f7_event(false), Event::Text("b".into()), f7_event(true)]);
+    steps(&mut h, 1);
+    h.input_mut().events.extend([f7_event(true), Event::Text("c".into())]);
+    steps(&mut h, 6);
+    assert_eq!((text(&mut h).as_str(), words(&mut h).as_str()), ("See teh cat adn dog.", "teh"));
+    assert!(!picker(&h).is_open());
+    // Enter picks a character, which goes in the text; the F7 behind it opens the panel.
+    let mut h = typed("Teh cat ");
+    characters(&mut h);
+    type_text(&mut h, "check mark");
+    let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([enter, f7_event(false), Event::Text("b".into())]);
+    steps(&mut h, 6);
+    assert_eq!((words(&mut h).as_str(), panel(&mut h)["keyboard"].clone(), picker(&h).is_open()), ("Teh", json!(true), false));
+    assert!(!text(&mut h).contains('b'));
+}
+
+/// A search that takes long: until it is there the letters are the panel's, not the page's.
+#[test]
+fn a_slow_search_after_special_characters_leaves_the_page_no_letters() {
+    for way in ["menu", "button", "F7"] {
+        let mut h = to_search();
+        let before = text(&mut h);
+        characters(&mut h);
+        spelling_by(&mut h, way);
+        assert_eq!((panel(&mut h)["view"]["is"].clone(), picker(&h).is_open()), (json!("checking"), false), "{way}");
+        type_text(&mut h, "x");
+        assert_eq!(text(&mut h), before, "{way}");
+        searched(&mut h);
+        assert_eq!((words(&mut h).as_str(), &panel(&mut h)["keyboard"]), ("wrod", &json!(true)), "{way}");
+        assert_eq!(text(&mut h), before, "{way}");
+    }
+}
+
+/// Word count over the panel, as the border windows: its keys are its own, F7 does nothing behind it, and the
+/// keyboard goes back to where it was.
+#[test]
+fn word_count_over_the_panel_gives_the_keyboard_back_to_it() {
+    for (in_page, close) in [(false, Key::Escape), (false, Key::Enter), (true, Key::Escape)] {
+        let mut h = open("See teh cat.");
+        if in_page {
+            tap_at(&mut h, egui::pos2(500.0, 700.0));
+            h.state_mut().app.run("caret.docEnd", json!({})).unwrap();
+            steps(&mut h, 3);
+        }
+        let sel = h.state().app.session.sel.clone();
+        tap(&mut h, "Tools");
+        tap(&mut h, "Word count");
+        let open = |h: &mut H| h.state_mut().state()["dialogs"]["wordCount"].clone();
+        assert_eq!(open(&mut h), true);
+        type_text(&mut h, "x");
+        f7(&mut h);
+        assert_eq!((open(&mut h), text(&mut h), &h.state().app.session.sel), (json!(true), "See teh cat.".into(), &sel));
+        press(&mut h, close);
+        assert_eq!((open(&mut h), panel(&mut h)["open"].clone()), (json!(false), json!(true)), "{close:?} closes the window alone");
+        assert_eq!((text(&mut h).as_str(), panel(&mut h)["keyboard"].clone()), ("See teh cat.", json!(!in_page)));
+        type_text(&mut h, "tea");
+        let (want, field) = if in_page { ("See teh cat.tea", "") } else { ("See teh cat.", "tea") };
+        assert_eq!(text(&mut h), want);
+        if !in_page {
+            assert_eq!(panel(&mut h)["typed"], json!(field));
+        }
+    }
+}
+
+/// Word count over Special characters: that goes, as for any window, and no letter is lost on the way.
+#[test]
+fn word_count_closes_special_characters() {
+    let mut h = typed("One");
+    characters(&mut h);
+    tap(&mut h, "Tools");
+    tap(&mut h, "Word count");
+    assert_eq!((h.state_mut().state()["dialogs"]["wordCount"].clone(), picker(&h).is_open()), (json!(true), false));
+    press(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    type_text(&mut h, " two");
+    assert_eq!(text(&mut h), "One two");
+}
+
+/// Superscript and subscript have keys of Docs' own: typed in a box, or on a row of the panel, they leave the
+/// document alone.
+#[test]
+fn superscript_keys_in_a_box_leave_the_document_alone() {
+    for place in ["the page", "a row", "the field", "the characters", "Find"] {
+        let mut h = typed("See teh cat.");
+        h.state_mut().app.run("select.text", json!({"text": "teh"})).unwrap();
+        steps(&mut h, 3);
+        match place {
+            "a row" => f7(&mut h),
+            "the field" => {
+                f7(&mut h);
+                type_text(&mut h, "tea");
+            }
+            "the characters" => characters(&mut h),
+            "Find" => {
+                keys(&mut h, Modifiers::COMMAND, Key::F);
+                steps(&mut h, 3);
+            }
+            _ => {}
+        }
+        for key in [Key::Period, Key::Comma] {
+            let rev = h.state().app.session.rev();
+            keys(&mut h, Modifiers::COMMAND, key);
+            assert_eq!(h.state().app.session.rev() != rev, place == "the page", "{place}: {key:?}");
+        }
+    }
+}
