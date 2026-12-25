@@ -33,7 +33,7 @@ impl Store {
 
     /// Runs `put`, which puts a folder at `path`, without the ids left there. Refused when something
     /// is there now, or when the disk can't say.
-    pub(super) fn into_free_place<T>(&self, index: &mut Index, path: &str, put: impl FnOnce(&mut Index) -> R<T>) -> R<T> {
+    pub(super) fn at_free_place<T>(&self, index: &mut Index, path: &str, put: impl FnOnce(&mut Index) -> R<T>) -> R<T> {
         match probe(self.lstat(path)) {
             Probe::Absent => {}
             Probe::Present(_) => return Err(Bad::new(409, format!("Something called \u{201c}{}\u{201d} is there now.", base_of(path)))),
@@ -60,7 +60,7 @@ impl Store {
             if matches!(probe(self.lstat(&path)), Probe::Present(_)) {
                 continue;
             }
-            self.into_free_place(index, &path, |_| Ok(self.make_dir(&path)?))?;
+            self.at_free_place(index, &path, |_| Ok(self.make_dir(&path)?))?;
             let mut ids = self.load_folders();
             let id = random_hex(8);
             ids.insert(id.clone(), path.clone());

@@ -4669,7 +4669,7 @@ impl Store {
                 let parent = parent_of(&path);
                 let free = if qs(q, "exact") == Some("1") { self.exact_folder_name(&parent, &want)? } else { self.free_folder_name(&parent, &want)? };
                 let new = join(&parent, &free);
-                self.into_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
+                self.at_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
                 crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 ok(json!({"path": new, "id": fid}))
             }
@@ -4694,13 +4694,13 @@ impl Store {
                 let cross = crosses(&self.full(&path), &self.full(&to));
                 if action == "copy" && !cross && transfer::small(&self.full(&path)) {
                     // A small copy on one disk: done now, as before.
-                    self.into_free_place(index, &new, |_| Ok(transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?))?;
+                    self.at_free_place(index, &new, |_| Ok(transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?))?;
                     return ok(json!({"path": new}));
                 }
                 if action == "copy" || cross {
                     return self.begin_transfer(action == "copy", &path, &new, None, by.who.as_str());
                 }
-                self.into_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
+                self.at_free_place(index, &new, |index| self.move_folder(index, &path, &new))?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new.clone())]);
                 ok(json!({"path": new, "id": fid}))
             }
