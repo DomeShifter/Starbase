@@ -100,6 +100,10 @@ pub(crate) fn new_name(store: &Store, username: &str) -> Result<(), String> {
     if let Some(part) = PARTS.iter().find(|p| username.ends_with(**p)) {
         return Err(format!("A username can't end in \"{part}\". Choose another one."));
     }
+    // A damaged dictionary is kept as `ann.words.json.damaged-<day>` (words.rs).
+    if username.contains(".words.json") {
+        return Err("A username can't have \".words.json\" in it. Choose another one.".into());
+    }
     if has_account(store, |u| PARTS.iter().any(|p| u.strip_suffix(p) == Some(username))).map_err(|e| e.to_string())? {
         return Err(format!("The username {username} can't be used on this server. Choose another one."));
     }
