@@ -347,7 +347,8 @@ fn show(ctx: &Context, said: &Said, paper: &Paper, room: &Room, open: bool) -> R
         if !theme::photo_dark() {
             frame = frame.stroke(egui::Stroke::new(1.0, line));
         }
-        ui.painter().add(frame.paint(rect));
+        // egui draws the border outside the rectangle it is given: it belongs inside the box's own place.
+        ui.painter().add(frame.paint(rect.shrink(frame.stroke.width)));
 
         // The two lines stay beside the cell; the rest opens away from it.
         let (lines, rest) = if up { (rect.bottom() - head, rect.top()) } else { (rect.top(), rect.top() + head) };
