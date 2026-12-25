@@ -134,7 +134,7 @@ impl Home {
 
     /// Posts `body` to the item's sharing address; with `undo`, the message bar says `label` and
     /// offers Undo (posting the other body). The list and the panel reload after the answer.
-    fn post_sharing(&mut self, ctx: &egui::Context, item: &Item, body: &Json, label: String, undo: Option<Json>) {
+    pub(super) fn post_sharing(&mut self, ctx: &egui::Context, item: &Item, body: &Json, label: String, undo: Option<Json>) {
         let url = sharing_url(item);
         let group = self.undo.start(label, 1, undo.is_some());
         let step = undo.map(|b| undo::Step::Share { url: url.clone(), body: b.to_string() });

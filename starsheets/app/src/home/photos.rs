@@ -422,7 +422,7 @@ pub(super) enum Got {
     Unlocked,
     Wrong(String),
     Moved(Vec<String>, bool),
-    /// A picture was turned (id, left, the new thumbnail version) or couldn't be.
+    /// A picture was turned (id, left, the new thumbnail version) or couldn't be; and whether the answer was lost.
     Rotated(String, bool, Result<Option<String>, String>, bool),
     /// The faces in a picture (the viewer's Info panel): its id and the answer (Null: none).
     InPhoto(String, Json),
