@@ -324,6 +324,8 @@ pub(in crate::home) struct LGroup {
     /// What Keep will put in the kept copy (card 260), asked for `preview_for` (best, bins, choices).
     pub preview: Option<Preview>,
     pub preview_for: String,
+    /// The preview for `preview_for` has not been asked for yet (keepui.rs asks for what is on screen).
+    pub preview_due: bool,
     /// The person's own choices in Compare details: field -> the copy whose value goes in.
     pub choose: std::collections::BTreeMap<String, String>,
     /// Card 319: the server's tally and the stamp Keep must send back (`lookalike: {key, stamp}`).
@@ -600,6 +602,7 @@ fn parse(g: &Json) -> LGroup {
         pairs: g["pairs"].clone(),
         preview: None,
         preview_for: String::new(),
+        preview_due: false,
         choose: Default::default(),
         counts: parse_counts(g),
         stamp: g["stamp"].as_str().unwrap_or("").into(),
@@ -859,7 +862,7 @@ impl PhotoMode {
             ui.label(dim("Turn Photos on for a folder first (Photos tab)."));
             return;
         }
-        self.ask_previews(&ctx, store);
+        self.mark_previews();
         let l = &self.dups.look;
         let n = l.page.total;
         // The server's total over every group (card 302: it was the sum of the loaded page only).
@@ -877,9 +880,9 @@ impl PhotoMode {
         let groups = std::rc::Rc::clone(&self.dups.look.groups);
         let hidden = self.dups.look.hidden.clone();
         let show_hidden = self.dups.look.show_hidden;
-        let (mut act, mut more, mut toggle_hidden, mut again) = (None, false, false, None);
+        let (mut act, mut more, mut toggle_hidden, mut again, mut near) = (None, false, false, None, Vec::new());
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            act = self.dup_groups(ui, store, false, &groups);
+            (act, near) = self.dup_groups(ui, store, false, &groups);
             more = Self::more_button(ui, "look", self.dups.look.page);
             if !hidden.is_empty() {
                 let r = ui.add(house::link(&if show_hidden {
@@ -906,6 +909,8 @@ impl PhotoMode {
                 }
             }
         });
+        drop(groups); // else the list would be copied to note what was asked
+        self.send_previews(&ctx, store, false, &near);
         if toggle_hidden {
             self.dups.look.show_hidden = !show_hidden;
         }
