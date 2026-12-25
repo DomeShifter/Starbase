@@ -627,6 +627,22 @@ pub fn line_field_at(ui: &mut Ui, look: &Look, rect: Rect, value: &mut dyn egui:
     text_field_at(ui, look, rect, egui::TextEdit::singleline(value), id, font, hint)
 }
 
+/// True while another window lies over this one (a question, the sign-in box). A box that asks for the
+/// keyboard by itself, frame after frame, must not do so then: it would take the letters typed above it.
+pub fn is_covered(ui: &Ui) -> bool {
+    let layer = ui.layer_id();
+    let page = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(PAGE_COVERED))).unwrap_or(false);
+    page || !ui.ctx().memory(|m| m.allows_interaction(layer))
+}
+
+/// Set while something outside egui lies over the whole page (`starbase-cmdsearch` reads it too).
+const PAGE_COVERED: &str = "starbase_page_covered";
+
+/// Says whether something egui knows nothing of (a form in the web page) lies over everything; see [`is_covered`].
+pub fn cover_page(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAGE_COVERED), on));
+}
+
 /// A search bar: a fully rounded field with [`text::SEARCH`] text.
 pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
     let id = ui.scope_id().with(("starbase_search", id_salt));

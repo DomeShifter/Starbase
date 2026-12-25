@@ -857,7 +857,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
     let pressed = ui.input(|i| i.pointer.any_pressed()) && !crate::ui::message_bar::on_notice_bar(ui.ctx());
     let pressed_elsewhere = pressed && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| !r.rect.contains(p)));
     let ended = (r.lost_focus() && (pressed || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab)))) || pressed_elsewhere;
-    if !r.has_focus() && !ended {
+    if !r.has_focus() && !ended && !crate::ui::is_covered(ui) {
         r.request_focus();
     }
     if r.has_focus() {
@@ -1235,6 +1235,33 @@ mod tests {
             }
         }
     }
+    /// The name box asks for the keyboard all the time, but not from a window above it.
+    #[test]
+    fn the_name_box_leaves_the_keyboard_to_a_window_on_top() {
+        for page in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut draft, mut above, mut asked) = (Some("Report".to_string()), String::new(), false);
+            for i in 0..9 {
+                let events = if i > 6 { vec![egui::Event::Text("x".into())] } else { Vec::new() };
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    crate::ui::cover_page(ui.ctx(), page && i > 2);
+                    name_box(ui, "Report", &mut draft, 300.0, true, Color32::BLACK);
+                    if i > 2 {
+                        egui::Modal::new(egui::Id::unique("above")).show(ui.ctx(), |ui| {
+                            let r = ui.text_edit_singleline(&mut above);
+                            if !std::mem::replace(&mut asked, true) {
+                                r.request_focus();
+                            }
+                        });
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!((draft.as_deref(), above.as_str()), (Some("Report"), "xx"), "page {page}");
+        }
+    }
+
     /// Card "shared header" (real input on #383): while the name box is open it owns the
     /// keyboard. A page that asks for the keyboard back (Docs' canvas after a click) does not get
     /// the letters; they go into the name, and Enter renames.

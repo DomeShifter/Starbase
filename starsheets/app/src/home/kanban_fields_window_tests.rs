@@ -220,3 +220,70 @@ fn adding_a_field_keeps_a_name_typed_in_the_list() {
     keys(&mut h, "s", Some(Key::Enter));
     assert_eq!(tags::live(&h.state().board).last().unwrap().name, "stages");
 }
+
+/// A name that was only clicked renames nothing, so somebody else's new name stays.
+#[test]
+fn a_name_only_opened_does_not_undo_a_rename() {
+    for (target, at) in [("kanban:tag-row:Building", At::tag("stage", "s1")), ("kanban:field-name", At::field("stage"))] {
+        let mut h = open(sample());
+        click(&mut h, "kanban:field-open:Stage");
+        click(&mut h, target);
+        tags::rename(&mut h.state_mut().board, &at, "Theirs").unwrap();
+        h.run_steps(3);
+        click(&mut h, "kanban:fields-done");
+        assert!(h.state().window.is_none(), "{target}: closed");
+        let name = if at.tag.is_some() { tag_names(&h, 0)[0].clone() } else { field(&h, 0)["name"].as_str().unwrap().to_string() };
+        assert_eq!(name, "Theirs");
+    }
+}
+
+/// Two fields of one name (two people made them): looking at one doesn't keep the window open.
+#[test]
+fn two_fields_of_one_name_do_not_lock_the_window() {
+    let mut b = sample();
+    b.extra.get_mut("fields").unwrap().as_array_mut().unwrap()[1]["name"] = json!("Stage");
+    let mut h = open(b);
+    let at = spot(&h, "kanban:field-row:Stage").center();
+    mouse(&mut h, at, Some(true));
+    mouse(&mut h, at, Some(false));
+    h.run_steps(3);
+    click(&mut h, "kanban:field-name");
+    click(&mut h, "kanban:fields-done");
+    let left = h.state().window.as_ref().map(FieldsWindow::state);
+    assert!(left.is_none(), "still open: {left:?}");
+}
+
+/// "Delete?" is answered by the one who was asked, also when its last card is gone meanwhile.
+#[test]
+fn an_open_question_waits_for_its_answer() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:field-open:Stage");
+    click(&mut h, "kanban:delete-field");
+    for c in &mut h.state_mut().board.columns[0].cards {
+        c.extra.remove("values");
+    }
+    h.run_steps(3);
+    assert!(field(&h, 0).get("deleted").is_none(), "deleted without an answer");
+    click(&mut h, "kanban_field_delete:ok");
+    assert!(field(&h, 0).get("deleted").is_some(), "and with one");
+}
+
+/// A half-typed name whose tag or field somebody else deletes: the window says so.
+#[test]
+fn a_name_whose_tag_is_deleted_is_not_dropped_in_silence() {
+    for (target, gone, words) in [
+        ("kanban:tag-row:Building", At::tag("stage", "s1"), "Someone else deleted \u{201c}Building\u{201d}. The name you typed is not saved."),
+        ("kanban:add-tag", At::field("stage"), "Someone else deleted this field. The tag you typed is not saved."),
+    ] {
+        for typed in ["New", ""] {
+            let mut h = open(sample());
+            click(&mut h, "kanban:field-open:Stage");
+            click(&mut h, target);
+            keys(&mut h, typed, None);
+            tags::delete(&mut h.state_mut().board, &gone, "now");
+            h.run_steps(3);
+            let said = h.state().window.as_ref().unwrap().state()["said"].clone();
+            assert_eq!(said, if typed.is_empty() { "" } else { words }, "{target}");
+        }
+    }
+}

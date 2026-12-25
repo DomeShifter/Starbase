@@ -54,6 +54,14 @@ pub(super) fn front(ui: &mut Ui, look: &Look, tags: &[Tag], at: &str) {
     let more = |n: usize| format!("+{n}");
     let more_w = ui.painter().layout_no_wrap(more(tags.len()), egui::FontId::proportional(text::CHIP), look.dim).size().x + 20.0;
     let shown = fit(&widths, ui.available_width(), more_w);
+    // A card outside the window keeps its height, but nothing is drawn for it.
+    let (top, seen) = (ui.cursor().top(), ui.clip_rect().y_range());
+    if top > seen.max || top + 3.0 * blocks::chip::CHIP_HEIGHT < seen.min {
+        for w in widths[..shown].iter().copied().chain((shown < tags.len()).then_some(more_w)) {
+            ui.allocate_exact_size(vec2(w, blocks::chip::CHIP_HEIGHT), Sense::hover());
+        }
+        return;
+    }
     for tag in &tags[..shown] {
         let (r, _) = blocks::tag_chip(ui, look, tag, None);
         house::target(ui.ctx(), &format!("kanban:chip-tag:{at}:{}", tag.name), r.rect);
@@ -78,11 +86,44 @@ struct Open {
     query: String,
     /// The lit row by its tag's id (or [`CREATE`]): rows can move while the list is open.
     lit: Option<String>,
+    /// Takes the keyboard in the next frame: just opened, a tag picked, or the list itself pressed.
+    fresh: bool,
+    /// Left once with words that name no tag: the list stayed, with "Create". The next time it closes.
+    asked: bool,
+    /// The card window waited for it once ([`TagList::keeps_card`]).
+    kept: bool,
 }
 
 impl TagList {
     pub(super) fn close(&mut self) {
         self.open = None;
+    }
+
+    /// Whether the card window waits with closing, once: the list still holds words that name no tag.
+    pub(super) fn keeps_card(&mut self) -> bool {
+        self.open.as_mut().is_some_and(|o| !o.query.trim().is_empty() && !std::mem::replace(&mut o.kept, true))
+    }
+
+    /// The list is left by a press elsewhere, the arrow or Tab. Typed words that name exactly one tag
+    /// put it on the card, as Enter does; other words stay once, with "Create" in sight.
+    fn leave(&mut self, field: &FieldView, card: &mut Card) -> Option<Act> {
+        let open = self.open.as_mut()?;
+        let typed = open.query.trim().to_lowercase();
+        let named: Vec<String> = field.tags().filter(|t| t.look.name.trim().to_lowercase() == typed).map(|t| t.id.clone()).collect();
+        if typed.is_empty() || open.asked {
+            self.open = None;
+            return None;
+        }
+        let [tag] = named.as_slice() else {
+            (open.asked, open.fresh) = (true, true);
+            return None;
+        };
+        self.open = None;
+        if field.on(card).iter().any(|t| t.id == *tag) {
+            return None;
+        }
+        tags::toggle(card, field, tag);
+        Some(Act::Picked)
     }
 
     /// For the test hook: the open field's id and the typed text.
@@ -187,8 +228,18 @@ fn field_box(ui: &mut Ui, look: &Look, board: &Board, field: &FieldView, card: &
         }
     }
     if !is_open {
-        if open_it && act.is_none() {
-            list.open = Some(Open { field: field.id.clone(), first: on.iter().map(|t| t.id.clone()).collect(), query: String::new(), lit: None });
+        // Words typed in another field's list come first (see `leave`).
+        let free = list.open.as_ref().is_none_or(|o| o.query.trim().is_empty());
+        if open_it && act.is_none() && free {
+            list.open = Some(Open {
+                field: field.id.clone(),
+                first: on.iter().map(|t| t.id.clone()).collect(),
+                query: String::new(),
+                lit: None,
+                fresh: true,
+                asked: false,
+                kept: false,
+            });
             ui.ctx().request_repaint();
         }
         return act;
@@ -247,27 +298,29 @@ fn open_list(
     (rect, edit): (Rect, Rect),
     clicked_arrow: bool,
 ) -> Option<Act> {
-    let open = list.open.as_mut()?;
     let ctx = ui.ctx().clone();
-    // Escape closes the list; the card window under it stays.
-    let leave = starbase_design::typing::consume_escape_over_text(&ctx) || ctx.input(|i| i.key_pressed(Key::Tab)) || clicked_arrow;
-    if leave {
+    // Escape closes the list; the card window under it stays. Another window over the card closes it too.
+    if blocks::is_covered(ui) || starbase_design::typing::consume_escape_over_text(&ctx) {
         list.close();
         return None;
     }
+    if clicked_arrow {
+        return list.leave(field, card);
+    }
+    let open = list.open.as_mut()?;
     let id = ui.scope_id().with("find");
     let mut child = ui.new_child(UiBuilder::new().max_rect(edit).scope_id(id.with("in")).layout(egui::Layout::left_to_right(egui::Align::Center)));
     // Read what was typed first: text and Enter can come in the same frame.
     let field_edit = house::field(&mut open.query, text::BODY).id(id).frame(egui::Frame::NONE).desired_width(edit.width()).return_key(None);
     let r = child.add(field_edit);
     house::target(&ctx, "kanban:tag-find", edit);
-    // A press somewhere else keeps the focus it just gave to another box.
-    if !r.has_focus() && !ctx.input(|i| i.pointer.primary_pressed()) {
+    if std::mem::take(&mut open.fresh) {
         r.request_focus();
     }
     let counts = tags::counts(board, &field.id);
     let (rows, keys) = rows(field, &field.on(card), &open.first, &open.query, &counts);
     if r.changed() {
+        (open.asked, open.kept) = (false, false);
         open.lit = if open.query.trim().is_empty() { None } else { keys.first().cloned() };
     }
     let was = open.lit.as_ref().and_then(|lit| keys.iter().position(|k| k == lit));
@@ -293,16 +346,22 @@ fn open_list(
         };
         if field.kind == Kind::Multi {
             open.query.clear();
-            open.lit = None;
+            (open.lit, open.fresh, open.asked) = (None, true, false);
         } else {
             list.close();
         }
         ctx.request_repaint();
         return Some(act);
     }
-    let outside = ctx.input(|i| i.pointer.primary_pressed().then(|| i.pointer.interact_pos()).flatten());
-    if outside.is_some_and(|p| !out.area.contains(p) && !rect.contains(p)) {
-        list.close();
+    let (used, at) = ctx.input(|i| (i.pointer.any_pressed() || i.pointer.any_released(), i.pointer.interact_pos()));
+    let own = at.is_some_and(|p| out.area.contains(p) || rect.contains(p));
+    // A press on the list (its bar, its last line) takes the keyboard off the box; it comes back. So does
+    // the press that found words without a tag.
+    open.fresh |= used && (own || open.asked);
+    let pressed_elsewhere = at.is_some() && !own && ctx.input(|i| i.pointer.primary_pressed());
+    if pressed_elsewhere || ctx.input(|i| i.key_pressed(Key::Tab)) {
+        ctx.request_repaint();
+        return list.leave(field, card);
     }
     None
 }

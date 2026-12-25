@@ -212,9 +212,35 @@ def main():
             click(b, "kanban:expand:0:0"); at(b, "kanban:field:Place:Drive"); need(not there(b, "kanban:add-field"), "there is '+ Add field'")
             open_list(b, "kanban:field:Place"); open_list(b, "kanban:field:Stage"); click(b, "kanban:field:Place:Drive"); need(not kb(b)["tagList"], "a list opened"); time.sleep(1); need(read(api)[1] == before, "something was saved")
 
+        def signed_out():
+            """The sign-in ends with the list open: what is typed then is for the sign-in box, and makes no tag."""
+            api = new([PLACE], people=())[0]; own = ctx("ada", "adapassword"); p = own.new_page(); pages.append(p)
+            s.goto(f"/?test=&board={api.rsplit('/', 1)[1]}", page=p); need(wait(lambda: there(p, "kanban:card:0:1"), 40), "the board did not open")
+            box = lambda: p.evaluate("(() => { const e = document.getElementById('ss_signin_back'); return !!e && getComputedStyle(e).display !== 'none'; })()")
+            click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place")
+            if not own.request.post(s.base + "/api/logout", headers=J, data="{}").ok or own.request.get(api).status != 401: invalid("still signed in")
+            p.keyboard.type("Drive"); p.keyboard.press("Enter"); time.sleep(0.3); need(kb(p)["tagList"], "the list closed before the box came")
+            if not wait(box, 100): invalid("no sign-in box came")
+            time.sleep(1.5); p.keyboard.type("somebody", delay=60); p.keyboard.press("Enter"); time.sleep(0.5)
+            got = p.evaluate("document.getElementById('ss_username').value"); need(got == "somebody", f"the box got {got!r}, the list has {kb(p)['tagList']}")
+            need(not kb(p)["tagList"], "the list is still open under the box")
+            p.fill("#ss_username", "ada"); p.fill("#ss_password", "adapassword"); p.click("#ss_signin_go"); need(wait(lambda: not box(), 40), "the box stays")
+            soon(lambda: names(api, "Place"), ["Drive"], "picked before the box"); need(tags(api, "Place") == ["Drive", "Docs", "Sheets"], str(tags(api, "Place")))
+            click(p, "kanban:card-done"); saved(p); p.close(); pages.remove(p); own.close()
+
+        def typed_and_done():
+            api, p = new([PLACE]); click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place"); p.keyboard.type("docs"); click(p, "kanban:card-done"); saved(p)
+            need(not kb(p)["cardDialog"] and names(api, "Place") == ["Docs"], f"a whole name counts: {names(api, 'Place')}")
+            click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place"); p.keyboard.type("Gar"); click(p, "kanban:card-done")
+            need(kb(p)["cardDialog"] and there(p, "kanban:tag-list:create"), "the card closed over words that name no tag")
+            p.keyboard.type("age"); p.keyboard.press("Enter"); soon(lambda: names(api, "Place"), ["Docs", "Garage"], "made after all")
+            p.keyboard.type("Zzz"); click(p, "kanban:card-done"); click(p, "kanban:card-done"); saved(p)
+            need(not kb(p)["cardDialog"] and "Zzz" not in tags(api, "Place"), "the second Done closes")
+
         ran = 0
         for name, case in [("a board without fields", without), ("set up by ada, used by bob", set_up), ("tags on a card", on_a_card), ("rows move under the list", rows_move),
-                           ("both make a tag", both_make), ("a name half typed", half_typed), ("delete, restore, drag", delete), ("a long list", long_list), ("may only look", only_look)]:
+                           ("both make a tag", both_make), ("a name half typed", half_typed), ("delete, restore, drag", delete), ("a long list", long_list), ("may only look", only_look),
+                           ("typed and Done", typed_and_done), ("signed out with the list open", signed_out)]:
             if only and not any(o in name for o in only): continue
             ran += 1; why = ""
             try: case()

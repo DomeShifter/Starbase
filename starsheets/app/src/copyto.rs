@@ -175,7 +175,7 @@ impl CopyTo {
                         .desired_width(f32::INFINITY)
                         .min_size(vec2(0.0, house::FIELD_HEIGHT)),
                 );
-                if !r.has_focus() && self.search.is_empty() && !self.busy {
+                if !r.has_focus() && self.search.is_empty() && !self.busy && !starbase_design::ui::is_covered(ui) {
                     r.request_focus();
                 }
                 ui.add_space(house::S);

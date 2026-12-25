@@ -682,7 +682,7 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(field));
         let f = text_field(&mut c, look, "history-name", name, "Name this version");
         out.target("history:name-field", f.rect);
-        if !f.has_focus() && !f.lost_focus() {
+        if !f.has_focus() && !f.lost_focus() && !super::is_covered(ui) {
             f.request_focus();
         }
         let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));

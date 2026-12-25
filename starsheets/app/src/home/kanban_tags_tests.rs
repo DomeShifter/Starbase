@@ -405,3 +405,125 @@ fn the_front_of_a_card_shows_two_lines_of_tags() {
     assert!(more.top() > first.top() && more.top() < first.bottom() + 10.0, "+N ends the second line: {first} {more}");
     assert!(seen(&all, "kanban:chip-tag:0:0:a long tag 11").is_none());
 }
+
+/// Another window over an open list (or a form of the web page over everything): the list closes and
+/// the keys go to what lies on top.
+#[test]
+fn another_window_over_the_list_keeps_the_keys() {
+    struct Covered {
+        s: State,
+        modal: bool,
+        page: bool,
+        asked: bool,
+        typed: String,
+    }
+    for page in [false, true] {
+        let s = State { board: sample(), list: TagList::default(), writable: true, acts: Vec::new() };
+        let state = Covered { s, modal: false, page: false, asked: false, typed: String::new() };
+        let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).build_ui_state(
+            |ui, x: &mut Covered| {
+                let ctx = ui.ctx().clone();
+                starbase_design::ui::cover_page(&ctx, x.page);
+                egui::Modal::new(egui::Id::unique("card")).show(&ctx, |ui| {
+                    ui.set_width(280.0);
+                    let mut card = x.s.board.columns[0].cards[0].clone();
+                    x.s.acts.extend(boxes(ui, theme::look(), &x.s.board, &mut card, true, &mut x.s.list));
+                });
+                if x.modal {
+                    house::dialog(&ctx, "on_top", 380.0, "On top", None, |ui| {
+                        let r = house::text_box(ui, "word", &mut x.typed, "");
+                        if !std::mem::replace(&mut x.asked, true) {
+                            r.request_focus();
+                        }
+                    });
+                }
+            },
+            state,
+        );
+        h.run_steps(4);
+        click(&mut h, "kanban:field:Place");
+        keys(&mut h, "Gar", None);
+        assert_eq!(h.state().s.list.state(), Some(("place", "Gar")), "typing works before");
+        (h.state_mut().modal, h.state_mut().page) = (!page, page);
+        h.run_steps(4);
+        keys(&mut h, "one", None);
+        keys(&mut h, "two", Some(Key::Enter));
+        let x = h.state();
+        assert!(x.s.list.state().is_none() && x.s.acts.is_empty(), "page {page}: {:?} {:?}", x.s.list.state(), x.s.acts);
+        assert_eq!(x.typed, if page { "" } else { "onetwo" });
+    }
+}
+
+/// The list keeps the keyboard while it is used, not by asking for it all the time.
+#[test]
+fn the_list_can_be_typed_in_after_a_pick_and_a_press_on_it() {
+    let mut h = window(sample(), true);
+    click(&mut h, "kanban:field:Place");
+    click(&mut h, "kanban:tag-list:tag:Docs");
+    keys(&mut h, "Sh", None);
+    assert_eq!(h.state().list.state(), Some(("place", "Sh")), "after a pick");
+    let list = spot(&h, "kanban:tag-list");
+    let edge = egui::pos2(list.left() + 4.0, list.top() + 1.0);
+    mouse(&mut h, edge, Some(true));
+    mouse(&mut h, edge, Some(false));
+    h.run_steps(3);
+    keys(&mut h, "e", None);
+    assert_eq!(h.state().list.state(), Some(("place", "She")), "after a press on its edge");
+}
+
+/// Leaving with a tag typed: its whole name counts as picked; other words wait once.
+#[test]
+fn a_typed_tag_is_not_dropped_when_the_list_is_left() {
+    let outside = |h: &mut Harness<'_, State>| {
+        for down in [true, false] {
+            mouse(h, egui::pos2(390.0, 690.0), Some(down));
+        }
+        h.run_steps(3);
+    };
+    let mut h = window(sample(), true);
+    for (typed, want) in [("docs ", json!(["old", "p1", "p2"])), ("DOCS", json!(["old", "p1", "p2"]))] {
+        click(&mut h, "kanban:field:Place");
+        keys(&mut h, typed, None);
+        outside(&mut h);
+        assert_eq!((on(&h)["place"].clone(), h.state().list.state()), (want, None), "{typed}: there, and not taken off again");
+    }
+    click(&mut h, "kanban:field:Place");
+    keys(&mut h, "Do", None);
+    outside(&mut h);
+    assert_eq!(h.state().list.state(), Some(("place", "Do")));
+    assert!(seen(&h, "kanban:tag-list:create").is_some(), "it can be made now");
+    assert!(h.state_mut().list.keeps_card() && !h.state_mut().list.keeps_card(), "the card window waits once");
+    keys(&mut h, "g", None);
+    assert_eq!(h.state().list.state(), Some(("place", "Dog")), "typing goes on");
+    outside(&mut h);
+    outside(&mut h);
+    assert!(h.state().list.state().is_none(), "the second time it closes");
+    assert_eq!(on(&h)["place"], json!(["old", "p1", "p2"]));
+}
+
+/// A card scrolled out of sight has the same height as one in sight, and its tags aren't drawn.
+#[test]
+fn a_card_out_of_sight_keeps_its_height() {
+    let tags: Vec<Tag> = (0..12).map(|i| Tag { name: format!("a long tag {i}"), ..Tag::default() }).collect();
+    let mut h = Harness::builder().with_size(vec2(300.0, 200.0)).build_ui_state(
+        |ui, tops: &mut Vec<f32>| {
+            tops.clear();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for i in 0..12 {
+                    let r = ui.horizontal_wrapped(|ui| {
+                        let few = if i % 2 == 0 { &tags[..] } else { &tags[..3] };
+                        front(ui, theme::look(), few, &format!("0:{i}"));
+                    });
+                    tops.push(r.response.rect.height());
+                }
+            });
+        },
+        Vec::new(),
+    );
+    h.run_steps(3);
+    assert!(seen(&h, "kanban:chip-tag:0:0:a long tag 0").is_some() && seen(&h, "kanban:chip-tag:0:11:a long tag 0").is_none());
+    let heights = h.state().clone();
+    for i in 2..12 {
+        assert_eq!(heights[i], heights[i % 2], "card {i}: {heights:?}");
+    }
+}

@@ -30,6 +30,8 @@ const LOOK_W: f32 = 264.0;
 /// A name being typed.
 struct Draft {
     what: Name,
+    /// The name when the box opened: typed text that is still the same renames nothing.
+    was: String,
     text: String,
     /// Just opened: takes the keys.
     fresh: bool,
@@ -55,8 +57,10 @@ pub(super) struct FieldsWindow {
     draft: Option<Draft>,
     new: Option<NewField>,
     deleted: bool,
-    /// Waiting for "Delete?".
+    /// To be deleted; `asks` once the question is there, which then waits for its answer whatever
+    /// happens to the cards.
     ask: Option<At>,
+    asks: bool,
     /// Held by its dots.
     held: Option<At>,
     /// Why something wasn't done.
@@ -125,9 +129,15 @@ impl FieldsWindow {
             Name::NewTag(field) => there(&At::field(field)),
         };
         if self.draft.as_ref().is_some_and(|d| !known(&d.what)) {
-            self.draft = None;
+            if let Some(draft) = self.draft.take().filter(|d| d.text.trim() != d.was) {
+                self.said = match draft.what {
+                    Name::Of(_) => format!("Someone else deleted \u{201c}{}\u{201d}. The name you typed is not saved.", draft.was),
+                    Name::NewTag(_) => "Someone else deleted this field. The tag you typed is not saved.".into(),
+                };
+            }
         }
         self.ask = self.ask.take().filter(there);
+        self.asks &= self.ask.is_some();
         self.held = self.held.take().filter(there);
         self.deleted &= !tags::gone(board).is_empty();
     }
@@ -148,7 +158,8 @@ impl FieldsWindow {
         let Some(draft) = self.draft.take() else { return true };
         self.said.clear();
         // Nothing typed: no new tag, and the old name stays.
-        if draft.text.trim().is_empty() {
+        // The same for a name nobody changed: somebody else may have renamed it meanwhile.
+        if draft.text.trim().is_empty() || draft.text.trim() == draft.was.trim() {
             return true;
         }
         let done = match &draft.what {
@@ -174,8 +185,11 @@ impl FieldsWindow {
         let id = ui.scope_id().with("name");
         let r = blocks::line_field_at(ui, theme::look(), rect, &mut draft.text, id, text::BODY, hint);
         house::target(ui.ctx(), target, rect);
-        if std::mem::take(&mut draft.fresh) {
-            r.request_focus();
+        if draft.fresh {
+            if !blocks::is_covered(ui) {
+                draft.fresh = false;
+                r.request_focus();
+            }
             return;
         }
         if !r.lost_focus() {
@@ -193,7 +207,7 @@ impl FieldsWindow {
                 draft.fresh = true;
             }
         } else if enter && let Some(field) = new_tag {
-            self.draft = Some(Draft { what: Name::NewTag(field), text: String::new(), fresh: true });
+            self.draft = Some(Draft { what: Name::NewTag(field), was: String::new(), text: String::new(), fresh: true });
         }
     }
 
@@ -306,7 +320,7 @@ impl FieldsWindow {
                 if r.gained_focus() || r.changed() {
                     let taken = self.finish_name(board, &mut out.changed);
                     if taken {
-                        self.draft = Some(Draft { what: own, text, fresh: false });
+                        self.draft = Some(Draft { what: own, was: text.clone(), text, fresh: false });
                     }
                 }
             }
@@ -365,7 +379,7 @@ impl FieldsWindow {
             let add = ui.add(blocks::text_button(look, "+ Add tag"));
             house::target(ui.ctx(), "kanban:add-tag", add.rect);
             if add.clicked() && self.finish_name(board, &mut out.changed) {
-                self.draft = Some(Draft { what: new, text: String::new(), fresh: true });
+                self.draft = Some(Draft { what: new, was: String::new(), text: String::new(), fresh: true });
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let delete = ui.add(blocks::danger_text_button(look, "Delete field"));
@@ -417,7 +431,7 @@ impl FieldsWindow {
             words(ui, pos2(left, rect.center().y), name, name_rect.width(), look.text);
             house::target(ui.ctx(), &format!("kanban:tag-row:{name}"), name_rect);
             if r.clicked() && self.finish_name(board, &mut out.changed) {
-                self.draft = Some(Draft { what: Name::Of(at.clone()), text: name.clone(), fresh: true });
+                self.draft = Some(Draft { what: Name::Of(at.clone()), was: name.clone(), text: name.clone(), fresh: true });
             }
         }
         let id = ui.scope_id().with("end");
@@ -480,7 +494,7 @@ impl FieldsWindow {
             match tags::add_field(board, &name, kind) {
                 Ok(id) => {
                     out.changed = true;
-                    let draft = Draft { what: Name::NewTag(id.clone()), text: String::new(), fresh: true };
+                    let draft = Draft { what: Name::NewTag(id.clone()), was: String::new(), text: String::new(), fresh: true };
                     *self = Self { open: Some(id), draft: Some(draft), ..Self::default() };
                 }
                 Err(why) => {
@@ -543,20 +557,24 @@ impl FieldsWindow {
             None => ("field", field.map(|f| f.name.clone())),
             Some(tag) => ("tag", field.and_then(|f| f.tags().find(|t| t.id == *tag)).map(|t| t.look.name.clone())),
         };
-        let answer = if n == 0 {
+        let answer = if n == 0 && !self.asks {
             blocks::Confirm::Yes
         } else {
             let title = format!("Delete the {what} \u{201c}{}\u{201d}?", name.unwrap_or_default());
             let verb = if n == 1 { "uses" } else { "use" };
-            let line = format!("{} {verb} it, and will no longer show it. You can bring it back under Fields > Deleted.", tags::cards_words(n));
+            let line = match n {
+                0 => "No card uses it any more. You can bring it back under Fields > Deleted.".to_string(),
+                _ => format!("{} {verb} it, and will no longer show it. You can bring it back under Fields > Deleted.", tags::cards_words(n)),
+            };
+            self.asks = true;
             house::confirm(ctx, "kanban_field_delete", &title, &line, "Delete")
         };
         match answer {
             blocks::Confirm::Yes => {
                 out.changed |= tags::delete(board, &at, now);
-                self.ask = None;
+                (self.ask, self.asks) = (None, false);
             }
-            blocks::Confirm::Cancel => self.ask = None,
+            blocks::Confirm::Cancel => (self.ask, self.asks) = (None, false),
             blocks::Confirm::Open => {}
         }
     }

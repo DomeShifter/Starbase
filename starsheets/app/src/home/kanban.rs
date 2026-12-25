@@ -440,6 +440,8 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
                 let add = ui.add(house::quiet("+ Add field"));
                 f.add_field = target(ui, "kanban:add-field", add);
             }
+        } else {
+            f.list.close();
         }
         let done = f.card.checklist.iter().filter(|(d, _)| *d).count();
         ui.horizontal(|ui| {
@@ -1422,7 +1424,7 @@ impl Kanban {
                 Err(why) => say(&mut self.notice, why),
             }
         }
-        if add_field {
+        if add_field && !self.tag_list.keeps_card() {
             self.fields_window = Some(FieldsWindow::new_field());
         }
         if reload {
@@ -1509,7 +1511,7 @@ impl Kanban {
         if done && self.save_state().done_keeps_open() {
             // It cannot be saved right now: the card stays open, nothing is dropped.
             self.ask_unsaved = true;
-        } else if done || out.dismiss || close {
+        } else if (done || out.dismiss || close) && !self.tag_list.keeps_card() {
             self.close_card(now);
         }
     }
