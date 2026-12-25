@@ -257,7 +257,7 @@ fn a_box_round_all_the_words_inside_a_border_is_named_in_the_note() {
 #[test]
 fn a_side_keeps_every_box_round_words_and_counts_them() {
     let mut h = typed("One\nTwo\nThree\nFour\nFive");
-    for (i, n) in (0u64..).zip([3u64, 3, 5, 4, 4]).into_iter().enumerate() {
+    for (i, n) in (0..).zip([3, 3, 5, 4, 4]) {
         select(&mut h, (i, 0), (i, n));
         run(&mut h, "format.border", json!({}));
     }
@@ -277,6 +277,27 @@ fn a_side_keeps_every_box_round_words_and_counts_them() {
         let doc = &h.state().app.session.doc;
         assert!(doc.para(StoryRef::Body, &Path::top(i)).unwrap().run_ranges().all(|(_, c)| c.border.is_some()));
     }
+}
+
+/// The paragraph's only side goes: the box round its words is what is left, and the note says so.
+#[test]
+fn the_note_stands_when_the_last_side_goes() {
+    let mut h = typed("Take this home");
+    select(&mut h, (0, 0), (0, 14));
+    run(&mut h, "format.border", json!({}));
+    run(&mut h, crate::borders::APPLY, json!({ "patch": { "sides": [true, null, null, null] } }));
+    let words = |h: &Harness<'static, Win>| {
+        h.state().app.session.doc.para(StoryRef::Body, &Path::top(0)).unwrap().run_ranges().all(|(_, c)| c.border.is_some())
+    };
+    assert!(borders(&h, 0).is_some_and(|b| b.top.is_some() && b.left.is_none()) && words(&h));
+    open(&mut h);
+    click_target(&mut h, "borders:top");
+    assert_eq!(shown(&mut h)["note"], "The box around “Take this home” stays.");
+    click_target(&mut h, "borders:note:action");
+    assert_eq!(shown(&mut h)["note"], "The box around “Take this home” will be removed.");
+    click_target(&mut h, "borders:note:action");
+    click_target(&mut h, "borders:save");
+    assert!(borders(&h, 0).is_none() && words(&h));
 }
 
 #[test]
