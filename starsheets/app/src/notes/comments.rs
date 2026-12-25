@@ -281,7 +281,8 @@ impl Comments {
         // A press outside the card drops an empty draft; one with text in it stays, as in Sheets. A press
         // on a message that came by itself does neither this nor the next.
         let on_bar = starbase_design::ui::message_bar::on_notice_bar(ui.ctx());
-        let pressed_away = !on_bar && menu.is_none() && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p)));
+        let pressed_away =
+            !on_bar && menu.is_none() && ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p)));
         if pressed_away && self.shown().is_some_and(|i| self.drafts[i].text.trim().is_empty()) {
             cancel = true;
         }

@@ -148,12 +148,9 @@ fn note_and_comment_the_commands_say_what_was_there() {
 /// The server writes the date otherwise after it read the file again: still the same thread.
 #[test]
 fn note_and_comment_the_same_moment_written_otherwise() {
-    for (date, same) in [
-        ("2026-12-20T09:12:00.00", true),
-        ("2026-12-20T10:12:00+01:00", true),
-        ("2026-12-20T09:12:00.37", false),
-        ("2026-12-20T09:12:01Z", false),
-    ] {
+    for (date, same) in
+        [("2026-12-20T09:12:00.00", true), ("2026-12-20T10:12:00+01:00", true), ("2026-12-20T09:12:00.37", false), ("2026-12-20T09:12:01Z", false)]
+    {
         let mut h = reply();
         let c = |h: &mut H| {
             let d = h.state_mut().app.session.active_mut().unwrap();
