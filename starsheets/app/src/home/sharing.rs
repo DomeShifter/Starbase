@@ -95,9 +95,11 @@ impl MyShare {
     }
 
     /// What "Stop sharing" sends to the item's sharing address: everyone off, both links off.
+    /// `everyone` also takes off somebody added since this list was read (card 471); the names go
+    /// along for the item's Activity.
     pub fn stop_body(&self) -> Json {
         let people: serde_json::Map<String, Json> = self.people.iter().map(|(u, _)| (u.clone(), Json::from("remove"))).collect();
-        serde_json::json!({ "people": people, "link": "none", "public": { "on": false } })
+        serde_json::json!({ "people": people, "everyone": "remove", "link": "none", "public": { "on": false } })
     }
 }
 
@@ -401,6 +403,9 @@ mod tests {
             public: true,
             ..Default::default()
         };
-        assert_eq!(s.stop_body(), json!({ "people": { "bob": "remove", "ann": "remove" }, "link": "none", "public": { "on": false } }));
+        assert_eq!(
+            s.stop_body(),
+            json!({ "people": { "bob": "remove", "ann": "remove" }, "everyone": "remove", "link": "none", "public": { "on": false } })
+        );
     }
 }

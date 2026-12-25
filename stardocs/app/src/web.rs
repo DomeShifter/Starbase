@@ -472,6 +472,7 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
         self.app.ui(ui);
+        crate::shell::own_about(&mut self.app, ui.ctx());
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
         }

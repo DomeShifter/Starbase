@@ -286,3 +286,31 @@ async fn folders_inside_a_linked_server_folder_keep_working() {
         assert_eq!(r.status, 200, "{method} {url}: {}", r.json);
     }
 }
+
+/// Card 471: who has a folder is asked and changed with its id too. Another folder with the chosen
+/// one's name keeps its people, and the page is not shown them as the chosen folder's.
+#[tokio::test]
+async fn sharing_refuses_another_folder_with_the_chosen_ones_name() {
+    let w = World::new().await;
+    let (path, chosen) = w.listed(&w.ann, "/Trip").await;
+    w.another_takes_the_name().await;
+    let url = format!("/api/folders/sharing?path={}", enc(&path));
+    let r = w.ask(&w.ann, "POST", &url, json!({"people": {"bob": "view"}, "link": "view"})).await;
+    assert_eq!(r.status, 200, "an older tab sends no id: {}", r.json);
+    let stop = json!({"people": {}, "everyone": "remove", "link": "none", "public": {"on": false}});
+    for (method, body) in [("POST", &stop), ("GET", &Value::Null)] {
+        let r = w.ask(&w.ann, method, &format!("{url}&id={chosen}"), body.clone()).await;
+        assert_eq!(r.status, 409, "{method}: {}", r.json);
+        assert!(r.json["error"].as_str().unwrap_or("").contains("\u{201c}Trip\u{201d}"), "{method} names the folder: {}", r.json);
+    }
+    let (_, id) = w.listed(&w.ann, "/Trip").await;
+    let right = format!("{url}&id={id}");
+    let r = w.ask(&w.ann, "GET", &right, json!(null)).await;
+    assert_eq!((r.status, &r.json["link"]), (200, &json!("view")), "nothing changed: {}", r.json);
+    // Control: with its own id it stops.
+    assert_eq!(w.ask(&w.ann, "POST", &right, stop).await.status, 200);
+    assert_eq!(w.ask(&w.ann, "GET", &right, json!(null)).await.json["link"], "none");
+    // Someone who can't see the folder is told nothing by the id.
+    let r = w.ask(&w.bob, "GET", &format!("/api/folders/sharing?path=ann%2FNowhere&id={chosen}"), json!(null)).await;
+    assert_eq!(r.status, 404, "{}", r.json);
+}

@@ -108,6 +108,22 @@ async fn a_removed_member_is_closed_at_once() {
     assert!(ended(&mut b), "the connection is ended");
 }
 
+// (3b) An account is removed, but something of theirs can't be put away (here: the file of their
+// own albums): the answer says so, and what they have open is closed at once all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_account_is_closed_at_once_also_when_not_all_is_put_away() {
+    let (app, ip, _, _, file) = team().await;
+    let boss = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await);
+    let hex: String = "bob".bytes().map(|b| format!("{b:02x}")).collect();
+    std::fs::create_dir_all(app.store.meta().join(format!("albums-{hex}.json/x"))).unwrap();
+    let mut b = open(&app, "bob", &file, "b1");
+    let r = send(&app, &ip, "DELETE", "/api/users?username=bob", &boss, &[], vec![]).await;
+    assert!(r.status == 400 && r.json["error"].as_str().unwrap().contains("may not all be put away"), "control: {}", r.json);
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }), "told before the edit is taken");
+    assert!(ended(&mut b), "the connection is ended");
+}
+
 // (4) A member who leaves through the leave route is closed too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_who_leaves_is_closed() {

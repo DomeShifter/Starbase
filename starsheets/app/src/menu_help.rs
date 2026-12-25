@@ -180,6 +180,7 @@ const SENTENCES: &[(&str, &str)] = &[
     ("Tools › Suggestion controls › Turn off Smart Fill suggestions", "Turns the grey suggestions for filling a column off, or back on."),
     ("Help › Function list", "Opens a box to search the functions, read what each one does and start a formula."),
     ("Help › Keyboard shortcuts", "Lists the keyboard shortcuts, with a box to search them."),
+    ("Help › About Starbase", "Shows the version of Starbase, its page on GitHub and the open-source licences."),
 ];
 
 /// Menu rows with no sentence, because they do nothing useful in the browser and a true sentence

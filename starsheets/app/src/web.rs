@@ -452,6 +452,7 @@ impl eframe::App for WebShell {
             crate::pasteprompt::ui(&ctx);
             self.share.ui(&ctx);
             self.account.ui(&ctx);
+            crate::shell::about_ui(&ctx);
             crate::house::style_tooltips(&ctx);
             hand_out_copy(&ctx, false);
             return;
@@ -503,6 +504,7 @@ impl eframe::App for WebShell {
         // a dialog is showing (input.rs has the rules).
         self.input.before_grid(&ctx, focus_at_start);
         self.app.ui(ui);
+        crate::shell::own_about(&mut self.app, &ctx);
         self.messages.wake(&self.app, &ctx);
         self.input.after_grid(&ctx);
         browser_double_click(&mut self.app, &ctx);

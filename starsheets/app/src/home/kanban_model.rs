@@ -44,6 +44,10 @@ pub(super) struct Board {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Column {
+    /// How the column is known, whatever its name and place (card 536); 0 on boards saved before it,
+    /// until [`Board::from_file`] works it out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) uid: u64,
     pub(super) name: String,
     pub(super) limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +81,9 @@ pub(super) struct Card {
     pub(super) deleted_by_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) from: Option<String>,
+    /// The id of that column (card 536): its name may be another by now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) from_column: Option<u64>,
     /// Fields a newer version wrote that this one doesn't know: kept on save (card 148 step 2e).
     #[serde(flatten)]
     pub(super) extra: serde_json::Map<String, serde_json::Value>,
@@ -136,6 +143,27 @@ pub(super) fn target(ui: &Ui, label: &str, response: egui::Response) -> bool {
 pub(super) type CardPosition = (usize, usize);
 
 impl Board {
+    /// A board as the page uses it: every card numbered, every column with its id.
+    pub(super) fn from_file(bytes: &[u8]) -> Result<Self, String> {
+        let mut board: Self = serde_json::from_slice(bytes).map_err(|_| "This file is not a valid Kanban board.")?;
+        board.normalize_numbering();
+        board.give_column_ids();
+        Ok(board)
+    }
+
+    pub(super) fn give_column_ids(&mut self) {
+        let known: Vec<(u64, &str)> = self.columns.iter().map(|c| (c.uid, c.name.as_str())).collect();
+        let ids = starsheets_sync::boardcolumns::ids(&known, &[]);
+        for (column, id) in self.columns.iter_mut().zip(ids) {
+            column.uid = id;
+        }
+    }
+
+    /// Where the column with this id is.
+    pub(super) fn column(&self, uid: u64) -> Option<usize> {
+        self.columns.iter().position(|c| uid != 0 && c.uid == uid)
+    }
+
     pub(super) fn number_cards(&mut self) {
         let cards = self.columns.iter_mut().flat_map(|column| &mut column.cards).chain(&mut self.archive);
         for card in cards {

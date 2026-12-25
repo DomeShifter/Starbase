@@ -244,7 +244,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     assert_eq!(post(&app, &format!("/api/photos/albums/{hid}/delete"), "ann", json!({})).await.status, 200);
 
     // Account removal: off every member list. The owner deleting the album keeps the files.
-    crate::photos::shared_albums::forget_person(&app.store, "bob");
+    crate::photos::shared_albums::forget_person(&app.store, "bob").unwrap();
     assert_eq!(get(&app, &url, Some("bob"), &[]).await.status, 404);
     assert_eq!(post(&app, &format!("{url}/delete"), "ann", json!({})).await.json["deleted"], true);
     assert!(app.store.full("ann/Trip/a.jpg").is_file());

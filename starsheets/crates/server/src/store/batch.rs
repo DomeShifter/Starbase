@@ -194,6 +194,15 @@ impl Store {
         Ok(())
     }
 
+    /// `who`'s account was removed: their finished jobs go; one still running keeps its record.
+    pub(crate) fn forget_batches(&self, who: &str) -> io::Result<()> {
+        let path = self.batches_path();
+        let mut all = self.try_load_json(&path)?;
+        let before = all.len();
+        all.retain(|_, r| s(r, "who") != who || s(r, "state") == "running");
+        if all.len() == before { Ok(()) } else { self.save_json_unrelated(&path, &Value::Object(all)) }
+    }
+
     /// Records a new Bin job for `ids` (under the store lock); `refused` = {id: why} for the ids
     /// main.rs found the person may not change. Returns the job id; [`Self::spawn_batch`] runs it.
     pub(crate) fn create_batch(&self, who: &str, ids: &[String], refused: &Map<String, Value>) -> io::Result<String> {

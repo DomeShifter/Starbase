@@ -479,6 +479,7 @@ impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shell.ui(&mut self.app, ui, Some(&self.link));
         self.app.ui(ui);
+        self.shell.own_windows(&mut self.app, ui.ctx());
         crate::pasteprompt::ui(ui.ctx());
         let pal = self.shell.palette();
         let app = &mut self.app;
