@@ -329,7 +329,7 @@ impl eframe::App for WebShell {
             crate::importbar::note(&mut self.app, file);
         }
         // Live editing: send this tab's changes, apply everyone else's (live.rs).
-        self.live.logic(&mut self.app, ctx, &self.files);
+        self.live.logic(&mut self.app, &mut self.notes, ctx, &self.files);
         self.share.logic(&self.app, ctx, &self.files);
         self.copyto.logic(&self.app, ctx, &self.files);
         take_menu_paste(&mut self.app);

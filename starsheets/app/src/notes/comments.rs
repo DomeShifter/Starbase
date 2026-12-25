@@ -8,6 +8,7 @@
 use egui::{Align2, Rect, Ui, vec2};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::Comment;
+use gridcraft_engine::model::threads::threads_mark;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 use starbase_design::Role;
@@ -37,22 +38,6 @@ enum Writing {
     Reply,
 }
 
-/// Which thread: who began it and when. Another one can come to lie on its cell.
-type Thread = (String, String);
-
-fn thread_of(c: &Comment) -> Thread {
-    (c.author.clone(), c.dates.first().map(|d| moment(d)).unwrap_or_default())
-}
-
-/// The moment `date` names, the same however it is written: the file gets `…:05.00` in UTC for
-/// what was `…:05Z` here (hundredths, as Excel keeps them). Not a date: as it stands.
-fn moment(date: &str) -> String {
-    let Some(secs) = version_client::iso_secs(date) else { return date.into() };
-    let part = date.split_once('.').map_or("", |(_, f)| f).as_bytes();
-    let digit = |i: usize| part.get(i).filter(|b: &&u8| b.is_ascii_digit()).map_or('0', |b| char::from(*b));
-    format!("{secs}.{}{}", digit(0), digit(1))
-}
-
 /// A box being written in.
 struct Draft {
     at: At,
@@ -60,8 +45,11 @@ struct Draft {
     text: String,
     /// The text the box opened with (⋮ › Edit).
     was: String,
-    /// The thread it answers or changes; None: a new comment.
-    of: Option<Thread>,
+    /// The thread it answers or changes (`Comment::id`); None: a new comment. The thread's place,
+    /// words, name and date say nothing: another one can have the same.
+    of: Option<String>,
+    /// The cell it was opened on: its widgets keep their ids (and the caret) when rows move it.
+    first: CellRef,
     /// Where its sheet is: the box shows only on that sheet.
     now: Where,
 }
@@ -85,6 +73,9 @@ pub struct Comments {
     /// The selected cell whose card was closed (Esc, or a click elsewhere): it stays closed
     /// until another cell is selected, as in Sheets.
     dismissed: Option<(u64, CellRef)>,
+    /// The thread the open ⋮ menu is about, as it was when the menu opened: its id and what stood
+    /// in it. Delete is about that, not about a reply that came under the menu.
+    menu: Option<(String, String)>,
 }
 
 /// Whether `c` is a comment (GridCraft keeps notes and comments in one map).
@@ -126,7 +117,7 @@ impl Comments {
     pub fn start(&mut self, app: &SheetApp) {
         let Some(d) = app.session.active() else { return };
         let at = d.selection.active;
-        let of = d.wb.active().and_then(|sh| sh.comments.get(&at)).filter(|c| is_comment(c)).map(thread_of);
+        let of = d.wb.active().and_then(|sh| sh.comments.get(&at)).filter(|c| is_comment(c)).map(|c| c.id.clone());
         let what = if of.is_some() { Writing::Reply } else { Writing::New };
         // Someone who can only view has no box to write in (comment_rule).
         if !may_write(role(app), what) {
@@ -137,12 +128,13 @@ impl Comments {
     }
 
     /// Opens a box, or the one already open there for the same thing with what was typed in it.
-    fn open(&mut self, at: At, what: Writing, text: String, of: Option<Thread>) {
+    fn open(&mut self, at: At, what: Writing, text: String, of: Option<String>) {
         self.drafts.retain(Draft::typed);
+        let first = at.cell;
         let same = |d: &Draft| d.now == Where::InFront && d.at.cell == at.cell && d.what == what;
         let d = match self.drafts.iter().position(same) {
             Some(i) => self.drafts.remove(i),
-            None => Draft { at, what, was: text.clone(), text, of, now: Where::InFront },
+            None => Draft { at, what, was: text.clone(), text, of, first, now: Where::InFront },
         };
         self.drafts.push(d);
         self.focus = true;
@@ -159,6 +151,13 @@ impl Comments {
         self.drafts.iter().any(Draft::typed)
     }
 
+    /// Where the boxes are.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn places(&mut self) -> impl Iterator<Item = &mut At> {
+        // A box of a thread finds it by its id, wherever it went.
+        self.drafts.iter_mut().filter(|d| d.of.is_none()).map(|d| &mut d.at)
+    }
+
     /// Finds each draft's own sheet and comment. One whose place is gone is shown in a box and
     /// dropped; one with nothing typed in it goes when its sheet does.
     fn settle(&mut self, app: &mut SheetApp, ctx: &egui::Context, moving: bool) {
@@ -171,15 +170,19 @@ impl Comments {
             if d.now != Where::InFront {
                 continue;
             }
-            let thread = d.at.sheet.of(app).and_then(|sh| sh.comments.get(&d.at.cell)).filter(|c| is_comment(c));
-            let of = thread.map(thread_of);
-            if d.what == Writing::New {
+            let Some(sh) = d.at.sheet.of(app) else { continue };
+            let Some(of) = &d.of else {
                 // Somebody commented there meanwhile: a new comment would be written over theirs.
-                if of.is_some() {
-                    (d.what, d.of) = (Writing::Reply, of);
+                if let Some(c) = sh.comments.get(&d.at.cell).filter(|c| is_comment(c)) {
+                    (d.what, d.of) = (Writing::Reply, Some(c.id.clone()));
                 }
-            } else if of != d.of || (d.what == Writing::Edit && thread.is_some_and(|c| c.text != d.was)) {
-                d.now = Where::CommentGone;
+                continue;
+            };
+            // Its thread, also where rows, a sort or a cut took it.
+            let its = |(_, c): &(&CellRef, &Comment)| is_comment(c) && c.id == *of;
+            match sh.comments.get_key_value(&d.at.cell).filter(its).or_else(|| sh.comments.iter().find(its)) {
+                Some((cell, c)) if d.what != Writing::Edit || c.text == d.was => d.at.cell = *cell,
+                _ => d.now = Where::CommentGone,
             }
         }
         self.drafts.retain(|d| d.now == Where::InFront || d.typed());
@@ -212,6 +215,12 @@ impl Comments {
         // The card's ⋮ menu is wider than what is left of the card. While it is open the card stays, and
         // a press or Escape is the menu's.
         let menu = self.last.filter(|(c, _)| has(c) && egui::Popup::is_any_open(ui.ctx())).map(|l| l.0);
+        let looked_at = menu.and_then(|c| sh.comments.get(&c));
+        match (looked_at, &self.menu) {
+            (None, _) => self.menu = None,
+            (Some(c), Some((id, _))) if c.id == *id => {}
+            (Some(c), _) => self.menu = Some((c.id.clone(), threads_mark([c]))),
+        }
         let over_card = self.last.filter(|(c, r)| has(c) && pointer.is_some_and(|p| r.contains(p))).map(|l| l.0);
         self.last = None;
         if self.dismissed.is_some_and(|x| x != (uid, d.selection.active)) {
@@ -228,6 +237,7 @@ impl Comments {
         }
         let Some(cell) = drafting.or(menu).or(over_card).or(hovered).or(selected) else { return };
         let own = At { sheet: here, cell };
+        let first = shown.map_or(cell, |i| self.drafts[i].first);
         let from_selection = drafting.is_none() && cell == d.selection.active;
         let thread = sh.comments.get(&cell).filter(|c| is_comment(c)).cloned();
         let Some(cell_rect) = crate::linkcard::cell_rect(app, cell) else { return };
@@ -252,7 +262,7 @@ impl Comments {
             .show(ui.ctx(), |ui| {
                 // The house's fields: a thin grey outline, 2 px blue while typing.
                 house::form_style(ui);
-                let out = thread_card(ui, theme::look(), egui::Id::unique(("starsheets_comment_thread", id, cell)), &view, role, WIDTH, |ui| {
+                let out = thread_card(ui, theme::look(), egui::Id::unique(("starsheets_comment_thread", id, first)), &view, role, WIDTH, |ui| {
                     // The box: a new comment, an edit of the first entry, or a reply (none for a viewer).
                     let what = shown.map(|i| self.drafts[i].what);
                     let what_now = what.unwrap_or(if thread.is_some() { Writing::Reply } else { Writing::New });
@@ -262,21 +272,21 @@ impl Comments {
                     if thread.is_none() {
                         ui.horizontal(|ui| entry_head(ui, theme::look(), &my_name().unwrap_or_default(), None));
                     }
-                    self.reply_box(ui, &own, id, what, what_now, thread.as_ref(), &mut send, &mut cancel);
+                    self.reply_box(ui, &own, (id, first), what, what_now, thread.as_ref(), &mut send, &mut cancel);
                 });
                 for (name, rect) in &out.targets {
                     house::target(ui.ctx(), name, *rect);
                 }
                 match out.action {
                     Some(ThreadAction::Edit(_)) => start = thread.as_ref().map(edit_start),
-                    Some(a) => action = command(a, cell),
+                    Some(a) => action = thread.as_ref().and_then(|c| command(a, cell, c, self.menu.as_ref())),
                     None => {}
                 }
             });
         let card = area.response.rect;
         self.last = Some((cell, card.expand(8.0)));
         if let Some((w, text)) = start {
-            self.open(own, w, text, thread.as_ref().map(thread_of));
+            self.open(own, w, text, thread.as_ref().map(|c| c.id.clone()));
         }
         // A press outside the card drops an empty draft; one with text in it stays, as in Sheets. A press
         // on a message that came by itself does neither this nor the next.
@@ -295,8 +305,9 @@ impl Comments {
             self.dismissed = Some((uid, cell));
         }
         if let Some((what, text, named)) = send {
-            let was = shown.map(|i| self.drafts[i].was.clone()).unwrap_or_default();
-            let (cmd, p) = sent(what, cell, &text, &was);
+            let (was, of) = shown.map(|i| (self.drafts[i].was.clone(), self.drafts[i].of.clone())).unwrap_or_default();
+            let of = of.or_else(|| thread.map(|c| c.id));
+            let (cmd, p) = sent(what, cell, &text, &was, of.as_deref());
             let note = has_note(app, cell);
             match app.run(cmd, p) {
                 Ok(_) => {
@@ -326,7 +337,7 @@ impl Comments {
         &mut self,
         ui: &mut Ui,
         own: &At,
-        id: (u64, u64),
+        id: ((u64, u64), CellRef),
         writing: Option<Writing>,
         what: Writing,
         thread: Option<&Comment>,
@@ -340,7 +351,7 @@ impl Comments {
             self.focus = false;
         }
         // The shared box: "@" lists the people who can be mentioned; Ctrl+Enter sends, Escape drops the draft.
-        let out = comment_composer(ui, theme::look(), egui::Id::unique(("starsheets_comment_box", id, own.cell)), &mut text, &view);
+        let out = comment_composer(ui, theme::look(), egui::Id::unique(("starsheets_comment_box", id)), &mut text, &view);
         super::mentions::set_shown(out.list.clone());
         for (name, rect) in &out.targets {
             house::target(ui.ctx(), name, *rect);
@@ -354,7 +365,8 @@ impl Comments {
                         what,
                         text: text.clone(),
                         was: String::new(),
-                        of: thread.map(thread_of),
+                        of: thread.map(|c| c.id.clone()),
+                        first: own.cell,
                         now: Where::InFront,
                     });
                 }
@@ -385,9 +397,13 @@ fn has_note(app: &SheetApp, cell: CellRef) -> bool {
 }
 
 /// The GridCraft command a sent box runs. It says what the person saw, so that the server, where
-/// somebody else's change may be there first, never writes over it either (card 580).
-fn sent(what: Writing, cell: CellRef, text: &str, was: &str) -> (&'static str, serde_json::Value) {
+/// somebody else's change may be there first, never writes over it either (card 580). `of`: the
+/// thread a reply or an edit is for.
+fn sent(what: Writing, cell: CellRef, text: &str, was: &str, of: Option<&str>) -> (&'static str, serde_json::Value) {
     let mut p = json!({ "cell": cell.a1(), "text": text });
+    if let Some(of) = of.filter(|_| what != Writing::New) {
+        p["of"] = json!(of);
+    }
     match what {
         Writing::New => {
             p["new"] = json!(true);
@@ -413,14 +429,22 @@ fn may_write(role: Role, what: Writing) -> bool {
     may(role, act).is_ok()
 }
 
-/// The GridCraft command a click on the card runs (Edit opens the box instead: None).
-fn command(a: ThreadAction, cell: CellRef) -> Option<(&'static str, serde_json::Value)> {
-    match a {
-        ThreadAction::Resolve => Some(("review.resolveComment", json!({ "cell": cell.a1(), "resolved": true }))),
-        ThreadAction::Reopen => Some(("review.resolveComment", json!({ "cell": cell.a1(), "resolved": false }))),
-        ThreadAction::Delete(_) => Some(("review.deleteComment", json!({ "cell": cell.a1() }))),
-        ThreadAction::Edit(_) => None,
-    }
+/// The GridCraft command a click on the card of thread `c` runs (Edit opens the box instead: None).
+/// `menu`: that thread as the person saw it on opening the ⋮ menu; Delete refuses another state.
+fn command(a: ThreadAction, cell: CellRef, c: &Comment, menu: Option<&(String, String)>) -> Option<(&'static str, serde_json::Value)> {
+    let mut p = json!({ "cell": cell.a1(), "of": c.id });
+    let id = match a {
+        ThreadAction::Resolve | ThreadAction::Reopen => {
+            p["resolved"] = json!(matches!(a, ThreadAction::Resolve));
+            "review.resolveComment"
+        }
+        ThreadAction::Delete(_) => {
+            p["seen"] = json!(menu.filter(|(id, _)| *id == c.id).map_or_else(|| threads_mark([c]), |(_, seen)| seen.clone()));
+            "review.deleteComment"
+        }
+        ThreadAction::Edit(_) => return None,
+    };
+    Some((id, p))
 }
 
 /// The signed-in person's role here, as far as the comment card goes: a read-only session can

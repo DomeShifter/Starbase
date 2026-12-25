@@ -258,3 +258,101 @@ fn save_problem_is_said_in_plain_words() {
     assert!(!why.contains("os error") && !why.contains("directory"), "{why}");
     assert_eq!(join(&app, &file, "b").dirty, (true, Some(why)));
 }
+
+// ---- card 580: notes and comments of two people, one of whom has not heard of the other's yet
+
+/// The entries on a cell of the file, "who: what".
+fn entries(app: &Shared, file: &str, cell: &str) -> Vec<String> {
+    let wb = app.rooms.live_workbook(file).unwrap();
+    let Some(c) = wb.sheets[0].comments.get(&gridcraft_engine::core::CellRef::parse(cell).unwrap()) else { return vec![] };
+    std::iter::once((&c.author, &c.text)).chain(c.replies.iter().map(|(a, t)| (a, t))).map(|(a, t)| format!("{a}: {t}")).collect()
+}
+
+/// Does it in the tab and sends it; why the server refused it, if it did.
+fn does(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) -> Option<String> {
+    edit(app, file, t, id, p);
+    loop {
+        match next(t) {
+            ToClient::Rejected { cseq, why } if cseq == t.cseq => return Some(why),
+            ToClient::Applied { seq, client, cseq, change } => {
+                t.seq = seq;
+                if client != t.name {
+                    // This tab puts its own change on first and has no queue to take it back: a reply
+                    // to what it just deleted can't be put there. Only the server's copy is looked at.
+                    let _ = sync::apply(&mut t.session, &change);
+                } else if cseq == t.cseq {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn thread_id(t: &Tab, cell: &str) -> String {
+    t.session.active().unwrap().wb.sheets[0].comments[&gridcraft_engine::core::CellRef::parse(cell).unwrap()].id.clone()
+}
+
+/// Deleted from the card, the ribbon or the pane (`seen` is the engine's then): not with a reply
+/// that the person never saw.
+#[test]
+fn note_and_comment_delete_against_an_unseen_reply() {
+    let (app, file, _) = app();
+    let mut a = join(&app, &file, "a");
+    let comment = json!({"cell": "A1", "text": "a's", "author": "A", "new": true});
+    assert_eq!(does(&app, &file, &mut a, "review.newComment", comment), None);
+    let mut b = join(&app, &file, "b");
+    assert_eq!(does(&app, &file, &mut b, "review.replyComment", json!({"cell": "A1", "text": "b's", "author": "B"})), None);
+    let why = does(&app, &file, &mut a, "review.deleteComment", json!({"cell": "A1"})).expect("refused");
+    assert!(why.contains(gridcraft_engine::COMMENT_NOT_DELETED), "{why}");
+    assert_eq!(entries(&app, &file, "A1"), ["A: a's", "B: b's"]);
+    // b has seen both.
+    assert_eq!(does(&app, &file, &mut b, "review.deleteComment", json!({"cell": "A1"})), None);
+    assert!(entries(&app, &file, "A1").is_empty());
+}
+
+/// Resolved by one while the other replies: both are kept, in either order.
+#[test]
+fn note_and_comment_resolve_against_a_reply() {
+    for reply_first in [false, true] {
+        let (app, file, _) = app();
+        let mut a = join(&app, &file, "a");
+        does(&app, &file, &mut a, "review.newComment", json!({"cell": "A1", "text": "a's", "author": "A", "new": true}));
+        let mut b = join(&app, &file, "b");
+        let of = thread_id(&b, "A1");
+        assert_eq!(of, thread_id(&a, "A1"), "the same id in every tab");
+        let mut both = [
+            ("review.resolveComment", json!({"cell": "A1", "resolved": true, "of": of}), &mut a),
+            ("review.replyComment", json!({"cell": "A1", "text": "b's", "author": "B", "of": of}), &mut b),
+        ];
+        if reply_first {
+            both.reverse();
+        }
+        for (id, p, t) in both {
+            assert_eq!(does(&app, &file, t, id, p), None, "{id}");
+        }
+        assert_eq!(entries(&app, &file, "A1"), ["A: a's", "B: b's"]);
+    }
+}
+
+/// A reply to a thread that was deleted in another tab, with one that looks the same in its place.
+#[test]
+fn note_and_comment_a_late_reply_never_reaches_the_next_thread() {
+    let (app, file, _) = app();
+    let mut a = join(&app, &file, "a");
+    for cell in ["A1", "A2"] {
+        does(&app, &file, &mut a, "review.newNote", json!({"cell": cell, "text": "check", "was": ""}));
+        does(&app, &file, &mut a, "review.newComment", json!({"cell": cell, "text": "why?", "author": "A", "new": true}));
+    }
+    let mut late = join(&app, &file, "late");
+    let (one, two) = (thread_id(&late, "A1"), thread_id(&late, "A2"));
+    assert_ne!(one, two);
+    does(&app, &file, &mut a, "review.deleteComment", json!({"cell": "A1"}));
+    a.session.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    does(&app, &file, &mut a, "edit.paste", json!({"at": "A1"}));
+    let before = entries(&app, &file, "A1");
+    assert_eq!(before.len(), 2, "control: the other thread is there now: {before:?}");
+    let why = does(&app, &file, &mut late, "review.replyComment", json!({"cell": "A1", "text": "late", "author": "A", "of": one}));
+    assert!(why.is_some(), "said");
+    assert_eq!(entries(&app, &file, "A1"), before);
+}

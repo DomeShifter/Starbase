@@ -6,6 +6,10 @@
 - Sheets: after a lost connection, a reply or edit no longer says "deleted or changed" when the comment is the same.
 - Sheets: the whole width of Edit and Delete in a comment's three-dot menu works, and Escape closes only the menu.
 - Sheets: a drop-down with a single item shows that item.
+- Sheets: a reply always goes to the comment it was written for, also when rows moved or another comment looks the same. If that comment is gone, a message shows what you typed.
+- Sheets: a note or comment you are writing stays with its cell when somebody puts in or removes rows above it.
+- Sheets: a comment is not deleted when somebody replied to it and you had not seen that yet.
+- Sheets: words in a note that somebody else changed are no longer shown under the first person's name.
 
 Can now: write a comment on a cell that has a note, and keep both.
 Area: sheets

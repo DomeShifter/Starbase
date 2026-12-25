@@ -145,27 +145,185 @@ fn note_and_comment_the_commands_say_what_was_there() {
     assert_eq!((p["was"].as_str(), p.get("new")), (Some("first"), None));
 }
 
-/// The server writes the date otherwise after it read the file again: still the same thread.
+/// The server writes the date otherwise after it read the file again: still the same thread. One
+/// that only looks the same is not.
 #[test]
-fn note_and_comment_the_same_moment_written_otherwise() {
-    for (date, same) in
-        [("2026-12-20T09:12:00.00", true), ("2026-12-20T10:12:00+01:00", true), ("2026-12-20T09:12:00.37", false), ("2026-12-20T09:12:01Z", false)]
-    {
+fn note_and_comment_the_same_thread_is_told_by_its_id() {
+    for other_thread in [false, true] {
         let mut h = reply();
-        let c = |h: &mut H| {
-            let d = h.state_mut().app.session.active_mut().unwrap();
-            let i = d.wb.active_sheet();
-            let sh = std::sync::Arc::make_mut(&mut d.wb).sheet_mut(i).unwrap();
-            sh.comments.get_mut(&CellRef::parse("D3").unwrap()).unwrap().dates = vec![date.to_string()];
-        };
-        c(&mut h);
+        let d = h.state_mut().app.session.active_mut().unwrap();
+        let i = d.wb.active_sheet();
+        let c = std::sync::Arc::make_mut(&mut d.wb).sheet_mut(i).unwrap().comments.get_mut(&CellRef::parse("D3").unwrap()).unwrap();
+        c.dates = vec!["2026-12-20T09:12:00.00".into()];
+        if other_thread {
+            c.id = "{00000000-0000-4000-9000-000000000001}".into();
+        }
         h.run_steps(4);
-        assert_eq!(h.query_by_label("Not entered").is_none(), same, "{date}");
-        if same {
+        assert_eq!(h.query_by_label("Not entered").is_some(), other_thread);
+        if !other_thread {
             button(&mut h, "Reply");
-            assert_eq!(replies(&h, "D3"), ["a long thought"], "{date}");
+            assert_eq!(replies(&h, "D3"), ["a long thought"]);
         }
     }
+}
+
+/// Somebody else's change arrives as live.rs hands it over.
+fn arrives(h: &mut H, id: &str, p: serde_json::Value) {
+    let a = h.state_mut();
+    let shown = a.app.session.active().unwrap().wb.clone();
+    a.app.session.active_mut().unwrap().edits = Some(Vec::new());
+    a.app.session.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let edits = a.app.session.active_mut().unwrap().edits.take().unwrap();
+    let sel = a.app.session.active().unwrap().selection.clone();
+    let locale = starsheets_sync::InputLocale::current();
+    let change = starsheets_sync::Change::Cmd { sheet: 0, sel, id: id.into(), params: p, locale, fp: String::new() };
+    a.notes.arrived(&a.app, Some(&shown), Some(&change), &starsheets_sync::queue::Heard { edits, ..Default::default() });
+    h.run_steps(4);
+}
+
+/// Two notes nobody signed became threads on D3 and D4; a reply is being typed to the first.
+fn reply_to_one_of_two_alike() -> H {
+    let mut h = app();
+    for cell in ["D3", "D4"] {
+        run(&mut h, "review.newNote", json!({"cell": cell, "text": "check this"}));
+        run(&mut h, "review.newComment", json!({"cell": cell, "text": "why?", "author": "Ben"}));
+    }
+    ask(&mut h, COMMENT_REQUEST);
+    typing(&mut h, "a long thought");
+    h
+}
+
+/// Its row is deleted: the reply is not the next thread's, and what was typed is shown.
+#[test]
+fn note_and_comment_a_reply_is_never_for_the_next_thread() {
+    let mut h = reply_to_one_of_two_alike();
+    arrives(&mut h, "home.deleteRows", json!({"rows": "3:3"}));
+    assert_eq!(replies(&h, "D3"), ["why?"], "control: the other thread is on D3 now");
+    says(&h, &["your reply on D3", "a long thought"]);
+    assert_eq!(replies(&h, "D3"), ["why?"]);
+}
+
+/// Its thread moved: the box goes along, with the caret in it, and the reply lands there.
+#[test]
+fn note_and_comment_a_reply_goes_where_its_thread_went() {
+    type Do = (&'static str, serde_json::Value, &'static str);
+    let moves: [Do; 3] = [
+        ("home.insertRows", json!({"rows": "1:2"}), "D5"),
+        ("home.deleteRows", json!({"rows": "1:1"}), "D2"),
+        ("edit.paste", json!({"at": "F8"}), "F8"),
+    ];
+    for (id, p, to) in moves {
+        let mut h = reply_to_one_of_two_alike();
+        h.state_mut().app.session.execute("edit.cut", json!({"range": "D3"})).unwrap();
+        arrives(&mut h, id, p);
+        assert!(h.query_by_label("Not entered").is_none(), "{id}");
+        typing(&mut h, " more");
+        button(&mut h, "Reply");
+        assert_eq!(replies(&h, to), ["why?", "a long thought more"], "{id}");
+    }
+}
+
+/// A note or a new comment being typed goes with its cell; when that is gone, the words are shown.
+#[test]
+fn note_and_comment_an_open_box_goes_with_its_cell() {
+    for (what, to_note) in [("note", true), ("comment", false)] {
+        let open = || {
+            let mut h = app();
+            run(&mut h, "review.newNote", json!({"cell": "D2", "text": "the neighbour's"}));
+            ask(&mut h, if to_note { REQUEST } else { COMMENT_REQUEST });
+            typing(&mut h, "mine");
+            h
+        };
+        let mut h = open();
+        arrives(&mut h, "home.insertRows", json!({"rows": "1:1"}));
+        assert_eq!(text(&h, "One", "D3").as_deref(), Some("the neighbour's"), "control");
+        typing(&mut h, " too");
+        if to_note {
+            cell(&mut h, "A9")
+        } else {
+            button(&mut h, "Comment")
+        }
+        assert_eq!(text(&h, "One", "D4").as_deref(), Some("mine too"), "{what}");
+        assert_eq!(text(&h, "One", "D3").as_deref(), Some("the neighbour's"), "{what}");
+        for (id, p) in
+            [("home.deleteRows", json!({"rows": "3:3"})), ("data.sort", json!({"range": "A1:F9", "keys": [{"column": "A", "order": "desc"}]}))]
+        {
+            let mut h = open();
+            for (c, v) in [("A3", "1"), ("A4", "2"), ("A8", "3")] {
+                run(&mut h, "cell.set", json!({"cell": c, "input": v}));
+            }
+            arrives(&mut h, id, p);
+            says(&h, &["changed the rows or columns", &format!("your {what} on D3"), "mine"]);
+            assert_eq!(sheet(&h, "One").comments.len(), 1, "{what} {id}: only the neighbour's");
+        }
+    }
+}
+
+/// Typing in a cell elsewhere moves nothing.
+#[test]
+fn note_and_comment_an_open_box_stays_when_nothing_moved() {
+    for id in [REQUEST, COMMENT_REQUEST] {
+        let mut h = app();
+        ask(&mut h, id);
+        typing(&mut h, "mine");
+        arrives(&mut h, "cell.set", json!({"cell": "D9", "input": "5"}));
+        assert!(h.query_by_label("Not entered").is_none());
+        if id == REQUEST {
+            cell(&mut h, "A9")
+        } else {
+            button(&mut h, "Comment")
+        }
+        assert_eq!(text(&h, "One", "D3").as_deref(), Some("mine"));
+    }
+}
+
+/// The sheet is copied or renamed while a reply is typed: it stays with its own thread.
+#[test]
+fn note_and_comment_a_reply_while_its_sheet_is_copied_or_renamed() {
+    for (id, p, name) in
+        [("sheet.move", json!({"sheet": "One", "copy": true, "to": 2}), "One"), ("sheet.rename", json!({"sheet": "One", "name": "Uno"}), "Uno")]
+    {
+        let mut h = reply();
+        arrives(&mut h, id, p);
+        tab(&mut h, name);
+        button(&mut h, "Reply");
+        assert_eq!(comment(&h, name, "D3").unwrap().replies.len(), 1, "{id}");
+        let all: usize = h.state().app.session.active().unwrap().wb.sheets.iter().flat_map(|s| s.comments.values()).map(|c| c.replies.len()).sum();
+        assert_eq!(all, 1, "{id}: nowhere else");
+    }
+}
+
+/// Somebody replies under the open menu: Delete then is about what the person saw.
+#[test]
+fn note_and_comment_delete_never_takes_an_unseen_reply() {
+    for replied in [false, true] {
+        let mut h = app();
+        run(&mut h, "review.newComment", json!({"cell": "D3", "text": "old", "author": crate::localstore::os_user_name()}));
+        press(&mut h, "comment:more");
+        if replied {
+            // As this person's own, so that the menu still has Delete: the rule about others' replies is another one.
+            arrives(&mut h, "review.replyComment", json!({"cell": "D3", "text": "wait", "author": crate::localstore::os_user_name()}));
+        }
+        button(&mut h, "Delete");
+        h.run_steps(4);
+        assert_eq!(comment(&h, "One", "D3").is_some(), replied);
+        assert_eq!(h.query_all_by_label_contains("was not deleted").next().is_some(), replied);
+    }
+}
+
+/// Words stand under a person's name only when that person wrote exactly those words.
+#[test]
+fn note_and_comment_changed_words_are_not_anns() {
+    let mut h = note_on_d3("Ann's note");
+    ask(&mut h, REQUEST);
+    emptied(&mut h);
+    typing(&mut h, "my own words");
+    ask(&mut h, COMMENT_REQUEST);
+    typing(&mut h, "is that so?");
+    button(&mut h, "Comment");
+    let c = comment(&h, "One", "D3").unwrap();
+    assert_eq!((c.author.as_str(), c.text.as_str()), ("Note", "my own words"));
+    assert!(h.query_all_by_label_contains("Ann").next().is_none(), "her name is nowhere on the card");
 }
 
 /// The menu is wider than what is left of the card: its right end works like its left end, also

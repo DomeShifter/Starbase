@@ -9,6 +9,8 @@ use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{NoteBox, NoteCorner};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+#[cfg(any(test, target_arch = "wasm32"))]
+use {gridcraft_engine::model::Workbook, starsheets_sync::Change, starsheets_sync::queue::Heard};
 
 use crate::messages::NOT_ENTERED;
 use crate::ownsheet::{At, Lost, OwnSheet, Where, say_lost};
@@ -99,6 +101,25 @@ impl Notes {
             self.editing = At::in_front(app, at).map(|at| Writing { at, was: text.clone(), text });
             self.focus = true;
         }
+    }
+
+    /// Something from the server is on screen (`opencell::arrived`): each box goes with its cell.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn arrived(&mut self, app: &SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) {
+        let Some(shown) = shown else { return };
+        self.places().for_each(|at| at.arrived(app, shown, change, heard));
+    }
+
+    /// Rows or columns moved back when something of this person's was refused.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn cells_moved(&mut self) {
+        self.places().for_each(|at| at.sheet.lose_cell());
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn places(&mut self) -> impl Iterator<Item = &mut At> {
+        let own = self.editing.as_mut().map(|w| &mut w.at).into_iter().chain(self.resizing.as_mut().map(|r| &mut r.0));
+        own.chain(self.comments.places())
     }
 
     /// Another sheet came in front: the note being written is saved to its own. When that is gone,

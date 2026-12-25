@@ -38,7 +38,10 @@ use serde_json::Value as Json;
 /// 11: a tab's change numbers go on from what the server knows, Welcome says which of them were
 /// taken (`done`) and whether the file is saved (`dirty`), undo and redo have a number too, and a
 /// tab can say it gave a change up (`Dropped`).
-pub const PROTOCOL: u32 = 11;
+/// 12: notes and comments that meet on one cell become one (card 580: `was`, `new`, `of` and `seen`
+/// in their commands). An older tab would show the merged ones wrongly, which no fingerprint tells
+/// (they leave comments out), and put its own over somebody else's.
+pub const PROTOCOL: u32 = 12;
 
 /// The code the server closes a connection with after it sent every answer it had: a change of the
 /// tab that is still unanswered then was not taken (card 401). Only on a connection that had its
@@ -1156,7 +1159,7 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
 }
 
 /// Where the cell `at` of `sheet` is after `edits`; None: it was taken out.
-fn follow(at: CellRef, sheet: &str, edits: &[(String, Edit)]) -> Option<CellRef> {
+pub fn follow(at: CellRef, sheet: &str, edits: &[(String, Edit)]) -> Option<CellRef> {
     use gridcraft_engine::formula::{Anchor, Expr, RefKind, Reference, SheetSel, adjust::adjust};
     edits.iter().filter(|(on, _)| on == sheet).try_fold(at, |at, (on, edit)| {
         let kind = RefKind::Cell(Anchor { row: at.row, col: at.col, row_abs: false, col_abs: false });

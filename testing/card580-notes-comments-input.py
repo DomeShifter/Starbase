@@ -9,6 +9,10 @@ After each part both screens and the downloaded .xlsx hold the same words.
  5 the comment's three-dot menu: the right end of Edit works, Escape closes only the menu
  6 a drop-down with one item shows it
  7 Ada takes Ben's access away while his comment waits: his words are in the message
+ 8 Ada puts in a row while Ben writes a note: it stays with its cell; she deletes the row of the thread he replies to, one just like it
+   comes in its place: his words are on screen and not in that one; a delete that did not see a reply is refused
+ 9 Ben's words in Ada's note are not shown as Ada's; the row moves while Ben has no connection; a second tab of Ben's
+10 a page from before this change is told to load again and changes nothing; the browser asks first when something is typed in it
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card580-notes-comments-input.py [dark]
 Exit 1 on any FAIL, 3 when the test itself is broken."""
 import io, json, os, re, secrets, sys, time, zipfile
@@ -24,6 +28,7 @@ SHIM = r"""(() => { const W = window.WebSocket, send = W.prototype.send;
  window.WebSocket = new Proxy(W, { construct(t, a) { const s = window.__down ? new t('ws://127.0.0.1:9/') : new t(...a);
    s.addEventListener('message', e => { if (typeof e.data !== 'string' || e.data.includes('"welcome"')) window.__welcomes++; }); return s; } });
  W.prototype.send = function (d) { if (typeof d === 'string' && d.includes('"hello"')) window.__live = this;
+   if (window.__old && typeof d === 'string' && d.includes('"hello"')) d = d.replace(/"protocol":\d+/, '"protocol":11');
    if (!window.__lagOut) return send.call(this, d); setTimeout(() => { try { send.call(this, d); } catch (e) {} }, window.__lagOut); }; })();"""
 
 
@@ -198,6 +203,48 @@ def main():
         click(pb, "dv:item:0"); typing(pb, "Yes"); click(pb, "Done")
         items = lambda p: ((state(p).get("cell") or {}).get("validation") or {}).get("items")  # noqa: E731
         at(pa, "H2"); check(wait(lambda: items(pa) == ["Yes"], 10), f"{b} 6: a drop-down of one item", items(pa))
+        # 8
+        run(pa, "review.newNote", cell="B21", text="Ada's row"); both("B21", ["note", "Ada's row"])
+        note_box(pb, "B22", "Ben's row"); run(pa, "home.insertRows", rows="21:21"); time.sleep(1.5); shot(pb, "8-row"); typing(pb, " and more"); away(pb)
+        same("8 a row above an open note", "B23", ["note", "Ben's row and more"]); same("8 the neighbour", "B22", ["note", "Ada's row"])
+        for c in ("B24", "B25"):
+            run(pa, "review.newNote", cell=c, text="check"); run(pa, "review.newComment", cell=c, text="why?", author="Ada (ada)")
+        both("B24", ["thread", "check", "why?"]); at(pb, "B24"); click(pb, "comment:box"); typing(pb, "a late reply")
+        run(pa, "home.deleteRows", rows="24:24"); box = wait(lambda: state(pb).get("message"), 15) or {}
+        check("a late reply" in box.get("text", ""), f"{b} 8: the thread went, Ben's reply is on screen", box); shot(pb, "8-gone"); key(pb, "Enter")
+        same("8 the thread that took its place", "B24", ["thread", "check", "why?"])
+        comment_box(pb, "D20", "delete me"); click(pb, "Comment"); both("D20", ["thread", "delete me"])
+        pb.evaluate("window.__lagOut = 4000"); run(pb, "review.deleteComment", cell="D20")
+        run(pa, "review.replyComment", cell="D20", text="wait", author="Ada (ada)"); time.sleep(5); pb.evaluate("window.__lagOut = 0")
+        told = wait(lambda: "was not deleted" in said(pb) + json.dumps(state(pb).get("message") or {}), 10)
+        check(told, f"{b} 8: Ben is told why his delete was refused", said(pb)); shot(pb, "8-refused")
+        if "arrived:close" in targets(pb): click(pb, "arrived:close")
+        same("8 a delete against a reply", "D20", ["thread", "delete me", "wait"], "wait")
+        # 9
+        run(pa, "review.newNote", cell="B3", text="Ada's words", author="Ada Lee (ada)"); both("B3", ["note", "Ada's words"])
+        note_box(pb, "B3", " and Ben's"); away(pb); comment_box(pb, "B3", "see above"); click(pb, "Comment"); time.sleep(1); at(pa, "B3"); time.sleep(1)
+        c = (state(pa).get("cell") or {}).get("comment") or {}
+        check(c.get("author") == "Note" and "Ben's" in c.get("text", ""), f"{b} 9: whose words", c); shot(pa, "9-whose")
+        note_box(pb, "B6", "no connection"); n = pb.evaluate("window.__welcomes"); pb.evaluate("window.__down = true; window.__live.close()")
+        run(pa, "home.insertRows", rows="5:5"); time.sleep(2); pb.evaluate("window.__down = false")
+        if not wait(lambda: pb.evaluate("window.__welcomes") > n, 90): invalid("Ben did not come back")
+        time.sleep(1.5); box = state(pb).get("message") or {}
+        if "no connection" in box.get("text", ""): check(True, f"{b} 9: moved while away: his words are on screen", box); key(pb, "Enter")
+        else: away(pb); same("9 moved while away", "B7", ["note", "no connection"])
+        run(pa, "home.deleteRows", rows="5:5"); time.sleep(1.5)
+        p2 = openp(cb); at(pb, "D20"); click(pb, "comment:box"); typing(pb, "from tab one"); at(p2, "D20"); click(p2, "comment:box"); typing(p2, "from tab two")
+        click(p2, "comment:send"); time.sleep(1.5); pb.bring_to_front(); click(pb, "comment:send")
+        same("9 one person in two tabs", "D20", ["thread", "delete me", "wait", "from tab two", "from tab one"])
+        # 10
+        asked = []
+        p2.on("dialog", lambda d: (asked.append(d.type), d.dismiss()))
+        note_box(p2, "F3", "typed in an old page"); p2.evaluate("window.__old = true; window.__live.close()")
+        check(wait(lambda: "beforeunload" in asked, 30), f"{b} 10: an old page is told to load again; the browser asks first", asked)
+        check(state(p2).get("fileId") == fid, f"{b} 10: it stays when the person says so"); shot(p2, "10-old"); time.sleep(8)
+        check(words(pa, "F3") is None, f"{b} 10: nothing of it came in by itself", words(pa, "F3")); away(p2)
+        check((words(p2, "F3") or ["", ""])[1] == "typed in an old page", f"{b} 10: what was typed is still in that page", words(p2, "F3"))
+        same("10 the others' threads are as they were", "D20", ["thread", "delete me", "wait", "from tab two", "from tab one"])
+        p2.close()
         # 7
         comment_box(pb, "D19", "My last words here"); pb.evaluate("window.__lagOut = 600000"); click(pb, "Comment")
         access({"bob": "remove"}); pb.bring_to_front(); box = wait(lambda: state(pb).get("message"), 20) or {}

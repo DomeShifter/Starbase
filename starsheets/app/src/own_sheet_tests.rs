@@ -544,7 +544,8 @@ fn own_sheet_new_comment_meets_a_resolved_thread() {
     assert_eq!((text(&h, "One", "D3").as_deref(), replies(&h, "D3")), (Some("Ben's"), vec!["for One".to_string()]));
 }
 
-/// A row inserted above puts another thread on the cell, by another person or an older one by Ann.
+/// A row inserted above puts another thread on the cell, by another person or an older one by Ann:
+/// the reply goes where its own thread went (card 580; it used to be handed back).
 #[test]
 fn own_sheet_reply_and_another_thread_on_its_cell() {
     for (author, date) in [("Ben", "2026-12-20T09:12:00Z"), ("Ann", "2026-12-19T09:12:00Z")] {
@@ -552,8 +553,10 @@ fn own_sheet_reply_and_another_thread_on_its_cell() {
         other(&mut h, "review.newComment", json!({"cell": "D2", "text": "theirs", "author": author, "date": date}));
         other(&mut h, "home.insertRows", json!({"rows": "2:2"}));
         assert_eq!(text(&h, "One", "D3").as_deref(), Some("theirs"), "control: the other thread is on D3 now");
-        says(&h, &["your reply on D3", "a long thought"]);
-        assert!(replies(&h, "D3").is_empty() && replies(&h, "D4").is_empty());
+        assert!(replies(&h, "D3").is_empty() && replies(&h, "D4").is_empty(), "control: not sent yet");
+        button(&mut h, "Reply");
+        assert!(replies(&h, "D3").is_empty(), "nothing for the other thread");
+        assert_eq!(replies(&h, "D4"), ["a long thought"]);
     }
 }
 
