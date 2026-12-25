@@ -27,6 +27,7 @@ use std::time::SystemTime;
 use wordcraft_ui_egui::{Services, WordApp};
 
 use crate::opening::{self, Got};
+use crate::own_format;
 
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
@@ -279,13 +280,6 @@ fn split(name: &str) -> (String, String) {
     starbase_design::save_rules::split_or(name, ".docx")
 }
 
-/// Whether a saved file is the document itself (a Word or OpenDocument package) rather than an
-/// export.
-fn is_document(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    [".docx", ".docm", ".dotx", ".dotm", ".odt"].iter().any(|e| lower.ends_with(e))
-}
-
 /// The folders local mode uses.
 #[derive(Clone, Debug)]
 pub struct Folders {
@@ -431,8 +425,13 @@ impl Link {
         // every file, and exports come back here.
         services.download = Some(Box::new(save_elsewhere));
         let link = self.clone();
-        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
-            if !is_document(name) {
+        services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
+            // Card 540: never another format than the open file's.
+            if let Some(why) = own_format::refused(&link.name(), name, bytes, save_as) {
+                link.news(why.clone());
+                return Err(why);
+            }
+            if !own_format::is_document(name) {
                 return save_elsewhere(name, bytes);
             }
             if link.state.borrow().asking.is_some() {
@@ -867,6 +866,7 @@ impl Link {
 
 /// An export or File › Download: the system's Save dialog, on its own thread so the window
 /// keeps drawing; the file is written when a place is chosen.
+#[cfg(not(test))]
 fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
     let (name, bytes) = (name.to_string(), bytes.to_vec());
     std::thread::Builder::new()
@@ -881,6 +881,24 @@ fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
         })
         .map(|_| ())
         .map_err(|e| format!("couldn't show the Save dialog: {e}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files a test's window handed out ([`save_elsewhere`]).
+    pub static HANDED_OUT: RefCell<Vec<(String, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    /// Why the next ones fail.
+    pub static HAND_OUT_FAILS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// No system dialog in a test: what would be saved is kept in [`HANDED_OUT`].
+#[cfg(test)]
+fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
+    if let Some(why) = HAND_OUT_FAILS.get() {
+        return Err(why.into());
+    }
+    HANDED_OUT.with_borrow_mut(|all| all.push((name.to_string(), bytes.to_vec())));
+    Ok(())
 }
 
 /// A fresh folder for a test.

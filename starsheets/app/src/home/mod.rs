@@ -159,6 +159,8 @@ pub(crate) mod textpreview;
 #[cfg(test)]
 mod typed_list_tests;
 mod undo;
+#[cfg(test)]
+mod undo_jobs_tests;
 mod video;
 mod viewer;
 mod viewopts;
@@ -312,8 +314,12 @@ enum Reply {
     Versions(String, Json),
     /// One request of an undoable action answered: what it did (None: nothing), or why not.
     Did(u64, Result<Option<undo::Step>, String>),
+    /// As `Did`, but nothing here can undo it, or its answer was lost: what Ctrl+Z says, the error to show.
+    DidForGood(u64, String, Option<String>),
     /// One item of a move answered: (group, its name, result); a refusal is kept to say which stayed.
     DidMove(u64, String, Result<Option<undo::Step>, String>),
+    /// The answer for one item of a move was lost: (group, its name, the error).
+    MoveLost(u64, String, String),
     /// A many-file job answer (batch.rs).
     Batch(batch::BatchAsk, Result<Json, String>),
     /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
@@ -811,6 +817,16 @@ fn call_any_if(
             ctx2.request_repaint();
         }),
     );
+}
+
+impl Reply {
+    /// The answer to one request of action `group`. A lost one may have been carried out all the same: `look` says where to see.
+    fn did(group: u64, r: Result<Option<undo::Step>, (u16, String)>, look: &str) -> Reply {
+        match r {
+            Err((s, e)) if undo::lost(s) => Reply::DidForGood(group, format!("It isn't known how that ended: look {look}."), Some(e)),
+            r => Reply::Did(group, r.map_err(|e| e.1)),
+        }
+    }
 }
 
 fn refresh_after(_: Vec<u8>) -> Reply {
@@ -2426,21 +2442,23 @@ impl Home {
                     }
                 }
                 Reply::Did(group, r) => self.did(ctx, group, r, false),
-                Reply::DidMove(group, name, r) => {
-                    if let Err(e) = &r {
-                        self.undo.stayed(group, &name, e);
-                    }
-                    let many = self.undo.is_many(group);
-                    self.did(ctx, group, r, many);
+                Reply::DidForGood(group, why, error) => {
+                    self.undo.cannot(group, why);
+                    self.did(ctx, group, error.map_or(Ok(None), Err), false);
+                }
+                Reply::DidMove(group, name, r) => self.did_move(ctx, group, &name, r),
+                Reply::MoveLost(group, name, e) => {
+                    self.undo.cannot(group, "It isn't known how that ended: look in both folders.".into());
+                    self.did_move(ctx, group, &name, Err(e));
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
                 Reply::Moving(start, v) => {
-                    // Counts as the answer of the move (or the Undo) that started it.
+                    // The move is done when its job is (big_ui); an Undo is on its way.
                     if let Some(g) = start.group {
-                        self.undo.answered(g, None, ctx.input(|i| i.time));
+                        self.undo.runs_as_job(g);
                     } else {
-                        self.undo.undoing = None;
+                        self.undo_part(ctx, None, true);
                     }
                     self.big_started(ctx, start, &v);
                 }
@@ -2489,6 +2507,7 @@ impl Home {
         // Ctrl+V in the grid: make the browser fire its paste event (Firefox fires none on the canvas).
         self.store.paste_catch(folder.is_some() && self.photos.keys_free());
         self.photos.logic(ctx, &self.store, folder);
+        self.photo_ends(ctx);
         self.uploads_pump(ctx);
     }
 
@@ -2698,9 +2717,7 @@ impl Home {
         self.share_notice_ui(&ctx);
         self.note_ui(&ctx);
         // Card 271: an Undo asked while the last change was still out runs now it's done.
-        if self.undo.due() {
-            self.undo(&ctx);
-        }
+        self.undo_due(&ctx);
         self.job_ui(&ctx, page);
         self.big_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
