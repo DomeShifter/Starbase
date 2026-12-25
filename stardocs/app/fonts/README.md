@@ -31,6 +31,14 @@ breaks. The desktop program carries them inside it. The web app fetches them fro
 (`office/`, copied there by Trunk) after it starts, so the program download stays the same size
 (together they are 3.0 MB, 0.83 MB brotli).
 
+## office/StarbaseSymbols-Regular.ttf (card 626)
+
+260 arrows, mathematical signs and shapes that none of the fonts above has, for Insert > Special characters
+and for documents that have them. Cut from Noto Sans Math (Copyright 2022 Google LLC) and Noto Sans
+Symbols 2 (Copyright 2022 The Noto Project Authors, https://github.com/notofonts/symbols; SIL Open Font License 1.1, no Reserved Font Name, `office/LICENSE-OFL-StarbaseSymbols.txt`)
+by `build_symbols_font.py` (it checks the sha256 of both), with Roboto's line height, under a name of its own:
+a document that asks for Noto Sans Math must not get this small part of it. Fetched after start, like Carlito.
+
 ## NotoEmoji-Regular.ttf
 
 Noto Emoji (monochrome), Copyright The Noto Project Authors, SIL Open Font License 1.1

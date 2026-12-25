@@ -15,7 +15,6 @@ pub mod share {
             app.status("Sharing needs a Starbase server");
         }
         pub fn logic(&mut self, _link: Option<&Link>, _ctx: &egui::Context) {}
-        #[cfg_attr(not(test), allow(dead_code, reason = "the test state only"))]
         pub fn is_open(&self) -> bool {
             false
         }

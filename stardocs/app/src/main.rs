@@ -25,14 +25,15 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 // The window and what it needs: both the browser and the desktop.
-// Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
-mod bundled_fonts;
-#[path = "../../../starsheets/app/src/emacs_keys.rs"]
-mod emacs_keys;
-// A commenter's ids against the server's (server.rs); tested natively.
 mod account_region;
 mod borders;
 mod borders_window;
+mod bundled_fonts;
+mod characters;
+// Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
+#[path = "../../../starsheets/app/src/emacs_keys.rs"]
+mod emacs_keys;
+// A commenter's ids against the server's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
 mod download;
@@ -111,6 +112,9 @@ use native_stubs::share;
 mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+// Card 626: Insert > Special characters.
+#[cfg(test)]
+mod characters_tests;
 // Card 624: what Borders and shading changes, and what it leaves alone.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_kinds_tests;
