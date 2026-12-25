@@ -227,9 +227,11 @@ pub(crate) async fn route(
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
-                    let moved = spaces::remove_account(&app.store, &who)?;
+                    let moved = spaces::remove_account(&app.store, &who);
+                    // Also after an error: the account or some of its access may be gone already.
                     app.rooms.recheck_access();
                     app.rooms.reread_imports();
+                    let moved = moved?;
                     if let Some(to) = &moved {
                         log::note(&app.store, &format!("account {who:?} removed; their folder is now {to:?}"));
                     }

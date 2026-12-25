@@ -551,7 +551,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sub("Image", IMAGE),
-            Cmd("Borders and shading", "ui.dialog:borders", NO, ""),
+            Cmd("Borders and shading", "stardocs.borders", NO, ""),
+            Cmd("Page border", "stardocs.pageBorder", NO, ""),
             Cmd("Clear formatting", "format.clear", NO, "Ctrl+\\"),
         ],
     ),
@@ -666,6 +667,7 @@ pub struct Shell {
     comments_side: (bool, f32, bool),
     shortcuts: crate::shortcuts::Shortcuts,
     pub(crate) settings: crate::settings_window::SettingsWindow,
+    pub(crate) borders: crate::borders_window::BordersWindow,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
@@ -720,6 +722,9 @@ struct Flags {
     settings: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
+    /// Asks for Format › Borders and shading, or Page border.
+    borders: bool,
+    page_border: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
@@ -1009,7 +1014,6 @@ fn behind(id: &str) -> Option<&'static str> {
         "ui.dialog:pageNumbers" => "layout.pageNumberFormat",
         "ui.dialog:bookmark" => "insert.bookmark",
         "ui.dialog:paragraph" => "para.lineSpacing",
-        "ui.dialog:borders" => "para.borders",
         "ui.dialog:columns" | "stardocs.columns1" | "stardocs.columns2" | "stardocs.columns3" => "layout.columns",
         "stardocs.emoji" => "text.insert",
         "stardocs.restartNumbering" => "para.numbering",
@@ -1040,6 +1044,8 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "table.merge" => wordcraft_engine::cmd::table::selected_cells(&app.session).len() < 2,
         "stardocs.restartNumbering" => !in_numbered_list(app),
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
+        "stardocs.borders" => app.session.why_disabled("para.borders").is_some(),
+        "stardocs.pageBorder" => app.session.why_disabled("design.pageBorders").is_some(),
         // The browser's full screen is ours, not an engine command: the engine would grey it out.
         "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
@@ -1127,6 +1133,8 @@ fn is_own(id: &str) -> bool {
             | "stardocs.columns1"
             | "stardocs.columns2"
             | "stardocs.columns3"
+            | "stardocs.borders"
+            | "stardocs.pageBorder"
             | "stardocs.versionHistory"
             | "stardocs.nameVersion"
             | "stardocs.saveMyStyles"
@@ -1166,6 +1174,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         },
         // Whoever can't change the text gets Find alone, as Ctrl+F: Replace would only fail.
         ("ui.dialog:replace", _) if app.session.why_disabled("edit.replaceAll").is_some() => run(app, "edit.find", json!({})),
+        ("stardocs.borders", _) => flags.borders = true,
+        ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
@@ -1597,6 +1607,7 @@ impl Shell {
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
                 "settings": self.settings.is_open(),
+                "borders": self.borders.state(),
                 "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
                 "about": self.ctx.as_ref().is_some_and(starbase_design::about::is_open),
                 "customColour": self.custom.is_some(),
@@ -1723,6 +1734,7 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
+        crate::borders::install(&mut app.session);
         own_about(app, ui.ctx());
         // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
         // that would change a document nobody can see at that moment (card 540).
@@ -1735,7 +1747,7 @@ impl Shell {
             self.share.ui(ui.ctx());
             return;
         }
-        if !self.settings.is_open() && !starbase_design::about::is_open(ui.ctx()) {
+        if !self.settings.is_open() && !self.borders.is_open() && !starbase_design::about::is_open(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
@@ -1807,6 +1819,12 @@ impl Shell {
             self.settings.open(ui.ctx());
         }
         self.settings.ui(app, ui.ctx());
+        let (text, page) = (std::mem::take(&mut self.flags.borders), std::mem::take(&mut self.flags.page_border));
+        if text || page {
+            self.borders.open(app, page);
+        }
+        self.borders.instead_of_wordcrafts(app);
+        self.borders.ui(app, ui.ctx());
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         self.word_count.window(app, ui.ctx());
@@ -2078,6 +2096,7 @@ impl Shell {
             || printing(app)
             || self.word_count.is_open()
             || self.settings.is_open()
+            || self.borders.is_open()
             || self.shortcuts.open
             || self.emoji.open
             || self.history.open
@@ -2094,7 +2113,7 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
-        if self.settings.is_open() || starbase_design::about::is_open(ctx) {
+        if self.settings.is_open() || self.borders.is_open() || starbase_design::about::is_open(ctx) {
             return;
         }
         // What the door opens is drawn over the document, so Print makes room for it.

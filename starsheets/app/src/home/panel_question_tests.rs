@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::Item;
 use super::driver::{Driver, FakeServer, Reply};
-use super::panel::TAB_SHARING;
+use super::panel::{TAB_SHARING, share_addresses};
 use crate::house;
-use crate::store::Method;
+use crate::store::{Method, enc};
 
 const STOP: &str = "sharing:confirm:ok";
 const LINK_OFF: &str = "sharing:public:ok";
@@ -123,7 +123,10 @@ fn panel_question_gone_stop_sharing_when_the_file_is_deleted_and_another_opened(
     // Control: asked for Menu.txt itself, Yes goes to Menu.txt with its own people.
     press(&mut d, "sharing:stop:b1");
     press(&mut d, STOP);
-    assert_eq!(sent(&s), [("api/files/b1/sharing".into(), json!({"people": {"cleo": "remove"}, "link": "none", "public": {"on": false}}))]);
+    assert_eq!(
+        sent(&s),
+        [("api/files/b1/sharing".into(), json!({"people": {"cleo": "remove"}, "everyone": "remove", "link": "none", "public": {"on": false}}))]
+    );
 }
 
 #[test]
@@ -231,4 +234,135 @@ fn panel_question_for_another_item_than_the_one_shown_is_dropped_by_the_dialog_i
     h.panel.confirm_public = Some(b());
     d.frames(2);
     assert!(d.home().panel.confirm_stop.is_some() && d.home().panel.confirm_public.is_some());
+}
+
+/// `GET api/files/a1/sharing` with these people on it.
+fn access(with: &[&str]) -> Value {
+    let mut people = vec![json!({"username": "ada", "role": "owner"})];
+    people.extend(with.iter().map(|w| json!({"username": w, "role": "edit"})));
+    json!({"people": people, "link": "none", "you": "owner", "folder": false, "public": {"on": false}})
+}
+
+/// Card 471: the question reads the list again and names who is on it now; Yes means everyone,
+/// whether that answer came, came late or never came.
+#[test]
+fn panel_question_stop_sharing_names_and_means_everyone_on_the_list_now() {
+    for answered in [true, false] {
+        let (s, mut d) = world();
+        open(&mut d, a());
+        assert_eq!(s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&["bob"]))), 1, "the panel's own read");
+        d.frames(4);
+        press(&mut d, "sharing:stop:a1");
+        d.expect_text("Bob (can change)");
+        if answered {
+            assert_eq!(s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&["bob", "cleo"]))), 1, "read again for the question");
+            d.frames(4);
+            d.expect_text("Bob (can change), Cleo (can change)");
+        }
+        press(&mut d, STOP);
+        let all = sent(&s);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(
+            (all[0].0.as_str(), &all[0].1["everyone"], &all[0].1["people"]["bob"]),
+            ("api/files/a1/sharing", &json!("remove"), &json!("remove"))
+        );
+    }
+}
+
+/// Card 471: the others were taken off meanwhile: the question says so, never " will lose access".
+/// It speaks of the item itself: somebody may have it through a folder.
+#[test]
+fn panel_question_stop_sharing_with_nobody_left_says_so() {
+    let (s, mut d) = world();
+    open(&mut d, a());
+    press(&mut d, "sharing:stop:a1");
+    s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&[])));
+    d.frames(4);
+    d.expect_text("\"Plans.txt\" itself isn't shared with anyone now.");
+    d.expect_no_text("will lose access");
+    d.expect_no_text("Nobody else has access");
+    d.expect_no_text("Through the folder");
+}
+
+/// Stopping a file's own share doesn't end what its folder gives: the question says who keeps it.
+#[test]
+fn panel_question_stop_sharing_says_who_keeps_it_through_the_folder() {
+    for (with, line) in
+        [(vec![], "\"Notes.txt\" itself isn't shared with anyone now."), (vec!["cleo"], "Cleo (can change) will be taken off \"Notes.txt\".")]
+    {
+        let (s, mut d) = world();
+        let mut all = list(true);
+        let mut f = file("c1", "Notes.txt", "cleo");
+        f["folder"] = json!("ada/Trips/Italy");
+        all["files"].as_array_mut().unwrap().push(f);
+        all["folders"].as_array_mut().unwrap().push(json!("ada/Trips/Italy"));
+        all["folder_info"]["ada/Trips/Italy"] = folder(None);
+        s.on(Method::Get, "api/files", all);
+        let ctx = d.h.ctx.clone();
+        d.home_mut().refresh(&ctx);
+        d.frames(6);
+        open(&mut d, Item::File("c1".into()));
+        press(&mut d, "sharing:stop:c1");
+        s.answer_held("api/files/c1/sharing", |_| Reply::Json(200, access(&with)));
+        d.frames(4);
+        d.expect_text(line);
+        d.expect_text("Through the folder \"Trips\" it stays open to Bob (can view).");
+        d.expect_no_text("will lose access");
+    }
+}
+
+/// Somebody else's file, shared with me to change: I can't see how its folders are shared.
+#[test]
+fn panel_question_stop_sharing_of_anothers_file_leaves_folders_open() {
+    let (s, mut d) = world();
+    let mut all = list(true);
+    all["files"][0]["owner"] = json!("bob");
+    s.on(Method::Get, "api/files", all);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().refresh(&ctx);
+    d.frames(6);
+    open(&mut d, a());
+    press(&mut d, "sharing:stop:a1");
+    d.expect_text("Anyone who has it through a shared folder keeps that access.");
+}
+
+/// The panel's first read comes after the question's own: the older list is not shown.
+#[test]
+fn panel_question_a_late_older_list_is_ignored() {
+    let (s, mut d) = world();
+    open(&mut d, a());
+    s.on(Method::Get, "api/files/a1/sharing", access(&["bob", "cleo"]));
+    press(&mut d, "sharing:stop:a1");
+    d.frames(4);
+    d.expect_text("Bob (can change), Cleo (can change)");
+    assert_eq!(s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&["bob"]))), 1, "control: the first read is still out");
+    d.frames(4);
+    d.expect_text("Bob (can change), Cleo (can change)");
+}
+
+/// A folder's question goes to the folder it was asked about, by id: somebody may have given its
+/// name to another folder since.
+#[test]
+fn panel_question_stop_sharing_of_a_folder_sends_its_id() {
+    let (s, mut d) = world();
+    let trips = Item::Folder(d.home().dir("ada/Trips"));
+    open(&mut d, trips);
+    press(&mut d, "sharing:stop:ada/Trips");
+    press(&mut d, STOP);
+    let sent = sent(&s);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "api/folders/sharing?path=ada%2FTrips&id=62d0cbcfad5e9b4f");
+}
+
+/// The Share window reads and saves with the folder's id too, or people would be added to another
+/// folder that has its name since. Its link names the folder as before.
+#[test]
+fn panel_question_the_share_window_of_a_folder_has_its_id() {
+    let (_s, d) = world();
+    let trips = Item::Folder(d.home().dir("ada/Trips"));
+    let (url, page) = share_addresses(&trips, &d.home().folder_link("ada/Trips"));
+    assert_eq!(url, "api/folders/sharing?path=ada%2FTrips&id=62d0cbcfad5e9b4f");
+    assert_eq!(page, format!("?dir={}", enc("~62d0cbcfad5e9b4f/Trips")));
+    let file = share_addresses(&a(), "");
+    assert_eq!(file, ("api/files/a1/sharing".to_string(), "?file=a1".to_string()));
 }
