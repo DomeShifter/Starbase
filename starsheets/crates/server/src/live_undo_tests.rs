@@ -301,9 +301,9 @@ fn note_and_comment_delete_against_an_unseen_reply() {
     let mut a = join(&app, &file, "a");
     let comment = json!({"cell": "A1", "text": "a's", "author": "A", "new": true});
     assert_eq!(does(&app, &file, &mut a, "review.newComment", comment), None);
+    assert_eq!(does(&app, &file, &mut a, "review.newNote", json!({"cell": "C1", "text": "before it", "was": ""})), None);
     let mut b = join(&app, &file, "b");
     assert_eq!(does(&app, &file, &mut b, "review.replyComment", json!({"cell": "A1", "text": "b's", "author": "B"})), None);
-    assert_eq!(does(&app, &file, &mut a, "review.newNote", json!({"cell": "C1", "text": "before it", "was": ""})), None);
     assert_eq!(does(&app, &file, &mut a, "review.deleteComment", json!({"cell": "A1"})), None);
     assert_eq!(entries(&app, &file, "A1"), ["A: a's", "B: b's"]);
     // Nothing went, so Undo is for what a did before.
