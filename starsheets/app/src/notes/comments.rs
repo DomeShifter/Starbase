@@ -253,8 +253,14 @@ impl Comments {
         let mut view = view_of(thread.as_ref(), cell, &sh.name, editing, from_selection, &mine);
         // A resolved thread is folded, without a box: open while something is being written to it.
         view.resolved &= shown.is_none();
-        let at = cell_rect.right_top() + vec2(6.0, 0.0);
-        let area = egui::Area::new(egui::Id::unique("starsheets_comment_card"))
+        // Near the bottom of the window the card goes up, by its height in the last frame, so that its box
+        // can be reached.
+        let card_id = egui::Id::unique("starsheets_comment_card");
+        let window = ui.ctx().content_rect();
+        let top = |high: f32| cell_rect.top().min(window.bottom() - 8.0 - high).max(window.top());
+        let high = ui.ctx().memory(|m| m.area_rect(card_id)).map_or(0.0, |r| r.height());
+        let at = egui::pos2(cell_rect.right() + 6.0, top(high));
+        let area = egui::Area::new(card_id)
             .fixed_pos(at)
             .constrain(false)
             .pivot(Align2::LEFT_TOP)
@@ -284,6 +290,9 @@ impl Comments {
                 }
             });
         let card = area.response.rect;
+        if top(card.height()) != top(high) {
+            ui.ctx().request_repaint();
+        }
         self.last = Some((cell, card.expand(8.0)));
         if let Some((w, text)) = start {
             self.open(own, w, text, thread.as_ref().map(|c| c.id.clone()));

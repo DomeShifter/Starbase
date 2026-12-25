@@ -1130,8 +1130,8 @@ pub fn draft_stays(shown: Option<&gridcraft_engine::model::Cell>, now: Option<&g
 /// from the server. `was` and `now`: its sheet before and after; `edits`: `Heard::edits`; `change`:
 /// what arrived, None for the whole file again. The rows and columns it put in or took out tell.
 /// Without any, the rest of its row and column must hold the same as before, unless the change is
-/// known to leave every cell where it is, and with the whole file its notes and comments must be where
-/// they were (card 580). Whole rows that are the same can't be told apart.
+/// known to leave every cell where it is, and its notes and comments must be where they were (card 580:
+/// somebody's Undo doesn't say that it moved rows either). Whole rows that are the same can't be told apart.
 pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&Change>, edits: &[(String, Edit)]) -> bool {
     if now.merge_at(at).is_some_and(|m| m.start != at) {
         return false; // hidden under a merge
@@ -1144,7 +1144,7 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
     if known.is_some() && !pasted {
         return true;
     }
-    if change.is_none() && comments_moved(was, now) {
+    if comments_moved(was, now) {
         return false;
     }
     let same = |a: Option<&Cell>, b: Option<&Cell>| {
