@@ -227,9 +227,11 @@ impl FieldsWindow {
         }
         blocks::inline_message(ui, look, blocks::MessageTone::Problem, &self.said);
         let gone = tags::gone(board).len();
-        let ((add, deleted), buttons) = blocks::dialog_footer_left_ui(ui, look, &["Done"], true, |ui| {
-            let add = ui.add(blocks::secondary_button(look, "+ New field"));
-            (add, (gone > 0).then(|| ui.add(house::quiet(&format!("Deleted ({gone})")))))
+        let ((add, deleted), buttons) = footer(ui, |ui| {
+            blocks::dialog_footer_left_ui(ui, look, &["Done"], true, |ui| {
+                let add = ui.add(blocks::secondary_button(look, "+ New field"));
+                (add, (gone > 0).then(|| ui.add(house::quiet(&format!("Deleted ({gone})")))))
+            })
         });
         house::target(ui.ctx(), "kanban:new-field", add.rect);
         house::target(ui.ctx(), "kanban:fields-done", buttons[0].rect);
@@ -461,7 +463,8 @@ impl FieldsWindow {
         });
         house::note(ui, "You add the tags afterwards, here or on a card.");
         blocks::inline_message(ui, look, blocks::MessageTone::Problem, &self.said);
-        let buttons = blocks::dialog_footer(ui, look, &["Cancel", "Add field"], !new.name.trim().is_empty());
+        let named = !new.name.trim().is_empty();
+        let buttons = footer(ui, |ui| blocks::dialog_footer(ui, look, &["Cancel", "Add field"], named));
         house::target(ui.ctx(), "kanban:new-field-cancel", buttons[0].rect);
         house::target(ui.ctx(), "kanban:new-field-add", buttons[1].rect);
         if buttons[0].clicked() {
@@ -556,6 +559,13 @@ impl FieldsWindow {
             blocks::Confirm::Open => {}
         }
     }
+}
+
+/// The buttons at the bottom keep their ids when the message above them comes or goes: a typed name is
+/// taken in the frame of the click that left it, and that click must still count.
+fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.scope_id().with("footer");
+    own_ids(ui, id, add)
 }
 
 /// One line of words, cut to `room`.
