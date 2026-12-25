@@ -324,6 +324,15 @@ fn taken_a_tab_that_joins_hears_that_the_file_is_not_saved_and_why() {
     assert_eq!(join(&app, &file, "d").dirty, (false, None));
 }
 
+/// The file `bytes`, with another sheet name: as edited in Excel.
+fn theirs(bytes: &[u8]) -> Vec<u8> {
+    let (mut wb, _) = gridcraft_engine::io::open_bytes("t.xlsx", bytes).unwrap();
+    let mut sh = (*wb.sheets[0]).clone();
+    sh.name = "Theirs".into();
+    wb.sheets[0] = Arc::new(sh);
+    gridcraft_engine::io::save_bytes(&wb, "t.xlsx").unwrap()
+}
+
 /// Saved in Excel (which keeps the section) while a change is only in the room: that one is not
 /// in the new file. And a version put back brings the numbers of its own time.
 #[test]
@@ -347,16 +356,13 @@ fn taken_follows_the_file_that_is_opened() {
     leave(&app, &file, "a");
     let mut c = join(&app, &file, "a");
     assert_eq!(c.done, sync::taken::Done { upto: 1, ..Default::default() });
-    // Edited in Excel while the change, done again, is unsaved here.
+    // Edited in Excel while the change, done again, is unsaved here: it is in before their file comes.
+    // The other order is `taken_a_change_that_comes_after_the_other_file_is_refused_and_told`.
+    let theirs = theirs(&one);
     let second = row(&mut c);
     says(&app, &file, "a", &second);
-    let (mut wb, _) = gridcraft_engine::io::open_bytes("t.xlsx", &one).unwrap();
-    wb.sheets[0] = Arc::new({
-        let mut sh = (*wb.sheets[0]).clone();
-        sh.name = "Theirs".into();
-        sh
-    });
-    std::fs::write(dir.join("t.xlsx"), gridcraft_engine::io::save_bytes(&wb, "t.xlsx").unwrap()).unwrap();
+    until(&mut c, 2);
+    std::fs::write(dir.join("t.xlsx"), theirs).unwrap();
     while !matches!(next(&mut c), ToClient::Reset { .. }) {}
     leave(&app, &file, "a");
     let mut d = join(&app, &file, "a");
@@ -366,6 +372,22 @@ fn taken_follows_the_file_that_is_opened() {
     says(&app, &file, "a", &second);
     until(&mut d, 2);
     assert_eq!(x_at(&app, &file), 3);
+}
+
+/// Made on the file as it was, but it comes when the one edited in Excel is open already.
+#[test]
+fn taken_a_change_that_comes_after_the_other_file_is_refused_and_told() {
+    let dir = folder();
+    let (app, file) = serve(&dir);
+    let mut a = join(&app, &file, "a");
+    let late = row(&mut a);
+    std::fs::write(dir.join("t.xlsx"), theirs(&std::fs::read(dir.join("t.xlsx")).unwrap())).unwrap();
+    while !matches!(next(&mut a), ToClient::Reset { .. }) {}
+    says(&app, &file, "a", &late);
+    leave(&app, &file, "a");
+    let done = join(&app, &file, "a").done;
+    assert_eq!((done.upto, done.refused), (1, vec![(1, sync::MOVED.to_string())]));
+    assert_eq!(x_at(&app, &file), 1);
 }
 
 /// More tabs than are remembered: one still open is never forgotten, however old; a closed one is,

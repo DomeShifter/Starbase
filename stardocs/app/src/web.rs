@@ -85,10 +85,10 @@ pub fn start() {
                     }
                     // The browser's locale picks the new document's paper, the units and the
                     // decimal separator (#838).
-                    // Paper and unit follow the account's English instead (card 631, page_units.rs).
-                    let browser = wordcraft_ui_egui::i18n::system_region();
-                    let english = starbase_design::settings_view::spell_parts(starbase_design::settings_view::spell_text().as_deref()).1;
-                    let region = crate::page_units::region(&browser, &english);
+                    let mut region = wordcraft_ui_egui::i18n::system_region();
+                    // An English browser's paper and units are those of the account's English (card 630).
+                    let spelling = starbase_design::settings_view::spell_text();
+                    crate::account_region::set(&mut region, &starbase_design::settings_view::spell_parts(spelling.as_deref()).1);
                     // In host mode the parent sends the document to edit; no sample meanwhile.
                     let sample = app_bridge.is_none() && query().contains("sample");
                     let mut doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::blank_document(&region) };
@@ -182,7 +182,6 @@ pub fn start() {
                         messages,
                         prefs,
                         shell: crate::shell::Shell::default(),
-                        page_units: crate::page_units::PageUnits::new(browser),
                         plain_who: (link.is_none() && app_bridge.is_none()).then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
                         link,
                         test,
@@ -239,8 +238,6 @@ struct WebShell {
     words_inbox: WordsInbox,
     /// The page had the focus last frame (another tab may change the words meanwhile).
     words_focused: bool,
-    /// Paper and unit from the account's English (card 631).
-    page_units: crate::page_units::PageUnits,
     /// Grammar checking in the background (grammar.rs).
     grammar: crate::grammar::Grammar,
 }
@@ -380,7 +377,7 @@ impl eframe::App for WebShell {
         if let Some(account) = picked.or_else(starbase_design::settings_view::spell_read) {
             let p = starbase_design::settings_view::spell_parts(account.as_deref());
             if SPELL.with(|s| s.borrow().as_ref() != Some(&p)) {
-                self.page_units.say(&p.1);
+                self.shell.region.want(&p.1);
                 self.grammar = use_spell(&mut self.app, account.as_deref());
             }
         }
@@ -398,8 +395,6 @@ impl eframe::App for WebShell {
         // Grammar is asked only for a document this person can change (signed in, not view-only).
         let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
         self.grammar.tick(ctx, editable);
-        let busy = self.shell.busy(&self.app, ctx);
-        self.page_units.frame(&mut self.app, busy);
         self.shell.before_engine(&mut self.app, ctx, self.link.as_ref());
         // Card 458: the keys by which the engine would put another document on the page do what our
         // own menu does.

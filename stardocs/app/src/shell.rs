@@ -207,7 +207,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Move to bin", "stardocs.bin", NO, ""),
             Cmd("Settings", "stardocs.settings", NO, ""),
             Sep,
-            Cmd("Page setup", "ui.dialog:pageSetup", NO, ""),
+            Cmd("Page setup", "stardocs.pageSetup", NO, ""),
             Cmd("Print", "file.print", NO, "Ctrl+P"),
         ],
     ),
@@ -668,6 +668,9 @@ pub struct Shell {
     shortcuts: crate::shortcuts::Shortcuts,
     pub(crate) settings: crate::settings_window::SettingsWindow,
     pub(crate) borders: crate::borders_window::BordersWindow,
+    pub(crate) page_setup: crate::page_setup::PageSetup,
+    /// The account's English, for paper and units, while a window with lengths is open.
+    pub(crate) region: crate::account_region::Waiting,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
@@ -684,6 +687,8 @@ pub struct Shell {
     restart_focus: bool,
     /// Insert › Emoji's picker.
     emoji: crate::emoji::Emoji,
+    /// Insert › Special characters: the panel beside the text (card 626, characters.rs).
+    pub(crate) characters: crate::characters::Characters,
     /// How many toolbar groups didn't fit and are in the ⋮ menu.
     in_more: usize,
     /// Whether the toolbar showed the picture tools last frame.
@@ -724,9 +729,13 @@ struct Flags {
     settings: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
+    /// Asks for Insert › Special characters.
+    characters: bool,
     /// Asks for Format › Borders and shading, or Page border.
     borders: bool,
     page_border: bool,
+    /// Asks for File › Page setup.
+    page_setup: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
@@ -1048,6 +1057,7 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
         "stardocs.borders" => app.session.why_disabled("para.borders").is_some(),
         "stardocs.pageBorder" => app.session.why_disabled("design.pageBorders").is_some(),
+        "stardocs.pageSetup" => !crate::page_setup::allowed(app),
         // The browser's full screen is ours, not an engine command: the engine would grey it out.
         "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
@@ -1137,6 +1147,7 @@ fn is_own(id: &str) -> bool {
             | "stardocs.columns3"
             | "stardocs.borders"
             | "stardocs.pageBorder"
+            | "stardocs.pageSetup"
             | "stardocs.versionHistory"
             | "stardocs.nameVersion"
             | "stardocs.saveMyStyles"
@@ -1178,8 +1189,10 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         },
         // Whoever can't change the text gets Find alone, as Ctrl+F: Replace would only fail.
         ("ui.dialog:replace", _) if app.session.why_disabled("edit.replaceAll").is_some() => run(app, "edit.find", json!({})),
+        (crate::characters::COMMAND, _) => flags.characters = true,
         ("stardocs.borders", _) => flags.borders = true,
         ("stardocs.pageBorder", _) => flags.page_border = true,
+        ("stardocs.pageSetup", _) => flags.page_setup = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
@@ -1244,7 +1257,7 @@ pub fn docs_defaults(doc: &mut wordcraft_doc::Document) {
 
 /// The look of a new blank document: the shared default font ([`starbase_design::DEFAULT_FONT`],
 /// Roboto; card 143), 12 pt body text (card 567; it was 11), and the same font for the headings too. The
-/// margins are 2 cm on A4 and 1 inch on Letter.
+/// margins are 2 cm all round on A4, as on the server's blank document (card 630), and 1 inch on Letter.
 pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     use wordcraft_doc::styles::{BODY_FONT, HEADING_FONT};
     const FONT: &str = starbase_design::DEFAULT_FONT;
@@ -1263,8 +1276,8 @@ pub fn docs_look(doc: &mut wordcraft_doc::Document) {
         }
     }
     let s = &mut doc.last_section;
-    // 2 cm on A4, as the server's new document (card 630); an inch on Letter.
-    let m = if (s.page_w - 595.28).abs() < 1.0 { 56.7 } else { 72.0 };
+    let a4 = wordcraft_geom::paper_name(s.page_w, s.page_h) == Some("A4");
+    let m = if a4 { 2.0 * 72.0 / 2.54 } else { 72.0 };
     (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (m, m, m, m);
 }
 
@@ -1612,6 +1625,7 @@ impl Shell {
                 "shortcuts": self.shortcuts.open,
                 "settings": self.settings.is_open(),
                 "borders": self.borders.state(),
+                "pageSetup": self.page_setup.state(),
                 "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
                 "about": self.ctx.as_ref().is_some_and(starbase_design::about::is_open),
                 "customColour": self.custom.is_some(),
@@ -1741,6 +1755,9 @@ impl Shell {
         self.synonyms.before(app, ui.ctx());
         crate::borders::install(&mut app.session);
         own_about(app, ui.ctx());
+        // One panel at a time: it goes when a dialog or the version history opens.
+        let busy = self.window_over(ui.ctx());
+        self.characters.follow(app, ui.ctx(), busy || self.palette.is_open());
         // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
         // that would change a document nobody can see at that moment (card 540).
         if let Some(why) = app.copy_failed.take() {
@@ -1752,7 +1769,10 @@ impl Shell {
             self.share.ui(ui.ctx());
             return;
         }
-        if !self.settings.is_open() && !self.borders.is_open() && !self.shortcuts.open && !starbase_design::about::is_open(ui.ctx()) {
+        // Before everything that reads keys: what was typed around a click on a character belongs
+        // to the box or the page it goes into.
+        self.characters.ui(app, ui.ctx(), busy);
+        if !self.covered(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
@@ -1833,9 +1853,18 @@ impl Shell {
         }
         self.borders.instead_of_wordcrafts(app);
         self.borders.ui(app, ui.ctx());
+        if std::mem::take(&mut self.flags.page_setup) && crate::page_setup::allowed(app) {
+            self.page_setup.open(app);
+        }
+        self.page_setup.instead_of_wordcrafts(app);
+        self.page_setup.ui(app, ui.ctx());
+        self.region.settle(app, self.busy(app, ui.ctx()));
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         self.word_count.window(app, ui.ctx());
+        if std::mem::take(&mut self.flags.characters) {
+            self.characters.open_next(app, ui.ctx());
+        }
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
             target(ui.ctx(), &name, rect);
         }
@@ -2034,7 +2063,10 @@ impl Shell {
                 .iter()
                 .any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers: m, .. } if m.command && !m.shift && !m.alt))
         });
-        if brk && app.dialog.is_none() {
+        // Keys that change the document do nothing while a text box is typed in (the characters'
+        // search, Find, a comment).
+        let in_box = ctx.text_edit_focused();
+        if brk && app.dialog.is_none() && !in_box {
             caret_off_object(app);
         }
         let (menus, outline, help, count) = ctx.input_mut(|i| {
@@ -2058,7 +2090,7 @@ impl Shell {
             (ctrl_shift, Key::Num9, "list.checklist", json!({})),
         ];
         for (m, k, id, p) in more {
-            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) && !in_box {
                 run(app, id, p);
             }
         }
@@ -2071,7 +2103,7 @@ impl Shell {
                 i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, modifiers: m, .. } if *key == k && m.command && !m.alt));
                 i.events.len() < all
             });
-            if pressed {
+            if pressed && !in_box {
                 run(app, id, json!({}));
             }
         }
@@ -2106,8 +2138,24 @@ impl Shell {
         }
     }
 
+    /// Settings, Borders and shading, Page setup, Keyboard shortcuts or About is open: a window that covers the document.
+    fn covered(&self, ctx: &egui::Context) -> bool {
+        self.settings.is_open() || self.borders.is_open() || self.page_setup.is_open() || self.shortcuts.open || starbase_design::about::is_open(ctx)
+    }
+
+    /// Whether any window of Docs' own, or the version history, is open.
+    fn window_over(&self, ctx: &egui::Context) -> bool {
+        self.covered(ctx)
+            || self.word_count.is_open()
+            || self.history.open
+            || self.emoji.open
+            || self.new_popup.is_some()
+            || self.share.is_open()
+            || self.restart.is_some()
+            || self.custom.is_some()
+    }
+
     /// A window, a panel with lengths, an open menu or Print is on the screen.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn busy(&self, app: &WordApp, ctx: &egui::Context) -> bool {
         let v = &app.session.view;
         app.dialog.is_some()
@@ -2115,18 +2163,8 @@ impl Shell {
             || v.format_shape_pane
             || v.styles_pane
             || printing(app)
-            || self.word_count.is_open()
-            || self.settings.is_open()
-            || self.borders.is_open()
-            || self.shortcuts.open
-            || self.emoji.open
-            || self.history.open
-            || self.share.is_open()
+            || self.window_over(ctx)
             || self.palette.is_open()
-            || self.new_popup.is_some()
-            || self.custom.is_some()
-            || self.restart.is_some()
-            || starbase_design::about::is_open(ctx)
             || egui::Popup::is_any_open(ctx)
     }
 
@@ -2134,7 +2172,7 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
-        if self.settings.is_open() || self.borders.is_open() || self.shortcuts.open || starbase_design::about::is_open(ctx) {
+        if self.covered(ctx) {
             return;
         }
         // What the door opens is drawn over the document, so Print makes room for it.

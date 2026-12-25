@@ -4915,6 +4915,7 @@ dependencies = [
  "wordcraft-doc",
  "wordcraft-engine",
  "wordcraft-fonts",
+ "wordcraft-geom",
  "wordcraft-render",
  "wordcraft-ui-egui",
  "zip 3.0.0",
