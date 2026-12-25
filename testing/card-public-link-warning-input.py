@@ -41,8 +41,9 @@ for theme in ("dark", "light"):
         u.pg.set_viewport_size({"width": 360, "height": 720})
         u.open("drive"); time.sleep(2)
         u.click_text(f"item:{files['docx']}", button=3); u.click_text("Share…"); time.sleep(2)
-        # Still on from above, so its settings are open already.
-        setup(u.wait_for(lambda: u.snapshot("share.public.on") is True, 5), "the switch is still on")
+        # Nothing was saved above, so the switch is off again.
+        u.click_text("public:on"); time.sleep(1)
+        setup(u.wait_for(lambda: u.snapshot("share.public.on") is True, 5), "the switch is on in a narrow window")
         u.shot(f"pubwarn-{theme}-narrow")
         check(WANT["docx"] in str(u.snapshot("share.public_warning") or ""), f"{theme} narrow: the warning is there")
 sys.exit(1 if FAILS else 0)
