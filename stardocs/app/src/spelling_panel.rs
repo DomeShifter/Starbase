@@ -72,20 +72,25 @@ impl Stamp {
     }
 }
 
+/// A menu or a list is open. The page's right-click menu isn't one of egui's own.
+fn menu_open(app: &WordApp, ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx) || app.canvas.context_menu_open
+}
+
 /// Who had the keyboard when a search was found to need more than one frame.
 struct Keyboard {
     focus: Option<egui::Id>,
-    /// A window over the document, or Print.
+    /// A window or an open menu over the document, or Print.
     window: bool,
 }
 
 impl Keyboard {
     fn now(app: &WordApp, ctx: &egui::Context) -> Keyboard {
-        let window = app.dialog.is_some() || crate::shell::printing(app) || ctx.memory(|m| m.top_modal_layer().is_some());
+        let window = app.dialog.is_some() || crate::shell::printing(app) || ctx.memory(|m| m.top_modal_layer().is_some()) || menu_open(app, ctx);
         Keyboard { focus: ctx.memory(|m| m.focused()), window }
     }
 
-    /// Whether another box or window has got it since: not the page, and nothing in the panel.
+    /// Whether another box, window or menu has got it since: not the page, and nothing in the panel.
     fn went_elsewhere(&self, app: &WordApp, ctx: &egui::Context, st: &ProofState) -> bool {
         let now = Keyboard::now(app, ctx);
         let page = app.canvas.widget_id.map(|(id, _)| id);
@@ -114,6 +119,9 @@ pub struct SpellingPanel {
     document: u64,
     /// The document's last change, and when it was seen.
     edited: (u64, f64),
+    /// One of Docs' windows is over the document, and whether the panel had the keyboard before it came.
+    covered: bool,
+    had_keyboard: bool,
     /// The longest count so far, in milliseconds, for the test hook.
     counting: f64,
     /// For the test hook: (open, width, pushed over the page).
@@ -202,9 +210,28 @@ impl SpellingPanel {
 
     /// Before the app reads its keys: the panel's own are taken out.
     pub fn keys(&mut self, app: &WordApp, ctx: &egui::Context) {
-        if self.open && app.dialog.is_none() && !egui::Popup::is_any_open(ctx) {
+        if self.open && app.dialog.is_none() && !menu_open(app, ctx) {
             proof_keys(ctx, &mut self.st);
         }
+    }
+
+    /// Whether a window that stood over the document has just closed and the keyboard comes back here: the panel
+    /// had it before. The menu that opens a window takes it from both, so that alone says nothing.
+    pub fn back_from_window(&mut self, app: &WordApp, ctx: &egui::Context, covered: bool) -> bool {
+        let closed = std::mem::replace(&mut self.covered, covered) && !covered;
+        if covered || !self.open {
+            return false;
+        }
+        if closed && self.had_keyboard {
+            self.st.take_keyboard();
+            return true;
+        }
+        if self.st.holds_keyboard() {
+            self.had_keyboard = true;
+        } else if app.canvas.focused || ctx.memory(|m| m.focused()).is_some() {
+            self.had_keyboard = false;
+        }
+        false
     }
 
     /// Shuts the panel: the cursor goes behind the words that were shown, with nothing selected, so that
@@ -269,7 +296,12 @@ impl SpellingPanel {
                         self.st.take_keyboard();
                     }
                     Step::NotYet => {
-                        let keyboard = going.keyboard.or_else(|| Some(Keyboard::now(app, ctx)));
+                        // The menu it was asked from may still be closing: from then on any menu is another.
+                        let now = Keyboard::now(app, ctx);
+                        let keyboard = Some(match going.keyboard {
+                            Some(k) => Keyboard { window: k.window && now.window, ..k },
+                            None => now,
+                        });
                         self.going = Some(Going { keyboard, ..going });
                         ctx.request_repaint();
                     }

@@ -593,7 +593,7 @@ fn a_slow_search_is_dropped_for_an_open_menu() {
                 steps(&mut h, 3);
             }
         }
-        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: it is open");
+        assert!(egui::Popup::is_any_open(&h.ctx) || h.state().app.canvas.context_menu_open, "{menu}: it is open");
         searched(&mut h);
         assert_eq!((words(&mut h).as_str(), &h.state().app.session.sel), ("-", &sel), "{menu}: the search was dropped");
         assert_eq!(panel(&mut h)["keyboard"], false, "{menu}");
@@ -607,7 +607,10 @@ fn a_slow_search_is_dropped_for_an_open_menu() {
 fn a_slow_search_asked_from_a_menu_goes_on() {
     let mut h = to_search();
     tap(&mut h, "Tools");
-    tap(&mut h, "Spelling and grammar");
+    // The button in the toolbar has the same name; the menu's row is below it.
+    let rows = h.query_all(By::new().label("Spelling and grammar")).map(|n| n.rect().center());
+    let row = rows.max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    tap_at(&mut h, row);
     searched(&mut h);
     assert_eq!(words(&mut h), "wrod");
 }

@@ -437,8 +437,9 @@ fn field_a_corrected_word_in_a_citation_is_still_in_it_after_word() {
     let body = format!("<w:p>{}{}{}</w:p>", run("see "), field("ADDIN ZOTERO_ITEM CSL_CITATION {}", &inside), run(" there"));
     let mut s = opened(&word_file(&body)).unwrap();
     let path = s.doc.para_paths(StoryRef::Body)[0].clone();
-    let off = s.doc.para(StoryRef::Body, &path).unwrap().text.find("teh").unwrap() + 1;
-    s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off });
+    let off = s.doc.para(StoryRef::Body, &path).unwrap().text.find("teh").unwrap();
+    let at = |off| Pos { story: StoryRef::Body, path: path.clone(), off };
+    s.sel = wordcraft_engine::Selection { anchor: at(off), focus: at(off + 3) };
     s.run("review.applySuggestion", &json!({"text": "the"})).unwrap();
     let file = saved(&mut s).unwrap();
     assert_eq!(layout(&file), "see <a:Smith and the:a> there");

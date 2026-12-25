@@ -1699,7 +1699,7 @@ impl Shell {
             self.share.ui(ui.ctx());
             return;
         }
-        if !self.settings.is_open() && !self.borders.is_open() && !starbase_design::about::is_open(ui.ctx()) {
+        if !self.covered(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
@@ -1731,7 +1731,7 @@ impl Shell {
         }
         crate::wordcount::unit_choice(app, ui.ctx());
         self.version_history(app, ui, link);
-        self.spelling(app, ui, link);
+        let spelling_has_it = self.spelling(app, ui, link);
         if !self.spelling.is_open() {
             self.comments_panel(app, ui);
         }
@@ -1781,6 +1781,10 @@ impl Shell {
         }
         self.borders.instead_of_wordcrafts(app);
         self.borders.ui(app, ui.ctx());
+        if spelling_has_it {
+            // The window that closed asked for it on the page.
+            app.canvas.want_focus = false;
+        }
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
@@ -1857,13 +1861,22 @@ impl Shell {
     /// Before the app reads its keys (each host calls it first): while the spelling panel has the keyboard, a
     /// letter must not reach the text. Not while Print covers them both: its keys are its own.
     pub fn before_keys(&mut self, app: &WordApp, ctx: &egui::Context) {
-        if !self.settings.is_open() && !self.palette.is_open() && !printing(app) {
+        if self.covered(ctx) {
+            // F7 works from anywhere, so it would open the panel behind the window.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::F7, .. })));
+        } else if !self.palette.is_open() && !printing(app) {
             self.spelling.keys(app, ctx);
         }
     }
 
-    /// The Spelling and grammar panel: opened by its menu row, its button and F7.
-    fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
+    /// Whether one of Docs' own windows stands over the document.
+    fn covered(&self, ctx: &egui::Context) -> bool {
+        self.settings.is_open() || self.borders.is_open() || starbase_design::about::is_open(ctx)
+    }
+
+    /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
+    /// it takes the keyboard back from a window that closed.
+    fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) -> bool {
         app.set_proofing_hosted(true);
         let view = &app.session.view;
         let refused = if link.is_some_and(Link::view_only) || view.viewing {
@@ -1885,7 +1898,10 @@ impl Shell {
                 None => self.spelling.ask(app),
             }
         }
+        let covered = self.covered(ui.ctx());
+        let back = self.spelling.back_from_window(app, ui.ctx(), covered);
         self.spelling.ui(app, ui, refused);
+        back && self.spelling.is_open()
     }
 
     /// Opens File › Version history, as the menu does (tests).
@@ -2058,7 +2074,7 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
-        if self.settings.is_open() || self.borders.is_open() || starbase_design::about::is_open(ctx) {
+        if self.covered(ctx) {
             return;
         }
         // What the door opens is drawn over the document, so Print makes room for it.
