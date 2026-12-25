@@ -46,11 +46,18 @@ def main():
             return String.fromCharCode(...b.slice(0, 4)) + ' ' + b.length }""")
         print(f"  frame: {head!r}, frames: " + str(s.pg.evaluate("[...document.querySelectorAll('iframe')].map(f => f.id + ' ' + f.src.slice(0, 40))")), flush=True)
         res["Print hands the browser a PDF"] = head.startswith("%PDF")
-        # Last: Alt+F2 (the engine's Save as) leaves Ctrl+P dead in this browser set-up, before the card too.
-        s.key("Escape", settle=1.0); closed()
+        print(f"  after printing and before any other key: {page()!r}", flush=True)
+        s.key("Escape", settle=1.0); print(f"  after one Esc: {page()!r}", flush=True)
+    # A window of their own: after a print the browser's print window may have the keyboard, and Alt+F2 (the engine's
+    # Save as) leaves Ctrl+P dead in this browser set-up, before the card too.
+    with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
+        s.sign_in(); s.open("docs"); time.sleep(3)
+        s.key("ctrl+p", settle=1.5)
+        res["the keyboard reaches Docs"] = bool(s.wait_for(lambda: s.snapshot("shell.filePage") == "print", secs=8))
+        s.key("Escape", settle=1.0)
         for k in ("alt+f", "alt+F2"):
-            s.key(k, settle=1.2); res[f"{k} opens no File page"] = page() is None
-            s.key("Escape", settle=0.6)
+            s.key(k, settle=1.2); now = s.snapshot("shell.filePage"); res[f"{k} opens no File page"] = now is None
+            print(f"  {k}: {now!r}", flush=True); s.key("Escape", settle=0.6)
     ok = bool(res) and all(res.values())
     print(f"{'PASS' if ok else 'FAIL'} [{tag}] {res}", flush=True)
     sys.exit(0 if ok else 1)
