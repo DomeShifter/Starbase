@@ -132,7 +132,7 @@ fn shelf_name(who: &str) -> String {
 /// The words waiting in this browser for `who`.
 fn waiting(shelf: &dyn Shelf, who: &str) -> Words {
     let list = shelf.get(&shelf_name(who)).and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let list = list.as_ref().and_then(Value::as_array).map(|a| a.iter().filter_map(Entry::from_json).collect()).unwrap_or_else(Vec::new);
+    let list: Vec<Entry> = list.as_ref().and_then(Value::as_array).map(|a| a.iter().filter_map(Entry::from_json).collect()).unwrap_or_default();
     list.into_iter().filter(|e| e.check().is_ok()).map(|e| (e.key(), e)).collect()
 }
 

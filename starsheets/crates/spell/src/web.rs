@@ -128,9 +128,12 @@ mod net {
         }
     }
 
+    /// Runs a function on the app's one book.
+    pub type WithBook = fn(&mut dyn FnMut(&mut Book));
+
     /// Sends what is waiting, one request at a time: an answer starts the next one. `with` runs a
     /// function on the app's book; `answered` is called after each answer (to draw again).
-    pub fn pump(with: fn(&mut dyn FnMut(&mut Book)), answered: fn()) {
+    pub fn pump(with: WithBook, answered: fn()) {
         let mut op = None;
         with(&mut |b| op = b.next(&Browser));
         let Some(op) = op else { return };
