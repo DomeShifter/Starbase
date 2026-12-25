@@ -172,13 +172,7 @@ pub fn start() {
                     // The account's own words, from the server (words.rs).
                     let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
                     crate::words::update_info(|i| i.load = "pending".into());
-                    {
-                        let (slot, ctx) = (words_inbox.clone(), cc.egui_ctx.clone());
-                        wasm_bindgen_futures::spawn_local(async move {
-                            *slot.borrow_mut() = Some(starbase_spell::web::list().await);
-                            ctx.request_repaint();
-                        });
-                    }
+                    crate::words::ask_read();
                     Ok(Box::new(WebShell {
                         app,
                         inbox,
@@ -191,6 +185,7 @@ pub fn start() {
                         dark,
                         words: crate::words::Sync::default(),
                         words_inbox,
+                        words_focused: true,
                         grammar,
                     }))
                 }),
@@ -238,11 +233,13 @@ struct WebShell {
     /// The account's own spelling words (words.rs).
     words: crate::words::Sync,
     words_inbox: WordsInbox,
+    /// The page had the focus last frame (another tab may change the words meanwhile).
+    words_focused: bool,
     /// Grammar checking in the background (grammar.rs).
     grammar: crate::grammar::Grammar,
 }
 
-/// The answer of the start-up `GET /api/words`, filled by the async load.
+/// The answer of the words request that is out.
 type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
 
 thread_local! {
@@ -325,49 +322,35 @@ fn fetch_thesaurus(ctx: &egui::Context) {
 }
 
 impl WebShell {
-    /// Own spelling words: apply the server's list once it arrives, then send each change of the
-    /// engine's list (right-click "Add to Dictionary", the Proofing tab) back to the account.
+    /// Own spelling words: one round of `words.rs` per frame (the answer that came, the next request).
     fn sync_words(&mut self, ctx: &egui::Context) {
-        use wordcraft_engine::proof;
         if self.app.session.view.proofing {
             fetch_dictionaries(ctx, self.app.session.prefs.default_language.as_deref());
         }
         fetch_thesaurus(ctx);
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.words_focused {
+            crate::words::ask_read();
+        }
+        self.words_focused = focused;
         let answer = self.words_inbox.borrow_mut().take();
-        if let Some(answer) = answer {
-            match answer {
-                Ok(list) => {
-                    for w in &list {
-                        proof::add_word(w);
-                    }
-                    self.words.loaded(list, proof::dictionary_generation());
-                    crate::words::update_info(|i| i.load = "ok".into());
-                }
-                Err(e) => {
-                    // Signed out or no server: this visit's words stay in memory. Sending starts
-                    // only after a successful load, so nothing is posted to a server that said no.
-                    log::info!("spelling words: not loaded ({e})");
-                    crate::words::update_info(|i| i.load = if e.signed_out() { "signed-out" } else { "offline" }.into());
-                }
+        let Some(op) = crate::words::step(&mut self.words, answer) else { return };
+        let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            use crate::words::Op;
+            use starbase_spell::web;
+            let answer = match &op {
+                Op::Read => web::list().await,
+                Op::Add(w) => web::add(w).await,
+                Op::Import(l) => web::import(l).await,
+                Op::Remove(w) => web::remove(w).await,
+            };
+            if let Err(e) = &answer {
+                log::warn!("spelling words: {op:?}: {e}");
             }
+            *slot.borrow_mut() = Some(answer);
             ctx.request_repaint();
-        }
-        let plan = self.words.plan(proof::dictionary_generation(), proof::user_dictionary);
-        for (word, add) in plan.add.into_iter().map(|w| (w, true)).chain(plan.remove.into_iter().map(|w| (w, false))) {
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = if add { starbase_spell::web::add(&word).await } else { starbase_spell::web::remove(&word).await };
-                crate::words::update_info(|i| match (&result, add) {
-                    (Ok(_), true) => i.sent_add += 1,
-                    (Ok(_), false) => i.sent_remove += 1,
-                    (Err(_), _) => i.failed += 1,
-                });
-                if let Err(e) = result {
-                    log::warn!("spelling words: could not {} {word:?}: {e}", if add { "save" } else { "remove" });
-                }
-                ctx.request_repaint();
-            });
-        }
+        });
     }
 }
 
@@ -387,7 +370,8 @@ impl eframe::App for WebShell {
         starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
         // Spelling follows the account once it answers (card 142 slice 6b): another computer's
         // choice, Reset or Undo takes effect in this open document.
-        if let Some(account) = starbase_design::settings_view::spell_read() {
+        let picked = crate::settings_window::take_picked().map(Some);
+        if let Some(account) = picked.or_else(starbase_design::settings_view::spell_read) {
             let p = starbase_design::settings_view::spell_parts(account.as_deref());
             if SPELL.with(|s| s.borrow().as_ref() != Some(&p)) {
                 self.grammar = use_spell(&mut self.app, account.as_deref());
