@@ -622,7 +622,7 @@ fn no_fill(styles: &StyleSheet, style: Option<&str>, c: &mut CharProps) {
 
 // ----- The commands -----
 
-const STALE: &str = "The text has changed. Check the preview and apply again.";
+const STALE: &str = "The text has changed. Check the preview and save again.";
 
 fn read<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<Option<T>, CmdError> {
     match v.get(key).filter(|x| !x.is_null()) {

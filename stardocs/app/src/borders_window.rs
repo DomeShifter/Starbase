@@ -434,7 +434,7 @@ impl Open {
     /// Its room is always kept, so nothing under it moves.
     fn note_line(&self, ui: &mut Ui, look: &Look, acts: &mut Vec<Act>) {
         ui.add_space(space::XS);
-        let stale = Some(("The text has changed. Check the preview and apply again.".to_string(), None));
+        let stale = Some(("The text has changed. Check the preview and save again.".to_string(), None));
         let note = if self.stale { &stale } else { &self.shown.note };
         ui.allocate_ui_with_layout(vec2(WIDTH, NOTE_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_size(vec2(WIDTH, NOTE_HEIGHT));
@@ -532,7 +532,8 @@ impl Open {
     }
 
     fn footer(&self, ui: &mut Ui, look: &Look, allowed: bool, acts: &mut Vec<Act>) {
-        let words = ["Cancel", "Apply"];
+        // Shared words (design's blocks_check): a button says what it does, so Save and not Apply.
+        let words = ["Cancel", "Save"];
         let apply = allowed && self.shown.changes;
         let buttons = if self.shown.next.as_ref().is_some_and(State::anything) {
             let (left, buttons) = ui::dialog_footer_left_with(ui, look, ui::text_button(look, "Remove all"), &words, apply);
@@ -544,7 +545,7 @@ impl Open {
         } else {
             ui::dialog_footer(ui, look, &words, apply)
         };
-        for (r, (name, act)) in buttons.iter().zip([("cancel", Act::Cancel), ("apply", Act::Apply)]) {
+        for (r, (name, act)) in buttons.iter().zip([("cancel", Act::Cancel), ("save", Act::Apply)]) {
             target(ui.ctx(), &format!("borders:{name}"), r.rect);
             if r.clicked() {
                 acts.push(act);
