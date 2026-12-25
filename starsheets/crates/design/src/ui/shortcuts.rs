@@ -196,9 +196,10 @@ impl ShortcutsWindow {
     fn close(&mut self, ctx: &Context) {
         self.open = false;
         self.shown = false;
-        match self.before.take() {
+        // A widget that is gone (a menu's row) can't take it: asking for it would keep it from the page.
+        match self.before.take().filter(|id| ctx.read_response(*id).is_some()) {
             Some(id) => self.give_back = Some((id, GIVE_BACK_FRAMES)),
-            // Nothing had it: then the page reads the keys itself.
+            // Nothing (left) had it: then the page reads the keys itself.
             None => ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);

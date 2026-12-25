@@ -1752,7 +1752,7 @@ impl Shell {
             self.share.ui(ui.ctx());
             return;
         }
-        if !self.settings.is_open() && !self.borders.is_open() && !starbase_design::about::is_open(ui.ctx()) {
+        if !self.settings.is_open() && !self.borders.is_open() && !self.shortcuts.open && !starbase_design::about::is_open(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
@@ -2134,7 +2134,7 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
-        if self.settings.is_open() || self.borders.is_open() || starbase_design::about::is_open(ctx) {
+        if self.settings.is_open() || self.borders.is_open() || self.shortcuts.open || starbase_design::about::is_open(ctx) {
             return;
         }
         // What the door opens is drawn over the document, so Print makes room for it.

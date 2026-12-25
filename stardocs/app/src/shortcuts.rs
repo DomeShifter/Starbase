@@ -65,6 +65,8 @@ pub fn groups(menus: &[(&str, &[Item])]) -> Vec<ShortcutGroup> {
 pub struct Shortcuts {
     pub open: bool,
     window: ShortcutsWindow,
+    /// Frames in which the page may still take the keyboard back.
+    give_back: u8,
 }
 
 impl Shortcuts {
@@ -75,9 +77,19 @@ impl Shortcuts {
         let look = Look::pick(crate::theme::is_dark());
         let shown = self.window.ui(ctx, look, || groups(menus), &|name, _| crate::icons::icon(name));
         self.open = self.window.open;
-        // Opened from the menu, nothing had the keyboard: then the page gets it, as after a click on the menus.
-        if was && !self.open && ctx.memory(|m| m.focused()).is_none() {
-            app.canvas.want_focus = true;
+        // Opened from the menu, nothing had the keyboard: then the page gets it. Not in the frame the window
+        // closes in: egui still lets nothing under it have the keyboard, and the page's wish would be used up.
+        if was && !self.open {
+            self.give_back = 3;
+            ctx.request_repaint();
+        } else if self.open {
+            self.give_back = 0;
+        } else if self.give_back > 0 {
+            self.give_back -= 1;
+            if ctx.memory(|m| m.focused()).is_none() {
+                app.canvas.want_focus = true;
+            }
+            ctx.request_repaint();
         }
         for (name, rect) in &shown.targets {
             crate::shell::target(ctx, name, *rect);

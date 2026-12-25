@@ -60,6 +60,12 @@ fn the_window_takes_the_keys_and_gives_them_back_to_the_text() {
         keys(&mut h, Modifiers::NONE, Key::Backspace);
         keys(&mut h, Modifiers::COMMAND, Key::A);
         keys(&mut h, Modifiers::COMMAND, Key::Enter);
+        // Docs' own keys, which are read before the window is drawn.
+        keys(&mut h, Modifiers::COMMAND, Key::Period);
+        keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+        let s = h.state_mut().app.run("format.state", json!({})).unwrap();
+        assert_ne!(s["superscript"], json!(true), "{s}");
+        assert!(target(&h, "Help").is_some(), "the menus stay");
         assert_eq!(text(&mut h), "Kept", "by menu: {by_menu}");
         assert!(open(&mut h));
         keys(&mut h, Modifiers::NONE, Key::Escape);

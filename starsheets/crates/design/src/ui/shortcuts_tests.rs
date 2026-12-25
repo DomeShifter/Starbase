@@ -211,6 +211,19 @@ fn without_a_cursor_before_the_page_reads_the_keys_again() {
     assert_eq!(h.state().seen, 1);
 }
 
+/// Opened from a menu, the row clicked had the keyboard, and it is gone by now.
+#[test]
+fn a_widget_that_is_gone_doesnt_get_the_keyboard() {
+    let mut h = harness(SIZES[0], &Look::DARK);
+    let row = Id::unique("a menu's row");
+    h.ctx.memory_mut(|m| m.request_focus(row));
+    h.state_mut().window.open = true;
+    h.step();
+    assert_eq!(h.state().window.before, Some(row), "control");
+    key(&mut h, Key::Escape);
+    assert_eq!((h.ctx.memory(|m| m.focused()), h.state().window.give_back), (None, None));
+}
+
 #[test]
 fn it_keeps_its_height_and_says_when_nothing_is_found() {
     let mut h = open_from_text(&Look::DARK);
