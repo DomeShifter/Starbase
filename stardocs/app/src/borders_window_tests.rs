@@ -253,6 +253,46 @@ fn a_box_round_all_the_words_inside_a_border_is_named_in_the_note() {
     assert!(borders(&h, 0).is_some() && !words(&h));
 }
 
+/// Five paragraphs, more than the preview draws, each with a box round all its words.
+#[test]
+fn a_side_keeps_every_box_round_words_and_counts_them() {
+    let mut h = typed("One\nTwo\nThree\nFour\nFive");
+    for (i, n) in [3, 3, 5, 4, 4].into_iter().enumerate() {
+        select(&mut h, (i, 0), (i, n));
+        run(&mut h, "format.border", json!({}));
+    }
+    select(&mut h, (0, 0), (4, 4));
+    open(&mut h);
+    click_target(&mut h, "borders:top");
+    assert_eq!(shown(&mut h)["note"], "5 boxes around words stay.");
+    click_target(&mut h, "borders:top");
+    click_target(&mut h, "borders:top");
+    assert_eq!(shown(&mut h)["note"], "5 boxes around words stay.", "off and on again");
+    click_target(&mut h, "borders:note:action");
+    assert_eq!(shown(&mut h)["note"], "5 boxes around words will be removed.");
+    click_target(&mut h, "borders:note:action");
+    click_target(&mut h, "borders:save");
+    for i in 0..5 {
+        assert_eq!(borders(&h, i).map(|b| [b.top, b.bottom, b.left, b.right].map(|b| b.is_some())), Some([true, false, false, false]));
+        let doc = &h.state().app.session.doc;
+        assert!(doc.para(StoryRef::Body, &Path::top(i)).unwrap().run_ranges().all(|(_, c)| c.border.is_some()));
+    }
+}
+
+#[test]
+fn a_styles_background_is_named_under_none() {
+    let line = "This paragraph's style has a background. None makes it white.";
+    for (style, words) in [(false, false), (true, false), (true, true)] {
+        let mut h = typed("Some code");
+        let doc = &mut h.state_mut().app.session.doc;
+        std::sync::Arc::make_mut(&mut doc.styles).get_mut("Quote").unwrap().para.shading = Some(Rgb(230, 230, 230));
+        doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.style = style.then(|| "Quote".into());
+        select(&mut h, (0, 0), (0, if words { 4 } else { 0 }));
+        open(&mut h);
+        assert_eq!(h.query(By::new().label(line)).is_some(), style && !words, "style {style}, words {words}");
+    }
+}
+
 /// A style's colour behind the words can't be taken off here, so Remove all doesn't offer it.
 #[test]
 fn remove_all_is_not_offered_for_what_a_style_shades() {

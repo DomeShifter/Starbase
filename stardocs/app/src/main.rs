@@ -107,6 +107,8 @@ use native_stubs::share;
 mod copy_name_tests;
 // Card 624: what Borders and shading changes, and what it leaves alone.
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_kinds_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_window_tests;

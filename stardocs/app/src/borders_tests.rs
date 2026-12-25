@@ -350,6 +350,54 @@ fn a_new_colour_leaves_a_box_inside_the_border_alone() {
     assert_eq!(para(&s.doc, 0).run_ranges().next().unwrap().1.border, inner);
 }
 
+/// A box round all the words goes with None or Box, not with one side of the paragraph.
+#[test]
+fn a_side_leaves_a_box_round_all_the_words() {
+    for (bordered, on) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut s = session("Take this home");
+        if bordered {
+            apply(&mut s, &a_box());
+        }
+        select(&mut s, (0, 0), (0, 14));
+        s.run("format.border", &json!({})).unwrap();
+        let words = |s: &Session| para(&s.doc, 0).run_ranges().map(|(_, c)| c.border).collect::<Vec<_>>();
+        let before = words(&s);
+        apply(&mut s, &Patch { sides: [Some(on), None, None, None], ..Patch::default() });
+        assert_eq!(words(&s), before, "paragraph border {bordered}, side {on}");
+        let sides = shown(&s.doc, 0).map(|b| [b.top, b.bottom, b.left, b.right].map(|b| b.is_some_and(|b| b.is_visible())));
+        assert_eq!(sides, (bordered || on).then_some([on, bordered, bordered, bordered]));
+        let mut boxed = s.doc.clone();
+        apply(&mut s, &none());
+        assert_eq!((shown(&s.doc, 0), char_borders(&s.doc, 0)), (None, 0), "None takes both");
+        std::mem::swap(&mut s.doc, &mut boxed);
+        apply(&mut s, &a_box());
+        assert_eq!((shown(&s.doc, 0).is_some(), char_borders(&s.doc, 0)), (true, 0), "Box takes the words' one");
+    }
+}
+
+/// A style draws lines between its paragraphs. Where the result has none that is written down, or
+/// Word would take the style's; and it is the same in every paragraph, or they'd be two boxes.
+#[test]
+fn a_styles_line_between_does_not_come_back_with_box() {
+    let line = Border::single(1.0);
+    for none_first in [true, false] {
+        let mut s = styled("One\nTwo", |q| q.para.borders = Some(Borders { between: Some(line), ..Borders::box_(line) }));
+        s.doc.para_mut(BODY, &Path::top(1)).unwrap().props.style = None;
+        select(&mut s, (0, 0), (1, 3));
+        if none_first {
+            apply(&mut s, &none());
+        } else {
+            s.doc.para_mut(BODY, &Path::top(0)).unwrap().props.borders = Some(Borders::box_(line));
+        }
+        apply(&mut s, &a_box());
+        for doc in [&s.doc, &reopened(&s)] {
+            let all = paras(doc);
+            assert!(all[0].props.borders.unwrap().between.is_some_and(|b| !b.is_visible()), "None first {none_first}");
+            assert!(borders::joined(&doc.styles, &all[0], &all[1]));
+        }
+    }
+}
+
 /// Only Top is chosen: the other sides, their distances and the line between stay each paragraph's own.
 #[test]
 fn a_side_changes_that_side_and_nothing_else() {
