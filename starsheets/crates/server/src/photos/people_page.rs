@@ -158,6 +158,14 @@ pub(super) fn pictures(s: &super::Photos, mine: &[Face], vis: &Vis) -> Vec<(Stri
     rows
 }
 
+/// `rows` as the app lists them, each saying whether I starred it (card 607).
+pub(super) fn listed(a: &App, me: &Option<auth::User>, rows: &[(String, super::index::Row, bool)]) -> Vec<Value> {
+    let stars = me.as_ref().map(|u| crate::spaces::starred(&a.store, u).into_iter().collect()).unwrap_or_default();
+    let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
+    super::routes::mark_stars(&mut photos, &stars);
+    photos
+}
+
 /// `GET people/ID/faces`: one page of the faces.
 pub(super) fn faces_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap<String, String>) -> Answer {
     let s = super::people::svc(a)?;
@@ -218,7 +226,7 @@ pub(super) fn photos_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap
     if sort == "old" {
         rows.reverse();
     }
-    let page: Vec<Value> = rows.iter().skip(from).take(limit).map(|(id, r, g)| photo_json(r, id, *g)).collect();
+    let page = listed(a, &me, &rows[from.min(rows.len())..(from.saturating_add(limit)).min(rows.len())]);
     Ok(json!({"total": rows.len(), "from": from, "sort": sort, "version": super::people_page::version(&mine), "photos": page}))
 }
 

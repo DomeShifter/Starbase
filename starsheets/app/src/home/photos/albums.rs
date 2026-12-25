@@ -417,6 +417,19 @@ pub(super) fn get_or(
 
 /// Like [`get`], a POST whose JSON answer is wanted (descriptive search, card 144).
 pub(super) fn post_get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str, body: Json, wrap: impl FnOnce(Json) -> Got + 'static) {
+    post_get_then(ctx, store, inbox, url, body, wrap, || {});
+}
+
+/// [`post_get`]; `then` runs when the request is over, however it went, before the page is told.
+pub(super) fn post_get_then(
+    ctx: &egui::Context,
+    store: &Backend,
+    inbox: &Inbox,
+    url: &str,
+    body: Json,
+    wrap: impl FnOnce(Json) -> Got + 'static,
+    then: impl FnOnce() + 'static,
+) {
     let (inbox, ctx2) = (inbox.clone(), ctx.clone());
     store.call(
         ctx,
@@ -432,6 +445,7 @@ pub(super) fn post_get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url:
                 }
                 Err(e) => Got::Error(e),
             };
+            then();
             PhotoMode::push(&inbox, &ctx2, g);
         }),
     );
