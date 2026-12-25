@@ -445,3 +445,121 @@ fn kittest_card539_the_tests_look_at_the_folder() {
     let (_, d) = start();
     assert!(matches!(&d.home().view, Some(View::Mine(p)) if p == "ada/Trips"));
 }
+
+// ---- From the independent review: each of these says what a person may expect.
+
+/// The connection drops just after the server took the delete: it runs, but the page never hears its number.
+#[test]
+fn kittest_card539_a_delete_whose_start_answer_is_lost_is_not_answered_by_undoing_the_older_one() {
+    let (w, s) = world();
+    let x = w.clone();
+    s.on_fn(Method::Post, "api/files/batch", move |r| {
+        let ids = body(r)["ids"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect();
+        x.jobs.borrow_mut().push(("bin".into(), ids));
+        Reply::Fail("connection lost".into())
+    });
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    one_deleted_before(&w, &mut d);
+    choose(&mut d, 1..31);
+    keys(&mut d, &[DEL]);
+    assert_eq!(w.started(), ["bin 30"], "the server has it");
+    keys(&mut d, &[UNDO]);
+    assert_eq!(w.asked(), ["bin f0"], "Ctrl+Z is for the delete of 30, never for f0");
+}
+
+/// All of a big delete went to Ann's Bin; Ctrl+Z comes AFTER it ended.
+#[test]
+fn kittest_card539_ctrl_z_after_a_delete_that_cannot_be_undone_does_not_undo_the_older_one() {
+    let (w, mut d) = start();
+    one_deleted_before(&w, &mut d);
+    w.anns.borrow_mut().extend(ids(1..31));
+    choose(&mut d, 1..31);
+    keys(&mut d, &[DEL]);
+    ends(&w, &mut d, 1);
+    keys(&mut d, &[UNDO]);
+    assert_eq!(w.asked(), ["bin f0"], "Ctrl+Z is for the delete just done");
+}
+
+/// A folder goes to another disk where that name is taken: the real server answers with the name it chose
+/// ("path": "ada/Box/Big (2)", store/transfer.rs begin_transfer), and may choose again at the end. Undo must be for that folder.
+#[test]
+fn kittest_card539_undo_of_a_move_to_another_disk_takes_the_folder_that_moved_not_the_one_already_there() {
+    let (_w, s) = world();
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let m = sent.clone();
+    s.on_fn(Method::Post, "api/folders/move", move |r| {
+        m.borrow_mut().push(r.query("path").unwrap().replace("%2F", "/").replace("%20", " "));
+        Reply::Json(200, json!({"moving": true, "job": format!("t{}", m.borrow().len()), "path": "ada/Box/Big (2)"}))
+    });
+    for t in ["t1", "t2"] {
+        s.on_fn(Method::Get, &format!("api/transfers/{t}"), move |_| {
+            Reply::Json(200, json!({"job": t, "state": "done", "path": "ada/Box/Big (3)", "bytes": 10, "done": 10, "message": ""}))
+        });
+    }
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    let ctx = d.h.ctx.clone();
+    d.home_mut().send_unchecked(&ctx, vec![Item::Folder("ada/Trips/Big".into())], "ada/Box", true);
+    d.frames(12);
+    keys(&mut d, &[UNDO]);
+    assert_eq!(*sent.borrow(), ["ada/Trips/Big", "ada/Box/Big (3)"], "the second is what Undo moves back");
+}
+
+/// Undo of a move out of a drive asks first; Cancel there means "not now", not "forget it and take the one before".
+#[test]
+fn kittest_card539_cancelling_the_question_of_an_undo_keeps_that_undo() {
+    let (w, s) = world();
+    s.on(Method::Get, "api/drives/tp01", json!({"members": []}));
+    s.on(Method::Get, "api/drives/tp01/move-preview", json!({"loses": [], "people": []}));
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    one_deleted_before(&w, &mut d);
+    let step = super::undo::Step::File { id: "t1".into(), was: "+tp01/Rota.xlsx".into(), now: "ada/Rota.xlsx".into() };
+    d.home_mut().undo.record("Moved to My files".into(), vec![step]);
+    keys(&mut d, &[UNDO]);
+    d.frames(4);
+    assert!(d.home().drive_move_ask().is_some(), "the question is open");
+    let t = house::targets(&d.h.ctx);
+    let name =
+        t.as_object().unwrap().keys().find(|k| k.starts_with("drive:movein") && k.contains("cancel")).unwrap_or_else(|| panic!("{:?}", t)).clone();
+    press(&mut d, &name);
+    d.frames(4);
+    assert!(d.home().moves.drive_move.is_none(), "closed");
+    keys(&mut d, &[UNDO]);
+    assert_eq!(w.asked(), ["bin f0"], "still the move, not the delete before it");
+}
+
+/// Two files moved, one of them to another disk. The Undo of the small one is refused: that must be said.
+#[test]
+fn kittest_card539_a_refused_part_of_an_undo_is_said_when_another_part_runs_as_a_job() {
+    let (_w, s) = world();
+    s.on(Method::Post, "api/files/f1/move", json!({"moving": true, "job": "t1"}));
+    s.on_fn(Method::Post, "api/files/f2/move", |_| Reply::Json(409, json!({"error": "That name is taken there now."})));
+    s.on(Method::Get, "api/transfers/t1", json!({"job": "t1", "state": "copying", "bytes": 10, "done": 1, "message": ""}));
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    let step = |i: &str| super::undo::Step::File { id: i.into(), was: format!("ada/Trips/{i}.txt"), now: format!("ada/Box/{i}.txt") };
+    // Undone newest first: the job's answer comes before the refusal.
+    d.home_mut().undo.record("2 items moved to Box".into(), vec![step("f2"), step("f1")]);
+    keys(&mut d, &[UNDO]);
+    d.frames(6);
+    assert!(d.home().error.as_deref().is_some_and(|e| e.contains("taken")), "error: {:?}, note: {:?}", d.home().error, d.home().note_text());
+}
+
+/// Cancel of the bar "Putting 30 back" half-way: what is still in the Bin can be asked for again.
+#[test]
+fn kittest_card539_ctrl_z_after_cancelling_an_undo_does_not_undo_the_older_action() {
+    let (w, mut d) = start();
+    one_deleted_before(&w, &mut d);
+    choose(&mut d, 1..31);
+    keys(&mut d, &[DEL]);
+    ends(&w, &mut d, 1);
+    keys(&mut d, &[UNDO]);
+    assert_eq!(w.started(), ["bin 30", "restore 30"]);
+    d.server.on(
+        Method::Get,
+        "api/files/batch/j2",
+        json!({"job": "j2", "op": "restore", "state": "cancelled", "total": 30, "done": 10,
+        "moved": 10, "results": [], "failed": []}),
+    );
+    d.frames(10);
+    keys(&mut d, &[UNDO]);
+    assert_eq!(w.asked(), ["bin f0"], "20 of the 30 are still in the Bin: Ctrl+Z is not for f0");
+}

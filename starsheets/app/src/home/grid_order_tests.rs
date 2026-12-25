@@ -879,3 +879,88 @@ fn kittest_card539_photos_a_delete_takes_the_older_note_away() {
     t.d.frames(2);
     assert!(t.d.home().photos.pick.note.is_none());
 }
+
+// ---- From the independent review.
+
+fn click_target(t: &mut T, name: &str) {
+    let all = house::targets(&t.d.h.ctx);
+    let c = all.get(name).unwrap_or_else(|| panic!("no {name}: {:?}", all)).clone();
+    t.d.click_at(egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32));
+    t.d.frames(4);
+}
+
+/// Pictures are turned (it takes a moment); meanwhile one is starred. Then the note says "Rotated left  Undo".
+#[test]
+fn kittest_card539_photos_undo_in_the_note_about_a_turn_undoes_the_turn() {
+    let mut t = grid(Tab::Favourites);
+    let hold = Rc::new(RefCell::new(true));
+    let h = hold.clone();
+    t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| if *h.borrow() { Reply::Hold } else { Reply::Json(200, json!({"ok": true})) });
+    t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
+    let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+    t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into(), "p3".into()], true);
+    t.d.frames(2);
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()]));
+    t.d.frames(4);
+    *hold.borrow_mut() = false;
+    assert_eq!(t.d.server.answer_held("api/photos/rotate", |_| Reply::Json(200, json!({"ok": true}))), 2);
+    t.d.frames(4);
+    assert_eq!(t.d.home().photos.pick.note.as_ref().map(|n| (n.text.clone(), n.undo)), Some(("Rotated left".to_string(), true)));
+    let before = t.d.server.writes().len();
+    click_target(&mut t, "message:undo");
+    let sent: Vec<String> = t.d.server.writes().split_off(before).iter().map(|r| r.path().to_string()).collect();
+    assert!(sent.len() == 2 && sent.iter().all(|p| p.starts_with("api/photos/rotate/")), "Undo beside \"Rotated left\" sent {sent:?}");
+}
+
+/// p1 is a favourite already, p2 is not. Star both, Undo: p1 stays a favourite.
+#[test]
+fn kittest_card539_photos_undo_of_a_star_leaves_the_ones_that_were_starred_before() {
+    let mut t = grid(Tab::Photos);
+    t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
+    for p in t.d.home_mut().photos.pics.iter_mut().filter(|p| p.id == "p2") {
+        p.starred = false;
+    }
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p1".into(), "p2".into()]));
+    t.d.frames(4);
+    let before = t.d.server.writes().len();
+    t.press(&[CTRL_Z], true);
+    let off: Vec<String> = t.d.server.writes().split_off(before).iter().map(|r| r.path().to_string()).collect();
+    assert_eq!(off, ["api/files/p2/star"], "only what this action starred");
+}
+
+/// "Remove from album" is still on its way when Ctrl+Z comes: the "put back" must not overtake it.
+#[test]
+fn kittest_card539_photos_undo_of_remove_from_album_waits_for_the_answer() {
+    let mut t = grid(Tab::Favourites);
+    t.d.server.on_fn(Method::Post, "api/photos/albums/*", |_| Reply::Hold);
+    let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+    let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() };
+    t.d.home_mut().photos.alb.tab = Tab::Albums;
+    t.d.home_mut().photos.alb.open = Some(album);
+    t.d.home_mut().photos.act(&ctx, &store, super::photos::Act::Remove, vec!["p2".into()], None);
+    t.d.frames(2);
+    t.d.home_mut().photos.alb.open = None;
+    t.d.home_mut().photos.alb.tab = Tab::Favourites;
+    t.press(&[CTRL_Z], true);
+    let sent: Vec<String> = t.d.server.writes().iter().map(|r| r.path().to_string()).collect();
+    assert_eq!(sent, ["api/photos/albums/a1/remove"], "nothing may be sent before the first is answered");
+}
+
+/// The bar of a big delete in Photos has Cancel, then Undo; the note about a star must not lie over it.
+#[test]
+fn kittest_card539_photos_note_does_not_cover_the_job_bar() {
+    let ids: Vec<String> = (10..40).map(|n| format!("p{n}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut t = grid_of(Tab::Favourites, &ids);
+    t.d.server.on(Method::Post, "api/files/batch", json!({"job": "j1"}));
+    t.d.server.on_fn(Method::Get, "api/files/batch/j1", |_| Reply::Hold);
+    t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
+    t.press(&[CTRL_A, DEL], false);
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p10".into()]));
+    t.d.frames(4);
+    assert!(house::targets(&t.d.h.ctx).get("message-bar").is_some(), "the note is up");
+    let drawn = |id: &str| t.d.h.ctx.memory(|m| m.area_rect(egui::Id::unique(id))).unwrap_or_else(|| panic!("{id} isn't drawn"));
+    let (note, bar) = (drawn("starbase_message_bar"), drawn("starbase_job_bar"));
+    // Compared by height: whether they meet sideways depends on how wide the window is.
+    assert!(note.bottom() <= bar.top(), "the note {note:?} lies over the bar {bar:?}");
+}
