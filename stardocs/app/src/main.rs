@@ -31,6 +31,8 @@ mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
+mod borders;
+mod borders_window;
 mod download;
 mod emoji;
 mod find_row;
@@ -102,6 +104,11 @@ use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+// Card 624: what Borders and shading changes, and what it leaves alone.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_window_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drawn_characters_tests;

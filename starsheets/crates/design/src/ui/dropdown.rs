@@ -9,7 +9,7 @@
 //! usual [`GAP`] between icon, word and triangle. It is as wide as its content; only a form field
 //! gives a [`Dropdown::width`], and then a long word is cut short and the arrow is at the right.
 
-use super::{ICON_SIZE, Look};
+use super::{BorderLine, ICON_SIZE, LineKind, Look, paint_border_line};
 use crate::current::{radius, size, space, text};
 use egui::{Color32, CornerRadius, Image, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Widget, pos2, vec2};
 
@@ -25,6 +25,8 @@ const QUIET_PAD: f32 = 6.0;
 const ICON_EDGE: f32 = ICON_SIZE * 2.0 / 24.0;
 /// Space between the icon, the word and the triangle.
 pub const GAP: f32 = space::S;
+/// Diameter of [`Dropdown::dot`].
+const DOT: f32 = 14.0;
 /// The width of a button that is only the arrow, beside the part it belongs to.
 const ARROW_ONLY_W: f32 = 20.0;
 
@@ -40,6 +42,10 @@ pub fn paint_dropdown_arrow(painter: &Painter, centre: Pos2, colour: Color32) {
 #[must_use = "add it with ui.add(…) and open its menu from the response"]
 pub struct Dropdown {
     icon: Option<Image<'static>>,
+    /// A colour before the word, as a round dot (and the edge round it).
+    dot: Option<(Color32, Color32)>,
+    /// A line drawn in place of the word (card 624); the word stays its name.
+    line: Option<LineKind>,
     label: String,
     name: Option<String>,
     colour: Color32,
@@ -58,6 +64,8 @@ impl Dropdown {
     pub fn quiet(look: &Look, label: impl Into<String>) -> Self {
         Self {
             icon: None,
+            dot: None,
+            line: None,
             label: label.into(),
             name: None,
             colour: look.text,
@@ -106,11 +114,31 @@ impl Dropdown {
         self.height = h;
         self
     }
+    /// A round sample of `colour` before the word (a field that holds a colour).
+    pub fn dot(mut self, look: &Look, colour: Color32) -> Self {
+        self.dot = Some((colour, look.edge));
+        self
+    }
+    /// Draws a line of this kind in place of the word, which stays what the button is called.
+    pub fn line(mut self, kind: LineKind) -> Self {
+        self.line = Some(kind);
+        self
+    }
+    /// Room before the word: the icon's or the dot's.
+    fn lead(&self) -> f32 {
+        if self.icon.is_some() {
+            ICON_SIZE - 2.0 * ICON_EDGE + GAP
+        } else if self.dot.is_some() {
+            DOT + GAP
+        } else {
+            0.0
+        }
+    }
     /// The width this button would have with `label` in place of its own word (same icon, size and
     /// padding). A toolbar uses it to decide what fits as if the longest word stood there, so
     /// nothing comes or goes when the word changes.
     pub fn width_with(&self, ui: &Ui, label: &str) -> f32 {
-        let icon_w = if self.icon.is_some() { ICON_SIZE - 2.0 * ICON_EDGE + GAP } else { 0.0 };
+        let icon_w = self.lead();
         let around = 2.0 * self.pad + icon_w + GAP + ARROW_W;
         let word = RichText::new(label).font(super::ui_font(ui.style(), self.text_size));
         let word = egui::WidgetText::from(word).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
@@ -120,7 +148,7 @@ impl Dropdown {
 
 impl Widget for Dropdown {
     fn ui(self, ui: &mut Ui) -> Response {
-        let icon_w = if self.icon.is_some() { ICON_SIZE - 2.0 * ICON_EDGE + GAP } else { 0.0 };
+        let icon_w = self.lead();
         let around = 2.0 * self.pad + icon_w + GAP + ARROW_W;
         let (wrap, room) = match self.width {
             Some(w) => (egui::TextWrapMode::Truncate, (w - around).max(0.0)),
@@ -147,7 +175,13 @@ impl Widget for Dropdown {
             if let Some(img) = self.icon {
                 img.paint_at(ui, Rect::from_center_size(pos2(x + ICON_SIZE / 2.0 - ICON_EDGE, mid), vec2(ICON_SIZE, ICON_SIZE)));
             }
-            if !arrow_only {
+            if let Some((c, edge)) = self.dot {
+                p.circle(pos2(x + DOT / 2.0, mid), DOT / 2.0, c, Stroke::new(1.0, edge));
+            }
+            if let Some(kind) = self.line {
+                let end = rect.right() - self.pad - ARROW_W - GAP;
+                paint_border_line(p, pos2(x, mid), pos2(end, mid), BorderLine { kind, width: 2.0, colour: self.colour });
+            } else if !arrow_only {
                 p.galley(pos2(x + icon_w, mid - word.size().y / 2.0), word, self.colour);
             }
             let arrow_x = if arrow_only { rect.center().x } else { rect.right() - self.pad - ARROW_W / 2.0 };
