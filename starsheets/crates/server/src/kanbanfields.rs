@@ -29,8 +29,9 @@ impl Saver<'_> {
 
 /// Where a card is.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Place<'a> {
-    Column(&'a str),
+enum Place {
+    /// By the column's id (card 536): a card in a renamed or moved one stayed where it was.
+    Column(u64),
     Archive,
     Bin,
 }
@@ -59,13 +60,11 @@ fn list<'a>(board: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     board.get(key).and_then(Value::as_array).into_iter().flatten()
 }
 
-fn column_name(column: &Value) -> &str {
-    column.get("name").and_then(Value::as_str).unwrap_or("")
-}
-
 /// Every card in the columns and the archive, in the order of [`cards_mut`].
-fn live(board: &Value) -> Vec<(&Value, Place<'_>)> {
-    let columns = list(board, "columns").flat_map(|c| list(c, "cards").map(move |card| (card, Place::Column(column_name(c)))));
+fn live(board: &Value) -> Vec<(&Value, Place)> {
+    let columns = list(board, "columns")
+        .zip(starsheets_sync::boardcolumns::of_board(board))
+        .flat_map(|(c, id)| list(c, "cards").map(move |card| (card, Place::Column(id))));
     columns.chain(list(board, "archive").map(|card| (card, Place::Archive))).collect()
 }
 
@@ -126,15 +125,6 @@ fn matches(stored: &[(&Value, Place)], sent: &[(&Value, Place)]) -> Vec<Option<u
     out
 }
 
-/// Whether a card went somewhere else. A column whose name is gone and one whose name is new are the
-/// same column, renamed: its cards stayed.
-fn moved(from: Place, to: Place, old_names: &[&str], new_names: &[&str]) -> bool {
-    match (from, to) {
-        (Place::Column(a), Place::Column(b)) => a != b && (new_names.contains(&a) || old_names.contains(&b)),
-        _ => from != to,
-    }
-}
-
 /// What the save has to be changed to for one card.
 struct Patch {
     values: Option<Value>,
@@ -172,8 +162,6 @@ pub fn settle(old: &Value, sent: &mut Value, sent_bin: &mut [Value], by: &Saver)
         let mut cards = live(sent);
         cards.extend(sent_bin.iter().map(|c| (c, Place::Bin)));
         let found = matches(&stored, &cards);
-        let names = |board| list(board, "columns").map(column_name).collect::<Vec<_>>();
-        let (old_names, new_names) = (names(old), names(sent));
         // A card without an id on the stored board that nothing sent can be matched to: one of the "new" cards may
         // be it. Then none of them gets a date that could be wrong.
         let unsure = stored.iter().enumerate().any(|(i, (c, there))| uid(c) == 0 && *there != Place::Bin && !found.contains(&Some(i)));
@@ -186,7 +174,7 @@ pub fn settle(old: &Value, sent: &mut Value, sent_bin: &mut [Value], by: &Saver)
                     return Patch { values: sent_values, made: (!unsure).then(|| by.stamp()), changed: Some(by.stamp()) };
                 };
                 let values = if by.knows_fields { sent_values } else { was.get(VALUES).cloned() };
-                let same = text(card) == text(was) && same_values(values.as_ref(), was.get(VALUES)) && !moved(there, *place, &old_names, &new_names);
+                let same = text(card) == text(was) && same_values(values.as_ref(), was.get(VALUES)) && there == *place;
                 let changed = if same { was.get("changed").cloned() } else { Some(by.stamp()) };
                 Patch { values, made: was.get("made").cloned(), changed }
             })

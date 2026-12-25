@@ -826,10 +826,7 @@ impl Home {
         if out.share
             && let Some(top) = share_top.as_ref()
         {
-            #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), true, top, &self.folder_link(top), &self.folder_label(top));
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = top;
+            self.open_share(ui.ctx(), &Item::Folder(self.dir(top)), &self.folder_label(top));
         }
         if let Some(n) = note.as_ref() {
             ui.add_space(house::S);
@@ -1858,16 +1855,7 @@ impl Home {
         let Some(first) = items.first().cloned() else { return };
         self.sel_log = Some((act.name().to_string(), items.iter().map(|i| self.label_of(i)).collect()));
         match act {
-            SelAct::Share => {
-                let (folder, key) = match &first {
-                    Item::Folder(p) => (true, p.to_string()),
-                    Item::File(id) => (false, id.clone()),
-                };
-                #[cfg(target_arch = "wasm32")]
-                crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &self.label_of(&first));
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = (folder, key);
-            }
+            SelAct::Share => self.open_share(ctx, &first, &self.label_of(&first)),
             SelAct::Move => self.open_move_to(ctx, &first, items, true),
             SelAct::Download => self.download_items(ctx, &items),
             SelAct::Bin => self.delete(ctx, items),

@@ -49,7 +49,7 @@ def st(s, key):
 
 
 def search_open(s):
-    """The command search is open (Sheets/Docs: shared cmdsearch state; Slides: DeckCraft's palette, if reported)."""
+    """The command search is open (Sheets/Docs: shared cmdsearch state)."""
     v = st(s, "cmdsearch")
     if isinstance(v, dict):
         return bool(v.get("open"))

@@ -129,6 +129,8 @@ mod images;
 mod importbar;
 mod input;
 // `?test` click-by-label: AccessKit labels as test-hook targets (label_targets.rs).
+#[cfg(test)]
+mod about_tests;
 mod label_targets;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]

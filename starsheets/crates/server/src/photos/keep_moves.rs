@@ -239,9 +239,14 @@ fn failing(_: &std::path::Path) -> bool {
     false
 }
 
-fn undo_path(a: &App, who: &str) -> std::path::PathBuf {
+/// Where `who`'s Undo of Keep is kept.
+pub fn undo_file(store: &crate::store::Store, who: &str) -> std::path::PathBuf {
     let hex: String = who.bytes().map(|b| format!("{b:02x}")).collect();
-    a.store.meta().join(format!("keep-undo-{hex}.json"))
+    store.meta().join(format!("keep-undo-{hex}.json"))
+}
+
+fn undo_path(a: &App, who: &str) -> std::path::PathBuf {
+    undo_file(&a.store, who)
 }
 
 fn records(a: &App, who: &str) -> Vec<Value> {
