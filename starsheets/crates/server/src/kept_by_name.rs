@@ -58,7 +58,7 @@ pub(crate) fn forget(store: &Store, username: &str) -> io::Result<()> {
     let mut first = Ok(());
     for kind in KINDS {
         // Then it is looked at the strict way: `forget` takes a damaged list for an empty one.
-        let done = twice(|| (kind.forget)(store, username)).and_then(|()| (kind.left)(store, username).map(drop));
+        let done = twice(|| (kind.forget)(store, username).and_then(|()| (kind.left)(store, username).map(drop)));
         if let Err(e) = &done {
             eprintln!("account {username:?} removed, but not its {}: {e}", kind.name);
         }

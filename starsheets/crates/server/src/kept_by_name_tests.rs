@@ -55,6 +55,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("photos/index_copy.rs", "META_COPY", Not("a copy of the index, for when that is damaged")),
     ("photos/keep_moves.rs", "format!(\"keep-undo-{hex}.json\")", K("Keep's Undo")),
     ("photos/locked.rs", "\"locked.json\"", K("Locked")),
+    ("photos/removed.rs", "super::decisions_move::FILE", K("names in Photos")),
     ("playable.rs", "\"playable\"", Not("a cache of prepared videos")),
     ("publiclink.rs", "\"publiclinks.json\"", Not("by file")),
     ("sharing.rs", "\"sharing.json\"", K("shares")),
