@@ -28,9 +28,10 @@ fn window(size: egui::Vec2, look: &'static Look) -> Harness<'static, Page> {
     h
 }
 
+/// Down and up in one frame: `Harness::event` draws a frame for each, and `output` keeps only the last.
 fn key(h: &mut Harness<'static, Page>, key: Key) {
     for pressed in [true, false] {
-        h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        h.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
     }
     h.step();
 }
