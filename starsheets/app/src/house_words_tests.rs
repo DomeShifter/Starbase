@@ -358,6 +358,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/native.rs", include_str!("../../../stardocs/app/src/native.rs")),
     ("stardocs/app/src/native_stubs.rs", include_str!("../../../stardocs/app/src/native_stubs.rs")),
     ("stardocs/app/src/opening.rs", include_str!("../../../stardocs/app/src/opening.rs")),
+    ("stardocs/app/src/own_format.rs", include_str!("../../../stardocs/app/src/own_format.rs")),
     ("stardocs/app/src/pasting.rs", include_str!("../../../stardocs/app/src/pasting.rs")),
     ("stardocs/app/src/prefs.rs", include_str!("../../../stardocs/app/src/prefs.rs")),
     ("stardocs/app/src/public.rs", include_str!("../../../stardocs/app/src/public.rs")),
