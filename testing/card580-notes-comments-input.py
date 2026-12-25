@@ -76,6 +76,18 @@ def click(p, name):
     p.bring_to_front(); p.mouse.move(*t); time.sleep(0.2); p.mouse.click(*t); time.sleep(0.7)
 
 
+def edit_row(p):
+    """The middle of Edit in the comment's menu ("Edit" is also in the menu bar, so it has no name of its own)."""
+    rows = [r for r in (state(p).get("label_clashes") or {}).get("Edit", []) if r[1] > 100]
+    return rows[0] if len(rows) == 1 else None
+
+
+def menu_edit(p, dx=0):
+    click(p, "comment:more"); t = wait(lambda: edit_row(p), 8)
+    if not t: invalid("no Edit in the comment's menu")
+    p.mouse.move(t[0] + dx, t[1]); time.sleep(0.3); p.mouse.click(t[0] + dx, t[1]); time.sleep(0.8)
+
+
 def key(p, k): p.bring_to_front(); p.keyboard.press(k); time.sleep(0.7)
 
 
@@ -160,7 +172,7 @@ def main():
         note_box(pa, "D11", "Ada's note"); away(pa); time.sleep(5); pb.evaluate("window.__lagOut = 0")
         same("3 two first notes", "D11", ["note", "Ada's note\n\nBen's note"])
         comment_box(pb, "D13", "one"); click(pb, "Comment"); both("D13", ["thread", "one"]); at(pb, "D13")
-        click(pb, "comment:more"); click(pb, "Edit"); typing(pb, " by Ben"); pb.evaluate("window.__lagOut = 4000"); click(pb, "Save")
+        menu_edit(pb, -60); typing(pb, " by Ben"); pb.evaluate("window.__lagOut = 4000"); click(pb, "Save")
         run(pa, "review.newComment", cell="D13", text="changed by Ada"); time.sleep(5); pb.evaluate("window.__lagOut = 0")
         told = wait(lambda: "by Ben" in said(pb), 10)
         check(told, f"{b} 3: the refused edit's text is on screen", said(pb)); shot(pb, "3-refused")
@@ -175,13 +187,10 @@ def main():
         same("4 a reply over a lost connection", "D15", ["thread", "Which month?", "December"], "December")
         # 5
         comment_box(pb, "D17", "menu"); click(pb, "Comment"); at(pb, "D17"); click(pb, "comment:more")
-        t = wait(lambda: targets(pb).get("Edit"), 8)
-        if not t: invalid("no Edit in the menu")
+        if not wait(lambda: edit_row(pb), 8): invalid("no Edit in the comment's menu")
         shot(pb, "5-menu"); key(pb, "Escape")
-        check("Edit" not in targets(pb) and "comment:more" in targets(pb), f"{b} 5: Escape closes the menu, the card stays", sorted(targets(pb))[:40])
-        if "comment:more" not in targets(pb): at(pb, "A20"); at(pb, "D17")
-        click(pb, "comment:more"); t = targets(pb)["Edit"]
-        pb.mouse.move(t[0] + 60, t[1]); time.sleep(0.3); pb.mouse.click(t[0] + 60, t[1]); time.sleep(0.8)
+        check(not edit_row(pb) and "comment:more" in targets(pb), f"{b} 5: Escape closes the menu, the card stays", sorted(targets(pb))[:40])
+        at(pb, "A20"); at(pb, "D17"); menu_edit(pb, 60)
         check("Save" in targets(pb), f"{b} 5: the right end of Edit opens the box", sorted(targets(pb))[:40]); key(pb, "Escape")
         # 6
         at(pb, "H2"); s_ = pb.evaluate("async () => await starsheets.wait(starsheets.run('panel:dropdown', {}))")

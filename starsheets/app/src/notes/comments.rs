@@ -49,7 +49,7 @@ fn thread_of(c: &Comment) -> Thread {
 fn moment(date: &str) -> String {
     let Some(secs) = version_client::iso_secs(date) else { return date.into() };
     let part = date.split_once('.').map_or("", |(_, f)| f).as_bytes();
-    let digit = |i| part.get(i).filter(|b| b.is_ascii_digit()).map_or('0', |b| char::from(*b));
+    let digit = |i: usize| part.get(i).filter(|b: &&u8| b.is_ascii_digit()).map_or('0', |b| char::from(*b));
     format!("{secs}.{}{}", digit(0), digit(1))
 }
 
