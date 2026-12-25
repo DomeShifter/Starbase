@@ -17,10 +17,12 @@ const ROWS: usize = 6;
 /// The hint in the list's last row.
 const HINT: &str = "Type to find a tag or make a new one";
 const CREATE: &str = "create";
+/// The list's own name.
+pub(crate) const TAG_LIST: &str = "kanban-tags";
 /// In a field's box: the space round the tags, the room of the arrow, the least room to type in.
 const PAD: f32 = 6.0;
 const ARROW: f32 = 28.0;
-const TYPING: f32 = 64.0;
+const TYPING: f32 = 56.0;
 
 /// The tags that go on the front of a card, in the order of the board's fields.
 pub(super) fn front_of(fields: &[FieldView], card: &Card) -> Vec<Tag> {
@@ -111,7 +113,7 @@ pub(super) fn boxes(ui: &mut Ui, look: &Look, board: &Board, card: &mut Card, wr
             if let Some(did) = field_box(ui, look, board, field, card, writable, list) {
                 act = Some(did);
             }
-            ui.add_space(space::S);
+            ui.add_space(space::S - 2.0);
         });
     }
     act
@@ -263,7 +265,7 @@ fn open_list(
     let lit = (was.is_some() || down || up).then_some(lit);
     open.lit = lit.and_then(|i| keys.get(i).cloned());
     let last_stays = rows.last().is_some_and(|r| r.chip.is_none());
-    let out = blocks::suggest_list_with(&ctx, look, "kanban-tags", rect, &rows, lit.unwrap_or(usize::MAX), ROWS, last_stays, |_, _, _| {});
+    let out = blocks::suggest_list_with(&ctx, look, TAG_LIST, rect, &rows, lit.unwrap_or(usize::MAX), ROWS, last_stays, |_, _, _| {});
     house::target(&ctx, "kanban:tag-list", out.area);
     for (row, r) in rows.iter().zip(&out.rows) {
         let name = if row.create { CREATE.to_string() } else { format!("tag:{}", row.label) };

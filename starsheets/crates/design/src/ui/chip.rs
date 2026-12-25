@@ -357,13 +357,19 @@ pub fn tag_look(ui: &mut Ui, look: &Look, tag: &mut Tag) -> TagLookOut {
             }
         });
     }
-    let plain = ui.add(super::chip(look, "No colour", tag.colour == TagColour::Plain));
+    let (plain, _) = tag_chip(ui, look, &Tag { name: "No colour".into(), ..Tag::default() }, None);
+    if tag.colour == TagColour::Plain {
+        ui.painter().rect_stroke(plain.rect.expand(2.0), CornerRadius::same(14), Stroke::new(2.0, look.text), StrokeKind::Inside);
+    }
     if plain.clicked() {
         tag.colour = TagColour::Plain;
     }
     ui.add_space(crate::current::space::S);
     let stand_out = super::tick_box(ui, look, &mut tag.stand_out, "Stand out");
-    ui.label(egui::RichText::new("Fills the tag, so you can't miss it").size(text::NOTE).color(look.dim));
+    ui.horizontal(|ui| {
+        ui.add_space(stand_out.rect.height().max(20.0) + crate::current::space::S - ui.spacing().item_spacing.x);
+        ui.label(egui::RichText::new("Fills the tag, so you can't miss it").size(text::NOTE).color(look.dim));
+    });
     TagLookOut { colours, plain, stand_out, changed: *tag != before }
 }
 

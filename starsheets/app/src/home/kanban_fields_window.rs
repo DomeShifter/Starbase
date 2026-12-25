@@ -14,7 +14,8 @@ use super::kanban_model::tags::{self, At, FieldView, Kind, TagView};
 use super::kanban_open::own_ids;
 use crate::{house, theme};
 
-const WIDTH: f32 = 560.0;
+/// Without the space round it (560 in all).
+const WIDTH: f32 = 512.0;
 const FIELD_ROW: f32 = 44.0;
 const TAG_ROW: f32 = 36.0;
 const INDENT: f32 = 36.0;
@@ -24,7 +25,7 @@ const TYPE_X: f32 = 225.0;
 const FRONT_X: f32 = 347.0;
 const FRONT_W: f32 = 76.0;
 /// The colour window.
-const LOOK_W: f32 = 232.0;
+const LOOK_W: f32 = 264.0;
 
 /// A name being typed.
 struct Draft {
@@ -210,7 +211,7 @@ impl FieldsWindow {
             house::note(ui, "A field is something you want to see or choose on every card, such as Stage, Size or Place.");
         } else if !fields.is_empty() {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-            for (x, words) in [(NAME_X + 13.0, "Field"), (TYPE_X, "Type"), (FRONT_X, "Show on card")] {
+            for (x, words) in [(NAME_X + space::S, "Field"), (TYPE_X, "Type"), (FRONT_X, "Show on card")] {
                 ui.painter().text(pos2(head.left() + x, head.center().y), Align2::LEFT_CENTER, words, FontId::proportional(text::NOTE), look.dim);
             }
             line(ui, head.bottom());
@@ -314,7 +315,7 @@ impl FieldsWindow {
                 }
             }
         } else {
-            words(ui, pos2(rect.left() + NAME_X + 13.0, rect.center().y), name, TYPE_X - NAME_X - 21.0, look.text);
+            words(ui, pos2(rect.left() + NAME_X + space::S, rect.center().y), name, TYPE_X - NAME_X - 21.0, look.text);
         }
         let room = if known { FRONT_X - TYPE_X - 8.0 } else { rect.width() - TYPE_X };
         words(ui, pos2(rect.left() + TYPE_X, rect.center().y), field.kind.words(), room, look.dim);
@@ -396,7 +397,7 @@ impl FieldsWindow {
         house::target(ui.ctx(), &format!("kanban:tag-colour:{name}"), circle.rect);
         egui::Popup::menu(&circle).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_width(LOOK_W);
-            egui::Frame::NONE.inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin::same(space::L as i8)).show(ui, |ui| {
                 let mut chosen = tag.look.clone();
                 let shown = blocks::tag_look(ui, look, &mut chosen);
                 for (colour, r) in blocks::LABEL_COLOURS.iter().zip(&shown.colours) {
@@ -413,7 +414,7 @@ impl FieldsWindow {
         let left = circle.rect.right() + space::S;
         let name_rect = Rect::from_min_max(pos2(left, rect.top() + 2.0), pos2(rect.right() - 120.0, rect.bottom() - 2.0));
         if self.draft.as_ref().is_some_and(|d| d.what == Name::Of(at.clone())) {
-            self.name_box(ui, board, name_rect, "Name", "kanban:tag-name", out);
+            self.name_box(ui, board, name_rect.with_min_x(left - space::S), "Name", "kanban:tag-name", out);
         } else {
             let r = ui.interact(name_rect, ui.scope_id().with("rename"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Rename {name}")));
@@ -439,9 +440,12 @@ impl FieldsWindow {
         let look = theme::look();
         let Some(new) = self.new.as_mut() else { return };
         ui.add_space(space::S);
-        ui.label(RichText::new("New field").size(text::BODY).strong().color(look.text));
+        ui.label(RichText::new("New field").font(starbase_design::header::bold(ui.ctx(), text::BODY)).color(look.text));
         ui.label("Name");
-        let r = house::text_box(ui, "kanban:new-field-name", &mut new.name, "");
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+        let id = ui.scope_id().with("new-name");
+        let r = blocks::line_field_at(ui, look, rect, &mut new.name, id, text::BODY, "");
+        house::target(ui.ctx(), "kanban:new-field-name", rect);
         if std::mem::take(&mut new.fresh) {
             r.request_focus();
         }
@@ -494,7 +498,7 @@ impl FieldsWindow {
 
     fn deleted_ui(&mut self, ui: &mut Ui, board: &mut Board, out: &mut Out) {
         let look = theme::look();
-        ui.label(RichText::new("Deleted").size(text::BODY).strong().color(look.text));
+        ui.label(RichText::new("Deleted").font(starbase_design::header::bold(ui.ctx(), text::BODY)).color(look.text));
         house::note(ui, "Cards keep what was filled in. It shows again when you bring it back.");
         let most = (ui.ctx().content_rect().height() - 280.0).max(160.0);
         let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).id_salt("kanban-fields-deleted");

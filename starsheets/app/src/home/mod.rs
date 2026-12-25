@@ -83,6 +83,7 @@ mod kanban_spell;
 #[cfg(test)]
 mod kanban_tags_tests;
 mod kanban_tags_ui;
+pub(crate) use kanban_tags_ui::TAG_LIST;
 #[cfg(test)]
 mod legacy_docs_tests;
 mod listing;

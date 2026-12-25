@@ -439,7 +439,6 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             if writable {
                 let add = ui.add(house::quiet("+ Add field"));
                 f.add_field = target(ui, "kanban:add-field", add);
-                ui.add_space(house::S);
             }
         }
         let done = f.card.checklist.iter().filter(|(d, _)| *d).count();

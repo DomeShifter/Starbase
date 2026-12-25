@@ -195,6 +195,8 @@ fn window(board: Board, writable: bool) -> Harness<'static, State> {
             let act = boxes(ui, theme::look(), &s.board, &mut card, s.writable, &mut s.list);
             s.board.columns[0].cards[0] = card;
             s.acts.extend(act);
+            // As the page does at the end of every frame.
+            house::style_tooltips(ui.ctx());
         },
         state,
     );
@@ -267,6 +269,24 @@ fn tags_are_chosen_from_the_list() {
     assert_eq!(on(&h)["stage"], json!(["s3"]));
     assert!(seen(&h, "kanban:tag-list").is_none(), "a select closes");
     assert!(h.state().acts.iter().all(|a| *a == Act::Picked));
+}
+
+/// The list is drawn where tooltips are; it isn't painted as one (white words on dark grey).
+#[test]
+fn the_list_keeps_its_own_colours() {
+    let mut h = window(sample(), true);
+    click(&mut h, "kanban:field:Place");
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, bool)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.override_text_color == Some(egui::Color32::WHITE))),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    h.output().shapes.iter().for_each(|c| texts(&c.shape, &mut all));
+    assert!(all.iter().any(|(words, _)| words == "Docs"), "the list is there: {all:?}");
+    assert!(!all.iter().any(|(_, white)| *white), "{all:?}");
 }
 
 /// Typing finds a tag; Enter in the same frame as the text takes the one that was typed.

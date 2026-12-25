@@ -62,6 +62,9 @@ def at(p, name):
 
 
 def click(p, name): p.mouse.click(*at(p, name)); time.sleep(0.4)
+def open_list(p, name):
+    """Click a field's box at its arrow: its middle can be the cross of a tag."""
+    x, y = at(p, name); w = state(p)["target_sizes"][name][0]; p.mouse.click(x + w / 2 - 14, y); time.sleep(0.4)
 def need(ok, why):
     if not ok: raise Wrong(why)
 
@@ -141,24 +144,24 @@ def main():
             click(a, "kanban:fields-done"); saved(a)
             f = fields(api)["Stage"]; need(f["kind"] == "select" and tags(api, "Stage") == ["Building", "In review"] and f["options"][0]["colour"] == 7, str(f))
             need(wait(lambda: kb(b)["fields"], 60), "Bob's page never showed the field")
-            click(b, "kanban:expand:0:1"); click(b, "kanban:field:Stage"); click(b, "kanban:tag-list:tag:In review")
+            click(b, "kanban:expand:0:1"); open_list(b, "kanban:field:Stage"); click(b, "kanban:tag-list:tag:In review")
             soon(lambda: names(api, "Stage", 2), ["In review"], "Bob's pick with the window open"); click(b, "kanban:card-done"); saved(b)
             need(wait(lambda: there(a, "kanban:chip-tag:0:1:In review"), 60), "Ada doesn't see Bob's tag on the card")
 
         def on_a_card():
             api, p = new([STAGE, PLACE], {"f2": ["p1"]})
-            click(p, "kanban:expand:0:0"); click(p, "kanban:field:Place"); p.keyboard.type("Drive"); p.keyboard.press("Enter")
+            click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place"); p.keyboard.type("Drive"); p.keyboard.press("Enter")
             soon(lambda: names(api, "Place"), ["Docs", "Drive"], "found by typing")
             p.keyboard.type("Attic"); p.keyboard.press("Enter"); soon(lambda: names(api, "Place"), ["Docs", "Drive", "Attic"], "made on the card")
             need(tags(api, "Place") == ["Drive", "Docs", "Sheets", "Attic"], str(tags(api, "Place")))
             p.keyboard.press("Escape"); time.sleep(0.4); k = kb(p); need(not k["tagList"] and k["cardDialog"], "Escape: list closed and window open expected")
-            click(p, "kanban:field:Place"); click(p, "kanban:card-title"); p.keyboard.press("End"); p.keyboard.type(" typed"); saved(p)
+            open_list(p, "kanban:field:Place"); click(p, "kanban:card-title"); p.keyboard.press("End"); p.keyboard.type(" typed"); saved(p)
             click(p, "kanban:card-done"); saved(p); need(one(api)["title"] == "one typed", one(api)["title"])
-            click(p, "kanban:expand:0:0"); click(p, "kanban:field:Stage"); p.keyboard.press("Escape"); time.sleep(0.4); p.keyboard.press("Escape"); time.sleep(0.4)
-            need(not kb(p)["cardDialog"], "the second Escape closes the window"); need(names(api, "Place") == ["Docs", "Drive", "Attic"], "tags changed")
+            click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Stage"); p.keyboard.press("Escape"); time.sleep(0.4); p.keyboard.press("Escape"); time.sleep(0.4)
+            need(not kb(p)["cardDialog"], "the second Escape closes the window"); need(names(api, "Place") == ["Docs", "Drive", "Attic"], f"tags changed: {names(api, 'Place')}")
 
         def rows_move():
-            api, p = new([PLACE]); click(p, "kanban:expand:0:0"); click(p, "kanban:field:Place")
+            api, p = new([PLACE]); click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place")
             p.keyboard.press("ArrowDown"); time.sleep(0.2); p.keyboard.press("ArrowDown"); time.sleep(0.2)
             put(api, lambda b: b["fields"][0]["options"][0].update(deleted="2026-01-01T00:00:00Z"))
             need(wait(lambda: not there(p, "kanban:tag-list:tag:Drive"), 60), "the change did not arrive with the list open")
@@ -166,7 +169,7 @@ def main():
 
         def both_make():
             api, p = new([PLACE]); before = kb(p)["merges"]; cut(p, True)
-            click(p, "kanban:expand:0:0"); click(p, "kanban:field:Place"); p.keyboard.type("Hers"); p.keyboard.press("Enter")
+            click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place"); p.keyboard.type("Hers"); p.keyboard.press("Enter")
             if not wait(lambda: p.evaluate("window.__n") >= 1, 40): invalid("her saves were not cut off")
             def his(b): b["fields"][0]["options"].append({"id": "his", "name": "His", "colour": "none"}); b["columns"][0]["cards"][0].setdefault("values", {})["f2"] = ["his"]
             put(api, his); cut(p, False)
@@ -189,14 +192,14 @@ def main():
             click(p, "kanban:tag-delete:Building"); click(p, "kanban_field_delete:ok"); saved(p)
             need(tags(api, "Stage") == ["In review"] and names(api, "Stage") == ["Building"], "the card must keep it")
             click(p, "kanban:fields-deleted"); click(p, "kanban:restore:Building"); saved(p); need(tags(api, "Stage") == ["Building", "In review"], str(fields(api)))
-            click(p, "kanban:deleted-back"); a = at(p, "kanban:tag-grip:Building") if there(p, "kanban:tag-grip:Building") else None
-            if not a: click(p, "kanban:field-open:Stage"); a = at(p, "kanban:tag-grip:Building")
+            # Nothing left under "Deleted": the window is back at the fields, with Stage still open.
+            a = at(p, "kanban:tag-grip:Building")
             x, y = at(p, "kanban:tag-row:In review"); p.mouse.move(*a); p.mouse.down(); p.mouse.move(a[0], y, steps=8); p.mouse.move(a[0], y + 12, steps=3); time.sleep(0.2); p.mouse.up(); saved(p)
             need(tags(api, "Stage") == ["In review", "Building"], f"dragged: {tags(api, 'Stage')}")
 
         def long_list():
             many = {**PLACE, "options": [{"id": f"m{i}", "name": f"Tag {i}", "colour": "none"} for i in range(30)]}
-            api, p = new([STAGE, many]); click(p, "kanban:expand:0:0"); click(p, "kanban:field:Place"); a = at(p, "kanban:tag-list:tag:Tag 0")
+            api, p = new([STAGE, many]); click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place"); a = at(p, "kanban:tag-list:tag:Tag 0")
             p.mouse.move(*a); p.mouse.wheel(0, 200); need(wait(lambda: targets(p)["kanban:tag-list:tag:Tag 0"][1] < a[1] - 50, 10), "the wheel doesn't move the list")
             for _ in range(30): p.keyboard.press("ArrowDown"); time.sleep(0.03)
             time.sleep(0.4); box, t = targets(p)["kanban:tag-list"], targets(p)["kanban:tag-list:tag:Tag 29"]
@@ -207,7 +210,7 @@ def main():
             api, b = new([STAGE, PLACE], {"f1": ["o1"], "f2": ["p0"]}, bob="view", people=("bob",))
             before = read(api)[1]; at(b, "kanban:chip-tag:0:0:Building"); need(not there(b, "kanban:board-menu"), "there is a board menu")
             click(b, "kanban:expand:0:0"); at(b, "kanban:field:Place:Drive"); need(not there(b, "kanban:add-field"), "there is '+ Add field'")
-            click(b, "kanban:field:Place"); click(b, "kanban:field:Stage"); click(b, "kanban:field:Place:Drive"); need(not kb(b)["tagList"], "a list opened"); time.sleep(1); need(read(api)[1] == before, "something was saved")
+            open_list(b, "kanban:field:Place"); open_list(b, "kanban:field:Stage"); click(b, "kanban:field:Place:Drive"); need(not kb(b)["tagList"], "a list opened"); time.sleep(1); need(read(api)[1] == before, "something was saved")
 
         ran = 0
         for name, case in [("a board without fields", without), ("set up by ada, used by bob", set_up), ("tags on a card", on_a_card), ("rows move under the list", rows_move),

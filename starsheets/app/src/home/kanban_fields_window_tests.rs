@@ -140,6 +140,21 @@ fn colour_stand_out_and_front_are_one_click() {
     assert!(field(&h, 0).get("front").is_none());
 }
 
+/// Escape with the colours open closes the colours, not the new field that is half typed.
+#[test]
+fn escape_takes_the_colours_before_a_new_field() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:new-field");
+    keys(&mut h, "Cause", None);
+    click(&mut h, "kanban:field-open:Stage");
+    click(&mut h, "kanban:tag-colour:In review");
+    let new = |h: &Harness<'_, State>| h.state().window.as_ref().unwrap().state()["new"].clone();
+    for (shown, name) in [(true, json!("Cause")), (false, json!("Cause")), (false, Value::Null)] {
+        assert_eq!((seen(&h, "kanban:tag-look:none").is_some(), new(&h)), (shown, name));
+        keys(&mut h, "", Some(Key::Escape));
+    }
+}
+
 /// Dragging by the dots: a tag within its field, and a field.
 #[test]
 fn the_dots_move_a_tag_and_a_field() {
@@ -190,7 +205,11 @@ fn adding_a_field_keeps_a_name_typed_in_the_list() {
     click(&mut h, "kanban:new-field-add");
     assert_eq!(tags::live(&h.state().board).len(), 3, "not added yet");
     keys(&mut h, "way", None);
-    click(&mut h, "kanban:new-field-add");
+    let at = spot(&h, "kanban:new-field-add").center();
+    mouse(&mut h, at, Some(true));
+    assert_eq!(h.state().window.as_ref().unwrap().state()["typing"], "driveway", "nothing moves under a press");
+    mouse(&mut h, at, Some(false));
+    h.run_steps(3);
     assert_eq!(tag_names(&h, 1).last().unwrap(), "driveway");
     let live: Vec<_> = tags::live(&h.state().board).into_iter().map(|f| f.name).collect();
     assert_eq!(live, ["Stage", "Place", "Mood", "Size"]);

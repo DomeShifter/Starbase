@@ -112,6 +112,11 @@ pub fn suggest_keys(ui: &Ui, n: usize, highlight: &mut usize, tab: bool) -> bool
     enter
 }
 
+/// The id of the layer a list is drawn on (`id` as given to [`suggest_list`]).
+pub fn list_layer(id: &str) -> egui::Id {
+    egui::Id::unique(("starbase_suggest_list", id))
+}
+
 /// The list's height for these rows.
 pub fn list_height(rows: &[SuggestRow]) -> f32 {
     2.0 * PAD_Y + rows.iter().map(row_height).sum::<f32>()
@@ -172,7 +177,7 @@ pub fn suggest_list_with(
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::symmetric(0, PAD_Y as i8))
         .shadow(shadow_of(deep_space::shadow::MENU));
-    let shown = Area::new(egui::Id::unique(("starbase_suggest_list", id))).order(Order::Tooltip).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
+    let shown = Area::new(list_layer(id)).order(Order::Tooltip).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
         frame.show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -348,6 +353,10 @@ mod tests {
         h.run();
         button(&mut h, at, false);
         assert_eq!(seen.borrow().1, ["b"], "the release picks nothing more");
+        let at = seen.borrow().2.as_ref().unwrap().rows[1].center();
+        button(&mut h, at, true);
+        button(&mut h, at, false);
+        assert_eq!(seen.borrow().1, ["b", "c"], "also when nothing moved");
     }
 
     /// Card 595: more rows than fit scroll; the last one stays in sight.
