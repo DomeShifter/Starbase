@@ -169,6 +169,8 @@ pub(in crate::home) enum Out {
     Ended(u64, String, Vec<crate::home::undo::Step>),
     /// The Undo button of the note about this action, or Ctrl+Z (None: the last action).
     Undo(Option<u64>),
+    /// Ctrl+Z in the viewer, with its `turn` then.
+    ViewerUndo(u64),
     /// The library's folder filter: show this folder, with every picture in the library when
     /// `true` (the "All folders" choice), else just that folder.
     Folder(String, bool),
