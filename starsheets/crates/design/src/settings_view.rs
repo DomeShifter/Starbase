@@ -160,6 +160,10 @@ pub const KEYS: &[(&str, &str)] = &[
     // list in formulas, each on or off ("1" = off), each in File > Settings > Suggestions.
     (VALUE_OFF_KEY, "sheets.value_complete_off"),
     (FORMULA_OFF_KEY, "sheets.formula_suggest_off"),
+    // Card 642: the answer so far under a formula being typed ("1" = off, File > Settings >
+    // Suggestions), and the help box left open ("1" = open; remembered, no row of its own).
+    (ANSWER_OFF_KEY, "sheets.answer_preview_off"),
+    (HELP_OPEN_KEY, "sheets.formula_help_open"),
 ];
 
 /// Sheets' browser key of "Smart Fill suggestions off" (`"1"` = off).
@@ -168,8 +172,12 @@ pub const SMART_OFF_KEY: &str = "starsheets.smartFillOff";
 pub const VALUE_OFF_KEY: &str = "starsheets.valueCompleteOff";
 /// Sheets' browser key of "suggest functions and names in formulas off" (`"1"` = off).
 pub const FORMULA_OFF_KEY: &str = "starsheets.formulaSuggestOff";
-/// Sheets' suggestion switches: a true/false "off" on the account, `"1"`/`"0"` in the browser.
-const OFF_KEYS: [&str; 3] = [SMART_OFF_KEY, VALUE_OFF_KEY, FORMULA_OFF_KEY];
+/// Sheets' browser key of "show the answer while typing off" (`"1"` = off).
+pub const ANSWER_OFF_KEY: &str = "starsheets.answerPreviewOff";
+/// Sheets' browser key of the formula help box left open (`"1"` = open).
+pub const HELP_OPEN_KEY: &str = "starsheets.formulaHelpOpen";
+/// Sheets' switches: true/false on the account, `"1"`/`"0"` in the browser.
+const OFF_KEYS: [&str; 5] = [SMART_OFF_KEY, VALUE_OFF_KEY, FORMULA_OFF_KEY, ANSWER_OFF_KEY, HELP_OPEN_KEY];
 
 /// The account's Smart Fill switch once the engine answers (`Some(None)` = never chosen or
 /// reset: suggestions on); `None` = not answered (read this browser's own key). Cheap enough

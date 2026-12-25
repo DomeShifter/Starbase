@@ -162,7 +162,7 @@ struct WebShell {
     /// Who gets the keyboard each frame: the grid or a dialog (input.rs).
     input: crate::input::Router,
     notes: crate::notes::Notes,
-    calc: crate::calcpreview::CalcPreview,
+    calc: crate::formulabox::FormulaBox,
     merge: crate::merge::MergeGuard,
     files: crate::files::Files,
     copyto: crate::copyto::CopyTo,
@@ -502,6 +502,7 @@ impl eframe::App for WebShell {
         crate::dvpanel::delete_key(&mut self.app);
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).
+        self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
         self.app.ui(ui);
         crate::shell::own_about(&mut self.app, &ctx);
@@ -534,7 +535,7 @@ impl eframe::App for WebShell {
         self.find.intercept(&mut self.app);
         self.find.ui(&mut self.app, &ctx);
         self.find.bar_ui(&mut self.app, &ctx);
-        self.calc.ui(&self.app, ui);
+        self.calc.ui(&self.app, &ctx);
         self.merge.ui(&mut self.app, &ctx);
         self.files.ui(&mut self.app, ui);
         self.copyto.ui(&self.app, &ctx);

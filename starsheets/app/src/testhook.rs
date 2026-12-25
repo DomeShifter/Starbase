@@ -497,6 +497,8 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         // Where the active cell is (centre, in points), so a script can hover it with the real mouse.
         "activeXY": crate::linkcard::cell_rect(&*p.app, active).map(|r| json!([r.center().x, r.center().y])),
         "errorTip": crate::errortip::shown(),
+        "formulaHelp": crate::formulabox::shown(ctx),
+        "typing": p.app.editor.as_ref().map(|e| json!({ "text": e.text, "caret": e.caret, "enterMode": e.enter_mode, "bar": e.from_formula_bar })),
         "history": p.files.history_state(),
         "cell": cell,
         "format": format,

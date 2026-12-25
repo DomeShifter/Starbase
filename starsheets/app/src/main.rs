@@ -42,6 +42,7 @@ mod bottom;
 #[cfg(any(target_arch = "wasm32", test))]
 mod busyrule;
 mod calcpreview;
+mod formulabox;
 #[cfg(test)]
 mod cell_loss_tests;
 // The shared pointer check, by path: it is its crate's test code.

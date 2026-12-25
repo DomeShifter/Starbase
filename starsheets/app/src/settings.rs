@@ -537,6 +537,9 @@ fn row_control(ui: &mut egui::Ui, look: &starbase_design::ui::Look, app: &mut Sh
         "sheets.suggest.formula" => {
             tick_off(ui, "settings:formulasuggest", crate::smartfill::formula_off(), &mut |v| crate::smartfill::set_formula_off(app, v))
         }
+        "sheets.suggest.answer" => {
+            tick_off(ui, "settings:answerpreview", crate::smartfill::answer_off(), &mut |v| crate::smartfill::set_answer_off(v))
+        }
         "sheets.formats.locale" => {
             let before = d.locale;
             let locales: Vec<&str> = LOCALES.iter().map(|l| l.0).collect();

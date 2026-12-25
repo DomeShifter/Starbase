@@ -105,6 +105,13 @@ pub const ROWS: &[Row] = &[
         default: || Value::Bool(false),
         words: synonyms_words,
     },
+    // Card 642 (old key `settings_view::ANSWER_OFF_KEY`).
+    Row {
+        name: "sheets.answer_preview_off",
+        label: "Sheets: show the answer while typing",
+        default: || Value::Bool(false),
+        words: synonyms_words,
+    },
     Row { name: "docs.synonyms_off", label: "Docs: synonyms on double-click", default: || Value::Bool(false), words: synonyms_words },
     Row { name: "docs.flags", label: "Docs: details bar, pages and comments", default: || Value::from("words"), words: docs_flags_words },
 ];

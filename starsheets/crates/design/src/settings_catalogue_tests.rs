@@ -1,5 +1,5 @@
 //! Card 397 slice 1a: the catalogue's guard tests (plan-397 guards 1-4), today's Sheets
-//! settings as one truth table (rows 1-11: same key, same default, same apply mode as the code in
+//! settings as one truth table (rows 1-12: same key, same default, same apply mode as the code in
 //! `starsheets/app/src/settings.rs` and `settings_view.rs`), and the shared window state.
 use super::*;
 use crate::settings::NAMES;
@@ -22,6 +22,7 @@ const NOT_IN_SETTINGS: &[(&str, &str)] = &[
     ("docs.my_styles", "Docs' lasting choice: moves in at card 397 slice 7"),
     ("photos.on", "not read by any app code"),
     ("sheets.custom_colours", "not read by any app code"),
+    ("sheets.formula_help_open", "the arrow in Sheets' formula help box: remembered as it was left"),
     ("clipboard.explain_off", "not read by any app code"),
     ("author_name", "not read by any app code"),
 ];
@@ -277,6 +278,15 @@ const TRUTH: &[Row] = &[
         apply: Apply::Instant,
         default: "null",
     },
+    Row {
+        id: "sheets.suggest.answer",
+        section: "sheets.suggest",
+        label: "Show the answer while typing",
+        key: Key::Account("sheets.answer_preview_off"),
+        kept: Kept::Account,
+        apply: Apply::Instant,
+        default: "null",
+    },
     // settings.rs style_tab: shows at once (apply_style each frame), Save keeps it, Cancel puts it back.
     Row {
         id: "sheets.toolbar.colour",
@@ -290,14 +300,14 @@ const TRUTH: &[Row] = &[
 ];
 
 #[test]
-fn truth_table_rows_1_to_11_match_todays_sheets_settings() {
+fn truth_table_rows_1_to_12_match_todays_sheets_settings() {
     // Today's browser keys still name the same account settings.
     assert_eq!(name_for(FORMATS_KEY), Some("sheets.formats"));
     assert_eq!(name_for(SMART_OFF_KEY), Some("sheets.smart_suggestions_off"));
     assert_eq!(name_for(VALUE_OFF_KEY), Some("sheets.value_complete_off"));
     assert_eq!(name_for(FORMULA_OFF_KEY), Some("sheets.formula_suggest_off"));
     let sheets_rows: Vec<&str> = SECTIONS.iter().filter(|s| s.app == Some(App::Sheets)).flat_map(|s| s.settings.iter().map(|x| x.id)).collect();
-    assert_eq!(sheets_rows, TRUTH.iter().map(|r| r.id).collect::<Vec<_>>(), "Sheets' rows are exactly rows 1-11, in order");
+    assert_eq!(sheets_rows, TRUTH.iter().map(|r| r.id).collect::<Vec<_>>(), "Sheets' rows are exactly rows 1-12, in order");
     for r in TRUTH {
         let default: Value = serde_json::from_str(r.default).expect("a default is JSON");
         let (sec, s) = all_settings().find(|(_, s)| s.id == r.id).unwrap_or_else(|| panic!("row {} missing", r.id));
