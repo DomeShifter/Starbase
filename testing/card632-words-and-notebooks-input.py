@@ -8,7 +8,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
            keeps every byte; mended, the old words are there and the new one joins them.
  docs      the same file, Docs: its list is "could not be read", never empty, and the file keeps every byte.
  lost      Sheets, Settings > Spelling: a word is removed and the answer gets lost although the server did it; Undo must put
-           it back on the server too. Then the connection goes: a word added now is asked about on closing the page, and
+           it back on the server too. Then the connection goes: a word added now waits in this browser, and
            goes up by itself when the connection is back.
  lostdocs  the same in Docs.
  notebook  two people with one notebook open: B saves, then A presses Done. B's text stays on the server, A is told, and
@@ -141,7 +141,9 @@ def run(case):
             time.sleep(5)
             s.shot(f"{BR}-{case}-offline")
             rec("without a connection the word stays on the page", w in here(), here())
-            rec("and closing the page asks first", closing_asks())
+            # Card 634: it waits in this browser, so closing the page loses nothing and need not ask.
+            waits = pg.evaluate("Object.entries(localStorage).filter(e => e[0].startsWith('starbase.words.')).map(e => e[1]).join()")
+            rec("it waits in this browser, so closing the page asks nothing", w in waits and not closing_asks(), waits)
             s.ctx.set_offline(False)
             rec("the connection is back: it goes up by itself", s.wait_for(lambda: w in on_server(), 12), on_server())
             return

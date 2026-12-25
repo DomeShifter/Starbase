@@ -295,7 +295,7 @@ impl Book {
         self.unput([k.clone()], shelf);
         if !self.local {
             // Nor does it come back from the list of the time before signing in.
-            self.set_old(&[there.text.clone()], &[], shelf);
+            self.set_old(std::slice::from_ref(&there.text), &[], shelf);
         }
         self.refresh();
         if !self.shown.contains_key(&k) && !tried {
