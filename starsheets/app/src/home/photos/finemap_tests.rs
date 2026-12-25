@@ -78,7 +78,7 @@ impl Rig {
         self.t += 0.016;
         let input = egui::RawInput {
             time: Some(self.t),
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
             events: std::mem::take(&mut self.events),
             ..Default::default()
         };
@@ -325,7 +325,7 @@ fn the_credit_is_a_link() {
         r.pm.map.zoom = zoom;
         r.frame();
         let c = r.pm.map.fine.credit.expect("the credit shows at every zoom");
-        assert!(Rect::from_min_size(Pos2::ZERO, SCREEN).contains_rect(c), "{c:?}");
+        assert!(Rect::from_min_size(egui::Pos2::ZERO, SCREEN).contains_rect(c), "{c:?}");
     }
     let at = r.pm.map.fine.credit.unwrap().center();
     let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
