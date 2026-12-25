@@ -10,6 +10,11 @@ redistributed in this repository, except stardocs/app/src/{web,host,api,prefs,sa
 which are adapted from WordCraft's apps/wordcraft-web. WordCraft's own NOTICE and ATTRIBUTION.md
 list the third-party material it bundles.
 
+Starbase Slides (slides/) is built on DeckCraft (https://github.com/storytold/deckcraft):
+Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors, MIT OR Apache-2.0. Its code is
+fetched at build time too (slides/scripts/fetch-upstream.sh), with its own NOTICE and ATTRIBUTION.md.
+Starbase Sheets is built on GridCraft: see starsheets/NOTICE.
+
 Bundled assets: Material Symbols icons (stardocs/app/icons) and the Arimo fonts (stardocs/app/fonts),
 both Apache License 2.0; see the README in each folder.
 
@@ -19,7 +24,7 @@ Noto Sans Math and Noto Sans Symbols 2, Copyright 2022 Google LLC, SIL Open Font
 Names and search words of the special characters (starsheets/crates/design/src/ui/character_picker): from the
 Unicode Character Database and the Unicode CLDR, Copyright Unicode, Inc., Unicode License v3 (LICENSE-UNICODE.txt there).
 
-The ArtCraft and WordCraft names and logos are trademarks of the ArtCraft Team and are not used by
+The ArtCraft, WordCraft and DeckCraft names and logos are trademarks of the ArtCraft Team and are not used by
 Starbase.
 
 Place names for Photos (starsheets/crates/server/src/photos/cities.tsv): GeoNames cities of 25,000 people or more, https://www.geonames.org/, licensed CC BY 4.0.

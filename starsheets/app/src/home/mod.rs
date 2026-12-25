@@ -68,6 +68,8 @@ mod items;
 mod kanban;
 mod kanban_bin;
 #[cfg(test)]
+mod kanban_columns_tests;
+#[cfg(test)]
 mod kanban_fields_tests;
 mod kanban_model;
 mod kanban_open;
@@ -75,6 +77,8 @@ mod kanban_open;
 mod kanban_open_tests;
 #[cfg(test)]
 mod kanban_other_person_tests;
+#[cfg(test)]
+mod kanban_random_tests;
 mod kanban_save;
 mod kanban_spell;
 #[cfg(test)]
@@ -303,7 +307,8 @@ enum Reply {
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
     /// Who has access to the item in Details.
-    Access(Item, Json),
+    /// Who has the item: the question's number, the item, the answer.
+    Access(u64, Item, Json),
     /// A file's Activity list (file id, answer).
     Activity(String, Json),
     /// A file's version history (file id, answer).
@@ -2430,8 +2435,9 @@ impl Home {
                         c.take_reqs();
                     }
                 }
-                Reply::Access(item, v) => {
-                    if let Some((i, a)) = self.details.as_mut()
+                Reply::Access(n, item, v) => {
+                    if n == self.panel.access_asked.get()
+                        && let Some((i, a)) = self.details.as_mut()
                         && *i == item
                     {
                         *a = Some(v);

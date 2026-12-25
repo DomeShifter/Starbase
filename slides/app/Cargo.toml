@@ -30,6 +30,8 @@ egui_extras = { workspace = true, features = ["svg"] }
 starbase-savestate = { path = "../../starsheets/crates/savestate" }
 # The Paste standard: own copy, clipboard read, "Press Ctrl+V now" card (pasteprompt.rs).
 starbase-clipboard = { path = "../../starsheets/crates/clipboard" }
+# "Search the menus" (Alt+/), the box Sheets, Docs and Drive use.
+starbase-cmdsearch = { path = "../../starsheets/crates/cmdsearch" }
 starbase-design = { path = "../../starsheets/crates/design", features = ["egui", "history-client", "settings"] }
 # The one spell checker's languages, dictionary files and the account's words API (web.rs).
 starbase-spell = { path = "../../starsheets/crates/spell" }

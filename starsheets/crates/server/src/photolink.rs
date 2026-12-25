@@ -43,9 +43,54 @@ pub(crate) fn is_locked(store: &Store, id: &str) -> bool {
     photos::locked::is_locked(store, id)
 }
 
-/// After `username`'s account is removed: off every album's member list, and their own albums go.
-pub(crate) fn forget_person(store: &Store, username: &str) {
-    photos::shared_albums::forget_person(store, username);
+/// Album files as they are to be saved: (file, its whole content).
+pub(crate) type AlbumLists = Vec<(PathBuf, serde_json::Map<String, serde_json::Value>)>;
+
+/// The album files of `people` that change when `username` is on no member list any more, read
+/// but not saved: for [`save_album_lists`]. One that can't be read is an error.
+pub(crate) fn album_lists_without(store: &Store, people: &[String], username: &str) -> std::io::Result<AlbumLists> {
+    photos::shared_albums::lists_without(store, people, username)
+}
+
+/// Saves what [`album_lists_without`] worked out.
+pub(crate) fn save_album_lists(store: &Store, lists: AlbumLists) -> std::io::Result<()> {
+    photos::shared_albums::save_lists(store, lists)
+}
+
+/// After `username`'s account is removed: their own albums go, and nothing in other people's
+/// albums names them.
+pub(crate) fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
+    photos::shared_albums::forget_person(store, username)
+}
+
+/// Where `username`'s own albums are kept.
+pub(crate) fn albums_file(store: &Store, username: &str) -> PathBuf {
+    photos::shared_albums::own_file(store, username)
+}
+
+/// The people among `people` who have an album that names `username`.
+pub(crate) fn albums_naming(store: &Store, people: &[String], username: &str) -> std::io::Result<Vec<String>> {
+    photos::shared_albums::owners_naming(store, people, username)
+}
+
+/// What `username` said in Photos by name (people's names, "not alike"), if any of it is there.
+pub(crate) fn names_left(store: &Store, username: &str) -> std::io::Result<Option<String>> {
+    photos::removed::names_left(store, username)
+}
+
+/// After `username`'s account is removed: all of that goes.
+pub(crate) fn forget_names(store: &Store, username: &str) -> std::io::Result<()> {
+    photos::removed::forget_names(store, username)
+}
+
+/// After `username`'s account is removed: their Locked pictures stay hidden, and are nobody's.
+pub(crate) fn release_locked(store: &Store, username: &str) -> std::io::Result<()> {
+    photos::locked::release(store, username)
+}
+
+/// Where `username`'s Undo of Keep is kept.
+pub(crate) fn undo_file(store: &Store, username: &str) -> PathBuf {
+    photos::keep_merge::undo_file(store, username)
 }
 
 /// The name of album `key` ("owner/id") and `me`'s role in it, through the member list only.

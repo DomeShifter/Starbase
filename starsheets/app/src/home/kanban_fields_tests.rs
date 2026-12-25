@@ -21,7 +21,10 @@ fn fields() -> Value {
 }
 
 fn board(columns: Value) -> Value {
-    let columns: Vec<Value> = columns.as_array().unwrap().iter().map(|c| json!({"name": c[0], "limit": null, "cards": c[1]})).collect();
+    // With the ids every page gives columns on reading.
+    let columns = columns.as_array().unwrap();
+    let ids = starsheets_sync::boardcolumns::ids(&columns.iter().map(|c| (0, c[0].as_str().unwrap())).collect::<Vec<_>>(), &[]);
+    let columns: Vec<Value> = columns.iter().zip(ids).map(|(c, id)| json!({"uid": id, "name": c[0], "limit": null, "cards": c[1]})).collect();
     json!({"columns": columns, "numbering": true, "last_number": 9, "archive": [], "fields": fields()})
 }
 
@@ -326,12 +329,12 @@ fn columns(v: &Value) -> Vec<String> {
     v["columns"].as_array().unwrap().iter().map(|c| format!("{}:{}", c["name"].as_str().unwrap(), titles(c).join("+"))).collect()
 }
 
-/// They took away the empty column I put a card in: my card goes to the column that stands there
-/// now, not to the last one (often "Done").
+/// They took away the empty column I put a card in: the column comes back with my card (card 536),
+/// which never lands in another one.
 #[test]
-fn a_card_put_in_a_column_they_removed_goes_to_the_one_in_its_place() {
+fn a_card_put_in_a_column_they_removed_brings_it_back() {
     let base = board(json!([["A", []], ["B", []], ["C", []]]));
-    for (at, want) in [(0, ["B:new", "C:"]), (2, ["A:", "B:new"])] {
+    for (at, want) in [(0, ["A:new", "B:", "C:"]), (2, ["A:", "B:", "C:new"])] {
         let (mut mine, mut theirs) = (base.clone(), base.clone());
         mine["columns"][at]["cards"] = json!([card(1, "new", json!({}))]);
         theirs["columns"].as_array_mut().unwrap().remove(at);

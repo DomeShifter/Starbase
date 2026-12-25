@@ -70,7 +70,7 @@ impl Crop {
     }
 }
 
-fn path(store: &Store, username: &str) -> PathBuf {
+pub(crate) fn path(store: &Store, username: &str) -> PathBuf {
     store.meta().join("people").join(format!("{username}.avatar.jpg"))
 }
 

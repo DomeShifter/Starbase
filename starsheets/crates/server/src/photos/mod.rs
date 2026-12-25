@@ -94,6 +94,7 @@ mod people_page;
 pub mod progress;
 pub mod raw;
 mod real_taken;
+pub mod removed;
 pub mod routes;
 mod scan_now;
 pub mod shared_albums;
