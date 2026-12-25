@@ -63,6 +63,8 @@ pub struct Parts<'a> {
     pub share: Value,
     /// Card 355 S6b: the share notice on show in the editor (`shareNotice`).
     pub share_notice: Value,
+    /// The message box in the middle (card 580: what was typed when access ended).
+    pub message: Value,
 }
 
 impl TestHook {
@@ -455,8 +457,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx),
         // The message bar (card 430: a copy that failed).
         "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| m.text),
-        // The message box in the middle (card 580: what was typed when access ended).
-        "message": p.app.message.as_ref().map(|(title, text)| json!({ "title": title, "text": text })),
+        "message": p.message,
         // Card 516: the oldest message that arrived by itself, in the bar inside the cells.
         "arrived": crate::arrived::state(p.app),
         // Card 309: the Add rows line's look and painted colours (gridcraft add_rows_probe).
