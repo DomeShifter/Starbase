@@ -509,6 +509,17 @@ pub fn lists_without(store: &crate::store::Store, people: &[String], username: &
     edited(store, people, |al| drop_member(al, username))
 }
 
+/// The people among `people` who have an album that names `username`.
+pub fn owners_naming(store: &crate::store::Store, people: &[String], username: &str) -> std::io::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for who in people {
+        if !edited(store, std::slice::from_ref(who), |al| drop_member(al, username) | drop_adder(al, username))?.is_empty() {
+            out.push(who.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// Saves every one of `lists`; one that fails doesn't stop the others, the first error is returned.
 pub fn save_lists(store: &crate::store::Store, lists: Lists) -> std::io::Result<()> {
     let mut out = Ok(());

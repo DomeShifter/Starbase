@@ -13,6 +13,7 @@ use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use serde_json::{Map, Value, json};
 
+use crate::kept_by_name;
 use crate::store::{Store, now, random_hex};
 
 pub const SESSION_DAYS: u64 = 30;
@@ -284,7 +285,8 @@ pub fn check_new(store: &Store, username: &str, name: &str) -> Result<(), String
     if load(store).iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
     }
-    if any_users(store) { crate::spaces::no_left_overs(store, &username) } else { Ok(()) }
+    kept_by_name::new_name(store, &username)?;
+    if any_users(store) { kept_by_name::no_left_overs(store, &username) } else { Ok(()) }
 }
 
 /// Adds an account with a password hash from hash_new (the first account is the owner's).
@@ -296,10 +298,11 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
     if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
     }
+    kept_by_name::new_name(store, &username)?;
     // The first account is the server's owner setting it up (again): what is there is theirs.
     let owner = users.is_empty();
     if !owner {
-        crate::spaces::no_left_overs(store, &username)?;
+        kept_by_name::no_left_overs(store, &username)?;
     }
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
@@ -356,7 +359,10 @@ pub fn sign_out_after_password(store: &Store, username: &str, keep_link: bool) -
 }
 
 /// Takes `username` out of `all`, what users.json held when this removal began (card 514: never
-/// read a second time).
+/// read a second time). Only the account goes here: what is kept under its name, the sign-ins
+/// first of all, goes after it ([`kept_by_name::forget`]). A sign-in names its account by username
+/// ([`session_user`]), so one left behind would open the next account of that name: nobody gets
+/// the name until it is gone.
 pub fn remove_from(store: &Store, mut all: Map<String, Value>, username: &str) -> Result<(), String> {
     let mut users = accounts(&all);
     let before = users.len();
@@ -365,18 +371,14 @@ pub fn remove_from(store: &Store, mut all: Map<String, Value>, username: &str) -
         return Err("That person can't be removed.".into());
     }
     all.insert("users".into(), json!(users));
-    store.save_json(&users_path(store), &Value::Object(all)).map_err(|e| e.to_string())?;
-    // A sign-in left behind opens nothing: its account is gone (session_user).
-    if let Err(e) = end_all_sessions(store, username) {
-        eprintln!("account {username:?} removed; its sign-ins could not be cleared: {e}");
-    }
-    crate::avatar::remove(store, username);
-    Ok(())
+    store.save_json(&users_path(store), &Value::Object(all)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 pub fn remove(store: &Store, username: &str) -> Result<(), String> {
-    remove_from(store, store.load_json(&users_path(store)), username)
+    remove_from(store, store.load_json(&users_path(store)), username)?;
+    crate::avatar::remove(store, username);
+    end_all_sessions(store, username).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------- single sign-on (oidc.rs)
@@ -532,14 +534,25 @@ pub fn free_username(store: &Store, wanted: &str) -> String {
         base = format!("user{base}");
     }
     // Only looks (card 514): [`add_linked`] checks the name against the accounts it saves.
-    let taken: Vec<String> = accounts(&store.try_load_json(&users_path(store)).unwrap_or_default()).iter().map(|u| to_user(u).username).collect();
-    // A name with left-overs of a removed account is as good as taken (card 512).
-    let free = |c: &String| !taken.contains(c) && (taken.is_empty() || crate::spaces::no_left_overs(store, c).is_ok());
-    if free(&base) {
-        return base;
+    let Ok(all) = store.try_load_json(&users_path(store)) else { return base };
+    let taken: Vec<String> = accounts(&all).iter().map(|u| to_user(u).username).collect();
+    for n in 1..=taken.len() + 100 {
+        let name = if n == 1 { base.clone() } else { format!("{base}{n}") };
+        if taken.contains(&name) || kept_by_name::new_name(store, &name).is_err() {
+            continue;
+        }
+        if taken.is_empty() {
+            return name;
+        }
+        // A name with left-overs of a removed account is as good as taken (card 512). A list that
+        // can't be read would refuse every other name too: the looking ends, add_linked says why.
+        match kept_by_name::left_overs(store, &name) {
+            Ok(left) if left.is_empty() => return name,
+            Ok(_) => {}
+            Err(_) => break,
+        }
     }
-    // No end to the names, but an end to the looking (commenting.json unreadable refuses them all).
-    (2..=taken.len() + 100).map(|n| format!("{base}{n}")).find(free).unwrap_or(base)
+    base
 }
 
 /// Adds an account for someone signing in through single sign-on: linked to their provider's
@@ -556,8 +569,9 @@ pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str,
     if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
     }
+    kept_by_name::new_name(store, &username)?;
     if !users.is_empty() {
-        crate::spaces::no_left_overs(store, &username)?;
+        kept_by_name::no_left_overs(store, &username)?;
     }
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();

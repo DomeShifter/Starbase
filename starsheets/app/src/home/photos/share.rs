@@ -91,10 +91,10 @@ impl AlbumShare {
     }
 
     fn fetch(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox) {
-        let (key, n) = (self.key.clone(), self.opening);
+        let n = self.opening;
         let failed = move |e| Got::AlbumShareFailed(n, e);
-        get_or(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&key)), move |v| Got::AlbumMembers(key, v), failed);
-        get_or(ctx, store, inbox, "api/users", Got::AlbumUsers, failed);
+        get_or(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&self.key)), move |v| Got::AlbumMembers(n, v), failed);
+        get_or(ctx, store, inbox, "api/users", move |v| Got::AlbumUsers(n, v), failed);
     }
 
     pub fn close(&mut self) {
@@ -106,15 +106,15 @@ impl AlbumShare {
         self.dialog.is_some()
     }
 
-    pub fn take_members(&mut self, key: &str, v: &Json) {
-        if self.dialog.is_some() && key == self.key {
+    pub fn take_members(&mut self, opening: u64, v: &Json) {
+        if self.dialog.is_some() && opening == self.opening {
             self.album = Some(v.clone());
             self.load();
         }
     }
 
-    pub fn take_users(&mut self, v: &Json) {
-        if self.dialog.is_some() {
+    pub fn take_users(&mut self, opening: u64, v: &Json) {
+        if self.dialog.is_some() && opening == self.opening {
             self.users = Some(v.clone());
             self.load();
         }
@@ -276,8 +276,8 @@ mod tests {
         let store = Backend::default();
         let inbox = Inbox::default();
         let mut share = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, "Summer")), key: "ann/1".into(), ..AlbumShare::default() };
-        share.take_members("ann/1", &album());
-        share.take_users(&users());
+        share.take_members(0, &album());
+        share.take_users(0, &users());
         let under = Rc::new(Cell::new(false));
         let (seen, shown) = (under.clone(), Rc::new(Cell::new(true)));
         let open = shown.clone();

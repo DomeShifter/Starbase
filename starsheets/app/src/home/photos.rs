@@ -383,10 +383,10 @@ pub(super) enum Got {
     /// Clear many's reply (card 302 B2).
     DupsKeptMany(Json),
     Opened(albums::Tab, String, Json),
-    /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
-    /// accounts on this server.
-    AlbumMembers(String, Json),
-    AlbumUsers(Json),
+    /// An album's Share dialog (share.rs): its members (which opening of it, the album),
+    /// and the accounts on this server.
+    AlbumMembers(u64, Json),
+    AlbumUsers(u64, Json),
     /// The album's sharing was saved (which opening of the window).
     AlbumShared(u64),
     /// A request of the album's Share window failed: which opening of it, and why.
@@ -1221,8 +1221,8 @@ impl PhotoMode {
                 }
                 Got::Opened(albums::Tab::People, ..) if self.alb.ppl.instant.busy() => {}
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
-                Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
-                Got::AlbumUsers(v) => self.alb.share.take_users(&v),
+                Got::AlbumMembers(opening, v) => self.alb.share.take_members(opening, &v),
+                Got::AlbumUsers(opening, v) => self.alb.share.take_users(opening, &v),
                 Got::AlbumShareFailed(opening, e) => {
                     if !self.alb.share.failed(opening, &e) {
                         self.error = Some(e);

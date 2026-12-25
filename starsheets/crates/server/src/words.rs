@@ -101,11 +101,6 @@ pub fn remove(store: &Store, username: &str, word: &str) -> Result<Vec<String>, 
     Ok(words)
 }
 
-/// After the account is removed: the list goes too.
-pub fn forget(store: &Store, username: &str) {
-    let _ = fs::remove_file(path(store, username));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

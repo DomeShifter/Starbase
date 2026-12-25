@@ -591,6 +591,14 @@ impl Store {
         all.insert(id.to_string(), rec.clone());
         self.save_json(&self.transfers_path(), &Value::Object(all))
     }
+    /// `who`'s account was removed: their finished jobs go (the list shows file names). One still
+    /// going keeps its record, which says how to finish or undo it.
+    pub(crate) fn forget_transfers(&self, who: &str) -> io::Result<()> {
+        let mut all = self.try_load_json(&self.transfers_path())?;
+        let before = all.len();
+        all.retain(|_, r| s(r, "who") != who || s(r, "state") != "closed");
+        if all.len() == before { Ok(()) } else { self.save_json(&self.transfers_path(), &Value::Object(all)) }
+    }
     fn open_transfers(&self) -> impl Iterator<Item = Value> {
         self.load_transfers().into_values().filter(|r| s(r, "state") != "closed")
     }

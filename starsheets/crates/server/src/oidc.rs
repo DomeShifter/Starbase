@@ -633,6 +633,12 @@ impl Oidc {
 
 // ---------------------------------------------------------------- accounts
 
+/// Why no account could be made goes to the server's log; the browser hears only that it failed.
+fn not_added(why: String) -> &'static str {
+    eprintln!("single sign-on: no account made: {why}");
+    "failed"
+}
+
 /// The account for someone who signed in at the provider, or why there is none (a short code
 /// the sign-in box explains: not-allowed, no-account, setup-first, linked-elsewhere, failed).
 /// Run under the store lock.
@@ -666,14 +672,14 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
         if !owner_member {
             return Err("setup-first");
         }
-        let u = auth::add_linked(store, &who.username, &who.name, &who.issuer, &who.subject, true).map_err(|_| "failed")?;
+        let u = auth::add_linked(store, &who.username, &who.name, &who.issuer, &who.subject, true).map_err(not_added)?;
         // Files already in the folder become the new owner's (as with the setup code).
         crate::spaces::migrate(store).map_err(|_| "failed")?;
         u
     } else if !cfg.makes_accounts(store) {
         return Err("no-account");
     } else {
-        let u = auth::add_linked(store, &who.username, &who.name, &who.issuer, &who.subject, owner_member).map_err(|_| "failed")?;
+        let u = auth::add_linked(store, &who.username, &who.name, &who.issuer, &who.subject, owner_member).map_err(not_added)?;
         let _ = crate::spaces::ensure_space(store, &u.username);
         u
     };

@@ -96,6 +96,7 @@ mod hidepath;
 mod home_start_tests;
 mod imports;
 mod kanbanbin;
+mod kept_by_name;
 #[cfg(test)]
 mod legacy_save_tests;
 #[cfg(test)]

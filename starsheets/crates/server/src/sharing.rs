@@ -257,12 +257,28 @@ pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
             }
         }
     }
+    // Their notebooks were handed over before; a record still theirs is for one that isn't there.
+    if store.spaces
+        && let Some(Value::Object(notebooks)) = all.get_mut("notebooks")
+    {
+        let before = notebooks.len();
+        notebooks.retain(|_, r| r.get("owner").and_then(Value::as_str) != Some(username));
+        changed |= notebooks.len() != before;
+    }
     if !changed {
         return Ok(());
     }
     let saved = store.save_json(&path(store), &Value::Object(all));
     crate::listcache::changed();
     saved
+}
+
+/// Whether a share in `all` (sharing.json) names `username` ([`forget_person`]).
+pub fn names(store: &Store, all: &Map<String, Value>, username: &str) -> bool {
+    let is = |v: Option<&Value>| v.and_then(Value::as_str) == Some(username);
+    ["files", "folders", "notebooks"].iter().filter_map(|group| all.get(*group)?.as_object()).flat_map(|items| items.values()).any(|item| {
+        store.spaces && is(item.get("owner")) || item.get("people").and_then(Value::as_array).is_some_and(|l| l.iter().any(|p| is(p.get("username"))))
+    })
 }
 
 /// Notebook shares (card 311). The record is {people, link, owner}: `owner` = the account whose

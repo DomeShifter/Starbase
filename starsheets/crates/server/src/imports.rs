@@ -384,6 +384,26 @@ pub fn allowed_by(store: &Store, dest: &str, source: &str) -> Option<String> {
     allows(store, dest).into_iter().find(|(s, _)| s == source).map(|(_, by)| by)
 }
 
+/// Whether an allow in `all` (imports.json) is `username`'s.
+pub fn names(all: &serde_json::Map<String, Json>, username: &str) -> bool {
+    all.values().filter_map(Json::as_object).any(|sources| sources.values().any(|v| v["by"] == *username))
+}
+
+/// `username`'s account was removed: what they allowed ends (it was read with their permissions).
+/// The caller has the index read again.
+pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
+    let path = allows_path(store);
+    let mut all = store.try_load_json(&path)?;
+    if !names(&all, username) {
+        return Ok(());
+    }
+    for sources in all.values_mut().filter_map(Json::as_object_mut) {
+        sources.retain(|_, v| v["by"] != *username);
+    }
+    all.retain(|_, sources| sources.as_object().is_none_or(|s| !s.is_empty()));
+    store.save_json(&path, &Json::Object(all))
+}
+
 /// Who imports from whom, the other way round from `imports.json` (which lists, for each
 /// importing file, its sources): source file id -> the files allowed to import it. Kept in
 /// memory only; built at server start and updated whenever an allow is saved or removed.

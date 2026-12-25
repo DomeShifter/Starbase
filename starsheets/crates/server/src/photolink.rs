@@ -68,6 +68,31 @@ pub(crate) fn albums_file(store: &Store, username: &str) -> PathBuf {
     photos::shared_albums::own_file(store, username)
 }
 
+/// The people among `people` who have an album that names `username`.
+pub(crate) fn albums_naming(store: &Store, people: &[String], username: &str) -> std::io::Result<Vec<String>> {
+    photos::shared_albums::owners_naming(store, people, username)
+}
+
+/// What `username` said in Photos by name (people's names, "not alike"), if any of it is there.
+pub(crate) fn names_left(store: &Store, username: &str) -> std::io::Result<Option<String>> {
+    photos::removed::names_left(store, username)
+}
+
+/// After `username`'s account is removed: all of that goes.
+pub(crate) fn forget_names(store: &Store, username: &str) -> std::io::Result<()> {
+    photos::removed::forget_names(store, username)
+}
+
+/// After `username`'s account is removed: their Locked pictures stay hidden, and are nobody's.
+pub(crate) fn release_locked(store: &Store, username: &str) -> std::io::Result<()> {
+    photos::locked::release(store, username)
+}
+
+/// Where `username`'s Undo of Keep is kept.
+pub(crate) fn undo_file(store: &Store, username: &str) -> PathBuf {
+    photos::keep_moves::undo_file(store, username)
+}
+
 /// The name of album `key` ("owner/id") and `me`'s role in it, through the member list only.
 pub(crate) fn album_member_view(store: &Store, me: &str, key: &str) -> Option<(String, Role)> {
     photos::shared_albums::member_view(store, me, key)

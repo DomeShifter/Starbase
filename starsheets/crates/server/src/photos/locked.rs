@@ -40,7 +40,7 @@ fn file(store: &Store) -> std::path::PathBuf {
     store.meta().join("locked.json")
 }
 
-/// Locked file id -> its owner (username).
+/// Locked file id -> its owner (username; `removed:<username>` once that account is gone).
 pub fn all(store: &Store) -> HashMap<String, String> {
     store
         .load_json(&file(store))
@@ -83,6 +83,20 @@ fn set_open(user: &str, on: bool) {
     } else {
         o.remove(user);
     }
+}
+
+/// `user`'s account was removed: Locked is closed, and their pictures in it stay hidden from
+/// everybody but are no username's any more, so a later account of that name has none of them.
+pub fn release(store: &Store, user: &str) -> std::io::Result<()> {
+    set_open(user, false);
+    let mut all = crate::spaces::try_json_strict(store, &file(store))?;
+    let Some(Value::Object(files)) = all.get_mut("files") else { return Ok(()) };
+    let mut changed = false;
+    for owner in files.values_mut().filter(|o| *o == user) {
+        *owner = json!(super::removed::nobody(user));
+        changed = true;
+    }
+    if changed { store.save_json(&file(store), &Value::Object(all)) } else { Ok(()) }
 }
 
 /// The locked ids that stay out of `user`'s view: all of them, except the user's own while Locked is open.

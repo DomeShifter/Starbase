@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::User;
 use crate::sharing::{self, Item, Role};
-use crate::store::{Store, join, now, whole_change::twice};
+use crate::store::{Store, join, now};
 
 fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")
@@ -119,7 +119,7 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
 pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, String> {
     let read = |name: &str| store.read_whole(name).map(|(_, map)| map).map_err(|e| e.to_string());
     let all = read("users.json")?;
-    for name in ["sharing.json", "index.json", "folders.json", "bin.json", "publiclinks.json", "sessions.json", "devices.json"] {
+    for name in ["sharing.json", "index.json", "folders.json", "bin.json", "publiclinks.json", "sessions.json", "devices.json", "locked.json"] {
         read(name)?;
     }
     let users: Vec<User> = crate::auth::accounts(&all).iter().map(crate::auth::to_user).collect();
@@ -153,51 +153,32 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
     })
 }
 
-/// Card 512: a new account must not get what an earlier one of that name left behind when its
-/// removal couldn't finish: albums, settings, own words, comment records. `Err` says what is still
-/// there; something that can't be looked at counts as there.
-pub fn no_left_overs(store: &Store, username: &str) -> Result<(), String> {
-    let mut left = Vec::new();
+/// Where `username`'s settings are, if there are any (kept_by_name.rs).
+pub(crate) fn settings_left(store: &Store, username: &str) -> Option<String> {
     let read_only = prefs_path(store, username);
-    for path in [crate::photolink::albums_file(store, username), read_only, crate::words::path(store, username)] {
-        if !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-            left.push(path.strip_prefix(store.meta()).unwrap_or(&path).display().to_string());
-        }
-    }
-    if left.is_empty() {
-        match crate::commenting::names(store, username) {
-            Ok(false) => return Ok(()),
-            Ok(true) => left.push(format!("the entries of {username} in commenting.json")),
-            Err(e) => return Err(format!("Nobody can be added now: commenting.json in the server's settings folder can't be read ({e}).")),
-        }
-    }
-    Err(format!(
-        "The username {username} can't be used: an earlier account with that name left something behind. Choose another username, or take this out of the server's settings folder first: {}.",
-        left.join(", ")
-    ))
+    crate::kept_by_name::at(store, &read_only)
+}
+
+/// After `username`'s account is removed: their settings go. Under the person's lock, so a save
+/// already under way can't bring the file back.
+pub(crate) fn forget_settings(store: &Store, username: &str) -> io::Result<()> {
+    let path = prefs_path(store, username);
+    let lock = person_lock(&path);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+    crate::kept_by_name::gone(&path)
 }
 
 /// After `username`'s account is removed: their folder goes into the server owner's folder as
-/// "Removed – <username>" (nothing is lost, and the owner decides what to keep), they are taken
-/// off every share, and their stars and recent list go. A new account with the same name then
+/// "Removed – <username>" (nothing is lost, and the owner decides what to keep), everything
+/// kept under their name goes (kept_by_name.rs). A new account with the same name then
 /// starts empty. Returns where the folder went.
 fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<String>> {
-    // Card 514: the account is gone, so a share that can't be taken off doesn't stop the rest: the
-    // folder must not wait here for a new account with this name. The first error is returned.
-    let shares = twice(|| sharing::forget_person(store, username));
-    crate::commenting::forget_person(store, username);
-    let albums = twice(|| crate::photolink::forget_person(store, username));
-    {
-        // Under the person's lock, so a save already under way can't bring the file back.
-        let path = prefs_path(store, username);
-        let lock = person_lock(&path);
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = fs::remove_file(&path);
-        RETIRED.lock().unwrap_or_else(|e| e.into_inner()).insert(path);
-    }
-    crate::words::forget(store, username);
+    // Card 514: the account is gone, so something that can't be taken away doesn't stop the rest:
+    // the folder must not wait here for a new account with this name. The first error is returned.
+    let kept = crate::kept_by_name::forget(store, username);
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
-        return shares.and(albums).map(|()| None);
+        return kept.map(|()| None);
     }
     // Ids first, so the files and folders keep theirs (versions, and shares they gave, stay).
     store.synced_index()?;
@@ -214,7 +195,7 @@ fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<St
     let before = bins.len();
     bins.retain(|k, _| !k.starts_with(&format!("{username}/")));
     let bins = if bins.len() != before { store.save_json(&bin_index, &Value::Object(bins)) } else { Ok(()) };
-    shares.and(albums).and(ids).and(bins).map(|()| Some(to))
+    kept.and(ids).and(bins).map(|()| Some(to))
 }
 
 fn free_name(store: &Store, space: &str, name: &str, is_dir: bool) -> io::Result<String> {

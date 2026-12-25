@@ -590,6 +590,37 @@ pub fn note_forget(c: &Connection, user: &str, faces: &[i64], waiting: &[String]
     Ok(n)
 }
 
+/// What an account says by its name: people's names and pictures, "not alike", "Keep all".
+const BY_NAME: [&str; 4] = ["name", "cover", "apart", "keepall"];
+
+/// `user`'s account was removed: `null` lines for everything it said ([`BY_NAME`]), a choice from
+/// the file still waiting included. Run before the rows go.
+pub fn note_gone(c: &Connection, user: &str) -> rusqlite::Result<()> {
+    let cl = cleared(c)?;
+    for what in BY_NAME {
+        for k in keys_with(c, &format!("{what}:{user}:"))? {
+            if waits(c, &k)? {
+                supersede(c, &k)?;
+            }
+            note_if(c, &k, Value::Null, user, &cl)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `user` says anything by its name, or a line of the file waits to.
+pub fn says(c: &Connection, user: &str) -> rusqlite::Result<bool> {
+    let cl = cleared(c)?;
+    for what in BY_NAME {
+        for k in keys_with(c, &format!("{what}:{user}:"))? {
+            if waits(c, &k)? || current(c, &k, &cl)? != Value::Null {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The face's line identity kept after an edit: `alias:<old fk> → <new fk>` (faces::keep, when a
 /// face inherits a face with a stored `fk` under another key).
 pub fn note_alias(c: &Connection, old: &str, new: &str, by: &str) -> rusqlite::Result<bool> {

@@ -270,12 +270,9 @@ fn parse_ids(h: &str) -> Option<std::collections::BTreeMap<u32, u32>> {
 }
 
 /// Takes `keep` out of the record (under the store lock), and saves it if anything went.
-fn forget_where(store: &store::Store, keep: impl Fn(&str, &str) -> bool) {
+fn forget_where(store: &store::Store, keep: impl Fn(&str, &str) -> bool) -> std::io::Result<()> {
     let path = store.meta().join("commenting.json");
-    if !path.is_file() {
-        return;
-    }
-    let mut all = store.load_json(&path);
+    let mut all = store.try_load_json(&path)?;
     let mut changed = false;
     if let Some(Value::Object(owned)) = all.get_mut("owned") {
         for (file, people) in owned.iter_mut() {
@@ -294,27 +291,24 @@ fn forget_where(store: &store::Store, keep: impl Fn(&str, &str) -> bool) {
         runs.retain(|file, run| keep(file, "") && keep(file, run["by"].as_str().unwrap_or("")));
         changed |= runs.len() != before;
     }
-    if changed {
-        let _ = store.save_json(&path, &Value::Object(all));
-    }
+    if changed { store.save_json(&path, &Value::Object(all)) } else { Ok(()) }
 }
 
 /// `username`'s account was removed: which comments were theirs is forgotten (a new account of
 /// the same name owns none of them).
-pub(crate) fn forget_person(store: &store::Store, username: &str) {
-    forget_where(store, |_, who| who != username);
+pub(crate) fn forget_person(store: &store::Store, username: &str) -> std::io::Result<()> {
+    forget_where(store, |_, who| who != username)
 }
 
-/// Whether the record names `username`; one that can't be read is an error, never "no".
-pub(crate) fn names(store: &store::Store, username: &str) -> std::io::Result<bool> {
-    let all = spaces::try_json_strict(store, &store.meta().join("commenting.json"))?;
+/// Whether the record (`commenting.json`, read) names `username`.
+pub(crate) fn names(all: &serde_json::Map<String, Value>, username: &str) -> bool {
     let any = |what: &str, is: &dyn Fn(&Value) -> bool| all.get(what).and_then(Value::as_object).is_some_and(|m| m.values().any(is));
-    Ok(any("owned", &|people| people.get(username).is_some()) || any("runs", &|run| run["by"].as_str() == Some(username)))
+    any("owned", &|people| people.get(username).is_some()) || any("runs", &|run| run["by"].as_str() == Some(username))
 }
 
 /// File `id` was deleted for good: its record goes.
 pub(crate) fn forget_file(store: &store::Store, id: &str) {
-    forget_where(store, |file, _| file != id);
+    let _ = forget_where(store, |file, _| file != id);
 }
 
 #[cfg(test)]
