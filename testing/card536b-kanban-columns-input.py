@@ -12,7 +12,7 @@ from starbase_browser import session, _store_js, _login, J
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 B = os.environ.get("SBK_BROWSER") or "chromium"
 KNOWS = {"X-Kanban-Fields": "1"}
-SHIM = """(() => { const f = window.fetch; window.__cut = false; window.__n = 0; window.fetch = function (r, o) {
+SHIM = """(() => { const f = window.fetch; window.__cut = false; window.__n = 0; window.fetch = function (r, o) { if (window.__cut === 'answer' && ((o && o.method) || (r && r.method)) === 'PUT') { return f.apply(this, arguments).then(() => { window.__n++; throw new TypeError('answer lost'); }); }
  if (window.__cut && ((o && o.method) || (r && r.method)) === 'PUT') { window.__n++; return Promise.reject(new TypeError('cut off')); }
  return f.apply(this, arguments); }; })();"""
 FAILS = []
@@ -156,6 +156,24 @@ def main():
             left = [k["description"] for c in read(api)[0]["columns"] for k in c["cards"] if k["title"] == "fresh"]
             return p, "" if left == ["Ben's text"] else str(have(api))
 
+        def lost(first, then, want):
+            """Her save arrives, its answer doesn't, and she goes on."""
+            api, p = new(ids=False); p.evaluate("window.__cut = 'answer'"); first(p)
+            if not wait(lambda: p.evaluate("window.__n") >= 1 and not kb(p)["pending"], 40): invalid("no answer was lost")
+            then(p)
+            if kb(p)["merges"]: invalid("merged too early")
+            p.evaluate("window.__cut = false")
+            if not wait(lambda: kb(p)["merges"] >= 1 and not kb(p)["pending"], 90): invalid(f"no merge: {kb(p)}")
+            time.sleep(1); saved(p); return verdict(p, api, want)
+        def type_on(p, c, i, more):
+            click(p, f"kanban:expand:{c}:{i}"); click(p, "kanban:card-title"); p.keyboard.press("End"); p.keyboard.type(more); click(p, "kanban:card-done")
+
+        def lost_new_card():
+            return lost(lambda p: add(p, 0, "Buy"), lambda p: type_on(p, 0, 0, " milk"), [("Ideas", ["Buy milk"]), ("Doing", ["one", "two"]), ("Done", [])])
+
+        def lost_rename():
+            return lost(lambda p: rename(p, 0, "Busy"), lambda p: rename(p, 0, "Busier"), [("Busier", []), ("Doing", ["one", "two"]), ("Done", [])])
+
         def alone():
             api, p = new(ids=False); rename(p, 0, "Plans"); time.sleep(1); saved(p); add(p, 0, "fresh"); time.sleep(1); saved(p)
             return verdict(p, api, [("Plans", ["fresh"]), ("Doing", ["one", "two"]), ("Done", [])])
@@ -163,7 +181,8 @@ def main():
         for name, case in [("typed name, Ben moves and removes", typed_name), ("typed name, Ben has an old tab", typed_name_old_tab),
                            ("new card, Ben removes its column", removed), ("drag, Ben renames and moves the column", dragged),
                            ("two pages on a board from before ids", two_pages_old_board), ("an old tab keeps the ids", old_tab_keeps_ids),
-                           ("undo of a new card Ben worked on", undo_new_card), ("control: alone", alone)]:
+                           ("undo of a new card Ben worked on", undo_new_card), ("answer lost, new card typed on", lost_new_card),
+                           ("answer lost, column renamed again", lost_rename), ("control: alone", alone)]:
             if only and not any(o in name for o in only): continue
             ran += 1
             p, why = case()
