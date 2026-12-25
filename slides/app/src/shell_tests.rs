@@ -794,3 +794,6 @@ fn bench_format_reading() {
     println!("{line}");
     assert!(new * 2.0 < old, "{line}");
 }
+
+#[path = "pointer_tests.rs"]
+mod pointer_tests;

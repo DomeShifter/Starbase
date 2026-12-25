@@ -272,3 +272,14 @@ fn s355e_comments_show_read_only_with_their_authors() {
     h.run_steps(2);
     assert!(h.query_by_label("Bob Example: Check the figures").is_none(), "comments follow their slide");
 }
+
+/// Card 578: a visitor can copy a comment; the buttons show the arrow.
+#[test]
+fn s578_public_comments_can_be_copied() {
+    use crate::pointer_check::{over, pointer_check};
+    let mut h = shown(false);
+    let words = "Bob Example: Check the figures";
+    assert_eq!(over(&mut h, words), egui::CursorIcon::Text);
+    assert_eq!(over(&mut h, "Comments on this slide"), egui::CursorIcon::Default);
+    assert!(pointer_check(&mut h, egui::Rect::EVERYTHING, &[words, "Ada: Done"]).iter().any(|s| s == "Full screen"));
+}

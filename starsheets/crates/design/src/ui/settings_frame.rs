@@ -43,6 +43,8 @@ pub struct Extra {
     pub title: &'static str,
     /// The section it is listed under; first in "Every app" when that one is not shown.
     pub after: &'static str,
+    /// What the search box finds it by (any case).
+    pub words: &'static [&'static str],
 }
 
 /// One line of the left list.
@@ -222,21 +224,28 @@ pub fn settings_frame<R>(
                 return;
             }
             let hits = cat::search(cfg.here, cfg.owner, cfg.on, &q);
-            if hits.is_empty() {
+            // (section, setting if one, its words, the line under them)
+            let small = q.to_lowercase();
+            let extras = cfg.extras.iter().filter(|x| x.words.iter().any(|w| w.contains(&small)));
+            let rows: Vec<(&'static str, Option<&'static str>, &str, &str)> = extras
+                .map(|x| (x.id, None, x.title, "Every app"))
+                .chain(hits.iter().map(|(sec, s)| (sec.id, Some(s.id), s.label, sec.title)))
+                .collect();
+            if rows.is_empty() {
                 ui.label(RichText::new(format!("Nothing in Settings matches \"{q}\".")).size(text::BODY).color(look.dim));
             }
-            for (sec, s) in hits {
+            for (section, setting, name, under) in rows {
                 let (rect, r) = ui.allocate_exact_size(vec2(PANE_WIDTH, 2.0 * size::BUTTON_HEIGHT - space::S), Sense::click());
                 if r.hovered() {
                     ui.painter().rect_filled(rect, 8.0, look.hover);
                 }
                 let at = |c: egui::Pos2, dy: f32| c + vec2(space::S, dy);
-                ui.painter().text(at(rect.left_top(), space::S), Align2::LEFT_TOP, s.label, medium(text::LABEL), look.text);
-                ui.painter().text(at(rect.left_bottom(), -space::S), Align2::LEFT_BOTTOM, sec.title, FontId::proportional(text::NOTE), look.dim);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s.label));
-                targets.push((format!("settings:hit:{}", s.id), rect));
+                ui.painter().text(at(rect.left_top(), space::S), Align2::LEFT_TOP, name, medium(text::LABEL), look.text);
+                ui.painter().text(at(rect.left_bottom(), -space::S), Align2::LEFT_BOTTOM, under, FontId::proportional(text::NOTE), look.dim);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                targets.push((format!("settings:hit:{}", setting.unwrap_or(section)), rect));
                 if r.clicked() {
-                    (picked, hit) = (Some(sec.id), Some(s.id));
+                    (picked, hit) = (Some(section), setting);
                 }
             }
         });

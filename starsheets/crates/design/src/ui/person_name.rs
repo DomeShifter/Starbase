@@ -5,7 +5,7 @@
 
 use super::Look;
 use crate::current::{space, text};
-use egui::{Align, Label, Layout, Response, RichText, TextStyle, TextWrapMode, Ui, WidgetText, vec2};
+use egui::{Align, Layout, Response, RichText, TextStyle, TextWrapMode, Ui, WidgetText, vec2};
 
 /// Whose name, and how it is shown.
 #[derive(Clone, Copy, Debug, Default)]
@@ -44,7 +44,8 @@ pub(crate) fn share_room(name_w: f32, tag_w: f32, gap: f32, room: f32) -> (f32, 
 
 /// Draws the name on one line, at most `room` wide: a long name is cut with "\u{2026}" (the whole
 /// name then shows on hover too) and then the username stands behind it, so two long names that
-/// differ only after the cut are still told apart.
+/// differ only after the cut are still told apart. Name and username can both be copied (card 578); the
+/// response says a click on them too, for a row that is clicked as a whole.
 pub fn person_name(ui: &mut Ui, look: &Look, p: PersonName<'_>, room: f32) -> Response {
     let shown = if p.name.trim().is_empty() { p.username } else { p.name.trim() };
     let words = if p.you { format!("{shown} (you)") } else { shown.to_string() };
@@ -69,7 +70,7 @@ pub fn person_name(ui: &mut Ui, look: &Look, p: PersonName<'_>, room: f32) -> Re
     let r = ui
         .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = space::XS;
-            let label = |g| Label::new(g).selectable(false).show_tooltip_when_elided(false);
+            let label = |g| super::copyable(g).show_tooltip_when_elided(false);
             let r = ui.add(label(name));
             match tag {
                 Some(t) => r | ui.add(label(t)),

@@ -102,7 +102,7 @@ fn round_button(ui: &mut Ui, look: &Look, d: f32, what: &str, draw: impl FnOnce(
         ui.painter().circle_filled(r.center(), d / 2.0, look.hover);
     }
     draw(ui.painter(), r.center(), Stroke::new(1.5, look.text));
-    resp.on_hover_text(what).on_hover_cursor(egui::CursorIcon::PointingHand)
+    resp.on_hover_text(what)
 }
 
 /// A bottom row with an optional secondary button at the LEFT ("Archive card") and the main
@@ -133,7 +133,7 @@ pub fn sentence_footer(ui: &mut Ui, look: &Look, sentence: &str, button: &str) -
         r = Some(ui.add(primary_button(look, button)));
         ui.add_space(space::M);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(sentence).color(look.dim)).truncate());
+            ui.add(super::copyable(egui::RichText::new(sentence).color(look.dim)).truncate());
         });
     });
     ui.add_space(space::M);
@@ -255,7 +255,7 @@ pub fn choice_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, li
         ui.set_width(360.0);
         ui.label(egui::RichText::new(title).size(crate::current::text::TITLE).color(look.text));
         ui.add_space(space::M);
-        ui.label(egui::RichText::new(line).size(crate::current::text::BODY).color(look.dim));
+        super::dim_sentence(ui, look, line);
         super::dialog_footer(ui, look, labels, true)
     });
     let picked = shown.inner.iter().position(Response::clicked);
@@ -388,7 +388,7 @@ pub fn save_footer(ui: &mut Ui, look: &Look, left: Option<&str>, note: Option<Sa
                 let row = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // Right to left: the words first, then the icon to their left.
-                    ui.label(egui::RichText::new(note.words()).size(14.0).color(colour));
+                    ui.add(super::copyable(egui::RichText::new(note.words()).size(14.0).color(colour)).selectable(note == SaveNote::Problem));
                     save_note_icon(ui, note, colour);
                 });
                 out.note = Some(row.response.rect);

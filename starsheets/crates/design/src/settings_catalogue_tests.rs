@@ -19,7 +19,6 @@ const NOT_IN_SETTINGS: &[(&str, &str)] = &[
     ("drive.tree_scope", "a Drive view switch: stays in Drive"),
     ("photos.order", "a Photos view switch: stays in Photos"),
     ("docs.flags", "Docs' View switches: stay in View"),
-    ("docs.synonyms_off", "Docs' lasting choice: moves in at card 397 slice 7"),
     ("docs.my_styles", "Docs' lasting choice: moves in at card 397 slice 7"),
     ("photos.on", "not read by any app code"),
     ("sheets.custom_colours", "not read by any app code"),
@@ -324,7 +323,8 @@ fn truth_table_rows_1_to_11_match_todays_sheets_settings() {
 #[test]
 fn sheets_opens_on_formats_and_lists_suggestions_in_its_own_group() {
     assert_eq!(first_section(App::Sheets, false, Where::Web), Some("sheets.formats"));
-    // Drive and Docs have no own sections yet: the first Every app section.
+    assert_eq!(first_section(App::Docs, false, Where::Web), Some("docs.editing"));
+    // Drive has no own sections yet: the first Every app section.
     assert_eq!(first_section(App::Drive, false, Where::Web), Some("appearance"));
     assert_eq!(first_section(App::Photos, false, Where::Web), Some("photos"));
     let web: Vec<(Group, &str)> = visible(App::Sheets, false, Where::Web).iter().map(|v| (v.group, v.section.id)).collect();
@@ -345,8 +345,10 @@ fn sheets_opens_on_formats_and_lists_suggestions_in_its_own_group() {
     // The desktop program has no account: only Sheets' own sections, Updates included.
     let desk: Vec<&str> = visible(App::Sheets, true, Where::Desktop).iter().map(|v| v.section.id).collect();
     assert_eq!(desk, ["sheets.formats", "sheets.updates", "sheets.suggest", "sheets.toolbar"]);
-    // From Photos, Sheets' sections are other apps'.
-    assert!(visible(App::Photos, false, Where::Web).iter().filter(|v| v.section.app == Some(App::Sheets)).all(|v| v.group == Group::Other));
+    // Nobody lists rows that belong to another app: it could not draw them (card 574).
+    for here in [App::Sheets, App::Docs, App::Slides, App::Photos, App::Drive] {
+        assert!(visible(here, true, Where::Web).iter().all(|v| v.group != Group::Other || v.section.body != Body::Rows), "{here:?}");
+    }
 }
 
 #[test]

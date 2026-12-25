@@ -119,6 +119,7 @@ with session(browser=b, verify_theme=False) as s:
     click_target(pA, "account:avatar", button=3)
     if not check(bool(wait_target(pA, "settings:tab:This spreadsheet", 20)), "(b) setup: Settings open with This spreadsheet"): sys.exit(3)
     click_target(pA, "settings:tab:This spreadsheet")
+    click_target(pA, "settings:section:spelling")
     if not check(bool(wait_target(pA, "spell:on", 20)), "(b) setup: the Spelling section shows"): sys.exit(3)
     snap(s, pA, f"c142s6b-{b}-b-tab")
     click_target(pA, "spell:on")

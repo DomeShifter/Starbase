@@ -194,7 +194,7 @@ impl PeoplePicker {
             ui.set_width(width);
             ui.label(RichText::new(&self.title).size(text::TITLE).color(look.text));
             ui.add_space(space::S);
-            ui.label(RichText::new(&self.line).size(text::BODY).color(look.dim));
+            super::dim_sentence(ui, look, &self.line);
             ui.add_space(space::L);
             if self.people.len() > SEARCH_FROM {
                 let r = search_field(ui, look, &format!("{id}:search"), &mut self.search, "Search people");
