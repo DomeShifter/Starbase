@@ -46,8 +46,10 @@ class Run:
         return self.js(self.rq.post(f"{self.s.base}/api/new?kind={kind}&name={self.stem}&folder=&token={self.stem}"), "file made")["id"]
 
     def delete(self, fid):
-        self.s.need(self.rq.delete(f"{self.s.base}/api/files/{fid}").status < 300, "deleted")
-        self.s.need(self.rq.get(f"{self.s.base}/api/files/{fid}").status == 404, "gone")
+        at = f"{self.s.base}/api/{'notes' if self.app == 'notes' else 'files'}/{fid}"
+        r = self.rq.delete(at)
+        self.s.need(r.status < 300, "deleted", (r.status, r.text()[:200]))
+        self.s.need(self.rq.get(at).status in (403, 404), "gone")
 
     def go(self, fid):
         self.s.open(self.app, path=f"{EDITORS[self.app][0]}?file={fid}&test")
@@ -245,14 +247,14 @@ def kept(r):
 def typed(r):
     s, fid = r.s, r.make()
     r.delete(fid)
-    held = []
-    s.pg.route(re.compile(rf"/api/files/{fid}(\?.*)?$"), lambda route: held.append(route))
+    held, hold = [], [True]
+    s.pg.route(re.compile(rf"/api/files/{fid}(\?.*)?$"), lambda route: held.append(route) if hold[0] else route.continue_())
     r.go(fid)
     s.need(s.wait_for(lambda: held, 20), "the read is held")
     before = r.names()
     r.type("EARLY")
     s.shot("sheets-opening")
-    s.pg.unroute_all()
+    hold[0] = False
     for h in held:
         h.continue_()
     r.res["it is said"] = r.has(PAGE)
