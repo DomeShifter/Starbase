@@ -74,6 +74,20 @@ fn letters_typed_right_after_opening_are_the_search() {
 }
 
 #[test]
+fn opened_from_the_search_of_the_menus_the_box_has_the_keyboard() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one");
+    keys(&mut h, Modifiers::ALT, Key::Slash);
+    steps(&mut h, 2);
+    type_text(&mut h, "special char");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    steps(&mut h, 3);
+    assert!(h.state().shell.characters.picker.is_open());
+    type_text(&mut h, "tick");
+    assert_eq!((query(&h).as_str(), body_text(&mut h).trim_end()), ("tick", "one"));
+}
+
+#[test]
 fn click_a_character_and_type_on_in_the_document() {
     let mut h = window(1400.0);
     type_text(&mut h, "5 ");

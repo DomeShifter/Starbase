@@ -278,7 +278,10 @@ impl Picker {
             let late = std::mem::take(&mut self.carry);
             ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
         }
-        let fresh = std::mem::take(&mut self.fresh);
+        // egui refuses the keyboard while a window over everything is closing (the search of the menus
+        // that chose this panel): asked for again until the box has it, or somebody clicks.
+        let fresh = self.fresh;
+        self.fresh &= ctx.memory(|m| m.focused()) != Some(Self::box_id()) && !ctx.input(|i| i.pointer.any_pressed());
         self.whose_keyboard(ctx, fresh);
         let cut = self.cut(ctx, h.escape);
         let (cut, late) = match cut {
