@@ -228,8 +228,8 @@ async fn a_server_folder_given_to_me_in_anothers_space_stays_mine() {
     }
 }
 
-/// A folder at the top that is no account's is nobody else's and stays; a new account with that
-/// name takes it out at once (no kept answer), and a removed account's folder is moved into the
+/// A folder at the top that is no account's is nobody else's and stays; an account with that name
+/// (one from before: a new one is refused while the folder has files, card 512) takes it out at once (no kept answer), and a removed account's folder is moved into the
 /// owner's own space ("Removed – cara"), so its pictures are the owner's then.
 #[tokio::test]
 async fn a_folder_of_no_account_stays_and_accounts_coming_and_going_count_at_once() {
@@ -239,7 +239,11 @@ async fn a_folder_of_no_account_stays_and_accounts_coming_and_going_count_at_onc
     )
     .await;
     assert_eq!(all(&app, Some("ada")).await, set(&["dans.jpg", "mine.jpg", "old.jpg"]));
-    auth::add(&app.store, "dan", "Dan", "danpassword").unwrap();
+    assert!(auth::add(&app.store, "dan", "Dan", "danpassword").is_err_and(|e| e.contains("the folder dan")));
+    let users = app.store.meta().join("users.json");
+    let mut accounts = app.store.load_json(&users);
+    accounts["users"].as_array_mut().unwrap().push(json!({"username": "dan", "name": "Dan", "hash": "h", "id": "dan"}));
+    app.store.save_json(&users, &Value::Object(accounts)).unwrap();
     assert_eq!(all(&app, Some("ada")).await, set(&["mine.jpg", "old.jpg"]), "dan has an account now");
     let r = send(&app, "DELETE", "/api/users?username=cara", Some("ada"), &[], "").await;
     assert_eq!(r.status, 200, "{}", r.json);

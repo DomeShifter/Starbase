@@ -341,7 +341,7 @@ fn every_menu_command_is_a_wordcraft_or_stardocs_command() {
     fn walk(items: &[Item], s: &Session, bad: &mut Vec<String>) {
         for item in items {
             match item {
-                Item::Cmd(_, id, _, _) | Item::Toggle(_, id, _, _) | Item::Flip(_, _, id, _) => {
+                Item::Cmd(_, id, _, _) | Item::Toggle(_, id, _, _) | Item::Flip(_, _, id, _) | Item::Choice(_, id, _) => {
                     // WordCraft's window commands (not in the engine's registry) the menus use.
                     let window = matches!(*id, "ui.crop" | "ui.changePicture");
                     if !(window || id.starts_with("stardocs.") || id.starts_with("ui.dialog:") || s.registry.get(id).is_some()) {
@@ -2367,7 +2367,7 @@ fn marks_follow_an_edit() {
 /// Card 353 A: the marks are on the screen only: the saved file and the PDF export are the same
 /// bytes with the search open and marking as with no search at all.
 /// Blanks the export-time fields of a PDF (Info/XMP dates, XMP Instance/DocumentID, trailer ID) so two exports can be compared byte for byte.
-fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
+pub(crate) fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
     let mut s = String::from_utf8_lossy(pdf).into_owned();
     for (open, close) in [("(D:", ")"), ("Date>", "<"), ("InstanceID>", "<"), ("DocumentID>", "<"), ("/ID[", "]")] {
         let mut at = 0;

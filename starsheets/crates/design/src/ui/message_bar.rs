@@ -91,7 +91,8 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
 }
 
 /// Like [`message_bar`], but with `inside` set it sits centred on that rect's bottom edge (a dialog
-/// such as Settings, card 116) instead of the window's.
+/// such as Settings, card 116) instead of the window's. Without it, a job bar on the page is never
+/// covered: the message sits above it.
 pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>, inside: Option<Rect>) -> MessageBarOut {
     let now = ctx.input(|i| i.time);
     let Some(m) = msg.as_ref() else { return MessageBarOut::default() };
@@ -100,6 +101,7 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
         return MessageBarOut::default();
     }
     let screen = ctx.content_rect();
+    let inside = inside.or_else(|| super::job_bar::job_bar_top(ctx).map(|top| screen.with_max_y(top)));
     let width = message_bar_width(screen.width());
     let mut out = MessageBarOut::default();
     let (words, action, second) = (m.text.clone(), m.action.clone(), m.second.clone());
@@ -279,7 +281,7 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
             let room = (inside.height() / 2.0 - rest - ROW / 2.0).max(ROW);
             let scroll = ui.allocate_ui(vec2(ui.available_width(), room), |ui| {
                 // A plain bar that shows whenever the words don't fit, in the bar's own colours.
-                ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 10.0, handle_min_length: 24.0, ..egui::style::ScrollStyle::solid() };
+                ui.spacing_mut().scroll = super::scroll_style();
                 let v = ui.visuals_mut();
                 v.extreme_bg_color = bg;
                 (v.widgets.inactive.bg_fill, v.widgets.hovered.bg_fill, v.widgets.active.bg_fill) =

@@ -6,15 +6,17 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 use super::kanban_model::{Board, Card, Column, merge::merge};
 use super::kanban_open::{CardAt, ColumnAct, ColumnEditor, Ids, Renaming, drop_card, follow_drag, own_ids, say};
-use super::kanban_save::{Commit, commit_card, place_open_card, undo_card};
+use super::kanban_save::{CardUndo, Commit, commit_card, place_open_card, undo_card};
 
 fn card(uid: u64, title: &str) -> Card {
     Card { uid, title: title.into(), ..Card::default() }
 }
 
 fn board(columns: &[(&str, &[Card])]) -> Board {
-    let columns = columns.iter().map(|(name, cards)| Column { name: (*name).into(), limit: None, colour: None, cards: cards.to_vec() });
-    Board { columns: columns.collect(), ..Board::default() }
+    let columns = columns.iter().map(|(name, cards)| Column { name: (*name).into(), cards: cards.to_vec(), ..Column::default() });
+    let mut b = Board { columns: columns.collect(), ..Board::default() };
+    b.give_column_ids();
+    b
 }
 
 fn titles(b: &Board) -> Vec<Vec<&str>> {
@@ -194,10 +196,16 @@ fn the_column_window_follows_its_column_or_closes() {
     w.name = "Finished".into();
     let said = w.follow(&without(2)).unwrap_err();
     assert!(said.contains("\u{201c}Done\u{201d}") && said.contains("\u{201c}Finished\u{201d}"), "{said}");
-    // Two columns of one name, before or after: can't tell.
+    // Two columns of one name: each is still itself.
     let twins = board(&[("A", &[]), ("A", &[]), ("B", &[])]);
-    ColumnEditor::open(&twins, 1).follow(&board(&[("A", &[]), ("B", &[])])).unwrap_err();
-    ColumnEditor::open(&board(&[("A", &[])]), 0).follow(&twins).unwrap_err();
+    let mut fewer = twins.clone();
+    fewer.columns.remove(1);
+    ColumnEditor::open(&twins, 1).follow(&fewer).unwrap_err();
+    fewer = twins.clone();
+    fewer.columns.remove(0);
+    let mut w = ColumnEditor::open(&twins, 1);
+    w.follow(&fewer).unwrap();
+    assert_eq!(w.index(), Some(0));
     // A new column has no place yet.
     let mut w = ColumnEditor::default();
     w.name = "New".into();
@@ -357,6 +365,6 @@ fn an_open_card_from_before_ids_keeps_the_id_a_save_gave_it() {
     window.3.title = "second".into();
     assert_eq!(commit_card(&mut b, &mut window), Commit::Saved);
     assert_eq!((b.columns[0].cards[0].uid, window.3.uid), (5, 5));
-    assert!(undo_card(&mut b, 5, Some(before)));
+    assert!(undo_card(&mut b, CardUndo { uid: 5, before: Some(before), after: window.3 }));
     assert_eq!((b.columns[0].cards[0].uid, b.columns[0].cards[0].title.as_str()), (5, "old"));
 }

@@ -128,7 +128,11 @@ async fn an_editor_bins_and_restores_a_card_but_only_the_owner_deletes_forever()
     let (code, back) = op(&app, &ip, &bob, &id, 2, "restore").await;
     assert_eq!(code, 200, "{back:?}");
     let after = read(&app, &ip, &ann, &id).await;
-    assert_eq!(after["columns"][1]["cards"], json!([card(2, "b")]));
+    // Card 595: the server says who changed it last; nothing else is different.
+    let mut want = card(2, "b");
+    want["changed"] = after["columns"][1]["cards"][0]["changed"].clone();
+    assert_eq!(want["changed"]["by"], "bob");
+    assert_eq!(after["columns"][1]["cards"], json!([want]));
     assert!(after.get("bin").is_none(), "{after}");
     let (code, why) = op(&app, &ip, &bob, &id, 2, "restore").await;
     assert_eq!((code, why["error"].as_str()), (409, Some("That isn't in the Bin any more.")));

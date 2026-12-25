@@ -22,7 +22,7 @@ pub const DAMAGED: &str = "Your dictionary file is damaged, so nothing in it was
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-fn path(store: &Store, username: &str) -> std::path::PathBuf {
+pub(crate) fn path(store: &Store, username: &str) -> std::path::PathBuf {
     store.meta().join("people").join(format!("{username}.words.json"))
 }
 
@@ -142,11 +142,6 @@ pub fn remove(store: &Store, username: &str, word: &str) -> Result<Vec<String>, 
         save(store, username, &words, file)?;
     }
     Ok(words)
-}
-
-/// After the account is removed: the list goes too.
-pub fn forget(store: &Store, username: &str) {
-    let _ = fs::remove_file(path(store, username));
 }
 
 #[cfg(test)]

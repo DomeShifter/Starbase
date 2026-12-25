@@ -1351,8 +1351,20 @@ pub(crate) async fn fetch_with_timeout(
     if_match: Option<String>,
     timeout_ms: Option<i32>,
 ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+    fetch_saying(method, url, body, if_match, timeout_ms, None).await
+}
+
+/// [`fetch_with_timeout`] with one more header (name, value).
+pub(crate) async fn fetch_saying(
+    method: Method,
+    url: &str,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    timeout_ms: Option<i32>,
+    header: Option<(&str, &str)>,
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let _writing = (!matches!(method, Method::Get)).then(Writing::new);
-    let (status, headers, bytes) = fetch_inner(method, url, body, if_match, timeout_ms).await?;
+    let (status, headers, bytes) = fetch_inner(method, url, body, if_match, timeout_ms, header).await?;
     // A session made through single sign-on has ended: the server says it can be renewed at the
     // provider without asking, and account.rs does that at a quiet moment instead of showing the
     // sign-in box.
@@ -1371,6 +1383,7 @@ async fn fetch_inner(
     body: Option<Vec<u8>>,
     if_match: Option<String>,
     timeout_ms: Option<i32>,
+    header: Option<(&str, &str)>,
 ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let init = web_sys::RequestInit::new();
@@ -1390,7 +1403,7 @@ async fn fetch_inner(
         }
         None => None,
     };
-    let result = fetch_send(&w, &init, method, url, body, if_match).await;
+    let result = fetch_send(&w, &init, method, url, body, if_match, header).await;
     if let Some(handle) = timer {
         w.clear_timeout_with_handle(handle);
     }
@@ -1407,6 +1420,7 @@ async fn fetch_send(
     url: &str,
     body: Option<Vec<u8>>,
     if_match: Option<String>,
+    header: Option<(&str, &str)>,
 ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     init.set_method(match method {
@@ -1425,6 +1439,9 @@ async fn fetch_send(
     let headers = web_sys::Headers::new().map_err(js)?;
     if let Some(v) = if_match {
         headers.set("If-Match", &v).map_err(js)?;
+    }
+    if let Some((name, value)) = header {
+        headers.set(name, value).map_err(js)?;
     }
     init.set_headers(&headers);
     let req = web_sys::Request::new_with_str_and_init(url, init).map_err(js)?;

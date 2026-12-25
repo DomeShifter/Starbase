@@ -4,7 +4,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
-use super::kanban_model::{Board, Card, new_uid, same_card};
+use super::kanban_model::{Board, Card, new_uid, unchanged};
 
 /// Review L4 (2f): the words shown when "Delete forever" can't be sent for a card from before ids.
 pub(super) const LEGACY_FORGET: &str = "This card was made before cards had their own id, so it can't be deleted forever by hand. It is still in the Bin and goes by itself after 30 days.";
@@ -219,7 +219,7 @@ pub(super) fn live_twin(board: &Board, index: usize) -> bool {
     board.bin.get(index).is_some_and(|b| b.uid != 0 && board.columns.iter().flat_map(|c| &c.cards).chain(&board.archive).any(|c| c.uid == b.uid))
 }
 
-/// Takes a card out of the Bin and puts it back where it came from: its column (by name), the
+/// Takes a card out of the Bin and puts it back where it came from: its column (by its id, else by name), the
 /// archive, or the first column when that column is gone.
 /// Review M1 (2g), as the server's `restore_card`: when a live card already has this id, the same
 /// card is just dropped from the Bin (the live one stays); a different one comes back as its own
@@ -232,7 +232,7 @@ pub(super) fn restore_from_bin(board: &mut Board, index: usize) {
     let mut card = board.bin.remove(index);
     if twin {
         let live = board.columns.iter().flat_map(|c| &c.cards).chain(&board.archive).find(|c| c.uid == card.uid);
-        if live.is_some_and(|l| same_card(l, &card)) {
+        if live.is_some_and(|l| unchanged(l, &card)) {
             return;
         }
         card.uid = new_uid();
@@ -242,12 +242,13 @@ pub(super) fn restore_from_bin(board: &mut Board, index: usize) {
         }
     }
     let from = card.from.take().unwrap_or_default();
+    let column = card.from_column.take().and_then(|id| board.column(id)).or_else(|| board.columns.iter().position(|c| c.name == from));
     card.binned = None;
     card.deleted_by = None;
     card.deleted_by_id = None;
     if from == "archive" {
         board.archive.push(card);
-    } else if let Some(column) = board.columns.iter_mut().find(|c| c.name == from) {
+    } else if let Some(column) = column.and_then(|i| board.columns.get_mut(i)) {
         column.cards.push(card);
     } else if let Some(first) = board.columns.first_mut() {
         first.cards.push(card);
@@ -443,7 +444,7 @@ mod tests {
     #[test]
     fn a_stale_delete_of_a_card_deleted_forever_ends_after_one_save() {
         use super::super::kanban_model::Column;
-        let col = |cards| Column { name: "To do".into(), limit: None, colour: None, cards };
+        let col = |cards| Column { name: "To do".into(), cards, ..Column::default() };
         let mut stale = Board::default();
         stale.columns = vec![col(vec![card(1, "a"), card(9, "X")])];
         let mut mine = stale.clone();
