@@ -233,6 +233,16 @@ pub fn menu_below<R>(
     }
 }
 
+/// The list of a form field: under it and exactly as wide, or wider when a row needs it. ([`menu_below`]
+/// alone gives a list all the width there is.)
+pub fn list_below<R>(ui: &Ui, r: &Response, menu: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+    let edges = egui::Frame::menu(ui.style()).total_margin().sum().x;
+    menu_below(ui, r, None, |ui| {
+        ui.set_max_width(r.rect.width() - edges);
+        menu(ui)
+    })
+}
+
 /// Adds `button`, which opens `menu` under it ([`menu_below`]). Returns the button's response.
 pub fn dropdown_menu(ui: &mut Ui, button: Dropdown, menu: impl FnOnce(&mut Ui)) -> Response {
     let r = ui.add(button);

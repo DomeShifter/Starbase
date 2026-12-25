@@ -144,7 +144,7 @@ fn values_that_differ_say_mixed_and_stay() {
     let s = shown(&mut h);
     assert_eq!((&s["wide"], &s["left"], &s["valign"], &s["pages"]), (&Value::Null, &Value::Null, &Value::Null, &json!(2)));
     assert!(s["paper"].is_array(), "one paper, also when a page lies on its side");
-    assert_eq!(s["note"], "“Mixed” stays as it is.");
+    assert_eq!(s["note"], "Where pages differ, they keep their own settings.");
     assert_eq!(s["save"], false);
     pick(&mut h, "paper", "A5");
     assert_eq!(shown(&mut h)["wide"], Value::Null);
@@ -315,6 +315,22 @@ fn a_number_and_enter_in_one_frame() {
     steps(&mut h, 3);
     assert!(shown(&mut h).is_null());
     assert!((sections(&h)[0].margin_top - 4.0 * CM).abs() < 0.01);
+}
+
+/// A list took all the width there was and hung out of the window.
+#[test]
+fn a_list_is_as_wide_as_its_field() {
+    let mut h = lines("Text");
+    open(&mut h);
+    click_target(&mut h, "page:more");
+    for (field, name, row) in [("paper", "Paper: ", "Envelope DL"), ("margins", "Margins: ", "Narrow"), ("place", "Text on the page: ", "Middle")] {
+        click_target(&mut h, &format!("page:{field}"));
+        let over = h.get(By::new().label_contains(name)).rect();
+        let under = h.get(By::new().label_contains(row)).rect();
+        assert!(under.width() <= over.width() && under.width() > over.width() - 20.0, "{field}: {under:?} under {over:?}");
+        keys(&mut h, Modifiers::NONE, Key::Escape);
+        steps(&mut h, 2);
+    }
 }
 
 #[test]

@@ -6,7 +6,8 @@ use egui::{Color32, Context, RichText, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::{size, space, text};
 use starbase_design::ui::{
-    self, BorderButtons, BorderLine, BorderPick, BorderPreview, Dropdown, LineKind, Look, MenuChoice, PreviewPara, PreviewSpan, menu_below,
+    self, BorderButtons, BorderLine, BorderPick, BorderPreview, Dropdown, LineKind, Look, MenuChoice, PreviewPara, PreviewSpan, list_below,
+    menu_below,
 };
 use wordcraft_doc::para::{OBJ, Paragraph};
 use wordcraft_doc::props::{Border, BorderStyle, Rgb};
@@ -558,7 +559,7 @@ impl Open {
             list.push(own);
             list.sort_by(f32::total_cmp);
         }
-        menu_below(ui, &r, None, |ui| {
+        list_below(ui, &r, |ui| {
             ui::shared_style(ui);
             let rows = list.iter().map(|w| MenuChoice::new(&points(*w), "", shown.one() == Some(*w))).collect();
             for (w, r) in list.iter().zip(ui::menu_choices(ui, look, rows)) {

@@ -5,7 +5,7 @@
 use egui::{Context, RichText, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::{space, text};
-use starbase_design::ui::{self, Dropdown, Look, MenuChoice, PageShape, menu_below};
+use starbase_design::ui::{self, Dropdown, Look, MenuChoice, PageShape, list_below};
 use wordcraft_doc::section::{PageVAlign, SectionProps};
 use wordcraft_engine::cmd::page::apply::{self, Info, Patch, Piece, Target};
 use wordcraft_geom::{Unit, paper_by_name, paper_name, parse_measure};
@@ -622,7 +622,7 @@ impl Open {
         if app.session.doc.settings.track_changes {
             return Some("This is not a suggestion. It changes the document at once.".into());
         }
-        (self.to == To::Whole && next.mixed()).then(|| "“Mixed” stays as it is.".into())
+        (self.to == To::Whole && next.mixed()).then(|| "Where pages differ, they keep their own settings.".into())
     }
 
     /// How many pages will change that were set differently from most, in something touched;
@@ -720,7 +720,7 @@ impl Open {
         let word = choices.iter().find(|(to, _)| *to == self.to).map_or("", |(_, l)| l);
         let r = ui.add(Dropdown::field(look, word, ui.available_width()).name(format!("Apply to: {word}")));
         target(ui.ctx(), "page:to", r.rect);
-        menu_below(ui, &r, None, |ui| {
+        list_below(ui, &r, |ui| {
             ui::shared_style(ui);
             let rows = choices.iter().map(|(to, l)| MenuChoice::new(l, "", *to == self.to)).collect();
             for ((to, _), r) in choices.iter().zip(ui::menu_choices(ui, look, rows)) {
@@ -745,7 +745,7 @@ impl Open {
         let width = ui.available_width();
         let r = ui.add(Dropdown::field(look, word.as_str(), width).name(format!("Paper: {word}")));
         target(ui.ctx(), "page:paper", r.rect);
-        menu_below(ui, &r, None, |ui| self.paper_menu(ui, look, units, if custom { None } else { known }, custom, acts));
+        list_below(ui, &r, |ui| self.paper_menu(ui, look, units, if custom { None } else { known }, custom, acts));
         ui.add_space(space::XS);
         if custom {
             let [w, h] = self.custom_paper.unwrap_or_else(|| next.sheet());
@@ -818,7 +818,7 @@ impl Open {
         let width = ui.available_width();
         let r = ui.add(Dropdown::field(look, word, width).note(look, note).name(format!("Margins: {word}")));
         target(ui.ctx(), "page:margins", r.rect);
-        menu_below(ui, &r, None, |ui| {
+        list_below(ui, &r, |ui| {
             ui::shared_style(ui);
             let mut rows: Vec<MenuChoice> =
                 MARGINS.iter().enumerate().map(|(i, (n, m))| MenuChoice::new(n, &units.show(*m), ready == Some(i))).collect();
@@ -928,7 +928,7 @@ impl Open {
         let word = PLACES.iter().find(|(v, _)| Some(*v) == on).map_or("Mixed", |(_, w)| w);
         let r = ui.add(Dropdown::field(look, word, width).name(format!("Text on the page: {word}")));
         target(ui.ctx(), "page:place", r.rect);
-        menu_below(ui, &r, None, |ui| {
+        list_below(ui, &r, |ui| {
             ui::shared_style(ui);
             let rows = PLACES.iter().map(|(v, w)| MenuChoice::new(w, "", Some(*v) == on)).collect();
             for ((v, name), r) in PLACES.iter().zip(ui::menu_choices(ui, look, rows)) {
