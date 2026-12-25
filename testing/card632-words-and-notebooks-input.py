@@ -113,18 +113,19 @@ def run(case):
                 def lose(x):
                     if x.request.method == "DELETE" and not gone:
                         x.fetch()
-                        gone.append(1)
-                        return x.abort()
+                        return gone.append(x)
                     x.continue_()
                 pg.route(re.compile("/api/words"), lose)
             s.click_text("spell:remove:keptword")
             s.need(s.wait_for(lambda: gone and on_server() == [], 15), "the server took the word out, the page never heard", on_server())
-            # The line that says so moves the rows below it down: look for Undo only when it is there. One look every
-            # half second, or this script itself holds the answer back.
+            time.sleep(0.5)
+            # As a person does it: aimed before the note that no answer came, clicked after it. It must not move Undo.
+            at = (s.snapshot("targets") or {}).get("spell:undo")
+            s.need(at, "Undo is offered", s.snapshot("targets"))
+            gone[0].abort()
             s.need(s.wait_for(lambda: spell("failed") if app == "docs" else spell("error"), 10), "the page knows that no answer came", s.snapshot("spell"))
-            s.pg.wait_for_timeout(700)
             s.shot(f"{BR}-{case}-no-answer")
-            s.click_text("spell:undo")
+            s.click_xy(*at)
             rec("Undo shows the word again at once", s.wait_for(lambda: here() == ["keptword"], 5), here())
             rec("Undo puts the word back on the server", s.wait_for(lambda: on_server() == ["keptword"], 25), on_server())
             time.sleep(1.5)
