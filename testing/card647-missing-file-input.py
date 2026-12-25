@@ -317,11 +317,11 @@ def notes(r):
     if r.case == "away":
         s.pg.route(re.compile(r"/api/notes(\?.*)?$"), lambda route: route.abort())
         s.open(path=f"/?test&notes={b}")
-        r.res["the shelf says so"] = r.has("notes-unreachable", 20)
+        r.res["the shelf says so"] = r.has("empty:notes-unreachable", 20)
         s.shot("notes-away")
         r.res["not called gone"] = r.lacks(PAGE)
         s.pg.unroute_all()
-        r.press(sorted(t for t in r.targets() if t.startswith("notes-unreachable:"))[0])
+        r.press("empty:Try again")
         r.res["then the right one opens"] = bool(s.wait_for(lambda: n("id") == b, 60))
         return
     s.open(path=f"/?test&notes={b}")
