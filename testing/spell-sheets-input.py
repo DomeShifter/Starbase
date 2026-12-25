@@ -26,6 +26,13 @@ def type_in_cell(s, text):
     time.sleep(0.6)
 
 
+def click_word(s, word):
+    """Clicks the word at the start of the cell being edited, wherever the app says that cell is."""
+    x, y = s.snapshot("activeXY")  # the middle of the active cell
+    s.click_xy(x - 18, y)
+    assert marked(s) == [word], (s.snapshot("cell"), marked(s))
+
+
 def marked(s):
     return s.snapshot("spell.marked")
 
@@ -74,7 +81,7 @@ def check(browser, testn):
         s.key("Escape")
         # Pick a suggestion: the cell text must change to the chosen word.
         type_in_cell(s, "wrld")
-        s.click_xy(CELL[0] - 40, CELL[1] - 6)
+        click_word(s, "wrld")
         time.sleep(0.5)
         s.shot("underline-menu")
         s.click_text("world")
@@ -84,7 +91,7 @@ def check(browser, testn):
         s.key("Escape")
         # Add to dictionary through the menu (click on the word in the cell being edited).
         type_in_cell(s, "wrld")
-        s.click_xy(CELL[0] - 40, CELL[1] - 6)  # inside the cell text; the grid moves the caret to the click
+        click_word(s, "wrld")
         time.sleep(0.5)
         s.click_text("Add “wrld” to dictionary")
         waitfor(s, lambda: "wrld" in (s.snapshot("spell.words") or []), "wrld added to the account")

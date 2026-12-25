@@ -1,5 +1,5 @@
 //! The book against a stand-in server that uses the real rules (`own_words::apply`): every way an
-//! answer can fail, come late or come from somebody else, and not one word lost.
+//! answer can fail or come late, and not one word lost.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -168,7 +168,7 @@ fn s634_a_word_that_waits_survives_a_reload() {
 }
 
 #[test]
-fn s634_another_account_signed_in_meanwhile() {
+fn s634_waiting_words_belong_to_one_account() {
     let mut w = World::new(&["kept"]);
     let mut b = w.page();
     b.add(&one("Mine"), &w.mem);
@@ -178,13 +178,13 @@ fn s634_another_account_signed_in_meanwhile() {
     b.answered(a, &w.mem);
     assert_eq!((b.kept(), w.texts()), (Kept::SomeoneElse, vec!["Bobs"]));
     assert!(b.take_news().is_some());
-    // Reading again shows nothing of the other person, and sends nothing.
+    // Read again: nothing changes.
     b.remove("kept", &w.mem);
     w.run(&mut b);
     b.ask_read();
     w.run(&mut b);
     assert_eq!((b.texts(), w.texts()), (vec!["kept".to_string(), "Mine".into()], vec!["Bobs"]));
-    // Bob's own page never sees the word; Ann's next one sends it.
+    // Each account has its own; Ann's next page sends hers.
     assert_eq!(w.page().texts(), ["Bobs"]);
     (w.who, w.server) = ("ann", World::new(&["kept"]).server);
     assert_eq!(w.page().texts(), ["kept", "Mine"]);
@@ -454,9 +454,9 @@ fn s634_with_nobody_signed_in_words_stay_on_the_page() {
     assert_eq!(w.page().texts(), ["kept", "Late"]);
 }
 
-/// The server answers that the page is somebody else's: said, the words wait for the page's own person.
+/// The answer is for another account: said, and the words wait for theirs.
 #[test]
-fn s634_an_answer_about_another_account_changes_nothing_here() {
+fn s634_an_answer_for_another_account_changes_nothing_here() {
     let mut w = World::new(&["kept"]);
     let other = || Err(WordsError { status: crate::web::OTHER_PERSON, message: "Not yours".into(), who: None, damaged: false });
     let mut b = w.page();

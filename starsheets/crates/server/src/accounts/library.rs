@@ -368,8 +368,8 @@ fn words_call(store: &store::Store, user: &str, m: &str, rest: &str, body: &Valu
         let (list, more) = own_words::to_parts(&w);
         json!({ "words": list, "more": more })
     };
-    // The page says who it was opened for: another account may be signed in by now. (Its header is
-    // looked at before this, in page_person.rs.)
+    // A change can name the account it belongs to. (The page's header is looked at before this, in
+    // page_person.rs.)
     let mine = || match body["for"].as_str() {
         Some(who) if who != user => Err((409, "Someone else is signed in now, so your dictionary was not changed.".to_string())),
         _ => Ok(()),

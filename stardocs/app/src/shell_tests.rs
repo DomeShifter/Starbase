@@ -2689,7 +2689,7 @@ fn serve(server: &mut starbase_spell::own_words::Words) {
     let mut answer = None;
     while let Some(op) = crate::words::step(answer.take(), || "The Qzclick word".into()) {
         let did = match op {
-            Op::Read => Default::default(),
+            Op::Read | Op::New { .. } => Default::default(),
             Op::Change { change, .. } => starbase_spell::own_words::apply(server, &change, Some("2026-12-25")),
         };
         answer = Some(Ok(List { who: Some("ann".into()), words: server.clone(), did }));

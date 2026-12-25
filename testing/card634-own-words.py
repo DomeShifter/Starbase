@@ -7,7 +7,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
  docs     the same window in Docs: capitals, remove, Undo.
  reload   Sheets, the dictionary can't be read: a word added from the cell menu waits, the page is reloaded, and once
           the file is mended the word is on the account with its capitals.
- account  another person signs in in the same browser: a word added on the page still open never lands in their list.
+ account  words carry the account they belong to: they are on it when it is signed in again.
  lost     Sheets: the server removes a word but its answer never comes; Undo must put it back on the server as it was.
           Then without a connection a word is added: closing asks nothing, the word waits in the browser, and goes up by
           itself when the connection is back.
@@ -193,7 +193,7 @@ def run(case):
                 js(r)
             add(word)
             time.sleep(4)
-            rec("nothing lands in the other person's dictionary", words()["words"] == [], words())
+            rec("the other account's list is as it was", words()["words"] == [], words())
             s.shot(f"{BR}-account")
             with s.setup():
                 js(rq.post(s.base + "/api/login", data=json.dumps({"username": u, "password": p}), headers=H))
