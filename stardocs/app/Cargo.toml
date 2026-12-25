@@ -17,7 +17,8 @@ path = "src/main.rs"
 
 [dependencies]
 wordcraft-engine = { workspace = true }
-wordcraft-ui-egui = { workspace = true }
+# Only the Print page of the engine's File pages: Starbase has its own File menu and Settings (card 540).
+wordcraft-ui-egui = { workspace = true, features = ["print-page-only"] }
 egui = { workspace = true }
 # The save-state icon on the title row (shared with Sheets and Slides).
 starbase-savestate = { path = "../../starsheets/crates/savestate" }
@@ -26,6 +27,7 @@ starbase-cmdsearch = { path = "../../starsheets/crates/cmdsearch" }
 starbase-clipboard = { path = "../../starsheets/crates/clipboard" }
 starbase-templates = { path = "../../starsheets/crates/templates" }
 log = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 wordcraft-doc = { workspace = true }
 wordcraft-fonts = { workspace = true }

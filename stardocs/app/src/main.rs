@@ -29,6 +29,8 @@ mod bundled_fonts;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
+mod borders;
+mod borders_window;
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
 mod download;
@@ -52,6 +54,7 @@ mod who;
 mod wordcount;
 
 mod opening;
+mod own_format;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -102,7 +105,16 @@ use localfile as server;
 use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod about_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+// Card 624: what Borders and shading changes, and what it leaves alone.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_kinds_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_window_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drawn_characters_tests;
@@ -138,6 +150,12 @@ mod paste_table_tests;
 mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
+// Card 540: File > Print is the only one of the engine's File pages.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_page_tests;
+// Card 540: a copy saved from Print is a download and changes nothing about the open file.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_copy_tests;
 // Card 458: only the file's own document is saved.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod own_tests;

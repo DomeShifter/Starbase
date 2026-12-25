@@ -4899,6 +4899,7 @@ dependencies = [
  "pollster 1.0.1",
  "quick-xml 0.41.0",
  "rfd",
+ "serde",
  "serde_json",
  "starbase-clipboard",
  "starbase-cmdsearch",

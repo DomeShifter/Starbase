@@ -74,7 +74,7 @@ pub(crate) fn steps(h: &mut Harness<'static, Win>, n: usize) {
 }
 
 /// Clicks the control named `label` exactly.
-fn click(h: &mut Harness<'static, Win>, label: &str) {
+pub(crate) fn click(h: &mut Harness<'static, Win>, label: &str) {
     h.get(By::new().label(label)).click();
     steps(h, 3);
 }
@@ -2367,7 +2367,7 @@ fn marks_follow_an_edit() {
 /// Card 353 A: the marks are on the screen only: the saved file and the PDF export are the same
 /// bytes with the search open and marking as with no search at all.
 /// Blanks the export-time fields of a PDF (Info/XMP dates, XMP Instance/DocumentID, trailer ID) so two exports can be compared byte for byte.
-fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
+pub(crate) fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
     let mut s = String::from_utf8_lossy(pdf).into_owned();
     for (open, close) in [("(D:", ")"), ("Date>", "<"), ("InstanceID>", "<"), ("DocumentID>", "<"), ("/ID[", "]")] {
         let mut at = 0;
@@ -2703,7 +2703,7 @@ fn red(word: &str) -> bool {
 }
 
 /// Clicks where the test target `name` was drawn (a text field has no label of its own).
-fn click_target(h: &mut Harness<'static, Win>, name: &str) {
+pub(crate) fn click_target(h: &mut Harness<'static, Win>, name: &str) {
     let at = crate::shell::targets(&h.ctx)[name].clone();
     let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
     h.hover_at(at);

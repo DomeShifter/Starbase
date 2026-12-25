@@ -8,15 +8,15 @@ use serde_json::{Value, json};
 use crate::Shared;
 use crate::tests::{Got, cookie_of, owned, post, send};
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-struct World {
-    app: Shared,
-    ip: String,
-    ann: String,
-    bob: String,
+pub(crate) struct World {
+    pub(crate) app: Shared,
+    pub(crate) ip: String,
+    pub(crate) ann: String,
+    pub(crate) bob: String,
 }
 
 /// The four actions on the folder at `path`, each with where things go when it needs that.
@@ -32,7 +32,7 @@ fn actions(path: &str, to: &str) -> [(&'static str, String); 4] {
 
 impl World {
     /// ann/Team (shared with bob, Can edit) holds Trip (with old.csv) and Other.
-    async fn new() -> World {
+    pub(crate) async fn new() -> World {
         let (app, ip, boss) = owned().await;
         let mut who = Vec::new();
         for name in ["ann", "bob"] {
@@ -54,11 +54,11 @@ impl World {
         w
     }
 
-    async fn ask(&self, who: &str, method: &str, uri: &str, body: Value) -> Got {
+    pub(crate) async fn ask(&self, who: &str, method: &str, uri: &str, body: Value) -> Got {
         send(&self.app, &self.ip, method, uri, who, &[], serde_json::to_vec(&body).unwrap()).await
     }
 
-    fn disk(&self, path: &str) -> std::path::PathBuf {
+    pub(crate) fn disk(&self, path: &str) -> std::path::PathBuf {
         self.app.store.full(path)
     }
 
@@ -176,11 +176,11 @@ async fn a_list_gives_the_ids_of_the_folders_it_shows() {
     assert_eq!(v["folder_info"]["ann/Team/Trip"]["id"], "idofthelist", "{v}");
 }
 
-const LINKED: &str = "boss/starbase-mounts/Archive";
+pub(crate) const LINKED: &str = "boss/starbase-mounts/Archive";
 
 /// A server folder linked in Settings (read one level at a time, never walked) with Set and Keep,
 /// whose ids are `set` and `keep`: (the app, the address, the owner's cookie).
-async fn linked(set: &str, keep: &str) -> (Shared, String, String) {
+pub(crate) async fn linked(set: &str, keep: &str) -> (Shared, String, String) {
     let (app, ip, boss) = owned().await;
     for d in ["Set", "Keep"] {
         std::fs::create_dir_all(app.store.full(&format!("{LINKED}/{d}"))).unwrap();
@@ -208,7 +208,7 @@ fn put_ids(app: &Shared, ids: &[(&str, &str)]) {
 }
 
 /// The id the linked folder's listing gives for `name`.
-async fn linked_id(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
+pub(crate) async fn linked_id(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
     let list = send(app, ip, "GET", &format!("/api/files?folder={}", enc(LINKED)), boss, &[], vec![]).await.json;
     list["folder_info"][format!("{LINKED}/{name}")]["id"].as_str().unwrap_or("").to_string()
 }
@@ -285,4 +285,32 @@ async fn folders_inside_a_linked_server_folder_keep_working() {
         let r = ask(method, &format!("{url}&id={}", id("Set"))).await;
         assert_eq!(r.status, 200, "{method} {url}: {}", r.json);
     }
+}
+
+/// Card 471: who has a folder is asked and changed with its id too. Another folder with the chosen
+/// one's name keeps its people, and the page is not shown them as the chosen folder's.
+#[tokio::test]
+async fn sharing_refuses_another_folder_with_the_chosen_ones_name() {
+    let w = World::new().await;
+    let (path, chosen) = w.listed(&w.ann, "/Trip").await;
+    w.another_takes_the_name().await;
+    let url = format!("/api/folders/sharing?path={}", enc(&path));
+    let r = w.ask(&w.ann, "POST", &url, json!({"people": {"bob": "view"}, "link": "view"})).await;
+    assert_eq!(r.status, 200, "an older tab sends no id: {}", r.json);
+    let stop = json!({"people": {}, "everyone": "remove", "link": "none", "public": {"on": false}});
+    for (method, body) in [("POST", &stop), ("GET", &Value::Null)] {
+        let r = w.ask(&w.ann, method, &format!("{url}&id={chosen}"), body.clone()).await;
+        assert_eq!(r.status, 409, "{method}: {}", r.json);
+        assert!(r.json["error"].as_str().unwrap_or("").contains("\u{201c}Trip\u{201d}"), "{method} names the folder: {}", r.json);
+    }
+    let (_, id) = w.listed(&w.ann, "/Trip").await;
+    let right = format!("{url}&id={id}");
+    let r = w.ask(&w.ann, "GET", &right, json!(null)).await;
+    assert_eq!((r.status, &r.json["link"]), (200, &json!("view")), "nothing changed: {}", r.json);
+    // Control: with its own id it stops.
+    assert_eq!(w.ask(&w.ann, "POST", &right, stop).await.status, 200);
+    assert_eq!(w.ask(&w.ann, "GET", &right, json!(null)).await.json["link"], "none");
+    // Someone who can't see the folder is told nothing by the id.
+    let r = w.ask(&w.bob, "GET", &format!("/api/folders/sharing?path=ann%2FNowhere&id={chosen}"), json!(null)).await;
+    assert_eq!(r.status, 404, "{}", r.json);
 }

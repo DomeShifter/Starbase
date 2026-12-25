@@ -36,6 +36,8 @@ pub(super) struct DetailsPanel {
     pub(super) confirm_stop: Option<Item>,
     /// The Activity list once it arrives (file id, list).
     pub(super) activity: Option<(String, Json)>,
+    /// The number of the latest question who has the item; an older one's answer is dropped.
+    pub(super) access_asked: std::cell::Cell<u64>,
     /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
     pub(super) versions: Option<(String, starbase_design::ui::version_client::Client)>,
 }
@@ -76,12 +78,23 @@ pub(super) fn role_word(role: &str) -> &'static str {
     }
 }
 
-/// The item's sharing address (the Share window posts to the same one).
+/// The item's sharing address; a folder's has the id it was chosen with (chosen_folder.rs).
 pub(super) fn sharing_url(item: &Item) -> String {
     match item {
         Item::File(id) => format!("api/files/{id}/sharing"),
-        Item::Folder(p) => format!("api/folders/sharing?path={}", enc(p)),
+        Item::Folder(p) => format!("api/folders/sharing?{}", p.query()),
     }
+}
+
+/// What the Share window is opened with: the item's sharing address and its page link. `link_dir`:
+/// what a folder's link names it by (card 252: its id and own name, never its path;
+/// [`Home::folder_link`]); unused for a file.
+pub(in crate::home) fn share_addresses(item: &Item, link_dir: &str) -> (String, String) {
+    let page = match item {
+        Item::File(id) => format!("?file={id}"),
+        Item::Folder(_) => format!("?dir={}", enc(link_dir)),
+    };
+    (sharing_url(item), page)
 }
 
 fn people(user: &str, role: &str) -> Json {
@@ -103,6 +116,16 @@ pub(super) fn change_bodies(share: &MyShare, act: &ShareAct) -> Option<(Json, Js
 }
 
 impl Home {
+    /// Opens the Share window on `item` (it lives in the web app only).
+    pub(in crate::home) fn open_share(&self, ctx: &egui::Context, item: &Item, name: &str) {
+        let link_dir = if let Item::Folder(p) = item { self.folder_link(p) } else { String::new() };
+        let at = share_addresses(item, &link_dir);
+        #[cfg(target_arch = "wasm32")]
+        crate::share::share_item(ctx, at, name);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (ctx, at, name);
+    }
+
     /// Opens the panel on `item` at `tab` (loading its details unless it already shows it).
     pub(super) fn open_panel(&mut self, ctx: &egui::Context, item: Item, tab: usize) {
         if self.details.as_ref().map(|d| &d.0) != Some(&item) {
@@ -116,7 +139,11 @@ impl Home {
         let Some((item, _)) = self.details.clone() else { return };
         if self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/')) {
             let url = sharing_url(&item);
-            call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| Reply::Access(item, serde_json::from_slice(&b).unwrap_or_default()));
+            let n = self.panel.access_asked.get() + 1;
+            self.panel.access_asked.set(n);
+            call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| {
+                Reply::Access(n, item, serde_json::from_slice(&b).unwrap_or_default())
+            });
         }
     }
 
@@ -134,30 +161,25 @@ impl Home {
 
     /// Posts `body` to the item's sharing address; with `undo`, the message bar says `label` and
     /// offers Undo (posting the other body). The list and the panel reload after the answer.
-    fn post_sharing(&mut self, ctx: &egui::Context, item: &Item, body: &Json, label: String, undo: Option<Json>) {
+    pub(super) fn post_sharing(&mut self, ctx: &egui::Context, item: &Item, body: &Json, label: String, undo: Option<Json>) {
         let url = sharing_url(item);
         let group = self.undo.start(label, 1, undo.is_some());
         let step = undo.map(|b| undo::Step::Share { url: url.clone(), body: b.to_string() });
-        call_any(&self.store, &self.inbox, ctx, Method::Post, url, Some(body.to_string().into_bytes()), move |r| {
-            Reply::Did(group, r.map(|_| step).map_err(|e| e.1))
+        call_any(&self.store, &self.inbox, ctx, Method::Post, url, Some(body.to_string().into_bytes()), move |r| match r {
+            Ok(_) if step.is_none() => Reply::DidForGood(group, "Change it back under Share instead.".into(), None),
+            r => Reply::did(group, r.map(|_| step), "at who has access"),
         });
     }
 
     pub(super) fn share_act(&mut self, ctx: &egui::Context, item: &Item, share: &MyShare, act: ShareAct) {
         let name = self.label_of(item);
         match &act {
-            ShareAct::Share => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let (folder, key) = match item {
-                        Item::Folder(p) => (true, p.to_string()),
-                        Item::File(id) => (false, id.clone()),
-                    };
-                    crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &name);
-                }
-            }
+            ShareAct::Share => self.open_share(ctx, item, &name),
             ShareAct::PublicOff => self.panel.confirm_public = Some(item.clone()),
-            ShareAct::StopAll => self.panel.confirm_stop = Some(item.clone()),
+            ShareAct::StopAll => {
+                self.panel.confirm_stop = Some(item.clone());
+                self.reload_access(ctx); // the question names who is on it now (card 471)
+            }
             ShareAct::Role(u, _) | ShareAct::Remove(u) => {
                 let Some((body, back)) = change_bodies(share, &act) else { return };
                 let who = self.person(u);
@@ -462,6 +484,28 @@ impl Home {
         }
     }
 
+    /// Who keeps `item` after its own share ends, through a folder it is in: a sentence for the
+    /// question ("" when no folder of mine above it is shared). In somebody else's folders I can't
+    /// see that, so it is only said that it may be.
+    fn kept_through_folders(&self, item: &Item) -> String {
+        let owner = match item {
+            Item::File(id) => self.file(id).map(|f| f.owner.as_str()),
+            Item::Folder(p) => self.folder(p).map(|f| f.owner.as_str()),
+        };
+        if owner != Some(self.space.as_str()) {
+            return " Anyone who has it through a shared folder keeps that access.".into();
+        }
+        let mut out = String::new();
+        let mut above = self.item_path(item).unwrap_or_default();
+        while let Some((up, _)) = above.rsplit_once('/') {
+            if let Some(s) = self.folder(up).and_then(|f| f.sharing.as_ref()) {
+                out += &format!(" Through the folder \"{}\" it stays open to {}.", name_of(up), self.sharing_names(s));
+            }
+            above = up.to_string();
+        }
+        out
+    }
+
     /// "Stop sharing?": names who loses access; Cancel keeps the share, the red button ends it.
     pub(super) fn stop_sharing_dialog(&mut self, ctx: &egui::Context) {
         let Some(item) = self.panel.confirm_stop.clone() else { return };
@@ -469,7 +513,13 @@ impl Home {
             self.panel.confirm_stop = None;
             return;
         };
-        let line = format!("{} will lose access to \"{}\". You can share it again later.", self.sharing_names(&share), name);
+        let who = self.sharing_names(&share);
+        let kept = self.kept_through_folders(&item);
+        let line = match (who.is_empty(), kept.is_empty()) {
+            (true, _) => format!("\"{name}\" itself isn't shared with anyone now.{kept}"),
+            (false, true) => format!("{who} will lose access to \"{name}\". You can share it again later."),
+            (false, false) => format!("{who} will be taken off \"{name}\".{kept} You can share it again later."),
+        };
         match house::confirm(ctx, "sharing:confirm", "Stop sharing?", &line, "Stop sharing") {
             starbase_design::ui::Confirm::Open => {}
             starbase_design::ui::Confirm::Cancel => self.panel.confirm_stop = None,

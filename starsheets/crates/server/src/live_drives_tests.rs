@@ -108,6 +108,22 @@ async fn a_removed_member_is_closed_at_once() {
     assert!(ended(&mut b), "the connection is ended");
 }
 
+// (3b) An account is removed, but something of theirs can't be put away (here: the file of their
+// own albums): the answer says so, and what they have open is closed at once all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_account_is_closed_at_once_also_when_not_all_is_put_away() {
+    let (app, ip, _, _, file) = team().await;
+    let boss = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await);
+    let hex: String = "bob".bytes().map(|b| format!("{b:02x}")).collect();
+    std::fs::create_dir_all(app.store.meta().join(format!("albums-{hex}.json/x"))).unwrap();
+    let mut b = open(&app, "bob", &file, "b1");
+    let r = send(&app, &ip, "DELETE", "/api/users?username=bob", &boss, &[], vec![]).await;
+    assert!(r.status == 400 && r.json["error"].as_str().unwrap().contains("may not all be put away"), "control: {}", r.json);
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }), "told before the edit is taken");
+    assert!(ended(&mut b), "the connection is ended");
+}
+
 // (4) A member who leaves through the leave route is closed too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_who_leaves_is_closed() {
@@ -326,7 +342,9 @@ async fn a_member_removed_during_a_read_error_has_no_access_and_cannot_join() {
     assert!(place_test(&file).2, "the read error was still on");
 }
 
-// (14, follow-up c) A public link taken back during a read error cuts the link guest off.
+// (14, follow-up c) A link taken back during a read error cuts off who came in by it. dan is signed
+// in, named on no share and in no drive: the link is all he has (with sign-in on, the socket turns
+// away anyone without an account, so nobody else can come in by a link).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_link_revoked_during_a_read_error_stops_working() {
     let (app, ip, ann, _, _) = team().await;
@@ -334,15 +352,23 @@ async fn a_link_revoked_during_a_read_error_stops_working() {
     let share = |link: sharing::Role| {
         sharing::set(&app.store, sharing::Item::File(&file), &sharing::Share { people: vec![], link, ..Default::default() }).unwrap();
     };
+    assert_eq!(join_role(&app, "dan", &file), sharing::Role::None, "nothing without the link");
     share(sharing::Role::Edit);
-    let mut g = join_as(&app, &file, "g1", "g1", None, true);
-    edit(&app, &file, &mut g, "cell.set", json!({"cell": "A1", "input": "x"}));
-    let m = next(&mut g);
+    let mut d = open(&app, "dan", &file, "d1");
+    // Checked again before each change: the link holds, also while the place can't be read.
+    app.rooms.recheck_access();
+    edit(&app, &file, &mut d, "cell.set", json!({"cell": "A1", "input": "x"}));
+    let m = next(&mut d);
     assert!(matches!(m, ToClient::Applied { .. }), "the link works first, got {m:?}");
     live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
+    app.rooms.recheck_access();
+    edit(&app, &file, &mut d, "cell.set", json!({"cell": "A2", "input": "y"}));
+    let m = next(&mut d);
+    assert!(matches!(m, ToClient::Applied { .. }), "a read error alone takes nothing away, got {m:?}");
     share(sharing::Role::None);
     app.rooms.recheck_access();
-    assert!(matches!(next(&mut g), ToClient::NoAccess { .. }), "the link guest is told");
-    assert!(ended(&mut g), "the connection is ended");
+    let m = next(&mut d);
+    assert!(matches!(m, ToClient::NoAccess { .. }), "he is told, got {m:?}");
+    assert!(ended(&mut d), "the connection is ended");
     assert!(place_test(&file).2, "the read error was still on");
 }

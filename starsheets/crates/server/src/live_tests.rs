@@ -108,6 +108,9 @@ fn join(app: &Shared, file: &str, name: &str) -> Tab {
 
 /// Joins as connection `name` (the server's name for it), from a tab with id `tab`.
 pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
+    // As the socket does ([`super::ws`]). Such a guest has no role: the room's next check would put
+    // them out, sooner or later depending on how busy the machine is.
+    assert!(!app.auth || user.is_some(), "with sign-in on, nobody joins without an account");
     let (out, rx) = unbounded_channel();
     app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
     let mut t =

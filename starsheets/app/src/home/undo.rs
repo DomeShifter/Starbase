@@ -7,6 +7,11 @@
 //! "name (2)"), a new folder is only binned while it is still empty (`if_empty=1`), and a binned
 //! item comes back only to exactly where it was (`expect=&exact=1`). The server's usual access
 //! checks apply too. When something has changed since, nothing is touched and the note says why.
+//!
+//! One press on Undo belongs to ONE action (card 539). Every action gets its number when the person
+//! does it, also when it takes many requests or a job on the server, and stays open until all of it
+//! is answered. Undo is for the newest number: when that one is still open, Undo waits for it (and
+//! says so), whatever else is done or ends meanwhile, and never turns to the action before it.
 
 use super::*;
 
@@ -39,8 +44,9 @@ pub(super) enum Step {
     /// A sharing change made in Drive's panel (card 236): `body` posted to `url` puts it back.
     Share { url: String, body: String },
     /// Many files binned as one job (card 189): (name in the Bin, where it was) each; undone as
-    /// one restore job on the job bar (batch.rs), not request by request.
-    Batch { items: Vec<(String, String)> },
+    /// one restore job on the job bar (batch.rs), not request by request. `elsewhere`: how many went
+    /// to someone else's Bin, which only that person can restore from.
+    Batch { items: Vec<(String, String)>, elsewhere: usize },
     /// Many files moved as one job: the server's own `undo` item for each (folder, from, as); undone as one move job.
     BatchMove { items: Vec<Json> },
 }
@@ -53,7 +59,7 @@ impl Step {
             Step::Star { id, on } => (Method::Post, format!("api/files/{id}/star"), Some(format!("{{\"on\":{}}}", !on).into_bytes())),
             Step::Rotate { id, left } => (Method::Post, format!("api/photos/rotate/{id}"), Some(rotate_body(!left))),
             Step::Share { url, body } => (Method::Post, url.clone(), Some(body.clone().into_bytes())),
-            Step::Batch { items } => (Method::Post, "api/files/batch".into(), Some(super::batch::restore_body(items))),
+            Step::Batch { items, .. } => (Method::Post, "api/files/batch".into(), Some(super::batch::restore_body(items))),
             Step::BatchMove { items } => (Method::Post, "api/files/batch".into(), Some(super::batch::unmove_body(items))),
             Step::AlbumAdd { album, ids } => {
                 (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
@@ -108,10 +114,18 @@ impl Step {
             Step::AlbumAdd { .. } | Step::AlbumRemove { .. } => "the album".into(),
             Step::Rotate { .. } => "the picture".into(),
             Step::Share { .. } => "the sharing".into(),
-            Step::Batch { items } => format!("{} items", items.len()),
+            Step::Batch { items, .. } => format!("{} items", items.len()),
             Step::BatchMove { items } => format!("{} items", items.len()),
         }
     }
+}
+
+/// What Ctrl+Z says of an action it has no way back for, before the reason.
+const NO_WAY: &str = "That can't be undone from here.";
+
+/// No connection, or no word from the server itself: that isn't a refusal, the change may have been made.
+pub(super) fn lost(status: u16) -> bool {
+    matches!(status, 0 | 500 | 502 | 504)
 }
 
 /// The body of a rotate request.
@@ -127,10 +141,19 @@ pub(super) fn id_q(id: &str) -> String {
 /// What the person did in one go (one drag of three files is one action).
 #[derive(Clone, Debug)]
 pub(super) struct Action {
+    /// None: it can't be undone from here, or how it ended isn't known. It keeps its place all the
+    /// same: Ctrl+Z says so (`label`) and only the next one goes on to the action before.
     pub(super) steps: Vec<Step>,
     /// "Moved to Reports", "Renamed", …
     pub(super) label: String,
-    serial: u64,
+    pub(super) serial: u64,
+}
+
+impl Action {
+    /// Its undo is a job on the job bar, which shows one job at a time.
+    pub(super) fn is_job(&self) -> bool {
+        matches!(self.steps.as_slice(), [Step::Batch { .. } | Step::BatchMove { .. }])
+    }
 }
 
 /// An action whose requests haven't all been answered yet.
@@ -142,9 +165,13 @@ pub(super) struct Waiting {
     note: bool,
     /// The naming of a folder just made: it becomes part of that New folder's undo.
     naming: bool,
+    /// How many of `left` the server carries out as a job of their own (bigmove.rs).
+    jobs: usize,
     /// How many requests the action had, and the items the server refused: (name, why).
     total: usize,
     stayed: Vec<(String, String)>,
+    /// Something was (or may have been) done that nothing here can undo: what to say then.
+    cannot: Option<String>,
 }
 
 /// When a note said at `now` hides: the shared message bar's own timer (4 s, 8 s with a button).
@@ -170,8 +197,10 @@ pub(super) struct Undo {
     fresh: bool,
     next: u64,
     /// Card 271: Undo was asked while the last change was still being answered; it runs once
-    /// that is done (never dropped silently).
-    pub(super) queued: bool,
+    /// that is done (never dropped silently). Card 539: the numbers of the actions it was asked for.
+    pub(super) queued: Vec<u64>,
+    /// Photos' own number of an action -> its number here.
+    begun: HashMap<u64, u64>,
     /// Every item of the last action was refused: what to tell the person (taken by the host).
     pub(super) all_stayed: Option<String>,
 }
@@ -189,7 +218,10 @@ impl Undo {
     /// Starts an action of `count` requests; each answer comes back as `Reply::Did(group, …)`.
     pub(super) fn start(&mut self, label: String, count: usize, note: bool) -> u64 {
         self.next += 1;
-        self.waiting.insert(self.next, Waiting { label, left: count, steps: Vec::new(), note, naming: false, total: count, stayed: Vec::new() });
+        self.waiting.insert(
+            self.next,
+            Waiting { label, left: count, steps: Vec::new(), note, naming: false, total: count, stayed: Vec::new(), jobs: 0, cannot: None },
+        );
         self.next
     }
 
@@ -213,6 +245,20 @@ impl Undo {
         self.waiting.get(&group).is_some_and(|w| w.total > 1)
     }
 
+    /// Part of action `group` can't be undone from here, or its answer was lost: Ctrl+Z says `why`,
+    /// after undoing the rest if there is any, and is not for an older action.
+    pub(super) fn cannot(&mut self, group: u64, why: String) {
+        if let Some(w) = self.waiting.get_mut(&group) {
+            w.cannot = Some(why);
+        }
+    }
+
+    /// The person did something Undo has no way back for (a copy, a Restore).
+    pub(super) fn for_good(&mut self, why: &str) {
+        self.next += 1;
+        self.keep(Action { steps: Vec::new(), label: format!("{NO_WAY} {why}"), serial: self.next });
+    }
+
     /// One request of action `group` answered (`step`: what it did, None if it failed or did nothing).
     pub(super) fn answered(&mut self, group: u64, step: Option<Step>, now: f64) {
         let Some(w) = self.waiting.get_mut(&group) else { return };
@@ -226,10 +272,18 @@ impl Undo {
         let w = self.waiting.remove(&group).expect("there");
         if w.naming {
             // The New folder's own name: undoing it removes the folder (as it is named now).
-            if let (Some(Step::Folder { was, now: named, .. }), Some(top)) = (w.steps.first(), self.done.last_mut())
-                && top.steps == [Step::Made { path: was.clone() }]
+            let made = self.done.iter_mut().rev().find(|a| a.serial < group && matches!(a.steps.as_slice(), [Step::Made { .. }]));
+            let of = made.as_ref().map(|a| a.serial);
+            if let (Some(Step::Folder { was, now: named, .. }), Some(made)) = (w.steps.first(), made)
+                && made.steps == [Step::Made { path: was.clone() }]
             {
-                top.steps = vec![Step::Made { path: named.clone() }];
+                made.steps = vec![Step::Made { path: named.clone() }];
+            }
+            // An Undo asked while the name was on its way is for that New folder.
+            match (self.queued.iter().position(|q| *q == group), of) {
+                (Some(k), Some(of)) => self.queued[k] = of,
+                (Some(_), None) => self.nothing_there(group, now),
+                _ => {}
             }
             return;
         }
@@ -245,78 +299,207 @@ impl Undo {
         });
         if w.steps.is_empty() {
             self.all_stayed = summary;
+            match w.cannot {
+                Some(why) => self.keep(Action { steps: Vec::new(), label: format!("{NO_WAY} {why}"), serial: group }),
+                None => self.nothing_there(group, now),
+            }
             return;
         }
         let serial = group;
-        self.done.push(Action { steps: w.steps, label: w.label.clone(), serial });
-        if self.done.len() > KEEP {
-            self.done.remove(0);
-        }
-        if w.note {
+        let label = w.cannot.map_or_else(|| w.label.clone(), |why| format!("{}, but not all of it. {why}", w.label));
+        self.keep(Action { steps: w.steps, label, serial });
+        // A move that ran as a job has its own bar with Undo: no second message.
+        if w.note && (w.jobs == 0 || summary.is_some()) {
             self.note = Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true) });
             self.fresh = true;
         }
     }
 
-    /// A Photos action that is already done (its steps known): kept for Ctrl+Z; Photos shows its own note.
-    pub(super) fn record(&mut self, label: String, steps: Vec<Step>) {
+    /// An action that ran as a job has ended: `step` undoes what it did (None: nothing that can be).
+    pub(super) fn job_ended(&mut self, group: u64, label: String, step: Option<Step>, now: f64) {
+        if let Some(w) = self.waiting.get_mut(&group) {
+            w.label = label;
+        }
+        self.answered(group, step, now);
+    }
+
+    /// One request of `group` is carried out by the server as a job: the action stays open until it ends.
+    pub(super) fn runs_as_job(&mut self, group: u64) {
+        if let Some(w) = self.waiting.get_mut(&group) {
+            w.jobs += 1;
+        }
+    }
+
+    /// Whether everything of `group` is answered but what the server still works on as a job.
+    pub(super) fn only_jobs_left(&self, group: u64) -> bool {
+        self.waiting.get(&group).is_none_or(|w| w.left <= w.jobs)
+    }
+
+    /// Keeps a done action, in the order in which they were BEGUN: a long job that ends later is still
+    /// older than what was done while it ran.
+    fn keep(&mut self, a: Action) {
+        let at = self.done.partition_point(|x| x.serial < a.serial);
+        self.done.insert(at, a);
+        if self.done.len() > KEEP
+            && let Some(k) = self.done.iter().position(|a| !self.queued.contains(&a.serial))
+        {
+            self.done.remove(k);
+        }
+    }
+
+    /// An action whose undo could not begin: nothing was undone, so it can be asked for again.
+    pub(super) fn put_back(&mut self, a: Action) {
+        self.keep(a);
+    }
+
+    /// Action `group` did nothing that can be undone. An Undo that waited for it ends here; it is
+    /// never passed on to the action before.
+    fn nothing_there(&mut self, group: u64, now: f64) {
+        let n = self.queued.len();
+        self.queued.retain(|q| *q != group);
+        if self.queued.len() < n {
+            self.say("That change left nothing to undo.".into(), now);
+        }
+    }
+
+    /// Photos began an action under its own number `token`; [`Self::ended`] closes it.
+    pub(super) fn begins(&mut self, token: u64) {
+        let g = self.start(String::new(), 1, false);
+        self.known_as(token, g);
+    }
+
+    /// Photos calls action `group` by its own number `token`.
+    pub(super) fn known_as(&mut self, token: u64, group: u64) {
+        self.begun.retain(|_, g| self.waiting.contains_key(g) || self.done.iter().any(|a| a.serial == *g));
+        self.begun.insert(token, group);
+    }
+
+    /// The action Photos calls `token`.
+    pub(super) fn of(&self, token: u64) -> Option<u64> {
+        self.begun.get(&token).copied()
+    }
+
+    /// The answer to (part of) Photos' action `token` was lost: `look` says where to see what happened.
+    pub(super) fn lost_answer(&mut self, token: u64, look: &str) {
+        if let Some(g) = self.of(token) {
+            self.cannot(g, format!("It isn't known how that ended: look {look}."));
+        }
+    }
+
+    /// Photos' action `token` is answered: its steps (none: it did nothing).
+    pub(super) fn ended(&mut self, token: u64, label: String, steps: Vec<Step>, now: f64) {
+        let Some(g) = self.of(token) else { return };
+        if let Some(w) = self.waiting.get_mut(&g) {
+            w.label = label;
+            w.steps = steps;
+        }
+        self.answered(g, None, now);
+    }
+
+    /// An action that is already done (its steps known): kept for Ctrl+Z; the caller shows its own note.
+    pub(super) fn record(&mut self, label: String, steps: Vec<Step>) -> Option<u64> {
         if steps.is_empty() {
-            return;
+            return None;
         }
         self.next += 1;
-        self.done.push(Action { steps, label, serial: self.next });
-        if self.done.len() > KEEP {
-            self.done.remove(0);
-        }
+        self.keep(Action { steps, label, serial: self.next });
+        Some(self.next)
     }
 
     /// A New folder, undone by removing it while it's empty.
     pub(super) fn made(&mut self, path: String) {
         self.next += 1;
-        self.done.push(Action { steps: vec![Step::Made { path }], label: "New folder".into(), serial: self.next });
+        self.keep(Action { steps: vec![Step::Made { path }], label: "New folder".into(), serial: self.next });
     }
 
-    /// Ctrl+Z or an Undo button: the action to undo now, or queue it while the last change is
-    /// still being answered (the note says it follows), or nothing to undo.
-    pub(super) fn ask(&mut self, now: f64) -> Ask {
-        if self.undoing.is_some() || !self.waiting.is_empty() {
-            self.queued = true;
-            self.say("Undo follows as soon as the last change is done\u{2026}".into(), now);
-            return Ask::Queued;
-        }
-        self.queued = false;
-        match self.done.pop() {
-            Some(a) => {
-                self.note = None;
-                Ask::Take(a)
+    /// The person's last action, done or still open.
+    fn newest(&self) -> Option<u64> {
+        self.done.last().map(|a| a.serial).max(self.waiting.keys().max().copied())
+    }
+
+    /// Ctrl+Z (`which` None: the person's last action) or the Undo button of action `which`: the
+    /// action to undo now, or queue it while it is still being answered or another undo runs (the
+    /// note says it follows), or nothing to undo. `bar_busy`: a job is on the job bar.
+    pub(super) fn ask(&mut self, now: f64, which: Option<u64>, bar_busy: bool) -> Ask {
+        if let Some(serial) = which.or_else(|| self.newest()) {
+            if !self.free(serial, bar_busy) {
+                // Pressed again while it waits: still the same press.
+                if !self.queued.contains(&serial) {
+                    self.queued.push(serial);
+                }
+                self.say("Undo follows as soon as the last change is done\u{2026}".into(), now);
+                return Ask::Queued;
             }
-            None => {
-                self.say("Nothing to undo.".into(), now);
-                Ask::Nothing
+            if let Some(a) = self.take(serial) {
+                return Ask::Take(a);
             }
         }
+        self.say("Nothing to undo.".into(), now);
+        Ask::Nothing
     }
 
-    /// A queued Undo whose wait is over: true once, then it runs.
-    pub(super) fn due(&mut self) -> bool {
-        if self.queued && self.undoing.is_none() && self.waiting.is_empty() {
-            self.queued = false;
-            return true;
-        }
-        false
+    /// Whether action `serial` can be undone now.
+    fn free(&self, serial: u64, bar_busy: bool) -> bool {
+        let needs_bar = || self.done.iter().any(|a| a.serial == serial && a.is_job());
+        self.undoing.is_none() && !self.waiting.contains_key(&serial) && !(bar_busy && needs_bar())
     }
 
-    fn say(&mut self, text: String, now: f64) {
+    fn take(&mut self, serial: u64) -> Option<Action> {
+        self.queued.retain(|q| *q != serial);
+        let at = self.done.iter().position(|a| a.serial == serial)?;
+        self.note = None;
+        Some(self.done.remove(at))
+    }
+
+    /// A queued Undo whose wait is over: its action, once.
+    pub(super) fn due(&mut self, bar_busy: bool) -> Option<Action> {
+        let serial = self.queued.iter().copied().find(|q| self.free(*q, bar_busy))?;
+        self.take(serial)
+    }
+
+    pub(super) fn say(&mut self, text: String, now: f64) {
         self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
         self.fresh = true;
     }
 }
 
 impl Home {
-    /// Ctrl+Z, or Undo in the note: undoes the last action (all of its items), newest step first.
+    /// Ctrl+Z: undoes the last action (all of its items), newest step first.
     pub(super) fn undo(&mut self, ctx: &egui::Context) {
+        self.undo_one(ctx, None);
+    }
+
+    /// Ctrl+Z (None), or the Undo button beside the words about action `which`.
+    pub(super) fn undo_one(&mut self, ctx: &egui::Context, which: Option<u64>) {
+        // The question of an undo that was asked for is still being got ready: the same press.
+        if self.moves.drive_move.is_some() {
+            return;
+        }
         let now = ctx.input(|i| i.time);
-        let Ask::Take(action) = self.undo.ask(now) else { return };
+        let busy = self.job_running();
+        match self.undo.ask(now, which, busy) {
+            Ask::Take(action) => self.undo_action(ctx, action),
+            Ask::Nothing if self.job_of_another_tab() => {
+                self.undo.say("To put those back, use Undo on the bar when it has finished.".into(), now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs an Undo that had to wait, once it can (each frame).
+    pub(super) fn undo_due(&mut self, ctx: &egui::Context) {
+        let busy = self.job_running();
+        if self.moves.drive_move.is_none()
+            && let Some(action) = self.undo.due(busy)
+        {
+            self.undo_action(ctx, action);
+        }
+    }
+
+    fn undo_action(&mut self, ctx: &egui::Context, action: Action) {
+        if action.steps.is_empty() {
+            return self.undo.say(action.label, ctx.input(|i| i.time));
+        }
         // Undo of a move OUT of a drive moves it back IN: the same warning and the server's own
         // list of who loses access come first (card 303 D8); unreadable = Undo does nothing.
         if let Some((drive, froms)) = self.undo_into_drive(&action) {
@@ -355,12 +538,9 @@ impl Home {
 
     /// The undo itself, after any question has been answered.
     pub(super) fn run_undo(&mut self, ctx: &egui::Context, action: Action) {
-        // A big Bin (card 189): one restore job, followed on the job bar.
-        if let [Step::Batch { items }] = action.steps.as_slice() {
-            return self.restore_as_job(ctx, items.clone());
-        }
-        if let [Step::BatchMove { items }] = action.steps.as_slice() {
-            return self.unmove_as_job(ctx, items.clone());
+        // A big Bin or Move (card 189): one job, followed on the job bar.
+        if action.is_job() {
+            return self.undo_as_job(ctx, action);
         }
         self.undo.undoing = Some((action.steps.len(), Vec::new(), action.label));
         for step in action.steps.into_iter().rev() {
@@ -407,23 +587,36 @@ impl Home {
 
     /// One undo request answered.
     pub(super) fn undone(&mut self, ctx: &egui::Context, r: Result<Option<(String, Option<String>)>, String>) {
-        let now = ctx.input(|i| i.time);
-        let r = r.map(|turned| {
-            if let Some((id, v)) = turned {
-                self.photos.edited(&id, v);
+        let refused = match r {
+            Ok(turned) => {
+                if let Some((id, v)) = turned {
+                    self.photos.edited(&id, v);
+                }
+                None
             }
-        });
-        let Some((left, errors, _)) = self.undo.undoing.as_mut() else { return };
+            Err(e) => Some(e),
+        };
+        self.undo_part(ctx, refused, false);
+    }
+
+    /// One part of the undo is answered: done, refused, or carried out by the server `as_job` (its
+    /// own bar tells how that goes, so nothing is called undone yet).
+    pub(super) fn undo_part(&mut self, ctx: &egui::Context, refused: Option<String>, as_job: bool) {
+        let now = ctx.input(|i| i.time);
+        let Some((left, errors, label)) = self.undo.undoing.as_mut() else { return };
         *left -= 1;
-        if let Err(e) = r {
-            errors.push(e);
+        errors.extend(refused);
+        if as_job {
+            label.clear();
         }
         if *left > 0 {
             return;
         }
         let (_, errors, label) = self.undo.undoing.take().expect("there");
         if errors.is_empty() {
-            self.undo.say(format!("Undone: {label}"), now);
+            if !label.is_empty() {
+                self.undo.say(format!("Undone: {label}"), now);
+            }
         } else {
             self.error = Some(format!("Couldn't undo all of it: {}", errors.join(" ")));
         }
@@ -469,7 +662,8 @@ impl Home {
         let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
-            self.undo(ctx);
+            let which = note.serial;
+            self.undo_one(ctx, which);
         } else if out.closed || msg.is_none() {
             self.undo.note = None;
         } else if let (Some(n), Some(m)) = (self.undo.note.as_mut(), msg) {
@@ -494,15 +688,87 @@ mod tests {
         let mut u = Undo::default();
         u.made("me/N".into());
         let g = u.start("Move".into(), 1, true);
-        assert!(matches!(u.ask(1.0), Ask::Queued));
-        assert!(u.queued);
+        assert!(matches!(u.ask(1.0, None, false), Ask::Queued));
+        assert_eq!(u.queued, [g]);
         assert!(u.note.as_ref().is_some_and(|n| n.text.starts_with("Undo follows")));
-        assert!(!u.due(), "not while the change is still out");
-        u.waiting.remove(&g);
-        assert!(u.due(), "runs once the change is done");
-        assert!(!u.due(), "and only once");
-        assert!(matches!(u.ask(2.0), Ask::Take(a) if a.label == "New folder"));
-        assert!(matches!(u.ask(3.0), Ask::Nothing));
+        assert!(u.due(false).is_none(), "not while the change is still out");
+        u.answered(g, Some(Step::File { id: "f".into(), was: "me/a".into(), now: "me/B/a".into() }), 1.5);
+        assert!(u.due(false).is_some_and(|a| a.label == "Move"), "runs once the change is done, for that change (card 539)");
+        assert!(u.due(false).is_none(), "and only once");
+        assert!(matches!(u.ask(2.0, None, false), Ask::Take(a) if a.label == "New folder"));
+        assert!(matches!(u.ask(3.0, None, false), Ask::Nothing));
+    }
+
+    #[test]
+    fn card539_an_undo_of_a_change_that_did_nothing_ends_there() {
+        let mut u = Undo::default();
+        u.made("me/N".into());
+        let g = u.start("Move".into(), 1, true);
+        assert!(matches!(u.ask(1.0, None, false), Ask::Queued));
+        u.answered(g, None, 2.0);
+        assert!(u.due(false).is_none() && u.queued.is_empty(), "not passed on to the New folder");
+        assert_eq!(u.note.as_ref().map(|n| n.text.as_str()), Some("That change left nothing to undo."));
+        assert!(matches!(u.ask(3.0, None, false), Ask::Take(a) if a.label == "New folder"), "the next press is for that");
+    }
+
+    #[test]
+    fn card539_what_cannot_be_undone_keeps_its_place() {
+        let mut u = Undo::default();
+        u.made("me/N".into());
+        let g = u.start("Delete".into(), 2, true);
+        u.cannot(g, "No way back.".into());
+        u.answered(g, None, 1.0);
+        u.answered(g, None, 1.0);
+        u.for_good("Copied.");
+        for why in ["Copied.", "No way back."] {
+            assert!(matches!(u.ask(2.0, None, false), Ask::Take(a) if a.steps.is_empty() && a.label == format!("{NO_WAY} {why}")));
+        }
+        assert!(matches!(u.ask(3.0, None, false), Ask::Take(a) if a.label == "New folder"));
+        // One part that can be undone: then that part is, and the rest is said.
+        let g = u.start("Delete".into(), 2, true);
+        u.cannot(g, "No way back.".into());
+        u.answered(g, None, 4.0);
+        u.answered(g, Some(Step::Made { path: "me/M".into() }), 4.0);
+        assert!(matches!(u.ask(5.0, None, false), Ask::Take(a) if a.steps.len() == 1 && a.label == "Delete, but not all of it. No way back."));
+    }
+
+    #[test]
+    fn card539_undo_while_a_new_folder_is_being_named_removes_that_folder() {
+        for named in [true, false] {
+            let mut u = Undo::default();
+            u.made("me/New folder".into());
+            let n = u.start_naming();
+            assert!(matches!(u.ask(1.0, None, false), Ask::Queued));
+            let step = Step::Folder { id: String::new(), was: "me/New folder".into(), now: "me/Plans".into() };
+            u.answered(n, named.then_some(step), 2.0);
+            let path = if named { "me/Plans" } else { "me/New folder" };
+            assert_eq!(u.due(false).map(|a| a.steps), Some(vec![Step::Made { path: path.into() }]));
+        }
+    }
+
+    /// The job bar shows one job: the undo of a big delete waits while another job is on it.
+    #[test]
+    fn card539_undo_of_a_job_waits_while_another_job_is_on_the_bar() {
+        let mut u = Undo::default();
+        let step = Step::Batch { items: vec![("a.txt".into(), "ada/a.txt".into())], elsewhere: 0 };
+        let g = u.record("30 items moved to the Bin".into(), vec![step]);
+        assert!(matches!(u.ask(0.0, None, true), Ask::Queued));
+        assert!(u.due(true).is_none());
+        assert_eq!(u.due(false).map(|a| a.serial), g);
+    }
+
+    #[test]
+    fn card539_a_full_list_keeps_the_action_an_undo_waits_for() {
+        let mut u = Undo::default();
+        let g = u.start("Big".into(), 1, false);
+        assert!(matches!(u.ask(1.0, None, false), Ask::Queued));
+        for i in 0..KEEP {
+            u.made(format!("me/{i}"));
+        }
+        u.answered(g, Some(Step::Batch { items: vec![("a".into(), "me/a".into())], elsewhere: 0 }), 2.0);
+        assert_eq!(u.done.len(), KEEP);
+        assert!(u.due(true).is_none(), "the job bar shows another job: it waits for that too");
+        assert!(u.due(false).is_some_and(|a| a.label == "Big"));
     }
 
     #[test]

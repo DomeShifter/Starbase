@@ -194,6 +194,15 @@ impl Store {
         Ok(())
     }
 
+    /// `who`'s account was removed: their finished jobs go; one still running keeps its record.
+    pub(crate) fn forget_batches(&self, who: &str) -> io::Result<()> {
+        let path = self.batches_path();
+        let mut all = self.try_load_json(&path)?;
+        let before = all.len();
+        all.retain(|_, r| s(r, "who") != who || s(r, "state") == "running");
+        if all.len() == before { Ok(()) } else { self.save_json_unrelated(&path, &Value::Object(all)) }
+    }
+
     /// Records a new Bin job for `ids` (under the store lock); `refused` = {id: why} for the ids
     /// main.rs found the person may not change. Returns the job id; [`Self::spawn_batch`] runs it.
     pub(crate) fn create_batch(&self, who: &str, ids: &[String], refused: &Map<String, Value>) -> io::Result<String> {
@@ -380,6 +389,9 @@ impl Store {
             };
             let info = bins.get(&self.bin_key(&space, name)).cloned().unwrap_or(json!({}));
             let why = match self.back_target(&space, name, dir, &info, rec["expect"][name].as_str(), false, true) {
+                Ok(Back::To(t)) if matches!(probe(self.lstat(&t)), Probe::Unknown(_)) => {
+                    "Starbase couldn't see whether its place is free. Try again.".to_string()
+                }
                 Ok(Back::To(t)) if taken.insert(t.clone()) => {
                     planned.push((name.clone(), dir.clone(), t));
                     continue;
@@ -406,20 +418,34 @@ impl Store {
         rec["failed"] = Value::Object(failed.clone());
         rec["chunk"] = json!(true);
         // Card 514: read whole right before the first move: planning looks at the records too.
-        let ready = self.before(&self.load_index(), &["bin.json"]).and_then(|before| self.save_batch(id, rec).map(|()| before));
-        let before = match ready {
+        // Card 535: and without the ids of what stood at those places later.
+        let places: Vec<&str> = planned.iter().map(|(_, _, t)| t.as_str()).collect();
+        let free = || planned.iter().for_each(|(_, _, t)| self.free_reserved(t));
+        let mut index = self.load_index();
+        let left = self.forget_left_at(&mut index, &places).inspect_err(|_| free())?;
+        let ready = self.before(&index, &["bin.json"]).and_then(|before| self.save_batch(id, rec).map(|()| before));
+        let mut before = match ready {
             Ok(before) => before,
             Err(e) => {
-                planned.iter().for_each(|(_, _, t)| self.free_reserved(t));
+                free();
+                if let Some(left) = left {
+                    self.give_back(left, &mut index, &places.join(", "))?;
+                }
                 return Err(e);
             }
         };
+        #[cfg(test)]
+        super::tests::meanwhile();
+        let mut empty: Vec<String> = Vec::new();
         let mut back = Vec::new();
         for (name, dir, target) in planned {
             match self.move_back(&dir, &name, &target) {
                 Ok(()) => back.push((name, target)),
                 Err(b) => {
                     self.free_reserved(&target);
+                    if !free_place::went(fs::symlink_metadata(dir.join(&name)), self.lstat(&target)) {
+                        empty.push(target);
+                    }
                     failed.insert(name, json!(b.msg));
                 }
             }
@@ -428,7 +454,14 @@ impl Store {
         if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
             return Ok(None);
         }
-        let late = self.finish_restored(&space, &back, &mut results, before);
+        let given = match &left {
+            Some(left) if !empty.is_empty() => {
+                let empty: Vec<&str> = empty.iter().map(String::as_str).collect();
+                self.give_back_some(left, &mut before.index, &mut before.folders, &empty)
+            }
+            _ => Ok(()),
+        };
+        let late = self.finish_restored(&space, &back, &mut results, before).and(given);
         let restored: Vec<String> = back.iter().map(|(name, _)| format!("{space}/{name}")).collect();
         crate::drive_activity::note_items(self, s(rec, "who"), "restored", &restored);
         rec["failed"] = Value::Object(failed);
@@ -437,7 +470,7 @@ impl Store {
     }
 
     /// A name reserved for a move that did not happen (an empty file) is freed again.
-    fn free_reserved(&self, target: &str) {
+    pub(super) fn free_reserved(&self, target: &str) {
         let f = self.full(target);
         if f.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
             let _ = fs::remove_file(f);

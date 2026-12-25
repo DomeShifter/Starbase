@@ -803,3 +803,105 @@ fn undo_after_the_slim_puts_back_everything_or_is_not_offered() {
     assert_eq!(one_place_each(&store, &ids), (0, 1500));
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 535: many moved at once to where files were removed outside Starbase: those that land keep their own
+/// id only; at the place of one that could not be moved the earlier id is as it was.
+#[test]
+fn many_moved_take_no_id_and_give_back_where_nothing_came() {
+    let (dir, store, ids) = library(3);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    for n in 0..3 {
+        fs::write(store.full(&format!("ann/Box/p{n}.jpg")), b"earlier").unwrap();
+    }
+    let index = store.synced_index().unwrap();
+    let earlier: Vec<String> = (0..3).map(|n| index.iter().find(|(_, p)| **p == format!("ann/Box/p{n}.jpg")).unwrap().0.clone()).collect();
+    for n in 0..3 {
+        fs::remove_file(store.full(&format!("ann/Box/p{n}.jpg"))).unwrap();
+    }
+    let gone = store.full("ann/Pics/000/p1.jpg");
+    super::super::tests::next_meanwhile(move || fs::remove_file(gone).unwrap());
+    let id = move_job(&store, &ids, "ann/Box");
+    run(&store, &id);
+    let rec = job(&store, &id);
+    assert_eq!(rec["failed"].as_object().unwrap().keys().collect::<Vec<_>>(), [&ids[1]], "control: {rec}");
+    let index = store.load_index();
+    for n in [0, 2] {
+        assert_eq!(index.get(&ids[n]), Some(&format!("ann/Box/p{n}.jpg")));
+        assert!(!index.contains_key(&earlier[n]), "p{n}: the earlier file's id");
+    }
+    assert_eq!(index.get(&earlier[1]).map(String::as_str), Some("ann/Box/p1.jpg"), "nothing came there");
+    assert!(!store.full("ann/Box/p1.jpg").exists());
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Card 535: three pictures in the Bin (the first without a recorded id), and at each one's place the id of
+/// a later file that was removed outside Starbase. Returns the Bin's items and the later ids.
+#[allow(clippy::type_complexity)]
+fn binned_with_later_ids() -> (PathBuf, Store, Vec<String>, Vec<(String, String)>, Vec<String>) {
+    let (dir, store, ids) = library(3);
+    let items = bin_by_batch(&store, &ids);
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins[&format!("ann/{}", items[0].0)]["files"] = json!({});
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    for (_, at) in &items {
+        fs::write(store.full(at), b"later").unwrap();
+    }
+    let index = store.synced_index().unwrap();
+    let later: Vec<String> = items.iter().map(|(_, at)| index.iter().find(|(_, p)| *p == at).unwrap().0.clone()).collect();
+    assert!(later.iter().all(|l| !ids.contains(l)), "control");
+    for (_, at) in &items {
+        fs::remove_file(store.full(at)).unwrap();
+    }
+    (dir, store, ids, items, later)
+}
+
+/// Card 535: put back one by one or many at once, nothing has the id of what stood there later, and the ids
+/// recorded in the Bin come back.
+#[test]
+fn what_is_put_back_takes_no_id_of_a_later_file() {
+    for many in [true, false] {
+        let (dir, store, ids, items, later) = binned_with_later_ids();
+        if many {
+            let id = restore_job(&store, &items);
+            run(&store, &id);
+        } else {
+            for (name, at) in &items {
+                let q: HashMap<String, String> =
+                    [("space", "ann"), ("name", name), ("expect", at), ("exact", "1")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+                assert!(store.route_said("POST", &["bin".into(), "restore".into()], &q, None, b"").is_ok(), "{name}");
+            }
+        }
+        let index = store.load_index();
+        for (n, (_, at)) in items.iter().enumerate() {
+            assert_eq!(fs::read(store.full(at)).unwrap(), b"x", "control: many {many}: {at} is back");
+            assert!(!index.contains_key(&later[n]), "many {many}: the later file's id at {at}");
+            assert_eq!(index.get(&ids[n]), (n > 0).then_some(at), "many {many}: its own id, when it was recorded");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Card 535: one thing could not be put back: the id of what stood at its place later is as it was. The
+/// others are back without.
+#[test]
+fn a_put_back_that_did_not_happen_gives_the_ids_back() {
+    for many in [true, false] {
+        let (dir, store, ids, items, later) = binned_with_later_ids();
+        let gone = store.bin("ann").join(&items[1].0);
+        assert!(gone.is_file(), "control");
+        super::super::tests::next_meanwhile(move || fs::remove_file(gone).unwrap());
+        if many {
+            let id = restore_job(&store, &items);
+            run(&store, &id);
+        } else {
+            let q: HashMap<String, String> = [("space", "ann"), ("name", items[1].0.as_str())].map(|(k, v)| (k.to_string(), v.to_string())).into();
+            assert!(store.route_said("POST", &["bin".into(), "restore".into()], &q, None, b"").is_err(), "refused");
+        }
+        let index = store.load_index();
+        assert_eq!(index.get(&later[1]), Some(&items[1].1), "many {many}: nothing came there");
+        assert!(!store.full(&items[1].1).exists(), "many {many}: no empty file stays behind");
+        assert_eq!(index.contains_key(&later[2]), !many, "many {many}");
+        assert_eq!(index.get(&ids[2]), many.then_some(&items[2].1), "many {many}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}

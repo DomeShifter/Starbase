@@ -2115,6 +2115,8 @@ impl Room {
             if COPY_FAILS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| target.starts_with(d)) {
                 return Err(format!("{folder} is read-only").into());
             }
+            // Card 535: a new file: none of the ids an earlier one left at that name.
+            store.forget_at_claim(&crate::store::join(&folder, &name)).map_err(|e| plain(&e))?;
             store.write_file(&target, &bytes).map_err(|e| plain(&e))
         })();
         if let Err(e) = written {

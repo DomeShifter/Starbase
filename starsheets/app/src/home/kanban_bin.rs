@@ -219,7 +219,7 @@ pub(super) fn live_twin(board: &Board, index: usize) -> bool {
     board.bin.get(index).is_some_and(|b| b.uid != 0 && board.columns.iter().flat_map(|c| &c.cards).chain(&board.archive).any(|c| c.uid == b.uid))
 }
 
-/// Takes a card out of the Bin and puts it back where it came from: its column (by name), the
+/// Takes a card out of the Bin and puts it back where it came from: its column (by its id, else by name), the
 /// archive, or the first column when that column is gone.
 /// Review M1 (2g), as the server's `restore_card`: when a live card already has this id, the same
 /// card is just dropped from the Bin (the live one stays); a different one comes back as its own
@@ -242,12 +242,13 @@ pub(super) fn restore_from_bin(board: &mut Board, index: usize) {
         }
     }
     let from = card.from.take().unwrap_or_default();
+    let column = card.from_column.take().and_then(|id| board.column(id)).or_else(|| board.columns.iter().position(|c| c.name == from));
     card.binned = None;
     card.deleted_by = None;
     card.deleted_by_id = None;
     if from == "archive" {
         board.archive.push(card);
-    } else if let Some(column) = board.columns.iter_mut().find(|c| c.name == from) {
+    } else if let Some(column) = column.and_then(|i| board.columns.get_mut(i)) {
         column.cards.push(card);
     } else if let Some(first) = board.columns.first_mut() {
         first.cards.push(card);

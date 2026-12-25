@@ -84,6 +84,8 @@ mod failed_read_names_tests;
 mod failed_read_tests;
 mod findpath;
 #[cfg(test)]
+mod folder_fresh_tests;
+#[cfg(test)]
 mod folder_ident_tests;
 #[cfg(test)]
 mod folder_leak_tests;
@@ -99,6 +101,7 @@ mod home_start_tests;
 mod imports;
 mod kanbanbin;
 mod kanbanfields;
+mod kept_by_name;
 #[cfg(test)]
 mod legacy_save_tests;
 #[cfg(test)]

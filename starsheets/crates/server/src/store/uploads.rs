@@ -234,6 +234,32 @@ impl Store {
         let _ = fs::remove_file(self.upload_path(&u.id));
     }
 
+    /// Whether an unfinished upload is `who`'s (kept_by_name.rs). A record that can't be read is an
+    /// error, never "nobody's".
+    pub(crate) fn uploads_left(&self, who: &str) -> io::Result<Option<String>> {
+        let unread = |e: String| io::Error::other(format!("an unfinished upload in .starsheets/uploads can't be read ({e})"));
+        let rd = match fs::read_dir(self.uploads_dir()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            rd => rd.map_err(|e| unread(e.to_string()))?,
+        };
+        for e in rd {
+            let path = e.map_err(|e| unread(e.to_string()))?.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let bytes = match fs::read(&path) {
+                // It ended just now.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                r => r.map_err(|e| unread(e.to_string()))?,
+            };
+            let rec: Value = serde_json::from_slice(&bytes).map_err(|e| unread(e.to_string()))?;
+            if rec["who"] == *who {
+                return Ok(Some(format!("an unfinished upload of {who} in .starsheets/uploads (it is cleaned up after a day)")));
+            }
+        }
+        Ok(None)
+    }
+
     fn all_uploads(&self) -> Vec<(Upload, std::time::SystemTime)> {
         let Ok(rd) = fs::read_dir(self.uploads_dir()) else { return Vec::new() };
         let mut out = Vec::new();
@@ -680,14 +706,29 @@ impl Store {
             let name = numbered(&stem, n, &ext);
             let target = dir.join(&name);
             // A left-over sidecar would be taken for this picture's edits (as claim_name).
-            if fs::symlink_metadata(sidecar_of(&target)).is_ok() || fs::symlink_metadata(&target).is_ok() {
+            if fs::symlink_metadata(sidecar_of(&target)).is_ok() {
                 continue;
             }
-            u.placed = Some(join(&u.folder, &name));
+            let path = join(&u.folder, &name);
+            match probe(self.lstat(&path)) {
+                Probe::Absent => {}
+                Probe::Present(_) => continue,
+                Probe::Unknown(e) => return Err(e.into()),
+            }
+            u.placed = Some(path.clone());
             u.how = "link".to_string();
             self.save_upload(&u)?;
             crash_point("claimed")?;
-            match hard_link(&part, &target) {
+            // Card 535: none of the ids an earlier file left there.
+            let left = self.forget_left(index, &path)?;
+            #[cfg(test)]
+            super::tests::meanwhile();
+            // An error for a link that is there all the same is none.
+            let done = hard_link(&part, &target).or_else(|e| if same_file(&part, &target) { Ok(()) } else { Err(e) });
+            if let (Err(_), Some(before)) = (&done, left) {
+                self.give_back(before, index, &path)?;
+            }
+            match done {
                 Ok(()) => {
                     crash_point("linked")?;
                     linked = Some(name);
@@ -709,11 +750,27 @@ impl Store {
             Some(name) => name,
             None => {
                 let name = self.reserve_name(&u.folder, &stem, &ext, None)?;
-                u.placed = Some(join(&u.folder, &name));
+                let path = join(&u.folder, &name);
+                let left = self.forget_left(index, &path).inspect_err(|_| self.free_reserved(&path))?;
+                u.placed = Some(path.clone());
                 u.how = "rename".to_string();
-                self.save_upload(&u)?;
-                crash_point("claimed")?;
-                fs::rename(&part, dir.join(&name))?;
+                let saved = self.save_upload(&u);
+                if saved.is_ok() {
+                    crash_point("claimed")?;
+                }
+                #[cfg(test)]
+                super::tests::meanwhile();
+                if let Err(e) = saved.and_then(|()| fs::rename(&part, dir.join(&name))) {
+                    // It is there all the same: the next try finds it. Else that starts at a free name.
+                    let whole = self.lstat(&path).is_ok_and(|m| m.len() == u.size); // more than the empty claim
+                    if !whole || !free_place::went(fs::symlink_metadata(&part), self.lstat(&path)) {
+                        self.free_reserved(&path);
+                        if let Some(before) = left {
+                            self.give_back(before, index, &path)?;
+                        }
+                    }
+                    return Err(e.into());
+                }
                 name
             }
         };
