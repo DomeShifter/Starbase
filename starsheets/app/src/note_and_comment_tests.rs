@@ -195,17 +195,17 @@ fn note_and_comment_the_right_end_of_the_menu() {
 #[test]
 fn note_and_comment_escape_closes_the_menu_only() {
     let mut h = app();
-    run(&mut h, "review.newComment", json!({"cell": "D3", "text": "old", "author": crate::localstore::os_user_name()}));
+    run(&mut h, "review.newComment", json!({"cell": "D3", "text": "a remark", "author": crate::localstore::os_user_name()}));
     press(&mut h, "comment:more");
     assert!(egui::Popup::is_any_open(&h.ctx), "control");
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(!egui::Popup::is_any_open(&h.ctx));
-    assert!(h.query_all_by_label_contains("old").next().is_some(), "the card is still there");
+    assert!(h.query_all_by_label_contains("a remark").next().is_some(), "the card is still there");
     // Off the card (the pointer on it keeps it open), so that Escape is the card's.
     h.input_mut().events.push(Event::PointerMoved(egui::pos2(5.0, 5.0)));
     h.run_steps(4);
     h.key_press(Key::Escape);
     h.run_steps(4);
-    assert!(h.query_all_by_label_contains("old").next().is_none(), "the second Escape closes the card");
+    assert!(h.query_all_by_label_contains("a remark").next().is_none(), "the second Escape closes the card");
 }
