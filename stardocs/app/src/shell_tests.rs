@@ -1710,6 +1710,40 @@ fn proofing(word: &str) -> Harness<'static, Win> {
     h
 }
 
+/// The browser has no voice, so Read aloud is offered nowhere there: not in the pane, the Tools
+/// menu, the command search or by its keys. The desktop keeps it.
+#[test]
+fn read_aloud_is_offered_only_where_it_can_speak() {
+    for offers in [true, false] {
+        let mut h = window(1400.0);
+        assert!(h.state().app.offers_read_aloud, "the desktop offers it");
+        h.state_mut().app.offers_read_aloud = offers;
+        type_text(&mut h, "The teh cat.");
+        run(&mut h, "review.spelling", json!({}));
+        steps(&mut h, 4);
+        assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane is open");
+        assert_eq!(h.query_by_label("Read Aloud").is_some(), offers, "the pane's button");
+        click(&mut h, "Tools");
+        assert_eq!(h.query_by_label_contains("Read aloud").is_some(), offers, "Tools");
+        close_menus(&mut h);
+        keys(&mut h, Modifiers::ALT, Key::Slash);
+        type_text(&mut h, "read aloud");
+        let s = h.state_mut().state()["cmdsearch"].clone();
+        assert_eq!(s["open"], true, "{s}");
+        assert_eq!(s["results"].to_string().contains("Read aloud"), offers, "the command search: {s}");
+    }
+}
+
+#[test]
+fn read_alouds_keys_do_nothing_in_the_browser() {
+    let mut h = window(1400.0);
+    h.state_mut().app.offers_read_aloud = false;
+    type_text(&mut h, "One. Two.");
+    keys(&mut h, Modifiers::CTRL | Modifiers::ALT, Key::Space);
+    assert!(!h.state().app.session.read_aloud.open);
+    assert_eq!(body_text(&mut h).trim(), "One. Two.");
+}
+
 #[test]
 fn proofing_pane_change_replaces_the_word() {
     let mut h = proofing("teh");
