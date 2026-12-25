@@ -795,5 +795,27 @@ fn bench_format_reading() {
     assert!(new * 2.0 < old, "{line}");
 }
 
+/// The slide list's bar shows wherever the pointer is, once the slides don't fit, and covers no slide.
+#[test]
+fn the_slide_list_shows_its_scroll_bar_only_when_it_does_not_fit() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut h = harness_with(app_with(Services::default()), mode);
+        let bars = |h: &Harness<'static, State>| {
+            let want = starbase_design::ui::scroll_handle(&h.ctx.global_style().visuals);
+            let bar = |c: &egui::epaint::ClippedShape| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == want && r.rect.width() == 10.0 && r.rect.height() >= 24.0 && r.rect.left() < 420.0);
+            h.output().shapes.iter().filter(|c| bar(c)).count()
+        };
+        h.hover_at(egui::pos2(900.0, 500.0));
+        h.run_steps(3);
+        assert_eq!(bars(&h), 0, "one slide fits");
+        for _ in 0..15 {
+            h.state_mut().app.run("slide.new", json!({})).unwrap();
+        }
+        h.run_steps(4);
+        assert_eq!(slides(&h.state().app), 16);
+        assert_eq!(bars(&h), 1, "sixteen don't");
+    }
+}
+
 #[path = "pointer_tests.rs"]
 mod pointer_tests;
