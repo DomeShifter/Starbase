@@ -1197,6 +1197,12 @@ fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
     out
 }
 
+/// The menu commands as (menu path, id, parameters), for tests.
+#[cfg(test)]
+pub(crate) fn menu_rows() -> Vec<(String, &'static str, &'static str)> {
+    menu_commands().into_iter().map(|(label, id, params, _)| (label, id, params)).collect()
+}
+
 fn cmdsearch_state(ctx: &egui::Context) -> Value {
     let s = starbase_cmdsearch::last_state(ctx);
     json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "hints": s.hints, "recents": s.recents })
@@ -1352,6 +1358,11 @@ pub(crate) fn read_current(app: &mut WordApp) -> Current {
         underline: f.get("underline").is_some_and(|u| u.as_bool().unwrap_or(!u.is_null() && u != "none")),
         zoom: 1.0,
     }
+}
+
+/// File > Print is open: the only one of the engine's File pages in our program (`print-page-only`).
+fn printing(app: &WordApp) -> bool {
+    app.ui.backstage && app.ui.backstage_page == "print"
 }
 
 impl Shell {
@@ -1602,6 +1613,13 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
+        // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
+        // that would change a document nobody can see at that moment (card 540).
+        if printing(app) {
+            self.share.logic(link, ui.ctx());
+            self.share.ui(ui.ctx());
+            return;
+        }
         self.keys(app, ui.ctx());
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
             self.share.logic(link, ui.ctx());
@@ -1909,6 +1927,8 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
+        // What the door opens is drawn over the document, so Print makes room for it.
+        app.ui.backstage = false;
         match door {
             Door::Open => run_menu(app, ctx, &mut self.flags, link, "file.open", json!({})),
             Door::New => run_menu(app, ctx, &mut self.flags, link, "file.new", json!({})),
