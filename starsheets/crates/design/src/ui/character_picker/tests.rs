@@ -507,6 +507,20 @@ fn a_code_no_font_has_says_so() {
 }
 
 #[test]
+fn nothing_found_leaves_no_earlier_character_below() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = window();
+    frame(&mut h, vec![]);
+    frame(&mut h, vec![text("tick")]);
+    frame(&mut h, vec![]);
+    assert!(h.query_by_label("U+2713").is_some());
+    frame(&mut h, vec![text("qqqq")]);
+    frame(&mut h, vec![]);
+    assert!(h.query_by_label("No character found").is_some());
+    assert!(h.query_by_label("U+2713").is_none());
+}
+
+#[test]
 fn a_tab_jumps_and_follows() {
     use egui_kittest::kittest::{By, NodeT, Queryable};
     let mut h = window();
