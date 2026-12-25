@@ -136,7 +136,8 @@ pub fn remove(store: &Store, username: &str, word: &str) -> Result<Vec<String>, 
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (mut words, file) = read(store, username)?;
     let n = words.len();
-    words.retain(|x| *x != w);
+    // A file changed by hand may hold it with capitals.
+    words.retain(|x| x.to_lowercase() != w);
     if words.len() != n {
         save(store, username, &words, file)?;
     }

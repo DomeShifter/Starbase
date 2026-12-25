@@ -7,6 +7,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
  import    the word "import", taken out again, and a word after it still goes up.
  persons   words kept in the browser carry the account they belong to: they go up when that account is back. A list from
            before without a name on it stays where it is.
+ account   words waiting in the browser go by account, not by username.
  docsfull  Docs: why a word could not be kept shows on the message bar.
  damaged   the dictionary file on the server is cut off. Sheets: "Add to dictionary" says why it didn't work, the file
            keeps every byte; mended, the old words are there and the new one joins them.
@@ -27,7 +28,7 @@ from starbase_ui import Session, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "order,import,persons,damaged,docs,lost,lostdocs,docsfull,notebook").split(",")
+CASES = (ARGS[0] if ARGS else "order,import,persons,account,damaged,docs,lost,lostdocs,docsfull,notebook").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
@@ -65,8 +66,10 @@ def run(case):
             oc = s.b.new_context()
             js(oc.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
             u, p = person(oc, "Nia")
+            admin = oc
             other = person(oc, "Oma") if case in ("notebook", "persons") else None
-            oc.close()
+            if case != "account":
+                oc.close()
             s.sign_in(u, p)
         if case == "notebook":
             return notebook(s, rec, js, other, w)
@@ -99,7 +102,7 @@ def run(case):
             rec("and on the page", spell("words") == ["keptword"], spell("words"))
             return
 
-        if case in ("import", "persons"):
+        if case in ("import", "persons", "account"):
             def settings():
                 s.open("sheets")
                 s.click_xy(71, 44)
@@ -147,6 +150,30 @@ def run(case):
             time.sleep(1)
             rec("and it no longer waits in the browser", not pg.evaluate("w => Object.values(localStorage).some(v => v.includes(w))", w))
             rec("the list without a name stays where it is", nameless() == NAMELESS, nameless())
+            return
+
+        if case == "account":
+            waiting = lambda: pg.evaluate("w => Object.entries(localStorage).filter(([k, v]) => v.includes(w))", w)
+            with s.setup():
+                settings()
+                rq.post(s.base + "/api/logout", data="{}", headers=H)
+            add(w)
+            s.need(s.wait_for(waiting, 10), "the word waits in the browser", s.snapshot("spell"))
+            before = waiting()
+            with s.setup():
+                r = admin.request.delete(s.base + f"/api/users?username={u}", headers=H)
+                assert r.status == 200, (r.status, r.text()[:200])
+                js(admin.request.post(s.base + "/api/users", data=json.dumps({"username": u, "name": "Nia", "password": p}), headers=H))
+                admin.close()
+                s.sign_in(u, p)
+                settings()
+                time.sleep(4)
+            rec("the new account's dictionary is empty", on_server() == [], on_server())
+            rec("and so is its page", spell("words") == [], spell("words"))
+            s.shot(f"{BR}-account")
+            add("hersword")
+            rec("a word of its own goes up, alone", s.wait_for(lambda: on_server() == ["hersword"], 10), on_server())
+            rec("what waits for the first account stays as it is", waiting() == before, (before, waiting()))
             return
 
         if case == "docsfull":

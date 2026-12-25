@@ -56,6 +56,9 @@ pub struct Sync<E = String> {
     unsure: BTreeSet<E>,
     /// Words the server left out of a list: sent one by one, so it says why.
     alone: BTreeSet<E>,
+    /// Words the server still had after it answered their removal: not asked for again until they
+    /// are here again.
+    stuck: BTreeSet<E>,
     /// How often in a row it failed, and when the last time was seen by [`due`](Self::due).
     fails: u32,
     failed_at: Option<f64>,
@@ -82,6 +85,7 @@ impl<E> Default for Sync<E> {
             sent: 0,
             unsure: BTreeSet::new(),
             alone: BTreeSet::new(),
+            stuck: BTreeSet::new(),
             fails: 0,
             failed_at: None,
             again: false,
@@ -167,7 +171,8 @@ impl<E: Ord + Clone> Sync<E> {
             self.out = Some(Op::Read);
         } else if self.loaded && self.rest != Some(generation) {
             let mine = mine();
-            let gone = self.server.iter().chain(&self.unsure).find(|w| !mine.contains(*w)).cloned();
+            self.stuck.retain(|w| !mine.contains(w));
+            let gone = self.server.iter().chain(&self.unsure).find(|w| !mine.contains(*w) && !self.stuck.contains(*w)).cloned();
             let mut add: Vec<E> = mine.iter().filter(|w| !self.server.contains(*w) || self.unsure.contains(*w)).cloned().collect();
             if let Some(w) = add.iter().find(|w| self.alone.contains(*w)).cloned() {
                 add = vec![w];
@@ -201,7 +206,7 @@ impl<E: Ord + Clone> Sync<E> {
             Ok(list) => {
                 let theirs: BTreeSet<E> = list.iter().cloned().collect();
                 // What was asked for is done; only what changed here after it still counts as ours.
-                let mut rest = None;
+                let (mut rest, mut back) = (None, None);
                 match &op {
                     Op::Read => {}
                     Op::Add(w) => {
@@ -215,13 +220,17 @@ impl<E: Ord + Clone> Sync<E> {
                     }
                     Op::Remove(w) => {
                         self.server.remove(w);
-                        rest = theirs.contains(w).then_some(self.sent);
+                        // Still there: it shows here again, and the changes after it go on.
+                        if theirs.contains(w) {
+                            self.stuck.insert(w.clone());
+                            back = (!mine.contains(w)).then(|| w.clone());
+                        }
                     }
                 }
                 // A word just asked about, or one nobody is sure of, is as the person wants it here:
                 // the next request makes the server agree.
                 let ours = |w: &E| asked.contains(w) || self.unsure.contains(w);
-                let add = theirs.iter().filter(|w| !mine.contains(*w) && !self.server.contains(*w) && !ours(w)).cloned().collect();
+                let add = theirs.iter().filter(|w| !mine.contains(*w) && !self.server.contains(*w) && !ours(w)).cloned().chain(back).collect();
                 let remove = mine.iter().filter(|w| !theirs.contains(*w) && self.server.contains(*w) && !ours(w)).cloned().collect();
                 (self.server, self.loaded, self.rest, self.fails) = (theirs, true, rest, 0);
                 self.unsure.clear();
@@ -273,10 +282,16 @@ pub fn said(op: &Op, e: &WordsError, auto: bool) -> Option<String> {
     }
 }
 
-/// Where a browser keeps the words of the account `who` that are not on the server yet: a list for
-/// that account alone, read, sent and taken away only for it.
-pub fn kept_key(who: &str) -> String {
-    format!("starbase.words.{who}")
+/// What the person is told when `op` was answered but the word it removes is still in `list`.
+pub fn still_there(op: &Op, list: &[String]) -> Option<String> {
+    let Op::Remove(w) = op else { return None };
+    list.contains(w).then(|| format!("\u{201c}{w}\u{201d} was not removed from your dictionary: it is still in the list on the server."))
+}
+
+/// Where a browser keeps the words of the account with the id `account` that are not on the server
+/// yet: a list for that account alone, read, sent and taken away only for it. By id, never by username.
+pub fn kept_key(account: &str) -> String {
+    format!("starbase.words.id/{account}")
 }
 
 /// The stored text of such a list; `None` = it can't be read, so it is left alone.

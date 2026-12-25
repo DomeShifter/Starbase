@@ -135,7 +135,8 @@ impl State {
     }
 
     /// The request that was out is answered. `kept` = what waits in this browser for the account the
-    /// page was loaded for; `None` = nobody was signed in, so there is no such account.
+    /// page was loaded for; `None` = no such account is known (nobody was signed in, or the server
+    /// did not say its id).
     fn took(&mut self, answer: &Result<Vec<String>, WordsError>, kept: Option<&[String]>) {
         let op = self.sync.out().cloned().unwrap_or(Op::Read);
         let read = op == Op::Read;
@@ -151,9 +152,10 @@ impl State {
             self.seen.extend(new);
         }
         match answer {
-            Ok(_) => {
+            Ok(list) => {
                 (self.error, self.unread) = (None, None);
                 self.source = Source::Server;
+                self.news = word_sync::still_there(&op, list).or(self.news.take());
             }
             Err(e) => {
                 let said = word_sync::said(&op, e, self.sync.auto());
@@ -418,9 +420,9 @@ mod net {
         web_sys::window()?.local_storage().ok()?
     }
 
-    /// What waits here for the page's account: `None` = nobody is signed in; `Some(None)` = it can't be read.
+    /// What waits here for the page's account: `None` = its id is not known; `Some(None)` = it can't be read.
     fn kept() -> Option<(String, Option<Vec<String>>)> {
-        let key = word_sync::kept_key(&page_person::current()?);
+        let key = word_sync::kept_key(&page_person::account()?);
         let list = shelf().and_then(|s| s.get_item(&key).ok()).and_then(|t| word_sync::read_kept(t.as_deref()));
         Some((key, list))
     }

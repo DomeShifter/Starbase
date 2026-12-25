@@ -12,14 +12,28 @@
 pub const HEADER: &str = "x-starbase-page-person";
 /// On a reply (never one the browser may keep): the username the server answered.
 pub const PERSON: &str = "x-starbase-person";
+/// On a reply, always with [`PERSON`]: that person's own account id, which stays the
+/// same for as long as the account is there.
+pub const ACCOUNT: &str = "x-starbase-account";
+/// On a request, with [`HEADER`]: the id of the account the page was loaded for, when it knows it.
+pub const PAGE_ACCOUNT: &str = "x-starbase-page-account";
 /// The refusal's status: none of the ones the apps read as signed out (401), no access (403, 404),
 /// a conflict (409) or offline (502-504), so the text is kept as after any failed save.
 pub const STATUS: u16 = 422;
 
-/// Whether a reply answered somebody else than the page's person (`said`: its [`PERSON`]). What it says
-/// about that person (their role, "no access") is not about this page's.
-pub fn for_other(said: Option<&str>, page: Option<&str>) -> bool {
-    matches!((said, page), (Some(said), Some(page)) if said != page)
+/// Who a page was loaded for, or who a reply answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub username: String,
+    /// The account's id; `None` = the server did not say it (an older one).
+    pub account: Option<String>,
+}
+
+/// Whether a reply answered somebody else than the page's person (`said`: its [`PERSON`] and [`ACCOUNT`]).
+/// What it says about that person (their role, "no access") is not about this page's.
+pub fn for_other(said: Option<&Person>, page: Option<&Person>) -> bool {
+    let (Some(said), Some(page)) = (said, page) else { return false };
+    said.username != page.username || matches!((&said.account, &page.account), (Some(a), Some(b)) if a != b)
 }
 
 /// The refusal in words. `now`: who is signed in; `page`: whose page it is, if known; `saves`: the
@@ -37,7 +51,7 @@ pub fn refused(now: &str, page: Option<&str>, saves: bool) -> String {
 /// The first person a reply names is the one the page was loaded for. Later replies (somebody else is
 /// signed in by then) never change it: what is on screen is still the first one's.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn learn(page: &mut Option<String>, said: String) {
+pub(crate) fn learn(page: &mut Option<Person>, said: Person) {
     page.get_or_insert(said);
 }
 
@@ -48,7 +62,7 @@ pub(crate) fn marks(method: &str, url: &str, origin: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{answered_other, current, install, other};
+pub use web::{account, answered_other, current, install, other};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -57,24 +71,39 @@ mod web {
     use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
 
     thread_local! {
-        static PAGE: RefCell<Option<String>> = const { RefCell::new(None) };
+        static PAGE: RefCell<Option<super::Person>> = const { RefCell::new(None) };
     }
 
-    /// Whose page this is, once a reply has said it.
-    pub fn current() -> Option<String> {
+    fn page() -> Option<super::Person> {
         PAGE.with(|p| p.borrow().clone())
+    }
+
+    /// Whose page this is (the username), once a reply has said it.
+    pub fn current() -> Option<String> {
+        page().map(|p| p.username)
+    }
+
+    /// The id of the account this page was loaded for. `None` = nobody is signed in, or the server did
+    /// not say it: what is kept for an account then has no place, and the username is none.
+    pub fn account() -> Option<String> {
+        page()?.account
+    }
+
+    fn said(headers: &web_sys::Headers) -> Option<super::Person> {
+        let get = |name: &str| headers.get(name).ok().flatten().filter(|v| !v.is_empty());
+        Some(super::Person { username: get(super::PERSON)?, account: get(super::ACCOUNT) })
     }
 
     /// [`super::for_other`] for a reply this page got.
     pub fn answered_other(headers: &web_sys::Headers) -> bool {
-        super::for_other(headers.get(super::PERSON).ok().flatten().as_deref(), current().as_deref())
+        super::for_other(said(headers).as_ref(), page().as_ref())
     }
 
     /// What is said when a reply answered somebody else than the page's person; `None`: it is their own.
     pub fn other(headers: &web_sys::Headers) -> Option<String> {
-        let said = headers.get(super::PERSON).ok().flatten()?;
-        let page = current();
-        super::for_other(Some(&said), page.as_deref()).then(|| super::refused(&said, page.as_deref(), false))
+        let (said, page) = (said(headers)?, page()?);
+        let named = Some(page.username.as_str()).filter(|n| *n != said.username);
+        super::for_other(Some(&said), Some(&page)).then(|| super::refused(&said.username, named, false))
     }
 
     /// Wraps `window.fetch`. Call once, before the page's first request.
@@ -91,9 +120,9 @@ mod web {
         // Runs before the app sees the reply, so whatever it sends next is marked.
         let learn = Closure::<dyn Fn(JsValue) -> JsValue>::new(|reply: JsValue| {
             if let Some(r) = reply.dyn_ref::<web_sys::Response>()
-                && let Ok(Some(name)) = r.headers().get(super::PERSON)
+                && let Some(person) = said(&r.headers())
             {
-                PAGE.with(|p| super::learn(&mut p.borrow_mut(), name));
+                PAGE.with(|p| super::learn(&mut p.borrow_mut(), person));
             }
             reply
         })
@@ -104,11 +133,13 @@ mod web {
             let made = input.as_string().filter(|_| init.is_object());
             let made = made.and_then(|url| web_sys::Request::new_with_str_and_init(&url, init.unchecked_ref()).ok());
             let (input, init) = made.map_or((input, init), |r| (r.into(), JsValue::UNDEFINED));
-            if let (Some(r), Some(name)) = (input.dyn_ref::<web_sys::Request>(), current())
+            if let (Some(r), Some(page)) = (input.dyn_ref::<web_sys::Request>(), page())
                 && super::marks(&r.method(), &r.url(), &origin)
-                && let Err(e) = r.headers().set(super::HEADER, &name)
             {
-                log::error!("a request can't say whose page it is from: {e:?}");
+                let account = page.account.map_or(Ok(()), |id| r.headers().set(super::PAGE_ACCOUNT, &id));
+                if let Err(e) = r.headers().set(super::HEADER, &page.username).and(account) {
+                    log::error!("a request can't say whose page it is from: {e:?}");
+                }
             }
             let sent = fetch.call2(&window, &input, &init).unwrap_or_else(|e| js_sys::Promise::reject(&e).into());
             js_sys::Reflect::get(&sent, &"then".into())

@@ -1,7 +1,7 @@
 //! A dictionary file that can't be read is not an empty dictionary: nothing is written over it, and
 //! whoever adds a word is told. Through the real routes.
 
-use super::tests::{Got, owned, send};
+use super::tests::{Got, cookie_of, owned, post, send};
 use super::*;
 use std::path::PathBuf;
 
@@ -156,4 +156,41 @@ async fn s632_a_word_that_is_part_of_an_address_can_be_removed() {
         let got = d.ask("DELETE", &format!("/api/words/{word}"), &Value::Null).await;
         assert_eq!((got.status, &got.json["words"]), (200, &json!([])), "an older page: {word}");
     }
+}
+
+/// A reply says which account it answered, by id, and a page's writes are for its own account.
+#[tokio::test]
+async fn s632_a_reply_says_which_account_it_answered() {
+    use starbase_design::page_person::{ACCOUNT, PAGE_ACCOUNT, PERSON, STATUS};
+    let d = Desk::new().await;
+    let mut seen: Vec<String> = vec![];
+    for _ in 0..2 {
+        let made = d.ask("POST", "/api/users", &json!({"username": "ann", "name": "Ann", "password": "annpassword"})).await;
+        assert_eq!(made.status, 200, "{:?}", made.json);
+        let ann = cookie_of(&post(&d.app, &d.ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let read = || send(&d.app, &d.ip, "GET", "/api/words", &ann, &[], vec![]);
+        let got = read().await;
+        assert_eq!((got.status, got.headers[PERSON].to_str().unwrap()), (200, "ann"));
+        let id = got.headers[ACCOUNT].to_str().unwrap().to_string();
+        assert_eq!(id, crate::auth::account_id(&d.app.store, "ann"));
+        for (page, status) in seen.iter().map(|old| (old.clone(), STATUS)).chain([(id.clone(), 200)]) {
+            let word = json!({"word": "wrld"}).to_string().into_bytes();
+            let got = send(&d.app, &d.ip, "POST", "/api/words", &ann, &[(PAGE_ACCOUNT, page.as_str())], word).await;
+            assert_eq!(got.status, status, "{:?}", got.json);
+            assert_eq!(read().await.json["words"].as_array().unwrap().len(), usize::from(status == 200));
+        }
+        seen.push(id);
+        assert_eq!(d.ask("DELETE", "/api/users?username=ann", &Value::Null).await.status, 200);
+    }
+    assert_ne!(seen[0], seen[1]);
+}
+
+/// A file changed by hand may hold a word with a capital: it can be removed like any other.
+#[tokio::test]
+async fn s632_a_word_with_a_capital_in_the_file_can_be_removed() {
+    let d = Desk::new().await;
+    assert_eq!(d.add("kept").await.status, 200, "control: a first word makes the file");
+    std::fs::write(d.file(), br#"{"words": ["Kept", "other"]}"#).unwrap();
+    let got = d.ask("POST", "/api/words/remove", &json!({"word": "Kept"})).await;
+    assert_eq!((got.status, &got.json["words"]), (200, &json!(["other"])));
 }

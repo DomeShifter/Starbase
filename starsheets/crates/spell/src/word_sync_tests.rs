@@ -119,8 +119,10 @@ fn r632_a_word_removed_after_a_lost_answer_does_not_come_back() {
     s.answered(&err(0), 3, &set(&["kept", "wrld"]));
     let sent = s.next(false, 4, || set(&["kept"]));
     s.next(false, 5, || set(&["kept", "new"]));
-    let c = s.answered(&Ok(list(&["kept", "new", "wrld"])), 5, &set(&["kept", "new"]));
-    assert_eq!((sent, c.add), (Some(Op::Remove("wrld".into())), vec![]), "removed on the server, and not back on the page");
+    // The answer to the removal: without the word (one that still holds it: `s632_a_removal_without_effect_is_taken_back_and_said`).
+    let c = s.answered(&Ok(list(&["kept"])), 5, &set(&["kept", "new"]));
+    assert_eq!((sent, c), (Some(Op::Remove("wrld".into())), Change::default()), "removed on the server, and not back on the page");
+    assert_eq!(s.next(false, 5, || set(&["kept", "new"])), Some(Op::Add("new".into())));
 }
 
 /// The answers to all requests get lost, whatever the server did: once one arrives, page and server
@@ -290,8 +292,48 @@ fn s632_words_made_while_nobody_was_signed_in_stay_on_the_page() {
 
 #[test]
 fn s632_a_kept_list_is_stored_for_one_account() {
-    assert_ne!(kept_key("ann"), kept_key("ben"));
+    assert_ne!(kept_key("a1"), kept_key("b2"));
+    // No username has a "/" in it, so this is never a list filed under one.
+    assert_eq!(kept_key("a1"), "starbase.words.id/a1");
     let l = list(&["a", "o'neil", "two words"]);
     assert_eq!(read_kept(write_kept(&l).as_deref()), Some(l));
     assert_eq!((write_kept(&[]), read_kept(None), read_kept(Some("{"))), (None, Some(vec![]), None));
+}
+
+/// The server answers a removal, but the word is still in its list: asked once, then the adds go on.
+#[test]
+fn s632_a_removal_without_effect_does_not_hold_up_an_add() {
+    let mut mine = set(&[]);
+    let mut s = read(&["kept"]);
+    let (mut g, mut asked) = (3, vec![]);
+    for word in ["one", "two", "three"] {
+        mine.insert(word.to_string());
+        g += 1;
+        for _ in 0..5 {
+            let Some(op) = s.next(false, g, || mine.clone()) else { break };
+            asked.push(op.clone());
+            if !matches!(op, Op::Remove(_)) {
+                assert_eq!(asked, [Op::Remove("kept".into()), Op::Add("one".into())]);
+                return;
+            }
+            s.answered(&Ok(list(&["kept"])), g, &mine);
+        }
+    }
+    panic!("no add was ever sent: {asked:?}");
+}
+
+/// It shows here again and is said; taken away again later, it is asked for again.
+#[test]
+fn s632_a_removal_without_effect_is_taken_back_and_said() {
+    let mut s = read(&["kept"]);
+    let there = list(&["kept"]);
+    let op = s.next(false, 3, || set(&[])).unwrap();
+    assert_eq!(
+        still_there(&op, &there).unwrap(),
+        "\u{201c}kept\u{201d} was not removed from your dictionary: it is still in the list on the server."
+    );
+    assert_eq!((still_there(&op, &[]), still_there(&Op::Add("kept".into()), &there)), (None, None));
+    assert_eq!(s.answered(&Ok(there.clone()), 3, &set(&[])), Change { add: there, remove: vec![] });
+    assert_eq!((s.next(false, 4, || set(&["kept"])), s.unsent(&set(&["kept"]))), (None, false));
+    assert_eq!(s.next(false, 5, || set(&[])), Some(Op::Remove("kept".into())));
 }

@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use starbase_spell::web::WordsError;
-use starbase_spell::word_sync::{Change, said};
+use starbase_spell::word_sync::{Change, said, still_there};
 pub use starbase_spell::word_sync::{Op, Sync};
 use wordcraft_engine::proof;
 
@@ -86,7 +86,7 @@ fn apply(change: &Change) {
 }
 
 /// One round of the bookkeeping, the same in the browser and in the tests: takes the answer that
-/// came in, if any, and gives the request to send now. `known` = the page knows whose it is: words
+/// came in, if any, and gives the request to send now. `known` = the page knows its account's id: words
 /// made while nobody was signed in belong to no account and stay on the page.
 pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>, known: bool) -> Option<Op> {
     let mut look = answer.is_some();
@@ -100,8 +100,9 @@ pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>, kn
             let said_before = i.error.take();
             i.error = answer.as_ref().err().map(|e| e.message.clone());
             match (&answer, op) {
-                (Ok(_), op) => {
+                (Ok(list), op) => {
                     i.load = "ok".into();
+                    i.news = op.as_ref().and_then(|op| still_there(op, list)).or(i.news.take());
                     match op {
                         Some(Op::Add(_)) => i.sent_add += 1,
                         Some(Op::Import(l)) => i.sent_add += l.len() as u32,

@@ -136,14 +136,14 @@ fn s632_a_kept_word_taken_away_does_not_come_back_with_the_next_page() {
 fn s632_kept_words_carry_the_account_they_belong_to() {
     let mut storage = std::collections::BTreeMap::<String, Vec<String>>::new();
     let mut ann = read(&["annsword"]);
-    let anns = word_sync::kept_key("ann");
+    let anns = word_sync::kept_key("a1");
     change(&mut ann, &["annsnew", "annsword"], storage.entry(anns.clone()).or_default());
     ann.next_op();
     answer(&mut ann, &err(401), storage.get_mut(&anns).unwrap());
     assert_eq!((&storage[&anns], ann.unsent(), ann.next_op()), (&list(&["annsnew"]), false, None));
     // Each account has a list of its own.
     let mut ben = asked();
-    answer(&mut ben, &Ok(vec![]), storage.entry(word_sync::kept_key("ben")).or_default());
+    answer(&mut ben, &Ok(vec![]), storage.entry(word_sync::kept_key("b2")).or_default());
     assert_eq!((ben.next_op(), ben.words.len()), (None, 0));
     let mut ann = asked();
     answer(&mut ann, &Ok(list(&["annsword"])), storage.get_mut(&anns).unwrap());
@@ -234,4 +234,18 @@ fn s632_words_kept_here_go_up_when_the_list_can_be_read_again() {
     change(&mut s, &["kept"], &mut kept);
     answer(&mut s, &Ok(list(&["kept", "wrld"])), &mut kept);
     assert_eq!((s.words.clone(), s.next_op(), kept), (list(&["kept"]), Some(Op::Remove("wrld".into())), vec![]));
+}
+
+/// The server says yes to a removal and still has the word: it is said, it shows again, and the next word goes up.
+#[test]
+fn s632_a_removal_without_effect_is_said_and_the_next_word_goes_up() {
+    let mut kept = vec![];
+    let mut s = read(&["kept"]);
+    change(&mut s, &[], &mut kept);
+    assert_eq!(s.next_op(), Some(Op::Remove("kept".into())));
+    answer(&mut s, &Ok(list(&["kept"])), &mut kept);
+    assert!(s.news.take().is_some_and(|n| n.contains("was not removed")));
+    assert_eq!((s.next_op(), s.words.clone()), (None, list(&["kept"])));
+    change(&mut s, &["kept", "wrld"], &mut kept);
+    assert_eq!(s.next_op(), Some(Op::Add("wrld".into())));
 }

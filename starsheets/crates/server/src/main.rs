@@ -836,8 +836,9 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     // it can change (listcache::scope_of; no person = every list).
     let me = req.extensions().get::<Me>().and_then(|m| m.0.as_ref()).map(|u| u.username.clone());
     let method = req.method().as_str().to_string();
+    let id = me.as_deref().map(|u| auth::account_id(&app.store, u)).unwrap_or_default();
     let mut out = handle_inner(State(app), req).await;
-    page_person::name(&mut out, me.as_deref());
+    page_person::name(&mut out, me.as_deref().map(|u| (u, id.as_str())));
     if let Some(root) = root {
         photos::lookalike_cache::changed(&root);
     }
