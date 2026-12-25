@@ -165,6 +165,7 @@ impl Characters {
     }
 
     /// For the test hook.
+    #[cfg(target_arch = "wasm32")]
     pub fn probe(&self) -> serde_json::Value {
         let r4 = |r: Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         let tiles: Vec<_> = self.picker.tiles(special_characters()).into_iter().map(|(t, r)| json!({ "text": t, "rect": r4(r) })).collect();

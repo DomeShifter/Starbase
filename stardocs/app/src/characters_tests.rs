@@ -64,6 +64,7 @@ fn letters_typed_right_after_opening_are_the_search() {
     let Win { app, shell, .. } = h.state_mut();
     shell.characters.open(app);
     frame(&mut h, vec![text("tick")]);
+    steps(&mut h, 1);
     assert_eq!((query(&h).as_str(), body_text(&mut h).trim_end()), ("tick", "one"));
     // Through the menu too.
     let mut h = window(1400.0);
@@ -205,12 +206,12 @@ fn in_suggesting_it_is_a_suggestion() {
 #[test]
 fn a_click_back_in_the_text_moves_the_next_one_there() {
     let mut h = window(1400.0);
+    let (start, height) = wordcraft_ui_egui::canvas::caret_screen(&mut h.state_mut().app).unwrap();
     type_text(&mut h, "ab");
     open(&mut h);
     type_text(&mut h, "zz");
     // Clicked at the start of the line, away from the panel.
-    let (caret, height) = wordcraft_ui_egui::canvas::caret_screen(&mut h.state_mut().app).unwrap();
-    let at = caret + vec2(-60.0, height / 2.0);
+    let at = start + vec2(1.0, height / 2.0);
     for pressed in [true, false] {
         frame(&mut h, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
     }
@@ -306,7 +307,7 @@ fn the_recent_ones_are_kept_newest_first() {
 #[test]
 fn a_ready_made_mean_is_offered_only_where_the_text_font_has_its_bar() {
     let mut h = window(1400.0);
-    let family = |h: &H| h.state().app.session.typing_props().font.unwrap();
+    let family = |h: &H| h.state().app.session.typing_props().font.unwrap_or_else(|| starbase_design::DEFAULT_FONT.to_string());
     open(&mut h);
     let has = |h: &H| h.state().shell.characters.picker.listed(special_characters()).contains(&"x̄");
     let covers_both = |f: &str| "x̄".chars().all(|c| wordcraft_fonts::word::resolve(f, false, false).face.get().covers(c));
