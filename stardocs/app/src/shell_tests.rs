@@ -2782,16 +2782,22 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     serve(&mut server);
     assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
     crate::words::remove("qznew");
-    s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(&mut h);
+    s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(&mut h);
 }
 
 /// Card 632: called by the test above (WordCraft's word list is one per process).
-fn s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(h: &mut Harness<'static, Win>) {
+fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut Harness<'static, Win>) {
     use starbase_spell::word_sync::{List, Op};
     const WHY: &str = "Your dictionary can't be read";
     let step = |a| crate::words::step(a, String::new);
     let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: WHY.into(), who: Some("ann".into()), damaged: false }));
-    let mut news = || crate::shell::take_paste_note(&mut h.state_mut().app);
+    let ctx = h.ctx.clone();
+    let news = || {
+        crate::words::tell(&ctx);
+        let said = starbase_design::ui::message_bar::current(&ctx).filter(|m| m.owner == "words").map(|m| m.text);
+        starbase_design::ui::message_bar::clear(&ctx, "words");
+        said
+    };
     // Other tests may add words to the one list meanwhile, so nothing here counts on being alone.
     crate::words::start_again();
     crate::words::ask_read();

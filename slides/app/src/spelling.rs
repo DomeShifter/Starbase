@@ -19,7 +19,7 @@ use std::cell::RefCell;
 
 thread_local! {
     /// The person's own words: the one shared book, as in Sheets, Kanban and Docs.
-    static BOOK: RefCell<Book> = RefCell::new(Book::new(false));
+    static BOOK: RefCell<Book> = RefCell::new(Book::default());
 }
 
 /// Runs `f` on the person's words and gives the checker what changed. DeckCraft's list compares
@@ -117,6 +117,7 @@ pub use web::follow;
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::{BOOK, Book, Browser, Language, WAIT_FOR_ACCOUNT, added, book, give, install_english, spell, to_start};
+    use starbase_design::page_person;
     use std::cell::Cell;
 
     thread_local! {
@@ -129,10 +130,8 @@ mod web {
     }
 
     fn pump() {
-        if let Some(who) = starbase_design::settings_sync::owner() {
-            book(|b| b.opened_by(&who, &Browser));
-        }
-        starbase_spell::web::pump(|f| book(f), || CTX.with_borrow(|c| c.iter().for_each(egui::Context::request_repaint)));
+        let page = starbase_spell::web::Page { current: page_person::current, other: page_person::other };
+        starbase_spell::web::pump(|f| book(f), || CTX.with_borrow(|c| c.iter().for_each(egui::Context::request_repaint)), page);
     }
 
     /// Once a frame (card 142 slice 6b): starts the checker with the account's choice once it

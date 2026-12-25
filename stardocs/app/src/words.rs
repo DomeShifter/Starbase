@@ -83,6 +83,14 @@ pub fn unsent() -> bool {
     DESK.with_borrow(|d| d.book.unsent())
 }
 
+/// Once a frame: a word that didn't reach the account is said on the message bar.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn tell(ctx: &egui::Context) {
+    if let Some(news) = take_news() {
+        starbase_design::ui::message_bar::say(ctx, "words", &news, None);
+    }
+}
+
 /// Whose page this is.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn opened_by(who: &str) {

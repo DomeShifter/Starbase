@@ -331,7 +331,7 @@ impl WebShell {
         }
         self.words_focused = focused;
         let answer = self.words_inbox.borrow_mut().take();
-        if let Some(who) = starbase_design::settings_sync::owner() {
+        if let Some(who) = starbase_design::page_person::current() {
             crate::words::opened_by(&who);
         }
         // What failed is tried again by itself, at once when the connection is back.
@@ -341,10 +341,12 @@ impl WebShell {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
         let doc = &self.app.session.doc;
-        let Some(op) = crate::words::step(answer, || doc.plain_text(wordcraft_doc::StoryRef::Body)) else { return };
+        let op = crate::words::step(answer, || doc.plain_text(wordcraft_doc::StoryRef::Body));
+        crate::words::tell(ctx);
+        let Some(op) = op else { return };
         let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = starbase_spell::web::send(&op).await;
+            let answer = starbase_spell::web::send(&op, starbase_design::page_person::other).await;
             if let Err(e) = &answer {
                 log::warn!("spelling words: {e}");
             }

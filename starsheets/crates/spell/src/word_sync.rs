@@ -7,7 +7,11 @@
 //! browser under the account's name ([`Shelf`]), survive a reload and go up later; an edit or a
 //! removal that failed goes back to what the server has. Undo reverses what the server says was
 //! really done; when its answer was lost, what it would have done. What failed is tried again by
-//! itself, with a growing gap ([`Book::due`]).
+//! itself, with a growing gap ([`Book::due`]); what is refused for good is given up and said.
+//!
+//! With nobody signed in there is no name to keep words under: they are only on the page. The list
+//! of the time before accounts ([`OLD_LIST`]) has no name either: it is never added by itself, a
+//! person picks from it ([`old_words`], [`Book::add_old`], [`forget_old`]).
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -16,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::own_words::{Change, Did, Entry, MAX_WORDS, Take, Words, apply, key};
 use crate::web::WordsError;
 
-/// The list of a browser where nobody is signed in: one word per line, with no name on it.
+/// The list a browser kept before accounts had one: a word per line, with no name on it.
 pub const OLD_LIST: &str = "starsheets_words";
 /// Undo reaches this many changes back.
 const UNDO: usize = 50;
@@ -95,8 +99,6 @@ struct Want {
     stored: bool,
     /// The person was told that it waits.
     said: bool,
-    /// The words of the old list with no name on it.
-    old: bool,
 }
 
 impl Want {
@@ -112,8 +114,10 @@ pub struct Book {
     /// The account's list as the server last gave it; signed out: the words themselves.
     base: Words,
     kept: Kept,
-    /// Nobody was signed in when the page opened: `base` is all there is.
+    /// There is no account: `base` is all there is.
     local: bool,
+    /// That is because nobody was signed in when the page opened: closing it loses the words.
+    nobody: bool,
     queue: VecDeque<Want>,
     out: Option<Op>,
     read: bool,
@@ -133,9 +137,8 @@ pub struct Book {
     version: u64,
     error: Option<String>,
     news: Option<String>,
-    /// This app keeps the words of a signed-out browser in [`OLD_LIST`].
-    keeps_old: bool,
-    moved: bool,
+    /// What was picked from [`OLD_LIST`], by change: it leaves that list when the account has it.
+    picked: Vec<(u64, Vec<String>)>,
 }
 
 /// Longest wait between two tries, in seconds.
@@ -158,11 +161,6 @@ fn set_waiting(shelf: &dyn Shelf, who: &str, words: &Words) -> bool {
 }
 
 impl Book {
-    /// `keeps_old`: this app keeps the words of a signed-out browser, and moves them to the account.
-    pub fn new(keeps_old: bool) -> Book {
-        Book { keeps_old, ..Book::default() }
-    }
-
     /// For a program without an account: the words stay in it.
     pub fn no_account() -> Book {
         Book { local: true, kept: Kept::SignedOut, ..Book::default() }
@@ -196,11 +194,6 @@ impl Book {
         self.error.as_deref()
     }
 
-    /// The old list with no name on it went to the account.
-    pub fn moved(&self) -> bool {
-        self.moved
-    }
-
     /// Something that didn't reach the account, for the person, once.
     pub fn take_news(&mut self) -> Option<String> {
         self.news.take()
@@ -222,7 +215,7 @@ impl Book {
 
     /// Something here is nowhere else: closing the page would lose it.
     pub fn unsent(&self) -> bool {
-        self.queue.iter().any(|w| !w.stored && !w.old)
+        self.queue.iter().any(|w| !w.stored) || (self.nobody && !self.base.is_empty())
     }
 
     /// Call often: seconds until what failed is tried again; 0 = now, ask [`next`](Self::next).
@@ -256,7 +249,7 @@ impl Book {
         }
         self.who = Some(who.to_string());
         for i in 0..self.queue.len() {
-            if self.queue[i].waits() && !self.queue[i].old {
+            if self.queue[i].waits() {
                 let entries = self.queue[i].change.add.clone();
                 self.queue[i].stored = self.put(&entries, shelf);
             }
@@ -293,10 +286,6 @@ impl Book {
             tried |= w.tried && w.change.add.len() != n;
         }
         self.unput([k.clone()], shelf);
-        if !self.local {
-            // Nor does it come back from the list of the time before signing in.
-            self.set_old(std::slice::from_ref(&there.text), &[], shelf);
-        }
         self.refresh();
         if !self.shown.contains_key(&k) && !tried {
             self.ids += 1;
@@ -324,6 +313,10 @@ impl Book {
 
     /// Reverses what change `id` really did. `false`: it did nothing (or is too long ago).
     pub fn undo(&mut self, id: u64, shelf: &dyn Shelf) -> bool {
+        if let Some(at) = self.picked.iter().position(|(i, _)| *i == id) {
+            // Back where they were picked from.
+            set_old(shelf, &[], &self.picked.remove(at).1);
+        }
         if let Some(at) = self.queue.iter().position(|w| w.id == id && !w.undone) {
             if at == 0 && matches!(self.out, Some(Op::Change { .. })) {
                 // Nobody knows yet what it did. Words it takes out wait here, should the page close.
@@ -354,10 +347,8 @@ impl Book {
         self.ids += 1;
         let id = self.ids;
         if self.local {
-            let before = texts(&self.base);
             let did = apply(&mut self.base, &change, None);
             self.keep_did(id, did);
-            self.set_old(&before, &texts(&self.base), shelf);
         } else {
             let mut w = Want { id, change, ..Want::default() };
             w.stored = w.waits() && self.put(&w.change.add, shelf);
@@ -372,7 +363,7 @@ impl Book {
 
     /// The next request to send, if any.
     pub fn next(&mut self, shelf: &dyn Shelf) -> Option<Op> {
-        if self.out.is_some() {
+        if self.out.is_some() || self.local {
             return None;
         }
         if let Some(who) = self.who.clone().filter(|_| std::mem::take(&mut self.start)) {
@@ -413,17 +404,18 @@ impl Book {
         match &answer {
             Ok(_) => (self.fails, self.read_failed) = (0, false),
             // Signed out is no failure, and trying again doesn't help.
-            Err(e) if e.signed_out() => self.fails = 0,
+            Err(e) if e.signed_out() || e.other_person() => self.fails = 0,
             Err(_) => (self.fails, self.read_failed) = (self.fails + 1, !matches!(op, Op::Change { .. })),
         }
         let whose = match &answer {
             Ok(l) => l.who.clone(),
             Err(e) => e.who.clone(),
         };
-        if let Some(whose) = whose {
-            self.opened_by(&whose, shelf);
-            if self.who.as_ref() != Some(&whose) {
-                let why = answer.err().filter(|e| e.status == 409).map(|e| e.message);
+        let other = matches!(&answer, Err(e) if e.other_person());
+        if whose.is_some() || other {
+            whose.iter().filter(|_| !other).for_each(|w| self.opened_by(w, shelf));
+            if other || self.who != whose {
+                let why = answer.err().filter(|e| e.status == 409 || other).map(|e| e.message);
                 let why = why.unwrap_or_else(|| "Someone else is signed in now, so your dictionary was not changed.".into());
                 (self.kept, self.fails) = (Kept::SomeoneElse, 0);
                 self.stop(&why, false, shelf);
@@ -442,26 +434,19 @@ impl Book {
     }
 
     fn have_read(&mut self, list: List, shelf: &dyn Shelf) {
-        // One time: the words of this browser while nobody was signed in go to the account.
-        let old: Vec<Entry> = if self.local { std::mem::take(&mut self.base).into_values().collect() } else { self.old_list(shelf) };
-        (self.base, self.kept, self.local, self.rest, self.error) = (list.words, Kept::Server, false, false, None);
-        let queued: Vec<String> = self.queue.iter().flat_map(|w| w.change.add.iter().map(Entry::key)).collect();
-        let new = |e: &Entry, base: &Words| !base.contains_key(&e.key()) && !queued.contains(&e.key());
-        if old.iter().all(|e| self.base.contains_key(&e.key())) {
-            if !old.is_empty() {
-                self.old_moved(shelf);
-            }
-        } else {
-            let add: Vec<Entry> = old.into_iter().filter(|e| new(e, &self.base)).collect();
-            if !add.is_empty() {
-                self.queue.push_back(Want { change: Change { remove: vec![], add }, old: true, ..Want::default() });
-            }
-        }
-        // Words that waited here since an earlier page.
-        let mut wait = waiting(shelf, self.who.as_deref().unwrap_or_default());
-        let there: Vec<String> = wait.keys().filter(|k| self.base.contains_key(*k)).cloned().collect();
-        wait.retain(|_, e| new(e, &self.base));
+        (self.base, self.kept, self.rest, self.error) = (list.words, Kept::Server, false, None);
+        let who = self.who.as_deref().unwrap_or_default();
+        let there: Vec<String> = waiting(shelf, who).into_keys().filter(|k| self.base.contains_key(k)).collect();
         self.unput(there, shelf);
+        self.take_waiting(shelf);
+        self.let_go(shelf);
+    }
+
+    /// Words that waited here since an earlier page join the queue.
+    fn take_waiting(&mut self, shelf: &dyn Shelf) {
+        let mut wait = waiting(shelf, self.who.as_deref().unwrap_or_default());
+        let queued: Vec<String> = self.queue.iter().flat_map(|w| w.change.add.iter().map(Entry::key)).collect();
+        wait.retain(|k, _| !self.base.contains_key(k) && !queued.contains(k));
         if !wait.is_empty() {
             let change = Change { remove: vec![], add: wait.into_values().collect() };
             self.queue.push_back(Want { change, tried: true, stored: true, said: true, ..Want::default() });
@@ -470,21 +455,14 @@ impl Book {
 
     fn not_read(&mut self, e: &WordsError, shelf: &dyn Shelf) {
         if e.signed_out() && self.who.is_none() {
-            if !self.local {
-                self.base = self.old_list(shelf).into_iter().map(|e| (e.key(), e)).collect();
-            }
-            (self.local, self.kept) = (true, Kept::SignedOut);
-            let before = texts(&self.base);
+            (self.local, self.nobody, self.kept) = (true, true, Kept::SignedOut);
             for w in std::mem::take(&mut self.queue) {
                 apply(&mut self.base, &w.change, None);
             }
-            self.set_old(&before, &texts(&self.base), shelf);
             return;
         }
-        if self.kept != Kept::Server && self.base.is_empty() {
-            // Something to check with meanwhile; it goes up once the account's list is there.
-            self.base = self.old_list(shelf).into_iter().map(|e| (e.key(), e)).collect();
-        }
+        // Something to check with meanwhile.
+        self.take_waiting(shelf);
         self.kept = match self.kept {
             _ if e.signed_out() => Kept::SignedOut,
             Kept::Server => Kept::Server,
@@ -499,9 +477,8 @@ impl Book {
         let Some(w) = self.queue.pop_front() else { return };
         (self.base, self.error) = (list.words, None);
         self.unput(w.change.add.iter().map(Entry::key), shelf);
-        if w.old && list.did.left_out == 0 {
-            self.old_moved(shelf);
-        } else if list.did.left_out > 0 && !w.old {
+        self.let_go(shelf);
+        if list.did.left_out > 0 {
             self.full(list.did.left_out);
         }
         if !w.undone {
@@ -518,7 +495,7 @@ impl Book {
             self.error = Some(e.message.clone());
             return self.stop(&e.said(), true, shelf);
         }
-        let refused = e.status == 400;
+        let refused = e.refused();
         if self.queue.front().is_some_and(Want::waits) && !refused {
             self.queue[0].tried = true;
             (self.rest, self.error) = (true, Some(e.message.clone()));
@@ -546,8 +523,9 @@ impl Book {
             self.unput(w.change.remove.iter().map(Take::key), shelf);
         }
         if !w.undone {
-            self.news = Some(match (w.change.add.pop(), w.change.remove.is_empty()) {
-                (Some(word), true) => format!("\u{201c}{}\u{201d} was not added to your dictionary. {}", word.text, e.message),
+            self.news = Some(match (w.change.add.pop(), w.change.remove.pop()) {
+                (Some(word), None) => format!("\u{201c}{}\u{201d} was not added to your dictionary. {}", word.text, e.message),
+                (None, Some(Take::Word(word))) if refused => format!("\u{201c}{word}\u{201d} was not removed from your dictionary. {}", e.message),
                 _ => e.said(),
             });
         }
@@ -625,31 +603,20 @@ impl Book {
         }
     }
 
-    fn old_list(&self, shelf: &dyn Shelf) -> Vec<Entry> {
-        self.old_lines(shelf).iter().map(|l| Entry::new(l)).filter(|e| e.check().is_ok()).collect()
+    /// Adds words picked from [`OLD_LIST`]. Each stays in that list until the account has it.
+    pub fn add_old(&mut self, words: &[String], shelf: &dyn Shelf) -> Option<u64> {
+        let entries: Vec<Entry> = words.iter().map(|w| Entry::new(w)).collect();
+        let id = self.add(&entries, shelf);
+        self.picked.push((id.unwrap_or_default(), words.to_vec()));
+        self.let_go(shelf);
+        id
     }
 
-    fn old_lines(&self, shelf: &dyn Shelf) -> Vec<String> {
-        let text = if self.keeps_old { shelf.get(OLD_LIST).unwrap_or_default() } else { String::new() };
-        text.lines().map(str::to_string).collect()
-    }
-
-    /// Changes that list as this page changed `before` into `now` ([`keep_here`]).
-    fn set_old(&self, before: &[String], now: &[String], shelf: &dyn Shelf) {
-        let there = self.old_lines(shelf);
-        let new = keep_here(&there, before, now);
-        if self.keeps_old && new != there {
-            shelf.set(OLD_LIST, (!new.is_empty()).then(|| new.join("\n")).as_deref());
-        }
-    }
-
-    /// Lets go of what the account has now. Another tab may have kept a word there since: that one
-    /// goes up next.
-    fn old_moved(&mut self, shelf: &dyn Shelf) {
-        if self.keeps_old {
-            self.set_old(&texts(&self.base), &[], shelf);
-            self.moved = true;
-            self.read |= self.old_list(shelf).iter().any(|e| !self.base.contains_key(&e.key()));
+    /// Picked words that the account has now leave the old list.
+    fn let_go(&self, shelf: &dyn Shelf) {
+        if self.kept == Kept::Server {
+            let there: Vec<String> = self.picked.iter().flat_map(|(_, l)| l).filter(|w| self.base.contains_key(&key(w))).cloned().collect();
+            set_old(shelf, &there, &[]);
         }
     }
 
@@ -665,19 +632,25 @@ impl Book {
     }
 }
 
-fn texts(words: &Words) -> Vec<String> {
-    words.values().map(|e| e.text.clone()).collect()
+/// The words of [`OLD_LIST`], to pick from.
+pub fn old_words(shelf: &dyn Shelf) -> Vec<String> {
+    shelf.get(OLD_LIST).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 
-/// The words a browser without the account's list keeps in its own storage: `there` = what the
-/// storage holds now (another tab may have written it), changed as this page changed `before` into `now`.
-pub fn keep_here(there: &[String], before: &[String], now: &[String]) -> Vec<String> {
+/// Takes `words` out of [`OLD_LIST`] for good.
+pub fn forget_old(words: &[String], shelf: &dyn Shelf) {
+    set_old(shelf, words, &[]);
+}
+
+fn set_old(shelf: &dyn Shelf, take: &[String], put: &[String]) {
+    let there = old_words(shelf);
     let keys = |l: &[String]| l.iter().map(|w| key(w)).collect::<BTreeSet<_>>();
-    let (before, after) = (keys(before), keys(now));
-    let mut all: Vec<String> = there.iter().filter(|w| !before.contains(&key(w)) && !after.contains(&key(w))).chain(now).cloned().collect();
-    all.sort_by_key(|w| key(w));
-    all.dedup();
-    all
+    let (take, have) = (keys(take), keys(&there));
+    let mut new: Vec<String> = there.iter().filter(|w| !take.contains(&key(w))).cloned().collect();
+    new.extend(put.iter().filter(|w| !have.contains(&key(w))).cloned());
+    if new != there {
+        shelf.set(OLD_LIST, (!new.is_empty()).then(|| new.join("\n")).as_deref());
+    }
 }
 
 /// Request body of a change.

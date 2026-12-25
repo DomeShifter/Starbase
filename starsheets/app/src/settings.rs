@@ -478,6 +478,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     use starbase_spell::word_sync::{Book, Kept};
     spelling::request_words();
     let (p, words, kept) = spelling::with(|s| (s.prefs, s.book.texts(), s.book.kept()));
+    let named = spelling::with(|s| s.book.who().is_some());
     let (unsent, no_dictionary) = spelling::with(|s| (s.book.error().map(str::to_string), s.error.clone()));
     let damaged = spelling::with(|s| s.book.damaged());
     let parts = SpellingParts {
@@ -491,8 +492,9 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     let kept = match kept {
         Kept::Unasked | Kept::Loading => WordsKept::Loading,
         Kept::Server => WordsKept::Account,
-        Kept::SignedOut => WordsKept::ThisBrowser,
-        // Words that wait here, and those of the browser's own list, can be seen and added to.
+        Kept::SignedOut if named => WordsKept::ThisBrowser,
+        Kept::SignedOut => WordsKept::ThisVisit,
+        // Words that wait here can be seen and added to.
         Kept::Unread if !words.is_empty() => WordsKept::BrowserMeanwhile,
         Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
     };

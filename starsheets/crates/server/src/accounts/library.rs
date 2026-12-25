@@ -368,11 +368,11 @@ fn words_call(store: &store::Store, user: &str, m: &str, rest: &str, body: &Valu
         let (list, more) = own_words::to_parts(&w);
         json!({ "words": list, "more": more })
     };
-    // The page says who it was opened for: another account may be signed in by now.
+    // The page says who it was opened for: another account may be signed in by now. (Its header is
+    // looked at before this, in page_person.rs.)
     let mine = || match body["for"].as_str() {
-        Some(who) if who == user => Ok(()),
-        Some(_) => Err((409, "Someone else is signed in now, so your dictionary was not changed.".to_string())),
-        None => Err((400, "Say whose words these are (\"for\").".to_string())),
+        Some(who) if who != user => Err((409, "Someone else is signed in now, so your dictionary was not changed.".to_string())),
+        _ => Ok(()),
     };
     match (rest, m) {
         ("", "GET") => words::list(store, user).map(parts),
@@ -402,6 +402,8 @@ fn words_call(store: &store::Store, user: &str, m: &str, rest: &str, body: &Valu
                 v
             })
         }
+        // Pages of card 632, and those from before it.
+        ("remove", "POST") => words::remove(store, user, body["word"].as_str().unwrap_or_default()).map(parts),
         (w, "DELETE") if !w.is_empty() => words::remove(store, user, w).map(parts),
         _ => Err((405, "method not allowed".to_string())),
     }

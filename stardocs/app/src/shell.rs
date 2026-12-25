@@ -1244,10 +1244,6 @@ pub fn take_paste_note(app: &mut WordApp) -> Option<String> {
     if let Some(note) = crate::pasting::take_note() {
         return Some(note);
     }
-    // A word that couldn't be put in the person's dictionary: said here too.
-    if let Some(news) = crate::words::take_news() {
-        return Some(news);
-    }
     match &app.status_msg {
         Some((m, _)) if m == wordcraft_ui_egui::CUT_COLUMNS_NOTE => app.status_msg.take().map(|(m, _)| m),
         _ => None,

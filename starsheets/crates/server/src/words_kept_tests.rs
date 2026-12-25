@@ -47,6 +47,7 @@ impl Desk {
             ("POST", "/api/words/import", json!({ "words": ["newword", "other"] })),
             ("POST", "/api/words/change", json!({ "for": "boss", "remove": ["kept"], "add": [{ "as": "Keep" }] })),
             ("DELETE", "/api/words/kept", Value::Null),
+            ("POST", "/api/words/remove", json!({ "word": "kept" })),
         ] {
             let got = self.ask(method, uri, &body).await;
             assert_eq!((got.status, got.json["error"].as_str()), (503, Some(why)), "{case}: {method} {uri}: {:?}", got.json);
@@ -159,7 +160,6 @@ async fn s634_a_change_for_somebody_else_or_a_strange_one_changes_nothing() {
     let before = std::fs::read(d.file()).unwrap();
     let cases = [
         (409, json!({ "for": "ann", "remove": ["kept"] })),
-        (400, json!({ "remove": ["kept"] })),
         (400, json!({ "for": "boss", "remove": "kept" })),
         (400, json!({ "for": "boss", "remove": ["kept"], "add": [{ "as": "x".repeat(65) }] })),
         (400, json!({ "for": "boss", "remove": ["kept"], "add": [{ "added": "2026-12-25" }] })),
@@ -280,4 +280,21 @@ async fn s634_forgetting_a_dictionary_takes_the_file() {
     words::forget(&d.app.store, "boss").unwrap();
     assert!(!d.file().exists());
     assert_eq!(words::forget(&d.app.store, "boss").map_err(|e| e.kind()), Ok(()), "nothing there is fine");
+}
+
+/// Every word can be taken out again, also one that is a name in the address (`import`), by the pages of
+/// today and by one that was opened before.
+#[tokio::test]
+async fn s632_a_word_that_is_part_of_an_address_can_be_removed() {
+    let d = Desk::new().await;
+    for word in ["import", "remove", "..", "and/or", "o'neil?"] {
+        assert_eq!(d.add(word).await.json["words"], json!([word]));
+        let got = d.ask("POST", "/api/words/remove", &json!({ "word": word })).await;
+        assert_eq!((got.status, &got.json["words"]), (200, &json!([])), "{word}");
+    }
+    for word in ["import", "remove"] {
+        d.add(word).await;
+        let got = d.ask("DELETE", &format!("/api/words/{word}"), &Value::Null).await;
+        assert_eq!((got.status, &got.json["words"]), (200, &json!([])), "an older page: {word}");
+    }
 }

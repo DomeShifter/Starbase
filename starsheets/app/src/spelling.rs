@@ -54,7 +54,7 @@ impl State {
             prefs: SpellPrefs::load(),
             speller: None,
             dict_asked: None,
-            book: if cfg!(target_arch = "wasm32") { Book::new(true) } else { Book::no_account() },
+            book: if cfg!(target_arch = "wasm32") { Book::default() } else { Book::no_account() },
             seen: 0,
             error: None,
             ctx: None,
@@ -246,7 +246,6 @@ pub fn test_state(editing: Option<&str>) -> serde_json::Value {
             "source": format!("{:?}", s.book.kept()),
             "words": s.book.texts(),
             "error": s.book.error().or(s.error.as_deref()),
-            "migrated": s.book.moved(),
             "marked": marked,
         })
     })
@@ -310,6 +309,7 @@ pub fn word_at(text: &str, at: usize) -> Option<(usize, usize)> {
 #[cfg(target_arch = "wasm32")]
 mod net {
     use super::*;
+    use starbase_design::page_person;
     use starbase_spell::web;
 
     pub fn load_dictionary() {
@@ -339,15 +339,12 @@ mod net {
     }
 
     pub fn pump() {
-        if let Some(who) = starbase_design::settings_sync::owner() {
-            here(|b| b.opened_by(&who, &Browser));
-        }
         let draw = || {
             if let Some(ctx) = with(|s| s.ctx.clone()) {
                 ctx.request_repaint();
             }
         };
-        web::pump(|f| here(f), draw);
+        web::pump(|f| here(f), draw, web::Page { current: page_person::current, other: page_person::other });
     }
 }
 

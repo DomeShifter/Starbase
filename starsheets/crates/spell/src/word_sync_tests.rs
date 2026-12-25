@@ -67,7 +67,7 @@ impl World {
         b.answered(a, &self.mem);
     }
     fn page(&mut self) -> Book {
-        let mut b = Book::new(true);
+        let mut b = Book::default();
         b.ask_read();
         assert_eq!(b.kept(), Kept::Loading);
         self.run(&mut b);
@@ -266,7 +266,7 @@ fn s634_a_word_added_and_removed_at_once() {
 #[test]
 fn s634_a_list_that_cannot_be_read_is_not_an_empty_one() {
     let mut w = World::new(&["kept"]);
-    let mut b = Book::new(false);
+    let mut b = Book::default();
     b.ask_read();
     w.fail(&mut b, 503, false);
     assert_eq!((b.kept(), b.error()), (Kept::Unread, Some("no 503")));
@@ -281,32 +281,6 @@ fn s634_a_list_that_cannot_be_read_is_not_an_empty_one() {
     b.add(&one("bad"), &w.mem);
     w.fail(&mut b, 400, false);
     assert!(b.take_news().is_some() && !b.words().contains_key("bad") && w.waits("ann") == 0);
-}
-
-#[test]
-fn s634_signed_out_the_words_stay_in_this_browser_and_go_up_once() {
-    let mut w = World::new(&["kept"]);
-    w.mem.set(OLD_LIST, Some("kept\nOld"));
-    let mut b = Book::new(true);
-    b.ask_read();
-    w.fail(&mut b, 401, false);
-    b.add(&one("New"), &w.mem);
-    assert_eq!((b.kept(), b.next(&w.mem), w.mem.get(OLD_LIST).unwrap()), (Kept::SignedOut, None, "kept\nNew\nOld".into()));
-    // Signed in: not let go before all of it is there.
-    let mut b = Book::new(true);
-    b.ask_read();
-    let op = b.next(&w.mem).unwrap();
-    let a = w.answer(&op);
-    b.answered(a, &w.mem);
-    w.fail(&mut b, 503, false);
-    assert!(w.mem.get(OLD_LIST).is_some() && !b.moved());
-    let b = w.page();
-    assert_eq!((w.texts(), w.mem.get(OLD_LIST), b.moved()), (vec!["kept", "New", "Old"], None, true));
-    // Signed out later: the word waits under the account's name, not in the nameless list.
-    let mut b = w.page();
-    b.add(&one("Late"), &w.mem);
-    w.fail(&mut b, 401, false);
-    assert_eq!((b.kept(), w.waits("ann"), w.mem.get(OLD_LIST)), (Kept::SignedOut, 1, None));
 }
 
 /// Card 632's review, in the book: the change reached the server or not, its answer was lost, and the
@@ -372,7 +346,7 @@ fn s632_what_failed_is_tried_again_by_itself() {
     // A read that failed is asked again too; signed out is no failure.
     for (status, again) in [(503, true), (401, false)] {
         for first in [true, false] {
-            let mut b = if first { Book::new(true) } else { w.page() };
+            let mut b = if first { Book::default() } else { w.page() };
             b.ask_read();
             w.fail(&mut b, status, false);
             b.due(0.0, false);
@@ -416,71 +390,11 @@ fn s632_a_word_left_out_is_asked_about_alone() {
     assert_eq!(b.take_news().as_deref(), Some("\u{201c}Bad\u{201d} was not added to your dictionary. no 400"));
 }
 
-#[test]
-fn s632_this_browsers_list_is_added_to_not_written_over() {
-    let l = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(keep_here(&l(&["old", "other"]), &[], &l(&["wrld"])), l(&["old", "other", "wrld"]), "during the first read");
-    assert_eq!(keep_here(&l(&["old", "other"]), &l(&["old"]), &[]), l(&["other"]), "removed here; another tab's word stays");
-    assert_eq!(keep_here(&l(&["wrld"]), &[], &l(&["Wrld"])), l(&["Wrld"]), "one word once");
-    // Signed out, two tabs.
-    let mut w = World::new(&["kept"]);
-    let open = |w: &mut World| {
-        let mut b = Book::new(true);
-        b.ask_read();
-        w.fail(&mut b, 401, false);
-        b
-    };
-    let (mut a, mut b) = (open(&mut w), open(&mut w));
-    a.add(&one("Mine"), &w.mem);
-    b.add(&one("Yours"), &w.mem);
-    assert_eq!(w.mem.get(OLD_LIST).as_deref(), Some("Mine\nYours"));
-    // Signed in: another tab adds one while the list is on its way to the account.
-    let mut p = Book::new(true);
-    p.ask_read();
-    let read = p.next(&w.mem).unwrap();
-    let ans = w.answer(&read);
-    p.answered(ans, &w.mem);
-    let up = p.next(&w.mem).unwrap();
-    b.add(&one("Late"), &w.mem);
-    let ans = w.answer(&up);
-    p.answered(ans, &w.mem);
-    assert_eq!(w.mem.get(OLD_LIST).as_deref(), Some("Late"), "nowhere else yet");
-    w.run(&mut p);
-    assert_eq!((w.texts(), w.mem.get(OLD_LIST)), (vec!["kept", "Late", "Mine", "Yours"], None));
-}
-
-/// Removed here while the old list is still on its way: it does not come back from there.
-#[test]
-fn s632_a_word_of_the_old_list_removed_here_stays_away() {
-    for sent in [true, false] {
-        let mut w = World::new(&["kept"]);
-        w.mem.set(OLD_LIST, Some("gone\nold"));
-        let mut b = Book::new(true);
-        b.ask_read();
-        let op = b.next(&w.mem).unwrap();
-        let mut a = w.answer(&op);
-        if sent {
-            b.answered(a, &w.mem);
-            let op = b.next(&w.mem).unwrap();
-            a = w.answer(&op);
-        } else {
-            b.answered(a, &w.mem);
-            a = w.no(503);
-            b.next(&w.mem).unwrap();
-        }
-        b.remove("gone", &w.mem).unwrap();
-        b.answered(a, &w.mem);
-        b.ask_read();
-        w.run(&mut b);
-        assert_eq!((w.texts(), b.texts(), w.mem.get(OLD_LIST)), (vec!["kept", "old"], vec!["kept".to_string(), "old".into()], None), "{sent}");
-    }
-}
-
 /// A damaged file: nothing is sent until the person asks for a new dictionary; what waits goes in it.
 #[test]
 fn s634_a_new_dictionary_only_when_asked_for() {
     let mut w = World::new(&["lost"]);
-    let mut b = Book::new(false);
+    let mut b = Book::default();
     let damaged = || Err(WordsError { status: 503, message: "damaged".into(), who: Some("ann".into()), damaged: true });
     b.start_new();
     assert_eq!(b.next(&w.mem), None, "nothing is known to be damaged");
@@ -503,4 +417,126 @@ fn s634_a_new_dictionary_only_when_asked_for() {
     b.start_new();
     w.run(&mut b);
     assert_eq!((w.texts(), b.kept(), b.damaged(), w.waits("ann")), (vec!["Wrld"], Kept::Server, false, 0));
+}
+
+/// Nobody signed in: there is no account to keep words for, so they are only on this page and are never
+/// sent, also not when somebody signs in later. Closing the page asks first.
+#[test]
+fn s634_with_nobody_signed_in_words_stay_on_the_page() {
+    let mut w = World::new(&["kept"]);
+    for before in [true, false] {
+        let mut b = Book::default();
+        b.ask_read();
+        if before {
+            b.add(&one("New"), &w.mem);
+        }
+        w.fail(&mut b, 401, false);
+        assert_eq!(b.unsent(), before, "nothing to lose yet");
+        if !before {
+            b.add(&one("New"), &w.mem);
+        }
+        assert_eq!((b.kept(), b.texts(), b.unsent()), (Kept::SignedOut, vec!["New".to_string()], true));
+        b.ask_read();
+        b.opened_by("ann", &w.mem);
+        assert_eq!((b.next(&w.mem), b.due(900.0, true), w.mem.0.borrow().len()), (None, None, 0));
+        b.remove("new", &w.mem);
+        assert!(!b.unsent());
+    }
+    // A program without accounts has no such question.
+    let mut b = Book::no_account();
+    b.add(&one("New"), &w.mem);
+    assert!(!b.unsent());
+    // The sign-in ends while the page's account is known: the word waits for that account.
+    let mut b = w.page();
+    b.add(&one("Late"), &w.mem);
+    w.fail(&mut b, 401, false);
+    assert_eq!((b.kept(), w.waits("ann"), w.waits("bob"), b.unsent()), (Kept::SignedOut, 1, 0, false));
+    assert_eq!(w.page().texts(), ["kept", "Late"]);
+}
+
+/// The server answers that the page is somebody else's: said, the words wait for the page's own person.
+#[test]
+fn s634_an_answer_about_another_account_changes_nothing_here() {
+    let mut w = World::new(&["kept"]);
+    let other = || Err(WordsError { status: crate::web::OTHER_PERSON, message: "Not yours".into(), who: None, damaged: false });
+    let mut b = w.page();
+    b.add(&one("Mine"), &w.mem);
+    b.next(&w.mem).unwrap();
+    b.answered(other(), &w.mem);
+    assert!(b.take_news().is_some_and(|n| n.contains("Not yours")));
+    assert_eq!((b.kept(), b.error(), b.next(&w.mem), b.due(900.0, true)), (Kept::SomeoneElse, Some("Not yours"), None, None));
+    assert_eq!((b.texts(), b.who(), w.waits("ann"), b.unsent()), (vec!["kept".to_string(), "Mine".into()], Some("ann"), 1, false));
+    // The earlier sign-in is back.
+    b.ask_read();
+    w.run(&mut b);
+    assert_eq!((w.texts(), w.waits("ann")), (vec!["kept", "Mine"], 0));
+    // A page that doesn't know yet whose it is learns nothing from such an answer.
+    let mut b = Book::default();
+    b.ask_read();
+    b.next(&w.mem).unwrap();
+    b.answered(other(), &w.mem);
+    assert_eq!((b.kept(), b.who(), b.words().len()), (Kept::SomeoneElse, None, 0));
+}
+
+/// Refused for good: given up and said once, and what waits behind it still goes.
+#[test]
+fn s634_a_change_refused_for_good_never_blocks_the_others() {
+    for status in [400, 403, 404, 405, 413] {
+        let mut w = World::new(&["import", "kept"]);
+        let mut b = w.page();
+        b.remove("import", &w.mem);
+        b.add(&one("Next"), &w.mem);
+        w.fail(&mut b, status, false);
+        assert!(b.take_news().is_some_and(|n| n.starts_with("\u{201c}import\u{201d} was not removed")), "{status}");
+        w.run(&mut b);
+        assert_eq!((w.texts(), b.take_news(), b.texts().len()), (vec!["import", "kept", "Next"], None, 3), "{status}");
+        b.add(&one("Bad"), &w.mem);
+        w.fail(&mut b, status, false);
+        assert!(b.take_news().is_some() && b.next(&w.mem).is_none() && w.waits("ann") == 0, "{status}");
+    }
+    // These pass: the word waits.
+    for status in [408, 425, 429] {
+        let mut w = World::new(&[]);
+        let mut b = w.page();
+        b.add(&one("Later"), &w.mem);
+        w.fail(&mut b, status, false);
+        assert_eq!(w.waits("ann"), 1, "{status}");
+        b.due(0.0, false);
+        b.due(9.0, false);
+        w.run(&mut b);
+        assert_eq!(w.texts(), ["Later"], "{status}");
+    }
+}
+
+/// The list without a name on it: never added by itself; a person picks from it, and a picked word
+/// leaves it only when the account has it.
+#[test]
+fn s634_the_old_list_is_only_picked_from() {
+    let mut w = World::new(&["kept"]);
+    let picked = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    w.mem.set(OLD_LIST, Some("alpha\nBeta\ngamma\nkept"));
+    let mut b = w.page();
+    b.ask_read();
+    w.run(&mut b);
+    assert_eq!((w.texts(), b.texts().len()), (vec!["kept"], 1), "not by itself");
+    assert_eq!(old_words(&w.mem), ["alpha", "Beta", "gamma", "kept"]);
+    b.add_old(&picked(&["alpha", "Beta", "kept"]), &w.mem);
+    assert_eq!(old_words(&w.mem), ["alpha", "Beta", "gamma"], "what is there already needs no sending");
+    w.fail(&mut b, 503, false);
+    assert_eq!(old_words(&w.mem), ["alpha", "Beta", "gamma"], "not on the account yet");
+    b.ask_read();
+    w.run(&mut b);
+    assert_eq!((w.texts(), old_words(&w.mem)), (vec!["alpha", "Beta", "kept"], picked(&["gamma"])));
+    forget_old(&picked(&["GAMMA"]), &w.mem);
+    assert_eq!(w.mem.get(OLD_LIST), None);
+    // Undo puts a picked word back where it was.
+    let mut w = World::new(&[]);
+    w.mem.set(OLD_LIST, Some("alpha"));
+    let mut b = w.page();
+    let id = b.add_old(&picked(&["alpha"]), &w.mem).unwrap();
+    w.run(&mut b);
+    assert_eq!((w.texts(), w.mem.get(OLD_LIST)), (vec!["alpha"], None));
+    assert!(b.undo(id, &w.mem));
+    w.run(&mut b);
+    assert_eq!((w.texts().len(), old_words(&w.mem)), (0, picked(&["alpha"])));
 }

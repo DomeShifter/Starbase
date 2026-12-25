@@ -15,6 +15,9 @@ pub const DICT_BASE: &str = "/spell";
 /// The account's words API.
 pub const WORDS_API: &str = "/api/words";
 
+/// The status of an answer about somebody else than the page's person (`starbase_design::page_person::STATUS`).
+pub const OTHER_PERSON: u16 = 422;
+
 /// Why a words call failed. `status` 0 = the server couldn't be reached; 401 = not signed in
 /// (the caller keeps its words in memory/localStorage instead).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +33,17 @@ pub struct WordsError {
 impl WordsError {
     pub fn signed_out(&self) -> bool {
         self.status == 401
+    }
+
+    /// Another account is signed in on this browser than the one the page was loaded for.
+    pub fn other_person(&self) -> bool {
+        self.status == OTHER_PERSON
+    }
+
+    /// No for good: the same request would be refused again. Not signed out, too slow, too early or too
+    /// often: those pass.
+    pub fn refused(&self) -> bool {
+        (400..500).contains(&self.status) && !matches!(self.status, 401 | 408 | 425 | 429) && !self.other_person()
     }
 
     /// What the person is told when a change of their words failed.
@@ -83,6 +97,10 @@ mod net {
     use wasm_bindgen::JsCast;
 
     async fn request(method: &str, url: &str, body: Option<String>) -> Result<(u16, String), String> {
+        ask(method, url, body).await.map(|(status, text, _)| (status, text))
+    }
+
+    async fn ask(method: &str, url: &str, body: Option<String>) -> Result<(u16, String, web_sys::Headers), String> {
         let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let init = web_sys::RequestInit::new();
         init.set_method(method);
@@ -100,18 +118,23 @@ mod net {
             .dyn_into()
             .map_err(js)?;
         let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(js)?).await.map_err(js)?;
-        Ok((resp.status(), text.as_string().unwrap_or_default()))
+        Ok((resp.status(), text.as_string().unwrap_or_default(), resp.headers()))
     }
 
-    /// Sends one request of the [`Book`].
-    pub async fn send(op: &Op) -> Answer {
+    /// Sends one request of the [`Book`]. `other` = `starbase_design::page_person::other`: what is said when
+    /// the answer is about somebody else than the page's person; nothing of it is used then.
+    pub async fn send(op: &Op, other: fn(&web_sys::Headers) -> Option<String>) -> Answer {
         let (method, url, body) = match op {
             Op::Read => ("GET", WORDS_API.to_string(), None),
             Op::Change { who, change } => ("POST", format!("{WORDS_API}/change"), Some(change_body(who, change))),
             Op::New { who } => ("POST", format!("{WORDS_API}/new"), Some(serde_json::json!({ "for": who }).to_string())),
         };
-        let (status, text) = request(method, &url, body).await.map_err(|message| WordsError { status: 0, message, who: None, damaged: false })?;
-        parse_answer(status, &text)
+        let failed = |status, message| WordsError { status, message, who: None, damaged: false };
+        let (status, text, headers) = ask(method, &url, body).await.map_err(|message| failed(0, message))?;
+        match other(&headers).filter(|_| status != OTHER_PERSON) {
+            Some(message) => Err(failed(OTHER_PERSON, message)),
+            None => parse_answer(status, &text),
+        }
     }
 
     /// This browser's `localStorage`.
@@ -134,21 +157,40 @@ mod net {
     /// Runs a function on the app's one book.
     pub type WithBook = fn(&mut dyn FnMut(&mut Book));
 
+    /// Whose page this is (`starbase_design::page_person`: `current` and `other`).
+    #[derive(Clone, Copy)]
+    pub struct Page {
+        pub current: fn() -> Option<String>,
+        pub other: fn(&web_sys::Headers) -> Option<String>,
+    }
+
+    impl Page {
+        fn tell(self, b: &mut Book) {
+            if let Some(who) = (self.current)() {
+                b.opened_by(&who, &Browser);
+            }
+        }
+    }
+
     /// Sends what is waiting, one request at a time: an answer starts the next one. `with` runs a
     /// function on the app's book; `answered` is called after each answer (to draw again).
-    pub fn pump(with: WithBook, answered: fn()) {
+    pub fn pump(with: WithBook, answered: fn(), page: Page) {
         let mut op = None;
-        with(&mut |b| op = b.next(&Browser));
+        with(&mut |b| {
+            page.tell(b);
+            op = b.next(&Browser);
+        });
         let Some(op) = op else { return };
         wasm_bindgen_futures::spawn_local(async move {
-            let mut answer = Some(send(&op).await);
+            let mut answer = Some(send(&op, page.other).await);
             with(&mut |b| {
+                page.tell(b);
                 if let Some(a) = answer.take() {
                     b.answered(a, &Browser);
                 }
             });
             answered();
-            pump(with, answered);
+            pump(with, answered, page);
         });
     }
 
@@ -199,7 +241,7 @@ mod net {
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{Browser, came_back, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, pump, send};
+pub use net::{Browser, Page, came_back, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, pump, send};
 
 #[cfg(test)]
 mod tests {
@@ -222,6 +264,9 @@ mod tests {
         assert_eq!((e.status, e.message.as_str(), e.who.as_deref()), (503, "Not now", Some("ann")));
         assert!(!e.damaged && parse_answer(503, r#"{"error":"Damaged","damaged":true}"#).unwrap_err().damaged);
         assert!(parse_answer(401, "").unwrap_err().signed_out());
+        let no = |status| WordsError { status, message: String::new(), who: None, damaged: false }.refused();
+        assert!([400, 403, 404, 405, 409, 413].into_iter().all(no), "asking again changes nothing");
+        assert!(![0, 401, 408, 422, 425, 429, 500, 503].into_iter().any(no), "these pass, or nobody knows");
         assert!(parse_answer(200, "nope").is_err() && parse_answer(200, r#"{"words":[7]}"#).is_err());
     }
 
