@@ -20,6 +20,10 @@ pub const OUT: &[(u8, Key, &str)] = &[
     (CTRL, Key::F11, "locked page numbers and tables of contents, so they no longer updated"),
     (CTRL | SHIFT, Key::F11, "unlocked them"),
     (ALT | SHIFT, Key::R, "replaced this section's own header by the one before it"),
+    (CTRL | SHIFT, Key::H, "hid the selected text"),
+    // The browser zooms out on these two, which it still does.
+    (CTRL, Key::Minus, "put in an invisible hyphen"),
+    (CTRL | SHIFT, Key::Minus, "put in a non-breaking hyphen"),
     // They left people in a strange state.
     (0, Key::F8, "every arrow key and click after it selected text"),
     (CTRL | SHIFT, Key::F8, "started selecting a block of text"),
@@ -62,6 +66,7 @@ pub fn shown(keys: &str) -> &str {
             "Ctrl" => mods |= CTRL,
             "Alt" => mods |= ALT,
             "Shift" => mods |= SHIFT,
+            "-" => key = Key::Minus.name(),
             k => key = k,
         }
     }

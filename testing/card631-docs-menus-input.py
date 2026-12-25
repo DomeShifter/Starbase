@@ -13,6 +13,8 @@ BROWSERS = ["chromium", "firefox"]
 THEMES = ["light", "dark"]
 OUT = ["ctrl+F3", "ctrl+shift+F9", "alt+shift+i", "alt+shift+x", "F8", "ctrl+alt+n", "ctrl+alt+o", "ctrl+alt+s", "alt+F9", "alt+F8",
        "alt+F3", "shift+F1", "shift+F7", "ctrl+alt+g", "ctrl+shift+s", "ctrl+alt+v", "ctrl+F9"]
+# The browser zooms out on the first two.
+ZOOM_OUT = ["ctrl+minus", "ctrl+shift+minus"]
 # Firefox's own: its developer tools and its screenshot. They take the page away, so they are not pressed there.
 FIREFOX_OWN = ["shift+F7", "ctrl+shift+s"]
 TEXT = "The quick brown fox jumps over the lazy dog while seven small birds sing a calm morning song near the river. "
@@ -77,6 +79,14 @@ def one(br, theme, base, testn):
                 s.hook("text.insert", text="alpha beta gamma") if now[0] != first[0] else None
                 s.key("ctrl+a"); first = look()
         say("keys-out", not changed, f"did something: {changed}")
+        zoom, wrote = [s.pg.evaluate("devicePixelRatio")], []
+        for k in ZOOM_OUT + ["ctrl+shift+h"]:
+            step(f"key {k}"); s.key("ctrl+a"); was = [s.snapshot(x) for x in ("text", "view", "format")]
+            s.key(k, settle=1.0); zoom.append(s.pg.evaluate("devicePixelRatio"))
+            if [s.snapshot(x) for x in ("text", "view", "format")] != was: wrote.append(k)
+            s.key("ctrl+0", settle=1.0)
+        say("zoom-keys-write-nothing", not wrote, f"wrote: {wrote}")
+        print(f"  [{tag}] zoom after each of these keys (first: before): {zoom}", flush=True)
         s.key("ctrl+z")
         step("open Docs", 240); s.open("docs", path="/docs/?test"); time.sleep(1)
         page_click()
@@ -106,10 +116,10 @@ def one(br, theme, base, testn):
         say("one-undo", line_end() == wide)
         s.hook("view.viewing", value=True); time.sleep(0.8)
         opened = []
+        step("menu Insert"); s.click_text("menu:Insert"); time.sleep(0.8); s.shot(f"{tag}-viewer-insert"); s.key("Escape")
         for path in (("File", "Page setup"), ("Insert", "Link"), ("Insert", "Bookmark")):
             pick(*path)
             if dialogs().get("wordcraft"): opened.append(path[1])
-            if path[1] == "Link": s.shot(f"{tag}-viewer-insert")
             s.key("Escape"); s.key("Escape")
         say("viewer-rows-grey", not opened, f"opened: {opened}")
     return res

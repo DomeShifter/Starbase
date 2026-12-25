@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 use wordcraft_doc::StoryRef;
 use wordcraft_doc::section::Columns;
+use wordcraft_engine::cmd::page;
 use wordcraft_ui_egui::WordApp;
 
 /// The menu command `stardocs.columns1` to `3` as its number of columns.
@@ -17,15 +18,19 @@ pub fn count_of(id: &str) -> Option<u32> {
     }
 }
 
-/// The columns of every section the selection is in.
+/// The columns of every section the selection is in: those `layout.columns` changes. As there, selected
+/// text that ends at the very start of a section has nothing of that section in it.
 fn selected(app: &WordApp) -> Vec<Columns> {
     let s = &app.session;
     let (a, b) = s.sel.ordered();
     if a.story != StoryRef::Body || b.story != StoryRef::Body {
-        return vec![wordcraft_engine::cmd::page::sect(s).columns];
+        return vec![page::sect(s).columns];
     }
-    let at = |p: &wordcraft_doc::Pos| s.doc.section_index_of(p.path.0.first().copied().unwrap_or(0) as usize);
-    let (first, last) = (at(&a), at(&b));
+    let block = |p: &wordcraft_doc::Pos| p.path.0.first().copied().unwrap_or(0) as usize;
+    let (first, mut last) = (s.doc.section_index_of(block(&a)), s.doc.section_index_of(block(&b)));
+    if last > first && b.off == 0 && page::selection_sectionable(s) && s.doc.section_index_of(block(&b) - 1) < last {
+        last -= 1;
+    }
     s.doc.sections().into_iter().skip(first).take(last - first + 1).map(|(_, x)| x.columns.clone()).collect()
 }
 
@@ -44,7 +49,10 @@ pub fn pick(app: &WordApp, count: u32) -> Option<Value> {
     if is_on(app, count) {
         return None;
     }
-    let now = wordcraft_engine::cmd::page::sect(&app.session).columns;
+    // The caret's section, unless the caret is at the start of one that isn't selected.
+    let of = selected(app);
+    let caret = page::sect(&app.session).columns;
+    let now = if of.contains(&caret) { caret } else { of.into_iter().next_back().unwrap_or(caret) };
     Some(if count > 1 && now.count > 1 {
         json!({ "count": count, "space": now.widths.first().map_or(now.space, |w| w.1), "separator": now.separator })
     } else {
