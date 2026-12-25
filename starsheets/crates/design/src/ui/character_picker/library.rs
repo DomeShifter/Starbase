@@ -35,7 +35,10 @@ pub struct Library {
 /// The buttons of the tabs in `tabs.tsv`, in its order.
 const ICONS: [&str; 9] = ["–", "±", "Ω", "ə", "é", "£", "→", "■", "Ж"];
 /// Recent shows these while nothing was used yet ("Often used").
-pub const OFTEN_USED: [&str; 18] = ["–", "—", "°", "±", "×", "≤", "≥", "“", "”", "…", "§", "€", "é", "→", "½", "≠", "•", "✓"];
+/// (In a file: the page draws them, not the fonts of our buttons.)
+pub fn often_used() -> Vec<&'static str> {
+    include_str!("often-used.txt").split_whitespace().collect()
+}
 
 /// The special characters. Read from the program's own lists the first time.
 pub fn special_characters() -> &'static Library {

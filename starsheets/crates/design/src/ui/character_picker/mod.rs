@@ -15,7 +15,7 @@ mod tests;
 
 use egui::{Color32, Context, CornerRadius, Event, Id, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-pub use library::{Entry, Library, OFTEN_USED, Tab, code, special_characters, typed_code};
+pub use library::{Entry, Library, Tab, code, often_used, special_characters, typed_code};
 pub use place::{HEIGHT, LEAST_HEIGHT, WIDTH, covers, inside, place};
 
 use super::{Look, close_button, focus_ring, search_field_painted, section_title, set_scroll_bars, shared_style, ui_font, view_bar};
@@ -531,7 +531,7 @@ impl Picker {
         let mut list = List { of: Some((query.clone(), h.epoch)), ..List::default() };
         self.extra = None;
         if query.is_empty() {
-            let often: Vec<u32> = OFTEN_USED.iter().filter_map(|t| h.library.find(t)).collect();
+            let often: Vec<u32> = often_used().iter().filter_map(|t| h.library.find(t)).collect();
             let first = if self.often { ("Often used", &often) } else { ("Recent", &self.recent) };
             let parts = std::iter::once(first).chain(h.library.tabs.iter().map(|t| (t.name, &t.items)));
             for (part, (name, items)) in parts.enumerate() {

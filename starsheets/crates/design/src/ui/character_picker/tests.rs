@@ -152,7 +152,7 @@ fn the_lists_are_whole() {
         assert!(t.items.len() >= 20, "{}: {}", t.name, t.items.len());
         assert!(l.find(t.icon).is_some(), "{}: its button's character", t.name);
     }
-    assert!(OFTEN_USED.iter().all(|t| l.find(t).is_some()));
+    assert!(often_used().iter().all(|t| l.find(t).is_some()));
     let empty: Vec<_> = l.entries.iter().filter(|e| e.name.trim().is_empty() || e.text.is_empty()).collect();
     assert!(empty.is_empty(), "{empty:?}");
     let unseen = |c: char| c.is_whitespace() || c.is_control() || crate::settings::invisible(c);
@@ -401,10 +401,10 @@ fn the_arrows_walk_through_the_list_and_back() {
     frame(&mut h, vec![]);
     assert_eq!(marked(&h), None);
     press(&mut h, Key::ArrowDown);
-    assert_eq!(marked(&h), Some(OFTEN_USED[0]));
+    assert_eq!(marked(&h), Some(often_used()[0]));
     press(&mut h, Key::ArrowRight);
     press(&mut h, Key::ArrowDown);
-    assert_eq!(marked(&h), Some(OFTEN_USED[PER_ROW + 1]));
+    assert_eq!(marked(&h), Some(often_used()[PER_ROW + 1]));
     press(&mut h, Key::ArrowDown);
     assert_eq!(marked(&h), Some("—"), "the next part, same column");
     press(&mut h, Key::ArrowUp);
@@ -413,7 +413,7 @@ fn the_arrows_walk_through_the_list_and_back() {
     assert_eq!(marked(&h), None, "in the box again");
     // Several in one frame, then Enter.
     frame(&mut h, vec![key(Key::ArrowDown, Modifiers::NONE), key(Key::ArrowRight, Modifiers::NONE), key(Key::Enter, Modifiers::NONE)]);
-    assert_eq!(h.state().out, [insert(OFTEN_USED[1])]);
+    assert_eq!(h.state().out, [insert(often_used()[1])]);
 }
 
 #[test]
