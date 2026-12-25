@@ -13,10 +13,20 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
           itself when the connection is back.
  damaged  Docs, the file is damaged: "Start a new dictionary" is there; the damaged file is kept aside byte for byte, and
           the list can be added to again.
+ anew     Docs: a word waits in the browser, the account is removed and made anew under the same name: the new one starts
+          empty, and what waits for the first one stays as it is.
+ noid     Docs, then Sheets: the server doesn't say the account's id. A word that can't be sent is kept nowhere, so
+          closing the page asks first.
+ old      Sheets, then Docs: words an older version left in the browser without an owner are listed in Settings, and none
+          is added by itself. One is added, one forgotten and put back, the rest forgotten.
+ slideadd Slides: a word added from the menu of the text while it can't be sent waits under the account's id, and goes up
+          as it was typed when the deck is opened again.
  slides   Slides: a dictionary that can't be read is said to be so, never empty; mended, the words are there.
 Args: [CASES comma].  Run by starbase-browser-kit."""
-import json, os, re, secrets, subprocess, sys, time
+import io, json, os, re, secrets, subprocess, sys, time
 from pathlib import Path
+
+from PIL import Image
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, dig
@@ -24,7 +34,7 @@ from starbase_ui import Session, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,lost,damaged,slides").split(",")
+CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,anew,noid,old,lost,damaged,slides,slideadd").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
@@ -37,6 +47,51 @@ def inside(cmd, data=None):
     r = subprocess.run(["docker", "exec", "-i", BOX, "sh", "-c", cmd], input=data, capture_output=True)
     assert r.returncode == 0, r.stderr.decode()[:200]
     return r.stdout
+
+
+def picture(s):
+    return Image.open(io.BytesIO(s.pg.screenshot())).convert("RGB")
+
+
+def slide(s):
+    """The white page of the open deck, and the room its title has."""
+    im = picture(s)
+    px, (w, h) = im.load(), im.size
+    at = [(x, y) for y in range(125, min(h, 715), 3) for x in range(240, w, 3) if px[x, y] == (255, 255, 255)]
+    x0, y0, x1, y1 = min(a[0] for a in at), min(a[1] for a in at), max(a[0] for a in at), max(a[1] for a in at)
+    w, h = x1 - x0, y1 - y0
+    return (x0 + w / 2, y0 + 0.336 * h), (int(x0 + 0.125 * w), int(y0 + 0.16 * h), int(x0 + 0.875 * w), int(y0 + 0.51 * h))
+
+
+def red_word(s):
+    """The middle of the first word with a red line under it in the title, or None."""
+    px, (x0, y0, x1, y1) = picture(s).load(), slide(s)[1]
+    red = [(x, y) for x in range(x0, x1) for y in range(y0, y1) if px[x, y][0] > 170 and px[x, y][1] < 90 and px[x, y][2] < 90]
+    if not red:
+        return None
+    first = min(red)[0]
+    run = [first]
+    for x in sorted({r[0] for r in red}):
+        if x - run[-1] > 12:
+            break
+        run.append(x)
+    return (run[0] + run[-1]) / 2, min(r[1] for r in red) - 8
+
+
+def menu_rows(s, before, cx):
+    """The rows of the menu that opened since `before`: where to click, top to bottom."""
+    after = picture(s)
+    a, b, (w, h) = before.load(), after.load(), after.size
+    new = [(x, y) for y in range(60, h, 2) for x in range(int(cx), min(w, int(cx) + 260), 2) if sum(abs(a[x, y][i] - b[x, y][i]) for i in range(3)) > 60]
+    x0, x1, y0, y1 = min(p[0] for p in new), max(p[0] for p in new), min(p[1] for p in new), max(p[1] for p in new)
+    rows = []
+    for y in range(y0 + 4, y1 - 2):
+        if sum(1 for x in range(x0 + 8, x1 - 8) if sum(b[x, y]) < 330) >= 2:
+            if rows and y - rows[-1][-1] < 9:
+                rows[-1].append(y)
+            else:
+                rows.append([y])
+    return x0 + 40, [(r[0] + r[-1]) / 2 for r in rows]
 
 
 def run(case):
@@ -63,7 +118,9 @@ def run(case):
             js(oc.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
             u, p = person(oc, "Nia")
             other = person(oc, "Oma") if case == "account" else None
-            oc.close()
+            admin = oc
+            if case != "anew":
+                oc.close()
             s.sign_in(u, p)
         words = lambda: js(rq.get(s.base + "/api/words"))
         put = lambda word: js(rq.post(s.base + "/api/words", data=json.dumps({"word": word}), headers=H))
@@ -108,9 +165,121 @@ def run(case):
                 rec("the word import can be removed", s.wait_for(lambda: words()["words"] == [w], 15), words())
             return
 
+        waiting = lambda: pg.evaluate("Object.entries(localStorage).filter(e => e[0].startsWith('starbase.words.'))")
+        asks = lambda: pg.evaluate("!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+        no_sending = lambda: pg.route(re.compile("/api/words/change"), lambda x: x.abort())
+
+        if case == "anew":
+            in_docs = lambda: (s.snapshot("spell.myWords") or [])
+            with s.setup():
+                s.open("docs")
+                settings()
+                no_sending()
+            add(typed)
+            rec("the word stays on the page", s.wait_for(lambda: typed in in_docs(), 15), in_docs())
+            before = s.wait_for(waiting, 10)
+            rec("it waits under the account's id, not its name", before and before[0][0].startswith("starbase.words.id/") and typed in before[0][1], before)
+            with s.setup():
+                pg.unroute(re.compile("/api/words/change"))
+                r = admin.request.delete(s.base + f"/api/users?username={u}", headers=H)
+                assert r.status == 200, (r.status, r.text()[:200])
+                js(admin.request.post(s.base + "/api/users", data=json.dumps({"username": u, "name": "Nia", "password": p}), headers=H))
+                admin.close()
+                s.sign_in(u, p)
+                s.open("docs")
+                settings()
+                time.sleep(4)
+            rec("the new account starts empty, on the server and on the page", words()["words"] == [] and in_docs() == [], (words(), in_docs()))
+            add("hersword")
+            rec("a word of its own goes up, alone", s.wait_for(lambda: words()["words"] == ["hersword"], 15), words())
+            rec("what waits for the other account stays as it is", waiting() == before, (before, waiting()))
+            return
+
+        if case == "noid":
+            def nameless(x):
+                r = x.fetch()
+                x.fulfill(response=r, headers={k: v for k, v in r.headers.items() if k.lower() != "x-starbase-account"})
+            for app in ("docs", "sheets"):
+                shown = lambda: s.snapshot("spell.myWords" if app == "docs" else "spell.words") or []
+                with s.setup():
+                    pg.route(re.compile("/api/"), nameless)
+                    no_sending()
+                    s.open(app)
+                    case = "docs" if app == "docs" else "sheets"
+                    settings()
+                rec(f"{app}: nothing to lose, closing asks nothing", not asks())
+                add(typed)
+                rec(f"{app}: the word is on the page", s.wait_for(lambda: typed in shown(), 15), shown())
+                pg.wait_for_timeout(3000)
+                rec(f"{app}: it is kept nowhere, so closing asks", asks() and waiting() == [], waiting())
+                pg.unroute(re.compile("/api/words/change"))
+                rec(f"{app}: it goes up by itself, then closing asks nothing", s.wait_for(lambda: w in words()["words"] and not asks(), 30), words())
+                with s.setup():
+                    js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": w}), headers=H))
+                    pg.unroute(re.compile("/api/"))
+            return
+
+        if case == "old":
+            old = lambda: (pg.evaluate("localStorage.getItem('starsheets_words')") or "").split()
+            for app in ("sheets", "docs"):
+                case = app
+                with s.setup():
+                    put("keptword")
+                    s.open(app)
+                    pg.evaluate("localStorage.setItem('starsheets_words', 'Alphaq\\nbetaq\\ngammaq')")
+                    s.open(app)
+                    settings()
+                    time.sleep(3)
+                rec("nothing is added by itself", words()["words"] == ["keptword"] and len(old()) == 3, (words(), old()))
+                s.click_text("spell:old-add:Alphaq")
+                kept = lambda: ((words().get("more") or {}).get("alphaq") or {}).get("as")
+                rec("a word that is added goes to the account as it was", s.wait_for(lambda: kept() == "Alphaq", 15), words())
+                rec("and leaves the old list", s.wait_for(lambda: old() == ["betaq", "gammaq"], 10), old())
+                s.shot(f"{BR}-old-{app}")
+                s.click_text("spell:old-forget:betaq")
+                rec("a forgotten word is gone from the browser", s.wait_for(lambda: old() == ["gammaq"], 10), old())
+                s.click_text("spell:old-undo")
+                rec("Undo puts it back", s.wait_for(lambda: sorted(old()) == ["betaq", "gammaq"], 10), old())
+                s.click_text("spell:old-forget-all")
+                rec("all are forgotten, and none reached the account", s.wait_for(lambda: old() == [], 10) and words()["words"] == ["alphaq", "keptword"], (old(), words()))
+                with s.setup():
+                    js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": "alphaq"}), headers=H))
+            return
+
+        if case == "slideadd":
+            state = lambda k: s.snapshot(f"spelling.{k}")
+            with s.setup():
+                s.open("slides")
+                assert s.wait_for(lambda: state("dictionary") and state("kept") == "Server", 40), s.snapshot("spelling")
+                time.sleep(3)
+                no_sending()
+                (x, y), _ = slide(s)
+                s.click_xy(x, y)
+                s.click_xy(x, y)
+                time.sleep(1)
+                pg.keyboard.type(f"colour {typed}", delay=60)
+                s.key("Home")
+                s.need(s.wait_for(lambda: red_word(s), 15), "the word has a red line")
+                at, before = red_word(s), picture(s)
+            s.right_click_xy(*at)
+            time.sleep(1)
+            s.shot(f"{BR}-slides-menu")
+            mx, rows = menu_rows(s, before, at[0])
+            print(f"menu rows {len(rows)}", flush=True)
+            s.click_xy(mx, rows[len(rows) - 9])
+            rec("the word is in the list of the page as typed", s.wait_for(lambda: state("myWords") == [typed], 10), s.snapshot("spelling"))
+            there = s.wait_for(waiting, 10)
+            rec("it waits under the account's id", there and there[0][0].startswith("starbase.words.id/") and typed in there[0][1], there)
+            rec("nothing went up", words()["words"] == [], words())
+            with s.setup():
+                pg.unroute(re.compile("/api/words/change"))
+                s.open("slides")
+            rec("opened again: it goes up as typed", s.wait_for(lambda: ((words().get("more") or {}).get(w) or {}).get("as") == typed, 40), words())
+            rec("and waits no more", s.wait_for(lambda: waiting() == [], 10), waiting())
+            return
+
         if case == "lost":
             kept = lambda: ((words().get("more") or {}).get("kept") or {})
-            asks = lambda: pg.evaluate("!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
             with s.setup():
                 s.open("sheets")
                 settings()
