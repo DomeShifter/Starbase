@@ -245,7 +245,16 @@ fn every_kind_is_looked_for_and_taken_away() {
     assert_eq!(left(&s, "zelda"), [""; 0]);
     assert_eq!(left(&s, "ann"), anns, "nobody else loses anything");
     // Nothing says her name any more, but what is said to be harmless.
-    let fine = ["retired.json", "log.txt", "drive-activity", "activity", "photos-cache", "changed.json", "photos-decisions.jsonl", "photos-index-copy.sqlite"];
+    let fine = [
+        "retired.json",
+        "log.txt",
+        "drive-activity",
+        "activity",
+        "photos-cache",
+        "changed.json",
+        "photos-decisions.jsonl",
+        "photos-index-copy.sqlite",
+    ];
     let mut todo = vec![s.meta()];
     while let Some(dir) = todo.pop() {
         for e in std::fs::read_dir(dir).unwrap() {
