@@ -308,22 +308,18 @@ impl Home {
     /// the server's own words when it refused on purpose (too many items, a busy drive).
     pub(super) fn drive_move_answer(&mut self, seq: u64, what: Result<(Option<usize>, Json), Option<String>>) {
         let Some(dm) = self.moves.drive_move.as_mut().filter(|d| d.seq == seq) else { return };
-        let undoing = dm.undo.is_some();
         match what {
-            Err(Some(said)) => {
-                self.moves.drive_move = None;
-                self.error = Some(said);
-            }
-            Err(None) => {
-                // Nothing was undone: "Try Undo again" is for the same action.
-                if let Some(action) = self.moves.drive_move.take().and_then(|d| d.undo) {
+            Err(said) => {
+                // Nothing was undone: the next Undo is for the same action.
+                let undone = self.moves.drive_move.take().and_then(|d| d.undo);
+                self.error = Some(match (said, &undone) {
+                    (Some(said), _) => said,
+                    (None, Some(_)) => "Couldn't check who has access, so Undo did nothing: the files stay where they are. Try Undo again.".into(),
+                    (None, None) => "Couldn't check who has access, so nothing was moved. Try again.".into(),
+                });
+                if let Some(action) = undone {
                     self.undo.put_back(action);
                 }
-                self.error = Some(if undoing {
-                    "Couldn't check who has access, so Undo did nothing: the files stay where they are. Try Undo again.".into()
-                } else {
-                    "Couldn't check who has access, so nothing was moved. Try again.".into()
-                });
             }
             // The preview (the server's list of who loses access).
             Ok((Some(_), v)) => dm.preview = Some(v),

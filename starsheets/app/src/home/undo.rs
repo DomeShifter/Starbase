@@ -189,6 +189,8 @@ pub(super) struct Undo {
     pub(super) queued: Vec<u64>,
     /// Photos' own number of an action that is still open -> its number here.
     begun: HashMap<u64, u64>,
+    /// The top of the job bar drawn last: the note sits above it, so that the bar's own buttons stay in reach.
+    pub(super) above: Option<f32>,
     /// Every item of the last action was refused: what to tell the person (taken by the host).
     pub(super) all_stayed: Option<String>,
 }
@@ -584,6 +586,7 @@ impl Home {
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".
     pub(super) fn note_ui(&mut self, ctx: &egui::Context) {
+        let above = self.undo.above.take();
         let Some(note) = &self.undo.note else { return };
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {
@@ -593,7 +596,8 @@ impl Home {
             owner: "drive".into(),
             until: note.until,
         });
-        let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
+        let room = above.map(|top| ctx.content_rect().with_max_y(top));
+        let out = starbase_design::ui::message_bar_at(ctx, crate::theme::look(), &mut msg, room);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
             let which = note.serial;

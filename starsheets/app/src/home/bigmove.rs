@@ -262,6 +262,7 @@ impl Home {
         let out = starbase_design::ui::job_bar(ctx, at, width, &bar);
         if let Some(r) = out.bar {
             house::target(ctx, "bigmove-bar", r);
+            self.undo.above = Some(r.top());
             if ctx.pointer_hover_pos().is_some_and(|p| r.contains(p)) && self.big.jobs[shown].settled {
                 self.big.jobs[shown].until = self.big.jobs[shown].until.max(now + 1.0);
             }
@@ -350,7 +351,7 @@ mod tests {
 
     fn job(id: &str, name: &str, to: &str, phase: &str, bytes: u64, done: u64) -> BigJob {
         BigJob {
-            start: BigStart { name: name.into(), to: to.into(), ..Default::default() },
+            start: BigStart { name: name.into(), to: to.into(), group: Some(1), ..Default::default() },
             id: id.into(),
             phase: phase.into(),
             bytes,
@@ -435,6 +436,20 @@ mod tests {
         assert!(h.query_by_label("Moving 3 items").is_none());
         assert_eq!(h.query_all_by_label("Undo").count(), 1);
         h.get_by_label_contains("moved to");
+    }
+
+    /// Card 539: this page doesn't know where a move begun before a reload came from, so it can't undo it. Its
+    /// Undo used to undo whatever was done last on this page.
+    #[test]
+    fn kittest_card539_a_move_from_before_a_reload_offers_no_undo() {
+        use egui_kittest::kittest::Queryable;
+        let mut old = job("a", "Big", "Games", "copying", 5_200_000_000, 2_100_000_000);
+        old.start.group = None;
+        let mut h = drive_with(vec![old]);
+        server_says(&mut h, "a", "done");
+        h.run_steps(8);
+        h.get_by_label_contains("moved to");
+        assert!(h.query_by_label("Undo").is_none());
     }
 
     /// One move looks exactly as before: its own bar, no lines.

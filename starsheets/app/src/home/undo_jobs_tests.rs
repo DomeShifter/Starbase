@@ -333,6 +333,8 @@ fn kittest_card539_the_bars_undo_is_for_what_the_bar_says() {
     choose(&mut d, 0..1);
     keys(&mut d, &[DEL]);
     assert!(painted(&d, "30 items moved to the Bin"));
+    let t = house::targets(&d.h.ctx);
+    assert!(t.get("message-bar").is_some(), "the message about f0 is up too, and must not cover the bar's Undo");
     press(&mut d, "job-bar:undo");
     assert_eq!((w.started(), w.asked()), (vec!["bin 30".to_string(), "restore 30".to_string()], vec!["bin f0".to_string()]));
 }
@@ -380,7 +382,7 @@ fn kittest_card539_undo_during_a_move_to_another_disk_waits_for_it() {
     let moves: Rc<RefCell<Vec<String>>> = Rc::default();
     let m = moves.clone();
     s.on_fn(Method::Post, "api/files/f1/move", move |r| {
-        m.borrow_mut().push(r.query("folder").unwrap());
+        m.borrow_mut().push(r.query("folder").unwrap().replace("%2F", "/"));
         Reply::Json(202, json!({"moving": true, "job": format!("t{}", m.borrow().len())}))
     });
     for t in ["t1", "t2"] {
@@ -403,16 +405,30 @@ fn kittest_card539_undo_during_a_move_to_another_disk_waits_for_it() {
 /// Undo of a move out of a shared drive asks first who has access; when that can't be read, nothing is undone.
 #[test]
 fn kittest_card539_an_undo_whose_question_could_not_be_asked_is_still_the_next_one() {
-    let (w, mut d) = start();
+    for (code, said) in [(503, "Try Undo again"), (409, "That drive is busy.")] {
+        undo_refused_at_its_question(code, said);
+    }
+}
+
+fn undo_refused_at_its_question(code: u16, said: &str) {
+    let (w, s) = world();
+    s.on(Method::Get, "api/drives/tp01", json!({"members": []}));
+    let asked = Rc::new(Cell::new(0));
+    let n = asked.clone();
+    s.on_fn(Method::Get, "api/drives/tp01/move-preview", move |_| {
+        n.set(n.get() + 1);
+        Reply::Json(code, json!({"error": "That drive is busy."}))
+    });
+    let mut d = Driver::at_folder(&s, "ada/Trips");
     one_deleted_before(&w, &mut d);
     let step = super::undo::Step::File { id: "t1".into(), was: "+tp01/Rota.xlsx".into(), now: "ada/Rota.xlsx".into() };
     d.home_mut().undo.record("Moved to My files".into(), vec![step]);
     keys(&mut d, &[UNDO]);
     d.frames(4);
-    // The server here can't say who has access: Undo did nothing and says "Try Undo again".
-    assert!(d.home().error.as_deref().is_some_and(|e| e.contains("Try Undo again")), "{:?}", d.home().error);
+    // The server can't say who has access: Undo did nothing, and says so.
+    assert!(d.home().error.as_deref().is_some_and(|e| e.contains(said)), "{:?}", d.home().error);
     keys(&mut d, &[UNDO]);
-    assert_eq!(w.asked(), ["bin f0"], "again the same one, not the delete before it");
+    assert_eq!((asked.get(), w.asked()), (2, vec!["bin f0".to_string()]), "again the same one, not the delete before it");
 }
 
 /// The view is Drive's folder in all of these.

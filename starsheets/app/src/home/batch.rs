@@ -396,6 +396,7 @@ impl Home {
         let out = starbase_design::ui::job_bar(ctx, at, width, &bar);
         if let Some(r) = out.bar {
             house::target(ctx, "job-bar", r);
+            self.undo.above = Some(r.top());
             let hovered = ctx.pointer_hover_pos().is_some_and(|p| r.contains(p));
             if hovered && job.settled {
                 job.until = job.until.max(now + 1.0);
