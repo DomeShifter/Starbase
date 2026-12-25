@@ -706,7 +706,8 @@ fn the_panel_takes_the_place_of_special_characters() {
             if in_page {
                 // On the page, not on the characters over it.
                 let over = picker(&h).rect().unwrap().expand(20.0);
-                let at = [500.0, 700.0, 900.0].map(|x| egui::pos2(x, 700.0)).into_iter().find(|p| !over.contains(*p)).unwrap();
+                let mut free = [840.0, 700.0, 560.0, 420.0].into_iter().flat_map(|y| [500.0, 700.0].map(|x| egui::pos2(x, y)));
+                let at = free.find(|p| !over.contains(*p)).unwrap();
                 tap_at(&mut h, at);
                 assert!(picker(&h).is_open() && !picker(&h).has_keyboard());
             }
