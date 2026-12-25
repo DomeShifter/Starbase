@@ -4736,6 +4736,8 @@ impl Store {
         if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
             let back = back_to(&self.full(new), &self.full(path));
             *placed = back.is_err();
+            #[cfg(test)]
+            tests::meanwhile();
             let e = self.take_back(before, index, e, back);
             if !*placed {
                 crate::photolink::folder_moved(self, new, path);

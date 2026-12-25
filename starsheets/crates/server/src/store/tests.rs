@@ -2107,3 +2107,29 @@ fn ids_that_could_not_be_given_back_are_told() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// Card 535: a folder was put there, its ids could not be saved, and it went back: nothing of it is there,
+/// so the ids that were left there are given back too, and it keeps its own.
+#[test]
+fn a_move_that_went_back_gives_the_ids_back() {
+    let (dir, store, files, _) = walkfail_store();
+    let (_, url) = ways_to_deep(&dir)[1];
+    store.synced_index().unwrap();
+    let own = id_at(&store.load_index(), "Src/Deep/own.txt");
+    assert!(own.is_some(), "control");
+    fs::rename(dir.join("Work/Deep"), dir.with_extension("deep")).unwrap();
+    let block = store.meta().join("folders.json.tmp");
+    next_meanwhile(move || {
+        fs::create_dir_all(block.join("x")).unwrap(); // the disk is full
+        next_meanwhile(move || fs::remove_dir_all(&block).unwrap()); // and has room again
+    });
+    let (code, v) = call(&store, "POST", url);
+    assert!(code >= 400, "refused: {code} {v}");
+    assert!(MEANWHILE.with(|m| m.borrow().is_none()), "control: it was moved, and back");
+    assert!(dir.join("Src/Deep/own.txt").exists() && !dir.join("Work/Deep").exists(), "control: it is where it was");
+    let now = store.load_index();
+    assert_eq!(id_at(&now, "Work/Deep/b.xlsx"), id_at(&files, "Work/Deep/b.xlsx"));
+    assert_eq!(id_at(&now, "Src/Deep/own.txt"), own);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir.with_extension("deep"));
+}
