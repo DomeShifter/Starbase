@@ -218,6 +218,7 @@ impl Page {
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         ctx.set_theme(egui::ThemePreference::Light);
+        starbase_design::ui::arrow_over_words(&ctx);
         let look = &Look::LIGHT;
         match self.view.state() {
             State::Loading => {
@@ -297,11 +298,11 @@ impl Page {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.label(RichText::new("Comments on this slide").size(starbase_design::current::text::CHIP).color(muted));
                         for (who, what) in &comments {
-                            ui.label(
+                            ui.add(starbase_design::ui::copyable(
                                 RichText::new(format!("{who}: {what}"))
                                     .size(starbase_design::current::text::BODY)
                                     .color(crate::theme::rgb(look_text())),
-                            );
+                            ));
                         }
                     });
                 });

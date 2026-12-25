@@ -502,7 +502,7 @@ impl PhotoMode {
         painter.circle_stroke(pin, 7.0, Stroke::new(2.0, Color32::WHITE));
         house::target(&ctx, "viewer:info:map", shown);
         house::target(&ctx, "viewer:info:map:pin", Rect::from_center_size(pin, vec2(14.0, 14.0)).intersect(shown));
-        ui.interact(shown, egui::Id::unique("info_mini_map"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        ui.interact(shown, egui::Id::unique("info_mini_map"), Sense::click()).clicked()
     }
 
     /// The Places map (not its list), centred close in on (`lat`, `lon`).
