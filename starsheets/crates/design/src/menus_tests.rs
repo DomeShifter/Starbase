@@ -13,6 +13,7 @@ fn a_shared_row_has_one_name_an_icon_and_a_sentence() {
         assert_eq!(icon(s.name), Some(s.icon));
     }
     assert_eq!(icon("Function list"), None);
+    assert_eq!(SHORTCUTS.name, "Keyboard shortcuts", "blocks_check looks for this name");
 }
 
 #[test]

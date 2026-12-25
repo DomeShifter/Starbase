@@ -423,8 +423,9 @@ const OWN_SHORTCUTS: [&str; 1] = ["starsheets/app/src/home/photo_edit/mod.rs"];
 /// The window's title written out, instead of `menus::SHORTCUTS.name`. A row in an app's menu table
 /// (`Cmd("…")`) is that app's own menu check's business.
 fn writes_shortcuts_itself(src: &str) -> bool {
-    let title = format!("\"{}\"", crate::menus::SHORTCUTS.name);
-    src.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(&title) && !l.contains(&format!("Cmd({title}")))
+    // Written out, as `menus` isn't there without egui; `menus_tests` holds the two together.
+    let title = "\"Keyboard shortcuts\"";
+    src.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(title) && !l.contains(&format!("Cmd({title}")))
 }
 
 #[test]
