@@ -3,6 +3,8 @@
 
 use starbase_design::ui::{Look, Shortcut, ShortcutGroup, ShortcutsWindow};
 
+use wordcraft_ui_egui::WordApp;
+
 use crate::shell::Item;
 
 /// Keys that work while typing but have no menu entry.
@@ -67,11 +69,16 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// Draws the window when open. `menus` is shell::MENUS.
-    pub fn ui(&mut self, ctx: &egui::Context, menus: &[(&str, &[Item])]) {
+    pub fn ui(&mut self, app: &mut WordApp, ctx: &egui::Context, menus: &[(&str, &[Item])]) {
+        let was = self.window.open;
         self.window.open = self.open;
         let look = Look::pick(crate::theme::is_dark());
         let shown = self.window.ui(ctx, look, || groups(menus), &|name, _| crate::icons::icon(name));
         self.open = self.window.open;
+        // Opened from the menu, nothing had the keyboard: then the page gets it, as after a click on the menus.
+        if was && !self.open && ctx.memory(|m| m.focused()).is_none() {
+            app.canvas.want_focus = true;
+        }
         for (name, rect) in &shown.targets {
             crate::shell::target(ctx, name, *rect);
         }

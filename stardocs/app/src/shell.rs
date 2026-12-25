@@ -705,6 +705,8 @@ struct Flags {
     compact: bool,
     /// The keyboard shortcuts list is open.
     shortcuts: bool,
+    /// Help › Search the menus was chosen.
+    search: bool,
     /// Asks for the Restart numbering dialog (Format › Bullets and numbering › List options).
     restart: bool,
     /// Asks for the Settings window.
@@ -1118,6 +1120,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
+        // WordCraft's own opens its search in the title bar, which Docs hasn't got.
+        ("tools.search", _) => flags.search = true,
         ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
@@ -1758,7 +1762,10 @@ impl Shell {
             }
         }
         self.emoji.ui(app, ui.ctx());
-        self.shortcuts.ui(ui.ctx(), MENUS);
+        self.shortcuts.ui(app, ui.ctx(), MENUS);
+        if std::mem::take(&mut self.flags.search) {
+            self.palette.open(starbase_cmdsearch::Mode::Search);
+        }
         self.command_search(app, ui.ctx(), link);
         if std::mem::take(&mut self.flags.settings) {
             self.settings.open(ui.ctx());

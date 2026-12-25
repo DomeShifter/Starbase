@@ -101,8 +101,8 @@ fn it_opens_from_the_menu_search_but_not_over_another_window() {
     assert!(!open(&mut h) && target(&h, "shortcuts:search").is_none());
 }
 
-/// Rows whose key can't be judged here, and why. The browser script presses these.
-const ELSEWHERE: &[(&str, &str)] = &[];
+/// Rows whose key can't be judged here, and why.
+const ELSEWHERE: &[(&str, &str)] = &[("File › Open (Ctrl+O)", "the page around WordCraft takes it: web.rs")];
 
 /// All that a key may change: the document, what is selected, the view and the open windows.
 fn seen(h: &mut Harness<'static, Win>) -> String {
@@ -114,15 +114,18 @@ fn seen(h: &mut Harness<'static, Win>) -> String {
     if let Some(o) = state.as_object_mut() {
         o.remove("targets");
     }
-    format!("{doc}{dialog}{format}{state}")
+    let copied = h.state().app.session.clipboard_text.clone();
+    format!("{doc}{dialog}{copied}{format}{state}")
 }
 
 /// A line with a word selected, and something undone, so that every command has work to do.
 fn ready() -> Harness<'static, Win> {
     let mut h = window(1400.0);
-    type_text(&mut h, "one two");
-    type_text(&mut h, " three");
+    type_text(&mut h, "one two three");
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    keys(&mut h, Modifiers::COMMAND, Key::B);
     keys(&mut h, Modifiers::COMMAND, Key::Z);
+    keys(&mut h, Modifiers::COMMAND, Key::End);
     keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowLeft);
     h
 }
