@@ -235,8 +235,9 @@ impl eframe::App for WebShell {
         if let Some(bridge) = &self.bridge {
             bridge.report_dirty(&self.app);
         }
+        let no_file = self.link.as_ref().is_some_and(|l| l.no_file().is_some());
         self.dirty.set(self.app.session.documents().iter().any(|d| d.is_dirty()));
-        self.fullscreen.tick(&mut self.app, ctx);
+        self.fullscreen.tick(&mut self.app, ctx, no_file);
         if self.app.show.is_none()
             && let Some(host) = self.app.services.presenter.as_mut()
         {
@@ -271,6 +272,11 @@ impl eframe::App for WebShell {
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
         for f in std::mem::take(&mut raw.dropped_files) {
+            // It would go into the empty presentation that stands there for the file.
+            if let Some(link) = self.link.as_ref().filter(|l| l.no_file().is_some()) {
+                link.say_not_open();
+                continue;
+            }
             if let Some(link) = &self.link
                 && f.path().file_name().is_some_and(|n| !crate::own::drop_belongs(&n.to_string_lossy()))
             {
@@ -301,7 +307,7 @@ impl eframe::App for WebShell {
             hook.process(&mut self.app, &mut self.shell, drive, ui.ctx());
         }
         self.shell.ui(&mut self.app, ui, drive);
-        self.app.ui(ui);
+        crate::waiting::page(&mut self.app, ui, drive, starbase_design::ui::Look::pick(self.shell.mode.is_dark()));
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
         }
