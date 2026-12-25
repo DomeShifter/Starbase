@@ -247,7 +247,11 @@ fn who_may_not_change_the_document_is_told_so() {
         steps(&mut h, 2);
         f7(&mut h);
         assert_eq!(panel(&mut h)["open"], false);
-        assert_eq!(starbase_design::ui::message_bar::current(&h.ctx).map(|m| m.text).as_deref(), Some(says), "it is told where Docs shows such things");
+        assert_eq!(
+            starbase_design::ui::message_bar::current(&h.ctx).map(|m| m.text).as_deref(),
+            Some(says),
+            "it is told where Docs shows such things"
+        );
         assert!(crate::shell::greyed(&h.state().app, "review.spelling"));
         // The right to change it goes while the panel is open.
         let mut h = open("The teh cat.");

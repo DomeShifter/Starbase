@@ -40,7 +40,17 @@ fn app(view: ProofView) -> Harness<'static, App> {
 }
 
 fn sized(view: ProofView, size: egui::Vec2) -> Harness<'static, App> {
-    let st = App { view, st: ProofState::default(), open: true, acts: vec![], through: vec![], rects: vec![], size, page: false, icons: ProofIcons::default() };
+    let st = App {
+        view,
+        st: ProofState::default(),
+        open: true,
+        acts: vec![],
+        through: vec![],
+        rects: vec![],
+        size,
+        page: false,
+        icons: ProofIcons::default(),
+    };
     let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(size).build_ui_state(
         |ui, a: &mut App| {
             let ctx = ui.ctx().clone();
