@@ -153,7 +153,7 @@ impl Map {
 fn in_use(root: &std::path::Path) -> Option<Arc<Map>> {
     static MAP: LazyLock<Option<Arc<Map>>> = LazyLock::new(|| mapfile::best(&mapfile::folder(), &mapfile::known()).map(|f| Arc::new(Map::new(f))));
     #[cfg(test)]
-    if let Some(m) = super::maproute_tests::map_of(root) {
+    if let Some(m) = super::tests::maproute_tests::map_of(root) {
         return Some(m);
     }
     let _ = root;

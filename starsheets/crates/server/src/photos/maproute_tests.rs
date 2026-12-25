@@ -6,17 +6,20 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use super::mapdraw::{self, SIZES};
-use super::mapfile::{self, FORMAT, Known, MapFile, number};
-use super::mappiece::{Kind, Piece};
-use super::maproute::{Kept, MOST_WAITING, Map};
-use super::tests::{http::get, tmp};
-use crate::{Shared, auth, storage::Store};
+use super::{
+    http::{ask, get},
+    tmp,
+};
+use crate::photos::mapdraw::{self, SIZES};
+use crate::photos::mapfile::{self, FORMAT, Known, MapFile, number};
+use crate::photos::mappiece::{Kind, Piece};
+use crate::photos::maproute::{Kept, MOST_WAITING, Map};
+use crate::{Shared, auth, store::Store};
 use starbase_design::current::photos as ink;
 
 /// The map of the test server whose store is at this path (none unless a test sets one).
 static MAPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Map>>>> = LazyLock::new(Mutex::default);
-pub(super) fn map_of(root: &Path) -> Option<Arc<Map>> {
+pub(in crate::photos) fn map_of(root: &Path) -> Option<Arc<Map>> {
     MAPS.lock().unwrap().get(root).cloned()
 }
 
@@ -419,7 +422,7 @@ async fn the_map_is_for_signed_in_people_and_says_what_it_is() {
     let at = |rest: &str| format!("/api/photos/map/{v}/{rest}");
     for uri in ["/api/photos/map".to_string(), at("1/0/0.png"), at("1/0/0.names")] {
         assert_eq!(get(&app, &uri, None, &[]).await.status, 401, "signed out: {uri}");
-        assert_eq!(super::tests::http::ask(&app, "POST", &uri, ann, &[]).await.status, 405, "{uri}");
+        assert_eq!(ask(&app, "POST", &uri, ann, &[]).await.status, 405, "{uri}");
     }
     for _ in 0..2 {
         let g = get(&app, &at("1/0/0.png?px=640"), ann, &[]).await;
