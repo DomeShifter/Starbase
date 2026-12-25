@@ -212,7 +212,7 @@ impl PhotoMode {
                 self.paste_keys += 1;
                 self.out.push(Out::Paste(true));
             }
-            Does::Undo => self.out.push(Out::Undo),
+            Does::Undo => self.out.push(Out::Undo(None)),
             Does::Nothing => {}
         }
     }

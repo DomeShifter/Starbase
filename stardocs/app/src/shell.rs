@@ -1221,6 +1221,12 @@ fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'st
     out
 }
 
+/// The menu commands as (menu path, id, parameters), for tests.
+#[cfg(test)]
+pub(crate) fn menu_rows(app: &WordApp) -> Vec<(String, &'static str, &'static str)> {
+    menu_commands(app).into_iter().map(|(label, id, params, _)| (label, id, params)).collect()
+}
+
 fn cmdsearch_state(ctx: &egui::Context) -> Value {
     let s = starbase_cmdsearch::last_state(ctx);
     json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "hints": s.hints, "recents": s.recents })
@@ -1378,6 +1384,26 @@ pub(crate) fn read_current(app: &mut WordApp) -> Current {
     }
 }
 
+/// File > Print is open: the only one of the engine's File pages in our program (`print-page-only`).
+fn printing(app: &WordApp) -> bool {
+    app.ui.backstage && app.ui.backstage_page == "print"
+}
+
+/// The files dropped on the window since the last frame; none while Print covers the document, where a
+/// drop would change it out of sight.
+pub fn take_drops(app: &WordApp, ctx: &egui::Context) -> Vec<egui::DroppedFileHandle> {
+    let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+    if printing(app) { Vec::new() } else { dropped }
+}
+
+/// A copy that wasn't made, on the message bar: the engine says it in its status bar, which Docs hides.
+pub fn say_copy_failed(ctx: &egui::Context, why: &str) {
+    // What the browser threw is for the log, not for reading.
+    let why = why.split(": JsValue(").next().unwrap_or(why);
+    let text = if why.starts_with("Couldn't") { why.to_string() } else { format!("Couldn't save the copy: {why}") };
+    starbase_design::ui::message_bar::say(ctx, "copy-failed", &text, None);
+}
+
 impl Shell {
     /// Forget the details bar count, so the next frame recounts at once (tests skip the debounce).
     #[cfg(test)]
@@ -1530,6 +1556,7 @@ impl Shell {
                 "previewing": link.is_some_and(Link::previewing),
             },
         });
+        state["filePage"] = json!(app.ui.backstage.then(|| app.ui.backstage_page.clone()));
         state["find"] = find;
         // Card 418: "live" (the file), "older", "returning" or "not opened".
         state["page"] = json!(link.map(Link::page_word));
@@ -1627,6 +1654,17 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
+        // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
+        // that would change a document nobody can see at that moment (card 540).
+        if let Some(why) = app.copy_failed.take() {
+            say_copy_failed(ui.ctx(), &why);
+        }
+        if printing(app) {
+            drop(take_drops(app, ui.ctx()));
+            self.share.logic(link, ui.ctx());
+            self.share.ui(ui.ctx());
+            return;
+        }
         if !self.settings.is_open() {
             self.keys(app, ui.ctx());
         }
@@ -1949,6 +1987,8 @@ impl Shell {
         if self.settings.is_open() {
             return;
         }
+        // What the door opens is drawn over the document, so Print makes room for it.
+        app.ui.backstage = false;
         match door {
             Door::Open => run_menu(app, ctx, &mut self.flags, link, "file.open", json!({})),
             Door::New => run_menu(app, ctx, &mut self.flags, link, "file.new", json!({})),
