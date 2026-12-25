@@ -32,6 +32,8 @@ struct Draft {
     text: String,
     /// Just opened: takes the keys.
     fresh: bool,
+    /// It was left by a press that isn't let go yet.
+    left: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -177,9 +179,12 @@ impl FieldsWindow {
             r.request_focus();
             return;
         }
-        if !r.lost_focus() {
+        // Not while the button is down: a line that comes or goes would move what is being clicked away.
+        draft.left = (draft.left && !r.has_focus()) || r.lost_focus();
+        if !draft.left || ui.input(|i| i.pointer.primary_down()) {
             return;
         }
+        draft.left = false;
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let new_tag = match &draft.what {
             Name::NewTag(field) if !draft.text.trim().is_empty() => Some(field.clone()),
@@ -192,7 +197,7 @@ impl FieldsWindow {
                 draft.fresh = true;
             }
         } else if enter && let Some(field) = new_tag {
-            self.draft = Some(Draft { what: Name::NewTag(field), text: String::new(), fresh: true });
+            self.draft = Some(Draft { what: Name::NewTag(field), text: String::new(), fresh: true, left: false });
         }
     }
 
@@ -302,7 +307,7 @@ impl FieldsWindow {
                 if r.gained_focus() || r.changed() {
                     let taken = self.finish_name(board, &mut out.changed);
                     if taken {
-                        self.draft = Some(Draft { what: own, text, fresh: false });
+                        self.draft = Some(Draft { what: own, text, fresh: false, left: false });
                     }
                 }
             }
@@ -361,7 +366,7 @@ impl FieldsWindow {
             let add = ui.add(blocks::text_button(look, "+ Add tag"));
             house::target(ui.ctx(), "kanban:add-tag", add.rect);
             if add.clicked() && self.finish_name(board, &mut out.changed) {
-                self.draft = Some(Draft { what: new, text: String::new(), fresh: true });
+                self.draft = Some(Draft { what: new, text: String::new(), fresh: true, left: false });
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let delete = ui.add(blocks::danger_text_button(look, "Delete field"));
@@ -413,7 +418,7 @@ impl FieldsWindow {
             words(ui, pos2(left, rect.center().y), name, name_rect.width(), look.text);
             house::target(ui.ctx(), &format!("kanban:tag-row:{name}"), name_rect);
             if r.clicked() && self.finish_name(board, &mut out.changed) {
-                self.draft = Some(Draft { what: Name::Of(at.clone()), text: name.clone(), fresh: true });
+                self.draft = Some(Draft { what: Name::Of(at.clone()), text: name.clone(), fresh: true, left: false });
             }
         }
         let id = ui.scope_id().with("end");
@@ -471,7 +476,7 @@ impl FieldsWindow {
             match tags::add_field(board, &name, kind) {
                 Ok(id) => {
                     out.changed = true;
-                    let draft = Draft { what: Name::NewTag(id.clone()), text: String::new(), fresh: true };
+                    let draft = Draft { what: Name::NewTag(id.clone()), text: String::new(), fresh: true, left: false };
                     *self = Self { open: Some(id), draft: Some(draft), ..Self::default() };
                 }
                 Err(why) => {

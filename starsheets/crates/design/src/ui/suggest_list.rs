@@ -369,6 +369,7 @@ mod tests {
             delta: vec2(0.0, -100.0),
             phase: egui::TouchPhase::Move,
             modifiers: Default::default(),
+            source: egui::MouseWheelSource::Unknown,
         });
         h.run_steps(30);
         let s = seen.borrow();
