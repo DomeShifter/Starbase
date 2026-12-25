@@ -13,7 +13,7 @@ const LIMITS: (f64, f64) = (0.5, 10.0);
 const STEP: f64 = 0.05;
 
 /// The line spacing of the selected paragraphs, or none when they differ.
-fn now(app: &WordApp) -> Option<LineSpacing> {
+fn present(app: &WordApp) -> Option<LineSpacing> {
     let s = &app.session;
     let story = s.sel.focus.story;
     let mut each = wordcraft_engine::cmd::selected_paths(s)
@@ -44,7 +44,7 @@ fn read(app: &WordApp, ctx: &egui::Context) -> Option<LineSpacing> {
     if let Some(k) = ctx.data(|d| d.get_temp::<Kept>(id)).filter(fits) {
         return k.is;
     }
-    let is = now(app);
+    let is = present(app);
     let kept = Kept { document: s.document_id(), rev: s.rev(), sel: s.sel.clone(), is };
     ctx.data_mut(|d| {
         d.insert_temp(id, kept);
