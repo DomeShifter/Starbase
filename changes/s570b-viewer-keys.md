@@ -7,5 +7,5 @@
 ### Changed
 - Undo after Delete in an open picture shows the picture that came back, unless you went on to something else meanwhile. Undo of anything else leaves the open picture open.
 
-Can now: press Delete in an open picture as quickly as you like, also on a slow computer or a slow connection: only pictures you have seen go to the Bin, and Ctrl+Z shows the one that comes back.
+Can now: press Delete in an open picture as quickly as you like, also on a slow computer or a slow connection: Delete waits until the picture is on the screen (if it does not load, the page says so first), and Ctrl+Z shows the one that comes back.
 Area: photos
