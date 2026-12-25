@@ -86,6 +86,16 @@ pub(super) fn sharing_url(item: &Item) -> String {
     }
 }
 
+/// What the Share window is opened with: the item's sharing address and its page link. `link_dir`:
+/// what a folder's link names it by (card 252: its id and own name, never its path;
+/// [`Home::folder_link`]); unused for a file.
+pub(in crate::home) fn share_addresses(item: &Item, link_dir: &str) -> (String, String) {
+    match item {
+        Item::File(id) => (sharing_url(item), format!("?file={id}")),
+        Item::Folder(p) => (format!("api/folders/sharing?path={}", enc(p)), format!("?dir={}", enc(link_dir))),
+    }
+}
+
 fn people(user: &str, role: &str) -> Json {
     let mut m = serde_json::Map::new();
     m.insert(user.to_string(), Json::from(role));
@@ -105,6 +115,16 @@ pub(super) fn change_bodies(share: &MyShare, act: &ShareAct) -> Option<(Json, Js
 }
 
 impl Home {
+    /// Opens the Share window on `item` (it lives in the web app only).
+    pub(in crate::home) fn open_share(&self, ctx: &egui::Context, item: &Item, name: &str) {
+        let link_dir = if let Item::Folder(p) = item { self.folder_link(p) } else { String::new() };
+        let at = share_addresses(item, &link_dir);
+        #[cfg(target_arch = "wasm32")]
+        crate::share::share_item(ctx, at, name);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (ctx, at, name);
+    }
+
     /// Opens the panel on `item` at `tab` (loading its details unless it already shows it).
     pub(super) fn open_panel(&mut self, ctx: &egui::Context, item: Item, tab: usize) {
         if self.details.as_ref().map(|d| &d.0) != Some(&item) {
@@ -152,16 +172,7 @@ impl Home {
     pub(super) fn share_act(&mut self, ctx: &egui::Context, item: &Item, share: &MyShare, act: ShareAct) {
         let name = self.label_of(item);
         match &act {
-            ShareAct::Share => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let (folder, key) = match item {
-                        Item::Folder(p) => (true, p.to_string()),
-                        Item::File(id) => (false, id.clone()),
-                    };
-                    crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &name);
-                }
-            }
+            ShareAct::Share => self.open_share(ctx, item, &name),
             ShareAct::PublicOff => self.panel.confirm_public = Some(item.clone()),
             ShareAct::StopAll => {
                 self.panel.confirm_stop = Some(item.clone());

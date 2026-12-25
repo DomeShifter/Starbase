@@ -307,6 +307,21 @@ fn any_kind_that_stays_keeps_the_name() {
     assert_eq!(no_left_overs(&s, "zelda"), Ok(()));
 }
 
+/// A list that is there but can't be read as one is taken for empty by the places that change it: the
+/// removal must not say that all is put away, for nobody knows what is in it.
+#[test]
+fn a_removal_that_cant_read_a_list_is_said_to_be_unfinished() {
+    for file in ["commenting.json", "imports.json", "transfers.json", "batches.json"] {
+        let s = world();
+        std::fs::write(s.meta().join(file), "{\"cut o").unwrap();
+        let r = spaces::remove_account(&s, "zelda");
+        assert!(r.as_ref().is_err_and(|e| e.contains("may not all be put away")), "{file}: {r:?}");
+        assert!(s.full("boss/Removed – zelda/Letters/a.txt").is_file(), "{file}: the rest is still done");
+        assert_eq!(std::fs::read_to_string(s.meta().join(file)).unwrap(), "{\"cut o", "{file}: left as it is, for mending");
+        assert!(no_left_overs(&s, "zelda").is_err(), "{file}");
+    }
+}
+
 /// Every file of a person in `people/` is theirs alone: a kind whose file would be another
 /// account's settings needs its part in [`PARTS`], and no new account may end in one.
 #[test]

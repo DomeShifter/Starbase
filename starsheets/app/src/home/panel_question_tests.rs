@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::Item;
 use super::driver::{Driver, FakeServer, Reply};
-use super::panel::TAB_SHARING;
+use super::panel::{TAB_SHARING, share_addresses};
 use crate::house;
-use crate::store::Method;
+use crate::store::{Method, enc};
 
 const STOP: &str = "sharing:confirm:ok";
 const LINK_OFF: &str = "sharing:public:ok";
@@ -352,4 +352,17 @@ fn panel_question_stop_sharing_of_a_folder_sends_its_id() {
     let sent = sent(&s);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "api/folders/sharing?path=ada%2FTrips&id=62d0cbcfad5e9b4f");
+}
+
+/// The Share window reads and saves with the folder's id too, or people would be added to another
+/// folder that has its name since. Its link names the folder as before.
+#[test]
+fn panel_question_the_share_window_of_a_folder_has_its_id() {
+    let (_s, d) = world();
+    let trips = Item::Folder(d.home().dir("ada/Trips"));
+    let (url, page) = share_addresses(&trips, &d.home().folder_link("ada/Trips"));
+    assert_eq!(url, "api/folders/sharing?path=ada%2FTrips&id=62d0cbcfad5e9b4f");
+    assert_eq!(page, format!("?dir={}", enc("~62d0cbcfad5e9b4f/Trips")));
+    let file = share_addresses(&a(), "");
+    assert_eq!(file, ("api/files/a1/sharing".to_string(), "?file=a1".to_string()));
 }
