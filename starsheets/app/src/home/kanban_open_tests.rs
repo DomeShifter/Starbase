@@ -6,14 +6,14 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 use super::kanban_model::{Board, Card, Column, merge::merge};
 use super::kanban_open::{CardAt, ColumnAct, ColumnEditor, Ids, Renaming, drop_card, follow_drag, own_ids, say};
-use super::kanban_save::{Commit, commit_card, place_open_card, undo_card};
+use super::kanban_save::{CardUndo, Commit, commit_card, place_open_card, undo_card};
 
 fn card(uid: u64, title: &str) -> Card {
     Card { uid, title: title.into(), ..Card::default() }
 }
 
 fn board(columns: &[(&str, &[Card])]) -> Board {
-    let columns = columns.iter().map(|(name, cards)| Column { name: (*name).into(), limit: None, colour: None, cards: cards.to_vec() });
+    let columns = columns.iter().map(|(name, cards)| Column { name: (*name).into(), cards: cards.to_vec(), ..Column::default() });
     Board { columns: columns.collect(), ..Board::default() }
 }
 
@@ -357,6 +357,6 @@ fn an_open_card_from_before_ids_keeps_the_id_a_save_gave_it() {
     window.3.title = "second".into();
     assert_eq!(commit_card(&mut b, &mut window), Commit::Saved);
     assert_eq!((b.columns[0].cards[0].uid, window.3.uid), (5, 5));
-    assert!(undo_card(&mut b, 5, Some(before)));
+    assert!(undo_card(&mut b, CardUndo { uid: 5, before: Some(before), after: window.3 }));
     assert_eq!((b.columns[0].cards[0].uid, b.columns[0].cards[0].title.as_str()), (5, "old"));
 }

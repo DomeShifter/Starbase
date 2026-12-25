@@ -4393,6 +4393,7 @@ impl Store {
                         self.copy_to_bin(&path, by.who.as_str())?;
                     }
                 }
+                let replaced = is_board(&path) && if_match.map(str::trim) == Some("*");
                 // Card 148 step 2e: a board's Bin list survives every save (a tab from before the Bin
                 // drops it) and the server stamps newly binned cards itself.
                 let kept = if is_board(&path) {
@@ -4405,7 +4406,10 @@ impl Store {
                         Ok(b) => b,
                         Err(e) => return refused(e),
                     };
-                    match crate::kanbanbin::keep_bin(&stored, body, &now, who, &crate::auth::account_id(self, who)) {
+                    // Card 595: a new version put in its place on purpose is taken as it is sent.
+                    let knows_fields = by.knows_fields || replaced;
+                    let saver = crate::kanbanfields::Saver { now: &now, who, who_id: &crate::auth::account_id(self, who), knows_fields };
+                    match crate::kanbanbin::keep_bin(&stored, body, &saver) {
                         Ok(kept) => kept,
                         Err(e) => return refused(e),
                     }
@@ -4444,7 +4448,8 @@ impl Store {
                 };
                 let now = format!("{}Z", crate::clock::iso(now() as i64));
                 let id = card.parse::<u64>().unwrap_or(0);
-                match crate::kanbanbin::item_op(&stored, what, id, qs(q, "binned"), &now, who, &crate::auth::account_id(self, who)) {
+                let saver = crate::kanbanfields::Saver { now: &now, who, who_id: &crate::auth::account_id(self, who), knows_fields: true };
+                match crate::kanbanbin::item_op(&stored, what, id, qs(q, "binned"), &saver) {
                     Ok((bytes, card)) => {
                         if let Some(b) = bytes
                             && !self.write_over(&fpath, &b, Some(&seen))?
