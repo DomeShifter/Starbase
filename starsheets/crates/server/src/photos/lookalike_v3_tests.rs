@@ -155,6 +155,9 @@ pub(super) async fn app_with_bytes(
     for u in users {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
     }
+    // A file under `<somebody>/starbase-mounts/<name>` is theirs and in the first account's library too.
+    let paths: Vec<String> = files.iter().map(|(p, _)| p.to_string()).collect();
+    super::given_folder::hand_out(&app, Some(users[0]), &paths).await;
     let t = Instant::now();
     let thumbs = loop {
         settle_marks(&app);
@@ -381,15 +384,16 @@ async fn v3_versions_and_defaults_for_james_group() {
 /// of ada's.
 #[tokio::test]
 async fn v3_another_persons_copy_is_hard_and_mine_keeps_one() {
-    let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("ben/T/e.jpg", (40, 30))];
+    let f =
+        [("ben/starbase-mounts/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("ben/starbase-mounts/T/e.jpg", (40, 30))];
     let (app, th) = app_with("lookalike-v3-ben", &["ada", "ben"], &f).await;
     let all = [
-        ("ben/T/a.jpg", "ada/M/b.jpg", "saved"),
-        ("ben/T/a.jpg", "ada/M/c.jpg", "saved"),
+        ("ben/starbase-mounts/T/a.jpg", "ada/M/b.jpg", "saved"),
+        ("ben/starbase-mounts/T/a.jpg", "ada/M/c.jpg", "saved"),
         ("ada/M/b.jpg", "ada/M/c.jpg", "saved"),
-        ("ben/T/a.jpg", "ben/T/e.jpg", "saved"),
-        ("ada/M/b.jpg", "ben/T/e.jpg", "saved"),
-        ("ada/M/c.jpg", "ben/T/e.jpg", "saved"),
+        ("ben/starbase-mounts/T/a.jpg", "ben/starbase-mounts/T/e.jpg", "saved"),
+        ("ada/M/b.jpg", "ben/starbase-mounts/T/e.jpg", "saved"),
+        ("ada/M/c.jpg", "ben/starbase-mounts/T/e.jpg", "saved"),
     ];
     pairs(&app, &th, &all);
     let (g, p) = group(&app, "ada", "b.jpg").await;

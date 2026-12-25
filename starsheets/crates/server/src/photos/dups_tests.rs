@@ -1,5 +1,6 @@
 //! The Duplicates list through the router: two identical pictures and a different one.
 
+use super::given_folder::{copies_in, give};
 use super::http::{get, send};
 use super::*;
 use crate::{Shared, auth};
@@ -185,20 +186,23 @@ async fn shared_folder_opens_when_my_photos_folders_are_picked() {
     // Not shared with him: still refused.
     assert_eq!(get(&app, "/api/photos?folder=ann/Private", Some("bob"), &[]).await.status, 403);
     // Duplicates (card 345 S4, James 19 Dec): the folder shared with him by name is only in his
-    // Shared with me, so its copy never joins his Duplicates. Positive control: the owner's
-    // Duplicates groups the same copies once they are read.
-    let t = Instant::now();
-    loop {
-        let g = get(&app, "/api/photos/duplicates", Some("boss"), &[]).await;
-        assert_eq!(g.status, 200, "{}", g.json);
-        if g.json["total"].as_u64().unwrap_or(0) >= 1 && g.json.to_string().contains("b.jpg") && g.json.to_string().contains("a.jpg") {
-            break;
-        }
-        assert!(t.elapsed() < Duration::from_secs(60), "the owner never grouped the copies: {}", g.json);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // Shared with me, so its copy never joins his Duplicates.
+    let dir = "ann/starbase-mounts/Disk";
+    let _ = copies_in(&app, dir, &["ann/Dup/a.jpg"]).await;
     let d = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await;
     assert_eq!(d.status, 200, "{}", d.json);
     assert_eq!(d.json["total"], json!(0), "a folder shared by name in Bob's Duplicates: {}", d.json);
     assert!(!d.json.to_string().contains("ann/"), "{}", d.json);
+    // Positive control: the same picture in a server folder given to him is grouped with his.
+    give(&app, dir, "bob", "view").await;
+    let t = Instant::now();
+    loop {
+        let g = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        if g.json["total"].as_u64().unwrap_or(0) >= 1 && g.json.to_string().contains("b.jpg") && g.json.to_string().contains("a.jpg") {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "the copies were never grouped: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
