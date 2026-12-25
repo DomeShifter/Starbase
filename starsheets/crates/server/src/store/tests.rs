@@ -2308,7 +2308,11 @@ fn a_put_back_by_copy_takes_no_id_of_what_stood_there_later() {
     for name in ["Big", "Note.txt"] {
         GRANT_MOUNTS.with(|g| g.set(true));
         FORCE_CROSS.with(|c| c.set(true));
+        // As every request: under the store lock. The job before it still saves its own record
+        // after the Bin's, and two writers at once would share one temp file.
+        let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (code, v) = call(&store, "POST", &format!("bin/restore?space=ann&name={name}"));
+        drop(guard);
         FORCE_CROSS.with(|c| c.set(false));
         GRANT_MOUNTS.with(|g| g.set(false));
         assert_eq!((code, v["copying"].as_bool()), (200, Some(true)), "{v}");
