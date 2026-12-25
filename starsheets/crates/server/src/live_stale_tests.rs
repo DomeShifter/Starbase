@@ -39,7 +39,7 @@ fn answer_last(t: &mut Tab) -> Result<(), String> {
 }
 
 fn state(app: &Shared, file: &str, t: &Tab, cseq: u64, patch: sync::Patch) {
-    let msg = ToServer::Change { cseq, base: t.seq, change: Change::State { patch } };
+    let msg = ToServer::Change { cseq, base: t.seq, made: Some(t.seq), change: Change::State { patch } };
     app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg });
 }
 
@@ -260,7 +260,7 @@ fn stale_a_refused_finished_state_does_not_shut_the_tab_out() {
         let fp = "not the right one".into();
         let change = Change::Cmd { sheet: 0, sel: st.selection, id: st.id, params: st.params, locale: sync::InputLocale::current(), fp };
         a.cseq = 1;
-        app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change } });
+        app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, made: Some(a.seq), change } });
         assert!(matches!(next(&mut a), ToClient::NeedState { cseq: 1 }));
         let mut patch = sync::make_patch(&st.before, &st.after);
         if late {
