@@ -33,25 +33,26 @@ pub struct SizeBoxOut {
 /// The accessible name of the box (tests and scripts find it by this).
 pub const SIZE_BOX_LABEL: &str = "Font size";
 
-/// The size box; `sizes` is the list under it. Call it once per app toolbar.
-pub fn size_box(ui: &mut Ui, look: &Look, shown: SizeShown, sizes: &[f64]) -> SizeBoxOut {
-    let id = ui.scope_id().with("starbase_size_box");
-    let list = id.with("list");
-    let (value, ink) = match shown {
-        SizeShown::Size(v) if v > 0.0 => (format!("{v}"), look.text),
-        SizeShown::Default(v) if v > 0.0 => (format!("{v}"), look.dim),
-        _ => (String::new(), look.text),
-    };
-    let current = if let SizeShown::Size(v) = shown { v } else { 0.0 };
-    let focused = ui.memory(|m| m.has_focus(id));
-    let mut typed = if focused { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone()) } else { value.clone() };
-    let edit = egui::TextEdit::singleline(&mut typed)
+/// How a [`number_field`] looks.
+pub(super) struct NumberField<'a> {
+    /// The accessible name.
+    pub name: &'a str,
+    pub width: f32,
+    /// The most characters it takes.
+    pub chars: usize,
+    pub ink: Color32,
+}
+
+/// The little outlined field for a number, shared by the font size box and [`super::step_box`]. Taking the
+/// keyboard selects the number, so typing replaces it.
+pub(super) fn number_field(ui: &mut Ui, look: &Look, id: egui::Id, typed: &mut String, f: NumberField<'_>) -> Response {
+    let edit = egui::TextEdit::singleline(typed)
         .id(id)
-        .desired_width(30.0)
-        .char_limit(5)
+        .desired_width(f.width)
+        .char_limit(f.chars)
         .align(egui::Align2::CENTER_CENTER)
         .font(ui_font(ui.style(), text::BODY))
-        .text_color(ink)
+        .text_color(f.ink)
         .margin(vec2(4.0, 5.0))
         .background_color(Color32::TRANSPARENT);
     let r = ui
@@ -64,15 +65,33 @@ pub fn size_box(ui: &mut Ui, look: &Look, shown: SizeShown, sizes: &[f64]) -> Si
         })
         .inner;
     let enabled = ui.is_enabled();
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, SIZE_BOX_LABEL));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, f.name));
+    if r.gained_focus()
+        && let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id)
+    {
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(typed)));
+        st.store(ui.ctx(), id);
+    }
+    r
+}
+
+/// The size box; `sizes` is the list under it. Call it once per app toolbar.
+pub fn size_box(ui: &mut Ui, look: &Look, shown: SizeShown, sizes: &[f64]) -> SizeBoxOut {
+    let id = ui.scope_id().with("starbase_size_box");
+    let list = id.with("list");
+    let (value, ink) = match shown {
+        SizeShown::Size(v) if v > 0.0 => (format!("{v}"), look.text),
+        SizeShown::Default(v) if v > 0.0 => (format!("{v}"), look.dim),
+        _ => (String::new(), look.text),
+    };
+    let current = if let SizeShown::Size(v) = shown { v } else { 0.0 };
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut typed = if focused { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone()) } else { value.clone() };
+    let r = number_field(ui, look, id, &mut typed, NumberField { name: SIZE_BOX_LABEL, width: 30.0, chars: 5, ink });
     let r = if shown == SizeShown::Mixed { r.on_hover_text("Mixed sizes") } else { r };
     let mut out = SizeBoxOut::default();
     if r.gained_focus() {
-        // A click selects the number, so typing replaces it, and opens the list.
-        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&typed)));
-            st.store(ui.ctx(), id);
-        }
+        // A click selects the number (number_field) and opens the list.
         egui::Popup::open_id(ui.ctx(), list);
     }
     if r.has_focus() {

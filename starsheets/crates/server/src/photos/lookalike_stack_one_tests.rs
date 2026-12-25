@@ -183,7 +183,7 @@ async fn q1_a_stack_still_being_read_is_untouched() {
 /// ada's folders are shared with Ben by name, so they are only in his Shared with me (card 345
 /// S4, James 19 Dec: a folder shared by name is in no one's Look-alikes).
 async fn with_bens_twin(what: &str) -> (Shared, HashMap<String, String>) {
-    let (a1, a2, bn, b) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg", "ada/Tb/b.jpg");
+    let (a1, a2, bn, b) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/starbase-mounts/B/a.jpg", "ada/Tb/b.jpg");
     let (app, th) = app_with(what, &["ada", "ben"], &[(a1, (80, 60)), (a2, (80, 60)), (bn, (80, 60)), (b, (72, 54))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(a1, b, "saved"), (a2, b, "saved"), (bn, b, "saved")]);
@@ -200,7 +200,7 @@ async fn with_bens_twin(what: &str) -> (Shared, HashMap<String, String>) {
 /// in ada's view; ada's files are in no group of Ben's (shared with him by name).
 #[tokio::test]
 async fn q1_bens_file_in_the_stack_stays_and_ben_never_sees_adas_going() {
-    let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg");
+    let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/starbase-mounts/B/a.jpg");
     let (app, ids) = with_bens_twin("lk-one-ben").await;
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[a1, a2, bn]), vec![json!("one"), json!("goes"), json!("stays")], "ada: {g}");
@@ -214,13 +214,13 @@ async fn q1_bens_file_in_the_stack_stays_and_ben_never_sees_adas_going() {
 /// A stack of only Ben's files keeps every file and names no one file for ada.
 #[tokio::test]
 async fn q1_a_shared_file_stays_and_a_stack_of_only_bens_files_is_untouched() {
-    let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg");
+    let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/starbase-mounts/B/a.jpg");
     let (app, ids) = with_bens_twin("lk-one-shared").await;
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[a1, a2, bn]), vec![json!("one"), json!("goes"), json!("stays")], "{g}");
     untouched(&app, &[a1, a2, bn]);
 
-    let (b1, b2, b) = ("ben/B1/a.jpg", "ben/B2/a.jpg", "ada/Tb/b.jpg");
+    let (b1, b2, b) = ("ben/starbase-mounts/B1/a.jpg", "ben/starbase-mounts/B2/a.jpg", "ada/Tb/b.jpg");
     let (app, th) = app_with("lk-one-only-ben", &["ada", "ben"], &[(b1, (80, 60)), (b2, (80, 60)), (b, (72, 54))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(b1, b, "saved"), (b2, b, "saved")]);

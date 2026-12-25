@@ -9,9 +9,10 @@
 //! kept under one key for everyone, not per person) ->
 //! `page_requests_of_two_people_build_each_allowed_set_once`.
 
+use super::given_folder::{copies_in, give, take};
 use super::http::{get, send};
 use super::lookalike_cache::{allowed_builds, allowed_now, computes};
-use super::lookalike_cache_tests::{names, two};
+use super::lookalike_cache_tests::{names, settled, two};
 use super::lookalike_keep::owner;
 use super::*;
 use crate::Shared;
@@ -54,7 +55,9 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
     let (ada, ben) = (owner(&app.store.root, "ada"), owner(&app.store.root, "ben"));
     // Positive controls: each person's page shows what it should.
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "ben's own pair is a stack");
-    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "the owner sees ben's b.jpg");
+    // Card 548 (James, 24 Dec: "Just show my photos."): the server's owner has her own only.
+    assert!(bens(&page(&app, "ada", 0).await).is_empty(), "ben's pictures are not in the owner's library");
+    assert_eq!(allowed_now(&app, user(&app, "ada")).await.len(), 1, "her set holds her own z.jpg");
     let pushed = || super::vis_cache::PUSHED_OUT.load(std::sync::atomic::Ordering::SeqCst);
     // Everything the kept set is checked against (`AllowedKept::fresh`) that can move on its own
     // while the round runs: the visibility count, the listing count, the shared cache being
@@ -87,7 +90,7 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
             let j = page(&app, "ada", (i % 2) * 20).await;
             let k = page(&app, "ben", (i % 2) * 20).await;
             if i % 2 == 0 {
-                assert_eq!(bens(&j), ["b.jpg"], "ada's page {i}: {j}");
+                assert!(bens(&j).is_empty(), "ada's page {i}: {j}");
                 assert_eq!(names(&k, false), ["a.jpg", "b.jpg"], "ben's page {i}: {k}");
             }
         }
@@ -101,28 +104,58 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
     panic!("in 120 s the visibility count or the shared cache never stood still for 12 requests");
 }
 
-/// (2a) A share: Ben shares T with ada BY NAME (card 345 S4: it leaves her library), and later
-/// takes it back below the routes. Each time the very next request has the new set.
+/// (2a) A server folder with a copy of Ben's b.jpg is given to ada, and later taken back. Each time
+/// the very next request has the new set. (Before card 548 this was a share by name, which took
+/// ben's picture out of the owner's library; it isn't there any more, and no share can put it there.)
 #[tokio::test]
-async fn a_share_given_and_taken_back_changes_the_very_next_page() {
+async fn a_folder_given_and_taken_back_changes_the_very_next_page() {
     let (app, th) = two("lk-allowed-share").await;
     let ada = owner(&app.store.root, "ada");
-    let (b, thumb) = (id(&app, "ben/T/b.jpg"), th["ben/T/b.jpg"].clone());
-    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "control: the owner sees ben's b.jpg");
-    let _ = page(&app, "ada", 0).await;
-    assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: b.jpg is in ada's set");
+    let dir = "ben/starbase-mounts/Disk";
+    let b = copies_in(&app, dir, &["ben/T/a.jpg", "ben/T/b.jpg"]).await[&format!("{dir}/b.jpg")].clone();
+    settled(&app).await;
+    let thumb = th["ben/T/b.jpg"].clone();
+    assert!(bens(&page(&app, "ada", 0).await).is_empty(), "control: nothing of ben's is ada's");
+    assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: nor in her set");
     let n = allowed_builds(&ada);
-    // The folder ids the sharing route looks up (as guard_341_tests does).
-    let _ = (app.store.synced_index(), app.store.synced_folders());
-    let r = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"ada": "view"}}).to_string()).await;
-    assert_eq!(r.status, 200, "{}", r.json);
-    let j = page(&app, "ada", 0).await;
-    assert!(bens(&j).is_empty() && !j.to_string().contains(&thumb), "shared by name: gone on the very next page: {j}");
-    assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "and from her set");
+    give(&app, dir, "ada", "view").await;
+    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "given: on the very next page");
+    assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "and in her set");
     assert!(allowed_builds(&ada) > n, "the set was worked out again");
-    let fid = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ben/T").expect("ben/T").0;
-    sharing::update(&app.store, Item::Folder(&fid), "ben/T", &json!({"people": {"ada": "remove"}}), Role::Owner).unwrap();
-    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "taken back: b.jpg back on the very next page");
+    take(&app, dir, "ada").await;
+    let j = page(&app, "ada", 0).await;
+    assert!(bens(&j).is_empty() && !j.to_string().contains(&thumb), "taken back: gone on the very next page: {j}");
+    assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "and from her set");
+}
+
+/// (2a, below the routes) No request says that something changed: the share is given and taken back
+/// by the bare `sharing::update` alone, and the very next page still follows it. Ada has a server
+/// folder of Ben's; his picture in it shared with her by name is only in her Shared with me. The
+/// file stays in her file list all the while, so only the visibility count tells the kept answer.
+/// Mutant: `listcache::changed()` removed from `sharing::set`.
+#[tokio::test]
+async fn a_share_given_and_taken_back_below_the_routes_changes_the_very_next_page() {
+    let (app, _) = two("lk-allowed-bare").await;
+    let dir = "ben/starbase-mounts/Disk";
+    let path = format!("{dir}/b.jpg");
+    let b = copies_in(&app, dir, &["ben/T/b.jpg"]).await[&path].clone();
+    settled(&app).await;
+    give(&app, dir, "ada", "view").await;
+    let share = |role: &str| sharing::update(&app.store, Item::File(&b), &path, &json!({"people": {"ada": role}}), Role::Owner).unwrap();
+    let opens = || sharing::Access::new(&app.store, app.auth, user(&app, "ada").as_ref()).file_paths.contains_key(&b);
+    // Asked twice: the second answer is the kept one.
+    for _ in 0..2 {
+        assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "control: the given picture");
+        assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: in her set");
+    }
+    share("view");
+    assert!(opens(), "control: still in her file list");
+    assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "shared by name: out of her set at once");
+    let j = page(&app, "ada", 0).await;
+    assert!(bens(&j).is_empty(), "and off the very next page: {j}");
+    share("remove");
+    assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "taken back: in her set at once");
+    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "and on the very next page");
 }
 
 /// (2b) Locked: Ben moves b.jpg to Locked; his very next page has no stack and his set no b.jpg.
