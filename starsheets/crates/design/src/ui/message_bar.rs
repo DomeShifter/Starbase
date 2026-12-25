@@ -91,7 +91,8 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
 }
 
 /// Like [`message_bar`], but with `inside` set it sits centred on that rect's bottom edge (a dialog
-/// such as Settings, card 116) instead of the window's.
+/// such as Settings, card 116) instead of the window's. Without it, a job bar on the page is never
+/// covered: the message sits above it.
 pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>, inside: Option<Rect>) -> MessageBarOut {
     let now = ctx.input(|i| i.time);
     let Some(m) = msg.as_ref() else { return MessageBarOut::default() };
@@ -100,6 +101,7 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
         return MessageBarOut::default();
     }
     let screen = ctx.content_rect();
+    let inside = inside.or_else(|| super::job_bar::job_bar_top(ctx).map(|top| screen.with_max_y(top)));
     let width = message_bar_width(screen.width());
     let mut out = MessageBarOut::default();
     let (words, action, second) = (m.text.clone(), m.action.clone(), m.second.clone());
