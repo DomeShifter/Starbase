@@ -321,6 +321,7 @@ def notes(r):
         s.shot("notes-away")
         r.res["not called gone"] = r.lacks(PAGE)
         s.pg.unroute_all()
+        r.press(sorted(t for t in r.targets() if t.startswith("notes-unreachable:"))[0])
         r.res["then the right one opens"] = bool(s.wait_for(lambda: n("id") == b, 60))
         return
     s.open(path=f"/?test&notes={b}")
