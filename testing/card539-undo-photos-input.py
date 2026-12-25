@@ -142,16 +142,19 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         if ticked() != N: all_()
         base_stars, base_turn = stars(), turned()
         x, y = rightmenu("rotate left")
+    # The turns wait at the network until the star is set, so that it really comes in between.
+    held = []
+    p.route("**/api/photos/rotate/*", lambda r: held.append(r))
     p.mouse.click(x, y)
-    # The squares change shape as the pictures turn: look for the star again each time.
-    for _ in range(4):
-        time.sleep(0.2)
-        p.mouse.click(*U.targets(p)["photos:tile-star:0"][:2])
-        time.sleep(0.2)
-        if stars() != base_stars:
-            break
+    wait(lambda: p.wait_for_timeout(50) or len(held) > 0, 10)
+    p.mouse.click(*U.targets(p)["photos:tile-star:0"][:2])
+    wait(lambda: stars() != base_stars, 5)
+    print("turns held back:", len(held), flush=True)
+    p.unroute("**/api/photos/rotate/*")
+    for r in held:
+        r.continue_()
     said = wait(lambda: "Rotated" in json.dumps(photos()), 20)
-    starred = still(stars)
+    starred = stars()
     check("control: one picture was starred or unstarred after the turn began", len(starred ^ base_stars) == 1, len(starred ^ base_stars))
     print("note:", said, flush=True)
     snap("turn-star-note")
@@ -181,7 +184,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     check("Photos: the bar's Undo and the star's message are both there", "job-bar:undo" in t and "message-bar" in t, sorted(k for k in t if "bar" in k))
     if "job-bar:undo" in t:
         # The starred pictures in the Bin come back with their stars; the one left was clicked on its star.
-        (left,) = there(pics).values(); want = had ^ {left}
+        (left,) = [i for name, i in there(pics).items() if name.endswith(".jpg")]; want = had ^ {left}
         x, y = t["job-bar:undo"][:2]; n0 = len(binned())
         p.mouse.click(x, y); time.sleep(5)
         check("Photos: a click on the bar's Undo with the star's note up", len(still(binned)) == 0 and stars() == want, f"bin {n0} -> {len(binned())}, {len(stars())} starred, {len(stars() ^ want)} not as expected")
