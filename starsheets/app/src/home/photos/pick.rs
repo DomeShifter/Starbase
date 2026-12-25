@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use egui::{Color32, Rect, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use super::albums::{Card, Inbox, Tab, get_or, post};
+use super::albums::{Card, Inbox, Tab, get_or};
 use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
 use crate::store::{Backend, Method, enc};
