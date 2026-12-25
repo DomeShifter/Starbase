@@ -290,6 +290,73 @@ fn note_and_comment_an_open_box_after_a_break() {
     }
 }
 
+/// Somebody else's Undo (or Redo) comes as the finished sheet and doesn't say that rows moved: the
+/// notes tell, as after a break. An undone note moves nothing.
+#[test]
+fn note_and_comment_an_open_box_while_somebody_undoes() {
+    for (id, p, moved) in [
+        ("home.insertRows", json!({"rows": "1:1"}), true),
+        ("home.insertColumns", json!({"cols": "B:B"}), true),
+        ("home.deleteRows", json!({"rows": "1:1"}), true),
+        ("review.newNote", json!({"cell": "F9", "text": "changed"}), false),
+        ("review.newNote", json!({"cell": "D7", "text": "another"}), false),
+    ] {
+        for request in [REQUEST, COMMENT_REQUEST] {
+            let mut h = app();
+            run(&mut h, "review.newNote", json!({"cell": "F9", "text": "the neighbour's"}));
+            let before = h.state().app.session.active().unwrap().wb.clone();
+            run(&mut h, id, p.clone());
+            let shown = h.state().app.session.active().unwrap().wb.clone();
+            ask(&mut h, request);
+            typing(&mut h, "mine");
+            let undo = starsheets_sync::state_change("", &shown, &before);
+            let a = h.state_mut();
+            starsheets_sync::apply(&mut a.app.session, &undo).unwrap();
+            a.notes.arrived(&a.app, Some(&shown), Some(&undo), &Default::default());
+            h.run_steps(4);
+            if moved {
+                says(&h, &["changed the rows or columns", "mine"]);
+                assert_eq!(text(&h, "One", "D3"), None, "{id}");
+            } else {
+                assert!(h.query_by_label("Not entered").is_none(), "{id}");
+            }
+        }
+    }
+}
+
+/// Columns put in or taken out, and its sheet renamed or removed, while a box is open.
+#[test]
+fn note_and_comment_an_open_box_and_columns_or_its_sheet() {
+    // Where the words are afterwards; None: in the message.
+    let cases = [
+        ("home.insertColumns", json!({"cols": "A:B"}), Some(("One", "F3"))),
+        ("home.deleteColumns", json!({"cols": "A:A"}), Some(("One", "C3"))),
+        ("home.deleteColumns", json!({"cols": "D:D"}), None),
+        ("sheet.rename", json!({"sheet": "One", "name": "Uno"}), Some(("Uno", "D3"))),
+        ("home.deleteSheet", json!({"sheet": "One"}), None),
+    ];
+    for (id, p, to) in cases {
+        for request in [REQUEST, COMMENT_REQUEST] {
+            let mut h = app();
+            run(&mut h, "review.newNote", json!({"cell": "E3", "text": "the neighbour's"}));
+            ask(&mut h, request);
+            typing(&mut h, "mine");
+            arrives(&mut h, id, p.clone());
+            let Some((on, at)) = to else {
+                says(&h, &["mine"]);
+                continue;
+            };
+            if request == REQUEST {
+                cell(&mut h, "A9")
+            } else {
+                button(&mut h, "Comment")
+            }
+            assert_eq!(text(&h, on, at).as_deref(), Some("mine"), "{id}");
+            assert_eq!(sheet(&h, on).comments.len(), 2, "{id}: the neighbour's is there too");
+        }
+    }
+}
+
 /// Typing in a cell elsewhere moves nothing.
 #[test]
 fn note_and_comment_an_open_box_stays_when_nothing_moved() {
@@ -397,4 +464,21 @@ fn note_and_comment_escape_closes_the_menu_only() {
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(h.query_all_by_label_contains("a remark").next().is_none(), "the second Escape closes the card");
+}
+
+/// Near the bottom of the window the card goes up as far as it must: its box can be used there.
+#[test]
+fn note_and_comment_a_card_at_the_bottom_stays_in_the_window() {
+    let mut h = app();
+    let bottom = |h: &H, row: u32| cell_rect(&h.state().app, CellRef { row, col: 3 }).map(|r| r.bottom());
+    let row = (0..60).take_while(|r| bottom(&h, *r).is_some_and(|b| b < 740.0)).last().unwrap();
+    let at = CellRef { row, col: 3 }.a1();
+    run(&mut h, "review.newComment", json!({"cell": at, "text": "a remark"}));
+    cell(&mut h, &at);
+    let reply = target(&h, "comment:box");
+    assert!(reply.y < 790.0, "{at}: the Reply box is in the window, {reply:?}");
+    click(&mut h, reply);
+    typing(&mut h, "thanks");
+    button(&mut h, "Reply");
+    assert_eq!(replies(&h, &at), ["thanks"]);
 }

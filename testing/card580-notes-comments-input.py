@@ -12,6 +12,7 @@ After each part both screens and the downloaded .xlsx hold the same words.
  8 Ada puts in a row while Ben writes a note: it stays with its cell; she deletes the row of the thread he replies to, one just like it
    comes in its place: his words are on screen and not in that one; a delete that did not see a reply is refused
  9 Ben's words in Ada's note are not shown as Ada's; the row moves while Ben has no connection; a second tab of Ben's
+11 Ada undoes a row she put in while Ben writes a note: it never lands on another cell
 10 a page from before this change is told to load again and changes nothing; the browser asks first when something is typed in it
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card580-notes-comments-input.py [dark]
 Exit 1 on any FAIL, 3 when the test itself is broken."""
@@ -236,6 +237,15 @@ def main():
         p2 = openp(cb); at(pb, "D20"); click(pb, "comment:box"); typing(pb, "from tab one"); at(p2, "D20"); click(p2, "comment:box"); typing(p2, "from tab two")
         click(p2, "comment:send"); time.sleep(1.5); pb.bring_to_front(); click(pb, "comment:send")
         same("9 one person in two tabs", "D20", ["thread", "delete me", "wait", "from tab two", "from tab one"])
+        # 11
+        run(pa, "review.newNote", cell="F8", text="Ada's F"); both("F8", ["note", "Ada's F"]); at(pa, "A1"); run(pa, "home.insertRows", rows="7:7"); both("F9", ["note", "Ada's F"])
+        note_box(pb, "F10", "while she undoes"); at(pa, "A1"); key(pa, "Control+z")
+        if not wait(lambda: words(pa, "F8") == ["note", "Ada's F"]): invalid("Ada's Undo did not take the row out")
+        box = wait(lambda: state(pb).get("message"), 8) or {}
+        check("while she undoes" in box.get("text", ""), f"{b} 11: Ada undoes a row: Ben's words are on screen", box); shot(pb, "11-undone")
+        if box: key(pb, "Enter")
+        else: away(pb)
+        same("11 the neighbour's cell", "F10", None); same("11 Ada's note", "F8", ["note", "Ada's F"])
         # 10
         asked = []
         p2.on("dialog", lambda d: (asked.append(d.type), d.dismiss()))
