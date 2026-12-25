@@ -397,7 +397,7 @@ impl DvPanel {
         // What's missing shows once Done is pressed (not while the rule is being filled in).
         if let Some(e) = self.error.as_ref().filter(|_| self.tried) {
             ui.add_space(6.0);
-            ui.label(RichText::new(e).size(crate::house::NOTE).color(crate::house::ERROR));
+            ui.add(starbase_design::ui::copyable(RichText::new(e).size(crate::house::NOTE).color(crate::house::ERROR)));
         }
         ui.add_space(14.0);
         let mut out = None;

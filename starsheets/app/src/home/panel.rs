@@ -243,7 +243,7 @@ impl Home {
                         egui::Grid::new("home_details_grid").num_columns(2).spacing(vec2(house::L, house::S)).show(ui, |ui| {
                             for (k, v) in &rows {
                                 ui.label(RichText::new(*k).size(house::BODY).color(theme::text_dim()));
-                                ui.label(RichText::new(v).size(house::BODY).color(theme::text()));
+                                ui.add(starbase_design::ui::copyable(RichText::new(v).size(house::BODY).color(theme::text())));
                                 ui.end_row();
                             }
                             if shareable {
@@ -253,7 +253,7 @@ impl Home {
                                         starbase_design::ui::loading_line(ui, crate::theme::look());
                                     }
                                     for l in &access_lines {
-                                        ui.label(RichText::new(l).size(house::BODY).color(theme::text()));
+                                        ui.add(starbase_design::ui::copyable(RichText::new(l).size(house::BODY).color(theme::text())));
                                     }
                                 });
                                 ui.end_row();
