@@ -133,9 +133,9 @@ async fn a_server_folder_taken_back_leaves_every_view_at_once() {
             assert!(left.is_empty() && !v.to_string().contains("Disk548"), "{who}: {url} after the folder was taken back: {left:?} {v}");
         };
         let news = ok(&w.app, &format!("/api/photos?all=1&since={since}"), who).await;
-        assert_eq!(news["full"], json!(false), "{who}: only what changed: {news}");
-        assert_eq!(w.paths_in(&news["removed"]), given, "{who}: the open list is told to drop them");
-        gone("the changes", &news["changed"]);
+        // Who may see what has changed: an open list gets the whole list anew, never "what changed".
+        assert_eq!((&news["full"], w.paths_in(&news["photos"])), (&json!(true), own.clone()), "{who}: the open list: {news}");
+        gone("the changes", &news);
         for url in views.iter().map(String::as_str).chain(["/api/photos/lookalikes", "/api/photos/albums", "/api/photos/shared"]) {
             // A moment that had only their pictures too may be gone itself.
             let g = get(&w.app, url, Some(who), &[]).await;
