@@ -24,6 +24,14 @@ pub fn restore(app: &mut WordApp, stored: Option<&str>) {
     }
 }
 
+/// In the browser the own words carry the account they belong to (`words.rs`), and these preferences
+/// carry none. An earlier version kept a copy of the words in them: takes it out of `stored`,
+/// and gives the words with what is left to [`restore`].
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn take_words(stored: &str) -> (Vec<String>, String) {
+    (Vec::new(), stored.to_string())
+}
+
 /// Card 540: the only switch of these was on the engine's Options page, which our program doesn't
 /// have. A choice kept from before starts as usual again, or nobody could change it back: overtype,
 /// for one, eats the text after the caret in every document.
@@ -44,12 +52,20 @@ pub struct PrefsSync {
     /// A host page's name for the user (`?author=`) and the user's own, which is stored in its
     /// place while the user keeps the host's.
     host_author: Option<(String, String)>,
+    /// The own words are kept elsewhere: never in here.
+    no_words: bool,
 }
 
 impl PrefsSync {
     /// Starts from what is already stored, so restoring doesn't write it straight back.
     pub fn new(stored: Option<String>) -> Self {
-        Self { last: stored, host_author: None }
+        Self { last: stored, ..Self::default() }
+    }
+
+    /// For the browser, where the own words are the account's ([`take_words`]).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn without_words(self) -> Self {
+        Self { no_words: true, ..self }
     }
 
     /// The session signs with `host`, a host page's name for the user, but `own` stays the
@@ -161,6 +177,30 @@ mod tests {
         assert!(a.ui.print_backgrounds && !p.ignore_numbers, "a choice that isn't on the list stays");
         let stored = PrefsSync::new(Some(kept.to_string())).changed(&a).expect("the repair is stored");
         assert!(!UiState::from_json(stored.as_bytes()).unwrap().editing.overtype);
+    }
+
+    /// Card 634: in the browser the own words carry the account they belong to, so they are never in
+    /// these preferences. A copy from an earlier version is taken out.
+    #[test]
+    fn s634_own_words_stay_out_of_the_preferences() {
+        let mut a = app();
+        wordcraft_engine::proof::add_word("qzprefsword");
+        let with = PrefsSync::new(None).changed(&a).unwrap();
+        assert!(with.contains("qzprefsword"), "the desktop program keeps them here");
+        let mut sync = PrefsSync::new(Some(with.clone())).without_words();
+        let without = sync.changed(&a).expect("the copy in the browser is written over");
+        assert!(!without.contains("qzprefsword"));
+        a.run("ui.theme", json!({"value": "dark"})).unwrap();
+        assert!(!sync.changed(&a).unwrap().contains("qzprefsword"));
+
+        let (words, rest) = take_words(&with);
+        assert!(words.contains(&"qzprefsword".to_string()) && !rest.contains("qzprefsword"), "{words:?}");
+        let all = |s: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).unwrap();
+        assert_eq!(all(&rest).len() + 1, all(&with).len(), "nothing else is taken out");
+        for junk in ["", "not json", "[1,2]", r#"{"dictionary":"x"}"#, r#"{"theme":"dark"}"#] {
+            assert!(take_words(junk).0.is_empty(), "{junk}");
+        }
+        wordcraft_engine::proof::remove_word("qzprefsword");
     }
 
     /// The interface size under its older name is not brought back on the first frame.

@@ -640,3 +640,30 @@ fn s634_a_removal_without_effect_is_said_and_holds_nothing_up() {
     w.run(&mut b);
     assert_eq!((w.texts(), b.take_news()), (vec!["KEPT", "Next"], None));
 }
+
+/// Docs' preferences held a copy of the list with nobody's name on it: what the account has already
+/// is dropped, the rest joins the words to pick from. Nothing goes to the account by itself.
+#[test]
+fn s634_a_copy_without_an_owner_is_compared_then_listed() {
+    let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut w = World::new(&["Kept"]);
+    w.mem.set(OLD_LIST, Some("alpha"));
+    // A word of the own account that waits here is no stranger's either.
+    let mut b = w.page();
+    b.add(&one("Mine"), &w.mem);
+    w.fail(&mut b, 503, false);
+    assert!(set_aside(&words(&["kept", "mine", "stranger"]), &w.mem) && set_aside(&words(&["Stranger", "other"]), &w.mem));
+    // Without a list to compare with nothing happens to them.
+    let mut b = Book::default();
+    b.ask_read();
+    w.fail(&mut b, 503, false);
+    assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["alpha"]), Some("kept\nmine\nstranger\nother".into())));
+    let mut b = w.page();
+    assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["alpha", "stranger", "other"]), None));
+    assert_eq!((w.texts(), b.texts().len()), (vec!["Kept", "Mine"], 2), "none by itself");
+    // Forgotten is forgotten: the next page has nothing to compare.
+    forget_old(&words(&["alpha", "stranger", "other"]), &w.mem);
+    b.ask_read();
+    w.run(&mut b);
+    assert!(old_words(&w.mem).is_empty());
+}

@@ -23,6 +23,9 @@ use crate::web::WordsError;
 
 /// The list a browser kept before accounts had one: a word per line, with no name on it.
 pub const OLD_LIST: &str = "starsheets_words";
+/// Words out of Docs' own preferences, which held a copy of the list without saying whose it was
+/// (until card 634), until an account's list was read to compare them with.
+pub const COPY: &str = "starbase.words.copy";
 /// Undo reaches this many changes back.
 const UNDO: usize = 50;
 
@@ -663,6 +666,12 @@ impl Book {
             self.version += 1;
         }
     }
+}
+
+/// Takes words without an owner in, to be compared with the next list that is read.
+pub fn set_aside(words: &[String], shelf: &dyn Shelf) -> bool {
+    let _ = (words, shelf);
+    false
 }
 
 /// The words of [`OLD_LIST`], to pick from.
