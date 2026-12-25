@@ -703,7 +703,12 @@ fn paper(styles: &StyleSheet, t: &Target, after: &[Paragraph]) -> BorderPreview 
         let joined = matches!((t.spots.get(i..i + 2), after.get(i + 1)), (Some([a, b]), Some(next)) if borders::follows(a, b) && borders::joined(styles, p, next));
         let shown = styles.resolve_para(&p.props).borders.unwrap_or_default();
         let sides: Sides = [shown.top, shown.bottom, shown.left, shown.right];
-        paras.push(PreviewPara { spans: spans(styles, p, t.words.as_ref()), sides: sides.map(drawn), fill: borders::para_fill(styles, p).map(paint), joined });
+        paras.push(PreviewPara {
+            spans: spans(styles, p, t.words.as_ref()),
+            sides: sides.map(drawn),
+            fill: borders::para_fill(styles, p).map(paint),
+            joined,
+        });
     }
     BorderPreview { more: after.len().saturating_sub(paras.len()), paras, page: None }
 }

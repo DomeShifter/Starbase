@@ -29,10 +29,10 @@ mod bundled_fonts;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
-#[cfg(any(target_arch = "wasm32", test))]
-mod comment_ids;
 mod borders;
 mod borders_window;
+#[cfg(any(target_arch = "wasm32", test))]
+mod comment_ids;
 mod download;
 mod emoji;
 mod find_row;

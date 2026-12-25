@@ -70,7 +70,8 @@ pub fn paint_border_line(p: &Painter, a: Pos2, b: Pos2, line: BorderLine) {
 
 /// Paints the lines of `sides` (top, bottom, left, right) round `r`.
 fn paint_sides(p: &Painter, r: Rect, sides: &[Option<BorderLine>; 4]) {
-    let ends = [(r.left_top(), r.right_top()), (r.left_bottom(), r.right_bottom()), (r.left_top(), r.left_bottom()), (r.right_top(), r.right_bottom())];
+    let ends =
+        [(r.left_top(), r.right_top()), (r.left_bottom(), r.right_bottom()), (r.left_top(), r.left_bottom()), (r.right_top(), r.right_bottom())];
     for (side, (a, b)) in sides.iter().zip(ends) {
         if let Some(line) = side {
             paint_border_line(p, a, b, *line);
@@ -257,7 +258,12 @@ pub fn border_preview(ui: &mut Ui, look: &Look, height: f32, shown: &BorderPrevi
     let bars = (((height - body) / 2.0 - PAPER_GAP) / PAPER_GAP).floor().clamp(0.0, 2.0) as usize;
     let mut y = paper.center().y - body / 2.0;
     for k in 0..bars {
-        bar(&p, pos2(area.left() + PAPER_PAD, y - PAPER_GAP * (k as f32 + 1.0)), (area.width() - 2.0 * PAPER_PAD) * if k == 0 { 0.5 } else { 1.0 }, grey);
+        bar(
+            &p,
+            pos2(area.left() + PAPER_PAD, y - PAPER_GAP * (k as f32 + 1.0)),
+            (area.width() - 2.0 * PAPER_PAD) * if k == 0 { 0.5 } else { 1.0 },
+            grey,
+        );
     }
     for g in &groups {
         let rect = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), tall(g)));
@@ -285,11 +291,22 @@ pub fn border_preview(ui: &mut Ui, look: &Look, height: f32, shown: &BorderPrevi
     y -= PAPER_GAP;
     if shown.more > 0 {
         let words = if shown.more == 1 { "and 1 more paragraph".to_string() } else { format!("and {} more paragraphs", shown.more) };
-        p.text(pos2(area.left() + PAPER_PAD, y + PAPER_MORE / 2.0 + 2.0), Align2::LEFT_CENTER, words, ui_font(ui.style(), text::NOTE), Look::LIGHT.dim);
+        p.text(
+            pos2(area.left() + PAPER_PAD, y + PAPER_MORE / 2.0 + 2.0),
+            Align2::LEFT_CENTER,
+            words,
+            ui_font(ui.style(), text::NOTE),
+            Look::LIGHT.dim,
+        );
         y += PAPER_MORE;
     }
     for k in 0..bars {
-        bar(&p, pos2(area.left() + PAPER_PAD, y + PAPER_GAP * (k as f32 + 1.0)), (area.width() - 2.0 * PAPER_PAD) * if k == 0 { 1.0 } else { 0.5 }, grey);
+        bar(
+            &p,
+            pos2(area.left() + PAPER_PAD, y + PAPER_GAP * (k as f32 + 1.0)),
+            (area.width() - 2.0 * PAPER_PAD) * if k == 0 { 1.0 } else { 0.5 },
+            grey,
+        );
     }
     PreviewOut { response, boxes }
 }
