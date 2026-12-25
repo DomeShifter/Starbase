@@ -2766,6 +2766,20 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     crate::words::remove("qzclick");
     serve(&mut server);
     assert!(!server.contains_key("qzclick") && red("qzclick"));
+    // WordCraft's list has it with both apostrophes; handing it over and back must not lose it.
+    crate::words::add("O\u{2019}Qzbrien", false);
+    for _ in 0..3 {
+        serve(&mut server);
+        crate::words::ask_read();
+    }
+    assert_eq!(server["o'qzbrien"].text, "O\u{2019}Qzbrien");
+    assert!(!red("O'Qzbrien") && !red("O\u{2019}Qzbrien"));
+    wordcraft_engine::proof::add_word("Qzother");
+    serve(&mut server);
+    assert!(server.contains_key("o'qzbrien") && server.contains_key("qzother"), "nor does a change beside it");
+    crate::words::remove("o'qzbrien");
+    crate::words::remove("qzother");
+    serve(&mut server);
     assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
     crate::words::remove("qznew");
     s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(&mut h);

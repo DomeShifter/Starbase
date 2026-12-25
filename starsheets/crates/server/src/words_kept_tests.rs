@@ -217,7 +217,8 @@ async fn r632_a_harmless_oddity_does_not_lock_the_dictionary() {
 #[tokio::test]
 async fn s634_a_new_dictionary_keeps_the_damaged_file_aside() {
     let d = Desk::new().await;
-    let start = |who: &'static str| d.ask("POST", "/api/words/new", &json!({ "for": who }));
+    let here = &d;
+    let start = |who: &'static str| async move { here.ask("POST", "/api/words/new", &json!({ "for": who })).await };
     let aside = || {
         let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(d.file().parent().unwrap())
             .unwrap()
