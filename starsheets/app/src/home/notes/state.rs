@@ -4,9 +4,9 @@
 use std::{cell::RefCell, rc::Rc};
 
 #[cfg(target_arch = "wasm32")]
-use starbase_design::ui::not_open::Why;
-
 use crate::home::header::Workspace;
+
+use starbase_design::ui::not_open::Why;
 
 use super::book::{Filter, Item, Note, Notebook, State, View};
 
