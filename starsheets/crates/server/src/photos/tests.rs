@@ -831,6 +831,8 @@ mod preview_lock_tests;
 mod progress_route_tests;
 #[path = "rank_speed_tests.rs"]
 mod rank_speed_tests;
+#[path = "removed_name_tests.rs"]
+mod removed_name_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "search_months_tests.rs"]

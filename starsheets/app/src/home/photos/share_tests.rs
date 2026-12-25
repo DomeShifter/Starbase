@@ -140,3 +140,36 @@ fn kittest_an_album_share_windows_late_failure_stays_out_of_the_next_window() {
     let d = late_answer(500, json!({"error": "couldn't save the album"}));
     assert_eq!(d.home().photos.error.as_deref(), Some("couldn't save the album"), "it is still said, on the page");
 }
+
+/// `url` was asked by an earlier opening and answers only now; the window open now couldn't get it.
+fn late_load(url: &str, answer: Value) {
+    let (s, mut d) = world();
+    let c = || Card { id: "t1".into(), name: "Trip".into(), owner: "ann".into(), ..Card::default() };
+    let open = |d: &mut Driver| {
+        let ctx = d.h.ctx.clone();
+        let (store, inbox) = (d.home().store.clone(), d.home().photos.library_inbox.clone());
+        d.home_mut().photos.alb.share.open(&ctx, &store, &inbox, &c());
+        d.frames(6);
+    };
+    s.on_fn(Method::Get, url, |_| Reply::Hold);
+    open(&mut d);
+    assert_eq!(state(&d)["loaded"], json!(false), "control: it waits");
+    d.home_mut().photos.alb.share.close();
+    s.on_fn(Method::Get, url, |_| Reply::Json(500, json!({"error": "couldn't read it"})));
+    open(&mut d);
+    assert_eq!(state(&d)["error"], json!("couldn't read it"), "control");
+    assert!(s.answer_held(url, |_| Reply::Json(200, answer.clone())) >= 1, "control: the first one's answer");
+    d.frames(6);
+    assert_eq!(state(&d)["loaded"], json!(false), "an older answer never fills the window: {}", state(&d));
+}
+
+#[test]
+fn kittest_an_album_share_windows_late_members_stay_out_of_the_next_window() {
+    let members = json!([{"username": "ann", "name": "Ann", "role": "manager"}]);
+    late_load("api/photos/albums/ann/t1", json!({"id": "t1", "owner": "ann", "name": "Trip", "role": "manager", "link": true, "members": members}));
+}
+
+#[test]
+fn kittest_an_album_share_windows_late_accounts_stay_out_of_the_next_window() {
+    late_load("api/users", json!([{"username": "ann", "name": "Ann", "colour": ""}]));
+}
