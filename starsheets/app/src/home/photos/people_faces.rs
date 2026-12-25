@@ -361,10 +361,17 @@ impl PhotoMode {
         });
         house::target(ctx, "people:tabs", row.response.rect);
         ui.add_space(house::L);
+        // Card 607: ticks of faces and of pictures stay on their own tab.
+        if self.alb.ppl.pages.tab != tab {
+            self.alb.ppl.selected.clear();
+            self.clear_selection();
+        }
         let pg = &mut self.alb.ppl.pages;
         pg.tab = tab;
         if check {
             pg.open_to_check();
+            self.alb.ppl.selected.clear();
+            self.clear_selection();
         }
     }
 
@@ -450,7 +457,7 @@ impl PhotoMode {
         let mut select = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = house::S;
-            let r = ui.add(starbase_design::ui::dropdown_button(look, crate::icons::icon("sort"), sort.word(), 0.0));
+            let r = ui.add(starbase_design::ui::dropdown_button(look, crate::icons::icon("sort"), sort.word()));
             house::target(ctx, "people:faces-sort", r.rect);
             egui::Popup::menu(&r).show(|ui| {
                 house::menu(ui, 200.0);
@@ -462,7 +469,7 @@ impl PhotoMode {
                 house::target(ctx, "people:faces-sort-menu", ui.min_rect());
             });
             if total > PAGE {
-                let r = ui.add(starbase_design::ui::dropdown_button(look, None, "Jump to…", 0.0));
+                let r = ui.add(starbase_design::ui::dropdown_button(look, None, "Jump to…"));
                 house::target(ctx, "people:faces-jump", r.rect);
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     house::menu(ui, 220.0);

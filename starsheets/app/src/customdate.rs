@@ -131,7 +131,7 @@ impl CustomDate {
                             }
                         });
                     });
-                let add = ui.add(house::quiet("▾")).on_hover_text("Add a part");
+                let add = ui.add(starbase_design::ui::Dropdown::quiet(crate::theme::look(), "").name("Add a part")).on_hover_text("Add a part");
                 egui::Popup::menu(&add).id(egui::Id::unique("date_add")).show(|ui| {
                     crate::shell::menu_style(ui, false);
                     for (k, (kind, _)) in KINDS.iter().enumerate() {
