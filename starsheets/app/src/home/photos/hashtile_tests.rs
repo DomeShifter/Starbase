@@ -120,3 +120,32 @@ fn kittest_colour_tiles_are_made_a_few_a_frame() {
     assert!(drawn(&h) > 20, "a screenful is drawn: {}", drawn(&h));
     assert_eq!(colour(&h), drawn(&h), "every tile on screen shows colour");
 }
+
+/// Card 578: in Photos too, Ctrl+C is for the words marked in what went wrong; with none marked it copies the
+/// selected pictures.
+#[test]
+fn s578_photos_ctrl_c_copies_marked_words_and_otherwise_the_pictures() {
+    use crate::home::pointer_tests::{mark, press_copy};
+    const WORDS: &str = "The server said 500";
+    let pm = PhotoMode { drive_viewer: true, enabled: Some(true), pics: vec![pic(0, None)].into(), ..Default::default() };
+    let store = Backend::default();
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 900.0)).with_accessibility_check(false).build_ui_state(
+        move |ui, p: &mut PhotoMode| {
+            // The order of the home screen: the keys before anything is drawn (card 570).
+            p.keys_first(&ui.ctx().clone(), &store);
+            ui.add(starbase_design::ui::copyable(WORDS));
+            p.logic(&ui.ctx().clone(), &store, None);
+            p.grid(ui, &store);
+        },
+        pm,
+    );
+    h.run_steps(2);
+    h.state_mut().alb.selected.insert("p000".into());
+    let copies = |p: &mut PhotoMode| std::mem::take(&mut p.out).iter().filter(|o| matches!(o, Out::Copy(_))).count();
+    press_copy(&mut h, egui::Key::C);
+    assert_eq!(copies(h.state_mut()), 1, "nothing marked: the picture is copied");
+    mark(&mut h, WORDS);
+    assert_eq!(h.state().alb.selected.len(), 1, "the picture is still selected");
+    assert_eq!(press_copy(&mut h, egui::Key::C).as_deref(), Some(WORDS));
+    assert_eq!(copies(h.state_mut()), 0, "the marked words are copied, not the picture");
+}

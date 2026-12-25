@@ -168,7 +168,7 @@ impl FolderPick {
                 } else {
                     // Accent, not house::link's green (design check, card #71).
                     let accent = theme::look().accent;
-                    ui.add(egui::Link::new(RichText::new(c).size(text::BODY).color(accent)))
+                    ui.add(egui::Link::new(RichText::new(c).size(text::BODY).color(accent))).on_hover_cursor(egui::CursorIcon::Default)
                 };
                 house::target(ui.ctx(), &format!("{p}:crumb:{i}"), r.rect);
                 if i < last && r.clicked() {

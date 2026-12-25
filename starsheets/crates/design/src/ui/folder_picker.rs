@@ -118,7 +118,7 @@ pub fn folder_picker(
                     img.paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
                 }
                 out.targets.push(("picker:back".into(), rect));
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if r.clicked() {
                     out.actions.push(PickAction::Back);
                 }
             }
@@ -131,7 +131,7 @@ pub fn folder_picker(
             if let Some(err) = view.error {
                 ui.add_space(space::L);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(err).size(text::BODY).color(look.text));
+                    super::sentence(ui, look, err);
                     let again = ui.add(secondary_button(look, "Try again"));
                     out.targets.push(("picker:retry".into(), again.rect));
                     if again.clicked() {
@@ -219,7 +219,7 @@ fn row_ui(ui: &mut Ui, look: &Look, icon: &dyn Fn(&str, Color32) -> Option<egui:
         img.paint_at(ui, egui::Rect::from_center_size(at, vec2(20.0, 20.0)));
     }
     out.targets.push((format!("picker:row:{}", row.name), rect));
-    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if r.clicked() {
         out.actions.push(PickAction::Enter(i));
     }
 }

@@ -677,8 +677,10 @@ pub fn purge_boards(store: &crate::store::Store, now: i64) -> usize {
         }
         let Ok(bytes) = std::fs::read(&full) else { continue };
         let Some((out, n)) = purge_board(&bytes, now) else { continue };
-        match store.write_file(&full, &out) {
-            Ok(()) => total += n,
+        match store.write_over(&full, &out, Some(&crate::store::Store::file_version(&meta))) {
+            Ok(true) => total += n,
+            // Written meanwhile: the next pass looks at it again.
+            Ok(false) => {}
             Err(e) => eprintln!("kanban bin: {path}: {e}"),
         }
     }

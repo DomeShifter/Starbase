@@ -646,6 +646,7 @@ pub struct Shell {
     /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
     comments_side: (bool, f32, bool),
     shortcuts: crate::shortcuts::Shortcuts,
+    pub(crate) settings: crate::settings_window::SettingsWindow,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
@@ -696,6 +697,8 @@ struct Flags {
     shortcuts: bool,
     /// Asks for the Restart numbering dialog (Format › Bullets and numbering › List options).
     restart: bool,
+    /// Asks for the Settings window.
+    settings: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
@@ -1122,8 +1125,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // To the Bin, then Drive (the shared call Sheets uses too).
         ("stardocs.bin", Some(link)) => link.move_to_bin(),
         ("stardocs.bin", None) => app.status("Move to bin needs a Starbase server"),
-        // Drive's Settings window (Drive opens it from the address).
-        ("stardocs.settings", _) if cfg!(target_arch = "wasm32") => starbase_design::drive::go(&starbase_design::drive::settings_link("../")),
+        ("stardocs.settings", _) if cfg!(any(target_arch = "wasm32", test)) => flags.settings = true,
         ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
         // File › New document: the shared New popup in the browser (card 293 S8); the desktop
         // program keeps its own New.
@@ -1177,8 +1179,16 @@ pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (72.0, 72.0, 72.0, 72.0);
 }
 
+/// `items` without Read aloud (and the line above it) where it isn't offered: the browser.
+fn offered<'a>(app: &WordApp, items: &'a [Item]) -> &'a [Item] {
+    match items {
+        [rest @ .., Sep, Cmd(_, "review.readAloud", ..)] if !app.offers_read_aloud => rest,
+        _ => items,
+    }
+}
+
 /// Every menu command as (menu path, id, parameters, keys), in menu order, for the command search.
-fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
+fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'static str)> {
     fn walk(items: &[Item], path: &str, out: &mut Vec<(String, &'static str, &'static str, &'static str)>) {
         for item in items {
             match item {
@@ -1192,7 +1202,7 @@ fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
     }
     let mut out = Vec::new();
     for (menu, items) in MENUS {
-        walk(items, menu, &mut out);
+        walk(offered(app, items), menu, &mut out);
     }
     out
 }
@@ -1479,6 +1489,7 @@ impl Shell {
                 "versionHistory": self.history.open,
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
+                "settings": self.settings.is_open(),
                 "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
@@ -1602,7 +1613,9 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
-        self.keys(app, ui.ctx());
+        if !self.settings.is_open() {
+            self.keys(app, ui.ctx());
+        }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
             self.share.logic(link, ui.ctx());
             // Version history is a mode of its own, as in Google Docs: its bar replaces the
@@ -1669,6 +1682,10 @@ impl Shell {
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
         self.command_search(app, ui.ctx(), link);
+        if std::mem::take(&mut self.flags.settings) {
+            self.settings.open(ui.ctx());
+        }
+        self.settings.ui(app, ui.ctx());
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         self.flags.sync(before);
@@ -1909,6 +1926,9 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
+        if self.settings.is_open() {
+            return;
+        }
         match door {
             Door::Open => run_menu(app, ctx, &mut self.flags, link, "file.open", json!({})),
             Door::New => run_menu(app, ctx, &mut self.flags, link, "file.new", json!({})),
@@ -1927,7 +1947,7 @@ impl Shell {
         if !self.palette.is_open() {
             return;
         }
-        let all = menu_commands();
+        let all = menu_commands(app);
         let commands: Vec<starbase_cmdsearch::Command> = all
             .iter()
             .enumerate()
@@ -2526,10 +2546,11 @@ impl Shell {
             })
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
-        // (Settings, People…) open in Drive for now.
+        // (People, Your profile…) open in Drive for now.
         #[cfg(target_arch = "wasm32")]
         match out.account.action {
             Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(),
+            Some(starbase_design::account::Action::Settings) => self.flags.settings = true,
             Some(action) => {
                 if let Some(w) = web_sys::window() {
                     let _ = w.location().set_href(&starbase_design::account::drive_address(action));
@@ -2617,7 +2638,7 @@ impl Shell {
         }
         if let Some(notice) = link.and_then(Link::notice) {
             ui.add_space(10.0);
-            ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(chrome_palette().notice)).truncate());
+            ui.add(starbase_design::ui::copyable(RichText::new(&notice).size(13.0).color(chrome_palette().notice)).truncate());
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
@@ -2851,6 +2872,7 @@ fn menu_sep(ui: &mut Ui, width: f32) {
 
 fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item], link: Option<&Link>) {
     menu_look(ui);
+    let items = offered(app, items);
     let column = has_icons(items);
     // Every row takes the menu's full width, so the arrows and shortcuts stand in one column at
     // its right edge. The measured width can come out a little short of what a row really needs;

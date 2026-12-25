@@ -35,6 +35,9 @@ mod bigmove_tests;
 mod bin;
 #[cfg(test)]
 mod bin_tests;
+mod chosen_folder;
+#[cfg(test)]
+mod chosen_folder_tests;
 #[cfg(test)]
 mod clip_mark_tests;
 mod drive_move;
@@ -51,6 +54,8 @@ mod filepreview;
 mod filters;
 mod folder_upload;
 mod folderwatch;
+#[cfg(test)]
+mod grid_order_tests;
 mod header;
 mod history;
 #[cfg(test)]
@@ -94,6 +99,8 @@ mod photos;
 mod photos_drive_tests;
 #[cfg(test)]
 mod photos_first_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pointer_tests;
 mod share_notices;
 #[cfg(test)]
 mod sharedpage_tests;
@@ -115,7 +122,7 @@ mod commands;
 #[cfg(test)]
 mod cut_menu_tests;
 #[cfg(test)]
-mod driver;
+pub(crate) mod driver;
 #[cfg(test)]
 mod folderwatch_tests;
 #[cfg(test)]
@@ -174,7 +181,7 @@ const THUMBS_AT_ONCE: usize = 4;
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Item {
     File(String),
-    Folder(String),
+    Folder(chosen_folder::Dir),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -286,7 +293,7 @@ enum Reply {
     UploadFiles(Vec<(String, String, Vec<u8>, u64)>),
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
-    NewFolder(String),
+    NewFolder(chosen_folder::Dir),
     /// A folder made from the Move to… window's "+ New folder" (its path).
     MoveNewFolder(String),
     /// `api/new` answered (card 293): the new file's (id, name), or the words for the popup.
@@ -430,12 +437,16 @@ pub struct Home {
     selected: Vec<Item>,
     anchor: Option<Item>,
     clipboard: Option<(Vec<Item>, bool)>,
+    /// Folders chosen in the side menu and the right-click menu (card 535, chosen_folder.rs).
+    held: chosen_folder::Held,
     /// The last selection bar action and the names it acted on (test hook, card 250).
     sel_log: Option<(String, Vec<String>)>,
     /// The last Photos paste (test hook): what went where, or why nothing did.
     photo_paste_log: Option<String>,
     /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).
     photo_paste_menu: bool,
+    /// Starbase's own Copy as it was when Paste was asked for in Photos.
+    photo_paste_from: Option<(Vec<Item>, bool)>,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
@@ -1525,7 +1536,7 @@ impl Home {
         {
             // The browser saves it as it arrives; the server names it.
             let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
-            let folders: Vec<String> = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
+            let folders: Vec<String> = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.to_string()) } else { None }).collect();
             post_download(&files, &folders);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2044,21 +2055,21 @@ impl Home {
         }
         // A folder just made stays first until it is named (to-do 3 row 15).
         if let Some(p) = &self.just_made
-            && let Some(k) = items.iter().position(|i| matches!(i, Item::Folder(f) if f == p))
+            && let Some(k) = items.iter().position(|i| matches!(i, Item::Folder(f) if **f == *p))
         {
             items[..=k].rotate_right(1);
         }
     }
 
     fn sorted(&self, folders: Vec<FolderRow>, files: Vec<FileRow>) -> (Vec<FolderRow>, Vec<FileRow>) {
-        let mut fo: Vec<Item> = folders.iter().map(|f| Item::Folder(f.path.clone())).collect();
+        let mut fo: Vec<Item> = folders.iter().map(|f| Item::Folder(f.into())).collect();
         let mut fi: Vec<Item> = files.iter().map(|f| Item::File(f.id.clone())).collect();
         self.sort_items(&mut fo);
         self.sort_items(&mut fi);
         // Back from items to rows through maps (card 184: a find per item was 33,000² steps).
         let mut by_path: HashMap<String, FolderRow> = folders.into_iter().map(|f| (f.path.clone(), f)).collect();
         let mut by_id: HashMap<String, FileRow> = files.into_iter().map(|f| (f.id.clone(), f)).collect();
-        let fo = fo.iter().filter_map(|i| if let Item::Folder(p) = i { by_path.remove(p) } else { None }).collect();
+        let fo = fo.iter().filter_map(|i| if let Item::Folder(p) = i { by_path.remove(p.as_str()) } else { None }).collect();
         let fi = fi.iter().filter_map(|i| if let Item::File(id) = i { by_id.remove(id) } else { None }).collect();
         (fo, fi)
     }
@@ -2081,8 +2092,7 @@ impl Home {
     }
 
     fn shown(&self, folders: &[FolderRow], files: &[FileRow]) -> Vec<Item> {
-        let mut items: Vec<Item> =
-            folders.iter().map(|f| Item::Folder(f.path.clone())).chain(files.iter().map(|f| Item::File(f.id.clone()))).collect();
+        let mut items: Vec<Item> = folders.iter().map(|f| Item::Folder(f.into())).chain(files.iter().map(|f| Item::File(f.id.clone()))).collect();
         if self.sort.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
             self.sort_items(&mut items);
         }
@@ -2306,6 +2316,7 @@ impl Home {
                 Reply::Listed(seq, v) => {
                     self.list_flight.applied = seq;
                     self.take_list(v);
+                    self.let_go_of_replaced(ctx);
                     if seq == self.list_flight.seq {
                         self.list_flight_done(ctx);
                     }
@@ -2353,8 +2364,9 @@ impl Home {
                         }
                     }
                 }
-                Reply::NewFolder(path) => {
+                Reply::NewFolder(made) => {
                     self.refresh(ctx);
+                    let path = made.to_string();
                     self.undo.made(path.clone());
                     // Made from Photos' "+ New": Photos has no rename box, the folder keeps its name.
                     if self.photos.on {
@@ -2368,8 +2380,8 @@ impl Home {
                         }
                         continue;
                     }
-                    self.selected = vec![Item::Folder(path.clone())];
-                    self.renaming = Some((Item::Folder(path.clone()), name_of(&path).to_string(), true));
+                    self.selected = vec![Item::Folder(made.clone())];
+                    self.renaming = Some((Item::Folder(made), name_of(&path).to_string(), true));
                     self.just_made = Some(path);
                 }
                 Reply::Thumb(id, version, img) => {
@@ -2438,7 +2450,10 @@ impl Home {
                         self.error = Some(e);
                     }
                 }
-                Reply::Lazy(v) => self.take_lazy(v),
+                Reply::Lazy(v) => {
+                    self.take_lazy(v);
+                    self.let_go_of_replaced(ctx);
+                }
                 Reply::Found(q, hits) => {
                     if q == self.finder.search.trim() {
                         self.finder.found = hits.into_iter().collect();
@@ -2621,6 +2636,10 @@ impl Home {
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        // Card 570: the photo grid's keys pressed before this frame's click act before it, on the page as it was.
+        if self.photo_folder().is_some() && self.photos.keys_first(&ctx, &self.store) {
+            self.photo_outs(&ctx);
+        }
         self.commands_ui(&ctx);
         self.new_popup_ui(&ctx);
         self.new_drive_ui(&ctx);

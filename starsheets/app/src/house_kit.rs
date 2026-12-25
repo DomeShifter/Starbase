@@ -191,7 +191,7 @@ pub fn list_empty(ui: &mut Ui, line: &str) {
 /// Returns true the frame Dismiss is clicked. The one place this line is drawn.
 pub fn error_line(ui: &mut Ui, words: &str) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(words).size(super::NOTE).color(super::ERROR));
+        ui.add(starbase_design::ui::copyable(RichText::new(words).size(super::NOTE).color(super::ERROR)));
         let r = ui.add(super::link("Dismiss"));
         target(ui.ctx(), "error-line:dismiss", r.rect);
         r.clicked()
@@ -417,11 +417,11 @@ pub fn mark_error(ui: &mut Ui) {
     ui.visuals_mut().selection.stroke = Stroke::new(2.0, err);
 }
 
-/// The 12 px `error` line right under a field. Nothing when `text` is empty.
-pub fn field_error(ui: &mut Ui, text: &str) {
-    if !text.is_empty() {
+/// The 12 px `error` line right under a field. Nothing when `words` is empty.
+pub fn field_error(ui: &mut Ui, words: &str) {
+    if !words.is_empty() {
         ui.add_space(space::XS);
-        small(ui, text, c(palette().error));
+        ui.add(starbase_design::ui::copyable(RichText::new(words).size(text::SMALL).color(c(palette().error))));
     }
 }
 

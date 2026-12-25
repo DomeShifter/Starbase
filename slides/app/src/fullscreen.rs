@@ -99,14 +99,15 @@ impl Fullscreen {
     }
 
     /// Every frame, after the window and DeckCraft have drawn: where the Slideshow button is, and
-    /// leaving full screen with the show.
-    pub fn tick(&mut self, app: &mut SlideApp, ctx: &egui::Context) {
+    /// leaving full screen with the show. `no_file`: the slides are not the file (yet): no show.
+    pub fn tick(&mut self, app: &mut SlideApp, ctx: &egui::Context, no_file: bool) {
         // Not in the frame that carries the click: a show started there would take the same click
         // as its first "next slide" (and end a one-slide show at once).
         let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
         if !clicking
             && let Some(show) = self.shared.start.take()
             && app.show.is_none()
+            && !no_file
         {
             let _ = app.run(show, serde_json::json!({}));
         }

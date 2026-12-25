@@ -284,8 +284,7 @@ impl Home {
                         self.navigate(View::Mine(into.clone()));
                     }
                     call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/folders?path={}&name=New%20folder", enc(&into)), None, |b| {
-                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
+                        Reply::NewFolder(super::chosen_folder::Dir::made(&b))
                     });
                     ui.close();
                 }
@@ -368,7 +367,7 @@ impl Home {
             && resp.contains_pointer()
         {
             ui.painter().rect_stroke(resp.rect, 8, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
-            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f.clone()));
+            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f.to_string()));
         }
         crate::house::context_menu(resp, |ui| {
             *clicked_item = true;
@@ -377,7 +376,7 @@ impl Home {
     }
 
     pub(super) fn folder_chip(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
-        let item = Item::Folder(f.path.clone());
+        let item = Item::Folder(f.into());
         let (cw, _, _) = self.card_dims();
         let (r, resp) = item_slot(ui, vec2(cw, CHIP_H), &item);
         let sel = self.selected.contains(&item);
@@ -420,7 +419,7 @@ impl Home {
 
     /// A folder the size of a file card (when folders are mixed in with files).
     pub(super) fn folder_card(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
-        let item = Item::Folder(f.path.clone());
+        let item = Item::Folder(f.into());
         let (cw, ch, ph) = self.card_dims();
         let (r, resp) = item_slot(ui, vec2(cw, ch), &item);
         let sel = self.selected.contains(&item);
@@ -1181,7 +1180,7 @@ impl Home {
             // after this and would see it with nothing focused).
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
             self.renaming = None;
-            let naming = matches!(&ritem, Item::Folder(p) if self.just_made.as_ref() == Some(p));
+            let naming = matches!(&ritem, Item::Folder(p) if self.just_made.as_ref() == Some(&**p));
             self.just_made = None;
             if commit && !text.is_empty() {
                 self.commit_rename(ui.ctx(), &ritem, &text, naming);
@@ -1208,9 +1207,9 @@ impl Home {
                 )
             }
             Item::Folder(p) => {
-                let was = p.clone();
+                let was = p.to_string();
                 (
-                    format!("api/folders/rename?path={}&name={}", enc(p), enc(text)),
+                    format!("api/folders/rename?{}&name={}", p.query(), enc(text)),
                     Box::new(move |v: &Json| {
                         let now = v["path"].as_str()?.to_string();
                         let id = v["id"].as_str().unwrap_or_default().to_string();
@@ -1253,7 +1252,7 @@ impl Home {
     /// Where an item is: a folder's path, or a file's folder/name.
     pub(super) fn item_path(&self, item: &Item) -> Option<String> {
         match item {
-            Item::Folder(f) => Some(f.clone()),
+            Item::Folder(f) => Some(f.to_string()),
             Item::File(id) => self.file(id).map(|f| join(&f.folder, &f.name)),
         }
     }
@@ -1861,7 +1860,7 @@ impl Home {
         match act {
             SelAct::Share => {
                 let (folder, key) = match &first {
-                    Item::Folder(p) => (true, p.clone()),
+                    Item::Folder(p) => (true, p.to_string()),
                     Item::File(id) => (false, id.clone()),
                 };
                 #[cfg(target_arch = "wasm32")]
@@ -1923,7 +1922,7 @@ mod head_tests {
 fn item_slot(ui: &mut Ui, size: egui::Vec2, item: &Item) -> (Rect, egui::Response) {
     let (_, r) = ui.allocate_space(size);
     let key = match item {
-        Item::Folder(p) => (true, p.clone()),
+        Item::Folder(p) => (true, p.to_string()),
         Item::File(id) => (false, id.clone()),
     };
     (r, ui.interact(r, ui.scope_id().with(("home_item", key)), Sense::click_and_drag()))
