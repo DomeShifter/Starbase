@@ -1672,6 +1672,17 @@ impl Shell {
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
         own_about(app, ui.ctx());
+        // One panel at a time: it goes when a dialog or the version history opens.
+        let busy = self.history.open
+            || self.settings.is_open()
+            || self.shortcuts.open
+            || self.emoji.open
+            || self.new_popup.is_some()
+            || self.share.is_open()
+            || self.restart.is_some()
+            || self.custom.is_some()
+            || starbase_design::about::is_open(ui.ctx());
+        self.characters.follow(app, ui.ctx(), busy || self.palette.is_open());
         // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
         // that would change a document nobody can see at that moment (card 540).
         if let Some(why) = app.copy_failed.take() {
@@ -1683,6 +1694,9 @@ impl Shell {
             self.share.ui(ui.ctx());
             return;
         }
+        // Before everything that reads keys: what was typed around a click on a character belongs
+        // to the box or the page it goes into.
+        self.characters.ui(app, ui.ctx(), busy);
         if !self.settings.is_open() && !starbase_design::about::is_open(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
@@ -1759,16 +1773,8 @@ impl Shell {
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         if std::mem::take(&mut self.flags.characters) {
-            self.characters.open(app);
+            self.characters.open_next(app, ui.ctx());
         }
-        // One panel at a time: it goes when a dialog or the version history opens.
-        let busy = self.history.open
-            || self.settings.is_open()
-            || self.shortcuts.open
-            || self.emoji.open
-            || self.new_popup.is_some()
-            || starbase_design::about::is_open(ui.ctx());
-        self.characters.ui(app, ui.ctx(), busy || self.restart.is_some() || self.custom.is_some());
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
             target(ui.ctx(), &name, rect);
         }
@@ -1964,7 +1970,10 @@ impl Shell {
                 .iter()
                 .any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers: m, .. } if m.command && !m.shift && !m.alt))
         });
-        if brk && app.dialog.is_none() {
+        // Keys that change the document do nothing while a text box is typed in (the characters'
+        // search, Find, a comment).
+        let in_box = ctx.text_edit_focused();
+        if brk && app.dialog.is_none() && !in_box {
             caret_off_object(app);
         }
         let (menus, outline, help, count) = ctx.input_mut(|i| {
@@ -1988,7 +1997,7 @@ impl Shell {
             (ctrl_shift, Key::Num9, "list.checklist", json!({})),
         ];
         for (m, k, id, p) in more {
-            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) && !in_box {
                 run(app, id, p);
             }
         }

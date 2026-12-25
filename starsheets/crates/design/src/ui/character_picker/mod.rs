@@ -71,6 +71,8 @@ pub struct Host<'a> {
     pub page: Rect,
     /// Whether Escape typed in the page is the picker's (no menu or dialog is open over it).
     pub escape: bool,
+    /// There is no place to put a character now, and what the bar says when one is picked.
+    pub no_place: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,11 +132,19 @@ pub struct Picker {
     /// Just opened: egui draws a new area once without showing it, to measure it, and gives nothing
     /// in it the keyboard. What is typed in that pass waits for the next one.
     unmeasured: bool,
+    /// [`Self::hold`] already dropped the key that opened it.
+    held: bool,
     fresh: bool,
     keyboard: Keyboard,
     query: String,
     /// Something was typed in the box since the last pick: Ctrl+Z is the box's.
     typed: bool,
+    /// Picks made with the keyboard staying in the box, and how many of them were taken back:
+    /// only those are the box's to undo and redo.
+    picks: usize,
+    undone: usize,
+    /// Shown in the bar: the last pick had no place to go. Until the next key or press.
+    refused: Option<&'static str>,
     /// Recent as it was when the panel opened, so that nothing moves under the pointer.
     recent: Vec<u32>,
     often: bool,
@@ -187,6 +197,19 @@ fn arrow(e: &Event) -> Option<Key> {
     }
 }
 
+/// Whether the pointer is on the panel, with nothing over it.
+pub fn on_panel(ctx: &Context) -> bool {
+    let panel = egui::LayerId::new(egui::Order::Foreground, Id::unique("starbase_character_picker_area"));
+    ctx.pointer_interact_pos().is_some_and(|at| ctx.layer_id_at(at) == Some(panel))
+}
+
+/// Whether the pointer is on the panel beside its search box. A press there is part of the typing in
+/// another text box, so that box must not end or let go of the keyboard.
+pub fn beside_search(ctx: &Context) -> bool {
+    let in_search = |at| ctx.read_response(Picker::box_id()).is_some_and(|r| r.rect.contains(at));
+    on_panel(ctx) && !ctx.pointer_interact_pos().is_some_and(in_search)
+}
+
 impl Picker {
     pub fn is_open(&self) -> bool {
         self.open
@@ -208,6 +231,22 @@ impl Picker {
         *self = Picker { open: true, unmeasured: true, fresh: true, keyboard: Keyboard::Box, rect, enter_down: self.enter_down, ..Picker::default() };
     }
 
+    /// After [`Self::open`] in a frame that is already past [`Self::show`]: what is typed from here
+    /// on is the search's.
+    pub fn hold(&mut self, ctx: &Context) {
+        self.drop_opening_key(ctx);
+        self.held = true;
+        self.carry = ctx.input_mut(|i| std::mem::take(&mut i.events));
+        ctx.request_repaint();
+    }
+
+    /// The app gave the keyboard to another text box for this frame, to put a character in there:
+    /// the search box has it again from the next frame on.
+    pub fn take_back(&mut self, ctx: &Context) {
+        self.fresh = true;
+        ctx.request_repaint();
+    }
+
     pub fn close(&mut self) {
         *self = Picker { enter_down: self.enter_down, ..Picker::default() };
     }
@@ -219,7 +258,7 @@ impl Picker {
 
     /// What the bar says when there is no place for the character.
     pub fn refusal(&self) -> Option<&'static str> {
-        None
+        self.refused
     }
 
     pub fn marked(&self, library: &'static Library) -> Option<&'static str> {
@@ -268,13 +307,17 @@ impl Picker {
         let mut out = Vec::new();
         if let Some((t, late)) = self.waiting.take() {
             ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
-            out.push(Answer::Insert(t));
             self.leave_to_page(ctx);
+            self.answer(&h, Some(t), &mut out);
+        } else if ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| edits(e) || matches!(e, Event::Key { pressed: true, .. }))) {
+            self.refused = None;
         }
         if std::mem::take(&mut self.unmeasured) {
             self.recent_now(&h);
-            self.drop_opening_key(ctx);
-            self.carry = ctx.input_mut(|i| std::mem::take(&mut i.events));
+            if !std::mem::take(&mut self.held) {
+                self.drop_opening_key(ctx);
+            }
+            self.carry.extend(ctx.input_mut(|i| std::mem::take(&mut i.events)));
             self.draw(ctx, &mut h, Vec::new());
             ctx.request_repaint();
             return out;
@@ -339,30 +382,31 @@ impl Picker {
         self.draw(ctx, &mut h, steps);
         match cut {
             Some(Cut::Click(item)) => {
-                if let Some(e) = self.entry(h.library, item) {
-                    out.push(Answer::Insert(e.text.to_string()));
+                let text = self.entry(h.library, item).map(|e| e.text.to_string());
+                if self.answer(&h, text, &mut out) {
+                    self.leave_to_page(ctx);
                 }
-                self.typed = false;
-                self.leave_to_page(ctx);
                 ctx.input_mut(|i| i.events = late);
             }
             Some(Cut::Enter { stay }) => {
                 self.enter_down = true;
                 match self.mark.and_then(|m| self.entry(h.library, m.item)) {
-                    Some(e) if stay => {
-                        out.push(Answer::Insert(e.text.to_string()));
-                        self.typed = false;
-                        self.keyboard = Keyboard::Box;
-                        self.select_query(ctx);
-                        self.carry = late;
+                    Some(e) if self.answer(&h, Some(e.text.to_string()), &mut out) => {
+                        if stay {
+                            self.picks += 1;
+                            self.undone = 0;
+                            self.keyboard = Keyboard::Box;
+                            self.select_query(ctx);
+                            self.carry = late;
+                            // The search has read its keys: nobody else gets them.
+                            ctx.input_mut(|i| i.events.clear());
+                        } else {
+                            self.close();
+                            self.leave_to_page(ctx);
+                            ctx.input_mut(|i| i.events = late);
+                        }
                     }
-                    Some(e) => {
-                        out.push(Answer::Insert(e.text.to_string()));
-                        self.close();
-                        self.leave_to_page(ctx);
-                        ctx.input_mut(|i| i.events = late);
-                    }
-                    None => self.carry = late,
+                    _ => self.carry = late,
                 }
                 if !self.carry.is_empty() {
                     ctx.request_repaint();
@@ -373,7 +417,19 @@ impl Picker {
         out
     }
 
-    fn box_id() -> Id {
+    /// A character was picked: answers it, or says in the bar that there is no place for it.
+    fn answer(&mut self, h: &Host<'_>, text: Option<String>, out: &mut Vec<Answer>) -> bool {
+        self.refused = h.no_place.filter(|_| text.is_some());
+        if self.refused.is_some() {
+            return false;
+        }
+        self.typed = false;
+        out.extend(text.map(Answer::Insert));
+        true
+    }
+
+    /// The search box, for an app that asks which text box has the keyboard.
+    pub fn box_id() -> Id {
         Id::unique("starbase_character_picker").with(("starbase_search", SALT))
     }
 
@@ -381,6 +437,7 @@ impl Picker {
     fn leave_to_page(&mut self, ctx: &Context) {
         self.keyboard = Keyboard::Page;
         self.mark = None;
+        (self.picks, self.undone) = (0, 0);
         ctx.memory_mut(|m| m.surrender_focus(Self::box_id()));
     }
 
@@ -418,6 +475,7 @@ impl Picker {
         if !fresh && !escaped && ctx.memory(|m| m.focused()) != Some(Self::box_id()) {
             self.keyboard = Keyboard::Page;
             self.mark = None;
+            (self.picks, self.undone) = (0, 0);
             return;
         }
         ctx.memory_mut(|m| m.request_focus(Self::box_id()));
@@ -445,7 +503,8 @@ impl Picker {
         })
     }
 
-    /// Ctrl+Z with nothing typed in the box since the last pick takes that pick back.
+    /// Ctrl+Z with nothing typed in the box since the last pick takes that pick back, and Ctrl+Y puts
+    /// it in again. What was typed in the page before is never the box's to undo.
     fn page_undo(&mut self, ctx: &Context, out: &mut Vec<Answer>) {
         if self.typed || ctx.input(|i| i.events.iter().any(edits)) {
             return;
@@ -456,7 +515,15 @@ impl Picker {
                 if !modifiers.command || modifiers.alt {
                     return true;
                 }
-                out.push(if *key == Key::Y || modifiers.shift { Answer::Redo } else { Answer::Undo });
+                if *key == Key::Y || modifiers.shift {
+                    if self.undone > 0 {
+                        (self.picks, self.undone) = (self.picks + 1, self.undone - 1);
+                        out.push(Answer::Redo);
+                    }
+                } else if self.picks > 0 {
+                    (self.picks, self.undone) = (self.picks - 1, self.undone + 1);
+                    out.push(Answer::Undo);
+                }
                 false
             });
         });
@@ -819,6 +886,12 @@ impl Picker {
     /// The bar below: the character the pointer or the keys are on, its name and its code.
     fn preview(&mut self, ui: &mut Ui, bar: Rect, h: &mut Host<'_>) {
         let look = h.look;
+        if let Some(words) = self.refused {
+            let mut ui =
+                ui.new_child(egui::UiBuilder::new().id_salt("preview").max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            ui.add(egui::Label::new(egui::RichText::new(words).size(text::BODY).color(look.text)).truncate().selectable(false));
+            return;
+        }
         if let Some(i) = self.over.or(self.mark.map(|m| m.item)) {
             self.shown = Some(i);
         }

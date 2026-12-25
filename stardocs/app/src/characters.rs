@@ -1,11 +1,11 @@
 //! Insert › Special characters (card 626): the shared character picker beside the text. Here is
 //! what it needs from Docs: where the caret is, what the page can draw, a painter for one
-//! character, the recently used ones (kept on the account) and putting the chosen one in, as
-//! ordinary text in the text's own format.
+//! character, the recently used ones (kept on the account) and putting the chosen one in: in the
+//! document as ordinary text in the text's own format, or in the text box one was typing in.
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use egui::{Color32, Context, Rect, TextureHandle, Ui, pos2, vec2};
+use egui::{Color32, Context, Event, Id, Key, Modifiers, Rect, TextureHandle, Ui, pos2, vec2};
 use serde_json::json;
 use starbase_design::ui::Look;
 use starbase_design::ui::character_picker::{self as picker, Answer, Host, Picker, RECENT, special_characters};
@@ -23,9 +23,23 @@ pub const RECENT_KEY: &str = "stardocs.recentCharacters";
 /// New pictures drawn in one frame: a first screen has about 60, so opening never waits for all of them.
 const NEW_PICTURES: usize = 24;
 
+/// Where one was typing last, so where a character goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Place {
+    #[default]
+    Page,
+    /// A text box: a comment, a reply, Find, a field of a window beside the page.
+    Box(Id),
+    /// That box has gone and nothing was clicked since.
+    Nowhere,
+}
+
 #[derive(Default)]
 pub struct Characters {
     pub(crate) picker: Picker,
+    place: Place,
+    /// egui's own setting, while a press on the panel leaves the keyboard where it is.
+    surrender: Option<egui::SurrenderFocusOn>,
     /// The document it was opened for.
     document: u64,
     pictures: Pictures,
@@ -73,16 +87,56 @@ impl Characters {
         self.picker.open();
     }
 
-    /// Every frame, after the menus and before the page reads its keys. `busy`: something else is
-    /// open over the page (a dialog, the version history).
+    /// The menu's row, in a frame whose [`Self::ui`] has run: the panel comes with the next one.
+    pub fn open_next(&mut self, app: &mut WordApp, ctx: &Context) {
+        self.open(app);
+        self.picker.hold(ctx);
+        app.canvas.want_focus = false;
+        app.canvas.focused = false;
+    }
+
+    /// At the start of every frame, also while closed: which place has the keyboard. `covered`:
+    /// something over the page has it for now, so what had it before still counts.
+    pub fn follow(&mut self, app: &WordApp, ctx: &Context, covered: bool) {
+        if let Some(on) = self.surrender.take() {
+            ctx.options_mut(|o| o.input_options.surrender_focus_on = on);
+        }
+        // egui takes the keyboard from a text box at any press (or click, as it is set) elsewhere.
+        if self.picker.is_open() && ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) && picker::on_panel(ctx) {
+            self.surrender = Some(ctx.options(|o| o.input_options.surrender_focus_on));
+            ctx.options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never);
+        }
+        if covered {
+            return;
+        }
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            if !ctx.text_edit_focused() {
+                if app.canvas.focused {
+                    self.place = Place::Page;
+                }
+            } else if id != Picker::box_id() {
+                self.place = Place::Box(id);
+            }
+        }
+        if let Place::Box(id) = self.place
+            && ctx.read_response(id).is_none()
+        {
+            self.place = if self.picker.is_open() { Place::Nowhere } else { Place::Page };
+        }
+    }
+
+    /// Every frame, before anything else reads its keys. `busy`: something else is open over the
+    /// page (a dialog, the version history).
     pub fn ui(&mut self, app: &mut WordApp, ctx: &Context, busy: bool) {
         self.picker.before(ctx);
         if !self.picker.is_open() {
             return;
         }
-        if busy || app.dialog.is_some() || self.document != app.session.document_id() || crate::shell::greyed(app, COMMAND) {
+        // Find and replace and the like leave the page usable, and the panel with it.
+        let blocked = app.dialog.as_ref().is_some_and(wordcraft_ui_egui::dialogs::Dialog::is_modal);
+        if busy || blocked || self.document != app.session.document_id() || crate::shell::greyed(app, COMMAND) {
             self.picker.close();
-            app.canvas.want_focus |= !busy;
+            app.canvas.want_focus |= !busy && self.place == Place::Page;
             return;
         }
         let had = self.picker.has_keyboard();
@@ -110,6 +164,9 @@ impl Characters {
                 _ => t.chars().all(|c| face.covers(c)),
             }
         };
+        // A window beside the page, which the panel keeps clear of: all its boxes can be typed in.
+        let window =
+            app.dialog.is_some().then(|| ctx.memory(|m| m.areas().top_layer_id(egui::Order::Middle).and_then(|l| m.area_rect(l.id)))).flatten();
         let look = *Look::pick(crate::theme::is_dark());
         let pictures = &mut self.pictures;
         pictures.frame(ctx, fonts);
@@ -130,13 +187,32 @@ impl Characters {
                 can_draw: &can_draw,
                 paint: &mut paint,
                 shortcut: &shortcut,
-                caret: caret.filter(|c| page.intersects(*c)),
+                caret: window.or_else(|| match self.place {
+                    Place::Box(id) => ctx.read_response(id).map(|r| r.rect),
+                    _ => caret.filter(|c| page.intersects(*c)),
+                }),
                 page,
-                escape: !egui::Popup::is_any_open(ctx),
+                // The first Escape in another text box is that box's.
+                escape: !egui::Popup::is_any_open(ctx) && (had || !starbase_design::typing::is_typing(ctx)),
+                no_place: (self.place == Place::Nowhere).then_some("Click in the text first"),
             },
         );
         let answered = !answers.is_empty();
+        let mut typed = Vec::new();
         for a in answers {
+            if let Place::Box(_) = self.place {
+                // The box types it itself, at its own caret and with its own Undo.
+                let undo = |shift| Modifiers { shift, ..Modifiers::COMMAND };
+                typed.push(match a {
+                    Answer::Insert(t) => {
+                        used(&t);
+                        Event::Text(t)
+                    }
+                    Answer::Undo => press(Key::Z, undo(false)),
+                    Answer::Redo => press(Key::Z, undo(true)),
+                });
+                continue;
+            }
             match a {
                 Answer::Insert(t) => {
                     // A command, not typing: the engine makes it one Undo step of its own.
@@ -147,6 +223,23 @@ impl Characters {
                 Answer::Redo => run(app, "edit.redo", json!({})),
             }
         }
+        if let Place::Box(id) = self.place {
+            if answered || had && !self.picker.has_keyboard() && !self.picker.is_open() {
+                app.canvas.want_focus = false;
+                app.canvas.focused = false;
+                ctx.memory_mut(|m| m.request_focus(id));
+                // Before what was typed after the pick in the same frame.
+                ctx.input_mut(|i| i.events.splice(0..0, typed).for_each(drop));
+                if self.picker.has_keyboard() {
+                    self.picker.take_back(ctx);
+                }
+            } else if self.picker.has_keyboard() {
+                app.canvas.want_focus = false;
+                app.canvas.focused = false;
+            }
+            self.mark(ctx);
+            return;
+        }
         // One of the two reads the keys: the search box, or the page (from this frame on, so that
         // the first letter after a pick isn't lost).
         if self.picker.has_keyboard() {
@@ -156,6 +249,10 @@ impl Characters {
             app.canvas.want_focus = true;
             app.canvas.focused = true;
         }
+        self.mark(ctx);
+    }
+
+    fn mark(&self, ctx: &Context) {
         if let Some(r) = self.picker.rect() {
             target(ctx, "characters:panel", r);
         }
@@ -174,8 +271,13 @@ impl Characters {
             "rect": self.picker.rect().map(r4),
             "tiles": tiles,
             "recent": recent(),
+            "refusal": self.picker.refusal(),
         })
     }
+}
+
+fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
 }
 
 fn hash(s: &str) -> u64 {

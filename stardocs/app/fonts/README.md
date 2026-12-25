@@ -34,8 +34,8 @@ breaks. The desktop program carries them inside it. The web app fetches them fro
 ## office/StarbaseSymbols-Regular.ttf (card 626)
 
 260 arrows, mathematical signs and shapes that none of the fonts above has, for Insert > Special characters
-and for documents that have them. Cut from Noto Sans Math and Noto Sans Symbols 2 (Copyright 2022 Google LLC,
-https://github.com/notofonts, SIL Open Font License 1.1, no Reserved Font Name, `office/LICENSE-OFL-StarbaseSymbols.txt`)
+and for documents that have them. Cut from Noto Sans Math (Copyright 2022 Google LLC) and Noto Sans
+Symbols 2 (Copyright 2022 The Noto Project Authors, https://github.com/notofonts/symbols; SIL Open Font License 1.1, no Reserved Font Name, `office/LICENSE-OFL-StarbaseSymbols.txt`)
 by `build_symbols_font.py` (it checks the sha256 of both), with Roboto's line height, under a name of its own:
 a document that asks for Noto Sans Math must not get this small part of it. Fetched after start, like Carlito.
 

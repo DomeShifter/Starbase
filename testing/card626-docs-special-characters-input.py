@@ -152,7 +152,61 @@ def checks(s):
     pick(s, "–")
     check("after a click in the text it goes in there", text(s).splitlines()[0].lower() == "–first", text(s))
 
+    # Another text box has the keyboard: the character goes in there and the document stays as it is.
+    doc(s, "one two three")
+    body = text(s)
+    comment = lambda: (s.hook("review.comments") or [{}])[0].get("text")
+    open_menu(s); s.key("Escape")
+    s.key("ctrl+Left", settle=0.2); s.key("ctrl+Left", settle=0.2); s.key("ctrl+shift+Right", settle=0.3)
+    s.key("ctrl+alt+m", settle=1.0)
+    typ("note")
+    open_menu(s)
+    pick(s, "±", settle=0.0)
+    typ(" ok", 1.0)
+    check("a click while a comment is typed goes into the comment", comment() == "note± ok" and text(s) == body, (s.hook("review.comments"), text(s)))
+    r = panel(s)["rect"]
+    s.click_xy(r[0] + 200, r[1] + 66, name="the search box")
+    typ("degree"); s.key("Return"); typ("z", 1.0)
+    check("and with Enter", comment() == "note± ok°z" and text(s) == body, (s.hook("review.comments"), text(s)))
+    s.shot(f"comment-{s.br}")
+    s.key("Escape"); s.key("Escape")
+
+    doc(s, "one two three")
+    body = text(s)
+    query = lambda: (s.snapshot("shell.find") or {}).get("query")
+    open_menu(s); s.key("Escape")
+    s.key("ctrl+f", settle=1.0)
+    typ("two"); s.key("Return", settle=0.6)
+    open_menu(s)
+    size = s.snapshot("shell.toolbar.size")
+    s.key("ctrl+shift+period", settle=0.4); s.key("ctrl+z", settle=0.4)
+    check("the text's keys and Undo do nothing from the fresh search box", s.snapshot("shell.toolbar.size") == size and text(s) == body, (size, s.snapshot("shell.toolbar.size"), text(s)))
+    pick(s, "±", settle=0.0)
+    typ("x", 1.0)
+    check("a click while Find is typed in goes into Find", query() == "two±x" and text(s) == body, (query(), text(s)))
+    r = panel(s)["rect"]
+    s.click_xy(r[0] + 200, r[1] + 66, name="the search box")
+    typ("degree"); s.key("Return"); typ("y", 1.0)
+    check("and with Enter in Find", query() == "two±x°y" and text(s) == body, (query(), text(s)))
+    s.shot(f"find-{s.br}")
+
+    # The name in the header.
+    doc(s, "one")
+    body = text(s)
+    open_menu(s)
+    s.click_xy(640, 600, name="the page")
+    s.click_text("menu:File"); time.sleep(0.6); s.click_text("Rename"); time.sleep(0.8)
+    typ("Plan")
+    pick(s, "±")
+    typ("1")
+    check("a click while the name is typed goes into the name", s.snapshot("shell.renaming") == "Plan±1" and text(s) == body, (s.snapshot("shell.renaming"), text(s)))
+    s.key("Return")
+
     # Drag by its top row.
+    doc(s, "first")
+    open_menu(s)
+    s.click_xy(640, 600, name="the page"); s.key("ctrl+Home", settle=0.3)
+    pick(s, "–")
     r = panel(s)["rect"]
     s.pg.mouse.move(r[0] + 200, r[1] + 20); s.pg.mouse.down(); s.pg.mouse.move(r[0] + 100, r[1] + 60, steps=6); s.pg.mouse.up(); time.sleep(0.5)
     n = panel(s)["rect"]

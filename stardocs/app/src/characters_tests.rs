@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, accesskit::Role, vec2};
-use egui_kittest::kittest::{By, NodeT, Queryable};
+use egui_kittest::kittest::{By, Queryable};
 use serde_json::json;
 use starbase_design::ui::character_picker::{covers, special_characters};
 use wordcraft_doc::StoryRef;
@@ -408,9 +408,9 @@ fn with_two_selected() -> H {
     let mut h = window(1400.0);
     type_text(&mut h, "one two three");
     open(&mut h);
+    let (at, tall) = wordcraft_ui_egui::canvas::caret_screen(&mut h.state_mut().app).unwrap();
+    click_at(&mut h, at + vec2(1.0, tall / 2.0));
     run(&mut h, "select.text", json!({ "text": "two" }));
-    h.state_mut().app.canvas.want_focus = true;
-    steps(&mut h, 2);
     let Win { app, shell, .. } = h.state();
     assert!(app.canvas.focused && shell.characters.picker.is_open() && !shell.characters.picker.has_keyboard());
     h
@@ -491,8 +491,8 @@ fn opened_from_the_menu_while_a_comment_is_typed_it_goes_into_the_comment() {
     keys(&mut h, Modifiers::NONE, Key::Enter);
     steps(&mut h, 3);
     assert!(h.state().shell.characters.picker.is_open());
-    pick(&mut h, "±");
-    assert_eq!(many(&h, "Add a comment"), "note°✓z±");
+    pick(&mut h, "°");
+    assert_eq!(many(&h, "Add a comment"), "note°✓z°");
     untouched(&mut h, "a comment, from Alt+/");
 }
 
@@ -539,6 +539,10 @@ fn in_find_and_replace_the_character_goes_into_the_box_with_the_keyboard() {
         run(&mut h, "ui.dialog", json!({ "name": "replace" }));
         steps(&mut h, 3);
         assert!(h.state().shell.characters.picker.is_open(), "the page stays usable beside this window, and so does the panel");
+        let panel = h.state().shell.characters.picker.rect().unwrap();
+        for l in ["Find what:", "Replace with:"] {
+            assert!(!covers(panel, h.get(By::new().role(Role::TextInput).label(l)).rect()), "the panel is not over {l}");
+        }
         let at = h.get(By::new().role(Role::TextInput).label(label)).rect().center();
         click_at(&mut h, at);
         keys(&mut h, Modifiers::COMMAND, Key::A);

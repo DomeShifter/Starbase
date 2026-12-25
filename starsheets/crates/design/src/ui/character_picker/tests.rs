@@ -206,15 +206,19 @@ struct Win {
     left: String,
     epoch: u64,
     missing: &'static str,
+    no_place: Option<&'static str>,
+    /// The header's name box, while a name is being changed.
+    name: Option<String>,
 }
 
 fn window() -> Harness<'static, Win> {
-    let win = Win { p: Picker::default(), out: Vec::new(), left: String::new(), epoch: 1, missing: "" };
+    let win = Win { p: Picker::default(), out: Vec::new(), left: String::new(), epoch: 1, missing: "", no_place: None, name: None };
     let mut h = Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
             let ctx = ui.ctx().clone();
             w.p.before(&ctx);
             let missing = w.missing;
+            let no_place = w.no_place;
             let page = Rect::from_min_max(pos2(0.0, 150.0), pos2(1200.0, 876.0));
             let answers = w.p.show(
                 &ctx,
@@ -233,9 +237,14 @@ fn window() -> Harness<'static, Win> {
                     caret: Some(Rect::from_min_size(pos2(300.0, 200.0), vec2(2.0, 20.0))),
                     page,
                     escape: true,
+                    no_place,
                 },
             );
             w.out.extend(answers);
+            if w.name.is_some() {
+                crate::header::name_box(ui, "Report", &mut w.name, 300.0, true, egui::Color32::BLACK);
+                return;
+            }
             if !w.p.has_keyboard() {
                 for e in ctx.input(|i| i.events.clone()) {
                     match e {
@@ -472,6 +481,11 @@ fn undo_is_the_pages_until_something_is_typed_in_the_box() {
     assert_eq!(h.state().out, [insert("✓"), Answer::Undo], "nothing typed since the pick");
     frame(&mut h, vec![key(Key::Y, Modifiers::COMMAND)]);
     assert_eq!(h.state().out.last(), Some(&Answer::Redo));
+    // Only what was picked from the box: the second Undo would be the page's own typing.
+    for _ in 0..3 {
+        frame(&mut h, vec![z()]);
+    }
+    assert_eq!(h.state().out, [insert("✓"), Answer::Undo, Answer::Redo, Answer::Undo]);
 }
 
 #[test]
@@ -550,4 +564,52 @@ fn a_tab_jumps_and_follows() {
     }
     let drawn = h.state().p.tiles(special_characters()).len();
     assert!(drawn < 120, "only the rows in view are drawn: {drawn}");
+}
+
+#[test]
+fn undo_in_the_box_just_opened_asks_nothing_of_the_page() {
+    let mut h = window();
+    frame(&mut h, vec![]);
+    for k in [Key::Z, Key::Y] {
+        frame(&mut h, vec![key(k, Modifiers::COMMAND)]);
+    }
+    assert!(h.state().out.is_empty(), "{:?}", h.state().out);
+}
+
+#[test]
+fn with_no_place_for_it_a_pick_only_says_so() {
+    let mut h = window();
+    h.state_mut().no_place = Some("Click in the text first");
+    frame(&mut h, vec![]);
+    frame(&mut h, vec![text("tick")]);
+    for m in [Modifiers::NONE, Modifiers::SHIFT] {
+        frame(&mut h, vec![key(Key::Enter, m), up(Key::Enter)]);
+        let p = &h.state().p;
+        assert_eq!((p.refusal(), p.is_open(), p.query()), (Some("Click in the text first"), true, "tick"));
+    }
+    assert!(h.state().out.is_empty());
+    frame(&mut h, vec![text("s")]);
+    assert_eq!(h.state().p.refusal(), None, "gone with the next key");
+}
+
+/// A press outside the header's name box ends it, but not one on a character that goes into the name.
+#[test]
+fn the_name_box_stays_open_for_a_character() {
+    let mut h = window();
+    frame(&mut h, vec![]);
+    frame(&mut h, vec![]);
+    h.state_mut().name = Some("Report".into());
+    let press = |h: &mut Harness<'static, Win>, at: egui::Pos2| {
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for e in [Event::PointerMoved(at), button(true), button(false)] {
+            frame(h, vec![e]);
+        }
+    };
+    let tile = h.state().p.tiles(special_characters())[0].1.center();
+    press(&mut h, tile);
+    assert!(h.state().name.is_some(), "a character");
+    assert_eq!(h.state().out.len(), 1);
+    let search = h.state().p.rect().unwrap().min + vec2(200.0, 66.0);
+    press(&mut h, search);
+    assert!(h.state().name.is_none(), "the search box takes the keyboard, so the name is done");
 }
