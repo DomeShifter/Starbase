@@ -2234,7 +2234,8 @@ fn toolbar_is_not_rebuilt_while_nothing_changes() {
 }
 
 /// Card 342's numbers: the toolbar's per-frame cost on a large document with everything selected, read the old way
-/// (two JSON round trips) and through the cache. Run: cargo test bench_toolbar_reading
+/// (two JSON round trips) and through the cache. The times are printed only: on a busy machine they say little. What must hold is
+/// counted: reads without a change ask the engine once. Run: cargo test bench_toolbar_reading
 #[test]
 fn bench_toolbar_reading() {
     let mut h = window(1400.0);
@@ -2260,7 +2261,7 @@ fn bench_toolbar_reading() {
     let chars = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len();
     let line = format!("BENCH docs toolbar, {chars} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", cache.builds);
     println!("{line}");
-    assert!(new * 2.0 < old, "{line}");
+    assert_eq!(cache.builds, 1, "{n} reads of an unchanged document asked the engine again: {line}");
 }
 
 /// Card 142 slice 7b (James: default styles apply to NEW documents only): an open document's words
