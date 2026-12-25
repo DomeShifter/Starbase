@@ -29,6 +29,8 @@ mod bundled_fonts;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
+mod borders;
+mod borders_window;
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
 mod download;
@@ -106,6 +108,13 @@ use native_stubs::share;
 mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+// Card 624: what Borders and shading changes, and what it leaves alone.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_kinds_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod borders_window_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drawn_characters_tests;

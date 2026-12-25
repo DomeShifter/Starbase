@@ -152,6 +152,7 @@ static MENU_ICONS: &[(&str, &str)] = &[
     ("Columns", "view_column"),
     ("Bullets and numbering", "format_list_numbered"),
     ("Borders and shading", "border_all"),
+    ("Page border", "border_all"),
     ("Clear formatting", "format_clear"),
     ("Bold", "format_bold"),
     ("Italic", "format_italic"),
