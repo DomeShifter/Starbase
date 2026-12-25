@@ -393,7 +393,7 @@ fn a_document_that_changed_underneath_asks_for_another_look() {
     h.state_mut().app.session.run("layout.applyPage", &json!({"target": {"section": 0}, "patch": {"paper": [300, 500]}})).unwrap();
     click_target(&mut h, "page:save");
     let s = shown(&mut h);
-    assert_eq!(s["note"], "The document has changed. Check the page and save again.");
+    assert_eq!(s["note"], "The document has changed. Look at the page, then choose again.");
     assert_ne!(sections(&h)[0].margin_left, 36.0);
     // Another look: any choice, and Save works again.
     pick(&mut h, "margins", "Narrow");

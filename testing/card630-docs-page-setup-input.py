@@ -75,7 +75,7 @@ def run(base, testn):
                 select((1, 0), (1, 6)); show(); press("to"); shot("3-apply-to"); press("to:Selected"); press("landscape"); shot("4-selected"); press("save"); shut()
                 res["a page of its own"] = pages() == [False, True, False]; shot("5-result")
                 s.click_xy(640, 420); s.key("ctrl+a"); show(); shot("6-mixed")
-                res["mixed"] = win()["wide"] is None and win()["pages"] == 2 and "Mixed" in (win()["note"] or "")
+                res["mixed"] = win()["wide"] is None and win()["pages"] == 2 and "Where pages differ" in (win()["note"] or "")
                 pick("margins", "Custom"); press("Left"); s.key("ctrl+a"); typ("3"); shot("7-custom")
                 s.key("Return"); res["enter saves the typed number"] = shut()
                 res["only the left margin, wide stays wide"] = pages() == [False, True, False] and left() == [85.0] * 3

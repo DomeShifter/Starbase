@@ -36,6 +36,9 @@ const AMERICAN: [&str; 8] = ["Letter", "Legal", "Tabloid", "A4", "A3", "A5", "En
 const PLACES: [(PageVAlign, &str); 4] =
     [(PageVAlign::Top, "Top"), (PageVAlign::Center, "Middle"), (PageVAlign::Bottom, "Bottom"), (PageVAlign::Justify, "Spread out")];
 
+/// Save stays grey until something is chosen.
+const CHANGED: &str = "The document has changed. Look at the page, then choose again.";
+
 /// The part of "Apply to".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum To {
@@ -347,7 +350,7 @@ fn count(n: usize, one: &str, more: &str) -> String {
 impl Open {
     /// The window's own note, or that the document changed under it.
     fn note(&self) -> Option<&str> {
-        if self.stale { Some(apply::STALE) } else { self.shown.note.as_deref() }
+        if self.stale { Some(CHANGED) } else { self.shown.note.as_deref() }
     }
 
     fn target(&self) -> Target {
