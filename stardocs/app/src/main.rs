@@ -54,6 +54,7 @@ mod who;
 mod wordcount;
 
 mod opening;
+mod own_format;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -142,6 +143,12 @@ mod role_person_tests;
 mod shell_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod spelling_panel_tests;
+// Card 540: File > Print is the only one of the engine's File pages.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_page_tests;
+// Card 540: a copy saved from Print is a download and changes nothing about the open file.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_copy_tests;
 // Card 458: only the file's own document is saved.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod own_tests;

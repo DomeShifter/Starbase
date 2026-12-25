@@ -2334,7 +2334,7 @@ fn marks_follow_an_edit() {
 /// Card 353 A: the marks are on the screen only: the saved file and the PDF export are the same
 /// bytes with the search open and marking as with no search at all.
 /// Blanks the export-time fields of a PDF (Info/XMP dates, XMP Instance/DocumentID, trailer ID) so two exports can be compared byte for byte.
-fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
+pub(crate) fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
     let mut s = String::from_utf8_lossy(pdf).into_owned();
     for (open, close) in [("(D:", ")"), ("Date>", "<"), ("InstanceID>", "<"), ("DocumentID>", "<"), ("/ID[", "]")] {
         let mut at = 0;

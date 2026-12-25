@@ -334,3 +334,29 @@ fn a_very_long_document_is_counted_in_slices() {
     println!("COUNT 3000 paragraphs: {frames} frames, {:?}, longest slice {} ms", started.elapsed(), panel(&mut h)["countMs"]);
     assert_eq!(panel(&mut h)["view"]["at"][1], 3000);
 }
+
+/// Card 540's Print covers the document, and the panel with it: a key pressed there is not the panel's, and
+/// nothing out of sight is changed or decided.
+#[test]
+fn while_print_is_open_no_key_reaches_the_panel_behind_it() {
+    let mut h = open("See teh cat adn dog.");
+    let before = panel(&mut h);
+    assert_eq!((words(&mut h).as_str(), before["keyboard"].clone()), ("teh", json!(true)));
+    keys(&mut h, Modifiers::COMMAND, Key::P);
+    steps(&mut h, 3);
+    assert!(h.state().app.ui.backstage, "Print is open");
+    type_text(&mut h, "own");
+    press(&mut h, Key::Enter);
+    press(&mut h, Key::F7);
+    assert!(h.state().app.ui.backstage, "still in Print");
+    press(&mut h, Key::Escape);
+    assert!(!h.state().app.ui.backstage, "Esc leaves Print, not the panel");
+    steps(&mut h, 3);
+    assert_eq!(text(&mut h), "See teh cat adn dog.");
+    let after = panel(&mut h);
+    assert_eq!((&after["open"], &after["typed"], &after["view"]), (&json!(true), &before["typed"], &before["view"]));
+    // And it goes on as before.
+    f7(&mut h);
+    assert_eq!(panel(&mut h)["open"], json!(true));
+    assert_eq!(text(&mut h), "See teh cat adn dog.");
+}
