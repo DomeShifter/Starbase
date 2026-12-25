@@ -63,21 +63,21 @@ fn undo(h: &mut H) {
 
 #[test]
 fn f7_goes_to_the_mistake_and_enter_corrects_it() {
-    let mut h = open("The teh cat adn dog.");
+    let mut h = open("See teh cat adn dog.");
     assert_eq!(words(&mut h), "teh", "from the end of the text on to its beginning");
     assert_eq!(panel(&mut h)["view"]["at"], json!([1, 2]));
     assert_eq!(panel(&mut h)["view"]["lang"].as_str().map(|l| &l[..2]), Some("en"));
     press(&mut h, Key::Enter);
-    assert_eq!(text(&mut h), "The the cat adn dog.");
+    assert_eq!(text(&mut h), "See the cat adn dog.");
     assert_eq!(words(&mut h), "adn", "and on to the next one");
     press(&mut h, Key::Enter);
-    assert_eq!(text(&mut h), "The the cat and dog.");
+    assert_eq!(text(&mut h), "See the cat and dog.");
     assert_eq!(panel(&mut h)["view"]["is"], "finished");
     h.get_by_label("All checked");
     undo(&mut h);
-    assert_eq!(text(&mut h), "The the cat adn dog.", "one step for each correction");
+    assert_eq!(text(&mut h), "See the cat adn dog.", "one step for each correction");
     undo(&mut h);
-    assert_eq!(text(&mut h), "The teh cat adn dog.");
+    assert_eq!(text(&mut h), "See teh cat adn dog.");
 }
 
 /// The right one of several, and only that one.
@@ -201,7 +201,7 @@ fn a_click_on_a_marked_word_shows_it() {
     let mut h = open("The teh cat.\nA wrod here.");
     let s = &h.state().app.session;
     let path = s.doc.para_paths(wordcraft_doc::StoryRef::Body)[1].clone();
-    let at = wordcraft_doc::Pos { path, off: 4, ..s.sel.focus.clone() };
+    let at = wordcraft_doc::Pos { path, off: 3, ..s.sel.focus.clone() };
     let ctx = h.ctx.clone();
     // The press itself, on the page, and where the page puts the cursor for it.
     let page = egui::pos2(300.0, 600.0);
@@ -246,7 +246,7 @@ fn who_may_not_change_the_document_is_told_so() {
         steps(&mut h, 2);
         f7(&mut h);
         assert_eq!(panel(&mut h)["open"], false);
-        assert_eq!(h.state().app.session.status, says);
+        assert_eq!(starbase_design::ui::message_bar::current(&h.ctx).map(|m| m.text).as_deref(), Some(says), "it is told where Docs shows such things");
         assert!(crate::shell::greyed(&h.state().app, "review.spelling"));
         // The right to change it goes while the panel is open.
         let mut h = open("The teh cat.");
@@ -265,8 +265,8 @@ fn a_correction_while_suggesting_is_a_suggestion() {
     f7(&mut h);
     press(&mut h, Key::Enter);
     let doc = &h.state().app.session.doc;
-    assert!(body_text_of(doc).contains("teh"), "the old word is struck out, not gone");
-    assert!(body_text_of(doc).contains("the cat") || body_text_of(doc).contains("thethe"), "{}", body_text_of(doc));
+    let changed = body_text_of(doc);
+    assert!(["The theteh cat.", "The tehthe cat."].contains(&changed.as_str()), "the new word beside the old one, struck out: {changed}");
     undo(&mut h);
     assert_eq!(text(&mut h), "The teh cat.");
 }
@@ -317,7 +317,7 @@ fn tools_has_the_autocorrect_window() {
 fn a_very_long_document_is_counted_in_slices() {
     let mut h = window(1400.0);
     let line = "Quite ordinary words fill this paragraph so that a long report has something to read in it, and one of them is wrnog.\n";
-    h.state_mut().app.run("text.insert", json!({"text": line.repeat(3000)})).unwrap();
+    h.state_mut().app.run("text.insert", json!({"text": line.repeat(3000), "paragraphs": true})).unwrap();
     f7(&mut h);
     let started = std::time::Instant::now();
     let mut frames = 0;

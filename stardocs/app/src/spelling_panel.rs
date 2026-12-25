@@ -136,6 +136,11 @@ fn part(app: &WordApp) -> ProofPart {
     if s.doc.shown_stories().into_iter().any(|st| st != StoryRef::Body && text(st)) { ProofPart::Main } else { ProofPart::Whole }
 }
 
+/// Says why something wasn't done, in the bar at the bottom: Docs has no status line.
+pub fn say(ctx: &egui::Context, why: &str) {
+    starbase_design::ui::message_bar::say(ctx, "spelling", why, None);
+}
+
 impl SpellingPanel {
     pub fn is_open(&self) -> bool {
         self.open
@@ -271,12 +276,12 @@ impl SpellingPanel {
         }
     }
 
-    fn act(&mut self, app: &mut WordApp, act: ProofAct) {
+    fn act(&mut self, app: &mut WordApp, ctx: &egui::Context, act: ProofAct) {
         let (key, id, params) = match act {
             ProofAct::Step(by) => return self.go(app, by > 0),
             ProofAct::Close => return self.close(app),
             ProofAct::Undo | ProofAct::Redo => {
-                self.run(app, if act == ProofAct::Undo { "edit.undo" } else { "edit.redo" }, json!({}));
+                self.run(app, ctx, if act == ProofAct::Undo { "edit.undo" } else { "edit.redo" }, json!({}));
                 self.read(app, true);
                 app.canvas.scroll_to_caret = true;
                 self.st.take_keyboard();
@@ -298,18 +303,18 @@ impl SpellingPanel {
             self.st.take_keyboard();
             return;
         }
-        if self.run(app, id, params) {
+        if self.run(app, ctx, id, params) {
             self.go(app, true);
         }
     }
 
     /// Runs a command of the engine; the keyboard stays with the panel.
-    fn run(&mut self, app: &mut WordApp, id: &str, params: Value) -> bool {
+    fn run(&mut self, app: &mut WordApp, ctx: &egui::Context, id: &str, params: Value) -> bool {
         let r = app.run(id, params);
         app.canvas.want_focus = false;
         if let Err(e) = &r {
             log::warn!("{id}: {e}");
-            app.status(e.clone());
+            say(ctx, e);
         }
         r.is_ok()
     }
@@ -360,7 +365,7 @@ impl SpellingPanel {
             app.canvas.want_focus = false;
         }
         if let Some(act) = out.act {
-            self.act(app, act);
+            self.act(app, &ctx, act);
             ctx.request_repaint();
         }
     }

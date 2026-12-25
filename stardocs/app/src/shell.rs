@@ -1794,7 +1794,7 @@ impl Shell {
         self.comments_were_on = comments;
         if app.take_proofing_ask() && !self.history.open {
             match refused {
-                Some(why) => app.status(why),
+                Some(why) => crate::spelling_panel::say(ui.ctx(), why),
                 None => self.spelling.ask(app),
             }
         }
