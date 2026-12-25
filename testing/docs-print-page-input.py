@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Card 540, real input: Docs' File > Print is a page of its own, and nothing opens another of the engine's File pages.
-Kit form, one browser and one theme per run (SBK_BASE / SBK_BROWSER / SBK_LIGHT). On a build from before the card the
-"no other page" and "keys" cases fail: that is the proof that the script sees them.
+Kit form, one browser and one theme per run (SBK_BASE / SBK_BROWSER / SBK_LIGHT). It reads which page is
+open from the test state (`filePage`), which came with the card: an older build answers nothing, so its run says nothing.
 The Print page is the engine's canvas and has no named targets, so its few fixed controls are clicked by place."""
 import os, sys, time
 
