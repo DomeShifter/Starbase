@@ -123,7 +123,8 @@ fn no_key_opens_another_file_page() {
 
 #[test]
 fn no_menu_row_opens_another_file_page() {
-    for (label, id, params) in crate::shell::menu_rows() {
+    let (all, _) = printer("");
+    for (label, id, params) in crate::shell::menu_rows(&all.state().app) {
         // These open a file window of the computer the test runs on.
         if id == "file.open" || id.starts_with("ui.openFileDialog") {
             continue;
