@@ -372,11 +372,16 @@ fn a_click_and_enter_in_one_frame_pick_once() {
         let mut h = window();
         frame(&mut h, vec![]);
         frame(&mut h, vec![text("equal")]);
+        let marked = h.state().p.marked(special_characters()).expect("the first find");
+        assert_ne!(marked, "≠", "the two would pick different ones");
         let release = press_on(&mut h, "≠");
         let enter = key(Key::Enter, Modifiers::NONE);
         frame(&mut h, if click_first { vec![release, enter] } else { vec![enter, release] });
         frame(&mut h, vec![]);
-        assert_eq!(h.state().out.len(), 1, "click first {click_first}: {:?}", h.state().out);
+        // Whichever came first picks. The Enter after a click is the page's own, once; the click after
+        // an Enter (which closed the panel) is nobody's.
+        let (picked, page) = if click_first { ("≠", "\n") } else { (marked, "") };
+        assert_eq!((h.state().out.as_slice(), h.state().left.as_str()), ([insert(picked)].as_slice(), page), "click first {click_first}");
     }
 }
 

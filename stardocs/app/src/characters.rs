@@ -139,10 +139,8 @@ impl Characters {
         for a in answers {
             match a {
                 Answer::Insert(t) => {
-                    // One Undo step of its own: not part of the typing before it or after it.
-                    app.session.close_typing();
+                    // A command, not typing: the engine makes it one Undo step of its own.
                     run(app, COMMAND, json!({ "char": t }));
-                    app.session.close_typing();
                     used(&t);
                 }
                 Answer::Undo => run(app, "edit.undo", json!({})),

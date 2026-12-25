@@ -136,6 +136,32 @@ fn one_undo_takes_back_one_pick_and_no_typing() {
 }
 
 #[test]
+fn undo_step_by_step_through_letters_quick_picks_and_a_replaced_selection() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "ab");
+    open(&mut h);
+    // Letters in the very frames of the clicks, on both sides, and two picks with nothing between.
+    let release = press_on(&mut h, "±");
+    frame(&mut h, vec![release, text("c")]);
+    let release = press_on(&mut h, "×");
+    frame(&mut h, vec![text("d"), release, text("e")]);
+    let release = press_on(&mut h, "°");
+    frame(&mut h, vec![release]);
+    let release = press_on(&mut h, "°");
+    frame(&mut h, vec![release]);
+    steps(&mut h, 2);
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    pick(&mut h, "±");
+    type_text(&mut h, "f");
+    let mut seen = vec![body_text(&mut h).trim_end().to_string()];
+    for _ in 0..8 {
+        keys(&mut h, Modifiers::COMMAND, Key::Z);
+        seen.push(body_text(&mut h).trim_end().to_string());
+    }
+    assert_eq!(seen, ["±f", "±", "ab±cd×e°°", "ab±cd×e°", "ab±cd×e", "ab±cd×", "ab±cd", "ab±", "ab"]);
+}
+
+#[test]
 fn undo_from_the_box_takes_the_pick_back() {
     let mut h = window(1400.0);
     type_text(&mut h, "abc");
