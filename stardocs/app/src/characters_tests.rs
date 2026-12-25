@@ -430,13 +430,11 @@ fn enter_pick(h: &mut H, name: &str) {
 }
 
 fn click_at(h: &mut H, at: Pos2) {
+    frame(h, vec![Event::PointerMoved(at)]);
     for pressed in [true, false] {
-        frame(
-            h,
-            vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }],
-        );
+        frame(h, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        steps(h, 1);
     }
-    steps(h, 2);
 }
 
 /// One character by a click with letters in the same frame, one by its name and Enter, and the
@@ -672,4 +670,31 @@ fn formatting_keys_in_a_text_box_leave_the_document_alone() {
             assert_eq!(look(&h) != before, place == "the page", "{place}: {k:?}");
         }
     }
+}
+
+/// The Find pane takes the keyboard at any press below its box, also through the panel over it.
+#[test]
+fn over_the_find_pane_the_panel_works_as_anywhere() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one two three");
+    keys(&mut h, Modifiers::COMMAND, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "two");
+    open(&mut h);
+    // The panel stands under the search box, over the pane's list.
+    let pane = h.state().app.canvas.canvas_rect.unwrap().left();
+    let r = h.state().shell.characters.picker.rect().unwrap();
+    assert!(r.left() < pane - 200.0, "{r:?} {pane}");
+    enter_pick(&mut h, "degree");
+    untouched(&mut h, "from Find");
+    assert!(h.query_all(By::new().role(Role::TextInput)).any(|n| n.value().as_deref() == Some("two°")), "in the Find box");
+    // The page has the keyboard: a click on a character over the pane goes into the document.
+    open(&mut h);
+    let page = h.state().app.canvas.canvas_rect.unwrap();
+    click_at(&mut h, page.max - vec2(200.0, 200.0));
+    let tiles = h.state().shell.characters.picker.tiles(special_characters());
+    let (t, at) = tiles.into_iter().find(|(_, r)| r.right() < pane).expect("a character over the pane");
+    click_at(&mut h, at.center());
+    type_text(&mut h, "z");
+    assert!(body_text(&mut h).contains(&format!("{t}z")), "there and typing goes on there: {:?}", body_text(&mut h));
 }

@@ -673,6 +673,8 @@ impl Picker {
         let touched = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
         if self.keyboard != Keyboard::Page && touched && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p)) && self.open {
             ctx.memory_mut(|m| m.request_focus(Self::box_id()));
+            // Also in the next frame: what is under the panel may take the keyboard at the same press.
+            self.fresh = true;
         }
     }
 

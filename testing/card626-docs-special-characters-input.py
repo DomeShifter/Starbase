@@ -194,7 +194,6 @@ def checks(s):
     doc(s, "one")
     body = text(s)
     open_menu(s)
-    s.click_xy(640, 600, name="the page")
     s.click_text("menu:File"); time.sleep(0.6); s.click_text("Rename"); time.sleep(0.8)
     typ("Plan")
     pick(s, "±")
@@ -204,8 +203,8 @@ def checks(s):
 
     # Drag by its top row.
     doc(s, "first")
+    s.key("ctrl+Home", settle=0.3)
     open_menu(s)
-    s.click_xy(640, 600, name="the page"); s.key("ctrl+Home", settle=0.3)
     pick(s, "–")
     r = panel(s)["rect"]
     s.pg.mouse.move(r[0] + 200, r[1] + 20); s.pg.mouse.down(); s.pg.mouse.move(r[0] + 100, r[1] + 60, steps=6); s.pg.mouse.up(); time.sleep(0.5)

@@ -40,6 +40,8 @@ pub struct Characters {
     place: Place,
     /// egui's own setting, while a press on the panel leaves the keyboard where it is.
     surrender: Option<egui::SurrenderFocusOn>,
+    /// The pointer went down on the panel, and what is under the panel may have taken the keyboard.
+    pressed: bool,
     /// The document it was opened for.
     document: u64,
     pictures: Pictures,
@@ -97,19 +99,27 @@ impl Characters {
 
     /// At the start of every frame, also while closed: which place has the keyboard. `covered`:
     /// something over the page has it for now, so what had it before still counts.
-    pub fn follow(&mut self, app: &WordApp, ctx: &Context, covered: bool) {
+    pub fn follow(&mut self, app: &mut WordApp, ctx: &Context, covered: bool) {
         if let Some(on) = self.surrender.take() {
             ctx.options_mut(|o| o.input_options.surrender_focus_on = on);
         }
         // egui takes the keyboard from a text box at any press (or click, as it is set) elsewhere.
-        if self.picker.is_open() && ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) && picker::on_panel(ctx) {
+        let (press, held) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down() || i.pointer.any_released()));
+        if self.picker.is_open() && held && picker::on_panel(ctx) {
+            self.pressed |= press;
             self.surrender = Some(ctx.options(|o| o.input_options.surrender_focus_on));
             ctx.options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never);
         }
         if covered {
             return;
         }
-        if let Some(id) = ctx.memory(|m| m.focused()) {
+        if self.pressed {
+            // The Find pane takes the keyboard at a press anywhere over it, also through the panel.
+            self.pressed = held;
+            if !held && !self.picker.has_keyboard() {
+                self.give_back(app, ctx);
+            }
+        } else if let Some(id) = ctx.memory(|m| m.focused()) {
             if !ctx.text_edit_focused() {
                 if app.canvas.focused {
                     self.place = Place::Page;
@@ -122,6 +132,19 @@ impl Characters {
             && ctx.read_response(id).is_none()
         {
             self.place = if self.picker.is_open() { Place::Nowhere } else { Place::Page };
+        }
+    }
+
+    /// The keyboard is again where it was before the press on the panel.
+    fn give_back(&self, app: &mut WordApp, ctx: &Context) {
+        match self.place {
+            Place::Box(id) if ctx.read_response(id).is_some() => ctx.memory_mut(|m| m.request_focus(id)),
+            Place::Page if ctx.text_edit_focused() => {
+                ctx.memory_mut(|m| m.focused().inspect(|id| m.surrender_focus(*id)));
+                app.canvas.want_focus = true;
+                app.canvas.focused = true;
+            }
+            _ => {}
         }
     }
 
