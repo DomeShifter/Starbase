@@ -99,7 +99,7 @@ fn note_and_comment_an_emptied_note() {
         }
         cell(&mut h, "A9");
         assert_eq!(text(&h, "One", "D3").as_deref(), changed.then_some("Ben's"));
-        assert_eq!(said(&h).contains("kept"), changed, "{:?}", said(&h));
+        assert_eq!(said(&h).contains("Someone changed this note just now"), changed, "{:?}", said(&h));
     }
 }
 
@@ -177,7 +177,7 @@ fn arrives(h: &mut H, id: &str, p: serde_json::Value) {
     let sel = a.app.session.active().unwrap().selection.clone();
     let locale = starsheets_sync::InputLocale::current();
     let change = starsheets_sync::Change::Cmd { sheet: 0, sel, id: id.into(), params: p, locale, fp: String::new() };
-    a.notes.arrived(&a.app, Some(&shown), Some(&change), &starsheets_sync::queue::Heard { edits, ..Default::default() });
+    a.notes.arrived(&mut a.app, Some(&shown), Some(&change), &starsheets_sync::queue::Heard { edits, ..Default::default() });
     h.run_steps(4);
 }
 
@@ -278,7 +278,7 @@ fn note_and_comment_an_open_box_after_a_break() {
             let shown = h.state().app.session.active().unwrap().wb.clone();
             run(&mut h, id, p.clone());
             let a = h.state_mut();
-            a.notes.arrived(&a.app, Some(&shown), None, &Default::default());
+            a.notes.arrived(&mut a.app, Some(&shown), None, &Default::default());
             h.run_steps(4);
             if moved {
                 says(&h, &["changed the rows or columns", "mine"]);
@@ -312,7 +312,7 @@ fn note_and_comment_an_open_box_while_somebody_undoes() {
             let undo = starsheets_sync::state_change("", &shown, &before);
             let a = h.state_mut();
             starsheets_sync::apply(&mut a.app.session, &undo).unwrap();
-            a.notes.arrived(&a.app, Some(&shown), Some(&undo), &Default::default());
+            a.notes.arrived(&mut a.app, Some(&shown), Some(&undo), &Default::default());
             h.run_steps(4);
             if moved {
                 says(&h, &["changed the rows or columns", "mine"]);
@@ -405,8 +405,82 @@ fn note_and_comment_delete_never_takes_an_unseen_reply() {
         button(&mut h, "Delete");
         h.run_steps(4);
         assert_eq!(comment(&h, "One", "D3").is_some(), replied);
-        assert_eq!(h.query_all_by_label_contains("was not deleted").next().is_some(), replied);
+        assert_eq!(said(&h).contains("Someone changed this comment just now"), replied, "{:?}", said(&h));
     }
+}
+
+fn right_click(h: &mut H, at: &str) {
+    let pos = cell_rect(&h.state().app, CellRef::parse(at).unwrap()).unwrap().center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::default() });
+        h.run_steps(2);
+    }
+}
+
+/// Right-click, and while the menu is open somebody changes that note or comments on it: Delete note
+/// leaves it, says so and shows the new words. A second Delete works.
+#[test]
+fn note_and_comment_delete_note_never_takes_unseen_words() {
+    for (id, p) in [
+        ("", json!({})),
+        ("review.newNote", json!({"cell": "D3", "text": "Ben's words", "was": "one"})),
+        ("review.newComment", json!({"cell": "D3", "text": "Ben's words", "author": "Ben", "new": true})),
+    ] {
+        let mut h = note_on_d3("one");
+        right_click(&mut h, "D3");
+        if !id.is_empty() {
+            arrives(&mut h, id, p);
+        }
+        button(&mut h, "Delete note");
+        h.run_steps(4);
+        assert_eq!(comment(&h, "One", "D3").is_some(), !id.is_empty(), "{id}");
+        assert_eq!(said(&h) == "Someone changed this note just now. Delete it again if you still want to.", !id.is_empty(), "{:?}", said(&h));
+        if !id.is_empty() {
+            assert!(h.query_all_by_label_contains("Ben's words").next().is_some(), "{id}: its card shows the new words");
+            run(&mut h, "review.deleteComment", json!({}));
+            assert_eq!(comment(&h, "One", "D3"), None, "{id}: a second Delete");
+        }
+        two_is_untouched(&h);
+    }
+}
+
+/// The note's own box, emptied, while somebody commented on the note.
+#[test]
+fn note_and_comment_an_emptied_note_with_a_new_comment() {
+    let mut h = note_on_d3("one");
+    ask(&mut h, REQUEST);
+    emptied(&mut h);
+    arrives(&mut h, "review.newComment", json!({"cell": "D3", "text": "why?", "author": "Ben", "new": true}));
+    cell(&mut h, "A9");
+    assert_eq!(replies(&h, "D3"), ["why?"]);
+    assert!(said(&h).contains("Someone changed this note just now"), "{:?}", said(&h));
+    assert!(h.query_all_by_label_contains("why?").next().is_some(), "its card shows");
+}
+
+/// Cut and pasted to another row and column by somebody else, while its box is open: what is typed
+/// never becomes a second note where it was.
+#[test]
+fn note_and_comment_an_open_box_and_a_note_cut_elsewhere() {
+    let mut h = note_on_d3("one");
+    ask(&mut h, REQUEST);
+    typing(&mut h, " mine");
+    let shown = h.state().app.session.active().unwrap().wb.clone();
+    {
+        let s = &mut h.state_mut().app.session;
+        s.execute("edit.cut", json!({"range": "D3"})).unwrap();
+        s.execute("edit.paste", json!({"at": "F6"})).unwrap();
+        s.execute("selection.set", json!({"range": "D3"})).unwrap();
+    }
+    let a = h.state_mut();
+    let now = a.app.session.active().unwrap().wb.clone();
+    let change = starsheets_sync::state_change("edit.paste", &shown, &now);
+    a.notes.arrived(&mut a.app, Some(&shown), Some(&change), &starsheets_sync::queue::Heard::default());
+    h.run_steps(4);
+    cell(&mut h, "A9");
+    assert_eq!((text(&h, "One", "D3"), text(&h, "One", "F6").as_deref()), (None, Some("one")));
+    assert!(h.query_all_by_label_contains("mine").next().is_some(), "what was typed is on screen");
 }
 
 /// Words stand under a person's name only when that person wrote exactly those words.

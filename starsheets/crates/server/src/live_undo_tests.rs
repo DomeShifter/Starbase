@@ -303,12 +303,46 @@ fn note_and_comment_delete_against_an_unseen_reply() {
     assert_eq!(does(&app, &file, &mut a, "review.newComment", comment), None);
     let mut b = join(&app, &file, "b");
     assert_eq!(does(&app, &file, &mut b, "review.replyComment", json!({"cell": "A1", "text": "b's", "author": "B"})), None);
-    let why = does(&app, &file, &mut a, "review.deleteComment", json!({"cell": "A1"})).expect("refused");
-    assert!(why.contains(gridcraft_engine::COMMENT_NOT_DELETED), "{why}");
+    assert_eq!(does(&app, &file, &mut a, "review.deleteComment", json!({"cell": "A1"})), None);
     assert_eq!(entries(&app, &file, "A1"), ["A: a's", "B: b's"]);
     // b has seen both.
     assert_eq!(does(&app, &file, &mut b, "review.deleteComment", json!({"cell": "A1"})), None);
     assert!(entries(&app, &file, "A1").is_empty());
+}
+
+/// Every way to delete (right-click and ribbon name no cell, or a range), while b wrote on two of the
+/// three notes and put a new one in the range: those stay, the third goes. Seen, a second one takes them.
+#[test]
+fn note_and_comment_delete_against_unseen_words() {
+    for id in ["review.deleteComment", "edit.clearAll", "edit.clearComments"] {
+        let (app, file, _) = app();
+        let mut a = join(&app, &file, "a");
+        for cell in ["A1", "A2", "A3"] {
+            assert_eq!(does(&app, &file, &mut a, "review.newNote", json!({"cell": cell, "text": "a's note", "was": ""})), None);
+        }
+        let mut b = join(&app, &file, "b");
+        for (cmd, p) in [
+            ("review.newNote", json!({"cell": "A1", "text": "b's words", "was": "a's note"})),
+            ("review.newComment", json!({"cell": "A2", "text": "b's comment", "author": "B", "new": true})),
+            ("review.newNote", json!({"cell": "A4", "text": "b's own", "was": ""})),
+        ] {
+            assert_eq!(does(&app, &file, &mut b, cmd, p), None);
+        }
+        let all = || ["A1", "A2", "A3", "A4"].map(|c| entries(&app, &file, c).len());
+        assert_eq!(all(), [1, 2, 1, 1]);
+        a.session.execute("selection.set", json!({"range": "A1:A4"})).unwrap();
+        assert_eq!(does(&app, &file, &mut a, id, json!({})), None);
+        assert_eq!(all(), [1, 2, 0, 1], "{id}: what a never saw stays");
+        assert!(entries(&app, &file, "A1")[0].ends_with("b's words"));
+        // Undo gives back what went, words and all.
+        press(&app, &file, &mut a, false);
+        assert_eq!(answer(&mut a), None);
+        assert_eq!(all(), [1, 2, 1, 1], "{id}: undone");
+        let mut again = join(&app, &file, "again");
+        again.session.execute("selection.set", json!({"range": "A1:A4"})).unwrap();
+        assert_eq!(does(&app, &file, &mut again, id, json!({})), None);
+        assert_eq!(all(), [0, 0, 0, 0], "{id}: as they were seen");
+    }
 }
 
 /// Resolved by one while the other replies: both are kept, in either order.
