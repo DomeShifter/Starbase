@@ -284,7 +284,7 @@ impl BordersWindow {
 }
 
 /// The keys of this frame are the window's: none reaches the document.
-fn keep_keys(ctx: &Context) {
+pub(crate) fn keep_keys(ctx: &Context) {
     ctx.input_mut(|i| {
         use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
         i.events.retain(|e| !matches!(e, Key { .. } | Text(_) | Paste(_) | Copy | Cut | Ime(_)));
@@ -618,13 +618,13 @@ impl Open {
     }
 }
 
-fn label(ui: &mut Ui, look: &Look, words: &str) {
+pub(crate) fn label(ui: &mut Ui, look: &Look, words: &str) {
     ui.label(RichText::new(words).size(text::NOTE).color(look.dim));
     ui.add_space(space::XS);
 }
 
 /// A dim name over a field `width` wide.
-fn field(ui: &mut Ui, look: &Look, name: &str, width: f32, enabled: bool, draw: impl FnOnce(&mut Ui, f32)) {
+pub(crate) fn field(ui: &mut Ui, look: &Look, name: &str, width: f32, enabled: bool, draw: impl FnOnce(&mut Ui, f32)) {
     ui.vertical(|ui| {
         ui.set_width(width);
         label(ui, look, name);

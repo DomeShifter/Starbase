@@ -47,6 +47,8 @@ pub struct Dropdown {
     /// A line drawn in place of the word (card 624); the word stays its name.
     line: Option<LineKind>,
     label: String,
+    /// More about the choice, after its word (card 630), and its colour.
+    note: Option<(String, Color32)>,
     name: Option<String>,
     colour: Color32,
     text_size: f32,
@@ -67,6 +69,7 @@ impl Dropdown {
             dot: None,
             line: None,
             label: label.into(),
+            note: None,
             name: None,
             colour: look.text,
             text_size: text::BODY,
@@ -94,6 +97,11 @@ impl Dropdown {
     /// What the tests and screen readers call it when that is not its word.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+    /// More about the choice, dim after its word ("Standard  2 cm on all sides"): for a field.
+    pub fn note(mut self, look: &Look, note: impl Into<String>) -> Self {
+        self.note = Some((note.into(), look.dim));
         self
     }
     /// The colour of the word and the arrow.
@@ -182,7 +190,15 @@ impl Widget for Dropdown {
                 let end = rect.right() - self.pad - ARROW_W - GAP;
                 paint_border_line(p, pos2(x, mid), pos2(end, mid), BorderLine { kind, width: 2.0, colour: self.colour });
             } else if !arrow_only {
+                let after = x + icon_w + word.size().x + GAP;
                 p.galley(pos2(x + icon_w, mid - word.size().y / 2.0), word, self.colour);
+                if let Some((note, colour)) = self.note {
+                    let room = (rect.right() - self.pad - ARROW_W - GAP - after).max(0.0);
+                    let font = super::ui_font(ui.style(), text::NOTE);
+                    let g = egui::WidgetText::from(RichText::new(note).font(font).color(colour));
+                    let g = g.into_galley(ui, Some(egui::TextWrapMode::Truncate), room, egui::TextStyle::Button);
+                    p.galley(pos2(after, mid - g.size().y / 2.0), g, colour);
+                }
             }
             let arrow_x = if arrow_only { rect.center().x } else { rect.right() - self.pad - ARROW_W / 2.0 };
             paint_dropdown_arrow(p, pos2(arrow_x, mid), self.colour);

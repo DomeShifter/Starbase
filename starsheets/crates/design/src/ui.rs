@@ -44,12 +44,14 @@ mod view_bar;
 pub use view_bar::*;
 pub mod borders;
 pub mod dropdown;
+mod page_picture;
 pub mod section_head;
 pub use borders::{
     BorderButtons, BorderLine, BorderPick, BorderPreview, LineKind, PreviewPara, PreviewSpan, SIDE_NAMES, border_buttons, border_preview,
     colour_grid, colour_grid_width, line_choices, paint_border_line,
 };
 pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, menu_below, paint_dropdown_arrow};
+pub use page_picture::{PageShape, page_picture};
 mod scroll_bars;
 pub use scroll_bars::*;
 pub mod size_box;
@@ -676,7 +678,8 @@ pub fn search_field_painted(
 /// accent-outlined selection fill, the others card-coloured with accent text ("This folder | Include subfolders").
 /// `widths` gives each part's least width. Returns each part's response (click = choose it).
 /// Left / Right while a part has the keyboard focus moves to the part beside it. Returns the newly
-/// chosen part (click or arrow key), if any, and each part's response.
+/// chosen part (click or arrow key), if any, and each part's response. A `chosen` past the last part
+/// means none (values that differ).
 pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<Response>) {
     segmented_dots(ui, look, labels, &[], chosen, widths)
 }
@@ -749,7 +752,10 @@ pub fn segmented_dots(
     let mut picked = out.iter().position(|r| r.clicked()).filter(|&i| i != chosen);
     if enabled && out.iter().any(Response::has_focus) {
         let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
-        if left && chosen > 0 {
+        if chosen >= labels.len() {
+            // None is chosen (values that differ): the keys go to the first or the last.
+            picked = if left { Some(0) } else { labels.len().checked_sub(1).filter(|_| right) }.or(picked);
+        } else if left && chosen > 0 {
             picked = Some(chosen - 1);
         } else if right && chosen + 1 < labels.len() {
             picked = Some(chosen + 1);
