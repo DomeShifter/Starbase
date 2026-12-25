@@ -220,7 +220,7 @@ async fn an_earlier_date_that_cannot_replace_a_read_only_kept_copys_keeps_its_ow
 /// with him by name, so her copies are in no group of his (card 345 S4, James 19 Dec).
 #[tokio::test]
 async fn someone_elses_copy_gives_a_date_and_is_never_changed() {
-    let (ben, mine, lesser) = ("ben/T/a.jpg", "ada/M/b.jpg", "ada/M/c.jpg");
+    let (ben, mine, lesser) = ("ben/starbase-mounts/T/a.jpg", "ada/M/b.jpg", "ada/M/c.jpg");
     let (app, th) = app_with("lk-giver-ben", &["ada", "ben"], &[(ben, (80, 60)), (mine, (64, 48)), (lesser, (56, 42))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(ben, mine, "saved"), (ben, lesser, "saved"), (mine, lesser, "saved")]);
