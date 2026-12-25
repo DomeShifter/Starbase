@@ -465,7 +465,18 @@ impl Book {
         let there: Vec<String> = self.waits_here(shelf).into_keys().filter(|k| self.base.contains_key(k)).collect();
         self.unput(there, shelf);
         self.take_waiting(shelf);
+        self.compare_copy(shelf);
         self.let_go(shelf);
+    }
+
+    /// Words of [`COPY`] that are this account's are no news; the others can be picked from.
+    fn compare_copy(&self, shelf: &dyn Shelf) {
+        let Some(copy) = shelf.get(COPY) else { return };
+        let queued: BTreeSet<String> = self.queue.iter().flat_map(|w| w.change.add.iter().map(Entry::key)).collect();
+        let mine = |w: &str| self.base.contains_key(&key(w)) || queued.contains(&key(w));
+        let others: Vec<String> = copy.lines().filter(|w| !mine(w)).map(str::to_string).collect();
+        set_old(shelf, &[], &others);
+        shelf.set(COPY, None);
     }
 
     fn waits_here(&self, shelf: &dyn Shelf) -> Words {
@@ -670,8 +681,10 @@ impl Book {
 
 /// Takes words without an owner in, to be compared with the next list that is read.
 pub fn set_aside(words: &[String], shelf: &dyn Shelf) -> bool {
-    let _ = (words, shelf);
-    false
+    let mut all: Vec<String> = shelf.get(COPY).unwrap_or_default().lines().map(str::to_string).collect();
+    let mut have: BTreeSet<String> = all.iter().map(|w| key(w)).collect();
+    all.extend(words.iter().map(|w| w.trim()).filter(|w| !w.is_empty() && have.insert(key(w))).map(str::to_string));
+    all.is_empty() || shelf.set(COPY, Some(&all.join("\n")))
 }
 
 /// The words of [`OLD_LIST`], to pick from.

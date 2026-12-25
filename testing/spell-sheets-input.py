@@ -49,8 +49,14 @@ def settings(s, tab="Spelling"):
     s.click_xy(71, 44)  # File menu (DOM menu bar)
     time.sleep(0.5)
     s.click_text("Settings")
-    s.click_text(f"tab:{tab}")
+    s.click_text(f"settings:section:{tab.lower()}")
     waitfor(s, lambda: s.snapshot("targets.spell:on") is not None, "Spelling tab shown")
+
+
+def press(s, name):
+    """Clicks something of the Spelling section, turned into view inside the pane of the window first."""
+    x, y = s.snapshot("targets")["settings:scroll"]  # the middle of the pane; it is 440 high in this window
+    s.click_text(name, clip=(x - 330, y - 215, x + 330, y + 215))
 
 
 def close_settings(s):
@@ -109,7 +115,7 @@ def check(browser, testn):
         # 3. Settings: US switch marks "colour"; UK back; add/remove/import; off = no underlines.
         settings(s)
         s.shot("spelling-tab")
-        s.click_text("select:spell_lang")
+        press(s, "select:spell_lang")
         s.click_text("select:spell_lang:American English (US)")
         waitfor(s, lambda: s.snapshot("spell.lang") == "en-US", "US chosen")
         close_settings(s)
@@ -118,26 +124,26 @@ def check(browser, testn):
         stop_edit(s)
 
         settings(s)
-        s.click_text("select:spell_lang")
+        press(s, "select:spell_lang")
         s.click_text("select:spell_lang:British English (UK)")
-        s.click_text("spell:new")
+        press(s, "spell:new")
         subprocess.run(["xdotool", "type", "--delay", "40", "flibbertyx"], check=True)
-        s.click_text("spell:add")
+        press(s, "spell:add")
         waitfor(s, lambda: "flibbertyx" in s.snapshot("spell.words"), "word added in Settings")
-        s.click_text("spell:remove:flibbertyx")
+        press(s, "spell:remove:flibbertyx")
         waitfor(s, lambda: "flibbertyx" not in s.snapshot("spell.words"), "word removed in Settings")
-        s.click_text("spell:import-text")
+        press(s, "spell:import-text")
         subprocess.run(["xdotool", "type", "--delay", "40", "quuxa quuxb"], check=True)
-        s.click_text("spell:import")
+        press(s, "spell:import")
         waitfor(s, lambda: {"quuxa", "quuxb"} <= set(s.snapshot("spell.words")), "words imported")
-        s.click_text("spell:on")  # off
+        press(s, "spell:on")  # off
         waitfor(s, lambda: s.snapshot("spell.on") is False, "spelling off")
         close_settings(s)
         type_in_cell(s, "wrldx colour")
         assert marked(s) == [], "off = no underlines"
         stop_edit(s)
         settings(s)
-        s.click_text("spell:on")  # on again
+        press(s, "spell:on")  # on again
         waitfor(s, lambda: s.snapshot("spell.on") is True, "spelling on")
         close_settings(s)
 

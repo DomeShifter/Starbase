@@ -10,6 +10,7 @@
 ### Fixed
 - Your own dictionary: Undo after removing a word puts it back exactly as it was, and never touches a word that another device added in the meantime.
 - Your own dictionary: when a removed word is still in the list on the server, you are told.
+- Docs: your own words are kept with your account, no longer with the settings of the browser.
 - Slides: when your dictionary can't be read, Slides no longer takes it for an empty one, and it tells you when a word couldn't be kept.
 
 Can now: keep names and abbreviations in the dictionary with their capitals, and trust Undo.

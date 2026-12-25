@@ -54,7 +54,7 @@ def picture(s):
 
 
 def slide(s):
-    """The white page of the open deck, and the room its title has."""
+    """The white page of the open deck, and the part of it the text goes in."""
     im = picture(s)
     px, (w, h) = im.load(), im.size
     at = [(x, y) for y in range(125, min(h, 715), 3) for x in range(240, w, 3) if px[x, y] == (255, 255, 255)]
@@ -64,7 +64,7 @@ def slide(s):
 
 
 def red_word(s):
-    """The middle of the first word with a red line under it in the title, or None."""
+    """The middle of the first word with a red line under it there, or None."""
     px, (x0, y0, x1, y1) = picture(s).load(), slide(s)[1]
     red = [(x, y) for x in range(x0, x1) for y in range(y0, y1) if px[x, y][0] > 170 and px[x, y][1] < 90 and px[x, y][2] < 90]
     if not red:
@@ -191,6 +191,8 @@ def run(case):
                 time.sleep(4)
             rec("the new account starts empty, on the server and on the page", words()["words"] == [] and in_docs() == [], (words(), in_docs()))
             add("hersword")
+            kept = pg.evaluate("localStorage.getItem('wordcraft.ui') || ''")
+            rec("Docs' own preferences hold no words", kept and typed.lower() not in kept.lower(), kept[:200])
             rec("a word of its own goes up, alone", s.wait_for(lambda: words()["words"] == ["hersword"], 15), words())
             rec("what waits for the other account stays as it is", waiting() == before, (before, waiting()))
             return
@@ -221,26 +223,36 @@ def run(case):
 
         if case == "old":
             old = lambda: (pg.evaluate("localStorage.getItem('starsheets_words')") or "").split()
+
+            def press(name):
+                """Clicks a button of the section, turned into view inside the pane of the window."""
+                x, y = s.snapshot("targets")["settings:scroll"]  # the middle of the pane; it is 440 high in this window
+                s.click_text(name, clip=(x - 330, y - 215, x + 330, y + 215))
+
             for app in ("sheets", "docs"):
                 case = app
                 with s.setup():
                     put("keptword")
                     s.open(app)
-                    pg.evaluate("localStorage.setItem('starsheets_words', 'Alphaq\\nbetaq\\ngammaq')")
+                    if app == "sheets":
+                        pg.evaluate("localStorage.setItem('starsheets_words', 'Alphaq\\nbetaq\\ngammaq')")
+                    else:  # an earlier version of Docs had them in its preferences, between the account's own
+                        pg.evaluate("""() => { const p = JSON.parse(localStorage.getItem('wordcraft.ui') || '{}');
+                            p.dictionary = ['Alphaq', 'betaq', 'gammaq', 'keptword']; localStorage.setItem('wordcraft.ui', JSON.stringify(p)); }""")
                     s.open(app)
                     settings()
                     time.sleep(3)
                 rec("nothing is added by itself", words()["words"] == ["keptword"] and len(old()) == 3, (words(), old()))
-                s.click_text("spell:old-add:Alphaq")
+                press("spell:old-add:Alphaq")
                 kept = lambda: ((words().get("more") or {}).get("alphaq") or {}).get("as")
                 rec("a word that is added goes to the account as it was", s.wait_for(lambda: kept() == "Alphaq", 15), words())
                 rec("and leaves the old list", s.wait_for(lambda: old() == ["betaq", "gammaq"], 10), old())
                 s.shot(f"{BR}-old-{app}")
-                s.click_text("spell:old-forget:betaq")
+                press("spell:old-forget:betaq")
                 rec("a forgotten word is gone from the browser", s.wait_for(lambda: old() == ["gammaq"], 10), old())
-                s.click_text("spell:old-undo")
+                press("spell:old-undo")
                 rec("Undo puts it back", s.wait_for(lambda: sorted(old()) == ["betaq", "gammaq"], 10), old())
-                s.click_text("spell:old-forget-all")
+                press("spell:old-forget-all")
                 rec("all are forgotten, and none reached the account", s.wait_for(lambda: old() == [], 10) and words()["words"] == ["alphaq", "keptword"], (old(), words()))
                 with s.setup():
                     js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": "alphaq"}), headers=H))
@@ -253,13 +265,21 @@ def run(case):
                 assert s.wait_for(lambda: state("dictionary") and state("kept") == "Server", 40), s.snapshot("spelling")
                 time.sleep(3)
                 no_sending()
-                (x, y), _ = slide(s)
-                s.click_xy(x, y)
-                s.click_xy(x, y)
+                s.click_text("menu:Insert")
+                time.sleep(0.5)
+                s.click_text("item:Text box")
+                _, (x0, y0, x1, y1) = slide(s)
+                pg.mouse.move(x0 + 30, y0 + 40)
+                pg.mouse.down()
+                pg.mouse.move(x0 + 300, y0 + 90, steps=5)
+                pg.mouse.move(x1 - 60, y1 - 60, steps=5)
+                pg.mouse.up()
                 time.sleep(1)
                 pg.keyboard.type(f"colour {typed}", delay=60)
                 s.key("Home")
-                s.need(s.wait_for(lambda: red_word(s), 15), "the word has a red line")
+                s.wait_for(lambda: red_word(s), 15)
+                s.shot(f"{BR}-slides-typed")
+                s.need(red_word(s), "the word has a red line", s.snapshot("spelling"))
                 at, before = red_word(s), picture(s)
             s.right_click_xy(*at)
             time.sleep(1)

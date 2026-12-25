@@ -29,7 +29,11 @@ pub fn restore(app: &mut WordApp, stored: Option<&str>) {
 /// and gives the words with what is left to [`restore`].
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn take_words(stored: &str) -> (Vec<String>, String) {
-    (Vec::new(), stored.to_string())
+    let Ok(mut all) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(stored) else {
+        return (Vec::new(), stored.to_string());
+    };
+    let words = all.remove("dictionary").and_then(|w| serde_json::from_value(w).ok()).unwrap_or_default();
+    (words, serde_json::Value::Object(all).to_string())
 }
 
 /// Card 540: the only switch of these was on the engine's Options page, which our program doesn't
@@ -80,6 +84,9 @@ impl PrefsSync {
     /// The JSON to store when the app's preferences differ from what was last written.
     pub fn changed(&mut self, app: &WordApp) -> Option<String> {
         let mut prefs = app.prefs();
+        if self.no_words {
+            prefs.dictionary.clear();
+        }
         if let Some((host, own)) = &self.host_author
             && prefs.author.as_deref() == Some(host.as_str())
         {
