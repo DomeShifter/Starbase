@@ -31,9 +31,10 @@ fn every_kind_with_a_public_link_says_what_the_link_gives_away() {
         assert_eq!(public_warning(kind, "x").is_empty(), !kind.has_public_link(), "{kind:?}");
     }
     let has = |kind, name: &str, words: &[&str]| words.iter().all(|w| public_warning(kind, name).contains(w));
-    assert!(has(Kind::Doc, "Plan", &["comments", "usernames", "hidden text", "View only"]));
-    assert!(has(Kind::Sheet, "Plan", &["comments and notes", "usernames", "hidden sheets, rows and columns", "View only"]));
-    assert!(has(Kind::Slides, "Plan", &["comments", "usernames", "speaker notes", "hidden slides", "View only"]));
+    assert!(has(Kind::Doc, "Plan", &["comments", "suggested changes", "usernames", "saved it last", "hidden text", "View only", "latest version"]));
+    assert!(has(Kind::Sheet, "Plan", &["comments and notes", "usernames", "hidden sheets, rows and columns", "View only", "latest version"]));
+    assert!(has(Kind::Slides, "Plan", &["comments", "usernames", "speaker notes", "hidden slides", "View only", "latest version"]));
+    assert!(has(Kind::File, "a.jpg", &["whole file", "where a photo was taken", "latest version"]));
 }
 
 /// Shared from Drive the window only knows "a file": a document still gets a document's words.
@@ -42,8 +43,22 @@ fn a_file_shared_from_drive_gets_the_words_of_what_it_is() {
     for (name, kind) in [
         ("Plan.docx", Kind::Doc),
         ("PLAN.ODT", Kind::Doc),
+        ("old.doc", Kind::Doc),
+        ("a.docm", Kind::Doc),
+        ("a.dotx", Kind::Doc),
+        ("a.rtf", Kind::Doc),
         ("a.b.xlsx", Kind::Sheet),
+        ("a.xlsm", Kind::Sheet),
+        ("a.xlsb", Kind::Sheet),
+        ("a.xls", Kind::Sheet),
+        ("a.xltx", Kind::Sheet),
+        ("a.ods", Kind::Sheet),
         ("Talk.pptx", Kind::Slides),
+        ("a.pptm", Kind::Slides),
+        ("a.ppsx", Kind::Slides),
+        ("a.ppt", Kind::Slides),
+        ("a.potx", Kind::Slides),
+        ("a.odp", Kind::Slides),
         ("docx", Kind::File),
         ("a.jpg", Kind::File),
     ] {

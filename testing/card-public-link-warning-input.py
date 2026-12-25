@@ -14,7 +14,7 @@ def setup(ok, what, d=""):
     if not ok:
         print("INVALID: setup: " + what, str(d)[:300], flush=True); sys.exit(3)
 
-WANT = {"docx": "suggested changes and any hidden text", "xlsx": "any hidden sheets, rows and columns", "pptx": "its speaker notes and any hidden slides", "jpg": "gets all of it"}
+WANT = {"docx": "whoever saved it last", "xlsx": "any hidden sheets, rows and columns", "pptx": "the speaker notes and any hidden slides", "jpg": "where a photo was taken"}
 B = "firefox" if os.environ.get("SBK_BROWSER") == "firefox" else "chromium"
 for theme in ("dark", "light"):
     with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=theme, outdir=os.environ.get("SBK_SHOTS", "shots")) as u:

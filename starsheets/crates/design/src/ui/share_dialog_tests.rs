@@ -459,7 +459,7 @@ fn the_public_link_warning_shows_while_the_link_is_on() {
             // A narrow or short window folds the public link into "Link settings".
             if out.link_settings.is_none() {
                 let x = &out.extras;
-                let warn = x.public_warning.expect("link on: the warning is drawn");
+                let (warn, _) = x.public_warning.expect("link on: the warning is drawn");
                 assert!(
                     x.public_switch.unwrap().bottom() <= warn.top() && warn.bottom() <= x.copy_public.unwrap().top(),
                     "between switch and Copy at {w}x{hgt}"

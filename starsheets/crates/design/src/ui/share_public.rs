@@ -49,7 +49,7 @@ pub struct PublicDraft {
 pub struct ExtrasOut {
     pub public_switch: Option<Rect>,
     /// The amber box: what a public link gives away.
-    pub public_warning: Option<Rect>,
+    pub public_warning: Option<(Rect, &'static str)>,
     pub expires: Option<Rect>,
     pub password: Option<Rect>,
     pub remove_password: Option<Rect>,
@@ -76,22 +76,24 @@ pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 pub fn public_warning(kind: Kind, name: &str) -> &'static str {
     let ending = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     let kind = match (kind, ending.as_str()) {
-        (Kind::File, "docx" | "docm" | "doc" | "odt" | "rtf") => Kind::Doc,
-        (Kind::File, "xlsx" | "xlsm" | "xls" | "ods") => Kind::Sheet,
-        (Kind::File, "pptx" | "pptm" | "ppt" | "odp") => Kind::Slides,
+        (Kind::File, "docx" | "docm" | "doc" | "dotx" | "odt" | "rtf") => Kind::Doc,
+        (Kind::File, "xlsx" | "xlsm" | "xlsb" | "xls" | "xltx" | "ods") => Kind::Sheet,
+        (Kind::File, "pptx" | "pptm" | "ppsx" | "ppt" | "potx" | "odp") => Kind::Slides,
         _ => kind,
     };
     match kind {
         Kind::Doc => {
-            "Check the document before you share it. Anyone with the link also gets its comments (resolved ones too), with the names and usernames of the people who wrote them, any suggested changes and any hidden text. \u{201c}View only\u{201d} doesn't leave these out."
+            "Check the document before you share it. Anyone with the link also gets any comments (resolved ones too), suggested changes and hidden text, with the names and usernames of the people who wrote them and of whoever saved it last. Don't count on \u{201c}View only\u{201d} to hide these. The link always gives the latest version."
         }
         Kind::Sheet => {
-            "Check the spreadsheet before you share it. Anyone with the link also gets its comments and notes, with the names and usernames of the people who wrote them, and any hidden sheets, rows and columns. \u{201c}View only\u{201d} doesn't leave these out."
+            "Check the spreadsheet before you share it. Anyone with the link also gets any comments and notes, with the names and usernames of the people who wrote them, and any hidden sheets, rows and columns. Don't count on \u{201c}View only\u{201d} to hide these. The link always gives the latest version."
         }
         Kind::Slides => {
-            "Check the presentation before you share it. Anyone with the link also gets its comments, with the names and usernames of the people who wrote them, its speaker notes and any hidden slides. \u{201c}View only\u{201d} doesn't leave these out."
+            "Check the presentation before you share it. Anyone with the link also gets any comments, with the names and usernames of the people who wrote them, the speaker notes and any hidden slides. Don't count on \u{201c}View only\u{201d} to hide these. The link always gives the latest version."
         }
-        Kind::File => "Check the file before you share it. Anyone with the link gets all of it, including details you may not see when you open it.",
+        Kind::File => {
+            "Check the file before you share it. Anyone with the link can get the whole file, including details you may not see when you open it, such as where a photo was taken. The link always gives the latest version."
+        }
         Kind::Folder | Kind::Album | Kind::Notebook | Kind::Drive => "",
     }
 }
@@ -209,7 +211,8 @@ impl ShareDialog {
             return;
         }
         ui.add_space(space::S);
-        out.public_warning = super::inline_message(ui, look, super::MessageTone::Warning, public_warning(kind, &self.name)).map(|r| r.rect);
+        let words = public_warning(kind, &self.name);
+        out.public_warning = super::inline_message(ui, look, super::MessageTone::Warning, words).map(|r| (r.rect, words));
         ui.add_space(space::S);
         if p.now.url.is_empty() {
             ui.label(RichText::new("Press Save to create the link.").size(text::NOTE).color(look.dim));
