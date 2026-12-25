@@ -100,7 +100,7 @@ fn split_columns(groups: Vec<ShortcutGroup>, n: usize) -> Vec<Vec<ShortcutGroup>
 }
 
 /// Something typed or a key pressed. A key let go is left alone.
-fn is_typing(e: &Event) -> bool {
+pub fn is_typing(e: &Event) -> bool {
     matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut)
 }
 

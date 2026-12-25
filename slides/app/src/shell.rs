@@ -680,7 +680,7 @@ impl Shell {
             Help::Shortcuts => self.shortcuts_key = true,
             Help::Esc => self.shortcuts_esc = true,
         }
-        let (typed, rest): (Vec<_>, Vec<_>) = events.split_off(at.min(events.len())).into_iter().partition(is_typing);
+        let (typed, rest): (Vec<_>, Vec<_>) = events.split_off(at.min(events.len())).into_iter().partition(starbase_design::ui::is_typing);
         self.typed_after = typed;
         events.extend(rest);
         ctx.request_repaint();
@@ -1809,12 +1809,6 @@ enum Help {
     Search,
     Shortcuts,
     Esc,
-}
-
-/// A key pressed or something typed; a key let go doesn't count.
-fn is_typing(e: &egui::Event) -> bool {
-    use egui::Event;
-    matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut)
 }
 
 /// Takes the first Esc out of `events`; where it stood.

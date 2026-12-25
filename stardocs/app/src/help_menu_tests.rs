@@ -75,6 +75,33 @@ fn the_window_takes_the_keys_and_gives_them_back_to_the_text() {
     }
 }
 
+/// Somebody fast, or a slow frame: letters in the frame of the Esc and in each one after it.
+#[test]
+fn what_is_typed_right_after_the_esc_is_all_in_the_text() {
+    for by_menu in [false, true] {
+        let mut h = window(1400.0);
+        type_text(&mut h, "Kept");
+        if by_menu {
+            menu(&mut h, &["Help", menus::SHORTCUTS.name]);
+        } else {
+            keys(&mut h, Modifiers::COMMAND, Key::Slash);
+        }
+        steps(&mut h, 3);
+        assert!(open(&mut h));
+        let mut events = menus::press("Escape").unwrap();
+        events.push(Event::Text("a".into()));
+        h.input_mut().events.extend(events);
+        steps(&mut h, 1);
+        for letter in ["b", "c", "d", "e", "f", "g", "h"] {
+            h.input_mut().events.push(Event::Text(letter.into()));
+            steps(&mut h, 1);
+        }
+        steps(&mut h, 3);
+        assert!(!open(&mut h));
+        assert_eq!(text(&mut h), "Keptabcdefgh", "by menu: {by_menu}");
+    }
+}
+
 #[test]
 fn a_letter_right_after_the_key_is_the_search_boxs() {
     let mut h = window(1400.0);

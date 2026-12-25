@@ -172,11 +172,15 @@ def window(a):
             after(a, way, before)
         a.close()
     if a.app == "sheets":  # the cell was open all the time
+        s.key("ctrl+slash")
+        a.shown()
+        s.key("Escape", settle=0)
+        subprocess.run(["xdotool", "type", "--delay", "0", "atonce"], check=True)
         a.type("on")
         s.key("Return")
         s.hook("selection.set", range="D4")
         time.sleep(0.5)
-        check(f"{a.name}: the open cell goes on", s.snapshot("cell.input") == "Kepton", s.snapshot("cell"))
+        check(f"{a.name}: the open cell goes on", s.snapshot("cell.input") == "Keptatonceon", s.snapshot("cell"))
     if a.pick("Keyboard shortcuts"):
         check(f"{a.name}: the row opens the window", a.shown())
         s.key("Escape", settle=0)
