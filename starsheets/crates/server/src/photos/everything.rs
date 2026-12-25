@@ -22,6 +22,7 @@ pub(super) fn full_reply(
     waiting: u64,
     repaired: Option<String>,
     shared: &std::collections::HashMap<String, u64>,
+    drives: &std::collections::HashMap<String, u64>,
 ) -> [Bytes; 3] {
     #[derive(serde::Serialize)]
     struct Head {
@@ -41,6 +42,7 @@ pub(super) fn full_reply(
         waiting: u64,
         repaired: Option<String>,
         shared_folders: &'a std::collections::HashMap<String, u64>,
+        drive_folders: &'a std::collections::HashMap<String, u64>,
     }
     let head = Head { folder: "", sub: true, all: true, full: true, stamp, role: "view", enabled: true, can_enable: false, can_disable: false };
     // `{"folder":…,"can_disable":false}` → `{"folder":…,"can_disable":false,"photos":`
@@ -48,7 +50,7 @@ pub(super) fn full_reply(
     head.pop();
     head.extend_from_slice(b",\"photos\":");
     // `{"waiting":…}` → `,"waiting":…}`
-    let mut tail = serde_json::to_vec(&Tail { waiting, repaired, shared_folders: shared }).unwrap_or_default();
+    let mut tail = serde_json::to_vec(&Tail { waiting, repaired, shared_folders: shared, drive_folders: drives }).unwrap_or_default();
     if let Some(b) = tail.first_mut() {
         *b = b',';
     }
@@ -75,7 +77,9 @@ pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt
             Ok(s) => s,
             Err(e) => return Some(Err(e)),
         };
-        Some(Ok((reply, t, hit, library::waiting(&svc), user, shared)))
+        // Card 585: the drives' numbers too, apart from the shared folders'.
+        let drives = library::drive_counts(&a, me.as_ref());
+        Some(Ok((reply, t, hit, library::waiting(&svc), user, (shared, drives))))
     })
     .await;
     let Ok(got) = got else { return error(500, "server error") };
@@ -85,7 +89,7 @@ pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt
         Some(Ok(got)) => Some(got),
         None => None,
     };
-    let Some((reply, t, hit, waiting, user, shared)) = got else {
+    let Some((reply, t, hit, waiting, user, (shared, drives))) = got else {
         return send_json(
             &json!({"folder": "", "sub": true, "all": true, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": [], "waiting": 0, "repaired": super::repair_note(&app.store)}),
             200,
@@ -93,10 +97,10 @@ pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt
     };
     let t1 = Instant::now();
     let (body, rows) = match reply {
-        Reply::Full { stamp, photos, n } => (Vec::from(full_reply(stamp, photos, waiting, super::repair_note(&app.store), &shared)), n),
+        Reply::Full { stamp, photos, n } => (Vec::from(full_reply(stamp, photos, waiting, super::repair_note(&app.store), &shared, &drives)), n),
         Reply::Changes { stamp, changed, removed } => {
             let n = changed.len() + removed.len();
-            let v = json!({"all": true, "full": false, "gen": stamp, "changed": changed, "removed": removed, "waiting": waiting, "shared_folders": shared});
+            let v = json!({"all": true, "full": false, "gen": stamp, "changed": changed, "removed": removed, "waiting": waiting, "shared_folders": shared, "drive_folders": drives});
             (vec![serde_json::to_vec(&v).unwrap_or_default().into()], n)
         }
     };

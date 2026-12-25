@@ -725,6 +725,8 @@ mod file_facts_tests;
 mod forget_speed_tests;
 #[path = "forget_tests.rs"]
 mod forget_tests;
+#[path = "given_folder.rs"]
+mod given_folder;
 #[path = "guard_341_tests.rs"]
 mod guard_341_tests;
 #[path = "have_tests.rs"]
