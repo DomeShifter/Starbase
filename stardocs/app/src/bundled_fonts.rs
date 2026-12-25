@@ -50,6 +50,12 @@ const OFFICE_BYTES: [&[u8]; 8] = [
     include_bytes!("../fonts/office/Caladea-BoldItalic.ttf"),
 ];
 
+/// Arrows, mathematical signs and shapes none of the other fonts has (app/fonts/office, made by
+/// `build_symbols_font.py`; card 626), with Roboto's line height: file, family.
+pub const SYMBOLS: (&str, &str) = ("StarbaseSymbols-Regular.ttf", "Starbase Symbols");
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const SYMBOLS_BYTES: &[u8] = include_bytes!("../fonts/office/StarbaseSymbols-Regular.ttf");
+
 static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Counts font additions: anything cached from what fonts are installed is read again when it changes (card 342).
@@ -94,6 +100,8 @@ pub fn add() {
         OFFICE_BYTES.iter().zip(OFFICE).map(|(b, (_, family))| (b.to_vec(), family.to_string())).collect(),
         "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)",
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    add_files(named(&[SYMBOLS_BYTES], SYMBOLS.1), "Starbase Symbols (arrows and mathematical signs)");
 }
 
 /// The browser: fetches Carlito and Caladea from beside the page (`office/`, copied there by
@@ -104,6 +112,7 @@ pub fn fetch_office(ctx: egui::Context) {
     let roboto: Vec<(String, &'static str)> =
         starbase_design::fonts::roboto::ITALIC_FILES.iter().map(|f| (format!("roboto/{f}"), starbase_design::DEFAULT_FONT)).collect();
     fetch_batch(ctx.clone(), roboto, "Roboto italics (new documents' font)");
+    fetch_batch(ctx.clone(), vec![(format!("office/{}", SYMBOLS.0), SYMBOLS.1)], "Starbase Symbols (arrows and mathematical signs)");
     let office = OFFICE.iter().map(|(f, family)| (format!("office/{f}"), *family)).collect();
     fetch_batch(ctx, office, "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)");
 }
@@ -154,7 +163,7 @@ pub fn stand_in(font: &str) -> Option<&'static str> {
 }
 
 /// Fonts that are only a stand-in or a fallback: shown by the Word name (or not at all), never as a choice.
-const NOT_A_CHOICE: [&str; 7] = ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji"];
+const NOT_A_CHOICE: [&str; 8] = ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji", SYMBOLS.1];
 
 /// Weight words at the end of a family name: "Inter SemiBold" is Inter at one weight, not a font.
 const WEIGHTS: [&str; 10] = ["Thin", "ExtraLight", "Light", "Medium", "SemiBold", "Semibold", "ExtraBold", "Black", "Heavy", "Demi"];

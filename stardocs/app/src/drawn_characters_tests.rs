@@ -19,7 +19,7 @@ type H = egui_kittest::Harness<'static, Win>;
 const STILL_MISSING: [char; 2] = ['\u{27A2}', '\u{2639}'];
 
 /// The fonts Docs has in a browser at its first frame, with none of this computer's.
-fn browser_fonts() -> FontDb {
+pub(crate) fn browser_fonts() -> FontDb {
     let db = FontDb::with_font_dirs(Vec::new());
     for (files, what) in crate::bundled_fonts::at_start() {
         let n = files.len();

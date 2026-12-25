@@ -1,0 +1,5 @@
+### Changed
+- Docs › Insert › Special characters (card 626) is now one panel beside the text instead of a window over it. Type what you look for ("degree", "chi", "e acute", "not equal") or go through the tabs: punctuation, maths and statistics, Greek, phonetic signs, accented letters, currency, arrows, shapes and ticks, Cyrillic. Click a character and it goes in where the cursor is; the panel stays and you can type on straight away. With the keyboard: Enter puts it in and closes, Shift+Enter puts it in and stays for the next one. The ones you used last come first and are kept with your account. Spaces and hyphens that look alike have a row each that says what they are for. Each character is one Undo, and goes in as plain text, never with a special font. A search by code (U+2192) works too. Docs brings a small font of its own for arrows and signs that could show as an empty box before, the "Arrowhead" bullet among them.
+
+Can now: find any special character by its name in Docs, put in several without leaving the text, and get your last ones back on every computer.
+Area: docs
