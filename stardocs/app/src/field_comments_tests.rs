@@ -429,12 +429,12 @@ fn field_trial_writes_its_files() {
     assert!(written > 0);
 }
 
-/// Card 621: the last word of a commented citation corrected in the Spelling panel's way, saved as Word and
+/// Card 621: the last word of a citation manager's commented citation corrected in the Spelling panel's way, saved as Word and
 /// opened again: the corrected text is in a field that still is one, and the comment is on it.
 #[test]
 fn field_a_corrected_word_in_a_citation_is_still_in_it_after_word() {
     let inside = format!("{START}{}{END}", run("Smith and teh"));
-    let body = format!("<w:p>{}{}{}</w:p>", run("see "), field("CITATION Smi20 \\l 2057", &inside), run(" there"));
+    let body = format!("<w:p>{}{}{}</w:p>", run("see "), field("ADDIN ZOTERO_ITEM CSL_CITATION {}", &inside), run(" there"));
     let mut s = opened(&word_file(&body)).unwrap();
     let path = s.doc.para_paths(StoryRef::Body)[0].clone();
     let off = s.doc.para(StoryRef::Body, &path).unwrap().text.find("teh").unwrap() + 1;
@@ -447,7 +447,7 @@ fn field_a_corrected_word_in_a_citation_is_still_in_it_after_word() {
     let field: Vec<(usize, bool)> = p
         .objects_with_offsets()
         .filter_map(|(at, o)| match o {
-            InlineObject::FieldStart { instr, .. } => Some((at, instr.contains("CITATION Smi20"))),
+            InlineObject::FieldStart { instr, .. } => Some((at, instr.contains("ZOTERO_ITEM"))),
             InlineObject::FieldEnd => Some((at, true)),
             _ => None,
         })

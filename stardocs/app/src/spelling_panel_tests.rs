@@ -364,13 +364,18 @@ fn while_print_is_open_no_key_reaches_the_panel_behind_it() {
 /// F7 pressed at the beginning of a document, and the search for its only mistake, at the end, held up as in
 /// a very long one.
 fn searching() -> H {
+    let mut h = to_search();
+    f7(&mut h);
+    assert_eq!(panel(&mut h)["view"]["is"], "checking");
+    h
+}
+
+fn to_search() -> H {
     let mut h = window(1400.0);
     h.state_mut().app.run("text.insert", json!({"text": "All is well here.\nAnd here.\nThe last wrod.", "paragraphs": true})).unwrap();
     h.state_mut().app.run("caret.docStart", json!({})).unwrap();
     steps(&mut h, 3);
     crate::spelling_panel::hold_search(true);
-    f7(&mut h);
-    assert_eq!(panel(&mut h)["view"]["is"], "checking");
     h
 }
 
@@ -496,6 +501,23 @@ fn a_border_window_gives_the_keyboard_back_to_the_page_when_that_had_it() {
     assert_eq!(text(&mut h), "See teh cat.!");
 }
 
+/// A window that comes without a click, as from the search in the menus: the panel had the keyboard until then,
+/// and gets none of the window's keys.
+#[test]
+fn a_border_window_without_a_click_gets_the_keys_of_the_panel() {
+    let mut h = open("See teh cat.");
+    let w = h.state_mut();
+    w.shell.borders.open(&mut w.app, false);
+    steps(&mut h, 3);
+    type_text(&mut h, "x");
+    press(&mut h, Key::F7);
+    press(&mut h, Key::Escape);
+    let p = panel(&mut h);
+    assert!(borders(&mut h).is_null(), "Esc closes the window");
+    assert_eq!((&p["open"], &p["keyboard"], &p["typed"]), (&json!(true), &json!(true), &json!("teh")));
+    assert_eq!(text(&mut h), "See teh cat.");
+}
+
 /// Save changes the paragraph under the panel: the mistake is still the one shown, and can be corrected.
 #[test]
 fn a_border_saved_over_the_panel_leaves_the_mistake_where_it_was() {
@@ -519,6 +541,9 @@ fn f7_does_nothing_behind_a_border_window() {
         let mut h = typed("See teh cat.");
         let sel = h.state().app.session.sel.clone();
         border_window(&mut h, page);
+        f7(&mut h);
+        // Also with the keyboard on something in the window.
+        crate::shell_tests::click_target(&mut h, "borders:box");
         f7(&mut h);
         assert_eq!((&panel(&mut h)["open"], &borders(&mut h)["page"]), (&json!(false), &json!(page)));
         assert_eq!(h.state().app.session.sel, sel);
@@ -580,9 +605,7 @@ fn a_slow_search_is_dropped_for_an_open_menu() {
 /// The menu the search was asked from doesn't stop it.
 #[test]
 fn a_slow_search_asked_from_a_menu_goes_on() {
-    let mut h = searching();
-    press(&mut h, Key::Escape);
-    assert_eq!(panel(&mut h)["open"], false);
+    let mut h = to_search();
     tap(&mut h, "Tools");
     tap(&mut h, "Spelling and grammar");
     searched(&mut h);
