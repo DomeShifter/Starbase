@@ -402,7 +402,7 @@ impl Home {
             return self.send_to(ctx, items, folder, true);
         }
         for item in items {
-            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |_| Reply::PhotosPasted);
+            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |r| copied(r, Reply::PhotosPasted));
         }
     }
 
@@ -461,7 +461,7 @@ impl Home {
             return self.move_items(ctx, items, folder);
         }
         for item in items {
-            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, refresh_after);
+            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, |r| copied(r, Reply::Refresh));
         }
     }
 
@@ -913,6 +913,16 @@ impl Home {
             }
             starbase_design::ui::Confirm::Open => {}
         }
+    }
+}
+
+/// The answer to a copy: `done`, or why not. A refusal by the server means that this page shows
+/// something that is not so any more: the list is read again (card 535).
+fn copied(r: Result<Vec<u8>, (u16, String)>, done: Reply) -> Reply {
+    match r {
+        Ok(_) => done,
+        Err((s, e)) if s >= 400 && s != 401 => Reply::Refused(e),
+        Err((_, e)) => Reply::Error(e),
     }
 }
 

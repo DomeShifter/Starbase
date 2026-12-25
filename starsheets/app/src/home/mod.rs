@@ -320,6 +320,8 @@ enum Reply {
     /// One folder inside an extra folder (or a search in it), read when opened.
     Lazy(Json),
     Error(String),
+    /// The server refused a copy (its words): the list on screen is not what is there.
+    Refused(String),
 }
 
 enum Thumb {
@@ -2459,6 +2461,10 @@ impl Home {
                     }
                 }
                 Reply::Error(e) => self.take_error(e),
+                Reply::Refused(e) => {
+                    self.take_error(e);
+                    self.refresh(ctx);
+                }
             }
         }
         self.list_flight_watchdog(ctx);
