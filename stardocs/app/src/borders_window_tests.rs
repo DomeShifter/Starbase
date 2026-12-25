@@ -257,7 +257,7 @@ fn a_box_round_all_the_words_inside_a_border_is_named_in_the_note() {
 #[test]
 fn a_side_keeps_every_box_round_words_and_counts_them() {
     let mut h = typed("One\nTwo\nThree\nFour\nFive");
-    for (i, n) in [3, 3, 5, 4, 4].into_iter().enumerate() {
+    for (i, n) in (0u64..).zip([3u64, 3, 5, 4, 4]).into_iter().enumerate() {
         select(&mut h, (i, 0), (i, n));
         run(&mut h, "format.border", json!({}));
     }
@@ -272,7 +272,7 @@ fn a_side_keeps_every_box_round_words_and_counts_them() {
     assert_eq!(shown(&mut h)["note"], "5 boxes around words will be removed.");
     click_target(&mut h, "borders:note:action");
     click_target(&mut h, "borders:save");
-    for i in 0..5 {
+    for i in 0..5usize {
         assert_eq!(borders(&h, i).map(|b| [b.top, b.bottom, b.left, b.right].map(|b| b.is_some())), Some([true, false, false, false]));
         let doc = &h.state().app.session.doc;
         assert!(doc.para(StoryRef::Body, &Path::top(i)).unwrap().run_ranges().all(|(_, c)| c.border.is_some()));
