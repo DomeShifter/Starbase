@@ -93,6 +93,7 @@ pub mod place_move;
 mod shared_parts_f_tests;
 pub mod shortcuts;
 pub use shortcuts::*;
+pub mod character_picker;
 pub mod curve_box;
 pub mod date_rail;
 pub mod mini_map;

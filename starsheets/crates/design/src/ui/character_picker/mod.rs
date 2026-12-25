@@ -1,0 +1,875 @@
+//! The character picker (card 626): one panel beside the text to find a character and put it in,
+//! while one can go on typing. It takes its list ([`Library`]), the recent ones, the look and a
+//! painter for one tile from the app, and answers what to do ([`Answer`]); it knows nothing of the
+//! app's document. Emoji come into the same panel later (card 625).
+//!
+//! The keyboard is either the search box's or the page's. The page gets it with a click on a
+//! character, and what was typed after that click in the same frame goes to the page too: the
+//! picker runs before the page reads its keys, and takes out of the frame's events what is not
+//! the page's. In the list the search box keeps egui's focus (so letters go on into the search)
+//! and the arrow keys are taken here.
+mod library;
+mod place;
+#[cfg(test)]
+mod tests;
+
+use egui::{Color32, Context, CornerRadius, Event, Id, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
+
+pub use library::{Entry, Library, OFTEN_USED, Tab, code, special_characters, typed_code};
+pub use place::{HEIGHT, LEAST_HEIGHT, WIDTH, covers, inside, place};
+
+use super::{Look, close_button, focus_ring, search_field_painted, section_title, set_scroll_bars, shared_style, ui_font, view_bar};
+use crate::current::{radius, size, space, text};
+
+/// Characters in one row, and the side of a tile.
+pub const PER_ROW: usize = 9;
+pub const TILE: f32 = 40.0;
+/// The size a character is drawn at in its tile.
+pub const GLYPH: f32 = 21.0;
+const HEADING: f32 = 28.0;
+const UNSEEN: f32 = 44.0;
+const TABS: f32 = 36.0;
+const PREVIEW: f32 = 48.0;
+const TOP: f32 = 48.0;
+/// How many recent ones are kept.
+pub const RECENT: usize = 18;
+const SALT: &str = "character_picker";
+/// A character typed by its code that is not in the list.
+const TYPED: u32 = u32::MAX;
+
+/// What the app must do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Put this in at the caret. The panel closed itself when it was picked with Enter.
+    Insert(String),
+    /// The page's own Undo and Redo, asked for with the keyboard in the search box.
+    Undo,
+    Redo,
+}
+
+/// Everything the picker needs from the app for one frame.
+pub struct Host<'a> {
+    pub look: &'a Look,
+    pub title: &'a str,
+    pub hint: &'a str,
+    /// Nothing found, and a typed code the fonts have nothing for.
+    pub nothing: &'a str,
+    pub no_font: &'a str,
+    pub library: &'static Library,
+    /// Last used first.
+    pub recent: &'a [String],
+    /// Another number whenever `can_draw` may answer differently (a font arrived, the text's font changed).
+    pub epoch: u64,
+    /// Whether the page can draw it. What it can't is never offered.
+    pub can_draw: &'a dyn Fn(&str) -> bool,
+    /// Draws a character in the middle of the rect, at this size and colour.
+    pub paint: &'a mut dyn FnMut(&Ui, Rect, &str, f32, Color32),
+    /// The keys that put an unseen character in without the panel.
+    pub shortcut: &'a dyn Fn(&str) -> Option<&'static str>,
+    /// The caret on the screen (`None` = scrolled out of view), and the page's part of the window.
+    pub caret: Option<Rect>,
+    pub page: Rect,
+    /// Whether Escape typed in the page is the picker's (no menu or dialog is open over it).
+    pub escape: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Keyboard {
+    #[default]
+    Page,
+    Box,
+    /// The box still has egui's focus; the arrows walk through the list.
+    List,
+}
+
+/// One place in the list: the same character can be in Recent and in its tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cell {
+    part: usize,
+    item: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    y: f32,
+    h: f32,
+    kind: Kind,
+}
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Heading(&'static str),
+    /// Cells from .. to, side by side.
+    Tiles(usize, usize),
+    /// One cell with its name and use.
+    Unseen(usize),
+}
+
+/// The list as it is laid out now.
+#[derive(Default)]
+struct List {
+    /// What it was made from: the query and the epoch.
+    of: Option<(String, u64)>,
+    cells: Vec<Cell>,
+    rows: Vec<Row>,
+    /// Where each part (Recent, then the tabs) begins.
+    parts: Vec<f32>,
+    height: f32,
+}
+
+/// The first event of a frame that ends the panel's say over the keyboard.
+enum Cut {
+    Enter { stay: bool },
+    Click(u32),
+    Escape,
+}
+
+#[derive(Default)]
+pub struct Picker {
+    open: bool,
+    fresh: bool,
+    keyboard: Keyboard,
+    query: String,
+    /// Something was typed in the box since the last pick: Ctrl+Z is the box's.
+    typed: bool,
+    /// Recent as it was when the panel opened, so that nothing moves under the pointer.
+    recent: Vec<u32>,
+    often: bool,
+    list: List,
+    mark: Option<Cell>,
+    /// What the pointer is on, while it was moved later than the keys.
+    over: Option<u32>,
+    /// Kept in the bar after the pointer has left.
+    shown: Option<u32>,
+    extra: Option<Entry>,
+    rect: Option<Rect>,
+    offset: f32,
+    jump: Option<f32>,
+    reveal: bool,
+    /// The tab that was clicked, at the place the list then had.
+    chosen_tab: Option<(usize, f32)>,
+    tiles: Vec<(Id, u32, Rect)>,
+    /// Typed after a pick, for the box: read in the next frame.
+    carry: Vec<Event>,
+    /// A click on a character with letters typed before it in the same frame: those go in first.
+    waiting: Option<(String, Vec<Event>)>,
+    /// Enter is still down from the pick: its repeats are nobody's.
+    enter_down: bool,
+}
+
+/// An arrow key; `enter`: it came from the box, so it goes onto the first character.
+#[derive(Clone, Copy)]
+struct Step {
+    key: Key,
+    enter: bool,
+}
+
+/// What a frame's events say: is this one typing into the box?
+fn edits(e: &Event) -> bool {
+    match e {
+        Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) => true,
+        Event::Key { key: Key::Backspace | Key::Delete, pressed, .. } => *pressed,
+        _ => false,
+    }
+}
+
+fn arrow(e: &Event) -> Option<Key> {
+    match e {
+        Event::Key { key: k @ (Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft | Key::ArrowRight), pressed: true, modifiers, .. }
+            if modifiers.is_none() =>
+        {
+            Some(*k)
+        }
+        _ => None,
+    }
+}
+
+impl Picker {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Where it is on the screen, while open.
+    pub fn rect(&self) -> Option<Rect> {
+        self.rect.filter(|_| self.open)
+    }
+
+    /// Whether the search box has the keyboard (the page must not read keys then).
+    pub fn has_keyboard(&self) -> bool {
+        self.open && self.keyboard != Keyboard::Page
+    }
+
+    /// Opens the panel with the keyboard in the search box; open already: goes there again.
+    pub fn open(&mut self) {
+        let rect = self.rect();
+        *self = Picker { open: true, fresh: true, keyboard: Keyboard::Box, rect, enter_down: self.enter_down, ..Picker::default() };
+    }
+
+    pub fn close(&mut self) {
+        *self = Picker { enter_down: self.enter_down, ..Picker::default() };
+    }
+
+    /// For the test hook and the tests: the search text, the marked character and the finds.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn marked(&self, library: &'static Library) -> Option<&'static str> {
+        self.mark.and_then(|m| self.entry(library, m.item)).map(|e| e.text)
+    }
+
+    pub fn listed(&self, library: &'static Library) -> Vec<&'static str> {
+        self.list.cells.iter().filter_map(|c| self.entry(library, c.item)).map(|e| e.text).collect()
+    }
+
+    /// The characters on the screen and where they were drawn.
+    pub fn tiles(&self, library: &'static Library) -> Vec<(&'static str, Rect)> {
+        self.tiles.iter().filter_map(|(_, i, r)| Some((self.entry(library, *i)?.text, *r))).collect()
+    }
+
+    fn entry(&self, library: &'static Library, item: u32) -> Option<Entry> {
+        if item == TYPED { self.extra } else { library.entries.get(item as usize).copied() }
+    }
+
+    /// Every frame, also while closed, before anything reads keys: a held Enter picks once and
+    /// then types nothing into the page.
+    pub fn before(&mut self, ctx: &Context) {
+        if !self.enter_down {
+            return;
+        }
+        ctx.input_mut(|i| {
+            let mut held = true;
+            i.events.retain(|e| match e {
+                Event::Key { key: Key::Enter, pressed, repeat, .. } => {
+                    let echo = held && *pressed && *repeat;
+                    held &= *pressed && *repeat;
+                    !echo
+                }
+                _ => true,
+            });
+            self.enter_down = held && i.keys_down.contains(&Key::Enter);
+        });
+    }
+
+    /// Draws the panel and reads its keys. Call it before the page reads its own; afterwards
+    /// [`Self::has_keyboard`] says whose the rest of the keys are.
+    pub fn show(&mut self, ctx: &Context, mut h: Host<'_>) -> Vec<Answer> {
+        if !self.open {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Some((t, late)) = self.waiting.take() {
+            ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
+            out.push(Answer::Insert(t));
+            self.to_page(ctx);
+        }
+        if !self.carry.is_empty() {
+            let late = std::mem::take(&mut self.carry);
+            ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
+        }
+        let fresh = std::mem::take(&mut self.fresh);
+        if fresh {
+            self.recent_now(&h);
+            self.drop_opening_key(ctx);
+        }
+        self.whose_keyboard(ctx, fresh);
+        let cut = self.cut(ctx, h.escape);
+        let (cut, late) = match cut {
+            Some((at, cut)) => {
+                let late = ctx.input_mut(|i| i.events.split_off(at + 1));
+                (Some(cut), late)
+            }
+            None => (None, Vec::new()),
+        };
+        // Letters typed in the page before the click belong before the character.
+        if let Some(Cut::Click(item)) = cut
+            && self.keyboard == Keyboard::Page
+            && ctx.input(|i| i.events.iter().any(|e| edits(e) || matches!(e, Event::Key { pressed: true, .. })))
+        {
+            if let Some(e) = self.entry(h.library, item) {
+                self.waiting = Some((e.text.to_string(), late));
+            }
+            ctx.request_repaint();
+            self.draw(ctx, &mut h, Vec::new());
+            return out;
+        }
+        if matches!(cut, Some(Cut::Escape)) {
+            if self.keyboard == Keyboard::Page || self.query.is_empty() {
+                let from_page = self.keyboard == Keyboard::Page;
+                ctx.input_mut(|i| {
+                    // What was typed in the page before Escape stays the page's; the Escape itself is used up.
+                    i.events.pop();
+                    i.events.truncate(if from_page { usize::MAX } else { 0 });
+                    i.events.extend(late);
+                });
+                self.close();
+                self.to_page(ctx);
+                return out;
+            }
+            // The first Escape empties the search; what follows it is typed into the empty box.
+            self.query.clear();
+            self.keyboard = Keyboard::Box;
+            ctx.input_mut(|i| i.events = late);
+            self.draw(ctx, &mut h, Vec::new());
+            return out;
+        }
+        let mut steps = Vec::new();
+        if self.keyboard != Keyboard::Page {
+            self.page_undo(ctx, &mut out);
+            steps = self.take_arrows(ctx);
+            if matches!(cut, Some(Cut::Enter { .. })) {
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key: Key::Enter, .. })));
+            }
+        }
+        self.draw(ctx, &mut h, steps);
+        match cut {
+            Some(Cut::Click(item)) => {
+                if let Some(e) = self.entry(h.library, item) {
+                    out.push(Answer::Insert(e.text.to_string()));
+                }
+                self.typed = false;
+                self.to_page(ctx);
+                ctx.input_mut(|i| i.events = late);
+            }
+            Some(Cut::Enter { stay }) => {
+                self.enter_down = true;
+                match self.mark.and_then(|m| self.entry(h.library, m.item)) {
+                    Some(e) if stay => {
+                        out.push(Answer::Insert(e.text.to_string()));
+                        self.typed = false;
+                        self.keyboard = Keyboard::Box;
+                        self.select_query(ctx);
+                        self.carry = late;
+                    }
+                    Some(e) => {
+                        out.push(Answer::Insert(e.text.to_string()));
+                        self.close();
+                        self.to_page(ctx);
+                        ctx.input_mut(|i| i.events = late);
+                    }
+                    None => self.carry = late,
+                }
+                if !self.carry.is_empty() {
+                    ctx.request_repaint();
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn box_id() -> Id {
+        Id::unique("starbase_character_picker").with(("starbase_search", SALT))
+    }
+
+    /// The page has the keyboard from here on (the app gives its page the focus).
+    fn to_page(&mut self, ctx: &Context) {
+        self.keyboard = Keyboard::Page;
+        self.mark = None;
+        ctx.memory_mut(|m| m.surrender_focus(Self::box_id()));
+    }
+
+    fn select_query(&self, ctx: &Context) {
+        if let Some(mut st) = egui::TextEdit::load_state(ctx, Self::box_id()) {
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&self.query)));
+            st.store(ctx, Self::box_id());
+        }
+    }
+
+    fn recent_now(&mut self, h: &Host<'_>) {
+        self.recent = h.recent.iter().filter_map(|t| h.library.find(t)).take(RECENT).collect();
+        self.often = self.recent.is_empty();
+    }
+
+    /// The Enter or Space that chose the menu row is not typed into the search.
+    fn drop_opening_key(&mut self, ctx: &Context) {
+        ctx.input_mut(|i| {
+            if let Some(at) = i.events.iter().position(|e| matches!(e, Event::Key { key: Key::Enter | Key::Space, pressed: true, .. })) {
+                i.events.drain(..=at);
+                if i.events.first().is_some_and(|e| matches!(e, Event::Text(t) if t.trim().is_empty())) {
+                    i.events.remove(0);
+                }
+            }
+            self.enter_down |= i.keys_down.contains(&Key::Enter);
+        });
+    }
+
+    fn whose_keyboard(&mut self, ctx: &Context, fresh: bool) {
+        if self.keyboard == Keyboard::Page {
+            return;
+        }
+        // egui lets go of the box at Escape; anything else that has the focus was clicked.
+        let escaped = ctx.input(|i| i.key_pressed(Key::Escape));
+        if !fresh && !escaped && ctx.memory(|m| m.focused()) != Some(Self::box_id()) {
+            self.keyboard = Keyboard::Page;
+            self.mark = None;
+            return;
+        }
+        ctx.memory_mut(|m| m.request_focus(Self::box_id()));
+    }
+
+    /// The first pick or Escape among this frame's events. A repeat of a held Enter is no pick.
+    fn cut(&mut self, ctx: &Context, escape: bool) -> Option<(usize, Cut)> {
+        let clicked = self.tiles.iter().find(|t| ctx.read_response(t.0).is_some_and(|r| r.clicked())).map(|t| t.1);
+        let in_box = self.keyboard != Keyboard::Page;
+        ctx.input_mut(|i| {
+            if in_box {
+                i.events.retain(|e| !matches!(e, Event::Key { key: Key::Enter, pressed: true, repeat: true, .. }));
+            }
+            i.events.iter().enumerate().find_map(|(at, e)| {
+                let cut = match e {
+                    Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if in_box && !modifiers.command && !modifiers.alt => {
+                        Cut::Enter { stay: modifiers.shift }
+                    }
+                    Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if escape && modifiers.is_none() => Cut::Escape,
+                    Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => Cut::Click(clicked?),
+                    _ => return None,
+                };
+                Some((at, cut))
+            })
+        })
+    }
+
+    /// Ctrl+Z with nothing typed in the box since the last pick takes that pick back.
+    fn page_undo(&mut self, ctx: &Context, out: &mut Vec<Answer>) {
+        if self.typed || ctx.input(|i| i.events.iter().any(edits)) {
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let Event::Key { key: key @ (Key::Z | Key::Y), pressed: true, modifiers, .. } = e else { return true };
+                if !modifiers.command || modifiers.alt {
+                    return true;
+                }
+                out.push(if *key == Key::Y || modifiers.shift { Answer::Redo } else { Answer::Undo });
+                false
+            });
+        });
+    }
+
+    /// Takes the arrow keys that walk through the list out of the frame, in order. Left and right
+    /// move the text cursor while one is in the box; typing goes back to the box.
+    fn take_arrows(&mut self, ctx: &Context) -> Vec<Step> {
+        let mut steps = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                if edits(e) {
+                    self.keyboard = Keyboard::Box;
+                    steps.clear();
+                }
+                match arrow(e) {
+                    Some(k) if k == Key::ArrowDown || self.keyboard == Keyboard::List => {
+                        steps.push(Step { key: k, enter: self.keyboard == Keyboard::Box });
+                        self.keyboard = Keyboard::List;
+                        false
+                    }
+                    Some(Key::ArrowUp) => false,
+                    _ => true,
+                }
+            });
+        });
+        steps
+    }
+
+    /// One step through the list; up from the first row goes back to the box.
+    fn step(&mut self, Step { key, enter }: Step) {
+        let rows: Vec<(usize, usize)> = self
+            .list
+            .rows
+            .iter()
+            .filter_map(|r| match r.kind {
+                Kind::Tiles(a, b) => Some((a, b)),
+                Kind::Unseen(a) => Some((a, a + 1)),
+                Kind::Heading(_) => None,
+            })
+            .collect();
+        self.reveal = true;
+        self.over = None;
+        let at = self.mark.filter(|_| !enter).and_then(|m| self.list.cells.iter().position(|c| *c == m));
+        let Some((at, row)) = at.and_then(|at| rows.iter().position(|(a, b)| (*a..*b).contains(&at)).map(|r| (at, r))) else {
+            self.mark = self.list.cells.first().copied();
+            return;
+        };
+        let column = at - rows[row].0;
+        let in_row = |r: usize| rows.get(r).map(|(a, b)| (a + column).min(b - 1));
+        let to = match key {
+            Key::ArrowLeft => at.checked_sub(1),
+            Key::ArrowRight => Some(at + 1),
+            Key::ArrowDown => in_row(row + 1),
+            _ if row == 0 => {
+                self.keyboard = Keyboard::Box;
+                self.mark = self.first_find();
+                return;
+            }
+            _ => in_row(row - 1),
+        };
+        if let Some(c) = to.and_then(|t| self.list.cells.get(t)) {
+            self.mark = Some(*c);
+        }
+    }
+
+    /// In the box Enter takes the first find; with an empty box nothing.
+    fn first_find(&self) -> Option<Cell> {
+        if self.query.trim().is_empty() { None } else { self.list.cells.first().copied() }
+    }
+
+    /// Makes the list again if the search, the fonts or the text's font changed.
+    fn make_list(&mut self, h: &Host<'_>) {
+        let query = self.query.trim().to_string();
+        let new_query = self.list.of.as_ref().is_none_or(|(q, _)| *q != query);
+        if !new_query && self.list.of.as_ref().is_some_and(|(_, e)| *e == h.epoch) {
+            return;
+        }
+        let can = |i: &u32| h.library.entries.get(*i as usize).is_some_and(|e| e.about.is_some() || (h.can_draw)(e.text));
+        let mut list = List { of: Some((query.clone(), h.epoch)), ..List::default() };
+        self.extra = None;
+        if query.is_empty() {
+            let often: Vec<u32> = OFTEN_USED.iter().filter_map(|t| h.library.find(t)).collect();
+            let first = if self.often { ("Often used", &often) } else { ("Recent", &self.recent) };
+            let parts = std::iter::once(first).chain(h.library.tabs.iter().map(|t| (t.name, &t.items)));
+            for (part, (name, items)) in parts.enumerate() {
+                list.parts.push(list.height);
+                list.heading(name);
+                list.add(h.library, part, items.iter().copied().filter(can));
+            }
+        } else {
+            let mut found: Vec<u32> = h.library.search(&query, &self.recent).into_iter().filter(can).collect();
+            if let Some(c) = typed_code(&query)
+                && h.library.find(c.encode_utf8(&mut [0; 4])).is_none()
+                && offered_by_code(c)
+                && (h.can_draw)(c.encode_utf8(&mut [0; 4]))
+            {
+                self.extra = Some(Entry { text: leaked(c), name: "character by its code", words: "", about: None });
+                found.insert(0, TYPED);
+            }
+            list.add(h.library, 0, found.into_iter());
+        }
+        self.list = list;
+        // A font that arrives late leaves the marked character marked; a new search marks its first find.
+        if new_query {
+            self.offset = 0.0;
+            self.jump = Some(0.0);
+            self.chosen_tab = None;
+            self.over = None;
+            self.mark = self.first_find();
+        } else if self.mark.is_some_and(|m| !self.list.cells.contains(&m)) {
+            self.mark = self.first_find();
+        }
+    }
+
+    fn draw(&mut self, ctx: &Context, h: &mut Host<'_>, steps: Vec<Step>) {
+        let look = h.look;
+        let window = ctx.content_rect();
+        let dragging = ctx.read_response(Id::unique("starbase_character_picker_top")).filter(|r| r.dragged());
+        let mut rect = match (self.rect, &dragging) {
+            (Some(r), Some(d)) => inside(window, r.translate(d.drag_delta())),
+            (Some(r), None) if r.height() <= window.height() - 2.0 * space::S && !h.caret.is_some_and(|c| covers(inside(window, r), c)) => {
+                inside(window, r)
+            }
+            _ => place(window, h.page, h.caret),
+        };
+        rect.min = rect.min.round();
+        rect.max = rect.max.round();
+        self.rect = Some(rect);
+        self.tiles.clear();
+        egui::Area::new(Id::unique("starbase_character_picker_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .movable(false)
+            .show(ctx, |ui| {
+                shared_style(ui);
+                super::raised_box(look.card, look.edge).inner_margin(0).show(ui, |ui| {
+                    // The outline is outside this.
+                    ui.set_min_size(rect.size() - vec2(2.0, 2.0));
+                    ui.set_max_size(rect.size() - vec2(2.0, 2.0));
+                    self.body(ui, rect, h, steps);
+                });
+            });
+        // A click beside the characters leaves the keyboard where it was.
+        let touched = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+        if self.keyboard != Keyboard::Page && touched && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p)) && self.open {
+            ctx.memory_mut(|m| m.request_focus(Self::box_id()));
+        }
+    }
+
+    fn body(&mut self, ui: &mut Ui, rect: Rect, h: &mut Host<'_>, steps: Vec<Step>) {
+        let look = h.look;
+        let inner = Rect::from_min_max(rect.min + vec2(space::L, space::S), rect.max - vec2(space::L, 0.0));
+        let part = |ui: &mut Ui, r: Rect, salt: &str| {
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(r).layout(layout))
+        };
+        // The top row: the title, the X, and the place to drag it by.
+        let top = Rect::from_min_size(rect.min, vec2(rect.width(), TOP));
+        ui.interact(top, Id::unique("starbase_character_picker_top"), Sense::DRAG);
+        let mut t = part(ui, Rect::from_min_max(inner.min, pos2(inner.right(), top.bottom())), "top");
+        section_title(&mut t, look, h.title);
+        let mut closed = false;
+        t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| closed = close_button(ui, look, "Close").clicked());
+        // The search box, always with the same name, so that it can be given the keyboard before it is drawn.
+        let search = Rect::from_min_size(pos2(inner.left(), top.bottom()), vec2(inner.width(), size::FIELD_HEIGHT));
+        let id = Id::unique("starbase_character_picker");
+        let layout = egui::Layout::top_down(egui::Align::Min);
+        let mut b = ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(search).layout(layout));
+        let r = search_field_painted(&mut b, look, SALT, &mut self.query, h.hint, view_bar::search_icon);
+        if r.has_focus() && self.keyboard == Keyboard::Page {
+            self.keyboard = Keyboard::Box;
+        }
+        if r.changed() {
+            self.typed = true;
+        }
+        self.make_list(h);
+        for k in steps {
+            self.step(k);
+        }
+        if self.keyboard == Keyboard::Box && self.mark.is_none() {
+            self.mark = self.first_find();
+        }
+        let mut y = search.bottom() + space::S;
+        if self.query.trim().is_empty() {
+            self.tabs(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), TABS)), h);
+            y += TABS;
+        }
+        let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - PREVIEW), rect.max);
+        ui.painter().hline(rect.x_range(), bar.top(), Stroke::new(1.0, look.edge));
+        let list = Rect::from_min_max(pos2(inner.left(), y), pos2(rect.right() - space::S, bar.top()));
+        if self.list.cells.is_empty() && !self.query.trim().is_empty() {
+            let coded = typed_code(&self.query).is_some();
+            let words = if coded { h.no_font } else { h.nothing };
+            let mut m = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(0.0, space::M))).layout(layout));
+            m.label(egui::RichText::new(words).size(text::BODY).color(look.dim));
+        } else {
+            self.draw_list(ui, list, h);
+        }
+        self.preview(ui, bar.shrink2(vec2(space::L, 0.0)), h);
+        if closed {
+            self.close();
+            self.to_page(ui.ctx());
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, strip: Rect, h: &mut Host<'_>) {
+        let look = h.look;
+        let offset = self.offset;
+        let on = match self.chosen_tab {
+            Some((t, at)) if (at - offset).abs() < 1.0 => t,
+            _ => self.list.parts.iter().rposition(|y| *y <= offset + HEADING / 2.0).unwrap_or(0),
+        };
+        ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, look.edge));
+        let names = std::iter::once((if self.often { "Often used" } else { "Recent" }, "")).chain(h.library.tabs.iter().map(|t| (t.name, t.icon)));
+        let w = strip.width() / (h.library.tabs.len() + 1) as f32;
+        for (i, (name, icon)) in names.enumerate() {
+            let r = Rect::from_min_size(strip.min + vec2(w * i as f32, 0.0), vec2(w, strip.height()));
+            let resp = ui.interact(r, ui.scope_id().with(("picker_tab", i)), Sense::CLICK);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, i == on, name));
+            if resp.hovered() {
+                ui.painter().rect_filled(r.shrink2(vec2(2.0, 3.0)), radius::PANEL, look.hover);
+            }
+            let colour = if i == on { look.accent } else { look.text };
+            if icon.is_empty() {
+                clock(ui, r.center(), colour);
+            } else {
+                (h.paint)(ui, r, icon, 17.0, colour);
+            }
+            if i == on {
+                ui.painter().hline(r.shrink2(vec2(4.0, 0.0)).x_range(), r.bottom() - 1.0, Stroke::new(2.0, look.accent));
+            }
+            if resp.clicked()
+                && let Some(y) = self.list.parts.get(i)
+            {
+                self.jump = Some(*y);
+                self.chosen_tab = Some((i, f32::NAN));
+            }
+            resp.on_hover_text(name);
+        }
+    }
+
+    fn draw_list(&mut self, ui: &mut Ui, area: Rect, h: &mut Host<'_>) {
+        let look = h.look;
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("list").max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+        set_scroll_bars(ui.style_mut());
+        let jumped = self.jump.take();
+        let mut scroll = egui::ScrollArea::vertical().id_salt("characters").auto_shrink(false);
+        let mut target = jumped;
+        if std::mem::take(&mut self.reveal)
+            && let Some(row) = self.mark.and_then(|m| self.row_of(m))
+        {
+            let (a, b) = (row.0, row.0 + row.1);
+            // The first row shows its heading too.
+            let a = if a <= HEADING { 0.0 } else { a };
+            if a < self.offset {
+                target = Some(a);
+            } else if b > self.offset + area.height() {
+                target = Some(b - area.height());
+            }
+        }
+        if let Some(y) = target {
+            scroll = scroll.vertical_scroll_offset(y.clamp(0.0, (self.list.height + space::S - area.height()).max(0.0)));
+        }
+        let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        let out = scroll.show_viewport(&mut ui, |ui, view| {
+            ui.set_width(PER_ROW as f32 * TILE);
+            ui.set_height(self.list.height + space::S);
+            let origin = ui.min_rect().min;
+            let from = self.list.rows.partition_point(|r| r.y + r.h < view.top());
+            let rows: Vec<Row> = self.list.rows[from..].iter().take_while(|r| r.y <= view.bottom()).cloned().collect();
+            for row in rows {
+                let at = origin + vec2(0.0, row.y);
+                match row.kind {
+                    Kind::Heading(name) => {
+                        let r = Rect::from_min_size(at, vec2(PER_ROW as f32 * TILE, row.h));
+                        let mut head = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                        head.label(egui::RichText::new(name).font(crate::header::bold(ui.ctx(), text::NOTE)).color(look.dim));
+                    }
+                    Kind::Tiles(a, b) => {
+                        for (column, c) in (a..b).enumerate() {
+                            let r = Rect::from_min_size(at + vec2(column as f32 * TILE, 0.0), vec2(TILE, TILE));
+                            self.tile(ui, r, c, moved, h);
+                        }
+                    }
+                    Kind::Unseen(c) => {
+                        self.tile(ui, Rect::from_min_size(at, vec2(PER_ROW as f32 * TILE, row.h)), c, moved, h);
+                    }
+                }
+            }
+        });
+        self.offset = out.state.offset.y;
+        if let Some((_, at)) = &mut self.chosen_tab
+            && at.is_nan()
+            && jumped.is_some()
+        {
+            *at = self.offset;
+        }
+        if self.jump.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Top and height of the row `cell` is in.
+    fn row_of(&self, cell: Cell) -> Option<(f32, f32)> {
+        let at = self.list.cells.iter().position(|c| *c == cell)?;
+        self.list
+            .rows
+            .iter()
+            .find(|r| match r.kind {
+                Kind::Tiles(a, b) => (a..b).contains(&at),
+                Kind::Unseen(a) => a == at,
+                Kind::Heading(_) => false,
+            })
+            .map(|r| (r.y, r.h))
+    }
+
+    fn tile(&mut self, ui: &Ui, r: Rect, cell: usize, moved: bool, h: &mut Host<'_>) {
+        let look = h.look;
+        let Some(cell) = self.list.cells.get(cell).copied() else { return };
+        let Some(e) = self.entry(h.library, cell.item) else { return };
+        // The keyboard stays the box's or goes to the page: a tile itself never takes it.
+        let id = Id::unique("starbase_character").with((cell.part, cell.item));
+        let resp = ui.interact(r, id, Sense::CLICK);
+        let marked = self.mark == Some(cell);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, marked, e.name));
+        self.tiles.push((id, cell.item, r.intersect(ui.clip_rect())));
+        if resp.hovered() && (moved || resp.clicked()) {
+            self.over = Some(cell.item);
+        }
+        let corner = CornerRadius::same(radius::PANEL);
+        let at = r.shrink(1.0);
+        if marked {
+            ui.painter().rect_filled(at, corner, look.selected);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(at, corner, look.hover);
+        }
+        if marked {
+            focus_ring(ui.painter(), look, at, corner);
+        }
+        match e.about {
+            None => (h.paint)(ui, r, e.text, GLYPH, look.text),
+            Some(about) => {
+                let body = ui_font(ui.style(), text::BODY);
+                let note = ui_font(ui.style(), text::NOTE);
+                let left = r.left() + space::S;
+                ui.painter().text(pos2(left, r.top() + 5.0), egui::Align2::LEFT_TOP, e.name, body, look.text);
+                ui.painter().text(pos2(left, r.bottom() - 5.0), egui::Align2::LEFT_BOTTOM, about, note.clone(), look.dim);
+                if let Some(keys) = (h.shortcut)(e.text) {
+                    ui.painter().text(pos2(r.right() - space::S, r.top() + 6.0), egui::Align2::RIGHT_TOP, keys, note, look.dim);
+                }
+            }
+        }
+    }
+
+    /// The bar below: the character the pointer or the keys are on, its name and its code.
+    fn preview(&mut self, ui: &mut Ui, bar: Rect, h: &mut Host<'_>) {
+        let look = h.look;
+        if let Some(i) = self.over.or(self.mark.map(|m| m.item)) {
+            self.shown = Some(i);
+        }
+        let Some(e) = self.shown.and_then(|i| self.entry(h.library, i)) else { return };
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("preview").max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        ui.spacing_mut().item_spacing.x = space::M;
+        if e.about.is_none() {
+            let (r, _) = ui.allocate_exact_size(vec2(TILE, TILE), Sense::hover());
+            (h.paint)(&ui, r, e.text, GLYPH, look.text);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(code(e.text)).size(text::NOTE).color(look.dim));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(e.name).size(text::BODY).color(look.text)).truncate().selectable(false));
+            });
+        });
+    }
+}
+
+impl List {
+    fn heading(&mut self, name: &'static str) {
+        self.row(HEADING, Kind::Heading(name));
+    }
+
+    fn row(&mut self, h: f32, kind: Kind) {
+        self.rows.push(Row { y: self.height, h, kind });
+        self.height += h;
+    }
+
+    /// Adds `items`: characters side by side, those nobody can see as rows of their own.
+    fn add(&mut self, library: &Library, part: usize, items: impl Iterator<Item = u32>) {
+        let mut from = self.cells.len();
+        for item in items {
+            let at = self.cells.len();
+            self.cells.push(Cell { part, item });
+            if library.entries.get(item as usize).is_some_and(|e| e.about.is_some()) {
+                if from < at {
+                    self.row(TILE, Kind::Tiles(from, at));
+                }
+                self.row(UNSEEN, Kind::Unseen(at));
+                from = at + 1;
+            } else if at + 1 - from == PER_ROW {
+                self.row(TILE, Kind::Tiles(from, at + 1));
+                from = at + 1;
+            }
+        }
+        if from < self.cells.len() {
+            self.row(TILE, Kind::Tiles(from, self.cells.len()));
+        }
+    }
+}
+
+/// A character that is asked for by its code may be anything one can see.
+fn offered_by_code(c: char) -> bool {
+    !c.is_control() && !c.is_whitespace() && !crate::settings::invisible(c) && !matches!(u32::from(c), 0x200D | 0xFE00..=0xFE0F | 0xE000..=0xF8FF | 0xE0000..)
+}
+
+/// The text of a character typed by its code. Each is made once.
+fn leaked(c: char) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static MADE: OnceLock<Mutex<HashMap<char, &'static str>>> = OnceLock::new();
+    let mut made = MADE.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    made.entry(c).or_insert_with(|| Box::leak(c.to_string().into_boxed_str()))
+}
+
+/// The Recent tab's button.
+fn clock(ui: &Ui, c: egui::Pos2, colour: Color32) {
+    let s = Stroke::new(1.5, colour);
+    ui.painter().circle_stroke(c, 7.5, s);
+    ui.painter().add(egui::Shape::line(vec![c + vec2(0.0, -4.5), c, c + vec2(3.2, 2.0)], s));
+}

@@ -671,6 +671,8 @@ pub struct Shell {
     restart_focus: bool,
     /// Insert › Emoji's picker.
     emoji: crate::emoji::Emoji,
+    /// Insert › Special characters: the panel beside the text (card 626, characters.rs).
+    pub(crate) characters: crate::characters::Characters,
     /// How many toolbar groups didn't fit and are in the ⋮ menu.
     in_more: usize,
     /// Whether the toolbar showed the picture tools last frame.
@@ -709,6 +711,8 @@ struct Flags {
     settings: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
+    /// Asks for Insert › Special characters.
+    characters: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
@@ -1101,6 +1105,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
+        (crate::characters::COMMAND, _) => flags.characters = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
@@ -1697,6 +1702,12 @@ impl Shell {
         self.settings.ui(app, ui.ctx());
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
+        if std::mem::take(&mut self.flags.characters) {
+            self.characters.open(app);
+        }
+        // One panel at a time: it goes when a dialog or the version history opens.
+        let busy = self.history.open || self.settings.is_open() || self.shortcuts.open || self.emoji.open || self.new_popup.is_some();
+        self.characters.ui(app, ui.ctx(), busy || self.restart.is_some() || self.custom.is_some());
         self.flags.sync(before);
     }
 

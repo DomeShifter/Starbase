@@ -32,6 +32,7 @@ mod emacs_keys;
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
 mod download;
+mod characters;
 mod emoji;
 mod find_row;
 mod icons;

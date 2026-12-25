@@ -104,6 +104,14 @@ pub const NAMES: &[(&str, Rule)] = &[
             w.iter().all(|x| DOCS_FLAGS.contains(x)) && one("pages") && one("comments") && one("words")
         })
     }),
+    // The last used special characters (card 626), newest first, by their codes: "2013 3C7+B2".
+    ("docs.recent_characters", |v| {
+        v.as_str().is_some_and(|s| {
+            let one = |w: &str| w.split('+').count() <= 4 && w.split('+').all(|c| u32::from_str_radix(c, 16).is_ok_and(|n| char::from_u32(n).is_some()));
+            let w: Vec<&str> = s.split(' ').collect();
+            w.len() <= 18 && w.iter().all(|x| one(x)) && w.iter().enumerate().all(|(i, x)| !w[..i].contains(x))
+        })
+    }),
     // The name shown on comments and changes.
     // Invisible characters (direction marks, zero-width) are taken out on save (`tidy`) and
     // refused here, so a stored name can never show differently from how it reads.
