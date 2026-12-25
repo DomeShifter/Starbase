@@ -744,11 +744,8 @@ fn note_and_comment_a_delete_leaves_what_ben_changed() {
             let ToServer::Change { cseq, change, .. } = out.remove(0) else { panic!("a change") };
             crate::apply(&mut server.s, &change).unwrap();
             server.seq += 1;
-            let told = if how == "answer lost" {
-                rejoin(&mut a, &server, &took(cseq))
-            } else {
-                a.q.applied(&mut a.s, server.seq, true, cseq, &change)
-            };
+            let told =
+                if how == "answer lost" { rejoin(&mut a, &server, &took(cseq)) } else { a.q.applied(&mut a.s, server.seq, true, cseq, &change) };
             assert_eq!(left(&told), [("B3".to_string(), true, 1)], "{id}, {how}");
             assert_eq!((notes(&server.s), notes(&a.s)), (vec!["B3".into()], vec!["B3".to_string()]), "{id}, {how}");
             // Ben's own delete tells Ada nothing.
