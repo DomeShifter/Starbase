@@ -31,14 +31,7 @@ const COLUMN_COLOURS: [(&str, [u8; 3]); 7] = [
 ];
 
 fn drag_grip(ui: &mut Ui, enabled: bool) -> egui::Response {
-    let sense = if enabled { egui::Sense::drag() } else { egui::Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(vec2(22.0, 28.0), sense);
-    for x in [-3.0, 3.0] {
-        for y in [-6.0, 0.0, 6.0] {
-            ui.painter().circle_filled(rect.center() + vec2(x, y), 1.65, theme::text_dim());
-        }
-    }
-    if enabled { response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag card") } else { response }
+    blocks::grip_dots(ui, theme::look(), vec2(22.0, 28.0), enabled.then_some("Drag card"))
 }
 
 enum Response {

@@ -34,7 +34,21 @@ pub struct SuggestRow {
     pub hint: Option<String>,
     pub tag: Option<String>,
     pub lead: bool,
+    /// The row's own name, for a list that stays open while its rows change (card 595): a click goes
+    /// to the row it was made on, not to the one that took its place, and counts once, on the press.
+    pub key: Option<String>,
+    /// Room for a tick at the left, and whether it is there.
+    pub tick: Option<bool>,
+    /// The label drawn as this tag's chip.
+    pub chip: Option<super::chip::Tag>,
+    /// Dim words at the right ("9 cards").
+    pub note: Option<String>,
+    /// In the accent colour with a plus: makes something new.
+    pub create: bool,
 }
+
+/// Room for the tick or the plus at the left of a row.
+const TICK: f32 = 24.0;
 
 /// What [`suggest_list`] drew: the picked row (clicked or pressed), each row's rect, the list's
 /// rect and whether it opened above the box (no room below).
@@ -100,7 +114,14 @@ pub fn suggest_keys(ui: &Ui, n: usize, highlight: &mut usize, tab: bool) -> bool
 
 /// The list's height for these rows.
 pub fn list_height(rows: &[SuggestRow]) -> f32 {
-    2.0 * PAD_Y + rows.iter().map(|r| if r.detail.is_some() || r.lead { ROW } else { ROW_PLAIN }).sum::<f32>()
+    2.0 * PAD_Y + rows.iter().map(row_height).sum::<f32>()
+}
+
+/// The line above the row that stays, with the space around it.
+const LINE: f32 = 9.0;
+
+fn row_height(row: &SuggestRow) -> f32 {
+    if row.detail.is_some() || row.lead { ROW } else { ROW_PLAIN }
 }
 
 /// Draw the list for the box at `field`: below it, or above when the window has no room below
@@ -112,6 +133,24 @@ pub fn suggest_list(
     field: Rect,
     rows: &[SuggestRow],
     highlight: usize,
+    lead: impl FnMut(&Ui, usize, Rect),
+) -> SuggestOut {
+    suggest_list_with(ctx, look, id, field, rows, highlight, usize::MAX, false, lead)
+}
+
+/// [`suggest_list`] that shows `most` rows at a time and scrolls for the rest, with its last row kept
+/// in sight under a line when `last_stays` (what to do when nothing fits: "Create ..."). A
+/// `highlight` beyond the rows lights none.
+#[allow(clippy::too_many_arguments)]
+pub fn suggest_list_with(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    field: Rect,
+    rows: &[SuggestRow],
+    highlight: usize,
+    most: usize,
+    last_stays: bool,
     mut lead: impl FnMut(&Ui, usize, Rect),
 ) -> SuggestOut {
     let mut out = SuggestOut { picked: None, rows: Vec::new(), area: Rect::NOTHING, above: false };
@@ -119,7 +158,10 @@ pub fn suggest_list(
         return out;
     }
     let width = field.width().max(WIDTH);
-    let height = list_height(rows);
+    let (listed, last) = rows.split_at(rows.len() - usize::from(last_stays));
+    let room = listed.iter().take(most).map(row_height).sum::<f32>();
+    let line = if listed.is_empty() || last.is_empty() { 0.0 } else { LINE };
+    let height = 2.0 * PAD_Y + room + line + last.iter().map(row_height).sum::<f32>();
     let screen = ctx.content_rect();
     out.above = field.bottom() + 2.0 + height > screen.bottom() && field.top() - 2.0 - height >= screen.top();
     let top = if out.above { field.top() - 2.0 - height } else { field.bottom() + 2.0 };
@@ -134,57 +176,115 @@ pub fn suggest_list(
         frame.show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (i, row) in rows.iter().enumerate() {
-                let h = if row.detail.is_some() || row.lead { ROW } else { ROW_PLAIN };
-                let (r, resp) = ui.allocate_exact_size(vec2(width, h), Sense::click());
-                let p = ui.painter_at(r);
-                if i == highlight {
-                    p.rect_filled(r, 0.0, look.selected);
-                } else if resp.hovered() {
-                    p.rect_filled(r, 0.0, look.hover);
-                }
-                let mut x = r.left() + space::M;
-                if row.lead {
-                    lead(ui, i, Rect::from_center_size(egui::pos2(x + LEAD / 2.0, r.center().y), vec2(LEAD, LEAD)));
-                    x += LEAD + 10.0;
-                }
-                let right = r.right() - space::M;
-                let tag_w = row.tag.as_ref().map_or(0.0, |t| {
-                    let g = p.layout_no_wrap(t.clone(), egui::FontId::proportional(crate::current::text::NOTE), look.accent);
-                    let w = g.size().x;
-                    p.galley(egui::pos2(right - w, r.center().y - g.size().y / 2.0), g, look.accent);
-                    w + space::S
-                });
-                let quiet = row.quiet.as_ref().map(|q| p.layout_no_wrap(q.clone(), egui::FontId::proportional(crate::current::text::BODY), look.dim));
-                let quiet_w = quiet.as_ref().map_or(0.0, |g| g.size().x + space::XS);
-                let max = (right - tag_w - quiet_w - x).max(0.0);
-                let name = RichText::new(&row.label).size(crate::current::text::BODY).color(look.text);
-                let g = egui::WidgetText::from(name).into_galley(ui, Some(egui::TextWrapMode::Truncate), max, egui::TextStyle::Body);
-                let lines = if row.detail.is_some() { g.size().y + 16.0 } else { g.size().y };
-                let y = r.center().y - lines / 2.0;
-                if let Some(q) = quiet {
-                    p.galley(egui::pos2(x + g.size().x + space::XS, y), q, look.dim);
-                }
-                p.galley(egui::pos2(x, y), g, look.text);
-                if let Some(d) = &row.detail {
-                    let d = RichText::new(d).size(crate::current::text::NOTE).color(look.dim);
-                    let g = egui::WidgetText::from(d).into_galley(ui, Some(egui::TextWrapMode::Truncate), max, egui::TextStyle::Body);
-                    p.galley(egui::pos2(x, y + lines - g.size().y), g, look.dim);
-                }
-                if resp.clicked() || (resp.hovered() && ui.input(|i| i.pointer.primary_pressed())) {
+            let mut draw = |ui: &mut Ui, i: usize| {
+                let (rect, picked) = row_ui(ui, look, width, &rows[i], i == highlight, |ui, r| lead(ui, i, r));
+                out.rows.push(rect);
+                if picked {
                     out.picked = Some(i);
                 }
-                out.rows.push(r);
-                if let Some(h) = &row.hint {
-                    let named = row.quiet.as_ref().map_or_else(|| row.label.clone(), |q| format!("{} {q}", row.label));
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &named));
-                    resp.on_hover_text(h);
+                rect
+            };
+            if listed.len() > most {
+                // The lit row comes into sight when the arrow keys move there, not on every frame:
+                // the wheel must be able to leave it.
+                let lit = ui.id().with("lit");
+                let moved = ui.data_mut(|d| *d.get_temp_mut_or(lit, usize::MAX) != highlight);
+                ui.data_mut(|d| d.insert_temp(lit, highlight));
+                let area = egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).id_salt("rows");
+                super::dialog_scroll(ui, area, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for i in 0..listed.len() {
+                        let rect = draw(ui, i);
+                        if moved && i == highlight {
+                            ui.scroll_to_rect(rect, None);
+                        }
+                    }
+                });
+            } else {
+                for i in 0..listed.len() {
+                    draw(ui, i);
                 }
+            }
+            if line > 0.0 {
+                let (r, _) = ui.allocate_exact_size(vec2(width, line), Sense::hover());
+                ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, super::menu_line(ui.visuals().dark_mode)));
+            }
+            for i in listed.len()..rows.len() {
+                draw(ui, i);
             }
         });
     });
     out.area = shown.response.rect;
     out
+}
+
+/// One row: its place and whether it was picked.
+fn row_ui(ui: &mut Ui, look: &Look, width: f32, row: &SuggestRow, lit: bool, lead: impl FnOnce(&Ui, Rect)) -> (Rect, bool) {
+    let (r, own) = ui.allocate_exact_size(vec2(width.min(ui.available_width()), row_height(row)), Sense::hover());
+    let id = row.key.as_ref().map_or(own.id, |key| ui.id().with(("row", key)));
+    let resp = ui.interact(r, id, Sense::click());
+    let p = ui.painter_at(r);
+    if lit {
+        p.rect_filled(r, 0.0, look.selected);
+    } else if resp.hovered() {
+        p.rect_filled(r, 0.0, look.hover);
+    }
+    let mut x = r.left() + space::M;
+    if row.lead {
+        lead(ui, Rect::from_center_size(egui::pos2(x + LEAD / 2.0, r.center().y), vec2(LEAD, LEAD)));
+        x += LEAD + 10.0;
+    }
+    if row.tick.is_some() || row.create {
+        let c = egui::pos2(x + 8.0, r.center().y);
+        if row.create {
+            let s = Stroke::new(1.5, look.accent);
+            p.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], s);
+            p.line_segment([c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)], s);
+        } else if row.tick == Some(true) {
+            let points = vec![c + vec2(-5.0, 0.5), c + vec2(-1.5, 4.0), c + vec2(5.0, -3.5)];
+            p.add(egui::Shape::line(points, Stroke::new(2.0, look.text)));
+        }
+        x += TICK;
+    }
+    let right = r.right() - space::M;
+    let words_right = |words: &Option<String>, colour| {
+        words.as_ref().map_or(0.0, |t| {
+            let g = p.layout_no_wrap(t.clone(), egui::FontId::proportional(crate::current::text::NOTE), colour);
+            let w = g.size().x;
+            p.galley(egui::pos2(right - w, r.center().y - g.size().y / 2.0), g, colour);
+            w + space::S
+        })
+    };
+    let tag_w = words_right(&row.tag, look.accent) + words_right(&row.note, look.dim);
+    let quiet = row.quiet.as_ref().map(|q| p.layout_no_wrap(q.clone(), egui::FontId::proportional(crate::current::text::BODY), look.dim));
+    let quiet_w = quiet.as_ref().map_or(0.0, |g| g.size().x + space::XS);
+    let max = (right - tag_w - quiet_w - x).max(0.0);
+    if let Some(tag) = &row.chip {
+        super::chip::paint_tag(ui, look, egui::pos2(x, r.center().y), tag, max);
+    } else {
+        let colour = if row.create { look.accent } else { look.text };
+        let name = RichText::new(&row.label).size(crate::current::text::BODY).color(colour);
+        let g = egui::WidgetText::from(name).into_galley(ui, Some(egui::TextWrapMode::Truncate), max, egui::TextStyle::Body);
+        let lines = if row.detail.is_some() { g.size().y + 16.0 } else { g.size().y };
+        let y = r.center().y - lines / 2.0;
+        if let Some(q) = quiet {
+            p.galley(egui::pos2(x + g.size().x + space::XS, y), q, look.dim);
+        }
+        p.galley(egui::pos2(x, y), g, colour);
+        if let Some(d) = &row.detail {
+            let d = RichText::new(d).size(crate::current::text::NOTE).color(look.dim);
+            let g = egui::WidgetText::from(d).into_galley(ui, Some(egui::TextWrapMode::Truncate), max, egui::TextStyle::Body);
+            p.galley(egui::pos2(x, y + lines - g.size().y), g, look.dim);
+        }
+    }
+    let pressed = resp.hovered() && ui.input(|i| i.pointer.primary_pressed());
+    let picked = pressed || (row.key.is_none() && resp.clicked());
+    if let Some(h) = &row.hint {
+        let named = row.quiet.as_ref().map_or_else(|| row.label.clone(), |q| format!("{} {q}", row.label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &named));
+        resp.on_hover_text(h);
+    }
+    (r, picked)
 }
 
 #[cfg(test)]

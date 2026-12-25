@@ -51,6 +51,7 @@ pub use folder_picker::*;
 pub mod pages;
 pub use pages::*;
 pub mod chip;
+mod grip;
 pub mod new_button;
 pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
@@ -118,12 +119,16 @@ pub mod comment_thread;
 #[cfg(test)]
 mod comment_thread_tests;
 pub mod version_history;
-pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub use chip::{
+    ChipIcon, ChipTone, LABEL_COLOURS, Tag, TagColour, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours,
+    tag_chip, tag_colour_button, tag_look, tag_width,
+};
+pub use grip::grip_dots;
 pub use info_card::{NoteCardOut, info_card, note_card};
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
 pub mod suggest_list;
-pub use suggest_list::{SuggestOut, SuggestRow, match_order, suggest_keys, suggest_list};
+pub use suggest_list::{SuggestOut, SuggestRow, match_order, suggest_keys, suggest_list, suggest_list_with};
 
 pub(crate) const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
