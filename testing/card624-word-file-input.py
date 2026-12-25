@@ -4,6 +4,8 @@ word-borders.docx (written by hand with Word's markup, not by Word) is put in Dr
 border colour. The saved file is compared with the ORIGINAL, paragraph by paragraph: borders, background, style, text,
 boxes round words, highlight, page border, and the frame a style draws. One Ctrl+Z brings the file back; after a reload
 the new colour is there.
+word-shaded.docx has a paragraph style ("Code") that shades its text: a yellow background goes on the paragraph alone, and the
+saved file's words are as they were.
     card624-word-file-input.py --testn 54 [--browsers chromium]
 """
 import io, os, sys, time, zipfile
@@ -13,7 +15,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEED = "word-borders.docx"
+SEED, SHADED = "word-borders.docx", "word-shaded.docx"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 SIDES = ("top", "left", "bottom", "right", "between")
 
@@ -62,7 +64,33 @@ def differences(a, b):
     return out + [(k, a[1].get(k), b[1].get(k)) for k in sorted(a[1] | b[1]) if a[1].get(k) != b[1].get(k)]
 
 
-def one(br, base, testn, data):
+def shaded(br, base, testn, data, res):
+    with Session(br, testn=testn, base=base, outdir="shots") as s:
+        s.sign_in("ada")
+        r = s.ctx.request.post(s.base + f"/api/files?folder=ada&name=word-shaded-{br}-{int(time.time())}.docx&as_is=1", data=data)
+        s.need(r.status in (200, 201), "the shaded Word file is in Drive", r.status)
+        fid = r.json()["id"]
+        first = read(data)[0]; s.need([p["style"] for p in first] == ["Code", "Code"] and not any(x[1] != (None, None, None) for x in first[0]["runs"]), "the seed", first)
+        s.open("docs", path=f"/docs/?file={fid}&test"); time.sleep(3)
+        s.hook("select.range", anchor={"block": 0, "off": 3}, focus={"block": 0, "off": 3}); time.sleep(0.7)
+        s.click_text("menu:Format"); s.click_text("Borders and shading")
+        for name in ("background", "background:Yellow", "save"):
+            s.wait_for(lambda: f"borders:{name}" in (s.snapshot("targets") or {}), 10)
+            if name == "save": time.sleep(0.5); s.shot(f"{br}-shaded-1-yellow")
+            x, y = s._locate(f"borders:{name}"); s.click_xy(x, y)
+        last = {}
+        def look():
+            if s.snapshot("shell.saveIcon") != "saved": return False
+            r = s.ctx.request.get(s.base + f"/api/files/{fid}"); last["it"] = read(r.body())[0]
+            return last["it"][0]["background"] == "ffff00"
+        s.wait_for(look, 40); s.shot(f"{br}-shaded-2-page")
+        after = last.get("it") or [{}]
+        print(f"[{br}] the shaded file's words before and after:", [p["runs"] for p in first], [p.get("runs") for p in after], flush=True)
+        res["shaded: the paragraph is yellow"] = after[0].get("background") == "ffff00"
+        res["shaded: the words are as they were"] = [p["runs"] for p in first] == [p.get("runs") for p in after]
+
+
+def one(br, base, testn, data, style_shaded):
     res = {}
     with Session(br, testn=testn, base=base, outdir="shots") as s:
         s.sign_in("ada")
@@ -116,15 +144,16 @@ def one(br, base, testn, data):
         s.hook("select.range", anchor={"block": 0, "off": 3}, focus={"block": 0, "off": 3}); time.sleep(0.7)
         show(); s.shot(f"{br}-word-4-reopened"); print(f"[{br}] reopened:", win(), flush=True)
         press("cancel"); res["reopened, the file is the same"] = differences(red, saved(lambda f: True)) == []
+    shaded(br, base, testn, style_shaded, res)
     ok = all(res.values())
     print(f"{'PASS' if ok else 'FAIL'} [{br}] {res}", flush=True)
     return not ok
 
 
-def run(base, testn, browsers, data):
+def run(base, testn, browsers, data, style_shaded):
     fails = 0
     for br in browsers:
-        try: fails += one(br, base, testn, data)
+        try: fails += one(br, base, testn, data, style_shaded)
         except Exception as e: fails += 1; print(f"FAIL [{br}] {type(e).__name__}: {str(e)[:300]}", flush=True)
     return fails
 
@@ -134,7 +163,7 @@ if __name__ == "__main__":
     arg = lambda k, d=None: a[a.index(k) + 1] if k in a else d
     if "--remote" not in a:
         out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/s624"))
-        seed = open(os.path.join(HERE, "..", "stardocs/app/src/testdata", SEED), "rb").read()
-        sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsword624", pyname="docs_word_input.py", extra={SEED: seed}, shots_to=out))
+        seeds = {n: open(os.path.join(HERE, "..", "stardocs/app/src/testdata", n), "rb").read() for n in (SEED, SHADED)}
+        sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsword624", pyname="docs_word_input.py", extra=seeds, shots_to=out))
     sys.exit(1 if run(arg("--base"), int(arg("--testn", 0)) or None, (arg("--browsers") or "chromium,firefox").split(","),
-                      open(os.path.join(HERE, SEED), "rb").read()) else 0)
+                      *(open(os.path.join(HERE, n), "rb").read() for n in (SEED, SHADED))) else 0)

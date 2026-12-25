@@ -118,6 +118,8 @@ struct Shown {
     now: Option<State>,
     next: Option<State>,
     changes: bool,
+    /// Whether Remove all has something to do.
+    removable: bool,
     print: String,
     paper: BorderPreview,
     note: Option<(String, Option<&'static str>)>,
@@ -177,6 +179,12 @@ impl BordersWindow {
             return;
         };
         let now = key(&app.session);
+        if o.key.0 != now.0 {
+            // Another document is open now: these choices were made for the one before.
+            (self.open, self.closed) = (None, true);
+            ctx.request_repaint();
+            return keep_keys(ctx);
+        }
         // A click made on what was there until this frame: Apply waits for another look.
         let mut unseen = false;
         if o.key != now {
@@ -227,10 +235,7 @@ impl BordersWindow {
             (self.open, self.closed) = (None, true);
             ctx.request_repaint();
         }
-        ctx.input_mut(|i| {
-            use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
-            i.events.retain(|e| !matches!(e, Key { .. } | Text(_) | Paste(_) | Copy | Cut | Ime(_)));
-        });
+        keep_keys(ctx);
     }
 
     /// Apply: whether the window closes.
@@ -273,6 +278,25 @@ impl BordersWindow {
             "color": next.map(|n| format!("{:?}", n.color)), "background": next.map(|n| format!("{:?}", n.background)),
             "wordBoxes": next.map(|n| n.word_boxes.clone()), "mixing": o.custom.is_some(),
         })
+    }
+}
+
+/// The keys of this frame are the window's: none reaches the document.
+fn keep_keys(ctx: &Context) {
+    ctx.input_mut(|i| {
+        use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
+        i.events.retain(|e| !matches!(e, Key { .. } | Text(_) | Paste(_) | Copy | Cut | Ime(_)));
+    });
+}
+
+/// "This section", with the pages that get its border.
+fn this_section(s: &mut Session) -> String {
+    let here = borders::page_sections(s, false);
+    let pages: Vec<usize> = s.layout().pages.iter().zip(1..).filter(|(p, _)| here.contains(&p.section)).map(|(_, n)| n).collect();
+    match pages[..] {
+        [] => "This section".into(),
+        [one] => format!("This section, page {one}"),
+        [first, .., last] => format!("This section, pages {first} to {last}"),
     }
 }
 
@@ -323,6 +347,8 @@ impl Open {
         let before = borders::paragraphs(&s.doc, t);
         let mut after = before.clone();
         borders::change(styles, &mut after, words, &self.patch);
+        let mut bare = after.clone();
+        borders::change(styles, &mut bare, words, &Patch::remove_all());
         let now = borders::state(styles, &before, words);
         let next = borders::state(styles, &after, words);
         let note = self.note(styles, t, &after, &now, &next);
@@ -332,6 +358,7 @@ impl Open {
             kind: Some(t.kind),
             words: words.is_some(),
             changes: before != after,
+            removable: bare != after,
             print: borders::fingerprint(&s.doc, t),
             paper: paper(styles, t, &after),
             note,
@@ -350,9 +377,10 @@ impl Open {
         let first = after.first().copied().flatten().unwrap_or_default();
         let note = next.borders_differ.then(|| ("These sections have different page borders.".to_string(), None));
         Shown {
-            parts: if many { vec!["Whole document".into(), "This section".into()] } else { Vec::new() },
+            parts: if many { vec!["Whole document".into(), this_section(&mut app.session)] } else { Vec::new() },
             part: usize::from(!self.whole),
             changes: before != after,
+            removable: !next.all_off(),
             print: borders::page_fingerprint(&before),
             paper: BorderPreview { page: Some([first.top, first.bottom, first.left, first.right].map(drawn)), ..BorderPreview::default() },
             note,
@@ -366,9 +394,12 @@ impl Open {
     fn note(&self, styles: &StyleSheet, t: &Target, after: &[Paragraph], now: &State, next: &State) -> Option<(String, Option<&'static str>)> {
         let plain = |s: &str| Some((s.to_string(), None));
         let boxed = !next.all_off();
-        if t.words.is_none() && self.patch.border() && boxed && !now.word_boxes.is_empty() {
+        // Box, None and a side replace a box round all the words; another colour leaves it.
+        let inner = if self.patch.moves_sides() { &[][..] } else { &now.inner_boxes[..] };
+        let boxes: Vec<&String> = now.word_boxes.iter().chain(inner).collect();
+        if t.words.is_none() && self.patch.border() && boxed && !boxes.is_empty() {
             let gone = self.patch.word_boxes;
-            return Some(match (now.word_boxes.as_slice(), gone) {
+            return Some(match (boxes.as_slice(), gone) {
                 ([one], false) => (format!("The box around “{}” stays.", short(one)), Some("Remove it")),
                 ([one], true) => (format!("The box around “{}” will be removed.", short(one)), Some("Keep it")),
                 (more, false) => (format!("{} boxes around words stay.", more.len()), Some("Remove them")),
@@ -535,7 +566,7 @@ impl Open {
         // Shared words (design's blocks_check): a button says what it does, so Save and not Apply.
         let words = ["Cancel", "Save"];
         let apply = allowed && self.shown.changes;
-        let buttons = if self.shown.next.as_ref().is_some_and(State::anything) {
+        let buttons = if self.shown.removable {
             let (left, buttons) = ui::dialog_footer_left_with(ui, look, ui::text_button(look, "Remove all"), &words, apply);
             target(ui.ctx(), "borders:remove-all", left.rect);
             if left.clicked() {

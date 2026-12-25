@@ -204,24 +204,32 @@ fn a_change_by_someone_else_waits_for_another_look() {
 /// Another document comes under the open window, its cursor in the same kind of empty line.
 #[test]
 fn another_document_closes_the_window() {
-    for page in [false, true] {
+    for (page, key) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut h = typed("One\n");
         click(&mut h, "Format");
         click(&mut h, if page { "Page border" } else { "Borders and shading" });
         click_target(&mut h, "borders:box");
         let at = crate::shell::targets(&h.ctx)["borders:save"].clone();
         let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
-        h.hover_at(at);
-        h.drag_at(at);
-        steps(&mut h, 2);
+        if !key {
+            h.hover_at(at);
+            h.drag_at(at);
+            steps(&mut h, 2);
+        }
         h.state_mut().app.session.set_document(wordcraft_doc::Document::from_text("\nSomebody else's text"));
         let before = h.state().app.session.doc.clone();
-        // The click ends on what was Save, and a key comes in the same frame.
-        h.drop_at(at);
-        h.key_press(Key::Enter);
+        // The click on Save, or the Enter that means Save, ends on the other document.
+        if key {
+            h.key_press(Key::Enter);
+        } else {
+            h.drop_at(at);
+        }
         steps(&mut h, 3);
-        assert!(shown(&mut h).is_null(), "closed (page border: {page})");
-        assert!(h.state().app.session.doc.same_content(&before), "the other document is as it was");
+        assert!(shown(&mut h).is_null(), "closed (page border {page}, Enter {key})");
+        let doc = &h.state().app.session.doc;
+        assert_eq!(doc.plain_text(StoryRef::Body), before.plain_text(StoryRef::Body), "page border {page}, Enter {key}");
+        assert!(borders(&h, 0).is_none() && borders(&h, 1).is_none());
+        assert!(doc.sections().iter().all(|(_, s)| s.page_borders.is_none()));
     }
 }
 

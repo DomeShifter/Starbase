@@ -368,6 +368,17 @@ fn a_side_changes_that_side_and_nothing_else() {
     }
 }
 
+/// Box on several paragraphs is one box, so the lines between them (a Word thing) become the same too.
+#[test]
+fn a_box_on_paragraphs_with_different_lines_between_is_one_box() {
+    let mut s = session("One\nTwo");
+    s.doc.para_mut(BODY, &Path::top(0)).unwrap().props.borders = Some(Borders { between: Some(Border::single(1.0)), ..Borders::default() });
+    select(&mut s, (0, 0), (1, 3));
+    apply(&mut s, &a_box());
+    let all = paras(&s.doc);
+    assert!(borders::joined(&s.doc.styles, &all[0], &all[1]));
+}
+
 /// Opened, one thing changed, saved: everything else is as in the file saved without a change.
 #[test]
 fn a_word_file_differs_only_where_it_was_changed() {

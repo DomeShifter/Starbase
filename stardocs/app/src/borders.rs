@@ -88,8 +88,12 @@ pub struct Patch {
 }
 
 impl Patch {
-    fn moves_sides(&self) -> bool {
+    pub fn moves_sides(&self) -> bool {
         self.all.is_some() || self.sides.iter().any(Option::is_some)
+    }
+    /// Whether side `i` is one the person chose to have or not to have.
+    fn moves(&self, i: usize) -> bool {
+        self.all.is_some() || self.sides[i].is_some()
     }
     pub fn border(&self) -> bool {
         self.moves_sides() || self.line.is_some() || self.width.is_some() || self.color.is_some()
@@ -262,11 +266,7 @@ fn fills(styles: &StyleSheet, p: &Paragraph, r: &Range<usize>) -> Vec<Option<Rgb
 
 pub fn char_fill(styles: &StyleSheet, style: Option<&str>, c: &CharProps) -> Option<Rgb> {
     let shown = styles.resolve_char(style, c);
-    let shading = shown.shading.filter(|x| {
-        // White over a style's colour is how "none" is kept ([`no_fill`]).
-        !(*x == WHITE && c.shading == Some(WHITE) && styles.resolve_char(style, &CharProps { shading: None, ..c.clone() }).shading.is_some())
-    });
-    shown.highlight.or(shading)
+    shown.highlight.or(shown.shading)
 }
 
 /// Whether the page draws two neighbouring paragraphs as one box: the engine's own rule
@@ -359,6 +359,8 @@ pub struct State {
     pub background: Seen<Option<Rgb>>,
     /// The words in each box round only some of a paragraph's words.
     pub word_boxes: Vec<String>,
+    /// The words in each box round all of a paragraph's words, inside the paragraph's own border.
+    pub inner_boxes: Vec<String>,
     /// Lines between the paragraphs, from Word.
     pub between: bool,
     /// The borders aren't the same in every paragraph.
@@ -375,6 +377,7 @@ impl State {
             color: Seen::of(lines().map(|b| b.color)),
             background,
             word_boxes: Vec::new(),
+            inner_boxes: Vec::new(),
             between: false,
             borders_differ: borders.windows(2).any(|w| (0..4).any(|i| !alike(w[0][i], w[1][i]))),
         }
@@ -384,10 +387,6 @@ impl State {
     }
     pub fn all_off(&self) -> bool {
         self.sides.iter().all(|s| matches!(s, Seen::One(false) | Seen::Nothing))
-    }
-    /// Whether Remove all has something to do.
-    pub fn anything(&self) -> bool {
-        !self.all_off() || self.between || !self.word_boxes.is_empty() || !matches!(self.background, Seen::Nothing | Seen::One(None))
     }
 }
 
@@ -409,13 +408,22 @@ fn visible(b: &Borders) -> Sides {
 }
 
 fn look(styles: &StyleSheet, p: &Paragraph) -> Look {
-    let own = styles.resolve_para(&p.props).borders;
-    let borders = own.or_else(|| {
-        let b = covering_box(styles, p)?;
-        let [top, bottom, left, right] = PARA_SPACE.map(|space| Some(Border { space, ..b }));
-        Some(Borders { top, bottom, left, right, ..Borders::default() })
-    });
-    Look { borders: borders.unwrap_or_default(), fill: para_fill(styles, p).or_else(|| covering_fill(styles, p)) }
+    let mut borders = styles.resolve_para(&p.props).borders.unwrap_or_default();
+    if let Some(b) = only_words_box(styles, p) {
+        [borders.top, borders.bottom, borders.left, borders.right] = PARA_SPACE.map(|space| Some(Border { space, ..b }));
+    }
+    Look { borders, fill: para_fill(styles, p).or_else(|| covering_fill(styles, p)) }
+}
+
+/// Whether the paragraph itself has a line on one of its sides.
+fn has_sides(styles: &StyleSheet, p: &Paragraph) -> bool {
+    visible(&styles.resolve_para(&p.props).borders.unwrap_or_default()) != [None; 4]
+}
+
+/// The box round all the words of a paragraph that has no border itself: the window shows it as
+/// the paragraph's, and only Box, None or a side makes it so.
+fn only_words_box(styles: &StyleSheet, p: &Paragraph) -> Option<Border> {
+    covering_box(styles, p).filter(|_| !has_sides(styles, p))
 }
 
 /// The paragraph's own background.
@@ -433,8 +441,16 @@ fn covering_box(styles: &StyleSheet, p: &Paragraph) -> Option<Border> {
     word_boxes(styles, p).into_iter().find(|(r, _)| covers(p, r)).map(|(_, b)| b)
 }
 
+/// The colour the person put behind all the words. One from a style is not theirs: it can't be
+/// taken off here, so it doesn't count as the paragraph's.
 fn covering_fill(styles: &StyleSheet, p: &Paragraph) -> Option<Rgb> {
-    Seen::of(fills(styles, p, &trimmed(p)?)).one().flatten()
+    let r = trimmed(p)?;
+    let theirs = |c: &CharProps| match c.highlight {
+        Some(h) => h != Highlight::None || c.shading.is_some(),
+        None => c.shading.is_some() && styles.resolve_char(p.props.style.as_deref(), c).highlight.is_none(),
+    };
+    let all = p.run_ranges().filter(|(x, _)| x.start < r.end && r.start < x.end).all(|(_, c)| theirs(c));
+    Seen::of(fills(styles, p, &r)).one().flatten().filter(|_| all)
 }
 
 /// What `paras` (the target's, `words` of the first) have now.
@@ -449,9 +465,10 @@ pub fn state(styles: &StyleSheet, paras: &[Paragraph], words: Option<&Words>) ->
     let sides: Vec<Sides> = looks.iter().map(|l| visible(&l.borders)).collect();
     let mut st = State::new(&sides, Seen::of(looks.iter().map(|l| l.fill)));
     st.between = paras.len() > 1 && looks.iter().any(|l| l.borders.between.is_some_and(|b| b.is_visible()));
-    for p in paras.iter().filter(|p| covering_box(styles, p).is_none()) {
+    for p in paras.iter().filter(|p| only_words_box(styles, p).is_none()) {
         let boxes = word_boxes(styles, p).into_iter().filter(|(r, _)| p.text.get(r.clone()).is_some_and(|t| !t.trim().is_empty()));
-        st.word_boxes.extend(boxes.map(|(r, _)| words_in(p, &r)));
+        let list = if covering_box(styles, p).is_some() { &mut st.inner_boxes } else { &mut st.word_boxes };
+        list.extend(boxes.map(|(r, _)| words_in(p, &r)));
     }
     st
 }
@@ -464,8 +481,8 @@ pub fn words_in(p: &Paragraph, r: &Range<usize>) -> String {
 
 // ----- The change -----
 
-/// The new sides of each of `now`. `equal`: several paragraphs are to join into one box, so a
-/// change of sides also makes their distances from the text the same.
+/// The new sides of each of `now`. `equal`: several paragraphs are to join into one box, so the
+/// chosen sides also get the same distance from the text; the others keep each their own.
 fn new_sides(now: &[Sides], default: [f32; 4], equal: bool, patch: &Patch) -> Vec<Sides> {
     let first = now.iter().flatten().flatten().next().copied();
     let template = first.unwrap_or(FIRST);
@@ -490,7 +507,7 @@ fn new_sides(now: &[Sides], default: [f32; 4], equal: bool, patch: &Patch) -> Ve
                     None => {}
                 }
                 if let Some(b) = &mut side {
-                    if equal && patch.moves_sides() {
+                    if equal && patch.moves(i) {
                         b.space = space[i];
                     }
                     patch.restyle(b);
@@ -509,18 +526,32 @@ pub fn change(styles: &StyleSheet, paras: &mut [Paragraph], words: Option<&Words
         }
         return;
     }
+    // Another line, thickness or colour changes no shape: a box round the words stays one.
+    let on_words: Vec<Option<Border>> = paras.iter().map(|p| only_words_box(styles, p).filter(|_| !patch.moves_sides())).collect();
     if patch.border() {
         change_borders(styles, paras, patch);
     }
-    for p in paras {
+    for (p, on_words) in paras.iter_mut().zip(on_words) {
         let style = p.props.style.clone();
-        let covered = patch.border() && covering_box(styles, p).is_some();
-        if covered || patch.word_boxes {
+        let covered = patch.moves_sides() && covering_box(styles, p).is_some();
+        if let Some(old) = on_words {
+            let mut new = old;
+            patch.restyle(&mut new);
+            each_char(p, |c| {
+                if new != old && styles.resolve_char(style.as_deref(), c).border == Some(old) {
+                    c.border = Some(new);
+                }
+            });
+        } else if covered || patch.word_boxes {
             each_char(p, |c| no_box(styles, style.as_deref(), c));
         }
         let Some(paint) = patch.background else { continue };
         if covering_fill(styles, p).is_some() {
-            each_char(p, |c| no_fill(styles, style.as_deref(), c));
+            each_char(p, |c| {
+                if c.highlight.is_some() || c.shading.is_some() {
+                    no_fill(styles, style.as_deref(), c);
+                }
+            });
         }
         p.props.shading = paint.rgb();
         if paint == Paint::None && style_fill(styles, p).is_some() {
@@ -535,30 +566,36 @@ fn change_borders(styles: &StyleSheet, paras: &mut [Paragraph], patch: &Patch) {
     let sides: Vec<Sides> = now.iter().map(visible).collect();
     let equal = paras.len() > 1 && patch.moves_sides();
     let new = new_sides(&sides, PARA_SPACE, equal, patch);
+    let between = now.iter().find_map(|b| b.between.filter(Border::is_visible));
     // Taking a style's border off has to be written on each side, the same in every paragraph.
     let of_style = |p: &Paragraph| styles.resolve_para(&ParaProps { borders: None, ..p.props.clone() }).borders;
     let explicit = paras.iter().any(|p| of_style(p).is_some());
-    let between = if patch.all == Some(false) { None } else { now.iter().find_map(|b| b.between.filter(Border::is_visible)) };
     for (((p, now), old), new) in paras.iter_mut().zip(&now).zip(&sides).zip(new) {
         let bare = patch.all != Some(false) || !now.between.is_some_and(|b| b.is_visible());
-        if new == *old && bare && covering_box(styles, p).is_none() && (!equal || new == [None; 4]) {
+        let on_words = only_words_box(styles, p).is_some();
+        // A box round the words has its own change of colour, line and thickness.
+        let done = if on_words { !patch.moves_sides() } else { new == *old && bare && (!equal || new == [None; 4]) };
+        if done {
             continue;
         }
-        let stored = p.props.borders.unwrap_or_default();
-        let kept = [stored.top, stored.bottom, stored.left, stored.right].map(|b| b.filter(|b| !b.is_visible()));
-        let off = |i: usize| match (patch.moves_sides(), explicit) {
-            (true, true) => Some(OFF),
-            (true, false) if equal || patch.all.is_some() => None,
-            _ => kept[i],
-        };
-        let [top, bottom, left, right] = std::array::from_fn(|i| new[i].or_else(|| off(i)));
+        // What is written takes the place of all of a style's borders, so the sides that stay go along.
+        let shown = styles.resolve_para(&p.props).borders.unwrap_or_default();
+        let own = [shown.top, shown.bottom, shown.left, shown.right];
+        let [top, bottom, left, right] = std::array::from_fn(|i| {
+            if !patch.moves(i) && new[i] == old[i] && !on_words {
+                return own[i];
+            }
+            new[i].or_else(|| explicit.then_some(OFF))
+        });
+        // Not one of the choices: each paragraph keeps its own. Only None takes it off, and Box on
+        // several paragraphs gives them the same one: different ones would be separate boxes.
+        let one_box = equal && patch.all == Some(true);
         let between = match patch.all {
-            Some(false) => None,
-            _ if equal => between,
-            _ => now.between,
+            Some(false) => (explicit && of_style(p).is_some_and(|b| b.between.is_some())).then_some(OFF),
+            Some(true) if one_box => between,
+            _ => shown.between,
         };
-        let between = between.or_else(|| (explicit && patch.moves_sides() && of_style(p)?.between.is_some()).then_some(OFF));
-        let inside_v = if equal { None } else { stored.inside_v };
+        let inside_v = if one_box { None } else { shown.inside_v };
         let all = Borders { top, left, bottom, right, between, inside_v };
         p.props.borders = if all == Borders::default() { None } else { Some(all) };
     }
@@ -613,15 +650,12 @@ fn no_box(styles: &StyleSheet, style: Option<&str>, c: &mut CharProps) {
     }
 }
 
-/// No colour behind this text, also when its style has one.
+/// Takes this text's own colour from behind it. A style's shading stays: the document can't say
+/// "no shading", and white would cover the paragraph's colour.
 fn no_fill(styles: &StyleSheet, style: Option<&str>, c: &mut CharProps) {
     (c.highlight, c.shading) = (None, None);
-    let shown = styles.resolve_char(style, c);
-    if shown.highlight.is_some() {
+    if styles.resolve_char(style, c).highlight.is_some() {
         c.highlight = Some(Highlight::None);
-    }
-    if shown.shading.is_some() {
-        c.shading = Some(WHITE);
     }
 }
 
