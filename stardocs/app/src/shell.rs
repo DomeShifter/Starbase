@@ -2052,7 +2052,7 @@ impl Shell {
 
     /// Card 631: before the engine reads the frame's keys, WordCraft's own that have no place in Docs
     /// are taken out (keys_out.rs), and all shortcuts while Word count lies over the page.
-    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn before_engine(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
         let over = self.word_count.is_open();
         let copy = ctx.input_mut(|i| {
@@ -2068,7 +2068,7 @@ impl Shell {
     }
 
     /// A window, a panel with lengths, an open menu or Print is on the screen.
-    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn busy(&self, app: &WordApp, ctx: &egui::Context) -> bool {
         let v = &app.session.view;
         app.dialog.is_some()

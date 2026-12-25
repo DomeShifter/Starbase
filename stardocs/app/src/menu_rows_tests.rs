@@ -15,7 +15,9 @@ fn all(h: &Harness<'static, Win>) -> Vec<(String, &'static str, &'static str)> {
 }
 
 /// Rows that may open a window for somebody who can't change the document: it changes nothing there.
-const READING: &[&str] = &["ui.dialog:wordCount"];
+const READING: &[&str] = &["ui.dialog:wordCount", "tools.search"];
+/// The modes themselves: a mode is not a change to the text.
+const MODES: &[&str] = &["stardocs.editing", "stardocs.suggesting", "stardocs.viewing"];
 
 #[test]
 fn a_viewer_and_a_commenter_get_no_window_that_would_fail() {
@@ -27,7 +29,7 @@ fn a_viewer_and_a_commenter_get_no_window_that_would_fail() {
         for (path, id, p) in all(&h) {
             // A row before this one may have changed the mode.
             run(&mut h, role, json!({"value": true}));
-            if crate::shell::for_editors(id) || greyed(&h.state().app, id) || READING.contains(&id) || id == "file.print" {
+            if crate::shell::for_editors(id) || greyed(&h.state().app, id) || READING.contains(&id) || MODES.contains(&id) || id == "file.print" {
                 continue;
             }
             let rev = h.state().app.session.rev();
@@ -92,11 +94,28 @@ fn a_row_without_settings_does_something_or_is_grey() {
         "ui.changePicture",
     ];
     // Already so in a new document, or nothing there to act on.
-    const NOTHING_YET: &[&str] = &["stardocs.editing", "para.alignLeft", "stardocs.resetStyles", "review.nextChange", "review.previousChange"];
+    const NOTHING_YET: &[&str] = &[
+        "stardocs.editing",
+        "para.alignLeft",
+        "stardocs.resetStyles",
+        "stardocs.columns1",
+        "view.printLayout",
+        "edit.redo",
+        "insert.removeHeader",
+        "insert.removeFooter",
+        "references.updateToc",
+        "references.removeToc",
+        "review.nextChange",
+        "review.previousChange",
+        "review.acceptAll",
+        "review.rejectAll",
+    ];
+    // They keep a choice for the account, not for this window.
+    const FOR_THE_ACCOUNT: &[&str] = &["stardocs.saveMyStyles", "stardocs.synonyms"];
     let mut bad = Vec::new();
     let rows = all(&window(1400.0));
     for (path, id, p) in rows {
-        if !matches!(p, "" | "{}") || OUTSIDE.contains(&id) || NOTHING_YET.contains(&id) {
+        if !matches!(p, "" | "{}") || OUTSIDE.contains(&id) || NOTHING_YET.contains(&id) || FOR_THE_ACCOUNT.contains(&id) {
             continue;
         }
         let mut h = window(1400.0);

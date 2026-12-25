@@ -33,6 +33,9 @@ pub struct WordCount {
     pub last_recount_ms: f64,
     /// Tools › Word count's window, while it is open.
     window: Option<Figures>,
+    /// Frames in which the page is still to be given the keyboard: egui refuses it to what lay under
+    /// a window until the frame after the window's last.
+    give_back: u8,
 }
 
 /// What the selection counts. Never more than the whole document's own figures.
@@ -287,7 +290,14 @@ impl WordCount {
             app.dialog = None;
             self.window = Some(figures(app));
         }
-        let Some(mut f) = self.window else { return };
+        let Some(mut f) = self.window else {
+            if self.give_back > 0 {
+                self.give_back -= 1;
+                app.canvas.want_focus = true;
+                ctx.request_repaint();
+            }
+            return;
+        };
         if f.rev != app.session.rev() {
             f = figures(app);
             self.window = Some(f);
@@ -343,8 +353,8 @@ impl WordCount {
         });
         if shown.inner || shown.should_close() {
             self.window = None;
-            // The page takes the keyboard back.
-            app.canvas.want_focus = true;
+            self.give_back = 3;
+            ctx.request_repaint();
         }
     }
 }

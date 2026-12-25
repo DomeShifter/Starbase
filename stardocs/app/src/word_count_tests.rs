@@ -86,7 +86,9 @@ fn cells_a_picture_and_everything_selected() {
         }
         type_text(&mut h, text);
     }
-    run(&mut h, "select.all", json!({}));
+    let doc = &h.state().app.session.doc;
+    let (a, b) = (doc.start_of(StoryRef::Body), doc.end_of(StoryRef::Body));
+    select(&mut h, a, b);
     let f = figures(&mut h.state_mut().app);
     let Selected::Text(c) = f.selected else { panic!("{f:?}") };
     assert_eq!(c.words, f.all.words, "everything is selected: {f:?}");
