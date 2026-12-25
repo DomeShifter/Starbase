@@ -12,6 +12,7 @@
 //! ([`purge_board`], hourly [`purge_boards`]), a `gone` list of cards deleted for good (a stale tab
 //! can't bin them again) and the number rule (a number once given is never given again).
 
+use crate::kanbancolumns;
 use crate::kanbanfields::{Saver, settle, whole};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -19,7 +20,9 @@ use starsheets_sync::clash::{KANBAN_CARD_CHECKLIST, KANBAN_CARD_TEXT};
 use std::collections::HashMap;
 
 /// The fields of a binned card that only the server writes.
-pub(crate) const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from"];
+pub(crate) const BIN_FIELDS: [&str; 5] = ["binned", "deleted_by", "deleted_by_id", "from", FROM_COLUMN];
+/// Card 536: the id of the column a binned card was in; its name (`from`) may be another by the time it is restored.
+const FROM_COLUMN: &str = "from_column";
 
 /// The biggest board a save may send (the same cap as a notebook).
 pub const MAX_BYTES: usize = crate::notes::MAX as usize;
@@ -233,8 +236,10 @@ pub fn keep_bin(old: &[u8], new: &[u8], by: &Saver) -> Result<Option<Vec<u8>>, R
     // A binned card leaves the Bin only when the save has the SAME card back on the board (the
     // shared same-card rule and the same content): anything else keeps the stored copy.
     let mut sent_board = Value::Object(std::mem::take(&mut sent));
+    // Card 536: first, so that a card's column is known by its id.
+    let mut changed = kanbancolumns::keep_ids(&old, &mut sent_board);
     // Card 595: fields a tab from before them left out, and the cards' own dates.
-    let mut changed = settle(&old, &mut sent_board, &mut sent_bin, by);
+    changed |= settle(&old, &mut sent_board, &mut sent_bin, by);
     // Review M1 (2g): a save that would hold two live cards with one id is refused (409: the tab
     // fetches the newer board, merges and tries again), since a later merge would overwrite one of
     // them. A board already stored that way is not made worse, so it can still be saved.
@@ -288,6 +293,9 @@ pub fn keep_bin(old: &[u8], new: &[u8], by: &Saver) -> Result<Option<Vec<u8>>, R
         if let Some(f) = from.or_else(|| obj.get("from").and_then(Value::as_str).map(str::to_string)) {
             want.insert("from".into(), json!(f));
         }
+        if let Some(id) = kanbancolumns::of_card(&old, uid(&card)) {
+            want.insert(FROM_COLUMN.into(), json!(id));
+        }
         for k in BIN_FIELDS {
             match want.remove(k) {
                 Some(v) => obj.insert(k.into(), v),
@@ -316,6 +324,9 @@ pub fn keep_bin(old: &[u8], new: &[u8], by: &Saver) -> Result<Option<Vec<u8>>, R
         card["deleted_by"] = json!(who);
         card["deleted_by_id"] = json!(who_id);
         card["from"] = json!(place);
+        if let Some(id) = kanbancolumns::of_card(&old, uid(&card)) {
+            card[FROM_COLUMN] = json!(id);
+        }
         card["changed"] = by.stamp();
         stored.add(&card, String::new());
         bin.push(card);
@@ -478,6 +489,10 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, by: &Saver) 
             if !on {
                 return Err(why_not(false));
             }
+            let whole = Value::Object(board);
+            let column_id = kanbancolumns::of_card(&whole, id);
+            let Value::Object(b) = whole else { unreachable!() };
+            board = b;
             let mut card = Value::Null;
             let mut from = String::new();
             for column in board.get_mut("columns").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -507,6 +522,9 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, by: &Saver) 
             card["deleted_by"] = json!(who);
             card["deleted_by_id"] = json!(who_id);
             card["from"] = json!(from);
+            if let Some(column) = column_id {
+                card[FROM_COLUMN] = json!(column);
+            }
             card["changed"] = by.stamp();
             bin(&mut board).push(card.clone());
             card
@@ -526,13 +544,14 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, by: &Saver) 
                 card
             } else {
                 let from = card.get("from").and_then(Value::as_str).unwrap_or("").to_string();
+                let from_column = card.get(FROM_COLUMN).and_then(Value::as_u64).filter(|id| *id != 0);
                 if let Some(o) = card.as_object_mut() {
                     for k in BIN_FIELDS {
                         o.remove(k);
                     }
                     o.insert("changed".into(), by.stamp());
                 }
-                restore_card(&mut board, card, &from, on)
+                restore_card(&mut board, card, (&from, from_column), on)
             }
         }
         _ => return Err((404, "not found")),
@@ -552,7 +571,7 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, by: &Saver) 
 /// Review N1: when the board already has a live card with this id (an edit a merge kept while the
 /// server kept the binned copy), the same card is just dropped from the Bin; a different one comes
 /// back as its own card with a new id (and a new number), never two live cards with one id.
-fn restore_card(board: &mut Map<String, Value>, mut card: Value, from: &str, live_twin: bool) -> Value {
+fn restore_card(board: &mut Map<String, Value>, mut card: Value, (from, from_column): (&str, Option<u64>), live_twin: bool) -> Value {
     if live_twin {
         let mut v = Value::Object(std::mem::take(board));
         let twin = cards_mut(&mut v).into_iter().find(|c| uid(c) == uid(&card)).map(|c| c.clone());
@@ -580,8 +599,9 @@ fn restore_card(board: &mut Map<String, Value>, mut card: Value, from: &str, liv
         board.insert("columns".into(), json!([{"name": "To do", "limit": null, "cards": []}]));
     }
     let columns = board["columns"].as_array_mut().expect("just made");
-    let at =
-        columns.iter().position(|c| c.get("name").and_then(Value::as_str) == Some(from) && c.get("cards").is_some_and(Value::is_array)).unwrap_or(0);
+    let by_id = columns.iter().position(|c| from_column.is_some_and(|id| uid(c) == id));
+    let by_name = || columns.iter().position(|c| c.get("name").and_then(Value::as_str) == Some(from) && c.get("cards").is_some_and(Value::is_array));
+    let at = by_id.or_else(by_name).unwrap_or(0);
     if !columns[at].get("cards").is_some_and(Value::is_array) {
         columns[at]["cards"] = json!([]);
     }

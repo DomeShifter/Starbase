@@ -255,3 +255,26 @@ fn a_card_from_the_bin_finds_its_column_under_another_name() {
     assert_eq!(b.columns[1].cards.last().map(|c| c.title.as_str()), Some("back"));
     assert!(!serde_json::to_string(&b).unwrap().contains("from_column"), "it is not in the Bin any more");
 }
+
+/// A board from before ids, read by two pages, one of which saves first (now the file has the ids): nobody's
+/// column looks changed or new. The window says whose name it was when both typed one.
+#[test]
+fn two_pages_give_an_old_board_the_same_ids() {
+    let old = with(&three(), |c| c.iter_mut().for_each(|c| drop(c.as_object_mut().unwrap().remove("uid"))));
+    let page = |v: &Value| Board::from_file(&serde_json::to_vec(v).unwrap()).unwrap();
+    let base = page(&old);
+    let (mut mine, mut theirs) = (page(&old), page(&old));
+    assert!(mine.columns.iter().all(|c| c.uid != 0));
+    mine.columns.remove(2);
+    mine.columns[0].name = "Mine".into();
+    theirs.columns[1].name = "Theirs".into();
+    let m = merge(&base, &mine, &page(&serde_json::to_value(&theirs).unwrap()));
+    assert_eq!(m.board.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Mine", "Theirs"]);
+    assert!(m.notes.is_empty(), "{:?}", m.notes);
+
+    let mut w = ColumnEditor::open(&base, 1);
+    w.name = "Typed".into();
+    let said = w.follow(&theirs).unwrap().unwrap();
+    assert!(said.contains("\u{201c}Theirs\u{201d}") && w.name == "Typed", "{said}");
+    assert_eq!(w.follow(&theirs), Ok(None), "said once");
+}

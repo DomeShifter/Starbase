@@ -699,9 +699,13 @@ impl Kanban {
             self.dragging = None;
             say(&mut self.notice, why);
         }
-        if let Some(Err(why)) = self.column.as_mut().map(|c| c.follow(&board)) {
-            self.column = None;
-            say(&mut self.notice, why);
+        match self.column.as_mut().map(|c| c.follow(&board)) {
+            Some(Err(why)) => {
+                self.column = None;
+                say(&mut self.notice, why);
+            }
+            Some(Ok(Some(both))) => say(&mut self.notice, both),
+            _ => {}
         }
         self.unseen = true;
         self.base = Some(board.clone());
@@ -716,9 +720,7 @@ impl Kanban {
         self.saving = None;
         self.request(ctx, Method::Get, format!("api/files/{}", enc(&self.id)), None, None, |headers, bytes| {
             let version = headers.get("ETag").ok().flatten().ok_or("The board version is unavailable.")?;
-            let mut board: Board = serde_json::from_slice(&bytes).map_err(|_| "This file is not a valid Kanban board.")?;
-            board.normalize_numbering();
-            Ok(Response::Theirs(board, version.trim_matches('"').into()))
+            Ok(Response::Theirs(Board::from_file(&bytes)?, version.trim_matches('"').into()))
         });
     }
 
@@ -781,10 +783,7 @@ impl Kanban {
             {
                 let version: String = version.trim_matches('"').into();
                 if version != known {
-                    polled.board = serde_json::from_slice::<Board>(&bytes).ok().map(|mut board| {
-                        board.normalize_numbering();
-                        board
-                    });
+                    polled.board = Board::from_file(&bytes).ok();
                 }
                 polled.version = Some(version);
             }
@@ -873,9 +872,7 @@ impl Kanban {
         let mut app = Self { id: id.into(), name: name.into(), writable, ..Self::default() };
         app.request(ctx, Method::Get, format!("api/files/{}", enc(id)), None, None, |headers, bytes| {
             let version = headers.get("ETag").ok().flatten().ok_or("The board version is unavailable.")?;
-            let mut board: Board = serde_json::from_slice(&bytes).map_err(|_| "This file is not a valid Kanban board.")?;
-            board.normalize_numbering();
-            Ok(Response::Opened(board, version.trim_matches('"').into()))
+            Ok(Response::Opened(Board::from_file(&bytes)?, version.trim_matches('"').into()))
         });
         app
     }
@@ -1232,6 +1229,8 @@ impl Kanban {
         let (Some(undo), Some(board)) = (self.undo.take(), &mut self.board) else { return };
         if kanban_save::undo_card(board, undo) {
             self.dirty = true;
+        } else {
+            say(&mut self.notice, "The card was changed or taken away since, so Undo changed nothing.".into());
         }
     }
 
@@ -1437,8 +1436,9 @@ impl Kanban {
             && *i < board.columns[*from].cards.len()
         {
             // The edits were just copied in by commit_editor, so the Bin copy keeps them.
-            let card = board.columns[*from].cards.remove(*i);
+            let mut card = board.columns[*from].cards.remove(*i);
             if delete {
+                card.from_column = Some(board.columns[*from].uid);
                 let column = board.columns[*from].name.clone();
                 super::kanban_bin::to_bin(board, card, &column);
             } else {

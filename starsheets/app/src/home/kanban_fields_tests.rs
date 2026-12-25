@@ -21,7 +21,10 @@ fn fields() -> Value {
 }
 
 fn board(columns: Value) -> Value {
-    let columns: Vec<Value> = columns.as_array().unwrap().iter().map(|c| json!({"name": c[0], "limit": null, "cards": c[1]})).collect();
+    // With the ids every page gives columns on reading.
+    let columns = columns.as_array().unwrap();
+    let ids = starsheets_sync::boardcolumns::ids(&columns.iter().map(|c| (0, c[0].as_str().unwrap())).collect::<Vec<_>>(), &[]);
+    let columns: Vec<Value> = columns.iter().zip(ids).map(|(c, id)| json!({"uid": id, "name": c[0], "limit": null, "cards": c[1]})).collect();
     json!({"columns": columns, "numbering": true, "last_number": 9, "archive": [], "fields": fields()})
 }
 

@@ -230,8 +230,8 @@ pub(super) struct CardUndo {
 }
 
 /// Undo on "Changes saved": what was changed in the window goes back, except where somebody else
-/// has changed it again since (card 595); a card that was new is taken off again. Other cards are
-/// not touched. True if the board changed.
+/// has changed it again since (card 595); a card that was new is taken off again, unless somebody has
+/// worked on it since (card 536). Other cards are not touched. True if the board changed.
 pub(super) fn undo_card(board: &mut Board, undo: CardUndo) -> bool {
     let CardUndo { uid, before, after } = undo;
     let fields = kanban_model::fields::fields(board).to_vec();
@@ -239,6 +239,7 @@ pub(super) fn undo_card(board: &mut Board, undo: CardUndo) -> bool {
         if let Some(i) = column.cards.iter().position(|c| c.uid == uid) {
             match before {
                 Some(before) => column.cards[i] = kanban_model::fields::take_back(&after, &before, &column.cards[i], &fields),
+                None if !unchanged(&column.cards[i], &after) => return false,
                 None => drop(column.cards.remove(i)),
             }
             return true;
