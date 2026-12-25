@@ -115,6 +115,7 @@ fn kittest_only_its_own_request_ends_an_album_share_windows_save() {
 fn kittest_an_album_share_windows_late_answer_stays_out_of_the_next_window() {
     for (code, body) in [(200, json!({})), (500, json!({"error": "couldn't save the album"}))] {
         let (s, mut d) = world();
+        crate::home::driver::real_fonts(&d.h.ctx); // the page's own error line has a warning sign
         s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Hold);
         d.home_mut().photos.alb.share.dialog.as_mut().unwrap().link = None;
         d.frames(2);
