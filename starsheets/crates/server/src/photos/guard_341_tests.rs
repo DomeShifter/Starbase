@@ -139,12 +139,13 @@ async fn photos_only_mode_keeps_a_named_share_and_its_cover_on_the_shared_page()
 
 const LOOKS: &str = "/api/photos/lookalikes";
 
-/// Mutant: the kept library answer not thrown away when who-may-see-what changes (the
-/// visibility count check `*g == crate::listcache::vis_start()` removed in `vis_cache::get`; card
-/// 345 S4 moved Look-alikes' allowed set onto that per-account memory). ada holds a server folder
-/// with a copy of ben's b.jpg and asks FIRST, so an answer holding it is kept; the folder is taken
-/// back, and she must lose the picture; given again, the next answer holds it again. (Until card
-/// 548 the server's owner had ben's own pictures, and a share by name took them out.)
+/// ada holds a server folder with a copy of ben's b.jpg and asks FIRST, so an answer holding it is
+/// kept; the folder is taken back, and she must lose the picture; given again, the next answer holds
+/// it again. (Until card 548 the server's owner had ben's own pictures, and a share by name took
+/// them out.) The access view itself leaves a folder out that was taken back, so this no longer
+/// catches the visibility count check removed from `vis_cache::get`; these do:
+/// `lookalike_allowed_tests::a_library_folder_switched_off_empties_the_very_next_page` and
+/// `vis_cache_tests::a_picture_moved_out_of_the_library_or_binned_leaves_people_on_the_next_request`.
 #[tokio::test]
 async fn the_kept_allowed_set_follows_a_folder_given_and_taken_back() {
     let (app, th) = two("g341-allowed-set").await;
