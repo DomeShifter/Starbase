@@ -290,14 +290,19 @@ pub(crate) fn copy_run(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
     }
     if m.is_dir() {
         fs::create_dir(dst)?;
-        for e in fs::read_dir(src)? {
-            let e = e?;
-            copy_run(&e.path(), &dst.join(e.file_name()), run)?;
-        }
-        Ok(())
+        copy_into(src, dst, run)
     } else {
         copy_file(src, dst, run)
     }
+}
+
+/// What is in the folder `src`, into the folder `dst`.
+pub(crate) fn copy_into(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
+    for e in fs::read_dir(src)? {
+        let e = e?;
+        copy_run(&e.path(), &dst.join(e.file_name()), run)?;
+    }
+    Ok(())
 }
 
 /// A folder small enough to copy at once on one disk (a bounded look: at most
@@ -576,7 +581,7 @@ fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
 }
 
 pub(super) fn inside(p: &str, top: &str) -> bool {
-    !top.is_empty() && (p == top || p.starts_with(&format!("{top}/")))
+    !top.is_empty() && p.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 impl Store {
@@ -689,6 +694,7 @@ impl Store {
                 } else {
                     fs::symlink_metadata(&dst).is_ok_and(|m| m.is_file() && m.len() == 0 && Some(m.ino()) == rec["claim"].as_u64())
                 };
+                let mut left = None;
                 if !ours {
                     let no_name = |_| io::Error::other("no free name");
                     let name = if rec["dir"].as_bool() == Some(true) {
@@ -698,17 +704,42 @@ impl Store {
                         let n = self.reserve_name(&folder, &stem, &ext, None).map_err(no_name)?;
                         rec["claim"] = json!(fs::symlink_metadata(self.full(&join(&folder, &n)))?.ino());
                         rec["claimed"] = json!(join(&folder, &n));
+                        // Card 535: a new place, claimed just now: none of an earlier file's ids.
+                        let mut index = self.load_index();
+                        left = self.forget_left(&mut index, &join(&folder, &n))?.map(|before| (before, index));
                         n
                     };
                     rec["target"] = json!(join(&folder, &name));
                 }
                 rec["state"] = json!("finishing");
-                self.save_transfer(id, &rec)?;
+                if let Err(e) = self.save_transfer(id, &rec) {
+                    if let Some((before, mut index)) = left {
+                        self.give_back(before, &mut index, s(&rec, "target"))?;
+                    }
+                    return Err(e);
+                }
                 Ok(Step::More)
             }
             "finishing" => {
-                let dst = self.full(s(&rec, "target"));
-                fs::rename(&stage, &dst)?;
+                let target = s(&rec, "target").to_string();
+                let dst = self.full(&target);
+                let mut index = self.load_index();
+                // Card 535: a folder has none of the access of an earlier one at that place.
+                let left = match (rec["dir"].as_bool(), probe(self.lstat(&target))) {
+                    (Some(true), Probe::Absent) => self.forget_left(&mut index, &target)?,
+                    (Some(true), Probe::Unknown(e)) => return Err(e),
+                    _ => None,
+                };
+                #[cfg(test)]
+                super::tests::meanwhile();
+                if let Err(e) = fs::rename(&stage, &dst) {
+                    if let Some(before) = left
+                        && !free_place::went(self.lstat(s(&rec, "stage")), self.lstat(&target))
+                    {
+                        self.give_back(before, &mut index, &target)?;
+                    }
+                    return Err(e);
+                }
                 let staged_side = sidecar_of(&stage);
                 if fs::symlink_metadata(&staged_side).is_ok_and(|m| m.is_file()) {
                     let to = sidecar_of(&dst);
