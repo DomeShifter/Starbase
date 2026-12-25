@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use egui::Context;
 use gridcraft_engine::DocState;
+use gridcraft_engine::calc::eval::{Area, precedents};
 use gridcraft_engine::calc::{Calc, Key};
 use gridcraft_engine::core::{CellError, CellRef, Value};
 use gridcraft_engine::formula::{Expr, FormulaLocale};
@@ -75,6 +76,11 @@ impl CalcPreview {
         *self = CalcPreview::default();
     }
 
+    #[cfg(test)]
+    pub fn last_asked(&self) -> Option<&str> {
+        self.done.as_ref().map(|x| x.asked.text.as_str())
+    }
+
     /// The answers for `asked`; `None` while a slow one waits for a pause in the typing.
     pub fn answers(&mut self, ctx: &Context, d: &DocState, asked: Asked) -> Option<Answers> {
         if let Some(x) = self.done.as_ref().filter(|x| x.asked == asked && x.mark.matches(d)) {
@@ -111,33 +117,31 @@ fn body(text: &str) -> &str {
     text.strip_prefix('=').unwrap_or(text)
 }
 
-/// The number format the cell's answer will show in: the cell's own, or for a plain cell the one
-/// the engine gives a date or a time when the formula is entered (engine `input_to_cell`).
-fn format_code(d: &DocState, asked: &Asked, formula: &str) -> Option<String> {
+/// The cell's own number format.
+fn format_code(d: &DocState, asked: &Asked) -> Option<String> {
     let sh = d.wb.sheet(asked.sheet)?;
-    let code = d.wb.styles.get(sh.style_id(asked.cell)).num_fmt.as_str().to_string();
-    if code != "General" {
-        return Some(code);
-    }
-    let f = formula.trim_start().to_ascii_uppercase();
+    Some(d.wb.styles.get(sh.style_id(asked.cell)).num_fmt.as_str().to_string())
+}
+
+/// The number format a plain cell gets when `expr` is entered in it: the engine gives a date or a
+/// time its own (engine `input_to_cell`). By the English names, whatever language it is typed in.
+fn format_on_entry(expr: &Expr) -> &'static str {
+    let f = gridcraft_engine::formula::print(expr).to_ascii_uppercase();
     let begins = |names: &[&str]| names.iter().any(|n| f.strip_prefix(n).is_some_and(|r| r.starts_with('(')));
-    Some(
-        if begins(&["TODAY", "DATE", "EDATE", "EOMONTH", "WORKDAY"]) {
-            "m/d/yyyy"
-        } else if begins(&["NOW"]) {
-            "m/d/yyyy h:mm"
-        } else if begins(&["TIME"]) {
-            "h:mm AM/PM"
-        } else {
-            "General"
-        }
-        .to_string(),
-    )
+    if begins(&["TODAY", "DATE", "EDATE", "EOMONTH", "WORKDAY"]) {
+        "m/d/yyyy"
+    } else if begins(&["NOW"]) {
+        "m/d/yyyy h:mm"
+    } else if begins(&["TIME"]) {
+        "h:mm AM/PM"
+    } else {
+        "General"
+    }
 }
 
 fn whole(d: &DocState, asked: &Asked) -> Found {
     let Some(formula) = complete(body(&asked.text)) else { return Found::Nothing };
-    match format_code(d, asked, &formula) {
+    match format_code(d, asked) {
         // A text cell keeps the formula as the text it is.
         Some(code) if code != "@" => work_out(d, asked, &formula, &code, true),
         _ => Found::Nothing,
@@ -171,12 +175,40 @@ fn work_out(d: &DocState, asked: &Asked, formula: &str, code: &str, whole: bool)
     if calls(&expr, |n, given| parts_wanted(n).is_some_and(|(_, most)| given > most)) {
         return Found::Answer("too many parts".into());
     }
-    let v = enter(d, asked, &expr, &reads, whole);
+    let v = answer(d, asked, &expr, &reads, whole);
     // Another file's cells are only there once they have been fetched, after Enter.
     if v == Value::Error(CellError::Ref) && calls(&expr, |n, _| n == "IMPORTRANGE") {
         return Found::Answer("not loaded yet".into());
     }
+    let code = if whole && code == "General" { format_on_entry(&expr) } else { code };
     in_words(&v, code, d).map_or(Found::Nothing, Found::Answer)
+}
+
+/// An answer of more cells than this is shown without looking whether there is room for it.
+const ROOM_FOR: usize = 2_000;
+
+/// What `expr` gives in the cell. Laying a long answer out in a copy of the workbook takes several
+/// times as long as working it out, so that is only done where it can make a difference: when the
+/// formula may read its own cell (`enter`), and to see whether a shorter answer has room.
+fn answer(d: &DocState, asked: &Asked, expr: &Expr, reads: &Reads, whole: bool) -> Value {
+    // The cells its old answer fills go away on Enter.
+    let fills = d.wb.sheet(asked.sheet).is_some_and(|sh| sh.spill_ranges.contains_key(&asked.cell));
+    if reads.itself || reads.unknown || fills {
+        return enter(d, asked, expr, reads, whole);
+    }
+    let v = gridcraft_engine::calc::evaluate_expr(&d.wb, asked.sheet, asked.cell, expr);
+    if let Value::Array(a) = &v
+        && whole
+        && a.data.len() <= ROOM_FOR
+    {
+        // As many cells, without working out the formula again.
+        let as_many = Expr::Array(vec![vec![Expr::Number(0.0); a.cols]; a.rows]);
+        let no_room = Value::Error(CellError::Spill);
+        if enter(d, asked, &as_many, reads, true) == no_room {
+            return no_room;
+        }
+    }
+    v
 }
 
 /// What the cell shows once `expr` is entered in it: the engine itself enters it, in a copy of the
@@ -216,18 +248,23 @@ struct Reads {
     formulas: Vec<Key>,
     /// It comes back to the cell being typed in.
     itself: bool,
+    /// What it reads only shows when it is worked out: INDIRECT, OFFSET, a name, a table.
+    unknown: bool,
     /// A new random number each time is among it.
     random: bool,
 }
 
 /// So many cells are looked at, nearest first: in a larger web a loop through other cells or a
-/// random number far away isn't noticed. The cell's own direct use always is (`enter`).
+/// random number far away isn't noticed. The cell's own direct use always is.
 const LOOK_AT: usize = 20_000;
 
 impl Reads {
     fn of(d: &DocState, asked: &Asked, expr: &Expr) -> Reads {
         let (wb, own) = (&d.wb, (asked.sheet, asked.cell));
-        let mut out = Reads::default();
+        let at_own = |a: &Area| a.sheet == own.0 && a.range.contains(own.1);
+        // The formula's own ranges, all of them: the look at the cells below may stop halfway.
+        let (areas, unknown) = precedents(wb, asked.sheet, expr);
+        let mut out = Reads { itself: areas.iter().any(at_own), unknown, ..Default::default() };
         let (mut cells, mut names) = (HashSet::new(), HashSet::new());
         let mut looked = 0;
         let mut queue = std::collections::VecDeque::from([(asked.sheet, Arc::new(expr.clone()))]);
@@ -242,8 +279,8 @@ impl Reads {
                     queue.push_back((sheet, Arc::new(meant)));
                 }
             });
-            for area in gridcraft_engine::calc::eval::precedents(wb, sheet, &e).0 {
-                out.itself |= area.sheet == own.0 && area.range.contains(own.1);
+            for area in precedents(wb, sheet, &e).0 {
+                out.itself |= at_own(&area);
                 let Some(sh) = wb.sheet(area.sheet) else { continue };
                 for (c, cell) in sh.cells.iter_range(area.range) {
                     looked += 1;

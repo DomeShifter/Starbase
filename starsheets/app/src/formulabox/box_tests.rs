@@ -133,6 +133,7 @@ fn line_two_says_what_the_part_means_until_there_is_an_answer() {
     assert_eq!(line2(&h), "Answer so far: 148");
     type_on(&mut h, ", ");
     assert_eq!((said(&h)["part"].clone(), line2(&h)), (json!("number2"), "More numbers or ranges. Optional.".into()));
+    assert_eq!(h.state().1.calc.last_asked(), Some("=SUM(A1:A3"), "a hidden answer is not worked out");
     type_on(&mut h, "A1)");
     assert_eq!((said(&h)["function"].clone(), line2(&h)), (Json::Null, "Answer so far: 188".into()));
     type_on(&mut h, "+VLOOKUP(A1");

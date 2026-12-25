@@ -202,6 +202,51 @@ fn an_answer_without_room_says_so() {
     assert_eq!(entered(&mut s, "D5", "=A1:A3*2"), Value::Error(CellError::Spill));
     let of = part(s.active().unwrap(), &asked("=SUM(A1:A3*2)"), 5, 12);
     assert_eq!(of.as_deref(), Some("80 and 2 more cells"), "a part needs no room");
+    let of = part(s.active().unwrap(), &asked("=SUM(INDIRECT(\"A1:A3\")*2)"), 5, 24);
+    assert_eq!(of.as_deref(), Some("80 and 2 more cells"), "nor one that is entered in the copy");
+}
+
+/// Laying out a long answer costs more than working it out: it is shown as it is.
+#[test]
+fn a_long_answer_is_not_laid_out() {
+    let mut s = sheet();
+    s.execute("cell.set", json!({"cell": "D6", "input": "x"})).unwrap();
+    assert_eq!(said(&s, "=SEQUENCE(2000"), answer("not enough free cells"));
+    assert_eq!(said(&s, "=SEQUENCE(2001"), answer("1 and 2000 more cells"));
+}
+
+/// The look at the cells stops after `LOOK_AT` of them; the formula's own ranges all count.
+#[test]
+fn its_own_cell_is_noticed_after_a_very_long_range() {
+    let mut s = sheet();
+    let sh = Arc::make_mut(&mut s.active_mut().unwrap().wb).sheet_mut(0).unwrap();
+    for row in 0..=LOOK_AT as u32 {
+        sh.cells.set(CellRef::new(row, 7), Cell::value(Value::Number(1.0)));
+    }
+    sh.cells.set(CellRef::parse("A4").unwrap(), Cell::value(Value::Number(148.0)));
+    assert_eq!(in_a4(&s, "=SUM(H:H, A1:A3"), answer("20149"));
+    assert_eq!(in_a4(&s, "=SUM(H:H, A1:A4"), answer(OWN));
+}
+
+/// A formula typed over one that fills several cells: those cells go away on Enter.
+#[test]
+fn the_cells_of_the_old_answer_do_not_count() {
+    let mut s = sheet();
+    s.execute("cell.set", json!({"cell": "D5", "input": "=A1:A3*2"})).unwrap();
+    let before = said(&s, "=SUM(D6:D7");
+    s.execute("cell.set", json!({"cell": "D5", "input": "=SUM(D6:D7)"})).unwrap();
+    let Value::Number(n) = s.active().unwrap().wb.sheet(0).unwrap().value(CellRef::parse("D5").unwrap()) else { panic!() };
+    assert_eq!(before, answer(&n.to_string()), "as after Enter");
+}
+
+#[test]
+fn a_date_in_another_formula_language_is_a_date_too() {
+    let s = sheet();
+    let of = |text: &str, locale| whole(s.active().unwrap(), &Asked { locale, ..asked(text) });
+    let today = of("=TODAY()", FormulaLocale::En);
+    assert!(matches!(&today, Found::Answer(a) if a.matches('/').count() == 2), "{today:?}");
+    assert_eq!(of("=HOY()", FormulaLocale::Es), today);
+    assert_eq!(of("=DATE(2026;1;3", FormulaLocale::Es), answer("1/3/2026"));
 }
 
 #[test]

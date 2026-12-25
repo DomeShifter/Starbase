@@ -134,7 +134,9 @@ impl FormulaBox {
         let place = scan::place(&before, ed.locale.list_separator());
         let call = place.call.as_ref().and_then(|c| Called::find(&c.name, c.arg, ed.locale));
 
-        let answers = match app.session.active().filter(|d| d.uid == ed.doc && !crate::smartfill::answer_off()) {
+        // Straight after a bracket or a comma the new part is explained: no answer is worked out.
+        let hidden = place.fresh && call.is_some() && from == to;
+        let answers = match app.session.active().filter(|d| d.uid == ed.doc && !hidden && !crate::smartfill::answer_off()) {
             Some(d) => {
                 let sheet = ed.sheet_in(&d.wb)?;
                 let selected = (to > from && from >= 1).then_some((from, to));
