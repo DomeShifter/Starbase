@@ -895,3 +895,28 @@ fn b3_a_move_cut_off_mid_copy_is_not_started_again() {
     assert!(dir.join("A/Big/sub/f39.txt").exists() && !dir.join("B/Big").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Card 535: a Copy as a job, when the folder that was at its place is there again just before the last
+/// step: it keeps its ids, and the copy is refused.
+#[test]
+fn a_folder_that_is_back_before_the_last_step_keeps_its_ids() {
+    let (dir, store) = fixture(20);
+    fs::create_dir_all(dir.join("B/Big")).unwrap();
+    fs::write(dir.join("B/Big/x.csv"), b"x").unwrap();
+    let (file, folder) = (id_of(&store, "B/Big/x.csv"), folder_id(&store, "B/Big"));
+    assert!(!file.is_empty() && !folder.is_empty(), "control");
+    let (away, there) = (dir.with_extension("big"), dir.join("B/Big"));
+    fs::rename(&there, &away).unwrap();
+    set(&store, Knobs { hold: true, ..Default::default() });
+    let (_, id) = begin(&store, "folders/copy?path=A/Big&to=B");
+    wait_gone(&id);
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(matches!(store.transfer_step(&id), Ok(Step::More)));
+    assert_eq!(store.load_transfers()[&id]["target"], "B/Big", "control: to that place");
+    super::super::tests::next_meanwhile(move || fs::rename(&away, &there).unwrap());
+    assert!(store.transfer_step(&id).is_err(), "refused");
+    assert!(dir.join("B/Big/x.csv").exists() && !dir.join("B/Big/Plan.xlsx").exists(), "control: the first folder, whole");
+    assert_eq!(store.load_index().get(&file).map(String::as_str), Some("B/Big/x.csv"));
+    assert_eq!(store.load_folders().get(&folder).map(String::as_str), Some("B/Big"));
+    let _ = fs::remove_dir_all(&dir);
+}

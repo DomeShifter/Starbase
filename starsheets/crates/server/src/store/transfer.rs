@@ -708,6 +708,8 @@ impl Store {
                     (Some(true), Probe::Unknown(e)) => return Err(e),
                     _ => None,
                 };
+                #[cfg(test)]
+                super::tests::meanwhile();
                 if let Err(e) = fs::rename(&stage, &dst) {
                     return Err(match left {
                         Some(before) => self.take_back(before, &mut index, e, Ok(())),

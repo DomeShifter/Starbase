@@ -1023,6 +1023,8 @@ thread_local! {
     pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Folders the disk refuses to make in this test thread (New folder).
     pub(super) static MAKE_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What happens outside Starbase between the look at a free place and the putting there.
+    static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
     /// hiccup can serve a folder as empty while its files still stat fine).
     pub(super) static READ_DIR_EMPTY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1068,6 +1070,16 @@ fn unreadable_folder_during_a_sync_keeps_ids_beneath_it() {
 }
 
 /// Work/a.xlsx, Work/Deep/b.xlsx, Other/c.xlsx with ids (and folder ids) from one full walk.
+pub(super) fn meanwhile() {
+    if let Some(act) = MEANWHILE.with(|m| m.borrow_mut().take()) {
+        act();
+    }
+}
+
+pub(super) fn next_meanwhile(act: impl FnOnce() + 'static) {
+    MEANWHILE.with(|m| *m.borrow_mut() = Some(Box::new(act)));
+}
+
 fn walkfail_store() -> (PathBuf, Store, Index, Index) {
     let dir = crate::testapp::temp_folder("starsheets-walkfail");
     fs::create_dir_all(dir.join("Work/Deep")).unwrap();
@@ -1991,4 +2003,104 @@ fn ids_that_cannot_be_read_are_not_taken_for_none() {
     assert_eq!((store.load_index(), store.load_folders()), (files, folders), "every id is as it was");
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(dir.with_extension("deep"));
+}
+
+/// Every way a folder comes to Work/Deep at once: (name, request), with what they start from made.
+fn ways_to_deep(dir: &Path) -> [(&'static str, &'static str); 4] {
+    for from in ["Src/Deep", "Work/Mine"] {
+        fs::create_dir_all(dir.join(from)).unwrap();
+        fs::write(dir.join(from).join("own.txt"), b"own").unwrap();
+    }
+    [
+        ("new", "folders?path=Work&name=Deep"),
+        ("move", "folders/move?path=Src/Deep&to=Work"),
+        ("rename", "folders/rename?path=Work/Mine&name=Deep"),
+        ("copy", "folders/copy?path=Src/Deep&to=Work"),
+    ]
+}
+
+/// Card 535: the folder (or its storage) is there again just before another is put at its place. Nothing
+/// was put there, so it keeps its ids, and everything else is as it was.
+#[test]
+fn a_folder_that_is_back_in_time_keeps_its_ids() {
+    for way in 0..4 {
+        let (dir, store, files, folders) = walkfail_store();
+        let (how, url) = ways_to_deep(&dir)[way];
+        let (away, there) = (dir.with_extension("deep"), dir.join("Work/Deep"));
+        fs::rename(&there, &away).unwrap();
+        next_meanwhile(move || fs::rename(&away, &there).unwrap());
+        let (code, v) = call(&store, "POST", url);
+        assert!(MEANWHILE.with(|m| m.borrow().is_none()), "{how}: control: it came back in between");
+        assert!(code >= 400, "{how}: refused: {code} {v}");
+        assert!(dir.join("Work/Deep/b.xlsx").exists() && !dir.join("Work/Deep/own.txt").exists(), "{how}: control: the first folder, whole");
+        let (f, d) = (store.load_index(), store.load_folders());
+        assert_eq!(id_at(&d, "Work/Deep"), id_at(&folders, "Work/Deep"), "{how}: the folder's id");
+        assert_eq!(id_at(&f, "Work/Deep/b.xlsx"), id_at(&files, "Work/Deep/b.xlsx"), "{how}: the file's id");
+        for from in ["Src/Deep", "Work/Mine"] {
+            assert!(dir.join(from).join("own.txt").exists(), "{how}: {from} is where it was");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Card 535: half a copy is there: the earlier folder's ids stay away from it.
+#[test]
+fn half_a_copy_has_no_ids_of_an_earlier_folder() {
+    let (dir, store, files, folders) = walkfail_store();
+    let (_, url) = ways_to_deep(&dir)[3];
+    fs::remove_dir_all(dir.join("Work/Deep")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(dir.join("Src/Deep/s")).unwrap(); // can't be copied
+    let (code, v) = call(&store, "POST", url);
+    assert!(code >= 400, "{code} {v}");
+    let (f, d) = (store.load_index(), store.load_folders());
+    for id in [id_at(&folders, "Work/Deep").unwrap(), id_at(&files, "Work/Deep/b.xlsx").unwrap()] {
+        assert!(!f.contains_key(&id) && !d.contains_key(&id), "{id} was given up");
+    }
+    assert!(dir.join("Work/Deep").is_dir(), "control: the copy had begun");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn log_of(store: &Store) -> String {
+    fs::read_to_string(store.meta().join("log.txt")).unwrap_or_default()
+}
+
+/// Card 535: the ids given up are in the server log, with what they belonged to.
+#[test]
+fn ids_given_up_are_in_the_log() {
+    let (dir, store, files, folders) = walkfail_store();
+    let (_, url) = ways_to_deep(&dir)[0];
+    assert_eq!(call(&store, "POST", "folders?path=Work&name=Fresh").0, 201);
+    assert!(!log_of(&store).contains("Work/Fresh"), "control: nothing was given up there");
+    fs::remove_dir_all(dir.join("Work/Deep")).unwrap();
+    assert_eq!(call(&store, "POST", url).0, 201);
+    let log = log_of(&store);
+    let line = log.lines().find(|l| l.contains("Work/Deep")).unwrap_or_default();
+    let (folder, file) = (id_at(&folders, "Work/Deep").unwrap(), id_at(&files, "Work/Deep/b.xlsx").unwrap());
+    assert!(line.contains(&format!("\"{folder}\":\"Work/Deep\"")) && line.contains(&format!("\"{file}\":\"Work/Deep/b.xlsx\"")), "{log}");
+    assert!(!line.contains("Work/a.xlsx"), "only those: {line}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 535: the folder can't be put there and the ids can't be written back either: the person is told
+/// both, and the log says which ids.
+#[test]
+fn ids_that_could_not_be_given_back_are_told() {
+    for way in 0..4 {
+        let (dir, store, _, folders) = walkfail_store();
+        let (how, url) = ways_to_deep(&dir)[way];
+        let (away, there) = (dir.with_extension("deep"), dir.join("Work/Deep"));
+        fs::rename(&there, &away).unwrap();
+        let record = store.folders_path();
+        next_meanwhile(move || {
+            fs::rename(&away, &there).unwrap();
+            fs::remove_file(&record).unwrap();
+            fs::create_dir_all(record.join("in the way")).unwrap();
+        });
+        let (code, v) = call(&store, "POST", url);
+        let told = v.to_string();
+        assert!(code >= 400 && told.contains("couldn't be put there") && told.contains("who it is shared with"), "{how}: {code} {told}");
+        let log = log_of(&store);
+        assert!(log.contains(&id_at(&folders, "Work/Deep").unwrap()) && log.contains("not given back"), "{how}: {log}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

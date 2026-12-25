@@ -40,6 +40,8 @@ impl Store {
             Probe::Unknown(e) => return Err(e.into()),
         }
         let left = self.forget_left(index, path)?;
+        #[cfg(test)]
+        tests::meanwhile();
         put(index).inspect_err(|bad| {
             // Half a folder may be there: then the ids stay away from it.
             if let (Some(before), Probe::Absent) = (left, probe(self.lstat(path))) {

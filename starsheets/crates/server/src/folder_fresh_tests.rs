@@ -249,3 +249,27 @@ async fn an_unreadable_id_record_makes_no_folder() {
     assert!(!w.disk("ann/Box/Old").exists(), "nothing was made");
     assert_eq!(w.id_at("ann/Box/Old"), [old], "and nothing forgotten");
 }
+
+/// A storage is away for a moment, New folder is used in its empty place, no list in between; then it is
+/// back. The new folder may have been filled and shared meanwhile, so the ids stay given up: nobody
+/// reaches anything by the earlier sharing, and the log says which ids they were.
+#[tokio::test]
+async fn back_after_a_new_folder_took_its_place_is_not_shared_and_is_logged() {
+    let w = World::new().await;
+    w.new_folder("ann", "Nas").await;
+    w.new_folder("ann/Nas", "Old").await;
+    let x = w.upload("ann/Nas/Old", "x.csv").await;
+    w.share_folder("ann/Nas/Old").await;
+    let old = w.id_at("ann/Nas/Old").pop().unwrap();
+    let away = w.app.store.root.with_extension("away");
+    std::fs::rename(w.disk("ann/Nas"), &away).unwrap();
+    std::fs::create_dir(w.disk("ann/Nas")).unwrap();
+    w.new_folder("ann/Nas", "Old").await;
+    std::fs::remove_dir_all(w.disk("ann/Nas")).unwrap();
+    std::fs::rename(&away, w.disk("ann/Nas")).unwrap();
+    assert_eq!(w.bob_sees().await, Vec::<String>::new());
+    assert!(!w.id_at("ann/Nas/Old").contains(&old));
+    let log = std::fs::read_to_string(w.app.store.meta().join("log.txt")).unwrap_or_default();
+    let line = log.lines().find(|l| l.contains("ann/Nas/Old")).unwrap_or_default();
+    assert!(line.contains(&old) && line.contains(&x), "{log}");
+}
