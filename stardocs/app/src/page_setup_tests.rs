@@ -274,6 +274,34 @@ fn enter_saves_what_was_just_typed_and_never_a_wrong_number() {
     assert!(body_text(&mut h).contains('!'), "the page has the keyboard again");
 }
 
+/// Landscape on a page that lies on its side already is no choice, so it can't turn the others either.
+#[test]
+fn choosing_what_is_there_touches_no_other_pages() {
+    let mut h = report();
+    select(&mut h, (2, 0), (2, 0));
+    open(&mut h);
+    pick(&mut h, "to", "Pages");
+    click_target(&mut h, "page:landscape");
+    pick(&mut h, "to", "Whole");
+    let s = shown(&mut h);
+    assert_eq!((&s["save"], &s["wide"]), (&json!(false), &Value::Null), "{s}");
+}
+
+#[test]
+fn a_wrong_number_beside_a_good_change_keeps_save_grey() {
+    let mut h = lines("Text");
+    let before = sections(&h);
+    open(&mut h);
+    pick(&mut h, "margins", "Custom");
+    write(&mut h, "Top", "x");
+    click_target(&mut h, "page:landscape");
+    let s = shown(&mut h);
+    assert_eq!((&s["wide"], &s["save"], &s["note"]), (&json!(true), &json!(false), &json!("Type a size between 0 and 55.8 cm.")));
+    click_target(&mut h, "page:save");
+    assert!(shown(&mut h).is_object());
+    assert_eq!(sections(&h), before);
+}
+
 /// The last letter and Enter can arrive in one frame.
 #[test]
 fn a_number_and_enter_in_one_frame() {
@@ -356,6 +384,23 @@ fn a_document_that_changed_underneath_asks_for_another_look() {
     click_target(&mut h, "page:save");
     assert!(shown(&mut h).is_null());
     assert_eq!(sections(&h)[0].margin_left, 36.0);
+}
+
+/// The change arrives in the very frame of the last digit and Enter: nobody has seen it yet.
+#[test]
+fn a_change_underneath_in_the_frame_of_enter_waits_too() {
+    let mut h = report();
+    open(&mut h);
+    pick(&mut h, "margins", "Custom");
+    click_target(&mut h, "page:Top");
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    h.state_mut().app.session.run("layout.applyPage", &json!({"target": {"section": 0}, "patch": {"paper": [300, 500]}})).unwrap();
+    let before = sections(&h);
+    let key = |pressed| egui::Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([egui::Event::Text("4".into()), key(true), key(false)]);
+    steps(&mut h, 3);
+    assert!(shown(&mut h).is_object());
+    assert_eq!(sections(&h), before);
 }
 
 #[test]
@@ -492,9 +537,10 @@ fn an_answer_that_arrives_late_waits_for_the_window() {
     let mut h = window(1400.0);
     open(&mut h);
     pick(&mut h, "margins", "Custom");
-    write(&mut h, "Left", "1.5");
+    click_target(&mut h, "page:Left");
     h.state_mut().shell.region.want("en-GB");
     steps(&mut h, 3);
+    write(&mut h, "Left", "1.5");
     click_target(&mut h, "page:save");
     assert_eq!(sections(&h)[0].margin_left, 108.0);
     steps(&mut h, 2);

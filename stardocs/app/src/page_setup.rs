@@ -207,8 +207,7 @@ impl PageSetup {
         if out.dismiss {
             acts.push(Act::Cancel);
         }
-        // What was typed is read before Save looks at it.
-        acts.sort_by_key(|a| matches!(a, Act::Cancel | Act::Save));
+        // In the order they were drawn: what was typed is read before Save looks at it.
         let mut close = false;
         for act in acts {
             match act {
