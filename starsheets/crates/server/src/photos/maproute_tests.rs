@@ -149,7 +149,11 @@ fn small() -> Vec<u8> {
             "places",
             4096,
             &[
-                (1, &[("kind", "locality"), ("name", "Αθήνα"), ("name:en", "Athens"), ("population_rank", "12"), ("min_zoom", "3")], &[&[[100, 200]]]),
+                (
+                    1,
+                    &[("kind", "locality"), ("name", "Αθήνα"), ("name:en", "Athens"), ("population_rank", "12"), ("min_zoom", "3")],
+                    &[&[[100, 200]]],
+                ),
                 (1, &[("kind", "locality"), ("name", "Next door")], &[&[[4096, 200]]]),
                 (1, &[("kind", "country"), ("name", " Two\nlines\u{7} ")], &[&[[0, 4095]]]),
             ],
@@ -428,7 +432,19 @@ async fn the_map_is_for_signed_in_people_and_says_what_it_is() {
     assert_eq!(g.json["names"][0]["name"], "Athens", "{}", g.json);
     let sea = get(&app, &at("1/1/0.names"), ann, &[]).await;
     assert_eq!((sea.status, sea.json["names"].as_array().map(Vec::len)), (200, Some(0)));
-    for bad in ["1/2/0.png", "18/0/0.png", "1/0/0", "1/0/0.jpg", "1/0/0.png?px=5000", "1/0/0.png?px=x", "2/0/0.names", "1/-1/0.png", "1/+1/0.png", "1/%2e%2e/0.png", "9999999999/0/0.png"] {
+    for bad in [
+        "1/2/0.png",
+        "18/0/0.png",
+        "1/0/0",
+        "1/0/0.jpg",
+        "1/0/0.png?px=5000",
+        "1/0/0.png?px=x",
+        "2/0/0.names",
+        "1/-1/0.png",
+        "1/+1/0.png",
+        "1/%2e%2e/0.png",
+        "9999999999/0/0.png",
+    ] {
         assert_eq!(get(&app, &at(bad), ann, &[]).await.status, 400, "{bad}");
     }
     assert_eq!(get(&app, "/api/photos/map/00000000-1/1/0/0.png", ann, &[]).await.status, 409, "another version");
@@ -478,7 +494,8 @@ async fn a_damaged_piece_costs_only_itself() {
 #[test]
 fn nothing_writes_down_which_piece_was_asked_for() {
     let said = |src: &str| src.split("eprintln!(").skip(1).map(|s| s.split(");").next().unwrap().to_string()).collect::<Vec<_>>();
-    let all = [include_str!("maproute.rs"), include_str!("mapfile.rs"), include_str!("mapdraw.rs"), include_str!("mappiece.rs"), include_str!("tiles.rs")];
+    let all =
+        [include_str!("maproute.rs"), include_str!("mapfile.rs"), include_str!("mapdraw.rs"), include_str!("mappiece.rs"), include_str!("tiles.rs")];
     let lines: Vec<String> = all.iter().flat_map(|s| said(s)).collect();
     assert!(lines.len() >= 4, "the reader is blind: {lines:?}");
     for l in lines {

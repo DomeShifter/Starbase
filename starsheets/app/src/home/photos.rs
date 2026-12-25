@@ -27,11 +27,11 @@ mod dispatch;
 mod dupcard;
 mod dups;
 mod empty;
+#[cfg(test)]
+mod fetch_tests;
 mod finemap;
 #[cfg(test)]
 mod finemap_tests;
-#[cfg(test)]
-mod fetch_tests;
 mod grid_keys;
 mod hashtile;
 #[cfg(test)]

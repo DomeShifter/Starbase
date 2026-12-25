@@ -796,7 +796,16 @@ impl PhotoMode {
         }
     }
 
-    fn draw_stacks(&mut self, ui: &Ui, ctx: &egui::Context, store: &Backend, view: Rect, strip_h: f32, resp: &egui::Response, stacks: &[([f32; 2], Vec<usize>)]) {
+    fn draw_stacks(
+        &mut self,
+        ui: &Ui,
+        ctx: &egui::Context,
+        store: &Backend,
+        view: Rect,
+        strip_h: f32,
+        resp: &egui::Response,
+        stacks: &[([f32; 2], Vec<usize>)],
+    ) {
         let w = self.map.world_px();
         let painter = ui.painter_at(Rect::from_min_max(view.min, pos2(view.max.x, view.max.y - strip_h)));
         self.map.drawn.clear();

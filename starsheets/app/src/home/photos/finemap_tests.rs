@@ -63,7 +63,11 @@ impl Rig {
     fn with_map(v: &str, gps: (f64, f64)) -> Rig {
         let mut r = Rig::new();
         r.frame();
-        r.answer("api/photos/places", 200, &json!({"photos": [{"id": "p1", "name": "a.jpg", "state": "ready", "width": 3, "height": 2, "gps": {"lat": gps.0, "lon": gps.1}}]}));
+        r.answer(
+            "api/photos/places",
+            200,
+            &json!({"photos": [{"id": "p1", "name": "a.jpg", "state": "ready", "width": 3, "height": 2, "gps": {"lat": gps.0, "lon": gps.1}}]}),
+        );
         r.answer("api/photos/map", 200, &state(v));
         r.frame();
         r
@@ -104,8 +108,7 @@ impl Rig {
 
     /// Answers every open request whose address starts so, as the network would: outside a frame.
     fn answer_raw(&self, start: &str, status: u16, body: &[u8]) -> usize {
-        let done: Vec<Done> =
-            self.held.calls.borrow_mut().iter_mut().filter(|c| c.0.starts_with(start)).filter_map(|c| c.1.take()).collect();
+        let done: Vec<Done> = self.held.calls.borrow_mut().iter_mut().filter(|c| c.0.starts_with(start)).filter_map(|c| c.1.take()).collect();
         let n = done.len();
         done.into_iter().for_each(|d| d(Ok((status, body.to_vec()))));
         n
@@ -119,7 +122,11 @@ impl Rig {
         let png = picture();
         for _ in 0..3000 {
             for u in self.open(&format!("api/photos/map/{v}/")) {
-                if u.ends_with(".names") { self.answer(&u, 200, names) } else { self.answer_raw(&u, 200, &png) };
+                if u.ends_with(".names") {
+                    self.answer(&u, 200, names)
+                } else {
+                    self.answer_raw(&u, 200, &png)
+                };
             }
             self.frame();
             let seen = self.pm.map.fine.seen;

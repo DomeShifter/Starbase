@@ -323,7 +323,15 @@ impl FineMap {
             let small = |k: &str| v[k].as_u64().unwrap_or(0).min(99) as u8;
             let on = |k: &str, from: u32| Some((f64::from(from) + v[k].as_f64()? / 4096.0) / n);
             let written = ctx.fonts_mut(|f| f.has_glyphs(&FontId::proportional(house::NOTE), &text));
-            Some(Name { at: [on("x", s.1)?, on("y", s.2)?], kind: small("kind"), rank: small("rank"), from: small("from"), written, size: Cell::new(None), text })
+            Some(Name {
+                at: [on("x", s.1)?, on("y", s.2)?],
+                kind: small("kind"),
+                rank: small("rank"),
+                from: small("from"),
+                written,
+                size: Cell::new(None),
+                text,
+            })
         });
         let list: Vec<Name> = list.collect();
         self.names.insert(s, (Rc::new(list), self.frame));
