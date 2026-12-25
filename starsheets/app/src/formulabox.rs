@@ -343,7 +343,7 @@ fn show(ctx: &Context, said: &Said, paper: &Paper, room: &Room, open: bool) -> R
     area.show(ctx, |ui| {
         ui.set_clip_rect(ctx.content_rect());
         ui.allocate_rect(rect, Sense::CLICK);
-        let mut frame = house::card_frame().fill(look.dialog).corner_radius(6);
+        let mut frame = house::card_frame().fill(look.dialog);
         if !theme::photo_dark() {
             frame = frame.stroke(egui::Stroke::new(1.0, line));
         }
