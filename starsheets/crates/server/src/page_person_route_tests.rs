@@ -267,6 +267,51 @@ async fn page_person_a_sheet_reopened_as_ben_does_not_join() {
     assert!(kind(&said) == "message" && said.contains("Can't open the file"), "{said}");
 }
 
+/// Card 580: a page from before notes and comments joined on a cell is told to load again, and
+/// nothing it sends before it does reaches the file, not even in part.
+#[tokio::test]
+async fn note_and_comment_a_page_from_before_them_changes_nothing() {
+    let w = world("s580p").await;
+    let made = w.ask("POST", "/api/files?name=t.csv", &w.ann, None, &[], b"a,b\n1,2\n").await;
+    let id = made.json["id"].as_str().unwrap().to_string();
+    let send = access_sweep_tests::sweep_3b::send_text;
+    let hello = |protocol: u32| json!({"t": "hello", "c": {"file": id, "build": "test", "client": "t1", "protocol": protocol}}).to_string();
+    // As a page makes it, on the workbook it shows.
+    let change = |seq: u64, text: &str| {
+        let mut s = gridcraft_engine::Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.active_mut().unwrap().wb = w.app.rooms.live_workbook(&id).expect("open");
+        s.sync_log = Some(Vec::new());
+        s.execute("review.newComment", json!({"cell": "A1", "text": text, "author": "Ann"})).unwrap();
+        let st = s.sync_log.take().unwrap().remove(0);
+        let fp = starsheets_sync::change_fingerprint(&st.before, &st.after);
+        let locale = starsheets_sync::InputLocale::current();
+        let change = starsheets_sync::Change::Cmd { sheet: st.sheet, sel: st.selection, id: st.id, params: st.params, locale, fp };
+        serde_json::to_string(&starsheets_sync::ToServer::Change { cseq: 1, base: seq, made: Some(seq), change }).unwrap()
+    };
+    let on_a1 = || {
+        let wb = w.app.rooms.live_workbook(&id).expect("open");
+        wb.sheets[0].comments.values().map(|c| c.text.clone()).collect::<Vec<_>>()
+    };
+    // Control: this page's comment arrives.
+    let (_, mut now) = access_sweep_tests::sweep_3b::socket(&w.app, "/api/live", &w.ann, "").await;
+    send(&mut now, hello(starsheets_sync::PROTOCOL).as_bytes()).await;
+    let welcome: serde_json::Value = serde_json::from_str(&next_text(&mut now, Duration::from_secs(10)).await.unwrap().to_string()).unwrap();
+    let seq = welcome["c"]["seq"].as_u64().unwrap_or_else(|| panic!("no welcome: {welcome}"));
+    send(&mut now, change(seq, "first").as_bytes()).await;
+    while on_a1().is_empty() {
+        let heard = next_text(&mut now, Duration::from_secs(10)).await.expect("an answer").to_string();
+        assert!(!heard.contains("rejected"), "{heard}");
+    }
+    let (_, mut old) = access_sweep_tests::sweep_3b::socket(&w.app, "/api/live", &w.ann, "").await;
+    send(&mut old, hello(11).as_bytes()).await;
+    send(&mut old, change(seq, "the old page's").as_bytes()).await;
+    let said = next_text(&mut old, Duration::from_secs(10)).await.expect("an answer").to_string();
+    assert!(said.contains("reload") && !said.contains("welcome"), "{said}");
+    assert_eq!(next_text(&mut old, Duration::from_millis(500)).await, None, "and nothing after it");
+    assert_eq!(on_a1(), ["first"]);
+}
+
 /// "My Bin" is whoever is signed in: Ann's Bin page must not empty, delete from or restore from Ben's.
 #[tokio::test]
 async fn page_person_the_bin_on_anns_page_never_touches_bens() {
