@@ -431,6 +431,25 @@ fn more_is_open_when_the_file_uses_it() {
     assert_eq!(sections(&h)[0].valign, PageVAlign::Top);
 }
 
+/// The first click lands on what the pointer is on: nothing moves after the window is seen.
+#[test]
+fn the_window_stands_still_from_the_first_time_it_is_seen() {
+    for mut h in [report(), lines("Text")] {
+        click(&mut h, "File");
+        h.get(By::new().label("Page setup")).click();
+        let mut at = Vec::new();
+        for _ in 0..12 {
+            steps(&mut h, 1);
+            let all = crate::shell::targets(&h.ctx);
+            if let Some(y) = all.get("page:save").and_then(|r| r[1].as_f64()) {
+                at.push((y, all["page:portrait"][1].as_f64().unwrap()));
+            }
+        }
+        // The first frame only measures the window, unseen.
+        assert!(at.len() > 6 && at[1..].iter().all(|y| *y == at[1]), "{at:?}");
+    }
+}
+
 #[test]
 fn a_low_window_keeps_both_buttons() {
     for width in [1200.0, 1280.0] {

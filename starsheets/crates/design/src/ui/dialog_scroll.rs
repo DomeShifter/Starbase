@@ -12,6 +12,12 @@ pub fn dialog_scroll_handle(dark: bool) -> Color32 {
     rgb(if dark { house::DIALOG_SCROLL_HANDLE_DARK } else { house::DIALOG_SCROLL_HANDLE })
 }
 
+/// The scrolling part of a centred window that has buttons under it: as tall as what is in it, `room`
+/// at most.
+pub fn window_scroll(id: impl egui::AsIdSalt, room: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical().id_salt(id).max_height(room).auto_shrink([false, true])
+}
+
 /// Shows `area` (one vertical scroll area, set up by the caller) with one plain bar: the track is the
 /// dialog's own card colour (no second-coloured strip) and the handle the house dialog handle.
 /// The content inside keeps the dialog's own look (fields, tick boxes).

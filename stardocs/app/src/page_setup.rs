@@ -674,8 +674,7 @@ impl Open {
         ui::shared_style(ui);
         ui.spacing_mut().item_spacing = vec2(space::L, 0.0);
         let room = (ui.ctx().content_rect().height() - REST).max(80.0);
-        let area = egui::ScrollArea::vertical().id_salt("page_setup").max_height(room).auto_shrink([false, true]);
-        let on_switch = ui::dialog_scroll(ui, area, |ui| self.middle(ui, look, units, acts)).inner;
+        let on_switch = ui::dialog_scroll(ui, ui::window_scroll("page_setup", room), |ui| self.middle(ui, look, units, acts)).inner;
         // Shared words (design's blocks_check): a button says what it does, so Save and not Apply.
         let buttons = ui::dialog_footer(ui, look, &["Cancel", "Save"], may && self.shown.ready && !self.stale);
         for (r, (name, act)) in buttons.iter().zip([("cancel", Act::Cancel), ("save", Act::Save)]) {

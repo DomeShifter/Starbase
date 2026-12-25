@@ -91,6 +91,8 @@ pub mod new_dialog;
 mod new_dialog_tests;
 pub mod people_picker;
 pub mod person_name;
+#[cfg(test)]
+mod window_still_tests;
 pub use person_name::{PersonName, person_line, person_name};
 pub mod menu_choices;
 pub use menu_choices::{MenuChoice, menu_choices};
