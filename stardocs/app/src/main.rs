@@ -20,6 +20,7 @@
 //! either host mode.
 // Windows release builds are windowed programs: no console window opens beside them.
 // `--version`/`--help` join the terminal that started them (starbase_connect::attach_terminal).
+#![recursion_limit = "256"] // the test hook's json! in shell.rs has grown past the default
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

@@ -285,6 +285,8 @@ impl Feeder {
                 let Some((_, texts)) = self.in_flight.take_if(|(want, texts)| *want == id && texts.len() == results.len()) else {
                     return Vec::new();
                 };
+                // It answers again after a failed call.
+                self.error = None;
                 self.answered = self.answered.saturating_add(texts.len() as u64);
                 let out: Vec<(String, Vec<Finding>)> = texts
                     .into_iter()
