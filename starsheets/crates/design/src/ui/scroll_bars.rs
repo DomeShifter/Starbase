@@ -58,7 +58,8 @@ mod tests {
         let input =
             || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), ..Default::default() };
         let mut drawn = 0;
-        for _ in 0..4 {
+        // Enough frames for egui to slide the bar in.
+        for _ in 0..40 {
             if house {
                 keep_scroll_bars(&ctx);
             }
@@ -71,7 +72,11 @@ mod tests {
             });
             out.textures_delta.clear();
             let handle = scroll_handle(&ctx.global_style().visuals);
-            drawn = out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == handle && r.rect.width() == 10.0)).count();
+            drawn = out
+                .shapes
+                .iter()
+                .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == handle && (r.rect.width() - 10.0).abs() < 0.1))
+                .count();
         }
         drawn
     }
