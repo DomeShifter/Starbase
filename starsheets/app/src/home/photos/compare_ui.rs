@@ -387,6 +387,11 @@ pub(in crate::home) fn label(ui: &mut Ui, s: &str, size: f32, colour: Color32) -
     ui.add(Label::new(RichText::new(s).size(size).color(colour)).wrap())
 }
 
+/// [`label`] for a copy's own name, folder or detail: it can be copied (card 578).
+fn value(ui: &mut Ui, s: &str, size: f32, colour: Color32) -> egui::Response {
+    ui.add(starbase_design::ui::copyable(RichText::new(s).size(size).color(colour)).wrap())
+}
+
 fn child(ui: &mut Ui, r: Rect, layout: Layout) -> Ui {
     let mut c = ui.new_child(UiBuilder::new().max_rect(r).layout(layout));
     c.set_clip_rect(r.intersect(ui.clip_rect()));
@@ -465,7 +470,7 @@ fn draw_column(
     let mut h = child(ui, text, Layout::top_down(Align::Min));
     for (s, colour) in head_lines(g, c, low).iter().zip([look.text, look.dim, amber(), look.dim]) {
         if let Some(s) = s {
-            label(&mut h, s, house::NOTE, colour);
+            value(&mut h, s, house::NOTE, colour);
         }
     }
     house::target(ui.ctx(), &format!("look:cmp:col:{ci}"), head);
@@ -474,9 +479,9 @@ fn draw_column(
     ui.painter().hline(pic.x_range(), y, egui::Stroke::new(1.0, line));
     let (a, b) = picture_words(g, c, band);
     let mut p = child(ui, pic.shrink2(vec2(10.0, 8.0)), Layout::top_down(Align::Min));
-    label(&mut p, &a, house::NOTE, if c.best { look.text } else { look.dim });
+    value(&mut p, &a, house::NOTE, if c.best { look.text } else { look.dim });
     if !b.is_empty() {
-        label(&mut p, &b, house::NOTE, look.dim);
+        value(&mut p, &b, house::NOTE, look.dim);
     }
     y += ROW_H;
     let files = g.pics[c.index].files_total.max(1);
@@ -514,15 +519,15 @@ fn draw_column(
         let mut v = child(ui, Rect::from_min_max(r.min + vec2(10.0, 8.0), r.max - vec2(58.0, 4.0)), Layout::top_down(Align::Min));
         let dim = matches!(cell.mark, Mark::NotRecorded | Mark::Reading) || cell.rec != Rec::Recorded;
         let main_l = if dim {
-            v.add(Label::new(RichText::new(&main).size(house::NOTE).italics().color(look.dim)).wrap())
+            v.add(starbase_design::ui::copyable(RichText::new(&main).size(house::NOTE).italics().color(look.dim)).wrap())
         } else {
-            label(&mut v, &main, house::NOTE, look.text)
+            value(&mut v, &main, house::NOTE, look.text)
         };
         house::target(ui.ctx(), &format!("look:cmp:cell:{}:{ci}", row.check), main_l.rect);
         if cell.mark == Mark::LostHere {
             label(&mut v, "lost here", house::NOTE, amber());
         } else if !sub.is_empty() {
-            label(&mut v, &sub, house::NOTE, look.dim);
+            value(&mut v, &sub, house::NOTE, look.dim);
         }
         y += ROW_H;
     }
@@ -592,7 +597,7 @@ pub(in crate::home) fn compare_dialog(ctx: &egui::Context, g: &LGroup, gi: usize
         scroll.auto_shrink([false, true]).show(ui, |ui| match &model {
             Some(m) => body(ui, g, gi, m, view, thumbs),
             None => {
-                let r = label(ui, "These details are not ready yet. Close this and open it again in a moment.", house::BODY, look.dim);
+                let r = value(ui, "These details are not ready yet. Close this and open it again in a moment.", house::BODY, look.dim);
                 house::target(ctx, "look:cmp:notready", r.rect);
             }
         });
@@ -756,14 +761,14 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
             });
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let r = ui.label(RichText::new(&main).size(house::BODY).color(look.text));
+                    let r = ui.add(starbase_design::ui::copyable(RichText::new(&main).size(house::BODY).color(look.text)));
                     house::target(&ctx, &format!("look:cmp:detail:{}", row.field.id()), r.rect);
                     if let Some(f) = &from {
                         ui.label(RichText::new(format!("\u{b7} {f}")).size(house::NOTE).color(house::GREEN));
                     }
                 });
                 if !sub.is_empty() {
-                    label(ui, &sub, house::NOTE, look.dim);
+                    value(ui, &sub, house::NOTE, look.dim);
                 }
             });
         });
@@ -1089,12 +1094,12 @@ fn files_section(ui: &mut Ui, g: &LGroup, m: &Model, view: &mut View) {
                         let w = ui.available_width();
                         ui.allocate_ui(vec2(w * 0.42, 0.0), |ui| {
                             ui.set_width(w * 0.42);
-                            label(ui, &f.folder, house::NOTE, look.text);
+                            value(ui, &f.folder, house::NOTE, look.text);
                         });
                         // Card 368 S13b (owner, 20 Dec): no save time in Compare at all.
                         ui.allocate_ui(vec2(w * 0.3, 0.0), |ui| {
                             ui.set_width(w * 0.3);
-                            ui.add(Label::new(RichText::new(&f.name).size(house::NOTE).color(look.dim)).truncate());
+                            ui.add(starbase_design::ui::copyable(RichText::new(&f.name).size(house::NOTE).color(look.dim)).truncate());
                         });
                         ui.allocate_ui(vec2(w * 0.1, 0.0), |ui| {
                             ui.set_width(w * 0.1);
@@ -1183,7 +1188,7 @@ pub(in crate::home) fn folder_table(ui: &mut Ui, folders: &[FolderRow], agree: b
             let inside: Vec<_> = files.iter().filter(|x| x.folder == f.folder).collect();
             for x in inside.iter().take(20) {
                 let word = if x.keep { "Keep" } else { "Bin" };
-                label(
+                value(
                     ui,
                     &format!("      {} \u{b7} {} \u{b7} Version {} \u{b7} {word}", x.name, human(x.size), x.version + 1),
                     house::NOTE,

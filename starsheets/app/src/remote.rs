@@ -466,7 +466,7 @@ impl Connect {
                         house::note(ui, "http:// isn't encrypted: it works only for a server on your own network, never one on the internet.");
                     }
                     if let Some(e) = &self.error {
-                        ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                        ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
                     }
                     match house::actions(ui, &["Cancel", "Connect"]) {
                         Some(0) => cancel = true,
@@ -507,7 +507,7 @@ impl Connect {
                         house::note(ui, &text);
                     }
                     if let Some(e) = &self.error {
-                        ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                        ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
                     }
                     if house::actions(ui, &["Done"]).is_some() {
                         cancel = true;

@@ -223,7 +223,7 @@ fn sample(code: &str) -> String {
 }
 
 /// The section the Spelling choices sit in until card 397 slice 2 moves it into the catalogue.
-const SPELLING: Extra = Extra { id: "spelling", title: "Spelling", after: "appearance" };
+const SPELLING: Extra = Extra { id: "spelling", title: "Spelling", after: "appearance", words: starbase_design::ui::SPELLING_WORDS };
 
 /// Whether the person is the server's owner (the desktop program has no account).
 fn is_owner() -> bool {
@@ -276,9 +276,8 @@ pub struct SettingsWindow {
     seen: u64,
     /// The Save count this part last acted on.
     seen_saves: u64,
-    /// Spelling tab: the word being added and the pasted words to import.
-    new_word: String,
-    import: String,
+    /// Spelling: what is typed there.
+    spelling: starbase_design::ui::SpellingForm,
     /// The desktop program's "Check for updates" while the window is open (docs/privacy.md).
     #[cfg(not(target_arch = "wasm32"))]
     updates: bool,
@@ -341,7 +340,7 @@ impl SettingsWindow {
             return;
         }
         let Some(d) = self.draft.as_mut() else { return };
-        let (new_word, import) = (&mut self.new_word, &mut self.import);
+        let spelling = &mut self.spelling;
         #[cfg(not(target_arch = "wasm32"))]
         let updates = &mut self.updates;
         #[cfg(not(target_arch = "wasm32"))]
@@ -371,7 +370,7 @@ impl SettingsWindow {
                         house::target(&ctx, &format!("settings:row:{id}"), r);
                     }
                 }
-                _ if e.id == "spelling" => spelling_tab(ui, new_word, import),
+                _ if e.id == "spelling" => spelling_tab(ui, spelling),
                 _ => {}
             }
         });
@@ -470,82 +469,47 @@ impl SettingsWindow {
     }
 }
 
-/// The Spelling tab: on/off, UK or US English and the account's own words. Changes apply
+/// The Spelling section (drawn by the design crate, the same in Docs, card 574). Changes apply
 /// straight away (the words are kept on the server as you add them), so Cancel doesn't undo them.
-fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
-    use crate::spelling;
+fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm) {
+    use crate::spelling::{self, Source};
+    use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, WordsKept, spelling_section};
+    use starbase_spell::Language;
     spelling::request_words();
-    let ctx = ui.ctx().clone();
-    house::note(ui, "Misspelt words are underlined while you type in a cell. These choices apply straight away.");
-    house::gap(ui);
-    let (mut p, words, source, error) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone()));
-    let r = house::checkbox(ui, &mut p.on, "Check spelling while typing");
-    house::target(&ctx, "spell:on", r.rect);
-    // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
-    let r = ui.add_enabled_ui(p.on, |ui| house::checkbox(ui, &mut p.grammar, "Grammar check (Docs)")).inner;
-    house::target(&ctx, "spell:grammar", r.rect);
-    house::gap(ui);
-    house::label(
-        ui,
-        "Language for new documents",
-        "British English is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.",
-    );
-    let mut k = usize::from(p.lang == starbase_spell::Language::EnUs);
-    house::select(ui, "spell_lang", ui.available_width(), &mut k, &["British English (UK)", "American English (US)"], &[]);
-    p.lang = if k == 1 { starbase_spell::Language::EnUs } else { starbase_spell::Language::EnGb };
-    if p != spelling::with(|s| s.prefs) {
-        spelling::set_prefs(p);
-    }
-    house::gap(ui);
-    let kept = match source {
-        spelling::Source::Local => "My words (kept in this browser: you are not signed in)",
-        _ => "My words (kept on your account, in every app)",
+    let (p, words, source, error, busy) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone(), s.sending > 0));
+    let parts = SpellingParts {
+        look: house::house_look(),
+        tick: house::checkbox,
+        language: |ui, k, labels| {
+            house::select(ui, "spell_lang", ui.available_width(), k, labels, &[]);
+        },
+        target: house::target,
     };
-    house::label(ui, kept, "Words you added with Add to dictionary. They are never marked.");
-    if let Some(e) = error {
-        house::note(ui, &e);
-    }
-    ui.horizontal(|ui| {
-        let r = ui.add(house::field(new_word, house::BODY).desired_width(ui.available_width() - 120.0).hint_text("Add a word"));
-        house::target(&ctx, "spell:new", r.rect);
-        let b = ui.add(house::secondary("Add"));
-        house::target(&ctx, "spell:add", b.rect);
-        let go = b.clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        if go && !new_word.trim().is_empty() {
-            spelling::add_word(new_word);
-            new_word.clear();
+    let kept = match source {
+        Source::Unasked | Source::Loading => WordsKept::Loading,
+        Source::Server => WordsKept::Account,
+        Source::Local => WordsKept::ThisBrowser,
+    };
+    let view = SpellingView {
+        on: p.on,
+        grammar: p.grammar,
+        us: p.lang == Language::EnUs,
+        words: &words,
+        kept,
+        error: error.as_deref(),
+        can_retry: false,
+        busy,
+    };
+    for act in spelling_section(ui, &parts, form, &view) {
+        match act {
+            SpellingAct::Choices { on, grammar, us } => {
+                spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang: if us { Language::EnUs } else { Language::EnGb } });
+            }
+            SpellingAct::Add(w) => spelling::add_word(&w),
+            SpellingAct::Remove(w) => spelling::remove_word(&w),
+            SpellingAct::Import(t) => spelling::import_text(&t),
+            SpellingAct::TryAgain => {}
         }
-    });
-    let mut gone = None;
-    egui::ScrollArea::vertical().id_salt("spell_words").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
-        if words.is_empty() {
-            house::note(ui, "No words yet.");
-        }
-        for w in &words {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(w).size(house::BODY));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add(house::secondary("Remove"));
-                    house::target(&ctx, &format!("spell:remove:{w}"), r.rect);
-                    if r.clicked() {
-                        gone = Some(w.clone());
-                    }
-                });
-            });
-        }
-    });
-    if let Some(w) = gone {
-        spelling::remove_word(&w);
-    }
-    house::gap(ui);
-    house::label(ui, "Import words", "Paste words, one per line (or separated by commas), and press Import.");
-    let r = ui.add(egui::TextEdit::multiline(import).desired_rows(3).desired_width(f32::INFINITY).hint_text("kanban\nstarbase"));
-    house::target(&ctx, "spell:import-text", r.rect);
-    let b = ui.add(house::secondary("Import"));
-    house::target(&ctx, "spell:import", b.rect);
-    if b.clicked() {
-        spelling::import_text(import);
-        import.clear();
     }
 }
 

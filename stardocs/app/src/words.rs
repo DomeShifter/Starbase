@@ -1,29 +1,37 @@
 //! The account's own spelling words in Docs. WordCraft keeps them in craft-proof's process-wide
-//! list (`wordcraft_engine::proof`); on the web nothing saves that list, so here it is loaded from
-//! the server's words API at start-up (`GET /api/words`) and every later change, from "Add to
-//! Dictionary" in the right-click menu or the Proofing tab, is sent back (`POST`/`DELETE`). The
-//! same list is what Sheets uses, so a word added in one app is known in the other.
+//! list (`wordcraft_engine::proof`); on the web nothing saves that list, so here it is read from
+//! the server's words API at start-up (`GET /api/words`), again when the page gets the focus back
+//! or Settings opens, and every change ("Add to Dictionary" in the right-click menu, the Proofing
+//! tab, Settings › Spelling) is sent (`POST`/`DELETE`). It is the list Sheets, Slides and Kanban use.
 //!
-//! Not signed in (401) or no server: the words stay in memory for this visit only.
-//! [`Sync`] is the plain bookkeeping (what the server has, what to send), tested natively; the
-//! network side is in `web.rs`.
+//! [`Sync`] is the plain bookkeeping, tested natively; the network side is in `web.rs`. One request
+//! is out at a time, so a word removed and put back can't arrive the wrong way round. Every answer
+//! holds the whole list: what changed on the server since the last answer (another tab or app) is
+//! taken over, what changed here since then is kept and sent. A read that failed is no list at all:
+//! nothing is changed and nothing is sent before one has succeeded.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use starbase_spell::web::WordsError;
+use wordcraft_engine::proof;
+
 thread_local! {
-    /// For the test hook's snapshot (`words`): what the load and the sends have done so far.
+    /// What the page has done so far: for Settings and for the test hook's snapshot (`words`).
     static INFO: RefCell<Info> = RefCell::new(Info::default());
 }
 
-/// Shown in the test hook's snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct Info {
-    /// "pending" until the load answered, then "ok", "signed-out" (401) or "offline".
+    /// "pending" until the first read answered, then "ok", "signed-out" (401) or "offline".
     pub load: String,
     pub sent_add: u32,
     pub sent_remove: u32,
     pub failed: u32,
+    /// Why the last request failed, in words.
+    pub error: Option<String>,
+    /// Someone asked for a fresh read ([`ask_read`]).
+    pub read_asked: bool,
 }
 
 pub fn info() -> Info {
@@ -34,66 +42,148 @@ pub fn update_info(f: impl FnOnce(&mut Info)) {
     INFO.with(|i| f(&mut i.borrow_mut()));
 }
 
-/// What the server is known to hold, and the craft-proof list generation last looked at.
-#[derive(Debug, Default)]
-pub struct Sync {
-    server: BTreeSet<String>,
-    generation: u64,
-    loaded: bool,
+/// Read the account's list again (and send what could not be sent before).
+pub fn ask_read() {
+    update_info(|i| i.read_asked = true);
 }
 
-/// Words to send: add these, remove those.
+/// The words in use here, lower case and sorted.
+pub fn mine() -> BTreeSet<String> {
+    proof::user_dictionary().into_iter().map(|w| w.to_lowercase()).collect()
+}
+
+/// Takes `word` out of WordCraft's list, however it was written there.
+pub fn forget(word: &str) {
+    for w in proof::user_dictionary().iter().filter(|w| w.to_lowercase() == word) {
+        proof::remove_word(w);
+    }
+}
+
+/// One request to the words API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    Read,
+    Add(String),
+    Import(Vec<String>),
+    Remove(String),
+}
+
+/// What an answer changes in the words in use here.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Plan {
+pub struct Change {
     pub add: Vec<String>,
     pub remove: Vec<String>,
 }
 
+impl Change {
+    pub fn apply(&self) {
+        self.add.iter().for_each(|w| proof::add_word(w));
+        self.remove.iter().for_each(|w| forget(w));
+    }
+}
+
+/// What the server is known to hold and which request is out.
+#[derive(Debug, Default)]
+pub struct Sync {
+    server: BTreeSet<String>,
+    /// A read has succeeded: `server` means something.
+    loaded: bool,
+    out: Option<Op>,
+    /// The list at this generation is the server's, or could not be sent: nothing to do until it changes.
+    rest: Option<u64>,
+}
+
 impl Sync {
-    /// The server's list arrived: remember it as the baseline. The caller adds the words to the
-    /// engine first; `generation` is read after that, so the load itself is never sent back.
-    pub fn loaded(&mut self, words: impl IntoIterator<Item = String>, generation: u64) {
-        self.server = words.into_iter().map(|w| w.to_lowercase()).collect();
-        self.generation = generation;
-        self.loaded = true;
+    /// The next request to send, if any. `read` = a fresh read is wanted; `generation` and `mine`
+    /// are WordCraft's list (looked at only when it changed). `None` with `read` = ask again later.
+    pub fn next(&mut self, read: bool, generation: u64, mine: impl FnOnce() -> BTreeSet<String>) -> Option<Op> {
+        if self.out.is_some() {
+            return None;
+        }
+        if read {
+            self.rest = None;
+            self.out = Some(Op::Read);
+        } else if self.loaded && self.rest != Some(generation) {
+            let mine = mine();
+            let add: Vec<String> = mine.difference(&self.server).cloned().collect();
+            self.out = match (self.server.difference(&mine).next(), add.len()) {
+                (Some(w), _) => Some(Op::Remove(w.clone())),
+                (None, 0) => None,
+                (None, 1) => add.into_iter().next().map(Op::Add),
+                (None, _) => Some(Op::Import(add)),
+            };
+            if self.out.is_none() {
+                self.rest = Some(generation);
+            }
+        }
+        self.out.clone()
     }
 
-    /// Looks at the engine's list when its generation moved. Nothing before the load finished.
-    pub fn plan(&mut self, generation: u64, current: impl FnOnce() -> Vec<String>) -> Plan {
-        if !self.loaded || generation == self.generation {
-            return Plan::default();
+    /// The request that was out is answered. Gives what changes here; `generation` = of `mine`.
+    pub fn answered(&mut self, answer: &Result<Vec<String>, WordsError>, generation: u64, mine: &BTreeSet<String>) -> Change {
+        let Some(op) = self.out.take() else { return Change::default() };
+        match answer {
+            Ok(list) => {
+                // What was asked for is done; only what changed here after it still counts as ours.
+                match op {
+                    Op::Read => {}
+                    Op::Add(w) => drop(self.server.insert(w)),
+                    Op::Import(l) => self.server.extend(l),
+                    Op::Remove(w) => drop(self.server.remove(&w)),
+                }
+                let theirs: BTreeSet<String> = list.iter().map(|w| w.to_lowercase()).collect();
+                let add = theirs.iter().filter(|w| !mine.contains(*w) && !self.server.contains(*w)).cloned().collect();
+                let remove = mine.iter().filter(|w| !theirs.contains(*w) && self.server.contains(*w)).cloned().collect();
+                (self.server, self.loaded, self.rest) = (theirs, true, None);
+                Change { add, remove }
+            }
+            // The server says no to the words themselves (too long, the dictionary is full): not kept here either.
+            Err(e) if e.status == 400 => match op {
+                Op::Read => Change::default(),
+                Op::Add(w) => Change { add: vec![], remove: vec![w] },
+                Op::Import(l) => Change { add: vec![], remove: l },
+                Op::Remove(w) => Change { add: vec![w], remove: vec![] },
+            },
+            // Unknown: keep everything, wait for the next change or a fresh read.
+            Err(_) => {
+                self.rest = Some(generation);
+                Change::default()
+            }
         }
-        self.generation = generation;
-        let now: BTreeSet<String> = current().into_iter().map(|w| w.to_lowercase()).collect();
-        let plan = Plan { add: now.difference(&self.server).cloned().collect(), remove: self.server.difference(&now).cloned().collect() };
-        self.server = now;
-        plan
     }
+}
+
+/// One round of the bookkeeping, the same in the browser and in the tests: takes the answer that
+/// came in, if any, and gives the request to send now.
+pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) -> Option<Op> {
+    if let Some(answer) = answer {
+        let op = sync.out.clone();
+        sync.answered(&answer, proof::dictionary_generation(), &mine()).apply();
+        update_info(|i| {
+            i.error = answer.as_ref().err().map(|e| e.message.clone());
+            match (&answer, op) {
+                (Ok(_), op) => {
+                    i.load = "ok".into();
+                    match op {
+                        Some(Op::Add(_)) => i.sent_add += 1,
+                        Some(Op::Import(l)) => i.sent_add += l.len() as u32,
+                        Some(Op::Remove(_)) => i.sent_remove += 1,
+                        _ => {}
+                    }
+                }
+                (Err(e), Some(Op::Read)) if i.load != "ok" => i.load = if e.signed_out() { "signed-out" } else { "offline" }.into(),
+                (Err(_), _) => i.failed += 1,
+            }
+        });
+    }
+    let read = info().read_asked;
+    let op = sync.next(read, proof::dictionary_generation(), mine);
+    if op == Some(Op::Read) {
+        update_info(|i| i.read_asked = false);
+    }
+    op
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn w(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn the_first_load_is_not_sent_back() {
-        let mut s = Sync::default();
-        assert_eq!(s.plan(1, || w(&["kanban"])), Plan::default(), "nothing before the load");
-        s.loaded(w(&["Kanban", "zed"]), 5);
-        assert_eq!(s.plan(5, || w(&["kanban", "zed"])), Plan::default());
-    }
-
-    #[test]
-    fn added_and_removed_words_are_sent_once() {
-        let mut s = Sync::default();
-        s.loaded(w(&["kanban", "zed"]), 5);
-        let p = s.plan(6, || w(&["kanban", "wrld"]));
-        assert_eq!(p, Plan { add: w(&["wrld"]), remove: w(&["zed"]) });
-        assert_eq!(s.plan(6, || w(&["kanban", "wrld"])), Plan::default(), "same generation: nothing");
-        assert_eq!(s.plan(7, || w(&["kanban", "wrld"])), Plan::default(), "moved but no change");
-    }
-}
+#[path = "words_tests.rs"]
+mod tests;

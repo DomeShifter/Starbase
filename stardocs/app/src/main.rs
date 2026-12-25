@@ -74,7 +74,8 @@ mod web;
 // The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
 // English spelling from the shared dictionaries (downloaded on the web, not built in).
 mod dict;
-#[cfg(any(target_arch = "wasm32", test))]
+mod settings_window;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "sent and read in the browser and the tests"))]
 mod words;
 // Grammar checking through Starbase's shared background checker (web only).
 #[cfg(target_arch = "wasm32")]
@@ -107,10 +108,13 @@ mod drawn_characters_tests;
 // Card 524: a comment inside a field stays on its words.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod field_comments_tests;
+// Card 517: an emoji typed in Word is kept.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_paste_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod word_emoji_tests;
 // Card 499: the server's blank document and templates, read by the real engine.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod new_file_tests;

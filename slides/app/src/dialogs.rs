@@ -27,7 +27,7 @@ fn title(ui: &mut Ui, t: &str) {
 }
 
 fn error(ui: &mut Ui, e: &str) {
-    ui.label(RichText::new(e).size(text::NOTE).color(look().danger));
+    ui.add(starbase_design::ui::copyable(RichText::new(e).size(text::NOTE).color(look().danger)));
 }
 
 /// Image types the picker lists (what Insert › Image › Upload from computer accepts).
