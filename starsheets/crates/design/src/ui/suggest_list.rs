@@ -308,4 +308,71 @@ mod tests {
         ];
         assert_eq!(list_height(&rows), 2.0 * PAD_Y + ROW_PLAIN + ROW);
     }
+
+    type Seen = std::rc::Rc<std::cell::RefCell<(Vec<SuggestRow>, Vec<String>, Option<SuggestOut>)>>;
+
+    /// A list that stays open; what was picked, by key.
+    fn open_list(names: &[&str], most: usize) -> (egui_kittest::Harness<'static>, Seen) {
+        let row = |n: &&str| SuggestRow { label: (*n).into(), key: Some((*n).into()), ..Default::default() };
+        let seen: Seen = std::rc::Rc::new(std::cell::RefCell::new((names.iter().map(row).collect(), Vec::new(), None)));
+        let s = seen.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 500.0)).build_ui(move |ui| {
+            let mut s = s.borrow_mut();
+            let field = Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(280.0, 36.0));
+            let out = suggest_list_with(ui.ctx(), &Look::LIGHT, "t", field, &s.0, usize::MAX, most, true, |_, _, _| {});
+            if let Some(i) = out.picked {
+                let key = s.0[i].key.clone().unwrap();
+                s.1.push(key);
+            }
+            s.2 = Some(out);
+        });
+        h.run();
+        (h, seen)
+    }
+
+    fn button(h: &mut egui_kittest::Harness<'static>, pos: egui::Pos2, pressed: bool) {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.run();
+    }
+
+    /// Card 595: one click on a list that stays open is one pick, of the row it was made on, also
+    /// when the rows change between the press and the release.
+    #[test]
+    fn a_click_counts_once_and_for_the_row_it_was_made_on() {
+        let (mut h, seen) = open_list(&["a", "b", "c", "last"], 6);
+        let at = seen.borrow().2.as_ref().unwrap().rows[1].center();
+        button(&mut h, at, true);
+        assert_eq!(seen.borrow().1, ["b"]);
+        seen.borrow_mut().0.remove(0);
+        h.run();
+        button(&mut h, at, false);
+        assert_eq!(seen.borrow().1, ["b"], "the release picks nothing more");
+    }
+
+    /// Card 595: more rows than fit scroll; the last one stays in sight.
+    #[test]
+    fn a_long_list_scrolls_and_keeps_its_last_row() {
+        let names: Vec<String> = (0..20).map(|i| format!("row {i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut h, seen) = open_list(&names, 6);
+        let (area, first, last) = {
+            let s = seen.borrow();
+            let out = s.2.as_ref().unwrap();
+            (out.area, out.rows[0], out.rows[19])
+        };
+        assert!((area.height() - (2.0 * PAD_Y + 7.0 * ROW_PLAIN + LINE)).abs() < 3.0, "{}", area.height());
+        assert!(area.contains_rect(last.shrink(1.0)), "{area} {last}");
+        h.input_mut().events.push(egui::Event::PointerMoved(first.center()));
+        h.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -100.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(30);
+        let s = seen.borrow();
+        let out = s.2.as_ref().unwrap();
+        assert!(out.rows[0].top() < first.top() - 20.0 && out.rows[19] == last, "{} {}", out.rows[0], out.rows[19]);
+    }
 }

@@ -349,3 +349,20 @@ async fn a_public_link_names_nobody_who_changed_a_card() {
         }
     }
 }
+
+/// Who is filled in on a card stays inside; so does what a newer version filled in.
+#[test]
+fn a_public_copy_has_no_values_that_can_name_a_person() {
+    let values = json!({"f1": ["o1"], "who": {"id": "u7", "name": "Bob"}, "new": ["Bob"], "lost": "Bob"});
+    let mut sent = board(json!([["To do", [with(card(1, "a plan"), json!({"values": values}))]]]));
+    sent["archive"] = json!([with(card(2, "old"), json!({"values": {"who": {"id": "u7", "name": "Bob"}}}))]);
+    let mut fields = stage();
+    fields
+        .as_array_mut()
+        .unwrap()
+        .extend([json!({"id": "who", "name": "Who", "kind": "person"}), json!({"id": "new", "name": "New", "kind": "team"})]);
+    sent["fields"] = fields;
+    let out: Value = serde_json::from_slice(&crate::kanbanfields::for_public(serde_json::to_vec(&sent).unwrap())).unwrap();
+    assert_eq!(out["columns"][0]["cards"][0]["values"], json!({"f1": ["o1"]}));
+    assert!(!out.to_string().contains("Bob"), "{out}");
+}

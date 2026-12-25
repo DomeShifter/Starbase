@@ -6,6 +6,8 @@ use egui::{Color32, RichText, Ui, vec2};
 use starbase_design::ui as blocks;
 use starsheets_sync::boardfields::HEADER;
 
+use super::kanban_fields_window::FieldsWindow;
+use super::kanban_tags_ui::TagList;
 use super::{
     Home,
     header::{self, Workspace},
@@ -100,6 +102,9 @@ pub(super) struct Kanban {
     confirm_close: Option<Workspace>,
     leave_after_save: Option<Workspace>,
     archive_open: bool,
+    /// Card 595: the window with the board's own fields, and the open list of tags on a card.
+    fields_window: Option<FieldsWindow>,
+    tag_list: TagList,
     /// Card 148 step 2g: the board's Bin is shown instead of the board.
     bin_open: bool,
     /// "Delete forever" waiting for the "can't be undone" answer. Review H1 (2h): holds the card's
@@ -236,6 +241,10 @@ struct CardFlow<'a> {
     /// Links on the notes page this frame, and one a click opened (test hook).
     page_links: Vec<String>,
     opened: Option<String>,
+    /// Card 595: the open list of tags, and what was chosen in it ("+ Add field" too).
+    list: &'a mut TagList,
+    act: Option<super::kanban_tags_ui::Act>,
+    add_field: bool,
 }
 
 /// The shortest the notes box gets (about six lines).
@@ -391,9 +400,16 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
     let look = theme::look();
     // Only the fields' own rect: in the narrow form they share one ui with the notes above them.
     let side = ui.add_enabled_ui(writable, |ui| {
-        ui.label("Label");
-        house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
-        ui.add_space(house::S);
+        // A board with its own fields has Label among them (card 595); one without looks as before.
+        let has_fields = !kanban_model::tags::live(f.board).is_empty();
+        let label = |ui: &mut Ui, f: &mut CardFlow| {
+            ui.label("Label");
+            house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
+            ui.add_space(house::S);
+        };
+        if !has_fields {
+            label(ui, f);
+        }
         ui.label("Due date");
         house::text_box(ui, "kanban:card-due", &mut f.card.due, "YYYY-MM-DD or 5 Jan");
         if f.board.columns.len() > 1 {
@@ -417,6 +433,15 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             }
         }
         ui.add_space(house::S);
+        if has_fields {
+            f.act = super::kanban_tags_ui::boxes(ui, look, f.board, f.card, writable, f.list);
+            label(ui, f);
+            if writable {
+                let add = ui.add(house::quiet("+ Add field"));
+                f.add_field = target(ui, "kanban:add-field", add);
+                ui.add_space(house::S);
+            }
+        }
         let done = f.card.checklist.iter().filter(|(d, _)| *d).count();
         ui.horizontal(|ui| {
             ui.label("Checklist");
@@ -844,6 +869,8 @@ impl Kanban {
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(),
+            "fields": self.board.as_ref().map(|b| kanban_model::fields::fields(b).to_vec()), "fieldsWindow": self.fields_window.as_ref().map(FieldsWindow::state),
+            "tagList": self.tag_list.state(), "values": self.editor.as_ref().map(|e| e.3.extra.get(starsheets_sync::boardfields::VALUES).cloned()),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "notePage": { "links": self.note_page.0, "opened": self.note_page.1 }, "richNote": rich_note_json(), "askUnsaved": self.ask_unsaved, "cardSave": self.save_note().map(|n| n.words()), "gone": self.gone, "message": self.message.as_ref().map(|m| m.text.clone()),
             "cardEdit": self.editor.as_ref().map(|(_, index, _, c)| serde_json::json!({
@@ -930,6 +957,7 @@ impl Kanban {
             self.dragging = None;
         }
         let ids = kanban_open::Ids::new(ui.scope_id(), board, self.reloads);
+        let fields = kanban_model::tags::live(board);
         let mut destination = None;
         // Card 536: `Some(true)` = take the typed name, `Some(false)` = Escape.
         let mut rename = None;
@@ -1062,7 +1090,12 @@ impl Kanban {
                                                         let kind = if elided { "description-elided" } else { "description" };
                                                         house::target(ui.ctx(), &format!("kanban:{kind}:{index}:{card_index}"), response.rect);
                                                     }
-                                                    if !card.label.is_empty() || !card.due.is_empty() || !card.checklist.is_empty() {
+                                                    let tags = super::kanban_tags_ui::front_of(&fields, card);
+                                                    if !tags.is_empty()
+                                                        || !card.label.is_empty()
+                                                        || !card.due.is_empty()
+                                                        || !card.checklist.is_empty()
+                                                    {
                                                         ui.horizontal_wrapped(|ui| {
                                                             ui.spacing_mut().item_spacing =
                                                                 vec2(starbase_design::current::space::S, starbase_design::current::space::XS);
@@ -1070,6 +1103,7 @@ impl Kanban {
                                                             let at = |ui: &Ui, part: &str, r: egui::Response| {
                                                                 house::target(ui.ctx(), &format!("kanban:chip-{part}:{index}:{card_index}"), r.rect);
                                                             };
+                                                            super::kanban_tags_ui::front(ui, look, &tags, &format!("{index}:{card_index}"));
                                                             if !card.label.is_empty() {
                                                                 let r = blocks::label_chip(ui, card.label.trim(), None);
                                                                 at(ui, "label", r);
@@ -1217,15 +1251,18 @@ impl Kanban {
         self.last_draft = None;
         self.last_focus = None;
         self.save_timer.clear();
+        self.tag_list.close();
     }
 
     /// Undo on "Changes saved": the card goes back to how it was when its window opened (a card
     /// that was new is taken off again). Other cards are not touched.
     fn undo_card(&mut self) {
         let (Some(undo), Some(board)) = (self.undo.take(), &mut self.board) else { return };
+        let left = kanban_save::undo_leaves(board, &undo);
         if kanban_save::undo_card(board, undo) {
             self.dirty = true;
         }
+        left.into_iter().for_each(|left| say(&mut self.notice, left));
     }
 
     fn edit_ui(&mut self, ui: &mut Ui) {
@@ -1260,6 +1297,9 @@ impl Kanban {
             close: false,
             page_links: Vec::new(),
             opened: None,
+            list: &mut self.tag_list,
+            act: None,
+            add_field: false,
         };
         // done, retry, keep trying, copy my text
         let mut clicks = [false; 4];
@@ -1360,16 +1400,37 @@ impl Kanban {
         let notes = house::target_rect(ctx, "kanban:card-description").unwrap_or(egui::Rect::NOTHING);
         self.card_window = Some((out.rect, notes, out.side, out.narrow));
         let (trash, delete, reload) = (flow.trash, flow.delete, flow.reload);
+        let (act, add_field) = (flow.act.take(), flow.add_field);
         let [done, retry, keep_trying, copy] = clicks;
         let draft = flow.card.clone();
         let close = flow.close;
         let opened = flow.opened.clone().or(self.note_page.1.take());
         self.note_page = (flow.page_links.clone(), opened);
+        // Card 595: a new tag goes into the board and onto the card in one go.
+        let mut draft = draft;
+        if let Some(super::kanban_tags_ui::Act::Create { field, name }) = &act
+            && let (Some(board), Some((_, _, _, card))) = (&mut self.board, &mut self.editor)
+        {
+            match kanban_model::tags::add_tag(board, field, name) {
+                Ok(tag) => {
+                    self.dirty = true;
+                    if let Some(field) = kanban_model::tags::live(board).iter().find(|f| f.id == *field) {
+                        kanban_model::tags::toggle(card, field, &tag);
+                    }
+                    draft = card.clone();
+                }
+                Err(why) => say(&mut self.notice, why),
+            }
+        }
+        if add_field {
+            self.fields_window = Some(FieldsWindow::new_field());
+        }
         if reload {
             self.reload_remote();
             return;
         }
         if let Some(what) = self.gone {
+            self.tag_list.close();
             let (answer, _, rects) = blocks::choice_dialog(
                 ctx,
                 look,
@@ -1407,6 +1468,8 @@ impl Kanban {
         self.last_focus = focus;
         let hidden = ctx.input(|i| i.viewport().focused) == Some(false);
         let mut commit = kanban_save::autosave_due(&self.save_timer, now, hidden, left_field, changed, focus.is_some());
+        // A tag is one click, also with the list's text box still open.
+        commit |= act.is_some();
         if retry || keep_trying {
             self.error = None;
             self.retry_at = 0.0;
@@ -1448,6 +1511,20 @@ impl Kanban {
             self.ask_unsaved = true;
         } else if done || out.dismiss || close {
             self.close_card(now);
+        }
+    }
+
+    /// Card 595: the board's own fields, over the board or over the open card.
+    fn fields_ui(&mut self, ctx: &egui::Context) {
+        if !self.editable() {
+            self.fields_window = None;
+        }
+        let (Some(window), Some(board)) = (&mut self.fields_window, &mut self.board) else { return };
+        let now = String::from(js_sys::Date::new_0().to_iso_string());
+        let out = window.show(ctx, board, &now);
+        self.dirty |= out.changed;
+        if out.close {
+            self.fields_window = None;
         }
     }
 
@@ -1771,6 +1848,11 @@ impl Kanban {
                                     toggled = true;
                                     ui.close();
                                 }
+                                let row = blocks::menu_row(ui, look, None, "       Fields...", "", true);
+                                if target(ui, "kanban:fields", row) {
+                                    self.fields_window = Some(FieldsWindow::default());
+                                    ui.close();
+                                }
                             });
                             if toggled {
                                 board.numbering = !board.numbering;
@@ -1799,6 +1881,7 @@ impl Kanban {
                 }
             });
         self.edit_ui(ui);
+        self.fields_ui(&ctx);
         self.column_ui(&ctx);
         self.confirm_forget(&ctx);
         self.confirm_empty(&ctx);

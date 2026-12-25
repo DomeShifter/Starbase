@@ -247,6 +247,17 @@ pub(super) fn undo_card(board: &mut Board, undo: CardUndo) -> bool {
     false
 }
 
+/// What to say when [`undo_card`] can't take everything back, because somebody else changed the same
+/// thing meanwhile (card 595). Ask before the undo.
+pub(super) fn undo_leaves(board: &Board, undo: &CardUndo) -> Option<String> {
+    let before = undo.before.as_ref()?;
+    let now = board.columns.iter().flat_map(|c| &c.cards).find(|c| c.uid == undo.uid)?;
+    let fields = kanban_model::fields::fields(board);
+    let out = kanban_model::fields::take_back(&undo.after, before, now, fields);
+    let left = kanban_model::fields::left_as_is(&undo.after, before, now, &out, fields);
+    (!left.is_empty()).then(|| format!("Not undone, because somebody else changed it too: {}.", left.join(", ")))
+}
+
 /// Where an open card window goes when a newer board arrives.
 pub(super) struct Placed {
     pub(super) editor: Option<Editor>,

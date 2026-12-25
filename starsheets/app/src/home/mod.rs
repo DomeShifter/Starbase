@@ -64,6 +64,9 @@ mod kanban;
 mod kanban_bin;
 #[cfg(test)]
 mod kanban_fields_tests;
+mod kanban_fields_window;
+#[cfg(test)]
+mod kanban_fields_window_tests;
 mod kanban_model;
 mod kanban_open;
 #[cfg(test)]
@@ -72,6 +75,9 @@ mod kanban_open_tests;
 mod kanban_other_person_tests;
 mod kanban_save;
 mod kanban_spell;
+#[cfg(test)]
+mod kanban_tags_tests;
+mod kanban_tags_ui;
 #[cfg(test)]
 mod legacy_docs_tests;
 mod listing;

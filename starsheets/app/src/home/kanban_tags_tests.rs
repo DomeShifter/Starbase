@@ -1,0 +1,365 @@
+//! Card 595, part 1B: fields and tags as people make and change them, and the tags on a card, with
+//! real clicks and keys.
+
+use egui::{Key, Modifiers, vec2};
+use egui_kittest::Harness;
+use serde_json::{Value, json};
+use starbase_design::ui::{Tag, TagColour};
+
+use super::kanban_model::tags::{self, At, Kind};
+use super::kanban_model::{Board, Card};
+use super::kanban_save::{CardUndo, undo_card, undo_leaves};
+use super::kanban_tags_ui::{Act, TagList, boxes, front, front_of};
+use crate::{house, theme};
+
+pub(super) fn card(uid: u64, values: Value) -> Value {
+    json!({"uid": uid, "title": format!("card {uid}"), "number": uid, "description": "", "label": "", "due": "", "checklist": [], "values": values})
+}
+
+/// Stage (select, on the front), Place (multi, with one deleted tag) and a field from a newer version.
+pub(super) fn sample() -> Board {
+    let fields = json!([
+        {"id": "stage", "name": "Stage", "kind": "select", "front": true, "options": [
+            {"id": "s1", "name": "Building", "colour": 7}, {"id": "s2", "name": "In review"}, {"id": "s3", "name": "Waiting", "colour": 1, "stand_out": true}]},
+        {"id": "place", "name": "Place", "kind": "multi", "options": [
+            {"id": "p1", "name": "Drive", "colour": "none"}, {"id": "old", "name": "Attic", "colour": "none", "deleted": "2026-01-01T00:00:00Z"},
+            {"id": "p2", "name": "Docs", "colour": "none"}, {"id": "p3", "name": "Sheets", "colour": "none"}]},
+        {"id": "gone", "name": "Size", "kind": "select", "deleted": "2026-01-01T00:00:00Z", "options": []},
+        {"id": "new", "name": "Mood", "kind": "from the future", "smile": 3},
+    ]);
+    let cards = json!([
+        card(1, json!({"stage": ["s1"], "place": ["old", "p1"], "new": {"x": 1}})),
+        card(2, json!({"stage": ["s1"]})),
+        card(3, json!({"place": ["p1", "nobody"]}))
+    ]);
+    let archive = json!([card(4, json!({"place": ["p1"]}))]);
+    read(&json!({"columns": [{"name": "To do", "limit": null, "cards": cards}], "archive": archive, "fields": fields}))
+}
+
+fn read(v: &Value) -> Board {
+    serde_json::from_value(v.clone()).unwrap()
+}
+
+pub(super) fn file(b: &Board) -> Value {
+    serde_json::to_value(b).unwrap()
+}
+
+fn names(b: &Board, field: &str) -> Vec<String> {
+    let live = tags::live(b);
+    match field {
+        "" => live.iter().map(|f| f.name.clone()).collect(),
+        id => live.iter().find(|f| f.id == id).unwrap().tags().map(|t| t.look.name.clone()).collect(),
+    }
+}
+
+#[test]
+fn a_board_has_no_fields_until_somebody_makes_one() {
+    let mut b = Board::default();
+    assert!(tags::live(&b).is_empty() && file(&b).get("fields").is_none());
+    let id = tags::add_field(&mut b, "  Stage ", Kind::Select).unwrap();
+    let tag = tags::add_tag(&mut b, &id, "Building").unwrap();
+    assert_eq!(
+        file(&b)["fields"],
+        json!([{"id": id, "name": "Stage", "kind": "select", "front": true, "options": [{"id": tag, "name": "Building", "colour": "none"}]}])
+    );
+}
+
+#[test]
+fn two_of_the_same_name_are_refused() {
+    let mut b = sample();
+    let before = file(&b);
+    assert_eq!(tags::add_field(&mut b, " stage", Kind::Multi).unwrap_err(), "There is already a field \u{201c}stage\u{201d}.");
+    assert!(tags::add_tag(&mut b, "stage", "IN REVIEW").is_err());
+    assert!(tags::rename(&mut b, &At::tag("place", "p2"), "drive").is_err());
+    assert!(tags::rename(&mut b, &At::field("place"), "Stage").is_err());
+    assert!(tags::add_field(&mut b, "   ", Kind::Select).is_err());
+    assert_eq!(file(&b), before, "nothing is changed");
+    // Its own name in other letters, and the name of a deleted one, are free.
+    assert_eq!(tags::rename(&mut b, &At::tag("place", "p1"), "DRIVE"), Ok(true));
+    tags::add_tag(&mut b, "place", "Attic").unwrap();
+    let why = tags::restore(&mut b, &At::tag("place", "old")).unwrap_err();
+    assert_eq!(why, "There is already a tag \u{201c}Attic\u{201d}. Rename that one first.");
+}
+
+#[test]
+fn a_deleted_tag_leaves_the_cards_and_comes_back_to_them() {
+    let mut b = sample();
+    let place = At::tag("place", "p1");
+    assert_eq!((tags::cards_with(&b, &place), tags::cards_with(&b, &At::field("stage"))), (3, 2), "the archive counts");
+    assert!(tags::delete(&mut b, &place, "2026-02-02T00:00:00Z"));
+    assert_eq!(names(&b, "place"), ["Docs", "Sheets"]);
+    let on = |b: &Board| tags::live(b)[1].on(&b.columns[0].cards[0]).iter().map(|t| t.look.name.clone()).collect::<Vec<_>>();
+    assert!(on(&b).is_empty());
+    assert_eq!(file(&b)["columns"][0]["cards"][0]["values"]["place"], json!(["old", "p1"]), "the card keeps it");
+    let gone: Vec<_> = tags::gone(&b).into_iter().map(|g| (g.name, g.of)).collect();
+    assert_eq!(gone, [("Drive".into(), Some("Place".to_string())), ("Attic".into(), Some("Place".into())), ("Size".into(), None)]);
+    tags::restore(&mut b, &place).unwrap();
+    assert_eq!(on(&b), ["Drive"]);
+    assert!(file(&b)["fields"][1]["options"][0].get("deleted").is_none());
+}
+
+#[test]
+fn moving_goes_past_deleted_ones() {
+    let mut b = sample();
+    let at = At::tag("place", "p1");
+    assert!(!tags::move_to(&mut b, &at, 0) && !tags::move_to(&mut b, &at, 1) && !tags::move_to(&mut b, &at, 9));
+    assert!(tags::move_to(&mut b, &at, 2));
+    assert_eq!(names(&b, "place"), ["Docs", "Drive", "Sheets"]);
+    assert!(tags::move_to(&mut b, &at, 3));
+    assert_eq!(names(&b, "place"), ["Docs", "Sheets", "Drive"]);
+    assert!(tags::move_to(&mut b, &at, 0));
+    assert_eq!(names(&b, "place"), ["Drive", "Docs", "Sheets"]);
+    assert!(tags::move_to(&mut b, &At::field("new"), 0));
+    assert_eq!(names(&b, ""), ["Mood", "Stage", "Place"]);
+}
+
+#[test]
+fn the_look_of_a_tag_is_stored_as_agreed() {
+    let mut b = sample();
+    let look = |colour, stand_out| Tag { name: "ignored".into(), colour, stand_out };
+    assert!(tags::set_look(&mut b, "stage", "s2", &look(TagColour::Chosen(4), true)));
+    assert!(!tags::set_look(&mut b, "stage", "s2", &look(TagColour::Chosen(4), true)), "the same again changes nothing");
+    assert_eq!(file(&b)["fields"][0]["options"][1], json!({"id": "s2", "name": "In review", "colour": 4, "stand_out": true}));
+    assert!(tags::set_look(&mut b, "stage", "s3", &look(TagColour::Plain, false)));
+    assert_eq!(file(&b)["fields"][0]["options"][2], json!({"id": "s3", "name": "Waiting", "colour": "none"}));
+    assert!(tags::set_front(&mut b, "place", true) && tags::set_front(&mut b, "stage", false));
+    assert!(file(&b)["fields"][0].get("front").is_none() && file(&b)["fields"][1]["front"] == true);
+}
+
+#[test]
+fn a_select_holds_one_tag_and_a_multi_keeps_what_does_not_show() {
+    let b = sample();
+    let (stage, place) = (&tags::live(&b)[0], &tags::live(&b)[1]);
+    let mut c = b.columns[0].cards[0].clone();
+    tags::toggle(&mut c, stage, "s2");
+    tags::toggle(&mut c, place, "p2");
+    assert_eq!(c.extra["values"], json!({"stage": ["s2"], "place": ["old", "p1", "p2"], "new": {"x": 1}}));
+    tags::toggle(&mut c, stage, "s2");
+    tags::toggle(&mut c, place, "p1");
+    assert_eq!(c.extra["values"], json!({"place": ["old", "p2"], "new": {"x": 1}}));
+    let mut c: Card = b.columns[0].cards[1].clone();
+    tags::take_off(&mut c, "stage", "s1");
+    assert!(c.extra.get("values").is_none(), "a card with nothing filled in has no empty list");
+}
+
+#[test]
+fn what_a_newer_version_wrote_stays() {
+    let mut b = sample();
+    let was = file(&b)["fields"][3].clone();
+    assert!(tags::add_tag(&mut b, "new", "Happy").is_err());
+    assert_eq!(tags::live(&b)[2].kind, Kind::Newer);
+    assert_eq!(file(&b)["fields"][3], was);
+    let mut b = Board::default();
+    b.extra.insert("fields".into(), json!({"v": 2}));
+    assert!(tags::add_field(&mut b, "Stage", Kind::Select).is_err());
+    assert_eq!(file(&b)["fields"], json!({"v": 2}));
+}
+
+/// Undo of a line that somebody else changed too says that it stays.
+#[test]
+fn undo_says_what_it_leaves() {
+    let mut b = sample();
+    let before = b.columns[0].cards[1].clone();
+    let mut after = before.clone();
+    after.title = "mine".into();
+    after.due = "2026-05-05".into();
+    after.extra.insert("values".into(), json!({"stage": ["s2"]}));
+    let mut now = after.clone();
+    now.title = "theirs".into();
+    now.extra.insert("values".into(), json!({"stage": ["s3"]}));
+    b.columns[0].cards[1] = now;
+    let undo = || CardUndo { uid: 2, before: Some(before.clone()), after: after.clone() };
+    assert_eq!(undo_leaves(&b, &undo()).unwrap(), "Not undone, because somebody else changed it too: Title, Stage.");
+    assert!(undo_card(&mut b, undo()));
+    assert_eq!((b.columns[0].cards[1].title.as_str(), b.columns[0].cards[1].due.as_str()), ("theirs", ""));
+    b.columns[0].cards[1] = after.clone();
+    assert_eq!(undo_leaves(&b, &undo()), None, "nobody else: all of it goes back");
+}
+
+// ---------------------------------------------------------------- on screen
+
+struct State {
+    board: Board,
+    list: TagList,
+    writable: bool,
+    acts: Vec<Act>,
+}
+
+/// The first card's fields, as in the card window.
+fn window(board: Board, writable: bool) -> Harness<'static, State> {
+    let state = State { board, list: TagList::default(), writable, acts: Vec::new() };
+    let mut h = Harness::builder().with_size(vec2(400.0, 700.0)).build_ui_state(
+        |ui, s: &mut State| {
+            ui.set_width(280.0);
+            let mut card = s.board.columns[0].cards[0].clone();
+            let act = boxes(ui, theme::look(), &s.board, &mut card, s.writable, &mut s.list);
+            s.board.columns[0].cards[0] = card;
+            s.acts.extend(act);
+        },
+        state,
+    );
+    h.run();
+    h
+}
+
+pub(super) fn mouse<S>(h: &mut Harness<'_, S>, pos: egui::Pos2, pressed: Option<bool>) {
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    if let Some(pressed) = pressed {
+        h.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(2);
+}
+
+/// Where a control is now; the test fails if it isn't there.
+#[track_caller]
+pub(super) fn spot<S>(h: &Harness<'_, S>, name: &str) -> egui::Rect {
+    seen(h, name).unwrap_or_else(|| panic!("no {name}"))
+}
+
+pub(super) fn seen<S>(h: &Harness<'_, S>, name: &str) -> Option<egui::Rect> {
+    let t = h.ctx.data(|d| d.get_temp::<house::Targets>(egui::Id::NULL))?;
+    let newest = t.0.values().map(|(pass, _)| *pass).max()?;
+    t.0.get(name).filter(|(pass, _)| *pass == newest).map(|(_, r)| *r)
+}
+
+#[track_caller]
+pub(super) fn click<S>(h: &mut Harness<'_, S>, name: &str) {
+    let at = spot(h, name).center();
+    mouse(h, at, None);
+    mouse(h, at, Some(true));
+    mouse(h, at, Some(false));
+    h.run_steps(3);
+}
+
+pub(super) fn keys<S>(h: &mut Harness<'_, S>, text: &str, key: Option<Key>) {
+    if !text.is_empty() {
+        h.input_mut().events.push(egui::Event::Text(text.into()));
+    }
+    for pressed in [true, false].into_iter().filter(|_| key.is_some()) {
+        let key = key.unwrap();
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(4);
+}
+
+fn on(h: &Harness<'_, State>) -> Value {
+    h.state().board.columns[0].cards[0].extra.get("values").cloned().unwrap_or(Value::Null)
+}
+
+/// One click on the box, one on each tag: a multi-select stays open, a select closes.
+#[test]
+fn tags_are_chosen_from_the_list() {
+    let mut h = window(sample(), true);
+    click(&mut h, "kanban:field:Place");
+    click(&mut h, "kanban:tag-list:tag:Docs");
+    assert_eq!(on(&h)["place"], json!(["old", "p1", "p2"]));
+    click(&mut h, "kanban:tag-list:tag:Sheets");
+    assert_eq!(on(&h)["place"], json!(["old", "p1", "p2", "p3"]), "still open for the next");
+    // The box is two rows high now; its cross takes one off.
+    let chip = spot(&h, "kanban:field:Place:Drive");
+    let cross = egui::pos2(chip.right() - 15.0, chip.center().y);
+    mouse(&mut h, cross, Some(true));
+    mouse(&mut h, cross, Some(false));
+    assert_eq!(on(&h)["place"], json!(["old", "p2", "p3"]));
+    click(&mut h, "kanban:field:Stage");
+    click(&mut h, "kanban:field:Stage");
+    click(&mut h, "kanban:tag-list:tag:Waiting");
+    assert_eq!(on(&h)["stage"], json!(["s3"]));
+    assert!(seen(&h, "kanban:tag-list").is_none(), "a select closes");
+    assert!(h.state().acts.iter().all(|a| *a == Act::Picked));
+}
+
+/// Typing finds a tag; Enter in the same frame as the text takes the one that was typed.
+#[test]
+fn typing_finds_or_makes_a_tag() {
+    let mut h = window(sample(), true);
+    click(&mut h, "kanban:field:Place");
+    keys(&mut h, "she", Some(Key::Enter));
+    assert_eq!(on(&h)["place"], json!(["old", "p1", "p3"]));
+    assert_eq!(h.state().list.state(), Some(("place", "")), "ready for the next");
+    keys(&mut h, "Dr", None);
+    assert!(seen(&h, "kanban:tag-list:create").is_some() && seen(&h, "kanban:tag-list:tag:Docs").is_none());
+    keys(&mut h, "ive", None);
+    assert!(seen(&h, "kanban:tag-list:create").is_none(), "that one is there");
+    keys(&mut h, "way", Some(Key::Enter));
+    assert_eq!(h.state().acts.last(), Some(&Act::Create { field: "place".into(), name: "Driveway".into() }));
+    // Nothing typed and nothing lit: Enter does nothing; the arrow lights the first.
+    let acts = h.state().acts.len();
+    keys(&mut h, "", Some(Key::Enter));
+    assert_eq!(h.state().acts.len(), acts);
+    keys(&mut h, "", Some(Key::ArrowDown));
+    keys(&mut h, "", Some(Key::Enter));
+    assert_eq!(on(&h)["place"], json!(["old", "p3"]), "Drive was on and is off");
+}
+
+#[test]
+fn the_list_closes_on_escape_tab_and_a_press_outside() {
+    let mut h = window(sample(), true);
+    for how in ["escape", "tab", "outside"] {
+        click(&mut h, "kanban:field:Place");
+        assert!(seen(&h, "kanban:tag-list").is_some(), "{how}");
+        match how {
+            "escape" => keys(&mut h, "", Some(Key::Escape)),
+            "tab" => keys(&mut h, "", Some(Key::Tab)),
+            _ => mouse(&mut h, egui::pos2(390.0, 690.0), Some(true)),
+        }
+        mouse(&mut h, egui::pos2(390.0, 690.0), Some(false));
+        assert!(seen(&h, "kanban:tag-list").is_none(), "{how}");
+    }
+    assert!(h.state().acts.is_empty());
+}
+
+/// Somebody else takes the tag above away between the press and the next frame, or the field.
+#[test]
+fn a_newer_board_under_an_open_list() {
+    let mut h = window(sample(), true);
+    click(&mut h, "kanban:field:Place");
+    keys(&mut h, "", Some(Key::ArrowDown));
+    keys(&mut h, "", Some(Key::ArrowDown));
+    tags::delete(&mut h.state_mut().board, &At::tag("place", "p1"), "now");
+    h.run_steps(2);
+    keys(&mut h, "", Some(Key::Enter));
+    assert_eq!(on(&h)["place"], json!(["old", "p1", "p2"]), "the lit tag is still Docs");
+    tags::delete(&mut h.state_mut().board, &At::field("place"), "now");
+    h.run_steps(2);
+    assert!(h.state().list.state().is_none() && seen(&h, "kanban:tag-list").is_none());
+}
+
+#[test]
+fn a_viewer_sees_the_tags_and_changes_nothing() {
+    let mut h = window(sample(), false);
+    let (chip, whole) = (spot(&h, "kanban:field:Place:Drive"), window(sample(), true));
+    assert!(chip.width() < spot(&whole, "kanban:field:Place:Drive").width() - 10.0, "no cross");
+    click(&mut h, "kanban:field:Place");
+    click(&mut h, "kanban:field:Place:Drive");
+    assert!(seen(&h, "kanban:tag-list").is_none() && h.state().acts.is_empty());
+}
+
+/// The front has the tags of the fields that are shown there, two lines at most.
+#[test]
+fn the_front_of_a_card_shows_two_lines_of_tags() {
+    let mut b = sample();
+    let fields = tags::live(&b);
+    let shown = |b: &Board, f: &[tags::FieldView]| front_of(f, &b.columns[0].cards[0]).iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&b, &fields), ["Building"]);
+    tags::set_front(&mut b, "place", true);
+    assert_eq!(shown(&b, &tags::live(&b)), ["Building", "Drive"]);
+    let many: Vec<Tag> = (0..12).map(|i| Tag { name: format!("a long tag {i}"), ..Tag::default() }).collect();
+    let h = |tags: Vec<Tag>| {
+        let mut h = Harness::builder().with_size(vec2(300.0, 300.0)).build_ui(move |ui| {
+            ui.set_width(260.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                front(ui, theme::look(), &tags, "0:0");
+            });
+        });
+        h.run();
+        h
+    };
+    let few = h(many[..2].to_vec());
+    assert!(seen(&few, "kanban:chip-more:0:0").is_none());
+    let all = h(many);
+    let (first, more) = (spot(&all, "kanban:chip-tag:0:0:a long tag 0"), spot(&all, "kanban:chip-more:0:0"));
+    assert!(more.top() > first.top() && more.top() < first.bottom() + 10.0, "+N ends the second line: {first} {more}");
+    assert!(seen(&all, "kanban:chip-tag:0:0:a long tag 11").is_none());
+}

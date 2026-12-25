@@ -12,6 +12,7 @@ use crate::{house, theme};
 
 pub(in crate::home) mod fields;
 pub(in crate::home) mod merge;
+pub(in crate::home) mod tags;
 
 #[cfg(target_arch = "wasm32")]
 fn random_52_bits() -> u64 {

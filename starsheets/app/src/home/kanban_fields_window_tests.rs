@@ -1,0 +1,172 @@
+//! Card 595, part 1B: the "Fields" window with real clicks and keys.
+
+use egui::{Key, vec2};
+use egui_kittest::Harness;
+use serde_json::{Value, json};
+
+use super::kanban_fields_window::FieldsWindow;
+use super::kanban_model::Board;
+use super::kanban_model::tags::{self, At};
+use super::kanban_tags_tests::{click, file, keys, mouse, sample, seen, spot};
+
+const NOW: &str = "2026-03-03T00:00:00Z";
+
+struct State {
+    board: Board,
+    window: Option<FieldsWindow>,
+    changed: usize,
+}
+
+fn open(board: Board) -> Harness<'static, State> {
+    let state = State { board, window: Some(FieldsWindow::default()), changed: 0 };
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, s: &mut State| {
+            if let Some(w) = &mut s.window {
+                let out = w.show(ui.ctx(), &mut s.board, NOW);
+                s.changed += usize::from(out.changed);
+                if out.close {
+                    s.window = None;
+                }
+            }
+        },
+        state,
+    );
+    h.run_steps(4);
+    h
+}
+
+fn field(h: &Harness<'_, State>, i: usize) -> Value {
+    file(&h.state().board)["fields"][i].clone()
+}
+
+fn tag_names(h: &Harness<'_, State>, i: usize) -> Vec<String> {
+    field(h, i)["options"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// An empty board: New field, name, type, then tag after tag with Enter alone.
+#[test]
+fn a_field_and_its_tags_are_made_in_one_go() {
+    let mut h = open(Board::default());
+    click(&mut h, "kanban:new-field");
+    keys(&mut h, "Place", None);
+    click(&mut h, "kanban:new-field:Multi-select");
+    click(&mut h, "kanban:new-field-add");
+    keys(&mut h, "Drive", Some(Key::Enter));
+    keys(&mut h, "Docs", Some(Key::Enter));
+    keys(&mut h, "", Some(Key::Enter));
+    assert_eq!((field(&h, 0)["name"].clone(), field(&h, 0)["kind"].clone()), (json!("Place"), json!("multi")));
+    assert_eq!(tag_names(&h, 0), ["Drive", "Docs"], "each once, and no empty one");
+    click(&mut h, "kanban:fields-done");
+    assert!(h.state().window.is_none());
+}
+
+#[test]
+fn a_name_is_taken_by_enter_by_leaving_and_by_done() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:field-open:Stage");
+    for (how, name) in [("enter", "Making"), ("leave", "Made"), ("done", "Doing")] {
+        let old = tag_names(&h, 0)[0].clone();
+        click(&mut h, &format!("kanban:tag-row:{old}"));
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        keys(&mut h, name, (how == "enter").then_some(Key::Enter));
+        match how {
+            "leave" => click(&mut h, "kanban:field-name"),
+            "done" => click(&mut h, "kanban:fields-done"),
+            _ => {}
+        }
+        assert_eq!(tag_names(&h, 0)[0], name, "{how}");
+    }
+    assert!(h.state().window.is_none());
+}
+
+/// A name that is there already: said, the window stays, and Escape gives the old name back.
+#[test]
+fn a_name_that_cannot_be_used_keeps_the_window_open() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:field-open:Place");
+    click(&mut h, "kanban:add-tag");
+    keys(&mut h, "drive", None);
+    click(&mut h, "kanban:fields-done");
+    let state = |h: &Harness<'_, State>| h.state().window.as_ref().map(FieldsWindow::state).unwrap_or_default();
+    assert_eq!(state(&h)["said"], "There is already a tag \u{201c}drive\u{201d}.");
+    assert_eq!(h.state().changed, 0);
+    keys(&mut h, "", Some(Key::Escape));
+    assert_eq!((state(&h)["typing"].clone(), state(&h)["said"].clone()), (Value::Null, json!("")));
+    keys(&mut h, "", Some(Key::Escape));
+    assert!(h.state().window.is_none(), "the next Escape closes the window");
+}
+
+#[test]
+fn deleting_asks_when_cards_have_it_and_it_comes_back() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:field-open:Place");
+    click(&mut h, "kanban:tag-delete:Docs");
+    assert_eq!(field(&h, 1)["options"][2]["deleted"], NOW, "on no card: at once");
+    click(&mut h, "kanban:tag-delete:Drive");
+    click(&mut h, "kanban_field_delete:cancel");
+    assert!(field(&h, 1)["options"][0].get("deleted").is_none());
+    click(&mut h, "kanban:delete-field");
+    click(&mut h, "kanban_field_delete:ok");
+    assert_eq!(field(&h, 1)["deleted"], NOW);
+    assert!(seen(&h, "kanban:field-row:Place").is_none());
+    click(&mut h, "kanban:fields-deleted");
+    click(&mut h, "kanban:restore:Place");
+    click(&mut h, "kanban:deleted-back");
+    assert!(field(&h, 1).get("deleted").is_none() && seen(&h, "kanban:field-row:Place").is_some());
+}
+
+#[test]
+fn colour_stand_out_and_front_are_one_click() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:field-open:Stage");
+    click(&mut h, "kanban:tag-colour:In review");
+    click(&mut h, "kanban:tag-look:Green");
+    click(&mut h, "kanban:tag-look:stand-out");
+    assert_eq!(field(&h, 0)["options"][1], json!({"id": "s2", "name": "In review", "colour": 4, "stand_out": true}));
+    keys(&mut h, "", Some(Key::Escape));
+    assert!(h.state().window.is_some() && seen(&h, "kanban:tag-look:none").is_none(), "Escape closes the colours only");
+    click(&mut h, "kanban:field-front:Stage");
+    assert!(field(&h, 0).get("front").is_none());
+}
+
+/// Dragging by the dots: a tag within its field, and a field.
+#[test]
+fn the_dots_move_a_tag_and_a_field() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:field-open:Stage");
+    let drag = |h: &mut Harness<'_, State>, from: &str, to: egui::Pos2| {
+        let at = spot(h, from).center();
+        mouse(h, at, Some(true));
+        mouse(h, at + vec2(0.0, 12.0), None);
+        mouse(h, to, None);
+        mouse(h, to, Some(false));
+        h.run_steps(3);
+    };
+    let below = spot(&h, "kanban:tag-row:Waiting").center() + vec2(0.0, 12.0);
+    drag(&mut h, "kanban:tag-grip:Building", below);
+    assert_eq!(tag_names(&h, 0), ["In review", "Waiting", "Building"]);
+    let above = spot(&h, "kanban:field-row:Stage").center() - vec2(0.0, 15.0);
+    drag(&mut h, "kanban:field-grip:Mood", above);
+    assert_eq!(tags::live(&h.state().board)[0].name, "Mood");
+}
+
+/// Somebody else deletes the field that is open here, with a name half typed.
+#[test]
+fn a_newer_board_under_the_window() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:field-open:Place");
+    click(&mut h, "kanban:add-tag");
+    keys(&mut h, "half", None);
+    tags::delete(&mut h.state_mut().board, &At::field("place"), NOW);
+    h.run_steps(3);
+    let state = h.state().window.as_ref().unwrap().state();
+    assert!(state["field"].is_null() && state["typing"].is_null());
+    click(&mut h, "kanban:fields-done");
+    assert_eq!((h.state().changed, h.state().window.is_none()), (0, true));
+}

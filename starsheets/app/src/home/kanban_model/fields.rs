@@ -17,11 +17,11 @@ pub(in crate::home) fn fields(board: &Board) -> &[Value] {
     list(board.extra.get(FIELDS))
 }
 
-fn list(value: Option<&Value>) -> &[Value] {
+pub(super) fn list(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
-fn text<'a>(item: &'a Value, key: &str) -> &'a str {
+pub(super) fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -29,7 +29,7 @@ fn by_id<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
     items.iter().find(|item| !id.is_empty() && text(item, "id") == id)
 }
 
-fn deleted(item: &Value) -> bool {
+pub(super) fn deleted(item: &Value) -> bool {
     item.get("deleted").is_some_and(|d| !is_empty(d))
 }
 
@@ -303,6 +303,31 @@ pub(super) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, String)], 
         },
     );
     (merged.items, merged.clashes > 0)
+}
+
+/// What an Undo leaves as it is because somebody else changed it too, by the names people see.
+/// `out` is what [`take_back`] made of `now`.
+pub(in crate::home) fn left_as_is(after: &Card, before: &Card, now: &Card, out: &Card, fields: &[Value]) -> Vec<String> {
+    let mut left = Vec::new();
+    let mut look = |name: &str, mine: bool, there: bool, back: bool| {
+        if mine && there && !back {
+            left.push(name.to_string());
+        }
+    };
+    let texts = |c: &Card| [c.title.clone(), c.description.clone(), c.label.clone(), c.due.clone()];
+    for (i, name) in ["Title", "Notes", "Label", "Due date"].into_iter().enumerate() {
+        let (a, b, n, o) = (&texts(after)[i], &texts(before)[i], &texts(now)[i], &texts(out)[i]);
+        look(name, a != b, n != b, o != n);
+    }
+    look("Checklist", after.checklist != before.checklist, now.checklist != before.checklist, out.checklist != now.checklist);
+    let of = |card: &Card, id: &str| card.extra.get(VALUES).and_then(|v| v.get(id)).cloned();
+    for field in fields.iter().filter(|f| text(f, "kind") != "multi" && !deleted(f)) {
+        let id = text(field, "id");
+        let (a, b, n, o) = (of(after, id), of(before, id), of(now, id), of(out, id));
+        let differ = |x: &Option<Value>, y: &Option<Value>| !same_value(x.as_ref(), y.as_ref());
+        look(text(field, "name"), differ(&a, &b), differ(&n, &b), differ(&o, &n));
+    }
+    left
 }
 
 /// Undo of what was done to a card: `after` is how I left it, `before` how I found it, `now` how it
