@@ -268,9 +268,11 @@ def main():
             def ada():
                 run(pa, cmd, cell=c, **new)
                 if not wait(lambda: want[-1] in json.dumps(state(pb).get("cell") or {}), 10): invalid("Ada's words did not reach Ben")
-            delete_note(pb, c, ada)
-            check(wait(lambda: line in said(pb), 8), f"{b} 12: {cmd} under the open menu: Ben is told", said(pb)); shot(pb, f"12-{c}")
-            same(f"12 {cmd} under the open menu", c, want, want[-1])
+            if want[0] == "note": delete_note(pb, c, ada)
+            else:  # the open menu would drop Delete note for a comment, so the two cross on the way
+                pb.evaluate("window.__lagOut = 4000"); delete_note(pb, c); run(pa, cmd, cell=c, **new); time.sleep(5); pb.evaluate("window.__lagOut = 0")
+            check(wait(lambda: line in said(pb), 8), f"{b} 12: {cmd} meanwhile: Ben is told", said(pb)); shot(pb, f"12-{c}")
+            same(f"12 {cmd} meanwhile", c, want, want[-1])
             if want[0] == "note": delete_note(pb, c)
             else: at(pb, c); run(pb, "review.deleteComment")
             same(f"12 {cmd}: a second Delete", c, None)

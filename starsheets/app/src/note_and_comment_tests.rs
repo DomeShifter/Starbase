@@ -420,7 +420,8 @@ fn right_click(h: &mut H, at: &str) {
 }
 
 /// Right-click, and while the menu is open somebody changes that note or comments on it: Delete note
-/// leaves it, says so and shows the new words. A second Delete works.
+/// leaves it, says so and shows the new words. A second Delete works. A note that became a thread has
+/// no Delete note in the menu any more; asked for otherwise, it stays too.
 #[test]
 fn note_and_comment_delete_note_never_takes_unseen_words() {
     for (id, p) in [
@@ -430,8 +431,17 @@ fn note_and_comment_delete_note_never_takes_unseen_words() {
     ] {
         let mut h = note_on_d3("one");
         right_click(&mut h, "D3");
+        assert!(h.query_all_by_label("Delete note").next().is_some(), "{id}: control, the menu is open");
         if !id.is_empty() {
             arrives(&mut h, id, p);
+        }
+        if id == "review.newComment" {
+            assert!(h.query_all_by_label("Delete note").next().is_none(), "not offered for a thread");
+            run(&mut h, "review.deleteComment", json!({}));
+            h.key_press(Key::Escape);
+            h.run_steps(4);
+            assert_eq!(replies(&h, "D3"), ["Ben's words"]);
+            continue;
         }
         button(&mut h, "Delete note");
         h.run_steps(4);
