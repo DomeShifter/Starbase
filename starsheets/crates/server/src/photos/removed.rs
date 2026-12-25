@@ -15,13 +15,14 @@ pub(super) fn nobody(user: &str) -> String {
     format!("removed:{user}")
 }
 
-/// The index of `store`, None when there is none. One that can't be opened is an error.
+/// The index of `store`, None when there is none and nothing to make one from. One that can't be opened is an error.
 fn index_of(store: &Store) -> io::Result<Option<Arc<Photos>>> {
     if let Some(p) = super::running(store) {
         return Ok(Some(p));
     }
-    let file = super::cache_root(store).join("index.sqlite");
-    if matches!(file.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+    // Without an index the decision lines can still be there: a new index is made from them.
+    let files = [super::cache_root(store).join("index.sqlite"), store.meta().join(super::decisions_move::FILE)];
+    if files.iter().all(|f| matches!(f.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)) {
         return Ok(None);
     }
     super::service(store).map(Some).ok_or_else(|| io::Error::other("Photos' index can't be opened"))

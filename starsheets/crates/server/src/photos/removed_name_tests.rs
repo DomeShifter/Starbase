@@ -210,6 +210,18 @@ async fn a_new_account_with_a_removed_name_sees_no_face_name_of_the_old_one() {
     assert!(!kept.contains("her other aunt") && kept.contains("Jo"), "bob's Undo brings back his own names only: {kept}");
 }
 
+/// The index lies in a cache folder and can be gone while the decision lines are there: they are
+/// read before anything is said about a name, for a new index would bring the names back.
+#[test]
+fn a_missing_photo_index_is_not_nothing_when_its_lines_are_there() {
+    let s = store("name-faces-lines", &["boss"]);
+    assert_eq!(refused(&s, "eve"), None);
+    assert!(crate::photos::running(&s).is_none(), "control: no index and no lines, nothing is started");
+    write(&s.meta().join(crate::photos::decisions_move::FILE), "");
+    assert_eq!(refused(&s, "ann"), None);
+    assert!(crate::photos::running(&s).is_some(), "the lines were read");
+}
+
 /// Locked pictures of a removed account: hidden from everybody as before, and no later account of
 /// that name lists or unlocks them. (A name no other test uses: who has Locked open is kept by name.)
 #[tokio::test]
