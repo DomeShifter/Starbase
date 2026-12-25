@@ -76,7 +76,8 @@ pub fn typed_code(query: &str) -> Option<char> {
     let q = query.trim();
     let marked = ["U+", "u+", "0x", "0X"].iter().find_map(|p| q.strip_prefix(p));
     let hex = marked.unwrap_or(q);
-    let right = hex.chars().all(|c| c.is_ascii_hexdigit()) && if marked.is_some() { (1..=6).contains(&hex.len()) } else { (4..=6).contains(&hex.len()) };
+    let right =
+        hex.chars().all(|c| c.is_ascii_hexdigit()) && if marked.is_some() { (1..=6).contains(&hex.len()) } else { (4..=6).contains(&hex.len()) };
     right.then(|| u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)).flatten()
 }
 

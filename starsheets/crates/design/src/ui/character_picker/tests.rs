@@ -511,12 +511,13 @@ fn a_tab_jumps_and_follows() {
     let mut h = window();
     frame(&mut h, vec![]);
     frame(&mut h, vec![]);
-    let on = |h: &Harness<'static, Win>| {
-        let l = special_characters();
-        l.tabs.iter().map(|t| t.name).chain(["Often used"]).find(|n| {
-            h.get(By::new().role(egui::accesskit::Role::Tab).label(n)).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-        })
-    };
+    let on =
+        |h: &Harness<'static, Win>| {
+            let l = special_characters();
+            l.tabs.iter().map(|t| t.name).chain(["Often used"]).find(|n| {
+                h.get(By::new().role(egui::accesskit::Role::Tab).label(n)).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+            })
+        };
     for t in &special_characters().tabs {
         h.get(By::new().role(egui::accesskit::Role::Tab).label(t.name)).click();
         for _ in 0..3 {

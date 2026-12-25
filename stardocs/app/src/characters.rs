@@ -223,7 +223,9 @@ impl Pictures {
 /// screen points (the page's own are 1/72 inch, as the snippet takes them, one for one).
 fn picture(t: &str, size: f32, ppp: f32) -> Option<egui::ColorImage> {
     // A mark that sits on a letter is shown on the dotted circle Unicode has for that.
-    let mark = t.chars().next().is_some_and(|c| matches!(u32::from(c), 0x300..=0x36F | 0x483..=0x489 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20F0 | 0xFE20..=0xFE2F));
+    let mark = t.chars().next().is_some_and(
+        |c| matches!(u32::from(c), 0x300..=0x36F | 0x483..=0x489 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20F0 | 0xFE20..=0xFE2F),
+    );
     let shown = if mark { format!("\u{25CC}{t}") } else { t.to_string() };
     let side = picker::TILE - 2.0;
     let props = CharProps { font: Some(starbase_design::DEFAULT_FONT.to_string()), size: Some(size), ..Default::default() };

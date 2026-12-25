@@ -863,7 +863,10 @@ impl List {
 
 /// A character that is asked for by its code may be anything one can see.
 fn offered_by_code(c: char) -> bool {
-    !c.is_control() && !c.is_whitespace() && !crate::settings::invisible(c) && !matches!(u32::from(c), 0x200D | 0xFE00..=0xFE0F | 0xE000..=0xF8FF | 0xE0000..)
+    !c.is_control()
+        && !c.is_whitespace()
+        && !crate::settings::invisible(c)
+        && !matches!(u32::from(c), 0x200D | 0xFE00..=0xFE0F | 0xE000..=0xF8FF | 0xE0000..)
 }
 
 /// The text of a character typed by its code. Each is made once.

@@ -213,7 +213,10 @@ fn a_click_back_in_the_text_moves_the_next_one_there() {
     // Clicked at the start of the line, away from the panel.
     let at = start + vec2(1.0, height / 2.0);
     for pressed in [true, false] {
-        frame(&mut h, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        frame(
+            &mut h,
+            vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }],
+        );
     }
     steps(&mut h, 2);
     type_text(&mut h, "x");
@@ -222,7 +225,13 @@ fn a_click_back_in_the_text_moves_the_next_one_there() {
     let r = h.state().shell.characters.picker.rect().unwrap();
     let field = r.min + vec2(200.0, 66.0);
     for pressed in [true, false] {
-        frame(&mut h, vec![Event::PointerMoved(field), Event::PointerButton { pos: field, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        frame(
+            &mut h,
+            vec![
+                Event::PointerMoved(field),
+                Event::PointerButton { pos: field, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+            ],
+        );
     }
     keys(&mut h, Modifiers::COMMAND, Key::A);
     type_text(&mut h, "tick");
