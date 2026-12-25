@@ -1021,6 +1021,8 @@ thread_local! {
     pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
     pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Folders the disk refuses to make in this test thread (New folder).
+    pub(super) static MAKE_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
     /// hiccup can serve a folder as empty while its files still stat fine).
     pub(super) static READ_DIR_EMPTY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1946,4 +1948,28 @@ fn listing_refuses_symlinks_without_per_file_calls() {
     assert!(store.safe_file("real/linkfile.jpg").is_none(), "reads still refuse the linked file");
     let _ = fs::remove_dir_all(&outside);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 535: the ids left at a path go only when a new folder really is made there. The place can't be
+/// looked at, or the disk refuses the folder: nothing is made, and what may be only away keeps its ids.
+#[test]
+fn a_folder_that_could_not_be_made_takes_no_ids_away() {
+    let (dir, store, files, folders) = walkfail_store();
+    fs::rename(dir.join("Work/Deep"), dir.with_extension("deep")).unwrap();
+    for look in [true, false] {
+        let fails = if look { &STAT_FAILS } else { &MAKE_FAILS };
+        fails.with(|f| f.borrow_mut().push("Work/Deep".into()));
+        let (code, v) = call(&store, "POST", "folders?path=Work&name=Deep");
+        fails.with(|f| f.borrow_mut().clear());
+        assert!(code >= 400, "look {look}: {code} {v}");
+        assert!(!dir.join("Work/Deep").exists(), "look {look}: nothing was made");
+        assert_eq!((store.load_index(), store.load_folders()), (files.clone(), folders.clone()), "look {look}: every id is as it was");
+    }
+    let (code, v) = call(&store, "POST", "folders?path=Work&name=Deep");
+    assert_eq!((code, &v["path"]), (201, &json!("Work/Deep")), "control: it works when nothing fails");
+    assert_ne!(id_at(&store.load_folders(), "Work/Deep"), id_at(&folders, "Work/Deep"));
+    assert_eq!(id_at(&store.load_index(), "Work/Deep/b.xlsx"), None, "the file that went with it has none");
+    assert_eq!(id_at(&store.load_index(), "Work/a.xlsx"), id_at(&files, "Work/a.xlsx"));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir.with_extension("deep"));
 }

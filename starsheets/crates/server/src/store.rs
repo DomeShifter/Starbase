@@ -4023,13 +4023,22 @@ impl Store {
         }
         for n in 1..10000 {
             let candidate = numbered(&name, n, "");
-            match fs::create_dir(self.full(parent).join(&candidate)) {
+            match self.make_dir(&join(parent, &candidate)) {
                 Ok(()) => return Ok(join(parent, &candidate)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
             }
         }
         Err(Bad::new(409, "no free name"))
+    }
+
+    /// Makes the folder `rel` (with a test seam).
+    fn make_dir(&self, rel: &str) -> io::Result<()> {
+        #[cfg(test)]
+        if tests::MAKE_FAILS.with(|f| f.borrow().iter().any(|d| d == rel)) {
+            return Err(io::Error::other("injected: the disk refuses the folder"));
+        }
+        fs::create_dir(self.full(rel))
     }
 
     fn free_folder_name(&self, parent: &str, name: &str) -> R<String> {

@@ -379,7 +379,7 @@ impl Home {
 
     /// No picture came from the computer's clipboard (`status`, see `store::Pasted`): paste
     /// Starbase's own Copy into `folder` (the one Paste was asked in), or say why nothing was pasted.
-    fn photo_paste_own(&mut self, ctx: &egui::Context, folder: String, status: &str) {
+    pub(super) fn photo_paste_own(&mut self, ctx: &egui::Context, folder: String, status: &str) {
         let Some((items, cut)) = self.photo_paste_from.clone() else {
             // A menu Paste whose read the browser refused: the card, then Ctrl+V (Paste standard).
             if self.photo_paste_menu && photo_menu_route(false, true, status == "denied") == PasteRoute::Prompt {

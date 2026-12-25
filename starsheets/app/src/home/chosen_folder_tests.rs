@@ -315,3 +315,40 @@ fn kittest_card535_a_new_folder_is_named_by_its_own_id() {
     let w = folder_writes(&s);
     assert_eq!(w.last(), Some(&("api/folders/rename".to_string(), Some("made".to_string()))), "{w:?}");
 }
+
+/// A refused Copy, in Drive and in a Photos folder: the page shows the server's words and reads the list
+/// again, because what it shows is not what is there. Several refused at once make no pile of reads, and
+/// with no answer at all (offline) there is nothing to read.
+#[test]
+fn kittest_card535_a_refused_copy_reads_the_list_again() {
+    let words = "\u{201c}Trip\u{201d} has been moved or renamed since, so it was left where it is.";
+    for (photos, n) in [(false, 1), (false, 5), (true, 1)] {
+        let (s, mut d) = drive(FIRST);
+        s.on_fn(Method::Post, "api/folders/copy", move |_| Reply::Json(409, json!({"error": words})));
+        let (it, ctx) = (item(&d, TRIP), d.h.ctx.clone());
+        d.home_mut().set_clipboard(&ctx, vec![it; n], false);
+        let before = s.sent(Method::Get, "api/files").len();
+        s.on(Method::Get, "api/files", list(THEN));
+        if photos {
+            d.home_mut().photo_paste_from = d.home().clipboard.clone();
+            d.home_mut().photo_paste_own(&ctx, "ada/Other".into(), "mine");
+        } else {
+            d.home_mut().paste_into(&ctx, "ada/Other".into());
+        }
+        d.frames(6);
+        assert_eq!(folder_writes(&s).len(), n, "control: the copy was asked for");
+        let reads = s.sent(Method::Get, "api/files").len() - before;
+        assert!((1..=2).contains(&reads), "photos {photos}, {n} refused: {reads} reads of the list");
+        assert!(d.home().folder("ada/Mine").is_some(), "photos {photos}: the page shows what is there now");
+        assert!(said(&d).contains("\u{201c}Trip\u{201d}"), "photos {photos}: and why nothing was copied: {:?}", said(&d));
+    }
+    let (s, mut d) = drive(FIRST);
+    let (it, ctx) = (item(&d, TRIP), d.h.ctx.clone());
+    d.home_mut().set_clipboard(&ctx, vec![it], false);
+    let before = s.sent(Method::Get, "api/files").len();
+    s.set_down();
+    d.home_mut().paste_into(&ctx, "ada/Other".into());
+    d.frames(6);
+    assert_eq!(s.sent(Method::Get, "api/files").len(), before, "offline: no read");
+    assert!(!said(&d).is_empty(), "offline: it says so");
+}
