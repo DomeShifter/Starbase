@@ -45,6 +45,8 @@ pub enum Action {
     Devices,
     Settings,
     People,
+    /// "About Starbase": [`button`] opens the one window itself ([`crate::about`]), so no app sees it.
+    About,
     SignOut,
 }
 
@@ -59,6 +61,7 @@ impl Action {
             Action::Devices => "devices",
             Action::Settings => "settings",
             Action::People => "people",
+            Action::About => "about",
             Action::SignOut => "signout",
         }
     }
@@ -69,8 +72,17 @@ impl Action {
     }
 }
 
-const ALL: [Action; 8] =
-    [Action::Profile, Action::Security, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
+const ALL: [Action; 9] = [
+    Action::Profile,
+    Action::Security,
+    Action::Password,
+    Action::TwoStep,
+    Action::Devices,
+    Action::Settings,
+    Action::People,
+    Action::About,
+    Action::SignOut,
+];
 
 /// The menu's rows for `me`, top to bottom: (icon, label, action). `None` = a divider. The one list
 /// every app shows (a test checks Docs/Slides/Sheets all get this from here).
@@ -83,6 +95,7 @@ pub fn row_list(me: &Me) -> Vec<Option<(&'static str, &'static str, Action)>> {
     if me.owner {
         v.push(Some(("group", "People…", Action::People)));
     }
+    v.push(Some(("info", crate::about::TITLE, Action::About)));
     v.push(None);
     v.push(Some(("logout", "Sign out", Action::SignOut)));
     v
@@ -124,6 +137,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("logout", include_bytes!("../../../app/icons/logout.svg")),
     ("settings", include_bytes!("../../../app/icons/settings.svg")),
     ("group", include_bytes!("../../../app/icons/group.svg")),
+    ("info", include_bytes!("../../../app/icons/info.svg")),
 ];
 
 /// An account icon (menu rows, the "Sign-in and security" window's sections and device kinds) in
@@ -286,6 +300,11 @@ pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect
         });
         out.action = rows(ui, look, me, targets);
     });
+    // In place in every app: Docs and Slides send every other row's action to Drive.
+    if out.action == Some(Action::About) {
+        out.action = None;
+        crate::about::open(ui.ctx());
+    }
     out
 }
 
@@ -307,9 +326,9 @@ mod tests {
     fn one_row_list() {
         let labels = |me: &Me| row_list(me).into_iter().map(|r| r.map_or("-", |(_, l, _)| l)).collect::<Vec<_>>();
         let plain = Me { has_password: true, ..Default::default() };
-        assert_eq!(labels(&plain), ["-", "Sign-in and security…", "-", "Settings…", "-", "Sign out"]);
+        assert_eq!(labels(&plain), ["-", "Sign-in and security…", "-", "Settings…", "About Starbase", "-", "Sign out"]);
         let sso_owner = Me { owner: true, ..Default::default() };
-        assert_eq!(labels(&sso_owner), ["-", "Sign-in and security…", "-", "Settings…", "People…", "-", "Sign out"]);
+        assert_eq!(labels(&sso_owner), ["-", "Sign-in and security…", "-", "Settings…", "People…", "About Starbase", "-", "Sign out"]);
         // Every row has its own icon from the set: none missing, no two the same (card 215).
         let names: Vec<_> = row_list(&sso_owner).into_iter().flatten().map(|(n, _, _)| n).collect();
         for n in &names {
