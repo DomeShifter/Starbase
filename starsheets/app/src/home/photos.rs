@@ -409,6 +409,8 @@ pub(super) enum Got {
     Added(albums::Card, u64, u64, Vec<String>),
     /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`).
     AddEnded(u64, Box<Got>),
+    /// "Remove from album" (action number, its words) was answered: what undoes it, or why not.
+    Removed(u64, String, Result<super::undo::Step, String>),
     /// The "Add photos" picker's months, newest first (pick.rs), then one month's pictures at a time.
     PickerMonths(Json),
     PickerMonth(String, Json),
@@ -1264,6 +1266,14 @@ impl PhotoMode {
                     }
                 },
                 Got::Added(..) => {}
+                Got::Removed(act, label, r) => {
+                    let (steps, then) = match r {
+                        Ok(step) => (vec![step], Got::Changed),
+                        Err(e) => (Vec::new(), Got::Error(e)),
+                    };
+                    self.out.push(Out::Ended(act, label, steps));
+                    Self::push(&self.library_inbox, ctx, then);
+                }
                 Got::PickerMonths(v) => self.take_picker_months(ctx, store, &v),
                 Got::PickerMonth(m, v) => self.take_picker_month(&m, &v),
                 Got::PickerFailed(m, e) => self.picker_failed(ctx, m.as_deref(), e),
@@ -1772,7 +1782,7 @@ impl PhotoMode {
             let steps = std::mem::take(&mut self.turning.1);
             let label = format!("Rotated {}", if left { "left" } else { "right" });
             if !steps.is_empty() {
-                self.say_undo(ctx, label.clone());
+                self.say_undo(ctx, label.clone(), self.turn);
             }
             self.out.push(Out::Ended(self.turn, label, steps));
         }

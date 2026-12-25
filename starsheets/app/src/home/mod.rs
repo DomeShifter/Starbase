@@ -308,6 +308,8 @@ enum Reply {
     Versions(String, Json),
     /// One request of an undoable action answered: what it did (None: nothing), or why not.
     Did(u64, Result<Option<undo::Step>, String>),
+    /// As `Did`, but nothing here can undo it, or its answer was lost: what Ctrl+Z says, the error to show.
+    DidForGood(u64, String, Option<String>),
     /// One item of a move answered: (group, its name, result); a refusal is kept to say which stayed.
     DidMove(u64, String, Result<Option<undo::Step>, String>),
     /// A many-file job answer (batch.rs).
@@ -2422,6 +2424,10 @@ impl Home {
                     }
                 }
                 Reply::Did(group, r) => self.did(ctx, group, r, false),
+                Reply::DidForGood(group, why, error) => {
+                    self.undo.cannot(group, why);
+                    self.did(ctx, group, error.map_or(Ok(None), Err), false);
+                }
                 Reply::DidMove(group, name, r) => {
                     if let Err(e) = &r {
                         self.undo.stayed(group, &name, e);
@@ -2436,7 +2442,7 @@ impl Home {
                     if let Some(g) = start.group {
                         self.undo.runs_as_job(g);
                     } else {
-                        self.undo.undoing = None;
+                        self.undo_part(ctx, None, true);
                     }
                     self.big_started(ctx, start, &v);
                 }

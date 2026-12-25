@@ -24,6 +24,7 @@ pub(super) struct BigStart {
     pub was: String,
     pub now: String,
     pub is_dir: bool,
+    /// The file's id, or the folder's ("" if not known).
     pub file_id: String,
     /// The request, for Try again.
     pub url: String,
@@ -33,10 +34,16 @@ pub(super) struct BigStart {
 }
 
 impl BigStart {
+    /// The server says under which path it goes there: another name when that one was taken.
+    fn landed_at(&mut self, v: &Json) {
+        if let Some(p) = v["path"].as_str().filter(|p| !p.is_empty()) {
+            self.now = p.to_string();
+        }
+    }
     /// What undoes this move.
     fn step(&self) -> undo::Step {
         if self.is_dir {
-            undo::Step::Folder { id: String::new(), was: self.was.clone(), now: self.now.clone() }
+            undo::Step::Folder { id: self.file_id.clone(), was: self.was.clone(), now: self.now.clone() }
         } else {
             undo::Step::File { id: self.file_id.clone(), was: self.was.clone(), now: self.now.clone() }
         }
@@ -88,6 +95,7 @@ impl BigJob {
         self.bytes = v["bytes"].as_u64().unwrap_or(0);
         self.done = v["done"].as_u64().unwrap_or(0);
         self.message = v["message"].as_str().unwrap_or("").to_string();
+        self.start.landed_at(v);
     }
     #[allow(dead_code)] // the wasm test hook calls it
     pub(super) fn snapshot(&self) -> Json {
@@ -125,7 +133,8 @@ impl Home {
     }
 
     /// The server took a Move/Copy as a job (`v` is its answer): follow it on the bar.
-    pub(super) fn big_started(&mut self, ctx: &egui::Context, start: BigStart, v: &Json) {
+    pub(super) fn big_started(&mut self, ctx: &egui::Context, mut start: BigStart, v: &Json) {
+        start.landed_at(v);
         let now = ctx.input(|i| i.time);
         self.big.message = None;
         // A finished move's "Undo" card gives way to the new one.
@@ -153,6 +162,7 @@ impl Home {
                 if let Some(k) = self.big.jobs.iter().position(|j| j.id == id && j.running()) {
                     let s = self.big.jobs.remove(k).start;
                     if let Some(g) = s.group {
+                        self.undo.cannot(g, "That can't be undone from here. Look in both folders to see where it is.".into());
                         self.undo.answered(g, None, now);
                     }
                     self.error = Some(format!("The server no longer knows how moving {} ended. Look in both folders to see where it is.", s.name));
@@ -262,7 +272,6 @@ impl Home {
         let out = starbase_design::ui::job_bar(ctx, at, width, &bar);
         if let Some(r) = out.bar {
             house::target(ctx, "bigmove-bar", r);
-            self.undo.above = Some(r.top());
             if ctx.pointer_hover_pos().is_some_and(|p| r.contains(p)) && self.big.jobs[shown].settled {
                 self.big.jobs[shown].until = self.big.jobs[shown].until.max(now + 1.0);
             }
@@ -313,12 +322,19 @@ impl Home {
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
             let group = self.undo.start(format!("{} moved to {}", start.name, start.to), 1, true);
-            let start = BigStart { kind: BigKind::Move, group: Some(group), ..start };
+            let mut start = BigStart { kind: BigKind::Move, group: Some(group), ..start };
             let url = start.url.clone();
             call_any(&self.store, &self.inbox, ctx, Method::Post, url, None, move |r| match r {
                 Ok(b) => match serde_json::from_slice::<Json>(&b).unwrap_or_default() {
                     v if v["moving"] == true => Reply::Moving(start, v),
-                    _ => Reply::Did(group, Ok(Some(start.step()))),
+                    v => {
+                        // A folder's answer has its path, a file's only its name.
+                        if let Some(n) = v["name"].as_str() {
+                            start.now = join(parent_of(&start.now), n);
+                        }
+                        start.landed_at(&v);
+                        Reply::Did(group, Ok(Some(start.step())))
+                    }
                 },
                 Err(e) => Reply::Did(group, Err(e.1)),
             });

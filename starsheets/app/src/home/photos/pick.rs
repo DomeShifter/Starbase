@@ -165,10 +165,8 @@ pub(in crate::home) enum Out {
     Begins(u64),
     /// It is answered (label, steps; no steps: it did nothing).
     Ended(u64, String, Vec<crate::home::undo::Step>),
-    /// A Photos action that is done, for Ctrl+Z (label, steps).
-    Did(String, Vec<crate::home::undo::Step>),
-    /// The note's Undo button (or Ctrl+Z in the viewer).
-    Undo,
+    /// The Undo button of the note about this action, or Ctrl+Z (None: the last action).
+    Undo(Option<u64>),
     /// The library's folder filter: show this folder, with every picture in the library when
     /// `true` (the "All folders" choice), else just that folder.
     Folder(String, bool),
@@ -265,8 +263,8 @@ fn retry_pause(fails: u32) -> f64 {
 pub(in crate::home) struct Note {
     pub text: String,
     pub album: Option<Card>,
-    /// Shows an Undo button (the last action is in the Drive's undo list).
-    pub undo: bool,
+    /// Shows an Undo button, for this action ([`PhotoMode::new_act`]).
+    pub undo: Option<u64>,
     until: f64,
 }
 
@@ -347,16 +345,16 @@ impl PhotoMode {
 
     pub(in crate::home) fn say(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
         let until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", album.as_ref().map(|_| "Open album")).until;
-        self.pick.note = Some(Note { text, album, undo: false, until });
+        self.pick.note = Some(Note { text, album, undo: None, until });
         self.pick.fresh = true;
         ctx.request_repaint();
     }
 
-    /// A note with Undo (Ctrl+Z does the same).
-    pub(in crate::home) fn say_undo(&mut self, ctx: &egui::Context, text: String) {
+    /// A note with Undo for action `act`.
+    pub(in crate::home) fn say_undo(&mut self, ctx: &egui::Context, text: String, act: u64) {
         self.say(ctx, text, None);
         if let Some(n) = &mut self.pick.note {
-            n.undo = true;
+            n.undo = Some(act);
             n.until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", Some("Undo")).until;
         }
     }
@@ -463,14 +461,29 @@ impl PhotoMode {
             Act::RotateLeft | Act::RotateRight => self.rotate(ctx, store, ids, act == Act::RotateLeft),
             Act::Remove => {
                 let Some(c) = self.open_album() else { return };
-                post(ctx, store, &self.library_inbox, &format!("{}/remove", c.api()), json!({ "files": ids }));
+                let act = self.begins();
+                let (inbox, ctx2, label) = (self.library_inbox.clone(), ctx.clone(), format!("Removed from {}", c.name));
+                let step = crate::home::undo::Step::AlbumRemove { album: c.key(), ids: ids.clone() };
+                store.call(
+                    ctx,
+                    Method::Post,
+                    &format!("{}/remove", c.api()),
+                    Some(json!({ "files": ids }).to_string().into_bytes()),
+                    Box::new(move |a| {
+                        let r = match a {
+                            Ok((200, _)) => Ok(step),
+                            Ok((s, b)) => Err(super::said(&serde_json::from_slice(&b).unwrap_or_default(), s)),
+                            Err(e) => Err(e),
+                        };
+                        PhotoMode::push(&inbox, &ctx2, Got::Removed(act, label, r));
+                    }),
+                );
                 let n = ids.len();
                 self.pics.retain(|p| !ids.contains(&p.id));
                 self.shell.full.retain(|p| !ids.contains(&p.id));
                 self.months.forget(&ids);
                 self.clear_selection();
-                self.out.push(Out::Did(format!("Removed from {}", c.name), vec![crate::home::undo::Step::AlbumRemove { album: c.key(), ids }]));
-                self.say_undo(ctx, format!("Removed {n} from {}", c.name));
+                self.say_undo(ctx, format!("Removed {n} from {}", c.name), act);
             }
         }
     }
@@ -543,8 +556,14 @@ impl PhotoMode {
 
     /// An action is on its way: from now on Undo is for it. Returns its number, for [`Out::Ended`].
     pub(super) fn begins(&mut self) -> u64 {
+        let act = self.new_act();
+        self.out.push(Out::Begins(act));
+        act
+    }
+
+    /// The next action's number in Photos.
+    pub(in crate::home) fn new_act(&mut self) -> u64 {
         self.acts += 1;
-        self.out.push(Out::Begins(self.acts));
         self.acts
     }
 
@@ -558,7 +577,7 @@ impl PhotoMode {
         self.out.push(Out::Ended(act, format!("Added to {}", c.name), steps));
         self.say(ctx, text, Some(c));
         if let Some(note) = &mut self.pick.note {
-            note.undo = undo;
+            note.undo = undo.then_some(act);
         }
         self.alb.changed(ctx, store, &self.library_inbox);
     }
@@ -937,7 +956,7 @@ impl PhotoMode {
 
     fn note_ui(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(note) = self.pick.note.clone() else { return };
-        let action = if note.undo { Some("Undo") } else { note.album.as_ref().map(|_| "Open album") };
+        let action = if note.undo.is_some() { Some("Undo") } else { note.album.as_ref().map(|_| "Open album") };
         let mut msg = Some(starbase_design::ui::Message {
             second: None,
             text: note.text.clone(),
@@ -947,11 +966,11 @@ impl PhotoMode {
         });
         let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
-        let open = out.action_clicked && !note.undo;
+        let open = out.action_clicked && note.undo.is_none();
         let closed = out.closed || msg.is_none();
-        if out.action_clicked && note.undo {
+        if out.action_clicked && note.undo.is_some() {
             self.pick.note = None;
-            self.out.push(Out::Undo);
+            self.out.push(Out::Undo(note.undo));
             return;
         }
         if let (Some(n), Some(m)) = (self.pick.note.as_mut(), msg) {

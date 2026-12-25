@@ -905,7 +905,7 @@ fn kittest_card539_photos_undo_in_the_note_about_a_turn_undoes_the_turn() {
     *hold.borrow_mut() = false;
     assert_eq!(t.d.server.answer_held("api/photos/rotate", |_| Reply::Json(200, json!({"ok": true}))), 2);
     t.d.frames(4);
-    assert_eq!(t.d.home().photos.pick.note.as_ref().map(|n| (n.text.clone(), n.undo)), Some(("Rotated left".to_string(), true)));
+    assert_eq!(t.d.home().photos.pick.note.as_ref().map(|n| (n.text.clone(), n.undo.is_some())), Some(("Rotated left".to_string(), true)));
     let before = t.d.server.writes().len();
     click_target(&mut t, "message:undo");
     let sent: Vec<String> = t.d.server.writes().split_off(before).iter().map(|r| r.path().to_string()).collect();

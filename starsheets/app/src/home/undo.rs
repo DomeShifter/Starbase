@@ -133,6 +133,8 @@ pub(super) fn id_q(id: &str) -> String {
 /// What the person did in one go (one drag of three files is one action).
 #[derive(Clone, Debug)]
 pub(super) struct Action {
+    /// None: it can't be undone from here, or how it ended isn't known. It keeps its place all the
+    /// same: Ctrl+Z says so (`label`) and only the next one goes on to the action before.
     pub(super) steps: Vec<Step>,
     /// "Moved to Reports", "Renamed", …
     pub(super) label: String,
@@ -160,6 +162,8 @@ pub(super) struct Waiting {
     /// How many requests the action had, and the items the server refused: (name, why).
     total: usize,
     stayed: Vec<(String, String)>,
+    /// Something was (or may have been) done that nothing here can undo: what to say then.
+    cannot: Option<String>,
 }
 
 /// When a note said at `now` hides: the shared message bar's own timer (4 s, 8 s with a button).
@@ -187,10 +191,8 @@ pub(super) struct Undo {
     /// Card 271: Undo was asked while the last change was still being answered; it runs once
     /// that is done (never dropped silently). Card 539: the numbers of the actions it was asked for.
     pub(super) queued: Vec<u64>,
-    /// Photos' own number of an action that is still open -> its number here.
+    /// Photos' own number of an action -> its number here.
     begun: HashMap<u64, u64>,
-    /// The top of the job bar drawn last: the note sits above it, so that the bar's own buttons stay in reach.
-    pub(super) above: Option<f32>,
     /// Every item of the last action was refused: what to tell the person (taken by the host).
     pub(super) all_stayed: Option<String>,
 }
@@ -208,8 +210,10 @@ impl Undo {
     /// Starts an action of `count` requests; each answer comes back as `Reply::Did(group, …)`.
     pub(super) fn start(&mut self, label: String, count: usize, note: bool) -> u64 {
         self.next += 1;
-        self.waiting
-            .insert(self.next, Waiting { label, left: count, steps: Vec::new(), note, naming: false, total: count, stayed: Vec::new(), jobs: 0 });
+        self.waiting.insert(
+            self.next,
+            Waiting { label, left: count, steps: Vec::new(), note, naming: false, total: count, stayed: Vec::new(), jobs: 0, cannot: None },
+        );
         self.next
     }
 
@@ -231,6 +235,20 @@ impl Undo {
     /// Whether `group` has more than one request (its refusals are summed up at the end, not one by one).
     pub(super) fn is_many(&self, group: u64) -> bool {
         self.waiting.get(&group).is_some_and(|w| w.total > 1)
+    }
+
+    /// Part of action `group` can't be undone from here, or its answer was lost: if nothing else of it
+    /// can be undone either, Ctrl+Z says `why` instead of undoing an older action.
+    pub(super) fn cannot(&mut self, group: u64, why: String) {
+        if let Some(w) = self.waiting.get_mut(&group) {
+            w.cannot = Some(why);
+        }
+    }
+
+    /// The person did something Undo has no way back for (a copy, a Restore).
+    pub(super) fn for_good(&mut self, why: &str) {
+        self.next += 1;
+        self.keep(Action { steps: Vec::new(), label: why.into(), serial: self.next });
     }
 
     /// One request of action `group` answered (`step`: what it did, None if it failed or did nothing).
@@ -273,7 +291,10 @@ impl Undo {
         });
         if w.steps.is_empty() {
             self.all_stayed = summary;
-            self.nothing_there(group, now);
+            match w.cannot {
+                Some(why) => self.keep(Action { steps: Vec::new(), label: why, serial: group }),
+                None => self.nothing_there(group, now),
+            }
             return;
         }
         let serial = group;
@@ -335,12 +356,23 @@ impl Undo {
     /// Photos began an action under its own number `token`; [`Self::ended`] closes it.
     pub(super) fn begins(&mut self, token: u64) {
         let g = self.start(String::new(), 1, false);
-        self.begun.insert(token, g);
+        self.known_as(token, g);
+    }
+
+    /// Photos calls action `group` by its own number `token`.
+    pub(super) fn known_as(&mut self, token: u64, group: u64) {
+        self.begun.retain(|_, g| self.waiting.contains_key(g) || self.done.iter().any(|a| a.serial == *g));
+        self.begun.insert(token, group);
+    }
+
+    /// The action Photos calls `token`.
+    pub(super) fn of(&self, token: u64) -> Option<u64> {
+        self.begun.get(&token).copied()
     }
 
     /// Photos' action `token` is answered: its steps (none: it did nothing).
     pub(super) fn ended(&mut self, token: u64, label: String, steps: Vec<Step>, now: f64) {
-        let Some(g) = self.begun.remove(&token) else { return };
+        let Some(g) = self.of(token) else { return };
         if let Some(w) = self.waiting.get_mut(&g) {
             w.label = label;
             w.steps = steps;
@@ -449,6 +481,9 @@ impl Home {
     }
 
     fn undo_action(&mut self, ctx: &egui::Context, action: Action) {
+        if action.steps.is_empty() {
+            return self.undo.say(action.label, ctx.input(|i| i.time));
+        }
         // Undo of a move OUT of a drive moves it back IN: the same warning and the server's own
         // list of who loses access come first (card 303 D8); unreadable = Undo does nothing.
         if let Some((drive, froms)) = self.undo_into_drive(&action) {
@@ -536,23 +571,36 @@ impl Home {
 
     /// One undo request answered.
     pub(super) fn undone(&mut self, ctx: &egui::Context, r: Result<Option<(String, Option<String>)>, String>) {
-        let now = ctx.input(|i| i.time);
-        let r = r.map(|turned| {
-            if let Some((id, v)) = turned {
-                self.photos.edited(&id, v);
+        let refused = match r {
+            Ok(turned) => {
+                if let Some((id, v)) = turned {
+                    self.photos.edited(&id, v);
+                }
+                None
             }
-        });
-        let Some((left, errors, _)) = self.undo.undoing.as_mut() else { return };
+            Err(e) => Some(e),
+        };
+        self.undo_part(ctx, refused, false);
+    }
+
+    /// One part of the undo is answered: done, refused, or carried out by the server `as_job` (its
+    /// own bar tells how that goes, so nothing is called undone yet).
+    pub(super) fn undo_part(&mut self, ctx: &egui::Context, refused: Option<String>, as_job: bool) {
+        let now = ctx.input(|i| i.time);
+        let Some((left, errors, label)) = self.undo.undoing.as_mut() else { return };
         *left -= 1;
-        if let Err(e) = r {
-            errors.push(e);
+        errors.extend(refused);
+        if as_job {
+            label.clear();
         }
         if *left > 0 {
             return;
         }
         let (_, errors, label) = self.undo.undoing.take().expect("there");
         if errors.is_empty() {
-            self.undo.say(format!("Undone: {label}"), now);
+            if !label.is_empty() {
+                self.undo.say(format!("Undone: {label}"), now);
+            }
         } else {
             self.error = Some(format!("Couldn't undo all of it: {}", errors.join(" ")));
         }
@@ -586,7 +634,6 @@ impl Home {
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".
     pub(super) fn note_ui(&mut self, ctx: &egui::Context) {
-        let above = self.undo.above.take();
         let Some(note) = &self.undo.note else { return };
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {
@@ -596,8 +643,7 @@ impl Home {
             owner: "drive".into(),
             until: note.until,
         });
-        let room = above.map(|top| ctx.content_rect().with_max_y(top));
-        let out = starbase_design::ui::message_bar::message_bar_at(ctx, crate::theme::look(), &mut msg, room);
+        let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
             let which = note.serial;
@@ -647,6 +693,27 @@ mod tests {
         assert!(u.due(false).is_none() && u.queued.is_empty(), "not passed on to the New folder");
         assert_eq!(u.note.as_ref().map(|n| n.text.as_str()), Some("That change left nothing to undo."));
         assert!(matches!(u.ask(3.0, None, false), Ask::Take(a) if a.label == "New folder"), "the next press is for that");
+    }
+
+    #[test]
+    fn card539_what_cannot_be_undone_keeps_its_place() {
+        let mut u = Undo::default();
+        u.made("me/N".into());
+        let g = u.start("Delete".into(), 2, true);
+        u.cannot(g, "No way back.".into());
+        u.answered(g, None, 1.0);
+        u.answered(g, None, 1.0);
+        u.for_good("Copied.");
+        for label in ["Copied.", "No way back."] {
+            assert!(matches!(u.ask(2.0, None, false), Ask::Take(a) if a.steps.is_empty() && a.label == label));
+        }
+        assert!(matches!(u.ask(3.0, None, false), Ask::Take(a) if a.label == "New folder"));
+        // One part that can be undone: then that part is.
+        let g = u.start("Delete".into(), 2, true);
+        u.cannot(g, "No way back.".into());
+        u.answered(g, None, 4.0);
+        u.answered(g, Some(Step::Made { path: "me/M".into() }), 4.0);
+        assert!(matches!(u.ask(5.0, None, false), Ask::Take(a) if a.steps.len() == 1 && a.label == "Delete"));
     }
 
     #[test]

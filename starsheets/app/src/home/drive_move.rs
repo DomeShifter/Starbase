@@ -362,7 +362,12 @@ impl Home {
             house::target(ctx, &n, r);
         }
         match answer {
-            starbase_design::ui::Confirm::Cancel => self.moves.drive_move = None,
+            starbase_design::ui::Confirm::Cancel => {
+                // "Not now": that Undo can be asked for again.
+                if let Some(action) = self.moves.drive_move.take().and_then(|dm| dm.undo) {
+                    self.undo.put_back(action);
+                }
+            }
             starbase_design::ui::Confirm::Yes => {
                 if let Some(dm) = self.moves.drive_move.take() {
                     match dm.undo {

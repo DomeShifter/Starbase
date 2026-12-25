@@ -279,7 +279,7 @@ fn kittest_card539_a_delete_that_all_went_to_someone_elses_bin_says_it_cannot_be
     keys(&mut d, &[DEL, UNDO]);
     ends(&w, &mut d, 1);
     assert_eq!((w.started().len(), w.asked()), (1, vec!["bin f0".to_string()]));
-    assert!(painted(&d, "That can't be undone from here."));
+    assert!(painted(&d, "That can't be undone from here. What isn't in your Bin is in someone else's, and only they can put it back."));
 }
 
 #[test]
@@ -562,4 +562,57 @@ fn kittest_card539_ctrl_z_after_cancelling_an_undo_does_not_undo_the_older_actio
     d.frames(10);
     keys(&mut d, &[UNDO]);
     assert_eq!(w.asked(), ["bin f0"], "20 of the 30 are still in the Bin: Ctrl+Z is not for f0");
+}
+
+/// One file deleted that went to Ann's Bin, or whose answer was lost: Ctrl+Z is not for the older delete.
+#[test]
+fn kittest_card539_ctrl_z_after_a_small_delete_that_cannot_be_undone_says_so() {
+    for lost in [false, true] {
+        let (w, s) = world();
+        let mut d = Driver::at_folder(&s, "ada/Trips");
+        one_deleted_before(&w, &mut d);
+        s.on_fn(Method::Delete, "api/files/*", move |_| {
+            if lost { Reply::Fail("connection lost".into()) } else { Reply::Json(200, json!({"bin": "x", "space": "ann", "original": "ann/x"})) }
+        });
+        choose(&mut d, 1..2);
+        keys(&mut d, &[DEL]);
+        keys(&mut d, &[UNDO]);
+        assert_eq!(w.asked(), ["bin f0"], "lost: {lost}");
+        assert!(d.home().note_text().is_some_and(|n| n.starts_with("That can't be undone from here.")), "{:?}", d.home().note_text());
+        keys(&mut d, &[UNDO]);
+        assert_ne!(w.asked(), ["bin f0"], "the next one is for f0 (lost: {lost})");
+    }
+}
+
+/// A copy has no undo: Ctrl+Z says so, and is not for the delete before it.
+#[test]
+fn kittest_card539_ctrl_z_after_a_copy_says_what_to_do_instead() {
+    let (w, s) = world();
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    one_deleted_before(&w, &mut d);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().send_unchecked(&ctx, vec![Item::File("f1".into())], "ada/Box", false);
+    d.frames(4);
+    keys(&mut d, &[UNDO]);
+    assert_eq!(w.asked(), ["bin f0"]);
+    assert_eq!(d.home().note_text(), Some("That can't be undone from here. Delete the copy instead."));
+}
+
+/// The server's first answer names the folder; the status answer may leave the path out.
+#[test]
+fn kittest_card539_undo_of_a_move_to_another_disk_uses_the_name_of_the_first_answer() {
+    let (_w, s) = world();
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let m = sent.clone();
+    s.on_fn(Method::Post, "api/folders/move", move |r| {
+        m.borrow_mut().push(r.query("path").unwrap().replace("%2F", "/").replace("%20", " "));
+        Reply::Json(200, json!({"moving": true, "job": "t1", "path": "ada/Box/Big (2)"}))
+    });
+    s.on(Method::Get, "api/transfers/t1", json!({"job": "t1", "state": "done", "bytes": 10, "done": 10, "message": ""}));
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    let ctx = d.h.ctx.clone();
+    d.home_mut().send_unchecked(&ctx, vec![Item::Folder("ada/Trips/Big".into())], "ada/Box", true);
+    d.frames(12);
+    keys(&mut d, &[UNDO]);
+    assert_eq!(*sent.borrow(), ["ada/Trips/Big", "ada/Box/Big (2)"]);
 }

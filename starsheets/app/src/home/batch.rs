@@ -19,6 +19,8 @@ const POLL_EVERY: f64 = 1.0;
 /// What a batch request's answer is for.
 pub(super) enum BatchAsk {
     Started,
+    /// The start request's answer was lost: the server may have begun it all the same.
+    Lost,
     Status,
     /// The server no longer knows the job this asked about.
     Gone(String),
@@ -26,6 +28,9 @@ pub(super) enum BatchAsk {
     Mine,
     Cancel,
 }
+
+/// What Ctrl+Z adds after a delete of which nothing is in the person's own Bin.
+pub(super) const ONLY_THEY: &str = "What isn't in your Bin is in someone else's, and only they can put it back.";
 
 /// The job the bar follows.
 #[derive(Clone, Debug, Default)]
@@ -65,6 +70,8 @@ pub(super) struct Job {
     pub undo_of: Option<undo::Action>,
     /// An undo: how many items it can't put back, as they went to someone else's Bin.
     pub elsewhere: usize,
+    /// The items it is done with (an undo: their names in the Bin, or ids).
+    handled: std::collections::HashSet<String>,
 }
 
 /// Home's state for the many-file job (card 348 H3b).
@@ -122,6 +129,28 @@ impl Job {
         bar
     }
 
+    /// Where to look when how it ended isn't known.
+    fn look(&self) -> &'static str {
+        if self.op == "move" { "in both folders" } else { "in the Bin" }
+    }
+
+    /// An undo that was cancelled or broke off: what it hasn't put back yet can be asked for again.
+    fn rest(&self) -> Option<undo::Action> {
+        let mut a = self.undo_of.clone().filter(|_| self.state != "done")?;
+        let left = match a.steps.as_mut_slice() {
+            [undo::Step::Batch { items, .. }] => {
+                items.retain(|(bin, _)| !self.handled.contains(bin));
+                items.len()
+            }
+            [undo::Step::BatchMove { items }] => {
+                items.retain(|i| i["id"].as_str().is_none_or(|id| !self.handled.contains(id)));
+                items.len()
+            }
+            _ => 0,
+        };
+        (left > 0).then_some(a)
+    }
+
     /// What undoes this job (None: nothing it did can be undone from here).
     fn step(&self) -> Option<undo::Step> {
         if !self.back.is_empty() {
@@ -149,6 +178,7 @@ impl Job {
         self.back_move =
             if self.op == "move" { results.iter().filter(|r| r["undo"].is_object()).map(|r| r["undo"].clone()).collect() } else { Vec::new() };
         let key = if self.op == "restore" { "bin" } else { "id" };
+        self.handled = results.iter().filter_map(|r| r[key].as_str().map(str::to_string)).collect();
         self.refused = v["failed"]
             .as_array()
             .into_iter()
@@ -197,6 +227,9 @@ impl Home {
 
     fn batch_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Vec<u8>>, ask: BatchAsk) {
         call_any(&self.store, &self.inbox, ctx, method, url, body, move |r| {
+            // No connection, or no word from the server itself: that isn't a refusal.
+            let lost = matches!(&r, Err((s, _)) if *s == 0 || matches!(*s, 500 | 502 | 504));
+            let ask = if lost && matches!(ask, BatchAsk::Started) { BatchAsk::Lost } else { ask };
             Reply::Batch(ask, r.map(|b| serde_json::from_slice(&b).unwrap_or_default()).map_err(|e| e.1))
         });
     }
@@ -289,9 +322,14 @@ impl Home {
                     }
                 }
             }
-            (BatchAsk::Started, Err(e)) => {
+            (ask @ (BatchAsk::Started | BatchAsk::Lost), Err(e)) => {
+                let lost = matches!(ask, BatchAsk::Lost);
                 if let Some(j) = self.batch.job.take() {
                     if let Some(g) = j.group {
+                        if lost {
+                            self.undo
+                                .cannot(g, format!("That can't be undone from here. The connection was lost: look {} to see what went.", j.look()));
+                        }
                         self.undo.answered(g, None, now);
                     }
                     if let Some(action) = j.undo_of {
@@ -300,6 +338,11 @@ impl Home {
                     }
                 }
                 self.error = Some(e);
+                if lost {
+                    // If it does run, it gets its bar back, with that bar's own Undo.
+                    self.batch.checked = false;
+                    self.refresh(ctx);
+                }
                 // Nothing was binned: a person's page shows its pictures again.
                 self.photos.person_files_changed(ctx, &self.store, false);
             }
@@ -314,12 +357,13 @@ impl Home {
                 // How it ended can't be known any more: say so, and let go of it (a waiting Undo too).
                 if let Some(j) = self.batch.job.take_if(|j| j.id == id) {
                     if let Some(g) = j.group {
+                        self.undo.cannot(g, format!("That can't be undone from here. Look {} to see what went.", j.look()));
                         self.undo.answered(g, None, now);
                     }
                     if j.undo_of.is_some() {
                         self.undo.undoing = None;
                     }
-                    let look = if j.op == "move" { "in both folders" } else { "in the Bin" };
+                    let look = j.look();
                     self.error =
                         Some(format!("The server no longer knows how this ended, so it can't be undone here. Look {look} to see what went."));
                     self.refresh(ctx);
@@ -367,13 +411,16 @@ impl Home {
             job.until = starbase_design::ui::Message::new(now, "job-bar", "", Some("Undo")).until;
             if job.undo_of.is_some() {
                 self.undo.undoing = None;
-            } else if let Some(g) = job.group {
-                let (step, asked) = (job.step(), self.undo.queued.contains(&g));
-                let lost = step.is_none() && job.moved > 0;
-                self.undo.job_ended(g, job.bar().title, step, now);
-                if asked && lost {
-                    self.undo.say("That can't be undone from here.".into(), now);
+                if let Some(rest) = job.rest() {
+                    self.undo.put_back(rest);
                 }
+            } else if let Some(g) = job.group {
+                let step = job.step();
+                if step.is_none() && job.moved > 0 {
+                    let why = if job.op == "move" { format!("Look in {}.", job.place) } else { ONLY_THEY.to_string() };
+                    self.undo.cannot(g, format!("That can't be undone from here. {why}"));
+                }
+                self.undo.job_ended(g, job.bar().title, step, now);
             }
             self.refresh(ctx);
             self.reload_access(ctx);
@@ -396,7 +443,6 @@ impl Home {
         let out = starbase_design::ui::job_bar(ctx, at, width, &bar);
         if let Some(r) = out.bar {
             house::target(ctx, "job-bar", r);
-            self.undo.above = Some(r.top());
             let hovered = ctx.pointer_hover_pos().is_some_and(|p| r.contains(p));
             if hovered && job.settled {
                 job.until = job.until.max(now + 1.0);
