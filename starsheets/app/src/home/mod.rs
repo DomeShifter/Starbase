@@ -63,6 +63,9 @@ mod items;
 mod kanban;
 mod kanban_bin;
 mod kanban_model;
+mod kanban_open;
+#[cfg(test)]
+mod kanban_open_tests;
 #[cfg(test)]
 mod kanban_other_person_tests;
 mod kanban_save;
