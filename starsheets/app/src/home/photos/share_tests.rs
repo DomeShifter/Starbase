@@ -81,3 +81,56 @@ fn kittest_an_albums_share_window_sends_only_what_was_changed_in_it() {
     assert_eq!(saves(&s), [json!({"people": {"cat": "editor"}})]);
     assert_eq!(state(&d)["open"], json!(false));
 }
+
+fn busy(d: &Driver) -> bool {
+    d.home().photos.alb.share.dialog.as_ref().is_some_and(|x| x.busy)
+}
+
+/// Another Photos request that fails while the window saves is not the save's answer.
+#[test]
+fn kittest_only_its_own_request_ends_an_album_share_windows_save() {
+    let (s, mut d) = world();
+    s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Hold);
+    s.on_fn(Method::Post, "api/photos/albums/ann/t2/star", |_| Reply::Json(500, json!({"error": "the other one"})));
+    d.home_mut().photos.alb.share.dialog.as_mut().unwrap().link = None;
+    d.frames(2);
+    d.click("Save");
+    d.frames(4);
+    assert!(busy(&d), "control: it is saving");
+    let ctx = d.h.ctx.clone();
+    let (store, inbox) = (d.home().store.clone(), d.home().photos.library_inbox.clone());
+    super::super::albums::post(&ctx, &store, &inbox, "api/photos/albums/ann/t2/star", json!({}));
+    d.frames(6);
+    assert_eq!(d.home().photos.error.as_deref(), Some("the other one"), "control: that answer came");
+    assert!(busy(&d), "still saving");
+    assert_eq!(state(&d)["error"], Value::Null);
+    s.answer_held("api/photos/albums/ann/t1/members", |_| Reply::Json(500, json!({"error": "couldn't save the album"})));
+    d.frames(6);
+    assert_eq!((busy(&d), &state(&d)["error"]), (false, &json!("couldn't save the album")));
+}
+
+/// The window was closed while it saved and opened again: the first save's answer, good or bad,
+/// is not the second window's.
+#[test]
+fn kittest_an_album_share_windows_late_answer_stays_out_of_the_next_window() {
+    for (code, body) in [(200, json!({})), (500, json!({"error": "couldn't save the album"}))] {
+        let (s, mut d) = world();
+        s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Hold);
+        d.home_mut().photos.alb.share.dialog.as_mut().unwrap().link = None;
+        d.frames(2);
+        d.click("Save");
+        d.frames(4);
+        let ctx = d.h.ctx.clone();
+        let c = Card { id: "t1".into(), name: "Trip".into(), owner: "ann".into(), ..Card::default() };
+        let (store, inbox) = (d.home().store.clone(), d.home().photos.library_inbox.clone());
+        d.home_mut().photos.alb.share.close();
+        d.home_mut().photos.alb.share.open(&ctx, &store, &inbox, &c);
+        d.frames(6);
+        assert_eq!(s.answer_held("api/photos/albums/ann/t1/members", |_| Reply::Json(code, body.clone())), 1);
+        d.frames(6);
+        assert_eq!((&state(&d)["open"], &state(&d)["error"]), (&json!(true), &Value::Null), "{code}");
+        if code != 200 {
+            assert_eq!(d.home().photos.error.as_deref(), Some("couldn't save the album"), "it is still said, on the page");
+        }
+    }
+}

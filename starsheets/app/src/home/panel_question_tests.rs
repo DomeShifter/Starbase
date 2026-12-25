@@ -270,6 +270,7 @@ fn panel_question_stop_sharing_names_and_means_everyone_on_the_list_now() {
 }
 
 /// Card 471: the others were taken off meanwhile: the question says so, never " will lose access".
+/// It speaks of the item itself: somebody may have it through a folder.
 #[test]
 fn panel_question_stop_sharing_with_nobody_left_says_so() {
     let (s, mut d) = world();
@@ -277,6 +278,62 @@ fn panel_question_stop_sharing_with_nobody_left_says_so() {
     press(&mut d, "sharing:stop:a1");
     s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&[])));
     d.frames(4);
-    d.expect_text("Nobody else has access");
+    d.expect_text("\"Plans.txt\" itself isn't shared with anyone now.");
     d.expect_no_text("will lose access");
+    d.expect_no_text("Nobody else has access");
+    d.expect_no_text("Through the folder");
+}
+
+/// Stopping a file's own share doesn't end what its folder gives: the question says who keeps it.
+#[test]
+fn panel_question_stop_sharing_says_who_keeps_it_through_the_folder() {
+    for (with, line) in [(vec![], "\"Notes.txt\" itself isn't shared with anyone now."), (vec!["cleo"], "Cleo (can change) will be taken off \"Notes.txt\".")] {
+        let (s, mut d) = world();
+        let mut all = list(true);
+        let mut f = file("c1", "Notes.txt", "cleo");
+        f["folder"] = json!("ada/Trips/Italy");
+        all["files"].as_array_mut().unwrap().push(f);
+        all["folders"].as_array_mut().unwrap().push(json!("ada/Trips/Italy"));
+        all["folder_info"]["ada/Trips/Italy"] = folder(None);
+        s.on(Method::Get, "api/files", all);
+        let ctx = d.h.ctx.clone();
+        d.home_mut().refresh(&ctx);
+        d.frames(6);
+        open(&mut d, Item::File("c1".into()));
+        press(&mut d, "sharing:stop:c1");
+        s.answer_held("api/files/c1/sharing", |_| Reply::Json(200, access(&with)));
+        d.frames(4);
+        d.expect_text(line);
+        d.expect_text("Through the folder \"Trips\" it stays open to Bob (can view).");
+        d.expect_no_text("will lose access");
+    }
+}
+
+/// Somebody else's file, shared with me to change: I can't see how its folders are shared.
+#[test]
+fn panel_question_stop_sharing_of_anothers_file_leaves_folders_open() {
+    let (s, mut d) = world();
+    let mut all = list(true);
+    all["files"][0]["owner"] = json!("bob");
+    s.on(Method::Get, "api/files", all);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().refresh(&ctx);
+    d.frames(6);
+    open(&mut d, a());
+    press(&mut d, "sharing:stop:a1");
+    d.expect_text("Anyone who has it through a shared folder keeps that access.");
+}
+
+/// The panel's first read comes after the question's own: the older list is not shown.
+#[test]
+fn panel_question_a_late_older_list_is_ignored() {
+    let (s, mut d) = world();
+    open(&mut d, a());
+    s.on(Method::Get, "api/files/a1/sharing", access(&["bob", "cleo"]));
+    press(&mut d, "sharing:stop:a1");
+    d.frames(4);
+    d.expect_text("Bob (can change), Cleo (can change)");
+    assert_eq!(s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&["bob"]))), 1, "control: the first read is still out");
+    d.frames(4);
+    d.expect_text("Bob (can change), Cleo (can change)");
 }

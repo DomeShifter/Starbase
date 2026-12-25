@@ -70,6 +70,8 @@ async fn an_account_whose_album_lists_cant_be_saved_stays_and_can_be_removed_aga
     let r = remove().await;
     assert!(r.status >= 400, "it is said: {}", r.json);
     assert!(has(), "the account stays, so that it can be removed again");
+    let why = r.json["error"].as_str().unwrap();
+    assert!(why.contains("notebooks"), "what has gone already is said, their notebooks too: {why}");
     std::fs::remove_dir_all(blocked).unwrap();
     // An album list that can't be read is not an empty one.
     let good = std::fs::read(&path).unwrap();
@@ -93,4 +95,56 @@ async fn an_account_whose_own_albums_cant_go_is_said_to_be_unfinished() {
     let r = send(&app, "DELETE", "/api/users?username=bob", Some("boss"), &[], "").await;
     assert!(r.status == 400 && r.json["error"].as_str().unwrap().contains("may not all be put away"), "{}", r.json);
     assert!(!auth::users(&app.store).iter().any(|u| u.username == "bob"));
+}
+
+/// Something an earlier account of that name left (its removal couldn't finish): no new account
+/// gets the name, by the owner, by sign-up or by single sign-on, until it is gone.
+#[tokio::test]
+async fn a_name_with_left_overs_of_a_removed_account_is_refused() {
+    let (app, _) = world("album-left-over");
+    let s = &app.store;
+    let people = s.meta().join("people");
+    std::fs::create_dir_all(&people).unwrap();
+    let new = json!({"username": "eve", "name": "Eve", "password": "evepassword"});
+    let has = || auth::users(s).iter().any(|u| u.username == "eve");
+    auth::set_signup(s, true, "").unwrap();
+    let comments = s.meta().join("commenting.json");
+    for (file, holds, named) in [
+        (albums::path_for(s, "eve"), "{\"albums\": []}", "albums-657665.json"),
+        (people.join("eve.json"), "{}", "eve.json"),
+        (people.join("eve.words.json"), "{}", "eve.words.json"),
+        (comments.clone(), "{\"owned\": {\"f1\": {\"eve\": {}}}}", "commenting.json"),
+        (comments.clone(), "{\"runs\": {\"f1\": {\"by\": \"eve\"}}}", "commenting.json"),
+        // Unknown is not "nothing there".
+        (comments.clone(), "{\"owned\": {\"f1\"", "commenting.json"),
+    ] {
+        std::fs::write(&file, holds).unwrap();
+        // Sign-up is counted per address: once is enough, the door is the same.
+        let doors: &[(&str, Option<&str>)] =
+            if named.starts_with("albums") { &[("/api/users", Some("boss")), ("/api/signup", None)] } else { &[("/api/users", Some("boss"))] };
+        for (uri, who) in doors {
+            let r = send(&app, "POST", uri, *who, &[], &new.to_string()).await;
+            assert!(r.status == 400 && !has(), "{uri} {named}: {} {}", r.status, r.json);
+            assert!(r.json["error"].as_str().unwrap().contains(named), "which file: {}", r.json);
+        }
+        assert!(auth::add_hashed(s, "eve", "Eve", String::new()).is_err(), "{named}: the last check, not only the first");
+        let sso = auth::add_linked(s, "eve", "Eve", "iss", named, false);
+        assert!(sso.is_err() || sso.unwrap().username != "eve", "{named}: single sign-on");
+        std::fs::remove_file(&file).unwrap();
+    }
+    // Somebody else's records are no reason, and accounts that exist are never refused anything.
+    std::fs::write(&comments, "{\"owned\": {\"f1\": {\"bob\": {}}}, \"runs\": {\"f1\": {\"by\": \"bob\"}}}").unwrap();
+    std::fs::write(people.join("bob.json"), "{\"starred\": []}").unwrap();
+    assert!(auth::login_hash(s, "bob").is_some() && auth::update_hashed(s, "bob", Some("Bobby"), None, None).is_ok());
+    let r = post(&app, "/api/users", "boss", new).await;
+    assert_eq!((r.status, has()), (200, true), "{}", r.json);
+}
+
+/// The first account of a server is its owner setting it up (again): what is there is theirs.
+#[test]
+fn the_first_account_may_find_its_own_earlier_settings() {
+    let s = Store { root: tmp("album-first"), keep: 3, spaces: true };
+    std::fs::create_dir_all(s.meta().join("people")).unwrap();
+    std::fs::write(s.meta().join("people/boss.json"), "{\"starred\": []}").unwrap();
+    assert!(auth::add_hashed(&s, "boss", "Boss", String::new()).unwrap().owner);
 }
