@@ -441,6 +441,9 @@ fn kittest_card570_keys_before_the_click_that_opens_a_picture_are_not_for_it() {
     // The control: pressed after the click it is for the picture opened.
     alone(|| {
         let mut t = grid(Tab::Favourites);
+        // Its preview is in the grid: the viewer shows it at once.
+        let preview = t.d.h.ctx.load_texture("p3", egui::ColorImage::filled([3, 2], egui::Color32::GRAY), Default::default());
+        t.d.home_mut().photos.tex.insert(("p3".into(), super::photos::SMALL), preview, 0);
         t.press(&[Click("p3"), DEL], true);
         assert_eq!(t.asked(), ["bin p3"]);
     });

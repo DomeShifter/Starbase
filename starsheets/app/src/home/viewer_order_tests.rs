@@ -940,13 +940,13 @@ fn card570_delete_counts_in_the_end_whatever_the_preview_does() {
 fn card570_a_loading_picture_does_not_keep_the_page_busy() {
     let mut t = slow_viewer(5, 2, &["p2"]);
     t.h.run_steps(10);
-    let mut busy = 0;
+    let next = |t: &T| t.h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64();
     for _ in 0..40 {
         t.h.step();
-        busy += t.h.ctx.has_requested_repaint() as usize;
+        let secs = next(&t);
+        assert!((5.0..15.0).contains(&secs), "a page that only waits draws again when it has something to say: in {secs} s");
     }
-    assert_eq!(busy, 0, "a page that only waits draws nothing");
     t.slow.borrow_mut().clear();
     t.h.step();
-    assert!(t.h.ctx.has_requested_repaint(), "the preview is drawn: one more frame, so that the next Delete counts");
+    assert_eq!(next(&t), 0.0, "the preview is drawn: one more frame, so that the next Delete counts");
 }

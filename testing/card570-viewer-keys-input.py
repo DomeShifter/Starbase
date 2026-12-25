@@ -3,7 +3,8 @@
 Real keys (xdotool) on made-up pictures of an own account; every drawn frame of the browser is made to last 130 ms.
 The server is asked what is in its Bin, and all of it is put back after each try. SBK_BROWSER=chromium|firefox.
 A second Delete logged in the frame of the first one, or while the next picture was being drawn, must take nothing; one
-frame later it must count: the frames are counted in the page. Exit 1 on any FAIL, 3 (INVALID) when a case was never hit."""
+frame later it must count: the frames are counted in the page. On a slow line (the preview's answer is held back) Delete
+waits until something of the picture was on the screen, and Undo of a star opens no picture put back before. Exit 1 on any FAIL, 3 (INVALID) when a case was never hit."""
 import io, os, subprocess, sys, time
 from urllib.parse import quote
 import starbase_ui as U
@@ -78,6 +79,25 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     def slow(ms): p.evaluate("ms => { window.__slow = ms; }", ms)
     def clear(): p.evaluate("() => { window.__log.length = 0; }")
     def log(): return p.evaluate("() => window.__log")
+
+    held, holding = [], [None]
+
+    def gate(route):
+        if holding[0] and holding[0] in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def hold(part):
+        """From now on requests with `part` in their address get no answer; None: all of them go on."""
+        holding[0] = part
+        if part is None:
+            for r in held:
+                r.continue_()
+            held.clear()
+
+    def idle(secs): p.wait_for_timeout(int(secs * 1000))
+    def showing(): return (photos().get("viewer") or {}).get("showing")
 
     def gone():
         """The names in the Bin once it stands still."""
@@ -238,6 +258,81 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
             print(f"     [{B}] {frames} frames after the list, in the Bin {got}, copy {made}: not judged", flush=True)
     if not (near and far):
         BLIND.append(f"the copy: {near} near, {far} far")
+
+    # 7. A slow line: the next picture's preview (every size of it) isn't answered yet.
+    p.route("**/api/photos/thumb/**", gate)
+    p.route("**/api/bin/restore**", gate)
+    for how in ("Delete", "the Bin button", "never answered"):
+        with U.setup_phase("a slow picture"):
+            hold(None)
+            order = start()
+            slow_one = next(x["id"] for x in rows() if x["name"] == order[3])
+            hold(f"/thumb/{slow_one}/")
+            s.goto("/?app=photos&test")
+            U.click_target(p, f"photos:tree:row:{me}", settle=1.0)
+            assert wait(lambda: listed() == order and "photos:tile:2" in U.targets(p)), listed()
+            at = U.targets(p)["photos:tile:2"]
+            p.mouse.dblclick(at[0], at[1])
+            assert wait(lambda: opened() == order[2] and showing() != "none", 15), (opened(), showing())
+            p.mouse.move(640, 700)
+            idle(1)
+
+        def bin_it():
+            if how == "the Bin button":
+                U.click_target(p, "viewer:bin", settle=0.1)
+            else:
+                xdo("key", "Delete")
+        bin_it()
+        assert wait(lambda: opened() == order[3], 10), opened()
+        idle(1.5)
+        if not held or showing() != "none":
+            BLIND.append(f"the picture was not slow: {len(held)} held, {showing()}")
+        bin_it()
+        idle(1.5)
+        got = gone()
+        say(got == order[2:3] and opened() == order[3], f"the next picture still loads, {how} again", f"in the Bin {got}, open {opened()}")
+        if opened() != order[3]:
+            continue
+        xdo("key", "Right")
+        on = wait(lambda: opened() == order[4], 5)
+        xdo("key", "Left")
+        say(bool(on) and bool(wait(lambda: opened() == order[3], 5)), "the arrows go on while it loads", f"open {opened()}")
+        if how == "never answered":
+            idle(17)
+            say(showing() == "none", "no answer after 17 s", f"showing {showing()}")
+        else:
+            hold(None)
+            assert wait(lambda: showing() not in (None, "none"), 15), "the preview never came"
+            idle(0.5)
+        bin_it()
+        idle(1.5)
+        got = gone()
+        say(got == sorted(order[2:4]), f"{how}: Delete counts now", f"in the Bin {got}")
+        if how == "never answered":
+            xdo("key", "Escape")
+            say(bool(wait(lambda: opened() is None, 5)), "Escape closes")
+    hold(None)
+
+    # 8. Delete, Ctrl+Z (its answer is slow), Right, F, Ctrl+Z: the picture with the star stays open.
+    order = start()
+    xdo("key", "Delete")
+    assert wait(lambda: opened() == order[3], 10) and wait(binned, 10)
+    idle(1)
+    hold("/api/bin/restore")
+    xdo("key", "ctrl+z")
+    idle(0.7)
+    xdo("key", "Right")
+    assert wait(lambda: opened() == order[4], 5), opened()
+    xdo("key", "f")
+    idle(0.7)
+    xdo("key", "ctrl+z")
+    idle(0.7)
+    if not held:
+        BLIND.append("putting back was not slow")
+    hold(None)
+    back = wait(lambda: order[2] in listed(), 20)
+    idle(1.5)
+    say(bool(back) and opened() == order[4], "Undo of a star while a picture is put back", f"open {opened()}, wanted {order[4]}, back {order[2]}")
 
 print(f"RESULT {B}: {len(FAILS)} failed", FAILS)
 if BLIND:
