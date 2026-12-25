@@ -238,7 +238,6 @@ struct WebShell {
     words_inbox: WordsInbox,
     /// The page had the focus last frame (another tab may change the words meanwhile).
     words_focused: bool,
-    /// Paper and unit from the account's English (card 631).
     /// Grammar checking in the background (grammar.rs).
     grammar: crate::grammar::Grammar,
 }

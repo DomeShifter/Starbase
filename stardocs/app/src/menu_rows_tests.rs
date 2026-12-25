@@ -128,7 +128,8 @@ fn a_row_without_settings_does_something_or_is_grey() {
             let shell = h.state_mut().state();
             let format = h.state_mut().app.run("format.state", json!({})).unwrap();
             let s = &h.state().app.session;
-            format!("{} {:?} {} {view} {format} {shell}", s.rev(), s.sel, h.state().app.dialog.is_some())
+            let characters = h.state().shell.characters.picker.is_open();
+            format!("{} {:?} {} {characters} {view} {format} {shell}", s.rev(), s.sel, h.state().app.dialog.is_some())
         };
         let before = state(&mut h);
         let w = h.state_mut();

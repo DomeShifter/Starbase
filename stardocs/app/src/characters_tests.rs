@@ -732,6 +732,8 @@ fn formatting_keys_in_a_text_box_leave_the_document_alone() {
         (alt, Key::Num5),
         (alt, Key::Num6),
         (Modifiers::COMMAND, Key::B),
+        (Modifiers::COMMAND, Key::Period),
+        (Modifiers::COMMAND, Key::Comma),
     ];
     let look = |h: &H| {
         let bytes = save_bytes("t.docx", &h.state().app.session.doc).unwrap();

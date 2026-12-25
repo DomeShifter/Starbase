@@ -2096,7 +2096,7 @@ impl Shell {
                 i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, modifiers: m, .. } if *key == k && m.command && !m.alt));
                 i.events.len() < all
             });
-            if pressed {
+            if pressed && !in_box {
                 run(app, id, json!({}));
             }
         }
