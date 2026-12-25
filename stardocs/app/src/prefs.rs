@@ -3,7 +3,7 @@
 //! `localStorage` under [`KEY`]. Restored at startup; written back whenever it changes, so a
 //! reload or a closed tab keeps the last setting (browsers don't reliably run exit code).
 
-use wordcraft_ui_egui::{UiState, WordApp};
+use wordcraft_ui_egui::{UiState, WordApp, i18n, theme};
 
 /// The `localStorage` key.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -15,10 +15,26 @@ const MAX_STORED: usize = 4 << 20;
 /// the defaults.
 pub fn restore(app: &mut WordApp, stored: Option<&str>) {
     if let Some(s) = stored.filter(|s| s.len() <= MAX_STORED)
-        && let Some(ui) = UiState::from_json(s.as_bytes())
+        && let Some(mut ui) = UiState::from_json(s.as_bytes())
     {
+        // A chosen size keeps the engine from bringing back one under its older name (`interfaceSize`).
+        ui.interface_size = theme::InterfaceSize::from_percent(100.0).unwrap_or_default();
         app.apply_prefs(ui);
+        without_a_switch(app);
     }
+}
+
+/// Card 540: the only switch of these was on the engine's Options page, which our program doesn't
+/// have. A choice kept from before starts as usual again, or nobody could change it back: overtype,
+/// for one, eats the text after the caret in every document.
+fn without_a_switch(app: &mut WordApp) {
+    let usual = wordcraft_engine::Prefs::default();
+    let kept = &mut app.session.prefs;
+    kept.overtype = usual.overtype;
+    kept.insert_key_overtype = usual.insert_key_overtype;
+    kept.typing_replaces_selection = usual.typing_replaces_selection;
+    app.ui.interface_size = theme::InterfaceSize::AUTO;
+    app.ui.language = i18n::AUTO.into();
 }
 
 /// Tracks what was last written, so the store is written only when a preference changed.
