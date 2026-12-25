@@ -7,7 +7,7 @@ import os, sys, time
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session  # noqa: E402
 
-BACK, SAVE_PDF = (60, 36), (200, 193)
+BACK, SAVE_PDF = (60, 36), (200, 236)
 
 
 def main():
@@ -25,6 +25,8 @@ def main():
         for k in ("ctrl+Enter", "ctrl+z"):
             s.key(k, settle=1.2)
             res[f"{k} behind Print changes nothing"] = text() == before and page() == "print"
+        # On plain http, as people open Starbase at home, the browser has no save window of its own: a normal download.
+        s.pg.evaluate("() => { window.showSaveFilePicker = undefined; }")
         try:
             with s.pg.expect_download(timeout=15000) as d:
                 s.click_xy(*SAVE_PDF, name="Save these pages as PDF")
