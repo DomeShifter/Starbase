@@ -1751,6 +1751,17 @@ pub fn dialog_footer_left(ui: &mut Ui, look: &Look, left: &str, labels: &[&str],
 
 /// [`dialog_footer_left`] with a ready-made left button (e.g. Copy link with its link icon).
 pub fn dialog_footer_left_with(ui: &mut Ui, look: &Look, left: Pill, labels: &[&str], main_enabled: bool) -> (Response, Vec<Response>) {
+    dialog_footer_left_ui(ui, look, labels, main_enabled, |ui| ui.add(left))
+}
+
+/// [`dialog_footer_left`] with anything at the left edge ("+ New field" and a quiet "Deleted (2)").
+pub fn dialog_footer_left_ui<R>(
+    ui: &mut Ui,
+    look: &Look,
+    labels: &[&str],
+    main_enabled: bool,
+    left: impl FnOnce(&mut Ui) -> R,
+) -> (R, Vec<Response>) {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());
     let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1760,7 +1771,7 @@ pub fn dialog_footer_left_with(ui: &mut Ui, look: &Look, left: Pill, labels: &[&
             let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
             out.push(ui.add_enabled(!main || main_enabled, b));
         }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(left)).inner
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left).inner
     });
     out.reverse();
     (row.inner, out)

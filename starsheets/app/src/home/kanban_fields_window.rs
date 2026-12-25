@@ -93,9 +93,7 @@ impl FieldsWindow {
         let shown = blocks::pick_dialog(ctx, theme::look(), "kanban-fields", WIDTH, "Fields", "", |ui| {
             house::form_style(ui);
             crate::input::note_modal(ctx);
-            if self.new.is_some() {
-                self.new_field_ui(ui, board, &mut out);
-            } else if self.deleted {
+            if self.deleted {
                 self.deleted_ui(ui, board, &mut out);
             } else {
                 self.list_ui(ui, board, &mut out);
@@ -188,8 +186,8 @@ impl FieldsWindow {
             _ => None,
         };
         let taken = self.finish_name(board, &mut out.changed);
-        if enter && !taken {
-            // Still there to be put right.
+        if !taken {
+            // Still there to be put right, also when it was left by a click.
             if let Some(draft) = self.draft.as_mut() {
                 draft.fresh = true;
             }
@@ -201,37 +199,40 @@ impl FieldsWindow {
     fn list_ui(&mut self, ui: &mut Ui, board: &mut Board, out: &mut Out) {
         let look = theme::look();
         let fields = tags::live(board);
-        if fields.is_empty() {
+        let adding = self.new.is_some();
+        if fields.is_empty() && !adding {
             ui.add(egui::Label::new("This board has no fields yet.").wrap());
             house::note(ui, "A field is something you want to see or choose on every card, such as Stage, Size or Place.");
-        } else {
+        } else if !fields.is_empty() {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
             for (x, words) in [(NAME_X + 13.0, "Field"), (TYPE_X, "Type"), (FRONT_X, "Show on card")] {
                 ui.painter().text(pos2(head.left() + x, head.center().y), Align2::LEFT_CENTER, words, FontId::proportional(text::NOTE), look.dim);
             }
             line(ui, head.bottom());
-            let most = (ui.ctx().content_rect().height() - 260.0).max(160.0);
+            let most = (ui.ctx().content_rect().height() - if adding { 500.0 } else { 260.0 }).max(FIELD_ROW * 2.0);
             let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).id_salt("kanban-fields");
             blocks::dialog_scroll(ui, area, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.rows(ui, board, &fields, out);
             });
         }
+        if adding {
+            self.new_field_ui(ui, board, out);
+            return;
+        }
         blocks::inline_message(ui, look, blocks::MessageTone::Problem, &self.said);
         let gone = tags::gone(board).len();
-        let words = format!("Deleted ({gone})");
-        let labels: &[&str] = if gone > 0 { &[&words, "Done"] } else { &["Done"] };
-        let (add, buttons) = blocks::dialog_footer_left(ui, look, "+ New field", labels, true);
-        house::target(ui.ctx(), "kanban:new-field", add.rect);
-        let done = buttons.last().is_some_and(|b| {
-            house::target(ui.ctx(), "kanban:fields-done", b.rect);
-            b.clicked()
+        let ((add, deleted), buttons) = blocks::dialog_footer_left_ui(ui, look, &["Done"], true, |ui| {
+            let add = ui.add(blocks::secondary_button(look, "+ New field"));
+            (add, (gone > 0).then(|| ui.add(house::quiet(&format!("Deleted ({gone})")))))
         });
-        let deleted = gone > 0
-            && buttons.first().is_some_and(|b| {
-                house::target(ui.ctx(), "kanban:fields-deleted", b.rect);
-                b.clicked()
-            });
+        house::target(ui.ctx(), "kanban:new-field", add.rect);
+        house::target(ui.ctx(), "kanban:fields-done", buttons[0].rect);
+        let done = buttons[0].clicked();
+        let deleted = deleted.is_some_and(|r| {
+            house::target(ui.ctx(), "kanban:fields-deleted", r.rect);
+            r.clicked()
+        });
         if (add.clicked() || deleted) && self.finish_name(board, &mut out.changed) {
             if deleted {
                 self.deleted = true;
@@ -426,9 +427,12 @@ impl FieldsWindow {
         rect
     }
 
+    /// The new field's name and type, under the fields that are there.
     fn new_field_ui(&mut self, ui: &mut Ui, board: &mut Board, out: &mut Out) {
         let look = theme::look();
         let Some(new) = self.new.as_mut() else { return };
+        ui.add_space(space::S);
+        ui.label(RichText::new("New field").size(text::BODY).strong().color(look.text));
         ui.label("Name");
         let r = house::text_box(ui, "kanban:new-field-name", &mut new.name, "");
         if std::mem::take(&mut new.fresh) {
@@ -437,13 +441,19 @@ impl FieldsWindow {
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.add_space(space::S);
         ui.label("Type");
-        for (multi, kind, note) in [(false, Kind::Select, "One tag per card"), (true, Kind::Multi, "As many tags as you like")] {
-            let row = blocks::choice_row(ui, look, new.multi == multi, kind.words(), note, "");
-            house::target(ui.ctx(), &format!("kanban:new-field:{}", kind.words()), row.rect);
-            if row.clicked() {
-                new.multi = multi;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::M;
+            let width = (ui.available_width() - space::M) / 2.0;
+            let kinds =
+                [(false, Kind::Select, "One tag per card", &["Small"][..]), (true, Kind::Multi, "As many tags as you like", &["Menus", "Settings"])];
+            for (multi, kind, note, tags) in kinds {
+                let r = blocks::choice_card(ui, look, width, new.multi == multi, kind.words(), note, tags);
+                house::target(ui.ctx(), &format!("kanban:new-field:{}", kind.words()), r.rect);
+                if r.clicked() {
+                    new.multi = multi;
+                }
             }
-        }
+        });
         house::note(ui, "You add the tags afterwards, here or on a card.");
         blocks::inline_message(ui, look, blocks::MessageTone::Problem, &self.said);
         let buttons = blocks::dialog_footer(ui, look, &["Cancel", "Add field"], !new.name.trim().is_empty());
@@ -453,8 +463,12 @@ impl FieldsWindow {
             self.new = None;
             self.said.clear();
         } else if buttons[1].clicked() || enter {
-            let kind = if new.multi { Kind::Multi } else { Kind::Select };
-            match tags::add_field(board, &new.name, kind) {
+            let (name, kind) = (new.name.clone(), if new.multi { Kind::Multi } else { Kind::Select });
+            // A name being typed in the list above comes first.
+            if !self.finish_name(board, &mut out.changed) {
+                return;
+            }
+            match tags::add_field(board, &name, kind) {
                 Ok(id) => {
                     out.changed = true;
                     let draft = Draft { what: Name::NewTag(id.clone()), text: String::new(), fresh: true };
@@ -462,7 +476,9 @@ impl FieldsWindow {
                 }
                 Err(why) => {
                     self.said = why;
-                    new.fresh = true;
+                    if let Some(new) = self.new.as_mut() {
+                        new.fresh = true;
+                    }
                 }
             }
         }

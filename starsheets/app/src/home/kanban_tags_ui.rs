@@ -247,7 +247,8 @@ fn open_list(
     let field_edit = house::field(&mut open.query, text::BODY).id(id).frame(egui::Frame::NONE).desired_width(edit.width()).return_key(None);
     let r = child.add(field_edit);
     house::target(&ctx, "kanban:tag-find", edit);
-    if !r.has_focus() {
+    // A press somewhere else keeps the focus it just gave to another box.
+    if !r.has_focus() && !ctx.input(|i| i.pointer.primary_pressed()) {
         r.request_focus();
     }
     let counts = tags::counts(board, &field.id);

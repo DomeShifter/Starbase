@@ -96,6 +96,11 @@ fn a_name_that_cannot_be_used_keeps_the_window_open() {
     let state = |h: &Harness<'_, State>| h.state().window.as_ref().map(FieldsWindow::state).unwrap_or_default();
     assert_eq!(state(&h)["said"], "There is already a tag \u{201c}drive\u{201d}.");
     assert_eq!(h.state().changed, 0);
+    // The box still has the keys, so it can be put right by typing on.
+    keys(&mut h, "way", Some(Key::Enter));
+    assert_eq!(tag_names(&h, 1).last().unwrap(), "driveway");
+    keys(&mut h, "docs", None);
+    click(&mut h, "kanban:fields-done");
     keys(&mut h, "", Some(Key::Escape));
     assert_eq!((state(&h)["typing"].clone(), state(&h)["said"].clone()), (Value::Null, json!("")));
     keys(&mut h, "", Some(Key::Escape));
@@ -169,4 +174,30 @@ fn a_newer_board_under_the_window() {
     assert!(state["field"].is_null() && state["typing"].is_null());
     click(&mut h, "kanban:fields-done");
     assert_eq!((h.state().changed, h.state().window.is_none()), (0, true));
+}
+
+/// The new field's form stands under the list. A name half typed in the list is taken too, and one
+/// that can't be used stops "Add field" instead of getting lost.
+#[test]
+fn adding_a_field_keeps_a_name_typed_in_the_list() {
+    let mut h = open(sample());
+    click(&mut h, "kanban:new-field");
+    keys(&mut h, "Size", None);
+    assert!(spot(&h, "kanban:new-field-name").top() > spot(&h, "kanban:field-row:Mood").bottom());
+    click(&mut h, "kanban:field-open:Place");
+    click(&mut h, "kanban:add-tag");
+    keys(&mut h, "drive", None);
+    click(&mut h, "kanban:new-field-add");
+    assert_eq!(tags::live(&h.state().board).len(), 3, "not added yet");
+    keys(&mut h, "way", None);
+    click(&mut h, "kanban:new-field-add");
+    assert_eq!(tag_names(&h, 1).last().unwrap(), "driveway");
+    let live: Vec<_> = tags::live(&h.state().board).into_iter().map(|f| f.name).collect();
+    assert_eq!(live, ["Stage", "Place", "Mood", "Size"]);
+    // A name that is taken: said, and nothing is made.
+    click(&mut h, "kanban:new-field");
+    keys(&mut h, "stage", Some(Key::Enter));
+    assert_eq!(h.state().window.as_ref().unwrap().state()["said"], "There is already a field \u{201c}stage\u{201d}.");
+    keys(&mut h, "s", Some(Key::Enter));
+    assert_eq!(tags::live(&h.state().board).last().unwrap().name, "stages");
 }
