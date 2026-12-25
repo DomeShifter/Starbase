@@ -417,6 +417,19 @@ pub(super) fn get_or(
 
 /// Like [`get`], a POST whose JSON answer is wanted (descriptive search, card 144).
 pub(super) fn post_get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str, body: Json, wrap: impl FnOnce(Json) -> Got + 'static) {
+    post_get_or(ctx, store, inbox, url, body, wrap, Got::Error);
+}
+
+/// [`post_get`] with its own answer for a failure.
+pub(super) fn post_get_or(
+    ctx: &egui::Context,
+    store: &Backend,
+    inbox: &Inbox,
+    url: &str,
+    body: Json,
+    wrap: impl FnOnce(Json) -> Got + 'static,
+    fail: impl FnOnce(String) -> Got + 'static,
+) {
     let (inbox, ctx2) = (inbox.clone(), ctx.clone());
     store.call(
         ctx,
@@ -428,9 +441,9 @@ pub(super) fn post_get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url:
                 Ok((200, b)) => wrap(serde_json::from_slice(&b).unwrap_or_default()),
                 Ok((s, b)) => {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                    Got::Error(crate::home::photos::said(&v, s))
+                    fail(crate::home::photos::said(&v, s))
                 }
-                Err(e) => Got::Error(e),
+                Err(e) => fail(e),
             };
             PhotoMode::push(&inbox, &ctx2, g);
         }),

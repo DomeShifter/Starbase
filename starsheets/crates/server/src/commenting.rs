@@ -305,6 +305,13 @@ pub(crate) fn forget_person(store: &store::Store, username: &str) {
     forget_where(store, |_, who| who != username);
 }
 
+/// Whether the record names `username`; one that can't be read is an error, never "no".
+pub(crate) fn names(store: &store::Store, username: &str) -> std::io::Result<bool> {
+    let all = spaces::try_json_strict(store, &store.meta().join("commenting.json"))?;
+    let any = |what: &str, is: &dyn Fn(&Value) -> bool| all.get(what).and_then(Value::as_object).is_some_and(|m| m.values().any(is));
+    Ok(any("owned", &|people| people.get(username).is_some()) || any("runs", &|run| run["by"].as_str() == Some(username)))
+}
+
 /// File `id` was deleted for good: its record goes.
 pub(crate) fn forget_file(store: &store::Store, id: &str) {
     forget_where(store, |file, _| file != id);

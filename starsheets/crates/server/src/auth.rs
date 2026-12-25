@@ -284,7 +284,7 @@ pub fn check_new(store: &Store, username: &str, name: &str) -> Result<(), String
     if load(store).iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
     }
-    Ok(())
+    if any_users(store) { crate::spaces::no_left_overs(store, &username) } else { Ok(()) }
 }
 
 /// Adds an account with a password hash from hash_new (the first account is the owner's).
@@ -296,7 +296,11 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
     if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
     }
+    // The first account is the server's owner setting it up (again): what is there is theirs.
     let owner = users.is_empty();
+    if !owner {
+        crate::spaces::no_left_overs(store, &username)?;
+    }
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
@@ -529,10 +533,13 @@ pub fn free_username(store: &Store, wanted: &str) -> String {
     }
     // Only looks (card 514): [`add_linked`] checks the name against the accounts it saves.
     let taken: Vec<String> = accounts(&store.try_load_json(&users_path(store)).unwrap_or_default()).iter().map(|u| to_user(u).username).collect();
-    if !taken.contains(&base) {
+    // A name with left-overs of a removed account is as good as taken (card 512).
+    let free = |c: &String| !taken.contains(c) && (taken.is_empty() || crate::spaces::no_left_overs(store, c).is_ok());
+    if free(&base) {
         return base;
     }
-    (2..).map(|n| format!("{base}{n}")).find(|c| !taken.contains(c)).unwrap_or(base)
+    // No end to the names, but an end to the looking (commenting.json unreadable refuses them all).
+    (2..=taken.len() + 100).map(|n| format!("{base}{n}")).find(free).unwrap_or(base)
 }
 
 /// Adds an account for someone signing in through single sign-on: linked to their provider's
@@ -548,6 +555,9 @@ pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str,
     let username = clean_username(&username)?;
     if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
+    }
+    if !users.is_empty() {
+        crate::spaces::no_left_overs(store, &username)?;
     }
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();

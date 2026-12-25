@@ -287,7 +287,9 @@ fn panel_question_stop_sharing_with_nobody_left_says_so() {
 /// Stopping a file's own share doesn't end what its folder gives: the question says who keeps it.
 #[test]
 fn panel_question_stop_sharing_says_who_keeps_it_through_the_folder() {
-    for (with, line) in [(vec![], "\"Notes.txt\" itself isn't shared with anyone now."), (vec!["cleo"], "Cleo (can change) will be taken off \"Notes.txt\".")] {
+    for (with, line) in
+        [(vec![], "\"Notes.txt\" itself isn't shared with anyone now."), (vec!["cleo"], "Cleo (can change) will be taken off \"Notes.txt\".")]
+    {
         let (s, mut d) = world();
         let mut all = list(true);
         let mut f = file("c1", "Notes.txt", "cleo");

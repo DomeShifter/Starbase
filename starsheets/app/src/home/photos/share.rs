@@ -12,7 +12,7 @@ use starbase_design::ui::Look;
 use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
 
 use super::Got;
-use super::albums::{Card, Inbox, album_path, get, post_get};
+use super::albums::{Card, Inbox, album_path, get_or, post_get_or};
 use crate::house;
 use crate::store::Backend;
 
@@ -21,6 +21,8 @@ pub(in crate::home) struct AlbumShare {
     dialog: Option<ShareDialog>,
     /// The album as OWNER/ID.
     key: String,
+    /// Which opening of the window this is: an answer asked for by an earlier one is not its own.
+    opening: u64,
     /// The two answers the window waits for: the album (members + my role) and the accounts.
     album: Option<Json>,
     users: Option<Json>,
@@ -84,14 +86,15 @@ impl AlbumShare {
     pub fn open(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox, c: &Card) {
         let owner = if c.owner.is_empty() { my_username() } else { c.owner.clone() };
         let key = format!("{owner}/{}", c.id);
-        *self = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &c.name)), key, ..AlbumShare::default() };
+        *self = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &c.name)), key, opening: self.opening + 1, ..AlbumShare::default() };
         self.fetch(ctx, store, inbox);
     }
 
     fn fetch(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox) {
-        let key = self.key.clone();
-        get(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&key)), move |v| Got::AlbumMembers(key, v));
-        get(ctx, store, inbox, "api/users", Got::AlbumUsers);
+        let (key, n) = (self.key.clone(), self.opening);
+        let failed = move |e| Got::AlbumShareFailed(n, e);
+        get_or(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&key)), move |v| Got::AlbumMembers(key, v), failed);
+        get_or(ctx, store, inbox, "api/users", Got::AlbumUsers, failed);
     }
 
     pub fn close(&mut self) {
@@ -129,8 +132,8 @@ impl AlbumShare {
     }
 
     /// The server took the changes: say so and close.
-    pub fn saved(&mut self, ctx: &egui::Context, key: &str) {
-        if key != self.key {
+    pub fn saved(&mut self, ctx: &egui::Context, opening: u64) {
+        if opening != self.opening {
             return;
         }
         if let Some(mut d) = self.dialog.take() {
@@ -139,14 +142,16 @@ impl AlbumShare {
         }
     }
 
-    pub fn failed(&mut self, e: &str) {
-        if let Some(d) = self.dialog.as_mut() {
-            if d.loaded {
-                d.failed(e);
-            } else {
-                d.error = Some(e.to_string());
-            }
+    /// A request of this window failed (its reads, or its save): said in it. False when that
+    /// window is gone: an answer of an earlier opening never touches the one shown now.
+    pub fn failed(&mut self, opening: u64, e: &str) -> bool {
+        let Some(d) = self.dialog.as_mut().filter(|_| opening == self.opening) else { return false };
+        if d.loaded {
+            d.failed(e);
+        } else {
+            d.error = Some(e.to_string());
         }
+        true
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -180,13 +185,17 @@ impl AlbumShare {
         match self.out.event.clone() {
             Some(ShareEvent::Close) => self.dialog = None,
             Some(ShareEvent::Save { people, link }) => {
-                let key = self.key.clone();
-                let body = to_send(&people, link);
-                post_get(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&key)), body, move |_| Got::AlbumShared(key));
+                let n = self.opening;
+                let url = format!("api/photos/albums/{}/members", album_path(&self.key));
+                post_get_or(ctx, store, inbox, &url, to_send(&people, link), move |_| Got::AlbumShared(n), move |e| Got::AlbumShareFailed(n, e));
             }
             Some(ShareEvent::Retry) => {
-                *self =
-                    AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &d_name(&self.dialog))), key: self.key.clone(), ..AlbumShare::default() };
+                *self = AlbumShare {
+                    dialog: Some(ShareDialog::new(Kind::Album, &d_name(&self.dialog))),
+                    key: self.key.clone(),
+                    opening: self.opening + 1,
+                    ..AlbumShare::default()
+                };
                 self.fetch(ctx, store, inbox);
             }
             Some(ShareEvent::CopyLink) => {

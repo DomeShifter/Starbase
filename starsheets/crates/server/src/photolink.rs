@@ -63,6 +63,11 @@ pub(crate) fn forget_person(store: &Store, username: &str) -> std::io::Result<()
     photos::shared_albums::forget_person(store, username)
 }
 
+/// Where `username`'s own albums are kept.
+pub(crate) fn albums_file(store: &Store, username: &str) -> PathBuf {
+    photos::shared_albums::own_file(store, username)
+}
+
 /// The name of album `key` ("owner/id") and `me`'s role in it, through the member list only.
 pub(crate) fn album_member_view(store: &Store, me: &str, key: &str) -> Option<(String, Role)> {
     photos::shared_albums::member_view(store, me, key)

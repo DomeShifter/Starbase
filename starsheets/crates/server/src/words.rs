@@ -16,7 +16,7 @@ pub const MAX_LEN: usize = 64;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-fn path(store: &Store, username: &str) -> std::path::PathBuf {
+pub(crate) fn path(store: &Store, username: &str) -> std::path::PathBuf {
     store.meta().join("people").join(format!("{username}.words.json"))
 }
 

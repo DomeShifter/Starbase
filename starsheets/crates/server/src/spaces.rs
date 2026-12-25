@@ -135,18 +135,45 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
     // Card 303 1b: a later step that fails says the drive memberships are already gone.
     let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
     crate::notes::hand_over(store, username, &them.name, owner).map_err(after)?;
+    let after =
+        |e: String| format!("{e} Their shared drive memberships were already removed, and any notebooks they had are now the server owner's.");
     // Card 512: off the shared albums while the account is still there. If that can't be saved the
     // account stays, so removing it can be tried again, and no later account with this name is on them.
     crate::photolink::save_album_lists(store, albums).map_err(|e| {
         eprintln!("account {username:?} not removed: a shared album's member list can't be saved: {e}");
         after("Not every shared album they are in could be saved, so the account is still there. Try again.".to_string())
     })?;
-    let after = |e: String| format!("{e} Their shared drive and shared album memberships were already removed.");
+    let after = |e: String| {
+        format!("{e} Their shared drive and shared album memberships were already removed, and any notebooks they had are now the server owner's.")
+    };
     crate::auth::remove_from(store, all, username).map_err(after)?;
     retire_to(store, username, owner).map_err(|e| {
         eprintln!("account {username:?} removed, but not all they had is put away: {e}");
         "The account is removed, but their files and shares may not all be put away yet.".to_string()
     })
+}
+
+/// Card 512: a new account must not get what an earlier one of that name left behind when its
+/// removal couldn't finish: albums, settings, own words, comment records. `Err` says what is still
+/// there; something that can't be looked at counts as there.
+pub fn no_left_overs(store: &Store, username: &str) -> Result<(), String> {
+    let mut left = Vec::new();
+    for path in [crate::photolink::albums_file(store, username), prefs_path(store, username), crate::words::path(store, username)] {
+        if !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            left.push(path.strip_prefix(store.meta()).unwrap_or(&path).display().to_string());
+        }
+    }
+    if left.is_empty() {
+        match crate::commenting::names(store, username) {
+            Ok(false) => return Ok(()),
+            Ok(true) => left.push(format!("the entries of {username} in commenting.json")),
+            Err(e) => return Err(format!("Nobody can be added now: commenting.json in the server's settings folder can't be read ({e}).")),
+        }
+    }
+    Err(format!(
+        "The username {username} can't be used: an earlier account with that name left something behind. Choose another username, or take this out of the server's settings folder first: {}.",
+        left.join(", ")
+    ))
 }
 
 /// After `username`'s account is removed: their folder goes into the server owner's folder as

@@ -460,6 +460,11 @@ pub(super) async fn details(app: &Shared, me: Option<auth::User>, album: String,
     }
 }
 
+/// The file holding `username`'s own albums.
+pub fn own_file(store: &crate::store::Store, username: &str) -> std::path::PathBuf {
+    albums::path_for(store, username)
+}
+
 /// Album files as they are to be saved: (file, its whole content).
 pub type Lists = Vec<(std::path::PathBuf, serde_json::Map<String, Value>)>;
 

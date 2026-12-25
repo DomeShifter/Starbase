@@ -741,13 +741,7 @@ impl Home {
                 Reply::Activity(id, serde_json::from_slice(&b).unwrap_or_default())
             });
         }
-        if self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/')) {
-            let url = match &item {
-                Item::File(id) => format!("api/files/{id}/sharing"),
-                Item::Folder(p) => format!("api/folders/sharing?path={}", enc(p)),
-            };
-            call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| Reply::Access(item, serde_json::from_slice(&b).unwrap_or_default()));
-        }
+        self.reload_access(ctx);
     }
 
     /// A click in Details › Versions: download an earlier version, restore it (a new version;
