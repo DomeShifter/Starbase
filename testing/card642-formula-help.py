@@ -10,7 +10,7 @@ In SBK_BROWSER (chromium or firefox):
  tap      (Chromium) a tap on the arrow while typing.
  looks    pictures in light and dark.
 Args: [CASES comma].  Run by starbase-browser-kit."""
-import json, os, subprocess, sys, time
+import os, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
@@ -52,6 +52,12 @@ def run(case, theme="light"):
             s.key("Escape")
             s.hook("selection.set", cell=cell)
             s.pg.wait_for_timeout(400)
+            x, y = s.snapshot("activeXY")
+            w, h = s.pg.evaluate("[innerWidth, innerHeight]")
+            if not (0 < x < w - 40 and s.snapshot("formulaBar")[3] < y < h - 90):
+                # Out of sight: a key brings it into view, as for a person.
+                for k in ("Right", "Left") if cell[0] == "A" else ("Left", "Right"): s.key(k)
+                s.wait_for(lambda: 0 < s.snapshot("activeXY")[1] < h, secs=5)
             if bar:
                 x0, y0, x1, y1 = s.snapshot("formulaBar")
                 s.click_xy(x0 + 60, (y0 + y1) / 2)
@@ -107,7 +113,7 @@ def run(case, theme="light"):
             s.hook("selection.set", cell="C25")
             is_("Enter keeps the formula", lambda: s.snapshot("cell.input"), "=SUM(C24)")
         if case == "keys":
-            start("D22", "=SUM(C22, AV")
+            start("D22", "=SUM(C22, AVERAG")
             rec("the list of names is open and the box is away", not box(), box())
             s.key("Tab")
             is_("Tab takes the name", text, "=SUM(C22, AVERAGE(")
@@ -145,6 +151,7 @@ def run(case, theme="light"):
                     clear_of(f"{cell} {'opened' if open_ else 'folded'}: nothing is covered", s.snapshot("activeXY"), bar)
                     if cell in ("B1", "Z1000"): s.shot(f"{BR}-{cell}-{'open' if open_ else 'folded'}")
                     s.key("Escape")
+            start("C5", "x"); s.key("Escape")
             s.pg.set_viewport_size({"width": 1000, "height": 480}); s.pg.wait_for_timeout(800)
             start("C5", "=VLOOKUP(")
             clear_of("a low window: it scrolls inside", s.snapshot("activeXY"), s.snapshot("formulaBar"))
@@ -157,23 +164,33 @@ def run(case, theme="light"):
             is_("still open after a reload", lambda: box().get("open"), True)
             s.key("F1"); s.key("Escape")
             s.pg.wait_for_timeout(800)
-            def answer_off(v):
-                change = {"changes": {"sheets.answer_preview_off": {"v": v, "t": int(time.time() * 1000)}}}
-                r = s.ctx.request.post(s.base + "/api/me/settings", data=json.dumps(change), headers={"content-type": "application/json"})
-                assert r.status == 200, (r.status, r.text()[:200])
-            answer_off(True)
+            def switch():
+                """The switch in File > Settings, with real clicks."""
+                s.key("Escape")
+                s.click_xy(*target("File")); s.pg.wait_for_timeout(500)
+                s.click_xy(*target("Settings")); s.pg.wait_for_timeout(1200)
+                for way in ("Suggestions", "settings:sheets.suggest"):
+                    if not target("settings:answerpreview") and target(way): s.click_xy(*target(way))
+                at = target("settings:answerpreview")
+                print("NOTE settings targets:", [k for k in s.snapshot("targets") if len(k) < 40][:70] if not at else at, flush=True)
+                s.shot(f"{BR}-settings")
+                s.click_xy(*at); s.key("Escape"); s.pg.wait_for_timeout(1500)
+            switch()
             new(); start("C25", "=SUM(C22:C24")
             is_("answer off: the help says what the part means", lambda: (box().get("label"), box().get("value")), ("The first number or range to add.", None))
             s.key("Escape")
-            answer_off(None)
+            switch()
+            start("C25", "=SUM(C22:C24")
+            is_("switched on again: the answer is back", lambda: box().get("value"), "148")
+            s.key("Escape")
         if case == "looks":
             for name, first in (("started", "=SUM("), ("typing", "=SUM(C22:C24"), ("no-function", "=C22*2"), ("mistake", "=C22/D1"), ("vlookup", "=VLOOKUP(A23")):
                 start("C25", first); s.shot(f"{theme}-{name}")
                 if name in ("typing", "vlookup"):
                     s.key("F1"); s.pg.wait_for_timeout(400); s.shot(f"{theme}-{name}-open"); s.key("F1")
                 s.key("Escape")
-            start("C25", "=SUM(C22:C24)*2")
-            s.key("F2")
+            start("C25", "=SUM(C22:C24)*2"); s.key("Return")
+            s.hook("selection.set", cell="C25"); s.key("F2")
             for _ in range(2): s.key("Left")
             for _ in range(12): s.key("shift+Left")
             is_("part selected", lambda: (box().get("label"), box().get("value")), ("Selected part:", "148"))

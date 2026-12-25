@@ -310,7 +310,7 @@ impl Paper {
                     y = y.max(name_end);
                 }
             }
-            y += PAD - PAD_Y;
+            y += 8.0;
         }
         Paper { one, two, more, width: width.min(widest).ceil(), more_height: y }
     }
@@ -343,7 +343,7 @@ fn show(ctx: &Context, said: &Said, paper: &Paper, room: &Room, open: bool) -> R
     area.show(ctx, |ui| {
         ui.set_clip_rect(ctx.content_rect());
         ui.allocate_rect(rect, Sense::CLICK);
-        let mut frame = house::card_frame().fill(look.dialog);
+        let mut frame = house::card_frame().inner_margin(0).fill(look.dialog);
         if !theme::photo_dark() {
             frame = frame.stroke(egui::Stroke::new(1.0, line));
         }

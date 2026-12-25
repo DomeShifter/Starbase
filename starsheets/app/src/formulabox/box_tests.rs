@@ -81,6 +81,22 @@ fn rect(h: &H) -> Rect {
     h.state().1.last.expect("the box is there").0
 }
 
+/// The box as it is painted: the one shape filled with the dialogs' colour.
+fn painted(h: &H) -> Vec<Rect> {
+    fn look(s: &egui::Shape, fill: Color32, out: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| look(s, fill, out)),
+            egui::Shape::Rect(r) if r.fill == fill => out.push(r.rect),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for s in h.output().shapes.iter().filter(|s| s.clip_rect == h.ctx.content_rect()) {
+        look(&s.shape, theme::look().dialog, &mut out);
+    }
+    out
+}
+
 fn click(h: &mut H, at: Pos2) {
     for pressed in [true, false] {
         h.input_mut().events.push(Event::PointerMoved(at));
@@ -253,6 +269,7 @@ fn the_box_covers_neither_the_typing_nor_the_formula_bar() {
                 crate::smartfill::set_help_open(open);
                 h.run_steps(4);
                 let (b, what) = (rect(&h), format!("{cell} open={open} bar={from_bar}"));
+                assert!(painted(&h).contains(&b), "{what}: painted {:?}, not where it is reckoned {b:?}", painted(&h));
                 assert!(!b.intersects(cell_rect(&h, cell).shrink(1.0)), "{what}: {b:?} covers the cell");
                 assert!(!b.intersects(cell_editor(&h.ctx).expect("the editor's place is stored by the layer").shrink(1.0)), "{what}: over the text");
                 assert!(!b.intersects(bar(&h)), "{what}: {b:?} covers the bar");
