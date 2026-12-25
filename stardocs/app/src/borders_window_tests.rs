@@ -33,7 +33,7 @@ fn shown(h: &mut Harness<'static, Win>) -> Value {
     h.state_mut().state()["dialogs"]["borders"].clone()
 }
 
-fn borders(h: &Harness<'static, Win>, i: u32) -> Option<Borders> {
+fn borders(h: &Harness<'static, Win>, i: usize) -> Option<Borders> {
     let doc = &h.state().app.session.doc;
     doc.styles.resolve_para(&doc.para(StoryRef::Body, &Path::top(i)).unwrap().props).borders.filter(Borders::any_visible)
 }
@@ -256,7 +256,7 @@ fn the_page_border_goes_to_this_section_or_all() {
 fn the_window_fits_a_small_screen() {
     let mut h = typed("One\nTwo\nThree\nFour");
     select(&mut h, (0, 0), (2, 5));
-    run(&mut h, "para.borders", json!({ "sides": "box" }));
+    run(&mut h, crate::borders::APPLY, json!({ "patch": { "all": true } }));
     select(&mut h, (1, 1), (1, 1));
     h.set_size(egui::vec2(1280.0, 640.0));
     steps(&mut h, 3);

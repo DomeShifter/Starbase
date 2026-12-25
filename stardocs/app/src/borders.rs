@@ -172,7 +172,12 @@ pub fn targets(s: &Session) -> Targets {
         let spots = boxes.into_iter().map(StoryRef::Part).flat_map(|b| s.doc.para_paths(b).into_iter().map(move |p| (b, p)));
         return Targets::only(spots.collect());
     }
-    let paths = wordcraft_engine::cmd::selected_paths(s);
+    let mut paths = wordcraft_engine::cmd::selected_paths(s);
+    // Text ends before a paragraph it only touches the start of; a chosen empty cell is chosen.
+    let end = s.sel.ordered().1.path;
+    if s.cell_range().is_some() && s.column_segments().is_none() && !paths.contains(&end) {
+        paths.push(end);
+    }
     let spots = |paths: Vec<Path>| paths.into_iter().map(|p| (story, p)).collect::<Vec<_>>();
     if s.cell_range().is_some() || s.column_segments().is_some() {
         return Targets::only(spots(paths));

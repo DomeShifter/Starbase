@@ -5,7 +5,7 @@
 //! sides, a box round words, a style with a frame, lines between paragraphs, thin-and-thick lines).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
-use serde_json::{Value, json};
+use serde_json::json;
 use wordcraft_doc::para::Paragraph;
 use wordcraft_doc::props::{Border, BorderStyle, Borders, Highlight, ParaProps, Rgb};
 use wordcraft_doc::{Document, Path, StoryRef};
@@ -38,7 +38,7 @@ fn select(s: &mut Session, a: (u64, u64), b: (u64, u64)) {
     s.run("select.range", &json!({ "anchor": { "block": a.0, "off": a.1 }, "focus": { "block": b.0, "off": b.1 } })).unwrap();
 }
 
-fn para(doc: &Document, i: u32) -> &Paragraph {
+fn para(doc: &Document, i: usize) -> &Paragraph {
     doc.para(BODY, &Path::top(i)).unwrap()
 }
 
@@ -66,12 +66,12 @@ fn background(c: Rgb) -> Patch {
     Patch { background: Some(Paint::Is(c)), ..Patch::default() }
 }
 
-fn shown(doc: &Document, i: u32) -> Option<Borders> {
+fn shown(doc: &Document, i: usize) -> Option<Borders> {
     doc.styles.resolve_para(&para(doc, i).props).borders.filter(Borders::any_visible)
 }
 
 /// Every box round text of a paragraph.
-fn char_borders(doc: &Document, i: u32) -> usize {
+fn char_borders(doc: &Document, i: usize) -> usize {
     let p = para(doc, i);
     p.run_ranges().filter(|(_, c)| doc.styles.resolve_char(p.props.style.as_deref(), c).border.is_some()).count()
 }
@@ -198,10 +198,7 @@ fn part_of_a_words_box_changes_the_whole_box_but_only_the_chosen_background() {
 fn a_selected_text_box_changes_and_its_paragraph_does_not() {
     let mut s = session("The paragraph it hangs in");
     let id = s.run("insert.textBox", &json!({ "text": "Inside" })).unwrap()["story"].as_u64().unwrap() as u32;
-    let anchor = s.doc.text_box_anchor(id).unwrap();
-    let mut end = anchor.clone();
-    end.off += wordcraft_doc::para::OBJ.len_utf8();
-    s.sel = wordcraft_engine::Selection { anchor, focus: end };
+    s.run("select.objects", &json!({ "index": 0 })).unwrap();
     let before = para(&s.doc, 0).clone();
     apply(&mut s, &a_box());
     assert_eq!(para(&s.doc, 0), &before);
@@ -380,9 +377,9 @@ fn viewers_and_commenters_cannot() {
     }
 }
 
-fn suggestions(s: &mut Session) -> usize {
-    let v: Value = s.run("review.trackedSuggestions", &json!({})).unwrap();
-    v.as_array().or_else(|| v["suggestions"].as_array()).unwrap_or_else(|| panic!("{v}")).len()
+/// Suggestions about formatting (`review.trackedSuggestions` lists only added and removed text).
+fn suggestions(s: &Session) -> usize {
+    s.doc.revisions.iter().filter(|r| r.kind == wordcraft_doc::RevisionKind::Format).count()
 }
 
 /// The words' box goes and the paragraph gets one: one suggestion, and rejecting it gives all back.
@@ -393,7 +390,7 @@ fn a_suggested_change_is_one_suggestion() {
     select(&mut s, (1, 1), (1, 1));
     let before = s.doc.clone();
     apply(&mut s, &Patch { word_boxes: true, ..a_box() });
-    assert_eq!(suggestions(&mut s), 1);
+    assert_eq!(suggestions(&s), 1);
     s.run("review.rejectAll", &json!({})).unwrap();
     assert_eq!((char_borders(&s.doc, 1), shown(&s.doc, 1)), (1, None));
     assert_eq!(s.doc.plain_text(BODY), before.plain_text(BODY));
@@ -426,7 +423,7 @@ fn the_page_joins_the_boxes_we_join() {
     ] {
         let mut s = session("One\nTwo");
         for (i, p) in [&a, &b].into_iter().enumerate() {
-            s.doc.para_mut(BODY, &Path::top(i as u32)).unwrap().props = p.clone();
+            s.doc.para_mut(BODY, &Path::top(i)).unwrap().props = p.clone();
         }
         let all = paras(&s.doc);
         let ours = borders::joined(&s.doc.styles, &all[0], &all[1]);

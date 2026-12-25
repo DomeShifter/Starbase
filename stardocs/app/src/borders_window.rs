@@ -557,8 +557,12 @@ impl Open {
     fn mix(&mut self, ctx: &Context, look: &Look, acts: &mut Vec<Act>) {
         let Some((background, mut c)) = self.custom else { return };
         let out = ui::pick_dialog(ctx, look, "borders_colour", 280.0, "Custom colour", "", |ui| {
+            // egui's own control, in egui's own letters: ours have no sign for its Copy button.
+            ui.scope(|ui| {
+                ui.reset_style();
+                egui::widgets::color_picker::color_picker_color32(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque);
+            });
             ui::shared_style(ui);
-            egui::widgets::color_picker::color_picker_color32(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque);
             let buttons = ui::dialog_footer(ui, look, &["Cancel", "Choose"], true);
             target(ui.ctx(), "borders:mix:cancel", buttons[0].rect);
             target(ui.ctx(), "borders:mix:choose", buttons[1].rect);
