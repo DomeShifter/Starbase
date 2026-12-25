@@ -58,7 +58,7 @@ fn message_card(ui: &mut egui::Ui, area: Rect, target: &str, title: &str, reason
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(20.0)).layout(egui::Layout::top_down(egui::Align::Center)));
     c.label(egui::RichText::new(title).size(18.0).color(egui::Color32::WHITE));
     c.add_space(6.0);
-    c.label(egui::RichText::new(reason).size(13.0).color(egui::Color32::from_gray(210)));
+    c.add(starbase_design::ui::copyable(egui::RichText::new(reason).size(13.0).color(egui::Color32::from_gray(210))));
     c.add_space(16.0);
     if let Some(p) = progress {
         c.add(egui::ProgressBar::new(p.clamp(0.0, 1.0)).desired_width(300.0));

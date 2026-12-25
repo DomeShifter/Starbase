@@ -86,7 +86,6 @@ fn item(ui: &mut Ui, look: &BarLook, text: &str, selected: bool, dot: bool, min_
     let arrow_w = if arrow { crate::ui::dropdown::GAP + crate::ui::ARROW_W } else { 0.0 };
     let w = (g.size().x + dot_w + arrow_w + 2.0 * PAD.x).max(min_width);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 2.0 * PAD.y), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     // Screen readers and tests find the item by its text.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {

@@ -239,7 +239,7 @@ pub fn bar(ui: &mut Ui) {
                             ui.add(img.fit_to_exact_size(egui::vec2(16.0, 16.0)));
                         }
                         if let Some(msg) = &refused {
-                            let l = ui.add(egui::Label::new(RichText::new(msg).size(house::BODY).color(house::ERROR)).truncate()).on_hover_text(msg);
+                            let l = ui.add(starbase_design::ui::copyable(RichText::new(msg).size(house::BODY).color(house::ERROR)).truncate()).on_hover_text(msg);
                             house::target(ui.ctx(), "imports:refused", l.rect);
                         } else if asking_now {
                             let names: Vec<String> = pending.iter().take(MAX_SHOWN).map(|s| short(s)).collect();

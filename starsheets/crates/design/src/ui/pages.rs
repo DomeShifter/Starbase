@@ -147,7 +147,10 @@ pub fn loading_cards(ui: &mut Ui, look: &Look, rows: usize, card: egui::Vec2, fa
 pub fn error_page(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, heading: &str, line: &str, second: Option<&str>) -> PageOut {
     let mut labels = vec![("Try again", true)];
     labels.extend(second.map(|s| (s, false)));
+    // What went wrong can be copied.
+    let was = std::mem::replace(&mut ui.style_mut().interaction.selectable_labels, true);
     let buttons = status_page(ui, look, icon, heading, line, &labels);
+    ui.style_mut().interaction.selectable_labels = was;
     let names = ["page:error:retry", "page:error:second"];
     let targets = buttons.iter().zip(names).map(|(b, n)| (n.to_string(), b.rect)).collect();
     PageOut { buttons, targets }

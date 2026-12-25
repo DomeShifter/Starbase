@@ -11,7 +11,9 @@ use serde_json::{Value as Json, json};
 
 use super::driver::{Driver, FakeServer, Reply};
 use super::photos::albums::Tab;
+use super::pointer_tests::press_copy;
 use super::{Item, house};
+use crate::pointer_check::mark;
 use crate::store::Method;
 
 const ALL: [&str; 4] = ["p1", "p2", "p3", "p4"];
@@ -299,6 +301,36 @@ fn kittest_card570_copy_takes_what_was_ticked_when_it_was_pressed() {
     check(&[C(Key::C), C(Key::V)], &["copy p1"], &["p1"]);
     check(&[C(Key::V), C(Key::C)], &[], &["p1"]);
     check(&[C(Key::X), DEL], &["bin p1"], &[]);
+}
+
+/// Card 578 in the photo grid: with an error's words marked, Ctrl+C and Ctrl+X are for the words; the ticked
+/// picture is neither copied nor unticked, also when Delete comes in the same frame. Without marked words Ctrl+C
+/// copies the picture, as always.
+#[test]
+fn kittest_card570_marked_words_are_copied_and_the_ticked_picture_is_not() {
+    const WORDS: &str = "The server said 500";
+    for (key, marked) in [(Key::C, true), (Key::X, true), (Key::C, false)] {
+        alone(move || {
+            let mut t = grid(Tab::Favourites);
+            t.press(&[Tick("p1")], false);
+            t.rest();
+            t.d.home_mut().error = Some(WORDS.into());
+            t.d.frames(4);
+            if marked {
+                mark(&mut t.d.h, WORDS);
+            }
+            assert_eq!(t.ticked(), ["p1"], "{key:?}, marked: {marked}: p1 is still ticked");
+            let words = press_copy(&mut t.d.h, key);
+            assert_eq!(words.as_deref(), marked.then_some(WORDS), "{key:?}, marked: {marked}: the words");
+            let picture = if marked { vec![] } else { vec![Item::File("p1".into())] };
+            assert_eq!(t.copied(), picture, "{key:?}, marked: {marked}: the picture");
+            let mut e = t.events(C(key));
+            e.extend(t.events(DEL));
+            t.send_together(e);
+            t.d.frames(8);
+            assert_eq!((t.asked(), t.copied()), (vec!["bin p1".to_string()], picture), "{key:?}, marked: {marked}: Delete behind it is the picture's");
+        });
+    }
 }
 
 /// With the focus on p1 Space is one more click on it, and an arrow takes the focus to the next picture.

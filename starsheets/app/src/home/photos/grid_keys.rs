@@ -83,6 +83,11 @@ fn is_clip(e: &Event) -> bool {
     matches!(e, Event::Copy | Event::Cut | Event::Paste(_))
 }
 
+/// Copy and Cut: the words' own when words are marked in a window or a panel (card 578, as in `clip_keys`).
+fn is_copy(e: &Event) -> bool {
+    matches!(e, Event::Copy | Event::Cut) || pressed(e).is_some_and(|(m, k, r)| matches!(k, Key::C | Key::X) && grid_key(m, k, r).is_some())
+}
+
 /// A mouse button came up: a click.
 fn is_click(e: &Event) -> bool {
     matches!(e, Event::PointerButton { pressed: false, .. })
@@ -105,6 +110,7 @@ impl PhotoMode {
         events.append(&mut ctx.input_mut(|i| std::mem::take(&mut i.events)));
         let focus = ctx.memory(|m| m.focused()).is_some();
         let menu = egui::Popup::is_any_open(ctx);
+        let words = starbase_design::ui::words_selected(ctx);
         // `moved`: an arrow takes the focus along at the end of this frame. `hold`: Space after it is for there.
         let (mut clicked, mut moved, mut hold, mut ran) = (false, false, false, false);
         let mut keep = Vec::new();
@@ -112,6 +118,8 @@ impl PhotoMode {
             let key = pressed(&e);
             if is_click(&e) || opens_search(&e) {
                 clicked = true;
+            } else if words && is_copy(&e) {
+                // Stays where it is, for the words.
             } else if focus && is_space(&e) {
                 hold |= moved && !clicked;
                 if hold {
@@ -156,6 +164,7 @@ impl PhotoMode {
             return;
         }
         let space = self.grid_keys.space;
+        let words = starbase_design::ui::words_selected(ctx);
         let (mut clicked, mut menu) = (false, false);
         let later = &mut self.grid_keys.later;
         ctx.input_mut(|i| {
@@ -166,7 +175,8 @@ impl PhotoMode {
                     return true;
                 }
                 // Escape behind a right-click is for the menu it opened.
-                if !clicked || (menu && pressed(e).is_some_and(|k| k.1 == Key::Escape)) {
+                // Copy is for the words that are marked.
+                if !clicked || (words && is_copy(e)) || (menu && pressed(e).is_some_and(|k| k.1 == Key::Escape)) {
                     return true;
                 }
                 if is_grid_key(e) {

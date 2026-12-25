@@ -409,7 +409,7 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                     });
                     if let Some(d) = &bar.detail {
                         let c = if bar.warn { amber } else { dim };
-                        ui.add(egui::Label::new(RichText::new(d).size(13.0).color(c)).wrap());
+                        ui.add(super::copyable(RichText::new(d).size(13.0).color(c)).wrap());
                     }
                     if !bar.rows.is_empty() {
                         ui.add_space(space::S);
@@ -425,7 +425,7 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                                 let label_w = (text_w - act_w - status_w - space::S).max(40.0);
                                 ui.add_sized(
                                     vec2(label_w, 28.0),
-                                    egui::Label::new(RichText::new(&row.label).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
+                                    super::copyable(RichText::new(&row.label).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
                                 );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if let Some(a) = &row.action {
@@ -435,7 +435,7 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                                             out.row_clicked = Some(n);
                                         }
                                     }
-                                    ui.label(RichText::new(&row.status).size(13.0).color(dim));
+                                    ui.add(super::copyable(RichText::new(&row.status).size(13.0).color(dim)));
                                 });
                             });
                         }
@@ -471,10 +471,10 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                             ui.horizontal(|ui| {
                                 ui.add_sized(
                                     vec2(text_w * 0.6, 20.0),
-                                    egui::Label::new(RichText::new(name).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
+                                    super::copyable(RichText::new(name).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
                                 );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(why).size(13.0).color(dim));
+                                    ui.add(super::copyable(RichText::new(why).size(13.0).color(dim)));
                                 });
                             });
                         }

@@ -417,9 +417,8 @@ impl super::PhotoMode {
                             tick = Some(*n);
                         }
                         let tip = if all { "Deselect this day" } else { "Select this day" };
-                        let resp = if self.viewer.is_none() { resp.on_hover_text(tip) } else { resp };
-                        if resp.hovered() {
-                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        if self.viewer.is_none() {
+                            resp.on_hover_text(tip);
                         }
                         house::target(ctx, &format!("photos:day:{n}"), circle);
                         house::target(ctx, &format!("photos:day-label:{n}"), label);
@@ -500,8 +499,6 @@ impl super::PhotoMode {
         if let Some(h) = &d.rail.show(ui, rect, "photos-scrub", &d.segs, d.offset, 0).hit {
             if h.pressed {
                 d.scroll_to = Some(h.l.clamp(0.0, (d.total - view_h).max(0.0)));
-            } else {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             ctx.request_repaint();
         }

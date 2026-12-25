@@ -200,7 +200,6 @@ fn draw_save_icon(ui: &mut Ui, info: &SaveInfo, pal: &SavePalette, disk_only: bo
         }
         card = Some(ui.min_rect());
     });
-    let response = if info.history { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
     SaveIcon { response, card }
 }
 
