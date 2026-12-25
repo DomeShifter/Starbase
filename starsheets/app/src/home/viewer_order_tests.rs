@@ -709,6 +709,27 @@ fn card570_undo_shows_the_picture_that_came_back() {
         t.h.run_steps(3);
         assert_eq!(t.open().as_deref(), Some("p1"), "together: {together}");
     }
+    // The Bin button or the editor, before p1 is listed again: the person has gone on.
+    for edit in [false, true] {
+        let mut t = viewer(5, 1);
+        let bin = t.target("viewer:bin");
+        t.keys(&[Key::Delete], true);
+        t.send(undo());
+        t.h.run_steps(2);
+        if edit {
+            t.keys(&[Key::E], true);
+            assert!(t.pm().editor.is_some(), "the editor is open");
+        } else {
+            t.hover(bin);
+            t.click(bin);
+            t.h.run_steps(3);
+        }
+        t.pm().pics.insert(1, pic("p1"));
+        t.h.run_steps(2);
+        t.pm().editor = None;
+        t.h.run_steps(3);
+        assert_eq!(t.open().as_deref(), Some(if edit { "p2" } else { "p3" }), "the editor: {edit}");
+    }
     // Without Undo a list that still has p1 in it (read before the Bin was done) moves nothing.
     let mut t = viewer(5, 1);
     t.keys(&[Key::Delete], true);
