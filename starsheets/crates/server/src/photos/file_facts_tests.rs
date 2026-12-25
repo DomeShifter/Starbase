@@ -92,15 +92,19 @@ async fn another_persons_files_are_judged_only_where_they_were_read_before() {
 /// Ada's own copies' facts are used in the same build.
 #[tokio::test]
 async fn another_persons_copy_in_a_group_is_not_held_or_detailed_at_the_own_calls() {
-    let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42))];
+    let f = [("ben/starbase-mounts/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42))];
     let (app, th) = app_with("s390b-gates-edit", &["ada", "ben"], &f).await;
     super::lookalike_v3_tests::only_pairs(
         &app,
         &th,
-        &[("ben/T/a.jpg", "ada/M/b.jpg", "colours"), ("ben/T/a.jpg", "ada/M/c.jpg", "colours"), ("ada/M/b.jpg", "ada/M/c.jpg", "colours")],
+        &[
+            ("ben/starbase-mounts/T/a.jpg", "ada/M/b.jpg", "colours"),
+            ("ben/starbase-mounts/T/a.jpg", "ada/M/c.jpg", "colours"),
+            ("ada/M/b.jpg", "ada/M/c.jpg", "colours"),
+        ],
     )
     .await;
-    set_side(&app, "ben/T/a.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2020:03:03 03:03:03")]);
+    set_side(&app, "ben/starbase-mounts/T/a.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2020:03:03 03:03:03")]);
     let t = std::time::Instant::now();
     let answer = loop {
         let r = super::http::get(&app, "/api/photos/lookalikes", Some("ada"), &[]).await;
@@ -115,16 +119,16 @@ async fn another_persons_copy_in_a_group_is_not_held_or_detailed_at_the_own_call
     assert!(answer.contains("\"a.jpg\""), "setup: Ben's copy is in Ada's group: {answer}");
     assert!(n("ada/M/b.jpg", "hold") >= 1 && n("ada/M/c.jpg", "hold") >= 1, "control: Ada's own holds were used");
     assert!(n("ada/M/b.jpg", "details") + n("ada/M/c.jpg", "details") >= 1, "control: Ada's own details were used at the page's call");
-    assert_eq!(n("ben/T/a.jpg", "hold"), 0, "the hold of Ben's copy: not Ada's to bin");
-    assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's copy is not Ada's own: no details read at the page's own-and-editable call");
+    assert_eq!(n("ben/starbase-mounts/T/a.jpg", "hold"), 0, "the hold of Ben's copy: not Ada's to bin");
+    assert_eq!(n("ben/starbase-mounts/T/a.jpg", "details"), 0, "Ben's copy is not Ada's own: no details read at the page's own-and-editable call");
     // The keeper site (strict): only my own file can be a stack's keeper, so Ben's is never read
     // there; Ada's own files were read at the details site, so the keeper site takes them from
     // that read and reads nothing (the fallback read there is for an own file she may not edit,
     // which the page's library never gives: an own folder is always Edit).
-    assert_eq!(n("ben/T/a.jpg", "keeper"), 0, "Ben's file is never a keeper: never read there");
+    assert_eq!(n("ben/starbase-mounts/T/a.jpg", "keeper"), 0, "Ben's file is never a keeper: never read there");
     // The page may be built more than once (a refresh), and a build may not show every file yet:
     // a build that shows a file asks its print once, so every other count is exact against it.
-    assert!(n("ben/T/a.jpg", "print") >= 1, "setup: Ben's copy was shown, its print asked");
+    assert!(n("ben/starbase-mounts/T/a.jpg", "print") >= 1, "setup: Ben's copy was shown, its print asked");
     for p in ["ada/M/b.jpg", "ada/M/c.jpg"] {
         let shown = n(p, "print");
         assert!(shown >= 1, "setup: {p} was shown");

@@ -1,6 +1,7 @@
 //! Card 257: the per-account visibility memory (vis_cache.rs) never shows a picture to someone
 //! who may not see it, and every change to who may see a picture shows on the next request.
 
+use super::given_folder::{copies_in, give, take};
 use super::http::{Got, get, send};
 use super::people_tests::one_picture;
 use super::*;
@@ -49,12 +50,13 @@ async fn one_account_never_sees_anothers_pictures_through_the_memory_nor_through
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// A share change still shows on the very next request (the remembered answer is dropped): Bob
-/// shares his OWN picture with Ada (the server's owner) by name, so it leaves her People at once
-/// (card 265: there she gets only the share's role; card 345 S2b: shared by name = only in
-/// Shared with me); unshared, it is back at once. Bob keeps his own throughout.
+/// Who may see what still shows on the very next request (the remembered answer is dropped): Bob
+/// shares his OWN picture with Ada (the server's owner) by name, and it stays out of her People
+/// (card 345 S2b: only in Shared with me; card 548: his pictures never were in hers). A server
+/// folder with the same picture given to Ada puts the person there at once; taken back, gone at
+/// once. Bob keeps his own throughout.
 #[tokio::test]
-async fn a_share_change_shows_in_people_on_the_next_request() {
+async fn who_may_see_it_shows_in_people_on_the_next_request() {
     let (app, root, model) = one_picture("vis-share-own", &[[1.0, 0.0, 0.0, 0.0]], false).await;
     let y = "bob/Pics/y.jpg";
     std::fs::create_dir_all(app.store.full(y).parent().unwrap()).unwrap();
@@ -73,16 +75,19 @@ async fn a_share_change_shows_in_people_on_the_next_request() {
     let f = faces::Found { x: 0.1, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: vec![0.0, 1.0, 0.0, 0.0] };
     ph.with_db(|ix| faces::keep(ix, &thumb, &model, &[f])).unwrap();
     let id = app.store.index().iter().find(|(_, p)| *p == y).map(|(id, _)| id.clone()).expect("y.jpg has an id");
-    // Remembered first: Ada (owner) sees both pictures, Bob his own.
+    let dir = "bob/starbase-mounts/Disk";
+    let _ = copies_in(&app, dir, &[y]).await;
+    // Remembered first: each has their own.
     for _ in 0..2 {
-        assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (2, 1));
+        assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 1));
     }
     let g = post(&app, &format!("/api/files/{id}/sharing"), "bob", json!({"people": {"ada": "view"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
-    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 1), "shared with Ada by name: out of her People at once");
-    let g = post(&app, &format!("/api/files/{id}/sharing"), "bob", json!({"people": {"ada": "remove"}})).await;
-    assert_eq!(g.status, 200, "{}", g.json);
-    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (2, 1), "unshared: back in her People at once");
+    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 1), "shared with Ada by name: not in her People");
+    give(&app, dir, "ada", "view").await;
+    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (2, 1), "given to Ada: in her People at once");
+    take(&app, dir, "ada").await;
+    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 1), "taken back: out at once");
     let _ = std::fs::remove_dir_all(root);
 }
 

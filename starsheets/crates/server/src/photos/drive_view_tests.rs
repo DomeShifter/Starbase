@@ -314,7 +314,9 @@ async fn nobody_else_learns_anything_of_a_drive() {
     // Its members see it only in the drive itself.
     for who in ["bob", "dora", "cem"] {
         let g = get(&w.app, "/api/photos?all=1", Some(who), &[]).await;
-        assert!(g.status == 200 && !String::from_utf8_lossy(&g.bytes).contains(MARK), "{who}: {}", g.json);
+        // The drive's folders are named only for the side menu's numbers (card 585), apart from the list.
+        let list = g.json["photos"].to_string();
+        assert!(g.status == 200 && !list.contains(MARK) && g.json["shared_folders"] == json!({}), "{who}: {}", g.json);
     }
     // cem is taken out while the drive is open.
     assert_eq!(get(&w.app, &thumb, Some("cem"), &[]).await.status, 200, "control");
@@ -323,4 +325,53 @@ async fn nobody_else_learns_anything_of_a_drive() {
     assert_eq!(g.status, 403, "{}", g.json);
     assert!(!String::from_utf8_lossy(&g.bytes).contains(MARK));
     as_made_up("cem").await;
+}
+
+/// Card 585, the number on a drive's row: each member gets it, by folder, before anybody has opened
+/// the drive in Photos, a RAW beside its JPEG counted once, the Bin and other files left out. It is
+/// in no number of All photos. Somebody who isn't in the drive (the server's owner) gets nothing,
+/// and it follows a new picture and a member who leaves at once.
+#[tokio::test]
+async fn a_drives_numbers_reach_its_members_and_nobody_else() {
+    let w = world("counts").await;
+    for (name, picture) in [("two.jpg", true), ("two.nef", true), ("alone.nef", true), ("words.txt", false), (".bin/old.jpg", true)] {
+        w.put(&format!("{}/{name}", w.top()), if picture { jpeg(&halves(20, 30)) } else { b"words".to_vec() });
+    }
+    let (top, sub) = (w.top(), format!("{}/{MARK}-sub", w.top()));
+    // The one in the Bin has an id, as a file that was binned has.
+    let _ = w.app.store.give_id(&format!("{top}/.bin/old.jpg"));
+    let numbers = async |who: &str| {
+        let counts = get(&w.app, "/api/photos?counts=1", Some(who), &[]).await;
+        let list = get(&w.app, "/api/photos?all=1", Some(who), &[]).await;
+        assert_eq!((counts.status, list.status), (200, 200), "{who}");
+        assert_eq!(counts.json["drive_folders"], list.json["drive_folders"], "{who}: beside the list as beside the counts");
+        let since = format!("/api/photos?all=1&since={}", list.json["gen"].as_str().map_or(list.json["gen"].to_string(), str::to_string));
+        let news = get(&w.app, &since, Some(who), &[]).await;
+        assert_eq!(news.json["full"], json!(false), "{who}: only what changed: {}", news.json);
+        assert_eq!(news.json["drive_folders"], list.json["drive_folders"], "{who}: beside the changes too");
+        for g in [&counts, &list, &news] {
+            for apart in ["folders", "shared_folders"] {
+                assert!(!g.json[apart].to_string().contains(&w.id), "{who}: {apart} holds the drive: {}", g.json);
+            }
+        }
+        (counts.json["drive_folders"].clone(), counts.json["total"].as_u64().unwrap(), counts.bytes, list.bytes)
+    };
+    for (who, own) in [("bob", 1), ("dora", 0), ("cem", 0)] {
+        let got = numbers(who).await;
+        assert_eq!((got.0, got.1), (json!({ (top.as_str()): 3, (sub.as_str()): 1 }), own), "{who}");
+    }
+    let (none, _, a, b) = numbers("ada").await;
+    assert_eq!(none, json!({}));
+    for bytes in [a, b] {
+        let said = String::from_utf8_lossy(&bytes).to_string();
+        assert!(!said.contains(MARK) && !said.contains(&w.id), "{said}");
+    }
+    w.put(&format!("{sub}/new.jpg"), jpeg(&halves(24, 30)));
+    assert_eq!(numbers("cem").await.0[sub.as_str()], json!(2), "a new picture");
+    w.set_members(json!([["bob", "manager"], ["dora", "editor"]])).await;
+    assert_eq!(numbers("cem").await.0, json!({}), "taken out of the drive");
+    // The numbers are the page's own: what bob counts is what the opened drive shows.
+    let page = until_quiet(&w, &w.url("", "&sub=1"), "bob").await;
+    let counted: u64 = numbers("bob").await.0.as_object().unwrap().values().filter_map(Value::as_u64).sum();
+    assert_eq!(page.json["photos"].as_array().unwrap().len() as u64, counted, "{}", page.json);
 }

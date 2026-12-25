@@ -28,7 +28,7 @@ pub(super) async fn two(what: &str) -> (Shared, HashMap<String, String>) {
 /// can't see, yet such a pair still waiting keeps his picture its own version: card 185, CI 12
 /// Dec). The test runs the worker's own step until it has nothing left, so it never waits on the
 /// worker's nap (30 s with nothing to do).
-async fn settled(app: &Shared) {
+pub(super) async fn settled(app: &Shared) {
     let svc = service(&app.store).unwrap();
     let left = |sql: &str| svc.with_db(|ix| ix.conn().query_row(sql, rusqlite::params![], |r| r.get::<_, i64>(0))).unwrap_or(-1);
     let waiting = format!("SELECT COUNT(*) FROM lookalike_pair WHERE {}", super::lookalike::not_final_sql());
@@ -45,6 +45,29 @@ async fn settled(app: &Shared) {
             break;
         }
         assert!(t.elapsed() < Duration::from_secs(30), "close check never finished ({w} pairs waiting, {u} unsearched): {j}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// [`settled`] for the whole index only, whoever has an account: after a scan the worker judges the
+/// new files' pairs again, so a test writes its own pairs after this.
+pub(super) async fn worker_done(app: &Shared) {
+    let svc = service(&app.store).unwrap();
+    super::testkit::settle_async(&svc).await;
+    let sql = format!(
+        "SELECT (SELECT COUNT(*) FROM lookalike_pair WHERE {}) + (SELECT COUNT(*) FROM lookalike_hash WHERE searched = 0 OR version <> {})",
+        super::lookalike::not_final_sql(),
+        super::lookalike::HASH_VERSION
+    );
+    let t = Instant::now();
+    loop {
+        settle_marks(app);
+        while svc.lookalike_step() {}
+        let left = svc.with_db(|ix| ix.conn().query_row(&sql, rusqlite::params![], |r| r.get::<_, i64>(0))).unwrap_or(-1);
+        if left == 0 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "the close check never finished ({left} left)");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

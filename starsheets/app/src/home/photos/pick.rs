@@ -370,11 +370,21 @@ impl PhotoMode {
         self.open_album().filter(|c| !c.owner.is_empty()).map(|_| super::albums::may(&self.alb.role).0)
     }
 
+    /// In a shared drive where I may only look (card 585; the listing's role says so).
+    pub(in crate::home) fn drive_view_only(&self) -> bool {
+        self.alb.tab == super::albums::Tab::Photos && !self.can_add.0 && self.folder.as_deref().is_some_and(|f| f.starts_with('+'))
+    }
+
+    /// Whether `act` is offered here: what an album shared with me allows, and in a drive I can
+    /// only view nothing that changes or shares its pictures (the server refuses those).
+    pub(in crate::home) fn may(&self, act: Act) -> bool {
+        self.guest().is_none_or(|edit| guest_may(act, edit))
+            && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
+    }
+
     /// Runs `act` on `ids` (square `at` for Open).
     pub(in crate::home) fn act(&mut self, ctx: &egui::Context, store: &Backend, act: Act, ids: Vec<String>, at: Option<usize>) {
-        if let Some(edit) = self.guest()
-            && !guest_may(act, edit)
-        {
+        if !self.may(act) {
             return;
         }
         if ids.is_empty() && act != Act::SelectAll {
@@ -430,7 +440,7 @@ impl PhotoMode {
                 let ids: Vec<String> =
                     ids.iter().flat_map(|id| self.pics.iter().find(|p| &p.id == id).map_or_else(|| vec![id.clone()], |p| p.with_stack())).collect();
                 // The side menu's numbers and a later search drop them too (card 181 row 1).
-                if let Some(c) = &mut self.counts {
+                for c in [&mut self.counts, &mut self.drive_counts].into_iter().flatten() {
                     for p in self.pics.iter().filter(|p| ids.contains(&p.id)) {
                         if let Some(n) = c.get_mut(&p.folder) {
                             *n = n.saturating_sub(1);
@@ -592,9 +602,7 @@ impl PhotoMode {
                 if !self.in_library() {
                     rows.retain(|(act, _, _, _)| *act != Act::AddTo);
                 }
-                if let Some(edit) = self.guest() {
-                    rows.retain(|(act, _, _, _)| guest_may(*act, edit));
-                }
+                rows.retain(|(act, _, _, _)| self.may(*act));
                 let more = house::icon_button(ui, "more_vert", "More", false);
                 house::target(&ctx, "photos:sel:more", more.rect);
                 // Card 607: on a person's page also "Sam isn't in these…".
