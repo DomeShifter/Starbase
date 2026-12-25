@@ -40,6 +40,7 @@ use serde_json::json;
 use starbase_design::own_doc::{NOT_THIS_FILE, ONE_HERE, Own, READ_AGAIN, Turn};
 
 use crate::shell::{Drive as _, Saved};
+use crate::waiting::{NOT_OPEN, NoFile, SIGN_AFTER_MS};
 
 /// How long a message stays in the title row (milliseconds).
 const NOTICE_MS: f64 = 20_000.0;
@@ -49,8 +50,6 @@ const QUIET_MS: f64 = 2000.0;
 const REREAD_MS: f64 = 5_000.0;
 /// How long the way back may take before the person is told.
 const SLOW_MS: f64 = 8_000.0;
-/// Typing while the file is not back on the page: it goes nowhere, so it is said.
-const NOT_OPEN: &str = "This presentation isn't open yet, so nothing can be typed";
 const TRYING: &str = "Trying again by itself; keep this tab open.";
 const VIEW_ONLY: &str = "You can view this presentation but not change it, so nothing is saved.";
 /// The home screen's preview picture: the first slide, this wide (the server takes up to 1440 x 960).
@@ -115,7 +114,7 @@ struct Opened {
     base: String,
 }
 
-/// The way back to the file, while [`Page::Returning`] (times in ms).
+/// The way back to the file, while [`Page::Returning`] (times in ms); `since` also counts the first read.
 #[derive(Default)]
 struct Return {
     since: f64,
@@ -214,7 +213,8 @@ impl Link {
             return None;
         }
         let folder = query_param("folder").unwrap_or_default();
-        let state = Rc::new(RefCell::new(State { id, folder, saves: saves(), ..Default::default() }));
+        let state =
+            Rc::new(RefCell::new(State { id, folder, saves: saves(), back: Return { since: now(), ..Return::default() }, ..Default::default() }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx, dialogs: Rc::default() };
         link.ask_who();
@@ -1113,6 +1113,21 @@ impl crate::shell::Drive for Link {
             return Some(why.clone());
         }
         s.notice.as_ref().filter(|(_, at)| now() - at < NOTICE_MS).map(|(m, _)| m.clone())
+    }
+
+    fn no_file(&self) -> Option<NoFile> {
+        let s = self.state.borrow();
+        if !s.own.is_empty() {
+            return None;
+        }
+        Some(match &s.saved {
+            Saved::Failed(why) => NoFile::Failed(why.clone()),
+            _ => NoFile::Opening { slow: now() - s.back.since >= SIGN_AFTER_MS },
+        })
+    }
+
+    fn say_not_open(&self) {
+        Self::say_not_open(self);
     }
 
     fn view_only(&self) -> bool {
