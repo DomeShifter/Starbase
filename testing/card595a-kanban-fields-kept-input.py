@@ -147,7 +147,7 @@ def main():
         def without():
             api, p = new(False); type_title(p, " typed"); time.sleep(1); saved(p); click(p, "kanban:card-done"); time.sleep(1); saved(p)
             b = read(api)[0]; c = cards(b).get("one typed", (None, {}))[1]
-            ok = c and "fields" not in b and not any("values" in k for _, k in cards(b).values()) and c["changed"]["by"] == "ada"
+            ok = c and "fields" not in b and not any("values" in k for _, k in cards(b).values()) and (c.get("changed") or {}).get("by") == "ada"
             return p, "" if ok else json.dumps(b)[:900]
 
         for name, case in [("typing, the tool saves", typing), ("typing, her save is refused", typing_refused), ("drag, her save is refused", drag_refused),

@@ -212,6 +212,12 @@ fn the_same_new_tag_on_both_sides_becomes_one() {
     let (got, _) = merged(&base, &mine, &theirs);
     assert_eq!(values(&got)["place"], json!(["t1", "p1"]));
     assert_eq!(got["fields"][1]["options"].as_array().map(Vec::len), Some(4), "{got}");
+    // Theirs was new too, but they have deleted it again: mine is not hidden in it.
+    let mut dropped = theirs.clone();
+    dropped["fields"][1]["options"][3]["deleted"] = json!("2026-12-24T10:00:00Z");
+    let (got, _) = merged(&base, &mine, &dropped);
+    assert_eq!(values(&got)["place"], json!(["m1", "p1"]));
+    assert!(got["fields"][1]["options"].as_array().unwrap().iter().any(|o| o["id"] == "m1" && o.get("deleted").is_none()), "{got}");
     // I deleted Drive and made a new Drive: my new one stays mine.
     let mut again = one("a", json!({"place": ["m1"]}));
     again["fields"][1]["options"][0]["deleted"] = json!("2026-12-24T10:00:00Z");
