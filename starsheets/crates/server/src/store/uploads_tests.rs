@@ -921,3 +921,32 @@ fn the_waiting_list_leaves_out_a_part_another_tab_is_sending() {
     assert_eq!(list("t2"), 1);
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 535: an upload in pieces lands where a file was removed outside Starbase: it gets an id of its own,
+/// with or without hard links, and after a stop on the way.
+#[test]
+fn an_upload_takes_no_id_of_an_earlier_file() {
+    let bytes = data(3_000);
+    for links in [true, false] {
+        for step in ["", "claimed", "placed", "journal"] {
+            let (dir, store) = store();
+            store.save_index(&[("earlier".to_string(), "ann/Up/f.bin".to_string())].into()).unwrap();
+            NO_HARD_LINKS.with(|c| c.set(!links));
+            let (id, _) = started(&store, "ann", "f.bin", bytes.len(), "k");
+            crash(step);
+            let mut r = put(&store, "ann", &id, 0, &bytes);
+            crash("");
+            if !step.is_empty() {
+                assert!(r.is_err(), "control: links {links}, {step}");
+                snap::forget(&store.index_path());
+                r = put(&store, "ann", &id, 0, &bytes);
+            }
+            NO_HARD_LINKS.with(|c| c.set(false));
+            assert_eq!(code(&r), 201, "links {links}, {step}");
+            let own = json(r)["id"].as_str().unwrap().to_string();
+            assert_ne!(own, "earlier", "links {links}, {step}");
+            assert_eq!(ids_after_restart(&store), [(own, "ann/Up/f.bin".to_string())].into(), "links {links}, {step}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}

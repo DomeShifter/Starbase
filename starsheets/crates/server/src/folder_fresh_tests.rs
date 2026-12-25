@@ -273,3 +273,92 @@ async fn back_after_a_new_folder_took_its_place_is_not_shared_and_is_logged() {
     let line = log.lines().find(|l| l.contains("ann/Nas/Old")).unwrap_or_default();
     assert!(line.contains(&old) && line.contains(&x), "{log}");
 }
+
+// ------------------------------------------------------- files
+
+/// Every way a file comes to ann/Box/x.<ext>, where a file shared with bob was removed on the disk: it is
+/// a file of its own there, and bob, who was never given it, reaches nothing.
+#[tokio::test]
+async fn a_file_at_a_removed_files_place_has_not_its_access() {
+    for how in ["upload", "copy", "move", "rename", "many moved", "first save as docx"] {
+        let w = World::new().await;
+        for name in ["Box", "Src"] {
+            w.new_folder("ann", name).await;
+        }
+        let name = if how.ends_with("docx") { "x.docx" } else { "x.csv" };
+        let place = format!("ann/Box/{name}");
+        let x = w.upload("ann/Box", name).await;
+        w.ok(&w.ann, "POST", &format!("/api/files/{x}/sharing"), json!({"people": {"bob": "edit"}})).await;
+        let from = match how {
+            "rename" => w.upload("ann/Box", "y.csv").await,
+            "first save as docx" => w.upload("ann/Src", "x.doc").await,
+            _ => w.upload("ann/Src", name).await,
+        };
+        assert_eq!(w.bob_sees().await, [format!("file {name}")], "control: {how}");
+        std::fs::remove_file(w.disk(&place)).unwrap();
+        let to = enc("ann/Box");
+        match how {
+            "upload" => {
+                assert_ne!(w.upload("ann/Box", name).await, x, "{how}: the answer has its own id");
+            }
+            "rename" => {
+                w.ok(&w.ann, "POST", &format!("/api/files/{from}/rename?name=x.csv"), json!(null)).await;
+            }
+            "many moved" => {
+                w.ok(&w.ann, "POST", "/api/files/batch", json!({"op": "move", "folder": "ann/Box", "ids": [from]})).await;
+                for _ in 0..500 {
+                    if w.app.store.load_batches().values().all(|b| b["state"] != "running") {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+            "first save as docx" => {
+                let uri = format!("/api/files/{from}/docx?folder={to}&name=x.docx");
+                let r = send(&w.app, &w.ip, "POST", &uri, &w.ann, &[], b"PK\x03\x04 body".to_vec()).await;
+                assert_eq!(r.status, 201, "{}", r.json);
+            }
+            _ => {
+                w.ok(&w.ann, "POST", &format!("/api/files/{from}/{how}?folder={to}"), json!(null)).await;
+            }
+        }
+        assert!(std::fs::metadata(w.disk(&place)).is_ok_and(|m| m.len() > 0), "control: {how}: it is there");
+        for look in ["at once", "after another list"] {
+            assert_eq!(w.bob_sees().await, Vec::<String>::new(), "{how}, {look}");
+            w.ok(&w.ann, "GET", "/api/files", json!(null)).await;
+        }
+        let r = w.ask(&w.bob, "GET", &format!("/api/files/{x}"), json!(null)).await;
+        assert!(r.status >= 400, "{how}: the old file's id opens nothing: {}", r.status);
+        let at: Vec<String> = w.app.store.index().iter().filter(|(_, p)| **p == place).map(|(id, _)| id.clone()).collect();
+        assert!(at.len() == 1 && at[0] != x, "{how}: one id, its own: {at:?}");
+        if how.contains("move") || how == "rename" {
+            assert_eq!(at[0], from, "{how}: the id it had");
+        }
+    }
+}
+
+/// Upload new version and a save, over a file that is there: the same file, with its versions and people.
+#[tokio::test]
+async fn a_file_that_is_there_keeps_its_id_versions_and_people() {
+    let w = World::new().await;
+    w.new_folder("ann", "Box").await;
+    let x = w.upload("ann/Box", "x.csv").await;
+    w.ok(&w.ann, "POST", &format!("/api/files/{x}/sharing"), json!({"people": {"bob": "edit"}})).await;
+    let mut version = String::from("*");
+    for (n, body) in ["new version", "a save"].into_iter().enumerate() {
+        let r = send(&w.app, &w.ip, "PUT", &format!("/api/files/{x}"), &w.ann, &[("if-match", version.as_str())], body.into()).await;
+        assert!(r.status < 300, "{body}: {} {}", r.status, r.json);
+        version = r.json["version"].as_str().unwrap().to_string();
+        assert_eq!(std::fs::read(w.disk("ann/Box/x.csv")).unwrap(), body.as_bytes(), "control: {body}");
+        assert_eq!(w.app.store.index().get(&x).map(String::as_str), Some("ann/Box/x.csv"), "{body}: the same id");
+        assert_eq!(w.bob_sees().await, ["file x.csv"], "{body}: still shared");
+        let kept = w.ok(&w.ann, "GET", &format!("/api/files/{x}/versions"), json!(null)).await.json;
+        assert_eq!(kept.as_array().map(Vec::len), Some(n + 1), "{body}: {kept}");
+    }
+    // An upload beside it takes the next name and nothing from it.
+    let other = w.upload("ann/Box", "x.csv").await;
+    assert_eq!(w.app.store.index().get(&other).map(String::as_str), Some("ann/Box/x (2).csv"));
+    assert_eq!(w.bob_sees().await, ["file x.csv"]);
+    let log = std::fs::read_to_string(w.app.store.meta().join("log.txt")).unwrap_or_default();
+    assert!(!log.contains("given up"), "{log}");
+}

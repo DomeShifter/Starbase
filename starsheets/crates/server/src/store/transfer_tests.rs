@@ -920,3 +920,31 @@ fn a_folder_that_is_back_before_the_last_step_keeps_its_ids() {
     assert_eq!(store.load_folders().get(&folder).map(String::as_str), Some("B/Big"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Card 535: a file copied or moved as a job to the place of a file removed outside Starbase: the earlier
+/// one's id is given up. Also when the reserved name was taken meanwhile and the next one is used.
+#[test]
+fn a_file_job_takes_no_id_of_an_earlier_file() {
+    for (how, renamed) in [("copy", false), ("move", false), ("copy", true)] {
+        let (dir, store) = fixture(1);
+        let name = if renamed { "Plan (2).xlsx" } else { "Plan.xlsx" };
+        let place = format!("B/{name}");
+        fs::write(dir.join(&place), b"earlier").unwrap();
+        let earlier = id_of(&store, &place);
+        let own = id_of(&store, "A/Big/Plan.xlsx");
+        fs::remove_file(dir.join(&place)).unwrap();
+        set(&store, Knobs { hold: true, ..Default::default() });
+        let (_, id) = begin(&store, &format!("files/{own}/{how}?folder=B"));
+        wait_gone(&id);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if renamed {
+            fs::write(dir.join("B/Plan.xlsx"), b"saved meanwhile").unwrap();
+        }
+        while !matches!(store.transfer_step(&id).unwrap(), Step::Done(_)) {}
+        assert_eq!(fs::read(dir.join(&place)).unwrap(), b"plan", "control: {how} {renamed}");
+        let ids: Vec<String> = store.load_index().into_iter().filter(|(_, p)| *p == place).map(|(i, _)| i).collect();
+        assert!(ids.len() == 1 && ids[0] != earlier, "{how} {renamed}: {ids:?}, the earlier one was {earlier}");
+        assert_eq!(ids[0] == own, how == "move", "{how} {renamed}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
