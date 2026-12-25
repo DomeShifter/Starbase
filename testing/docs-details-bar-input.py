@@ -28,7 +28,7 @@ def run(base, testn, long_doc):
                         return s.wait_for(lambda: next(((k, v) for k, v in T().items() if pred(k)), None), secs)
                     s.pg.on("response", lambda r, tag=tag: print(f"  [{tag}] HTTP {r.status} {r.request.method} {r.url[-70:]}", flush=True) if r.status >= 400 else None)
                     s.pg.on("console", lambda m, tag=tag: print(f"  [{tag}] console.{m.type}: {m.text[:200]}", flush=True) if m.type in ("error", "warning") else None)
-                    s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
+                    s.open("docs", path="/docs/?test"); time.sleep(3)
                     print(f"  [{tag}] save state: {(s.snapshot('shell') or {}).get('saved')}", flush=True)
                     for _ in range(3):
                         s.hook("text.insert", text=TEXT); s.hook("text.newParagraph")

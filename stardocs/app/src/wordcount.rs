@@ -336,6 +336,7 @@ impl WordCount {
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
+                ui.set_min_height(36.0);
                 ui.label(egui::RichText::new("Show in the bar").size(size).color(look.text));
                 ui.add_space(8.0);
                 let chosen = usize::from(app.ui.status_count != StatusCount::Words);

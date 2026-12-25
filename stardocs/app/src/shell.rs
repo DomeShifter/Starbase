@@ -1613,7 +1613,6 @@ impl Shell {
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
                 "emoji": self.emoji.open,
-                "wordCount": self.word_count.is_open(),
                 "wordcraft": app.dialog.is_some(),
             },
             "toolbar": {
@@ -1636,6 +1635,8 @@ impl Shell {
                 "previewing": link.is_some_and(Link::previewing),
             },
         });
+        // On its own: json! can take no more lines above.
+        state["dialogs"]["wordCount"] = json!(self.word_count.is_open());
         state["filePage"] = json!(app.ui.backstage.then(|| app.ui.backstage_page.clone()));
         state["find"] = find;
         // Card 418: "live" (the file), "older", "returning" or "not opened".
