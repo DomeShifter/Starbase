@@ -13,8 +13,8 @@ BROWSERS = ["chromium", "firefox"]
 THEMES = ["light", "dark"]
 OUT = ["ctrl+F3", "ctrl+shift+F9", "alt+shift+i", "alt+shift+x", "F8", "ctrl+alt+n", "ctrl+alt+o", "ctrl+alt+s", "alt+F9", "alt+F8",
        "alt+F3", "shift+F1", "shift+F7", "ctrl+alt+g", "ctrl+shift+s", "ctrl+alt+v", "ctrl+F9"]
-# The browser zooms out on the first two.
-ZOOM_OUT = ["ctrl+minus", "ctrl+shift+minus"]
+# The browser zooms on these.
+ZOOM_KEYS = ["ctrl+minus", "ctrl+shift+minus", "ctrl+equal", "ctrl+shift+equal", "ctrl+0"]
 # Firefox's own: its developer tools and its screenshot. They take the page away, so they are not pressed there.
 FIREFOX_OWN = ["shift+F7", "ctrl+shift+s"]
 TEXT = "The quick brown fox jumps over the lazy dog while seven small birds sing a calm morning song near the river. "
@@ -80,7 +80,7 @@ def one(br, theme, base, testn):
                 s.key("ctrl+a"); first = look()
         say("keys-out", not changed, f"did something: {changed}")
         zoom, wrote = [s.pg.evaluate("devicePixelRatio")], []
-        for k in ZOOM_OUT + ["ctrl+shift+h"]:
+        for k in ZOOM_KEYS + ["ctrl+shift+h"]:
             step(f"key {k}"); s.key("ctrl+a"); was = [s.snapshot(x) for x in ("text", "view", "format")]
             s.key(k, settle=1.0); zoom.append(s.pg.evaluate("devicePixelRatio"))
             if [s.snapshot(x) for x in ("text", "view", "format")] != was: wrote.append(k)

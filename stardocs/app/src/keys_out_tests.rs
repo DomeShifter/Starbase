@@ -24,7 +24,11 @@ fn name(bits: u8, key: Key, ctrl: &str) -> String {
         }
     }
     // The engine and the menus write the character.
-    parts.push(if key == Key::Minus { "-" } else { key.name() });
+    parts.push(match key {
+        Key::Minus => "-",
+        Key::Equals | Key::Plus => "=",
+        k => k.name(),
+    });
     parts.join("+")
 }
 
@@ -63,6 +67,28 @@ fn every_key_that_is_out_leaves_everything_as_it_was() {
         assert_eq!(got.borrow().len(), copies, "{engine}: nothing else is saved");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The browser zooms in on these and back to 100%: the document stays as it is.
+#[test]
+fn zooming_in_and_back_changes_no_text() {
+    for (bits, key) in [(1, Key::Equals), (1, Key::Plus), (5, Key::Equals), (5, Key::Plus), (1, Key::Num0)] {
+        let mut h = window(1400.0);
+        type_text(&mut h, "Alpha beta");
+        run(&mut h, "select.all", json!({}));
+        let before = all_of(&mut h);
+        keys(&mut h, mods(bits), key);
+        assert_eq!(all_of(&mut h), before, "{}", name(bits, key, "Ctrl"));
+    }
+    // Control: the keys Docs' menu names for them.
+    for key in [Key::Comma, Key::Period] {
+        let mut h = window(1400.0);
+        type_text(&mut h, "Alpha beta");
+        run(&mut h, "select.all", json!({}));
+        let before = all_of(&mut h);
+        keys(&mut h, mods(1), key);
+        assert_ne!(all_of(&mut h), before, "Ctrl+{}", key.name());
+    }
 }
 
 /// The browser zooms out on the first two as well: a press meant for that left a hyphen in the text.

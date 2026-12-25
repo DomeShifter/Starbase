@@ -21,9 +21,14 @@ pub const OUT: &[(u8, Key, &str)] = &[
     (CTRL | SHIFT, Key::F11, "unlocked them"),
     (ALT | SHIFT, Key::R, "replaced this section's own header by the one before it"),
     (CTRL | SHIFT, Key::H, "hid the selected text"),
-    // The browser zooms out on these two, which it still does.
+    // The browser zooms on these, which it still does. "=" with Shift arrives as a plus.
     (CTRL, Key::Minus, "put in an invisible hyphen"),
     (CTRL | SHIFT, Key::Minus, "put in a non-breaking hyphen"),
+    (CTRL, Key::Equals, "turned subscript on or off (Ctrl+,)"),
+    (CTRL, Key::Plus, "turned subscript on or off"),
+    (CTRL | SHIFT, Key::Equals, "turned superscript on or off (Ctrl+.)"),
+    (CTRL | SHIFT, Key::Plus, "turned superscript on or off"),
+    (CTRL, Key::Num0, "put space above the paragraph or took it away"),
     // They left people in a strange state.
     (0, Key::F8, "every arrow key and click after it selected text"),
     (CTRL | SHIFT, Key::F8, "started selecting a block of text"),
@@ -67,6 +72,7 @@ pub fn shown(keys: &str) -> &str {
             "Alt" => mods |= ALT,
             "Shift" => mods |= SHIFT,
             "-" => key = Key::Minus.name(),
+            "=" => key = Key::Equals.name(),
             k => key = k,
         }
     }
