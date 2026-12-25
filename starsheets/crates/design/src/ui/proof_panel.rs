@@ -617,8 +617,7 @@ impl Draw<'_> {
     }
 
     fn above(&mut self, ui: &mut Ui, f: &ProofFinding) {
-        // Its bar is there whenever something is out of sight, not only under the pointer.
-        ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 10.0, handle_min_length: 24.0, ..egui::style::ScrollStyle::solid() };
+        ui.spacing_mut().scroll = super::scroll_style();
         let area = egui::ScrollArea::vertical().id_salt(("proof", self.st.turn)).auto_shrink([false, false]);
         dialog_scroll(ui, area, |ui| {
             let look = self.look;
