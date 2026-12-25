@@ -136,6 +136,9 @@ struct Arrived {
     what: What,
 }
 
+/// Another person signed in on this browser: the page is not theirs.
+const SOMEBODY_ELSE: &str = "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them";
+
 enum What {
     /// The file as it is now.
     File { version: String, folder: String },
@@ -597,7 +600,7 @@ impl Link {
                 Ok((401, ..)) => link.signed_out(cycle),
                 // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
                 Ok((403 | 404, headers, _)) if starbase_design::page_person::answered_other(&headers) => {
-                    let why = "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them";
+                    let why = SOMEBODY_ELSE;
                     link.absent(cycle, Why::Said(why.into()));
                     link.not_read(cycle, why);
                 }
@@ -641,7 +644,7 @@ impl Link {
             s.left_here = Some(Kept::all(&Browser, &whose));
         }
         // Somebody else sits here now: they are not shown the first person's words.
-        let kept = if matches!(why, Why::Said(_)) { &[][..] } else { s.left_here.as_deref().unwrap_or_default() };
+        let kept = if matches!(&why, Why::Said(w) if w == SOMEBODY_ELSE) { &[][..] } else { s.left_here.as_deref().unwrap_or_default() };
         let t = now();
         let words = |u: &Unsent| KeptHere::Copy(starbase_design::save::kept_words(&u.name, u.at, t / 1000.0, offset_min(t)));
         let kept = kept.iter().map(words).collect();
@@ -754,7 +757,7 @@ impl Link {
                         self.state.borrow_mut().absent.opened();
                     }
                     Some(why) => {
-                        self.absent(a.cycle, Why::Damaged);
+                        self.absent(a.cycle, crate::saves::not_opened(&why));
                         self.owns(opening::blank(app));
                         self.no_document(a.cycle, format!("Couldn't open the document ({why})"));
                     }

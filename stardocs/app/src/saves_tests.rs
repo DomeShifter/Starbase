@@ -1,5 +1,8 @@
 //! Card 418: which version each save goes over, and what may take the page.
-use super::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, send_step, typed_too_early};
+use super::{
+    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, not_opened, send_step,
+    typed_too_early,
+};
 use starbase_design::save::Reply;
 use starbase_design::ui::not_open::Why;
 
@@ -241,4 +244,11 @@ fn a_page_stands_there_only_while_the_document_was_never_here() {
     for page in [Page::Live, RETURNING, OLDER, Page::NotOpened] {
         assert_eq!(a.shown(page, false), None, "{page:?}");
     }
+}
+
+#[test]
+fn a_document_that_needs_its_password_is_not_called_damaged() {
+    assert_eq!(not_opened(crate::opening::DAMAGED), Why::Damaged);
+    assert!(matches!(not_opened(crate::opening::LOCKED), Why::Said(w) if w.contains("password")));
+    assert!(matches!(not_opened("too large"), Why::Said(w) if w.contains("too large")));
 }

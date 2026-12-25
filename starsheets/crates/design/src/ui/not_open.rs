@@ -41,7 +41,7 @@ impl Thing {
         }
     }
 
-    fn new(self) -> Option<&'static str> {
+    fn new_words(self) -> Option<&'static str> {
         match self {
             Thing::Spreadsheet => Some("New spreadsheet"),
             Thing::Document => Some("New document"),
@@ -133,7 +133,7 @@ impl NotOpen<'_> {
         }
         acts.push((Act::Home, self.thing.home()));
         if !self.why.may_pass()
-            && let Some(new) = self.thing.new()
+            && let Some(new) = self.thing.new_words()
         {
             acts.push((Act::New, new));
         }

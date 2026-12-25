@@ -69,6 +69,15 @@ impl Absent {
     }
 }
 
+/// Its bytes came and did not open: `why` is what the opening said.
+pub fn not_opened(why: &str) -> Why {
+    match why {
+        crate::opening::DAMAGED => Why::Damaged,
+        crate::opening::LOCKED => Why::Said("It needs its password. Reload the page to type it.".into()),
+        why => Why::Said(format!("The file came, but it can't be read ({why}).")),
+    }
+}
+
 /// Why nothing can be downloaded now: a download is what is on the page, and there is nothing real
 /// on it. `version_shown`: the older version that was picked has arrived and opened.
 pub fn no_download(page: Page, version_shown: bool) -> Option<&'static str> {
