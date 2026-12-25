@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Card 539: big move, many stars, many turns, then Ctrl+Z at once. Based on card539: Ctrl+Z during a delete of 120 files, or right after it, brings back those 120 and nothing else.
-Real keys on the real page, in Drive and in Photos; what is there and what is in the Bin is asked of the SERVER.
-One file (and one picture) was deleted earlier: it has to stay in the Bin until Undo is pressed again.
+"""Card 539, Photos: Ctrl+Z at once after starring or turning 60 pictures; Undo beside "Rotated left" after something else was
+starred; and the Undo of a big delete's bar while the message about a star is up. Real keys and clicks; the SERVER is asked what is so.
 SBK_BROWSER=chromium|firefox. Exit 1 on any FAIL, 3 (INVALID) when the start could not be made."""
 import io, json, os, sys, time
 from urllib.parse import quote
@@ -66,23 +65,6 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
             FAILS.append(what)
 
     def quiet(): p.mouse.move(640, 880)
-
-    def compare(what, folder, before, in_bin):
-        """The folder holds exactly the files (and ids) it had; exactly `in_bin` is in the Bin."""
-        # While the job runs both change: read them once they stand still, but not before anything began.
-        time.sleep(1.5)
-        seen = still(lambda: (there(folder), binned()))
-        back = sum(1 for n, i in before.items() if seen[0].get(n) == i)
-        check(what, seen == (before, in_bin), f"{back} of {len(before)} there again as they were, {len(seen[0])} in the folder; in the Bin {len(seen[1])}: {seen[1][:3]}")
-
-    def put_back(keep):
-        """For the next case, whatever this one did: only `keep` is in the Bin."""
-        for x in got("bin"):
-            if x["name"] not in keep:
-                r = api.post(f"{base}/api/bin/restore?name={quote(x['name'])}&expect={quote(x['original'])}")
-                assert r.status == 200, (r.status, r.text()[:200])
-        assert binned() == keep, binned()[:4]
-
 
     def snap(name): s.shot(f"card539-photos-{B}-{name}")
     # ---- Photos
@@ -159,19 +141,26 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     with U.setup_phase("note"):
         if ticked() != N: all_()
         base_stars, base_turn = stars(), turned()
-        t = U.targets(p); k = "photos:tile-star:0"
-        sx, sy = t[k][:2]
         x, y = rightmenu("rotate left")
-    p.mouse.click(x, y); p.mouse.click(sx, sy)
+    p.mouse.click(x, y)
+    # The squares change shape as the pictures turn: look for the star again each time.
+    for _ in range(4):
+        time.sleep(0.2)
+        p.mouse.click(*U.targets(p)["photos:tile-star:0"][:2])
+        time.sleep(0.2)
+        if stars() != base_stars:
+            break
     said = wait(lambda: "Rotated" in json.dumps(photos()), 20)
-    print("note:", said, "stars changed", stars() ^ base_stars, flush=True)
+    starred = still(stars)
+    check("control: one picture was starred or unstarred after the turn began", len(starred ^ base_stars) == 1, len(starred ^ base_stars))
+    print("note:", said, flush=True)
     snap("turn-star-note")
     if "message:undo" in U.targets(p):
         U.click_target(p, "message:undo"); time.sleep(6)
         a, b = still(stars), still(turned)
-        check("Photos: Undo beside the turn's note undoes the turn", b == base_turn, f"{sum(b[i] == base_turn[i] for i in ids)} of {N} turned back; stars changed {len(a ^ base_stars)}")
+        check("Photos: Undo beside the turn's note undoes the turn and not the star", b == base_turn and a == starred, f"{sum(b[i] == base_turn[i] for i in ids)} of {N} turned back; {len(a ^ starred)} stars changed by it")
     else:
-        check("Photos: Undo beside the turn's note undoes the turn", False, "no Undo on the note")
+        check("Photos: Undo beside the turn's note undoes the turn and not the star", False, "no Undo on the note")
 
     # A big delete, then a star: the message about the star must leave the bar's own Undo in reach.
     time.sleep(9)
@@ -180,6 +169,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         x, y = U.targets(p)["photos:tile:0"][:2]
         p.keyboard.down("Control"); p.mouse.click(x, y); p.keyboard.up("Control")
         assert wait(lambda: ticked() == N - 1, 8), ticked()
+        had = stars()
     p.keyboard.press("Delete")
     assert wait(lambda: "job-bar:undo" in U.targets(p) and photos().get("count") == 1, 20)
     print("undo at", U.targets(p)["job-bar:undo"], flush=True)
@@ -190,9 +180,11 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     snap("photos-cover")
     check("Photos: the bar's Undo and the star's message are both there", "job-bar:undo" in t and "message-bar" in t, sorted(k for k in t if "bar" in k))
     if "job-bar:undo" in t:
-        x, y = t["job-bar:undo"][:2]; n0 = len(binned()); s0 = stars()
+        # The starred pictures in the Bin come back with their stars; the one left was clicked on its star.
+        (left,) = there(pics).values(); want = had ^ {left}
+        x, y = t["job-bar:undo"][:2]; n0 = len(binned())
         p.mouse.click(x, y); time.sleep(5)
-        check("Photos: a click on the bar's Undo with the star's note up", len(still(binned)) == 0 and stars() == s0, f"bin {n0} -> {len(binned())}, stars changed {len(stars() ^ s0)}")
+        check("Photos: a click on the bar's Undo with the star's note up", len(still(binned)) == 0 and stars() == want, f"bin {n0} -> {len(binned())}, {len(stars())} starred, {len(stars() ^ want)} not as expected")
 
 print(f"RESULT {B}: {len(FAILS)} failed", FAILS)
 sys.exit(1 if FAILS else 0)
