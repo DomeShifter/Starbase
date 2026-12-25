@@ -813,8 +813,8 @@ fn kittest_card539_photos_undo_during_a_big_delete_waits_for_it() {
 }
 
 /// p1 and p2 went to the Bin a moment ago and stay there; `act` sends requests to `path` that are not answered
-/// yet, and Ctrl+Z comes at once. `undone` is what is sent once they are answered.
-fn early(path: &'static str, answered: Json, act: impl FnOnce(&mut T), undone: impl Fn(&super::driver::Req) -> bool) {
+/// yet, and Ctrl+Z comes at once. `n` requests that are all `undone` follow once they are answered.
+fn early(path: &'static str, answered: Json, act: impl FnOnce(&mut T), n: usize, undone: impl Fn(&super::driver::Req) -> bool) {
     let mut t = grid(Tab::Favourites);
     let hold = Rc::new(RefCell::new(true));
     let (h, a) = (hold.clone(), answered.clone());
@@ -831,14 +831,18 @@ fn early(path: &'static str, answered: Json, act: impl FnOnce(&mut T), undone: i
     assert!(t.d.server.answer_held("api/", |_| Reply::Json(200, answered.clone())) > 0);
     t.d.frames(8);
     let more: Vec<_> = t.d.server.writes().split_off(sent);
-    assert!(!more.is_empty() && more.iter().all(undone), "then exactly that is undone: {:?}", more.iter().map(|r| &r.url).collect::<Vec<_>>());
+    assert!(
+        more.len() == n && more.iter().all(undone),
+        "then exactly that is undone, all of it: {:?}",
+        more.iter().map(|r| &r.url).collect::<Vec<_>>()
+    );
     assert!(!t.asked().iter().any(|a| a.starts_with("back")), "{:?}", t.asked());
 }
 
 #[test]
 fn kittest_card539_photos_undo_of_a_star_waits_until_every_star_is_answered() {
     let star = |t: &mut T| t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p2".into(), "p3".into(), "p4".into()]));
-    early("api/files/*", json!({"ok": true}), star, |r| r.path().ends_with("/star") && r.body.as_deref() == Some(b"{\"on\":true}"));
+    early("api/files/*", json!({"ok": true}), star, 3, |r| r.path().ends_with("/star") && r.body.as_deref() == Some(b"{\"on\":true}"));
 }
 
 #[test]
@@ -847,7 +851,7 @@ fn kittest_card539_photos_undo_of_a_turn_waits_until_every_picture_is_turned() {
         let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
         t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into(), "p3".into()], true);
     };
-    early("api/photos/rotate/*", json!({"ok": true}), turn, |r| {
+    early("api/photos/rotate/*", json!({"ok": true}), turn, 2, |r| {
         r.path().starts_with("api/photos/rotate/") && r.body.as_deref() == Some(b"{\"dir\":\"right\"}")
     });
 }
@@ -859,7 +863,7 @@ fn kittest_card539_photos_undo_of_add_to_album_waits_for_the_albums_answer() {
         let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() };
         t.d.home_mut().photos.add_to(&ctx, &store, &album, vec!["p2".into(), "p3".into()]);
     };
-    early("api/photos/albums/*", json!({"added": 2, "ids": ["p2", "p3"]}), add, |r| r.path() == "api/photos/albums/a1/remove");
+    early("api/photos/albums/*", json!({"added": 2, "ids": ["p2", "p3"]}), add, 1, |r| r.path() == "api/photos/albums/a1/remove");
 }
 
 /// The note of an earlier action must not stand there with its Undo while a delete is on its way.

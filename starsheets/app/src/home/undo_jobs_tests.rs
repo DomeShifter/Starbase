@@ -337,6 +337,9 @@ fn kittest_card539_the_bars_undo_is_for_what_the_bar_says() {
     assert!(t.get("message-bar").is_some(), "the message about f0 is up too, and must not cover the bar's Undo");
     press(&mut d, "job-bar:undo");
     assert_eq!((w.started(), w.asked()), (vec!["bin 30".to_string(), "restore 30".to_string()], vec!["bin f0".to_string()]));
+    ends(&w, &mut d, 2);
+    keys(&mut d, &[UNDO]);
+    assert_eq!((w.started().len(), w.asked()), (2, vec!["bin f0".to_string(), "back f0".to_string()]), "the big delete is undone already");
 }
 
 /// A second tab (or a reloaded page) shows the job that runs, but the delete is not its own.

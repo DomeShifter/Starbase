@@ -663,6 +663,17 @@ mod tests {
         }
     }
 
+    /// The job bar shows one job: the undo of a big delete waits while another job is on it.
+    #[test]
+    fn card539_undo_of_a_job_waits_while_another_job_is_on_the_bar() {
+        let mut u = Undo::default();
+        let step = Step::Batch { items: vec![("a.txt".into(), "ada/a.txt".into())], elsewhere: 0 };
+        let g = u.record("30 items moved to the Bin".into(), vec![step]);
+        assert!(matches!(u.ask(0.0, None, true), Ask::Queued));
+        assert!(u.due(true).is_none());
+        assert_eq!(u.due(false).map(|a| a.serial), g);
+    }
+
     #[test]
     fn card539_a_full_list_keeps_the_action_an_undo_waits_for() {
         let mut u = Undo::default();
