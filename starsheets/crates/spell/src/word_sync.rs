@@ -159,9 +159,9 @@ fn shelf_name(account: &str) -> String {
 /// left alone, never taken for an empty one.
 fn waiting(shelf: &dyn Shelf, account: &str) -> Option<Words> {
     let Some(text) = shelf.get(&shelf_name(account)) else { return Some(Words::new()) };
-    let list: Value = serde_json::from_str(&text).unwrap_or_default();
-    let list: Vec<Entry> = list.as_array().map(|l| l.iter().filter_map(Entry::from_json).collect()).unwrap_or_default();
-    Some(list.into_iter().map(|e| (e.key(), e)).collect())
+    let list: Value = serde_json::from_str(&text).ok()?;
+    let list: Option<Vec<Entry>> = list.as_array()?.iter().map(Entry::from_json).collect();
+    Some(list?.into_iter().map(|e| (e.key(), e)).collect())
 }
 
 fn set_waiting(shelf: &dyn Shelf, account: &str, words: &Words) -> bool {
@@ -262,10 +262,7 @@ impl Book {
             return;
         }
         self.who.get_or_insert_with(|| who.to_string());
-        let account = account.map_or(who, |_| who);
-        if self.account.is_some() {
-            return;
-        }
+        let Some(account) = account.filter(|a| !a.is_empty() && self.account.is_none()) else { return };
         self.account = Some(account.to_string());
         // The list was read before the id was known: what waits here is looked at now.
         self.read |= self.kept == Kept::Server;
@@ -451,6 +448,7 @@ impl Book {
             (Op::Read, Ok(list)) => self.have_read(list, shelf),
             (Op::New { .. }, Ok(list)) => {
                 self.have_read(list, shelf);
+                self.news = Some(STARTED.into());
             }
             (Op::Read | Op::New { .. }, Err(e)) => self.not_read(&e, shelf),
             (Op::Change { .. }, Ok(list)) => self.changed(list, shelf),
@@ -514,7 +512,7 @@ impl Book {
             // The server says yes and still has the word: it shows here again, and that is said.
             let stays = |t: &&Take| matches!(t, Take::Word(_)) && !list.did.removed.iter().any(|e| e.key() == t.key());
             let stays = w.change.remove.iter().filter(stays).find_map(|t| self.base.get(&t.key()));
-            if let Some(e) = stays.filter(|e| e.text.is_empty()).filter(|e| !w.change.add.iter().any(|a| a.key() == e.key())) {
+            if let Some(e) = stays.filter(|e| !w.change.add.iter().any(|a| a.key() == e.key())) {
                 self.news = Some(format!("\u{201c}{}\u{201d} was not removed from your dictionary: it is still in the list on the server.", e.text));
             }
             self.keep_did(w.id, list.did);

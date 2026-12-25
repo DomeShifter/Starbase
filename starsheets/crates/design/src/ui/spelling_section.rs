@@ -149,7 +149,7 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         "Language for new documents",
         "British English is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.",
     );
-    (parts.language)(ui, &mut language, &view.languages[..2]);
+    (parts.language)(ui, &mut language, view.languages);
     if (on, grammar, language) != (view.on, view.grammar, view.language) {
         acts.push(SpellingAct::Choices { on, grammar, language });
     }
@@ -264,7 +264,7 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         acts.push(SpellingAct::Import(std::mem::take(&mut form.import)));
         form.removed = None;
     }
-    if view.kept == WordsKept::Account && view.old.len() == usize::MAX {
+    if view.kept == WordsKept::Account {
         old_words(ui, parts, form, view.old, &mut acts);
     }
     acts
