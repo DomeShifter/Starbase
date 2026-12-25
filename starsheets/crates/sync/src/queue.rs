@@ -207,6 +207,12 @@ impl Queue {
         !self.pending.is_empty() || !self.asked.is_empty() || self.held.is_some()
     }
 
+    /// What was typed among the waiting changes, for the person to read when they are dropped; empty
+    /// when nothing was typed.
+    pub fn typed_waiting(&self) -> String {
+        String::new()
+    }
+
     /// Drops the waiting changes (the file is not this person's to change any more).
     pub fn clear(&mut self) {
         self.pending.clear();

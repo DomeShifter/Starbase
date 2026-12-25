@@ -1203,6 +1203,26 @@ mod tests {
         }
     }
 
+    /// Card 580: a list of one word was read as a name and stayed empty.
+    #[test]
+    fn note_and_comment_a_list_of_one_item() {
+        for item in ["Yes", "A1", "Say \"hi\"", "5"] {
+            let mut d = draft(Crit::Dropdown, "", "");
+            d.items = vec![Item { text: item.into(), colour: None }];
+            let mut s = Session::new();
+            s.execute("file.new", json!({})).unwrap();
+            for (cmd, p) in commands(&d).unwrap() {
+                s.execute(cmd, p).unwrap();
+            }
+            let doc = s.active().unwrap();
+            let sh = doc.wb.active().unwrap();
+            let at = gridcraft_engine::core::CellRef::parse("B3").unwrap();
+            assert_eq!(gridcraft_engine::cmd::data::list_items(&doc.wb, 0, at, &sh.validations[0]), [item]);
+            let got = draft_from(&sh.validations[0], &sh.cond_formats, &doc.wb.theme, None);
+            assert_eq!(got.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), [item]);
+        }
+    }
+
     #[test]
     fn a_colour_kept_only_in_the_rule_is_read_back() {
         // A multiple-selection cell holds "Open, Closed", which no "is equal to" rule colours:

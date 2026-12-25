@@ -696,6 +696,22 @@ fn queue_compares_copies_only_when_nothing_waits() {
     assert!(a.q.is_empty());
 }
 
+/// Card 580: access ends while changes wait: what was typed can be told before they are dropped.
+#[test]
+fn note_and_comment_typed_waiting_is_told() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    assert_eq!(a.q.typed_waiting(), "");
+    a.run("home.bold", json!({"range": "A1"}), false);
+    assert_eq!(a.q.typed_waiting(), "", "nothing typed");
+    a.run("review.newComment", json!({"cell": "B2", "text": "a long thought", "new": true}), false);
+    a.run("review.newNote", json!({"cell": "C3", "text": "a note", "was": ""}), true);
+    let said = a.q.typed_waiting();
+    for words in ["B2 (\u{201c}a long thought\u{201d})", "C3 (\u{201c}a note\u{201d})"] {
+        assert!(said.contains(words), "{said:?}");
+    }
+}
+
 /// `cols` as the grid's drag names them.
 fn drag(s: &mut Session, id: &str, lines: &str, size: u32) -> SyncStep {
     let mut st = step(s, "home.columnWidth", json!({"range": "B1", "width": size}));

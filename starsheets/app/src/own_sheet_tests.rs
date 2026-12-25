@@ -863,3 +863,6 @@ fn own_sheet_alternating_colours_panel() {
     tab(&mut h, "One");
     assert!(title(&h, "Alternating colours"), "it is there again");
 }
+
+#[path = "note_and_comment_tests.rs"]
+mod note_and_comment;
