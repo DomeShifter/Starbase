@@ -43,7 +43,7 @@ pub struct FormulaBox {
     /// Where the box was last drawn, and whether its arrow was there.
     last: Option<(Rect, bool)>,
     /// What egui did about clicks outside a text field, while we change it for a frame.
-    shielded: Option<egui::input_state::SurrenderFocusOn>,
+    shielded: Option<egui::SurrenderFocusOn>,
     /// Whether the page keeps F1 from the browser at the moment.
     f1_ours: bool,
 }
@@ -82,7 +82,7 @@ impl FormulaBox {
         });
         if on_it {
             ctx.options_mut(|o| {
-                self.shielded = Some(std::mem::replace(&mut o.input_options.surrender_focus_on, egui::input_state::SurrenderFocusOn::Never));
+                self.shielded = Some(std::mem::replace(&mut o.input_options.surrender_focus_on, egui::SurrenderFocusOn::Never));
             });
         }
         if arrow && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
