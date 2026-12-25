@@ -15,7 +15,8 @@ pub const BLUE: Color32 = Color32::from_rgb(0x0B, 0x57, 0xD0);
 /// an on/off setting with a tick (label, command id, what it reads, shortcut shown; see
 /// [`is_on`]), a command whose wording follows a setting (label when off, label when on, command
 /// id, what it reads: Docs' "Add/Remove space before paragraph"), or Docs' grid for picking a
-/// table's size. Commands are greyed out where WordCraft would refuse them ([`greyed`]).
+/// table's size, a choice with a tick when the selection has it (label, command id, params; see
+/// [`crate::line_spacing`]), or the field for a line spacing of one's own. Commands are greyed out where WordCraft would refuse them ([`greyed`]).
 pub enum Item {
     Cmd(&'static str, &'static str, &'static str, &'static str),
     Sub(&'static str, &'static [Item]),
@@ -23,8 +24,10 @@ pub enum Item {
     Toggle(&'static str, &'static str, &'static str, &'static str),
     Flip(&'static str, &'static str, &'static str, &'static str),
     TableGrid,
+    Choice(&'static str, &'static str, &'static str),
+    CustomSpacing,
 }
-use Item::{Cmd, Flip, Sep, Sub, TableGrid, Toggle};
+use Item::{Choice, Cmd, CustomSpacing, Flip, Sep, Sub, TableGrid, Toggle};
 
 const NO: &str = "{}";
 /// Accept / Reject the whole suggestion at the caret, not one run of it.
@@ -145,6 +148,27 @@ pub const STYLE_OPTIONS: &[Item] = &[
     Cmd("Save as my default styles", "stardocs.saveMyStyles", NO, ""),
     Cmd("Use my default styles", "stardocs.useMyStyles", NO, ""),
     Cmd("Reset styles", "stardocs.resetStyles", NO, ""),
+];
+
+/// Format › Line and paragraph spacing, and the toolbar's line spacing button.
+pub const LINE_SPACING: &[Item] = &[
+    Choice("Single", "para.lineSpacing", r#"{"value":1.0}"#),
+    Choice("1.15", "para.lineSpacing", r#"{"value":1.15}"#),
+    Choice("1.25", "para.lineSpacing", r#"{"value":1.25}"#),
+    Choice("1.5", "para.lineSpacing", r#"{"value":1.5}"#),
+    Choice("1.75", "para.lineSpacing", r#"{"value":1.75}"#),
+    Choice("Double", "para.lineSpacing", r#"{"value":2.0}"#),
+    Choice("2.5", "para.lineSpacing", r#"{"value":2.5}"#),
+    Choice("Triple", "para.lineSpacing", r#"{"value":3.0}"#),
+    Sep,
+    CustomSpacing,
+    Sep,
+    Flip("Add space before paragraph", "Remove space before paragraph", "para.addSpaceBefore", "para.spaceBefore"),
+    Flip("Add space after paragraph", "Remove space after paragraph", "para.removeSpaceAfter", "para.spaceAfter"),
+    Cmd("Paragraph…", "ui.dialog:paragraph", NO, ""),
+    Sep,
+    Toggle("Keep with next", "para.keepNext", "para.keepNext", ""),
+    Toggle("Keep lines together", "para.keepLines", "para.keepLines", ""),
 ];
 
 /// The menus, in Google Docs' order and wording. An id starting `ui.dialog:` opens that
@@ -457,23 +481,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("Indentation options", "ui.dialog:paragraph", NO, ""),
                 ],
             ),
-            Sub(
-                "Line and paragraph spacing",
-                &[
-                    Cmd("Single", "para.lineSpacing", r#"{"value":1.0}"#, ""),
-                    Cmd("1.15", "para.lineSpacing", r#"{"value":1.15}"#, ""),
-                    Cmd("1.5", "para.lineSpacing", r#"{"value":1.5}"#, ""),
-                    Cmd("Double", "para.lineSpacing", r#"{"value":2.0}"#, ""),
-                    Sep,
-                    Flip("Add space before paragraph", "Remove space before paragraph", "para.addSpaceBefore", "para.spaceBefore"),
-                    Flip("Add space after paragraph", "Remove space after paragraph", "para.removeSpaceAfter", "para.spaceAfter"),
-                    Sep,
-                    Cmd("Custom spacing", "ui.dialog:paragraph", NO, ""),
-                    Sep,
-                    Toggle("Keep with next", "para.keepNext", "para.keepNext", ""),
-                    Toggle("Keep lines together", "para.keepLines", "para.keepLines", ""),
-                ],
-            ),
+            Sub("Line and paragraph spacing", LINE_SPACING),
             Cmd("Columns", "layout.columns", NO, ""),
             Sub(
                 "Bullets and numbering",
@@ -1202,8 +1210,9 @@ fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'st
                 Cmd(label, id, p, keys) => out.push((format!("{path} › {label}"), id, p, keys)),
                 Toggle(label, id, _, keys) => out.push((format!("{path} › {label}"), id, NO, keys)),
                 Flip(off, _, id, _) => out.push((format!("{path} › {off}"), id, NO, "")),
+                Choice(label, id, p) => out.push((format!("{path} › {label}"), id, p, "")),
                 Sub(label, sub) => walk(sub, &format!("{path} › {label}"), out),
-                Sep | TableGrid => {}
+                Sep | TableGrid | CustomSpacing => {}
             }
         }
     }
@@ -2410,14 +2419,7 @@ impl Tools<'_> {
                 tool(app, ui, "format_align_center", "Centre align (Ctrl+Shift+E)", "para.alignCenter", json!({}), false);
                 tool(app, ui, "format_align_right", "Right align (Ctrl+Shift+R)", "para.alignRight", json!({}), false);
                 tool(app, ui, "format_align_justify", "Justify (Ctrl+Shift+J)", "para.justify", json!({}), false);
-                icon_menu(ui, "format_line_spacing", "Line and paragraph spacing", |ui| {
-                    for (label, v) in [("Single", 1.0), ("1.15", 1.15), ("1.5", 1.5), ("Double", 2.0)] {
-                        if ui.button(label).clicked() {
-                            run(app, "para.lineSpacing", json!({ "value": v }));
-                            ui.close();
-                        }
-                    }
-                });
+                line_spacing_menu(app, ui);
             }
             Group::Lists => {
                 tool(app, ui, "format_list_bulleted", "Bulleted list (Ctrl+Shift+8)", "para.bullets", json!({}), false);
@@ -2841,15 +2843,15 @@ fn wording<'a>(app: &mut WordApp, flags: &Flags, item: &'a Item) -> (&'a str, &'
     match item {
         Cmd(label, _, _, keys) | Toggle(label, _, _, keys) => (*label, *keys),
         Flip(off, on, _, key) => (if is_on(app, flags, key) { *on } else { *off }, ""),
-        Sub(label, _) => (*label, ""),
-        Sep | TableGrid => ("", ""),
+        Sub(label, _) | Choice(label, ..) => (*label, ""),
+        Sep | TableGrid | CustomSpacing => ("", ""),
     }
 }
 
 /// Whether a menu has the icon column (any icon or tick in it): then every label lines up after it.
 fn has_icons(items: &[Item]) -> bool {
     items.iter().any(|i| match i {
-        Toggle(..) => true,
+        Toggle(..) | Choice(..) => true,
         Cmd(label, ..) | Sub(label, _) => icons::menu_icon_name(label).is_some(),
         _ => false,
     })
@@ -2972,6 +2974,24 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
                     ui.close();
                 }
             }
+            Choice(_, id, p) => {
+                let p = params(p);
+                let on = crate::line_spacing::is_chosen(app, ui.ctx(), &p);
+                let enabled = !greyed(app, id);
+                let r = ui.add_enabled(enabled, menu_row(on.then_some("check"), column, label, "", width));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label));
+                target(ui.ctx(), &format!("spacing:{label}"), r.rect);
+                if r.clicked() {
+                    // The ticked one again changes nothing, so it leaves nothing to undo.
+                    if on {
+                        app.canvas.want_focus = true;
+                    } else {
+                        run_menu(app, ui.ctx(), flags, link, id, p);
+                    }
+                    ui.close();
+                }
+            }
+            CustomSpacing => crate::line_spacing::custom_row(app, ui, ROW_INSET + if column { ICON + ICON_GAP } else { 0.0 }),
             TableGrid => {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -2985,7 +3005,13 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             }
             Sub(_, sub) => {
                 let b = sub_row(icons::menu_icon_name(label), column, label, width);
-                let (r, _) = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| menu_items(app, ui, flags, sub, link));
+                let mut b = egui::containers::menu::SubMenuButton::from_button(b);
+                if sub.iter().any(|i| matches!(i, CustomSpacing)) {
+                    // Its rows close the menu themselves; a click in the field must not.
+                    let stay = egui::PopupCloseBehavior::CloseOnClickOutside;
+                    b = b.config(egui::containers::menu::MenuConfig::find(ui).close_behavior(stay));
+                }
+                let (r, _) = b.ui(ui, |ui| menu_items(app, ui, flags, sub, link));
                 target(ui.ctx(), label, r.rect);
             }
             Sep => menu_sep(ui, width),
@@ -3195,6 +3221,23 @@ fn icon_menu(ui: &mut Ui, icon: &str, tip: &str, add: impl FnOnce(&mut Ui)) {
     };
     named(ui, &r, tip);
     r.on_hover_text(tip);
+}
+
+/// The toolbar's line spacing button: the same menu as Format › Line and paragraph spacing. Its rows close it
+/// themselves, so it stays open while a value is typed or stepped. In the toolbar's "..." menu it is a submenu.
+fn line_spacing_menu(app: &mut WordApp, ui: &mut Ui) {
+    use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
+    let button = icons::icon("format_line_spacing").map_or_else(|| Button::new("Spacing"), Button::image);
+    let config = MenuConfig::new().style(docs_menu_style()).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let rows = |ui: &mut Ui| menu_items(app, ui, &mut Flags::default(), LINE_SPACING, None);
+    let r = if is_in_menu(ui) {
+        SubMenuButton::from_button(button).config(config).ui(ui, rows).0
+    } else {
+        MenuButton::from_button(button).config(config).ui(ui, rows).0
+    };
+    named(ui, &r, "Line and paragraph spacing");
+    target(ui.ctx(), "toolbar:line-spacing", r.rect);
+    r.on_hover_text("Line and paragraph spacing");
 }
 
 /// Names a picture-only control for screen readers (and the window's tests) by its tooltip.

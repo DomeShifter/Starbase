@@ -342,7 +342,7 @@ fn every_menu_command_is_a_wordcraft_or_stardocs_command() {
     fn walk(items: &[Item], s: &Session, bad: &mut Vec<String>) {
         for item in items {
             match item {
-                Item::Cmd(_, id, _, _) | Item::Toggle(_, id, _, _) | Item::Flip(_, _, id, _) => {
+                Item::Cmd(_, id, _, _) | Item::Toggle(_, id, _, _) | Item::Flip(_, _, id, _) | Item::Choice(_, id, _) => {
                     // WordCraft's window commands (not in the engine's registry) the menus use.
                     let window = matches!(*id, "ui.crop" | "ui.changePicture");
                     if !(window || id.starts_with("stardocs.") || id.starts_with("ui.dialog:") || s.registry.get(id).is_some()) {
