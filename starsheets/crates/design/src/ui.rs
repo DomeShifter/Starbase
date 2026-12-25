@@ -2101,7 +2101,7 @@ mod tests {
                                 tiles.push(r);
                                 if edit_on == Some(i) {
                                     let at = Rect::from_min_size(r.min + vec2(0.0, 132.0), vec2(144.0, 26.0));
-                                    let id = egui::Id::new("name");
+                                    let id = egui::Id::unique("name");
                                     let f = text_field_at(ui, &Look::DARK, at, egui::TextEdit::singleline(text), id, 14.0, "Name");
                                     field = Some(f.rect);
                                 }
