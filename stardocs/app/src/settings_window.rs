@@ -128,6 +128,7 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
         Kept::Server => WordsKept::Account,
         Kept::SignedOut if info.named => WordsKept::ThisBrowser,
         Kept::SignedOut => WordsKept::ThisVisit,
+        Kept::Unread if !info.words.is_empty() => WordsKept::BrowserMeanwhile,
         Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
         Kept::Unasked | Kept::Loading => WordsKept::Loading,
     };
@@ -140,6 +141,7 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
         kept,
         error: failed.as_deref(),
         can_retry: failed.is_some(),
+        damaged: info.damaged,
         // The book sends one change at a time, in order.
         busy: false,
     };
@@ -164,6 +166,7 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
             SpellingAct::Remove(w) => form.undo = words::remove(&w),
             SpellingAct::Undo => form.undo.take().into_iter().for_each(words::undo),
             SpellingAct::Import(t) => words::add(&t, true),
+            SpellingAct::StartNew => words::start_new(),
             SpellingAct::TryAgain => words::ask_read(),
         }
     }

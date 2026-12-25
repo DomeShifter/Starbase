@@ -6,7 +6,8 @@
 //! (`Store::save_json`).
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
@@ -24,6 +25,9 @@ fn path(store: &Store, username: &str) -> std::path::PathBuf {
     store.meta().join("people").join(format!("{username}.words.json"))
 }
 
+/// The same for a file that is there but isn't a list of words: waiting doesn't help ([`start_again`] does).
+pub const DAMAGED: &str = "Your dictionary file is damaged, so nothing in it was changed.";
+
 /// Why a call is refused: the status and what the person is told. 400 = no to the word itself (the
 /// apps then drop it); anything else = unknown, and the apps keep what they have.
 pub type Refused = (u16, String);
@@ -38,18 +42,24 @@ pub fn list(store: &Store, username: &str) -> Result<Words, Refused> {
 /// and that is written back as it was.
 fn read(store: &Store, username: &str) -> Result<(Words, Map<String, Value>), Refused> {
     let file = path(store, username);
-    let unreadable = |why: &str| {
-        eprintln!("A dictionary can't be read ({why}); it is left alone.");
-        (503, UNREADABLE.to_string())
+    let refuse = |why: &str, said: &str| {
+        eprintln!("A dictionary can't be used ({why}); it is left alone.");
+        (503, said.to_string())
     };
-    let map = store.try_load_json(&file).map_err(|e| unreadable(&e.to_string()))?;
-    let Some(words) = map.get("words") else {
-        return match fs::symlink_metadata(&file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Words::new(), map)),
-            _ => Err(unreadable("damaged")),
+    let mut map = store.try_load_json(&file).map_err(|e| refuse(&e.to_string(), UNREADABLE))?;
+    if !map.contains_key("words") {
+        let bytes = match fs::read(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Words::new(), map)),
+            r => r.map_err(|e| refuse(&e.to_string(), UNREADABLE))?,
         };
-    };
-    let words = own_words::from_parts(words, map.get("more")).ok_or_else(|| unreadable("damaged"))?;
+        // Some editors put a byte order mark in front; a blank file holds nothing that could be lost.
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        if text.trim_ascii().is_empty() {
+            return Ok((Words::new(), Map::new()));
+        }
+        map = serde_json::from_slice(text).map_err(|e| refuse(&e.to_string(), DAMAGED))?;
+    }
+    let words = map.get("words").and_then(|w| own_words::from_parts(w, map.get("more"))).ok_or_else(|| refuse("not a list of words", DAMAGED))?;
     Ok((words, map))
 }
 
@@ -108,11 +118,63 @@ pub fn still_there(store: &Store, username: &str) -> Result<(), Refused> {
     if crate::auth::users(store).iter().any(|u| u.username == username) { Ok(()) } else { Err((401, "Please sign in.".into())) }
 }
 
-/// After the account is removed: the list goes too. Under the lock, so a save under way can't bring
-/// it back.
-pub fn forget(store: &Store, username: &str) {
+/// The way out of a damaged file: it is kept aside under a name of its own, never over an earlier
+/// one, and an empty dictionary takes its place. A dictionary that can be read is left as it is, so
+/// asking twice does no harm; one the storage can't give now is not damaged, and is refused.
+pub fn start_again(store: &Store, username: &str) -> Result<Words, Refused> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = fs::remove_file(path(store, username));
+    match read(store, username) {
+        Err((_, why)) if why == DAMAGED => {}
+        r => return r.map(|(words, _)| words),
+    }
+    keep_aside(&path(store, username)).and_then(|()| write(store, username, &Words::new(), Map::new())).map_err(not_saved)?;
+    Ok(Words::new())
+}
+
+/// What stands between the dictionary's name and the day in the name of a damaged one kept aside.
+const ASIDE: &str = ".damaged-";
+
+/// Copies the file to `<name>.damaged-<day>`, or `-2`, `-3`… behind it: only ever to a new name.
+fn keep_aside(file: &Path) -> io::Result<()> {
+    let bytes = fs::read(file)?;
+    let first = format!("{}{ASIDE}{}", file.display(), chrono::Utc::now().format("%Y-%m-%d"));
+    let mut name = first.clone();
+    for n in 2.. {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&name) {
+            Ok(mut f) => {
+                let kept = f.write_all(&bytes).and_then(|()| f.sync_all());
+                if kept.is_err() {
+                    let _ = fs::remove_file(&name); // half a copy, made just now
+                }
+                return kept;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => name = format!("{first}-{n}"),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// After the account is removed: the list goes too, with the damaged ones kept aside. Under the
+/// lock, so a save under way can't bring it back.
+pub fn forget(store: &Store, username: &str) -> io::Result<()> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = path(store, username);
+    let none = |e: io::Error| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) };
+    let gone = fs::remove_file(&file).or_else(none);
+    let aside = format!("{username}.words.json{ASIDE}");
+    match fs::read_dir(store.meta().join("people")) {
+        Err(e) => none(e)?,
+        Ok(all) => {
+            for f in all {
+                let f = f?;
+                if f.file_name().to_str().is_some_and(|n| n.starts_with(&aside)) {
+                    fs::remove_file(f.path()).or_else(none)?;
+                }
+            }
+        }
+    }
+    gone
 }
 
 #[cfg(test)]

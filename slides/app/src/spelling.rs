@@ -49,6 +49,11 @@ pub fn take_news() -> Option<String> {
     BOOK.with_borrow_mut(|b| b.take_news())
 }
 
+/// A word is nowhere but on this page: closing it would lose the word.
+pub fn unsent() -> bool {
+    BOOK.with_borrow(|b| b.unsent())
+}
+
 /// Card 142 slice 6b: the choice follows the account. A page waits this long (seconds) for the
 /// account to answer before starting from this browser's own choice.
 pub const WAIT_FOR_ACCOUNT: f64 = 4.0;
@@ -139,6 +144,14 @@ mod web {
             book(Book::ask_read);
             pump();
         }
+        // What failed is tried again by itself, at once when the connection is back.
+        let wake = ctx.clone();
+        let back = starbase_spell::web::came_back(move || wake.request_repaint());
+        match book(|b| b.due(ctx.input(|i| i.time), back)) {
+            Some(0.0) => pump(),
+            Some(left) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(left)),
+            None => {}
+        }
         let started = STARTED.get();
         let waited = ctx.input(|i| i.time) >= WAIT_FOR_ACCOUNT;
         let here = || starbase_design::scheme::stored(starbase_design::settings_view::SPELL_KEY);
@@ -219,7 +232,7 @@ mod tests {
         use starbase_spell::word_sync::{Kept, List, Op};
         install_english(GB_AFF, GB_DIC);
         let right = |w: &str| spell::dictionary("en-US").is_some_and(|d| spell::is_correct(&d, w));
-        let unread = || Err(WordsError { status: 503, message: "can't be read".into(), who: Some("ann".into()) });
+        let unread = || Err(WordsError { status: 503, message: "can't be read".into(), who: Some("ann".into()), damaged: false });
         let next = || book(|b| b.next(&Browser));
         let answered = |a| book(|b| b.answered(a, &Browser));
         book(Book::ask_read);

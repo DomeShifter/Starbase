@@ -126,6 +126,25 @@ pub fn tell(ctx: &egui::Context) {
     }
 }
 
+/// Once a frame: what failed is tried again by itself, at once when the connection is back.
+#[cfg(target_arch = "wasm32")]
+pub fn try_again(ctx: &egui::Context) {
+    let wake = ctx.clone();
+    let back = starbase_spell::web::came_back(move || wake.request_repaint());
+    let now = ctx.input(|i| i.time);
+    match with(|s| s.book.due(now, back)) {
+        Some(0.0) => net::pump(),
+        Some(left) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(left)),
+        None => {}
+    }
+}
+
+/// Closing the page asks first while `unsaved`, and while a word is nowhere but on this page.
+#[cfg(target_arch = "wasm32")]
+pub fn guard_unload(unsaved: bool) {
+    crate::unload_guard::set(unsaved || with(|s| s.book.unsent()));
+}
+
 /// Whether `word` is a word (true while the list hasn't loaded or spelling is off, so nothing is marked).
 pub fn known(word: &str) -> bool {
     with(|s| match (&s.speller, s.prefs.on) {

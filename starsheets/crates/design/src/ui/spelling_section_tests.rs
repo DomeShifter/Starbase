@@ -6,11 +6,12 @@ struct T {
     words: Vec<String>,
     kept: WordsKept,
     busy: bool,
+    damaged: bool,
     acts: Vec<SpellingAct>,
 }
 
 fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
-    let t = T { form: SpellingForm::default(), words: words.iter().map(|w| w.to_string()).collect(), kept, busy: false, acts: vec![] };
+    let t = T { form: SpellingForm::default(), words: words.iter().map(|w| w.to_string()).collect(), kept, busy: false, damaged: false, acts: vec![] };
     let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).build_ui_state(
         |ui, t: &mut T| {
             let parts = SpellingParts {
@@ -26,7 +27,7 @@ fn harness(words: &[&str], kept: WordsKept) -> Harness<'static, T> {
             form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
             let error = (t.kept == WordsKept::Unread).then_some("the server can't be reached");
             let view =
-                SpellingView { on: true, grammar: true, us: false, words: &t.words, kept: t.kept, error, can_retry: error.is_some(), busy: t.busy };
+                SpellingView { on: true, grammar: true, us: false, words: &t.words, kept: t.kept, error, can_retry: error.is_some(), damaged: t.damaged, busy: t.busy };
             let acts = spelling_section(ui, &parts, &mut t.form, &view);
             t.acts.extend(acts);
         },
@@ -111,7 +112,7 @@ fn s574_the_list_keeps_its_height_in_the_settings_window() {
             target: |_, _, _| {},
         };
         let view =
-            SpellingView { on: true, grammar: true, us: false, words: &words, kept: WordsKept::Account, error: None, can_retry: false, busy: false };
+            SpellingView { on: true, grammar: true, us: false, words: &words, kept: WordsKept::Account, error: None, can_retry: false, damaged: false, busy: false };
         let extra = Extra { id: "spelling", title: "Spelling", after: "appearance", words: SPELLING_WORDS };
         let cfg = FrameCfg { here: App::Docs, owner: false, on: Where::Web, extras: &[extra], pending: &[] };
         settings_frame(ui.ctx(), &Look::LIGHT, &cfg, "spelling", &mut String::new(), 0, |ui, _| {
@@ -122,4 +123,28 @@ fn s574_the_list_keeps_its_height_in_the_settings_window() {
     h.run();
     assert!(h.query_by_label("Remove word0").is_some(), "the list is there");
     assert!(h.query_by_label("Remove word4").is_some(), "the list is squeezed");
+}
+
+/// Card 632: signed in, but the account's list can't be read: never "you are not signed in".
+#[test]
+fn s632_words_kept_here_meanwhile_say_why() {
+    let mut h = harness(&["kanban"], WordsKept::BrowserMeanwhile);
+    h.run();
+    assert!(h.query_by_label("My words (kept in this browser until your account's list can be read)").is_some());
+    assert!(h.query_by_label_contains("not signed in").is_none());
+    assert!(h.query_by_label("Remove kanban").is_some());
+}
+
+/// Card 634: a damaged file has a way out, and only a damaged one.
+#[test]
+fn s634_only_a_damaged_dictionary_can_be_started_again() {
+    for kept in [WordsKept::Unread, WordsKept::BrowserMeanwhile] {
+        let mut h = harness(&[], kept);
+        assert!(h.query_by_label("Start a new dictionary").is_none(), "waiting may help");
+        h.state_mut().damaged = true;
+        h.run();
+        h.get_by_label("Start a new dictionary").click();
+        h.run();
+        assert_eq!(h.state().acts, [SpellingAct::StartNew]);
+    }
 }

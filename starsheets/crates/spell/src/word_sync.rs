@@ -6,9 +6,10 @@
 //! nothing is sent before one has succeeded. Words added while nothing can be sent wait in this
 //! browser under the account's name ([`Shelf`]), survive a reload and go up later; an edit or a
 //! removal that failed goes back to what the server has. Undo reverses what the server says was
-//! really done.
+//! really done; when its answer was lost, what it would have done. What failed is tried again by
+//! itself, with a growing gap ([`Book::due`]).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use serde_json::{Map, Value};
 
@@ -28,6 +29,10 @@ pub enum Op {
     Change {
         who: String,
         change: Change,
+    },
+    /// Keep the damaged file aside and begin with an empty dictionary.
+    New {
+        who: String,
     },
 }
 
@@ -112,8 +117,16 @@ pub struct Book {
     queue: VecDeque<Want>,
     out: Option<Op>,
     read: bool,
-    /// The last try failed: wait for the next change or a fresh read.
+    /// The last try failed: wait until it is [`due`](Self::due), for the next change or a fresh read.
     rest: bool,
+    /// How often in a row it failed, and when the last time was seen by [`due`](Self::due).
+    fails: u32,
+    failed_at: Option<f64>,
+    /// The try that failed was a read.
+    read_failed: bool,
+    /// The account's file is damaged, and a new dictionary was asked for.
+    damaged: bool,
+    start: bool,
     ids: u64,
     done: VecDeque<(u64, Did)>,
     shown: Words,
@@ -124,6 +137,9 @@ pub struct Book {
     keeps_old: bool,
     moved: bool,
 }
+
+/// Longest wait between two tries, in seconds.
+const LONGEST_GAP: f64 = 60.0;
 
 fn shelf_name(who: &str) -> String {
     format!("starbase.words.{who}")
@@ -194,6 +210,37 @@ impl Book {
         self.out.as_ref()
     }
 
+    /// The account's file is damaged: only [`start_new`](Self::start_new) helps.
+    pub fn damaged(&self) -> bool {
+        self.damaged
+    }
+
+    /// Begin with an empty dictionary; the server keeps the damaged file aside.
+    pub fn start_new(&mut self) {
+        self.start = self.damaged;
+    }
+
+    /// Something here is nowhere else: closing the page would lose it.
+    pub fn unsent(&self) -> bool {
+        self.queue.iter().any(|w| !w.stored && !w.old)
+    }
+
+    /// Call often: seconds until what failed is tried again; 0 = now, ask [`next`](Self::next).
+    /// `None` = nothing failed. `now` in seconds; `back` = the connection has just come back.
+    pub fn due(&mut self, now: f64, back: bool) -> Option<f64> {
+        if self.fails == 0 || !self.rest || self.out.is_some() {
+            return None;
+        }
+        let gap = 2f64.powi(self.fails.min(6) as i32).min(LONGEST_GAP);
+        let left = *self.failed_at.get_or_insert(now) + gap - now;
+        if left > 0.0 && !back {
+            return Some(left);
+        }
+        (self.failed_at, self.rest) = (None, false);
+        self.read |= self.read_failed || self.kept != Kept::Server;
+        Some(0.0)
+    }
+
     /// Read the account's list (again), and send what could not be sent before.
     pub fn ask_read(&mut self) {
         self.read = true;
@@ -246,6 +293,10 @@ impl Book {
             tried |= w.tried && w.change.add.len() != n;
         }
         self.unput([k.clone()], shelf);
+        if !self.local {
+            // Nor does it come back from the list of the time before signing in.
+            self.set_old(&[there.text.clone()], &[], shelf);
+        }
         self.refresh();
         if !self.shown.contains_key(&k) && !tried {
             self.ids += 1;
@@ -303,9 +354,10 @@ impl Book {
         self.ids += 1;
         let id = self.ids;
         if self.local {
+            let before = texts(&self.base);
             let did = apply(&mut self.base, &change, None);
             self.keep_did(id, did);
-            self.set_old(shelf);
+            self.set_old(&before, &texts(&self.base), shelf);
         } else {
             let mut w = Want { id, change, ..Want::default() };
             w.stored = w.waits() && self.put(&w.change.add, shelf);
@@ -322,6 +374,11 @@ impl Book {
     pub fn next(&mut self, shelf: &dyn Shelf) -> Option<Op> {
         if self.out.is_some() {
             return None;
+        }
+        if let Some(who) = self.who.clone().filter(|_| std::mem::take(&mut self.start)) {
+            self.rest = false;
+            self.out = Some(Op::New { who });
+            return self.out.clone();
         }
         if self.read {
             (self.read, self.rest) = (false, false);
@@ -351,6 +408,14 @@ impl Book {
     /// The request that was out is answered.
     pub fn answered(&mut self, answer: Answer, shelf: &dyn Shelf) {
         let Some(op) = self.out.take() else { return };
+        self.failed_at = None;
+        self.damaged = answer.as_ref().is_err_and(|e| e.damaged);
+        match &answer {
+            Ok(_) => (self.fails, self.read_failed) = (0, false),
+            // Signed out is no failure, and trying again doesn't help.
+            Err(e) if e.signed_out() => self.fails = 0,
+            Err(_) => (self.fails, self.read_failed) = (self.fails + 1, !matches!(op, Op::Change { .. })),
+        }
         let whose = match &answer {
             Ok(l) => l.who.clone(),
             Err(e) => e.who.clone(),
@@ -360,7 +425,7 @@ impl Book {
             if self.who.as_ref() != Some(&whose) {
                 let why = answer.err().filter(|e| e.status == 409).map(|e| e.message);
                 let why = why.unwrap_or_else(|| "Someone else is signed in now, so your dictionary was not changed.".into());
-                self.kept = Kept::SomeoneElse;
+                (self.kept, self.fails) = (Kept::SomeoneElse, 0);
                 self.stop(&why, false, shelf);
                 self.error = Some(why);
                 self.refresh();
@@ -368,8 +433,8 @@ impl Book {
             }
         }
         match (op, answer) {
-            (Op::Read, Ok(list)) => self.have_read(list, shelf),
-            (Op::Read, Err(e)) => self.not_read(&e, shelf),
+            (Op::Read | Op::New { .. }, Ok(list)) => self.have_read(list, shelf),
+            (Op::Read | Op::New { .. }, Err(e)) => self.not_read(&e, shelf),
             (Op::Change { .. }, Ok(list)) => self.changed(list, shelf),
             (Op::Change { .. }, Err(e)) => self.not_changed(&e, shelf),
         }
@@ -409,10 +474,11 @@ impl Book {
                 self.base = self.old_list(shelf).into_iter().map(|e| (e.key(), e)).collect();
             }
             (self.local, self.kept) = (true, Kept::SignedOut);
+            let before = texts(&self.base);
             for w in std::mem::take(&mut self.queue) {
                 apply(&mut self.base, &w.change, None);
             }
-            self.set_old(shelf);
+            self.set_old(&before, &texts(&self.base), shelf);
             return;
         }
         if self.kept != Kept::Server && self.base.is_empty() {
@@ -458,17 +524,32 @@ impl Book {
             (self.rest, self.error) = (true, Some(e.message.clone()));
             return self.stop(&e.said(), false, shelf);
         }
-        let Some(w) = self.queue.pop_front() else { return };
+        let Some(mut w) = self.queue.pop_front() else { return };
+        if refused && w.waits() && w.change.add.len() > 1 {
+            // One of them isn't wanted: each is asked about alone, so the others get in and it is
+            // said which one it was.
+            let one = |e: &Entry| Want { change: Change { remove: vec![], add: vec![e.clone()] }, ..w.clone() };
+            let each: Vec<Want> = w.change.add.iter().map(one).collect();
+            return each.into_iter().rev().for_each(|w| self.queue.push_front(w));
+        }
         self.unput(w.change.add.iter().map(Entry::key), shelf);
-        if w.undone {
-            self.unput(w.change.remove.iter().map(Take::key), shelf);
-            if e.status == 0 {
-                // It may have been done all the same: take back what it would have done.
-                let did = apply(&mut self.base.clone(), &w.change, None);
+        if !refused {
+            // It may have been done all the same: Undo takes back what it would have done.
+            let did = apply(&mut self.base.clone(), &w.change, None);
+            if w.undone {
+                self.unput(w.change.remove.iter().map(Take::key), shelf);
                 self.first(did.undo(), shelf);
+            } else {
+                self.keep_did(w.id, did);
             }
-        } else {
-            self.news = Some(e.said());
+        } else if w.undone {
+            self.unput(w.change.remove.iter().map(Take::key), shelf);
+        }
+        if !w.undone {
+            self.news = Some(match (w.change.add.pop(), w.change.remove.is_empty()) {
+                (Some(word), true) => format!("\u{201c}{}\u{201d} was not added to your dictionary. {}", word.text, e.message),
+                _ => e.said(),
+            });
         }
         if !refused {
             // Back to what the server has, whatever that is.
@@ -539,21 +620,30 @@ impl Book {
     }
 
     fn old_list(&self, shelf: &dyn Shelf) -> Vec<Entry> {
-        let text = if self.keeps_old { shelf.get(OLD_LIST).unwrap_or_default() } else { String::new() };
-        text.lines().map(Entry::new).filter(|e| e.check().is_ok()).collect()
+        self.old_lines(shelf).iter().map(|l| Entry::new(l)).filter(|e| e.check().is_ok()).collect()
     }
 
-    fn set_old(&self, shelf: &dyn Shelf) {
-        if self.keeps_old {
-            let lines: Vec<&str> = self.base.values().map(|e| e.text.as_str()).collect();
-            shelf.set(OLD_LIST, (!lines.is_empty()).then(|| lines.join("\n")).as_deref());
+    fn old_lines(&self, shelf: &dyn Shelf) -> Vec<String> {
+        let text = if self.keeps_old { shelf.get(OLD_LIST).unwrap_or_default() } else { String::new() };
+        text.lines().map(str::to_string).collect()
+    }
+
+    /// Changes that list as this page changed `before` into `now` ([`keep_here`]).
+    fn set_old(&self, before: &[String], now: &[String], shelf: &dyn Shelf) {
+        let there = self.old_lines(shelf);
+        let new = keep_here(&there, before, now);
+        if self.keeps_old && new != there {
+            shelf.set(OLD_LIST, (!new.is_empty()).then(|| new.join("\n")).as_deref());
         }
     }
 
+    /// Lets go of what the account has now. Another tab may have kept a word there since: that one
+    /// goes up next.
     fn old_moved(&mut self, shelf: &dyn Shelf) {
         if self.keeps_old {
-            shelf.set(OLD_LIST, None);
+            self.set_old(&texts(&self.base), &[], shelf);
             self.moved = true;
+            self.read |= self.old_list(shelf).iter().any(|e| !self.base.contains_key(&e.key()));
         }
     }
 
@@ -567,6 +657,19 @@ impl Book {
             self.version += 1;
         }
     }
+}
+
+fn texts(words: &Words) -> Vec<String> {
+    words.values().map(|e| e.text.clone()).collect()
+}
+
+/// The words a browser without the account's list keeps in its own storage: `there` = what the
+/// storage holds now (another tab may have written it), changed as this page changed `before` into `now`.
+pub fn keep_here(there: &[String], before: &[String], now: &[String]) -> Vec<String> {
+    let keys = |l: &[String]| l.iter().map(|w| key(w)).collect::<BTreeSet<_>>();
+    let (before, after) = (keys(before), keys(now));
+    let all: BTreeSet<String> = there.iter().filter(|w| !before.contains(&key(w)) && !after.contains(&key(w))).chain(now).cloned().collect();
+    all.into_iter().collect()
 }
 
 /// Request body of a change.

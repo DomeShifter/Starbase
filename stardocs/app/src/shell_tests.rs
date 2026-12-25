@@ -2776,7 +2776,7 @@ fn s632_a_word_that_did_not_reach_the_account_is_said_in_the_title_row(h: &mut H
     use starbase_spell::word_sync::{List, Op};
     const WHY: &str = "Your dictionary can't be read";
     let step = |a| crate::words::step(a, String::new);
-    let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: WHY.into(), who: Some("ann".into()) }));
+    let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: WHY.into(), who: Some("ann".into()), damaged: false }));
     let mut news = || crate::shell::take_paste_note(&mut h.state_mut().app);
     // Other tests may add words to the one list meanwhile, so nothing here counts on being alone.
     crate::words::start_again();

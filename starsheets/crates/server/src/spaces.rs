@@ -157,7 +157,9 @@ fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<St
         let _ = fs::remove_file(&path);
         RETIRED.lock().unwrap_or_else(|e| e.into_inner()).insert(path);
     }
-    crate::words::forget(store, username);
+    if let Err(e) = crate::words::forget(store, username) {
+        eprintln!("An account was removed, but not its dictionary: {e}");
+    }
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
         return shares.map(|()| None);
     }

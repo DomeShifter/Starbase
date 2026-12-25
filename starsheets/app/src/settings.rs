@@ -479,6 +479,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     spelling::request_words();
     let (p, words, kept) = spelling::with(|s| (s.prefs, s.book.texts(), s.book.kept()));
     let (unsent, no_dictionary) = spelling::with(|s| (s.book.error().map(str::to_string), s.error.clone()));
+    let damaged = spelling::with(|s| s.book.damaged());
     let parts = SpellingParts {
         look: house::house_look(),
         tick: house::checkbox,
@@ -491,6 +492,8 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
         Kept::Unasked | Kept::Loading => WordsKept::Loading,
         Kept::Server => WordsKept::Account,
         Kept::SignedOut => WordsKept::ThisBrowser,
+        // Words that wait here, and those of the browser's own list, can be seen and added to.
+        Kept::Unread if !words.is_empty() => WordsKept::BrowserMeanwhile,
         Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
     };
     let can_retry = unsent.is_some();
@@ -503,6 +506,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
         kept,
         error: error.as_deref(),
         can_retry,
+        damaged,
         // The book sends one change at a time, in order.
         busy: false,
     };
@@ -515,6 +519,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
             SpellingAct::Remove(w) => form.undo = spelling::remove_word(&w),
             SpellingAct::Undo => form.undo.take().into_iter().for_each(spelling::undo),
             SpellingAct::Import(t) => spelling::import_text(&t),
+            SpellingAct::StartNew => spelling::book(Book::start_new),
             SpellingAct::TryAgain => spelling::book(Book::ask_read),
         }
     }

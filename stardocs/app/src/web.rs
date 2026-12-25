@@ -334,6 +334,12 @@ impl WebShell {
         if let Some(who) = starbase_design::settings_sync::owner() {
             crate::words::opened_by(&who);
         }
+        // What failed is tried again by itself, at once when the connection is back.
+        let wake = ctx.clone();
+        let back = starbase_spell::web::came_back(move || wake.request_repaint());
+        if let Some(left) = crate::words::due(ctx.input(|i| i.time), back).filter(|left| *left > 0.0) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
         let doc = &self.app.session.doc;
         let Some(op) = crate::words::step(answer, || doc.plain_text(wordcraft_doc::StoryRef::Body)) else { return };
         let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
@@ -701,7 +707,9 @@ fn guard_unload(dirty: Rc<Cell<bool>>, saves: AsyncSaves) -> Result<(), String> 
     let on_unload = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
         // A save still in the browser's picker hasn't written anything yet, nor has one still on
         // its way to the Starbase server (or one that failed there).
-        if !starbase_design::crash::reloading() && crate::shell::should_guard_unload(dirty.get(), saves.pending() > 0, crate::server::unsaved()) {
+        if !starbase_design::crash::reloading()
+            && crate::shell::should_guard_unload(dirty.get() || crate::words::unsent(), saves.pending() > 0, crate::server::unsaved())
+        {
             e.prevent_default();
             // Older browsers ask only when `returnValue` is set.
             e.set_return_value("unsaved changes");

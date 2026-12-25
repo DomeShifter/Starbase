@@ -109,7 +109,13 @@ pub(crate) async fn route(
                     v["for"] = whose.into();
                     send_json(&v, 200)
                 }
-                Some(Err((code, why))) => send_json(&json!({ "error": why, "for": whose }), code),
+                Some(Err((code, why))) => {
+                    let mut v = json!({ "error": why, "for": whose });
+                    if why == words::DAMAGED {
+                        v["damaged"] = true.into();
+                    }
+                    send_json(&v, code)
+                }
                 None => error(500, "server error"),
             }
         }
@@ -365,15 +371,17 @@ fn words_call(store: &store::Store, user: &str, m: &str, rest: &str, body: &Valu
     if m != "GET" {
         words::still_there(store, user)?;
     }
+    // The page says who it was opened for: another account may be signed in by now.
+    let mine = || match body["for"].as_str() {
+        Some(who) if who == user => Ok(()),
+        Some(_) => Err((409, "Someone else is signed in now, so your dictionary was not changed.".to_string())),
+        None => Err((400, "Say whose words these are (\"for\").".to_string())),
+    };
     match (rest, m) {
         ("", "GET") => words::list(store, user).map(parts),
+        ("new", "POST") => mine().and_then(|()| words::start_again(store, user)).map(parts),
         ("change", "POST") => {
-            // The page says who it was opened for: another account may be signed in by now.
-            match body["for"].as_str() {
-                Some(who) if who == user => {}
-                Some(_) => return Err((409, "Someone else is signed in now, so your dictionary was not changed.".into())),
-                None => return Err((400, "Say whose words these are (\"for\").".into())),
-            }
+            mine()?;
             let wrong = || (400, "Send {\"for\": …, \"remove\": [...], \"add\": [...]}.".to_string());
             let part = |name: &str| match &body[name] {
                 Value::Null => Ok(&[][..]),

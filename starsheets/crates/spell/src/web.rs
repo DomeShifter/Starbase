@@ -23,6 +23,8 @@ pub struct WordsError {
     pub message: String,
     /// Whose words the server was asked about, when it said so.
     pub who: Option<String>,
+    /// The file is there but isn't a list of words: only a new dictionary helps.
+    pub damaged: bool,
 }
 
 impl WordsError {
@@ -59,7 +61,7 @@ pub fn dict_url(lang: Language, ext: &str) -> String {
 pub fn parse_answer(status: u16, body: &str) -> Answer {
     let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let who = json["for"].as_str().map(str::to_string);
-    let error = |message: String| Err(WordsError { status, message, who: who.clone() });
+    let error = |message: String| Err(WordsError { status, message, who: who.clone(), damaged: json["damaged"] == true });
     if status != 200 {
         return error(json["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("the words list answered {status}")));
     }
@@ -106,8 +108,9 @@ mod net {
         let (method, url, body) = match op {
             Op::Read => ("GET", WORDS_API.to_string(), None),
             Op::Change { who, change } => ("POST", format!("{WORDS_API}/change"), Some(change_body(who, change))),
+            Op::New { who } => ("POST", format!("{WORDS_API}/new"), Some(serde_json::json!({ "for": who }).to_string())),
         };
-        let (status, text) = request(method, &url, body).await.map_err(|message| WordsError { status: 0, message, who: None })?;
+        let (status, text) = request(method, &url, body).await.map_err(|message| WordsError { status: 0, message, who: None, damaged: false })?;
         parse_answer(status, &text)
     }
 
@@ -149,6 +152,29 @@ mod net {
         });
     }
 
+    thread_local! {
+        static BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether the connection came back since this was last asked. The first call starts listening;
+    /// `wake` is called when it comes back.
+    pub fn came_back(wake: impl Fn() + 'static) -> bool {
+        thread_local! {
+            static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !LISTENING.replace(true)
+            && let Some(w) = web_sys::window()
+        {
+            let f = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+                BACK.set(true);
+                wake();
+            });
+            let _ = w.add_event_listener_with_callback("online", f.as_ref().unchecked_ref());
+            f.forget();
+        }
+        BACK.take()
+    }
+
     /// Fetches a language's Hunspell files as text: (`.aff`, `.dic`). For an engine that has its
     /// own parser (Slides).
     pub async fn fetch_dictionary_files(lang: Language) -> Result<(String, String), String> {
@@ -173,7 +199,7 @@ mod net {
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{Browser, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, pump, send};
+pub use net::{Browser, came_back, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, pump, send};
 
 #[cfg(test)]
 mod tests {
@@ -194,6 +220,7 @@ mod tests {
         assert_eq!(parse_answer(200, r#"{"words":["a"]}"#).unwrap().words.len(), 1, "an older server's answer");
         let e = parse_answer(503, r#"{"error":"Not now","for":"ann"}"#).unwrap_err();
         assert_eq!((e.status, e.message.as_str(), e.who.as_deref()), (503, "Not now", Some("ann")));
+        assert!(!e.damaged && parse_answer(503, r#"{"error":"Damaged","damaged":true}"#).unwrap_err().damaged);
         assert!(parse_answer(401, "").unwrap_err().signed_out());
         assert!(parse_answer(200, "nope").is_err() && parse_answer(200, r#"{"words":[7]}"#).is_err());
     }

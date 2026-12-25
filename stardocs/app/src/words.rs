@@ -46,6 +46,8 @@ pub struct Info {
     pub failed: u32,
     /// Why the last request failed, in words.
     pub error: Option<String>,
+    /// The file is damaged: only a new dictionary helps.
+    pub damaged: bool,
 }
 
 pub fn info() -> Info {
@@ -57,12 +59,28 @@ pub fn info() -> Info {
         sent_remove: d.sent_remove,
         failed: d.failed,
         error: d.book.error().map(str::to_string),
+        damaged: d.book.damaged(),
     })
 }
 
 /// Read the account's list again (and send what could not be sent before).
 pub fn ask_read() {
     DESK.with_borrow_mut(|d| d.book.ask_read());
+}
+
+/// [`Book::start_new`], [`Book::due`] and [`Book::unsent`] of the person's words.
+pub fn start_new() {
+    DESK.with_borrow_mut(|d| d.book.start_new());
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn due(now: f64, back: bool) -> Option<f64> {
+    DESK.with_borrow_mut(|d| d.book.due(now, back))
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn unsent() -> bool {
+    DESK.with_borrow(|d| d.book.unsent())
 }
 
 /// Whose page this is.
