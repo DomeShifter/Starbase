@@ -98,6 +98,13 @@ fn cell_rect(h: &H, cell: &str) -> Rect {
     crate::linkcard::cell_rect(&h.state().0, CellRef::parse(cell).unwrap()).unwrap()
 }
 
+/// A cell in the last row that can be seen whole.
+fn low_cell(h: &H) -> String {
+    let cells = h.state().0.grid.cells_rect.unwrap();
+    let row = (1..100).take_while(|r| cell_rect(h, &format!("D{r}")).bottom() <= cells.bottom()).last().unwrap();
+    format!("D{row}")
+}
+
 fn bar(h: &H) -> Rect {
     BarLayout::get(&h.ctx).field
 }
@@ -237,8 +244,11 @@ fn the_setting_takes_the_answer_away_and_leaves_the_help() {
 fn the_box_covers_neither_the_typing_nor_the_formula_bar() {
     for open in [false, true] {
         for from_bar in [false, true] {
-            for cell in ["K2", "A1", "D12", "D28"] {
-                let mut h = harness(cell);
+            for cell in ["K2", "A1", "D12", "low"] {
+                let mut h = harness(if cell == "low" { "D12" } else { cell });
+                let cell = &if cell == "low" { low_cell(&h) } else { cell.to_string() };
+                h.state_mut().0.session.execute("selection.set", json!({"cell": cell})).unwrap();
+                h.run_steps(3);
                 begin(&mut h, from_bar, "=VLOOKUP(A1, A1:A3, 1, FALSE");
                 crate::smartfill::set_help_open(open);
                 h.run_steps(4);
@@ -256,11 +266,14 @@ fn the_box_covers_neither_the_typing_nor_the_formula_bar() {
 
 #[test]
 fn near_the_bottom_it_opens_upwards_and_the_two_lines_stay_by_the_cell() {
-    let mut h = harness("D28");
+    let mut h = harness("D12");
+    let low = low_cell(&h);
+    h.state_mut().0.session.execute("selection.set", json!({"cell": low})).unwrap();
+    h.run_steps(3);
     begin(&mut h, false, "=VLOOKUP(A1");
     crate::smartfill::set_help_open(true);
     h.run_steps(4);
-    let (b, cell) = (rect(&h), cell_rect(&h, "D28"));
+    let (b, cell) = (rect(&h), cell_rect(&h, &low));
     assert!(b.bottom() <= cell.top(), "{b:?} above {cell:?}");
     let arrow = arrow_at(&h);
     assert!(cell.top() - arrow.y < 60.0, "line 1 is next to the cell");

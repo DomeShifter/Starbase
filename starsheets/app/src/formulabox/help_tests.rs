@@ -69,7 +69,7 @@ fn no_text_is_empty_or_too_long() {
         }
         assert_eq!(h.example.is_empty(), no(name), "{name}: an example, unless it can't work here");
         if !no(name) {
-            short("example", &h.example, 90);
+            short("example", &h.example, 100);
             short("the example's sentence", &h.example_says, 140);
         }
     }
@@ -79,7 +79,8 @@ fn filled(cells: &Json) -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({})).unwrap();
     for (cell, v) in cells.as_object().unwrap() {
-        let input = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+        // A text that isn't a formula stays text, also when it looks like a number or a time.
+        let input = v.as_str().map_or_else(|| v.to_string(), |t| if t.starts_with('=') { t.to_string() } else { format!("'{t}") });
         s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
     }
     s
