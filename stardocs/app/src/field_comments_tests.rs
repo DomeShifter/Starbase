@@ -428,3 +428,31 @@ fn field_trial_writes_its_files() {
     println!("TRIAL written {written}, failed {failed}");
     assert!(written > 0);
 }
+
+/// Card 621: the last word of a commented citation corrected in the Spelling panel's way, saved as Word and
+/// opened again: the corrected text is in a field that still is one, and the comment is on it.
+#[test]
+fn field_a_corrected_word_in_a_citation_is_still_in_it_after_word() {
+    let inside = format!("{START}{}{END}", run("Smith and teh"));
+    let body = format!("<w:p>{}{}{}</w:p>", run("see "), field("CITATION Smi20 \\l 2057", &inside), run(" there"));
+    let mut s = opened(&word_file(&body)).unwrap();
+    let path = s.doc.para_paths(StoryRef::Body)[0].clone();
+    let off = s.doc.para(StoryRef::Body, &path).unwrap().text.find("teh").unwrap() + 1;
+    s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off });
+    s.run("review.applySuggestion", &json!({"text": "the"})).unwrap();
+    let file = saved(&mut s).unwrap();
+    assert_eq!(layout(&file), "see <a:Smith and the:a> there");
+    let again = opened(&file).unwrap();
+    let p = again.doc.para(StoryRef::Body, &again.doc.para_paths(StoryRef::Body)[0]).unwrap();
+    let field: Vec<(usize, bool)> = p
+        .objects_with_offsets()
+        .filter_map(|(at, o)| match o {
+            InlineObject::FieldStart { instr, .. } => Some((at, instr.contains("CITATION Smi20"))),
+            InlineObject::FieldEnd => Some((at, true)),
+            _ => None,
+        })
+        .collect();
+    let [(from, true), (to, true)] = field[..] else { panic!("one citation: {field:?}") };
+    let shows: String = p.text[from..to].chars().filter(|c| *c != wordcraft_doc::para::OBJ).collect();
+    assert_eq!((shows.as_str(), again.doc.comments.len()), ("Smith and the", 1));
+}

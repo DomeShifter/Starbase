@@ -431,3 +431,161 @@ fn a_slow_search_leaves_the_keyboard_to_a_window_opened_meanwhile() {
     assert_eq!(h.ctx.memory(|m| m.focused()), had);
     assert_eq!(h.state().app.session.sel, sel, "what the window is about is still what is selected");
 }
+
+/// A press of the mouse where `label` is: unlike `click`, it takes the keyboard along, as a person's does.
+fn tap(h: &mut H, label: &str) {
+    let at = h.get(By::new().label(label)).rect().center();
+    tap_at(h, at);
+}
+
+fn tap_at(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    steps(h, 5);
+}
+
+/// Format › the window of Borders and shading, or of Page border.
+fn border_window(h: &mut H, page: bool) {
+    tap(h, "Format");
+    tap(h, if page { "Page border" } else { "Borders and shading" });
+    assert_eq!(borders(h)["page"], page, "the window is open");
+}
+
+fn borders(h: &mut H) -> Value {
+    h.state_mut().state()["dialogs"]["borders"].clone()
+}
+
+/// Cards 621 and 624 meet: one Esc closes the window, the next the panel, and in between the keyboard is on the
+/// panel again, not on the page, where a letter would replace the marked word.
+#[test]
+fn a_border_window_over_the_panel_gives_the_keyboard_back_to_it() {
+    for page in [false, true] {
+        let mut h = open("See teh cat.");
+        let sel = h.state().app.session.sel.clone();
+        border_window(&mut h, page);
+        type_text(&mut h, "x");
+        press(&mut h, Key::Escape);
+        assert!(borders(&mut h).is_null(), "Esc closes the window");
+        let p = panel(&mut h);
+        assert_eq!((&p["open"], &p["keyboard"], &p["view"]["words"], &p["typed"]), (&json!(true), &json!(true), &json!("teh"), &json!("teh")));
+        assert_eq!(h.state().app.session.sel, sel);
+        type_text(&mut h, "tea");
+        assert_eq!((panel(&mut h)["typed"].clone(), text(&mut h)), (json!("tea"), "See teh cat.".into()));
+        press(&mut h, Key::Escape);
+        press(&mut h, Key::Escape);
+        assert_eq!(panel(&mut h)["open"], false);
+        assert_eq!(text(&mut h), "See teh cat.");
+    }
+}
+
+/// The person was typing on the page beside the panel: that is where the keyboard goes back to.
+#[test]
+fn a_border_window_gives_the_keyboard_back_to_the_page_when_that_had_it() {
+    let mut h = open("See teh cat.");
+    let page = h.state().app.canvas.viewport.unwrap();
+    tap_at(&mut h, egui::pos2(page.left() + 0.4 * page.width(), page.bottom() - 60.0));
+    assert_eq!(panel(&mut h)["keyboard"], false);
+    h.state_mut().app.run("caret.docEnd", json!({})).unwrap();
+    steps(&mut h, 3);
+    border_window(&mut h, false);
+    press(&mut h, Key::Escape);
+    assert!(borders(&mut h).is_null());
+    let p = panel(&mut h);
+    assert_eq!((&p["open"], &p["keyboard"]), (&json!(true), &json!(false)));
+    type_text(&mut h, "!");
+    assert_eq!(text(&mut h), "See teh cat.!");
+}
+
+/// Save changes the paragraph under the panel: the mistake is still the one shown, and can be corrected.
+#[test]
+fn a_border_saved_over_the_panel_leaves_the_mistake_where_it_was() {
+    let mut h = open("See teh cat.");
+    border_window(&mut h, false);
+    crate::shell_tests::click_target(&mut h, "borders:box");
+    crate::shell_tests::click_target(&mut h, "borders:save");
+    steps(&mut h, 5);
+    assert!(borders(&mut h).is_null());
+    assert_eq!((words(&mut h).as_str(), panel(&mut h)["keyboard"].clone()), ("teh", json!(true)));
+    press(&mut h, Key::Enter);
+    assert_eq!(text(&mut h), "See the cat.");
+    undo(&mut h);
+    assert_eq!(text(&mut h), "See teh cat.", "the border is a step of its own");
+}
+
+/// The other way round: F7 doesn't open the panel behind the window, nor move what the window is about.
+#[test]
+fn f7_does_nothing_behind_a_border_window() {
+    for page in [false, true] {
+        let mut h = typed("See teh cat.");
+        let sel = h.state().app.session.sel.clone();
+        border_window(&mut h, page);
+        f7(&mut h);
+        assert_eq!((&panel(&mut h)["open"], &borders(&mut h)["page"]), (&json!(false), &json!(page)));
+        assert_eq!(h.state().app.session.sel, sel);
+        press(&mut h, Key::Escape);
+        assert!(borders(&mut h).is_null());
+        f7(&mut h);
+        assert_eq!(words(&mut h), "teh");
+        press(&mut h, Key::Escape);
+        assert_eq!(panel(&mut h)["open"], false);
+    }
+}
+
+/// A slow search under way when a border window opens is dropped, and Continue takes it up again.
+#[test]
+fn a_slow_search_is_dropped_for_a_border_window() {
+    for page in [false, true] {
+        let mut h = searching();
+        let sel = h.state().app.session.sel.clone();
+        border_window(&mut h, page);
+        searched(&mut h);
+        assert_eq!(borders(&mut h)["page"], page);
+        assert_eq!(h.state().app.session.sel, sel, "what the window is about is still what is selected");
+        assert_eq!(panel(&mut h)["view"], json!({"is": "elsewhere", "left": 1}));
+        press(&mut h, Key::Escape);
+        assert!(borders(&mut h).is_null());
+        assert_eq!(panel(&mut h)["open"], true);
+        tap(&mut h, "Continue");
+        assert_eq!(words(&mut h), "wrod");
+    }
+}
+
+/// A menu opened while the search goes on: it isn't pulled to the mistake behind the menu, and Enter corrects
+/// nothing there. File, a list of the toolbar, and the page's right-click menu.
+#[test]
+fn a_slow_search_is_dropped_for_an_open_menu() {
+    for menu in ["File", "a list of the toolbar", "right-click"] {
+        let mut h = searching();
+        let (sel, before) = (h.state().app.session.sel.clone(), text(&mut h));
+        match menu {
+            "File" => tap(&mut h, "File"),
+            "right-click" => {
+                h.state_mut().app.canvas.context_menu_from_keys = true;
+                steps(&mut h, 4);
+            }
+            _ => {
+                crate::shell_tests::click_target(&mut h, "toolbar:font");
+                steps(&mut h, 3);
+            }
+        }
+        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: it is open");
+        searched(&mut h);
+        assert_eq!((&h.state().app.session.sel, words(&mut h).as_str()), (&sel, "-"), "{menu}: the search was dropped");
+        assert_eq!(panel(&mut h)["keyboard"], false, "{menu}");
+        press(&mut h, Key::Enter);
+        assert_eq!(text(&mut h), before, "{menu}: Enter corrected nothing");
+    }
+}
+
+/// The menu the search was asked from doesn't stop it.
+#[test]
+fn a_slow_search_asked_from_a_menu_goes_on() {
+    let mut h = searching();
+    press(&mut h, Key::Escape);
+    assert_eq!(panel(&mut h)["open"], false);
+    tap(&mut h, "Tools");
+    tap(&mut h, "Spelling and grammar");
+    searched(&mut h);
+    assert_eq!(words(&mut h), "wrod");
+}
