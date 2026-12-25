@@ -134,7 +134,8 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
                     merge_column(&base.columns[b], column, &mut out.columns[to], &mut notes);
                     to
                 }
-                (None, columns) => columns.saturating_sub(1),
+                // They took it away: my cards go to the one in its place.
+                (None, columns) => b.min(columns.saturating_sub(1)),
             },
             None => {
                 // The same new column on both sides (my own save whose answer was lost, too).

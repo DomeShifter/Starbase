@@ -4365,6 +4365,7 @@ impl Store {
                         self.copy_to_bin(&path, by.who.as_str())?;
                     }
                 }
+                let replaced = is_board(&path) && if_match.map(str::trim) == Some("*");
                 // Card 148 step 2e: a board's Bin list survives every save (a tab from before the Bin
                 // drops it) and the server stamps newly binned cards itself.
                 let kept = if is_board(&path) {
@@ -4378,7 +4379,7 @@ impl Store {
                         Err(e) => return refused(e),
                     };
                     // Card 595: a new version put in its place on purpose is taken as it is sent.
-                    let knows_fields = by.knows_fields || if_match.map(str::trim) == Some("*");
+                    let knows_fields = by.knows_fields || replaced;
                     let saver = crate::kanbanfields::Saver { now: &now, who, who_id: &crate::auth::account_id(self, who), knows_fields };
                     match crate::kanbanbin::keep_bin(&stored, body, &saver) {
                         Ok(kept) => kept,
@@ -4388,6 +4389,10 @@ impl Store {
                     None
                 };
                 let written = kept.as_deref().unwrap_or(body);
+                // Another board in its place, fields and all: the one before stays as a version.
+                if replaced {
+                    self.keep_version_before(fid, &fpath, written)?;
+                }
                 self.write_file(&fpath, written)?;
                 let mut answer = json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)});
                 // Review round 3 (2g): the stored Bin's stamps come back with the save (no read back).
