@@ -112,16 +112,22 @@ def run(case):
                 assert s.wait_for(lambda: here() == ["keptword"], 30), s.snapshot("spell")
                 gone = []
                 def lose(x):
-                    if x.request.method == "DELETE" and not gone:
+                    if (x.request.post_data_json or {}).get("remove") and not gone:
                         x.fetch()
-                        gone.append(1)
-                        return x.abort()
+                        return gone.append(x)
                     x.continue_()
                 pg.route(re.compile("/api/words"), lose)
             s.click_text("spell:remove:keptword")
             s.need(s.wait_for(lambda: gone and on_server() == [], 15), "the server took the word out, the page never heard", on_server())
             time.sleep(0.5)
-            s.click_text("spell:undo")
+            # As a person does it: aimed before the note that no answer came, clicked after it. It must not move Undo.
+            at = (s.snapshot("targets") or {}).get("spell:undo")
+            s.need(at, "Undo is offered", s.snapshot("targets"))
+            gone[0].abort()
+            s.need(s.wait_for(lambda: spell("failed") if app == "docs" else spell("error"), 10), "the page knows that no answer came", s.snapshot("spell"))
+            s.shot(f"{BR}-{case}-no-answer")
+            s.click_xy(*at)
+            rec("Undo shows the word again at once", s.wait_for(lambda: here() == ["keptword"], 5), here())
             rec("Undo puts the word back on the server", s.wait_for(lambda: on_server() == ["keptword"], 25), on_server())
             time.sleep(1.5)
             rec("and it stays on the page", here() == ["keptword"], here())
@@ -133,6 +139,7 @@ def run(case):
             pg.keyboard.type(w, delay=40)
             s.click_text("spell:add")
             time.sleep(5)
+            s.shot(f"{BR}-{case}-offline")
             rec("without a connection the word stays on the page", w in here(), here())
             rec("and closing the page asks first", closing_asks())
             s.ctx.set_offline(False)
@@ -162,7 +169,7 @@ def run(case):
             time.sleep(0.5)
             s.shot(f"{BR}-{case}-menu")
         s.click_text(f"Add \u201c{w}\u201d to dictionary")
-        said = s.wait_for(lambda: "can't be read" in json.dumps(s.snapshot("account") or {}), 10)
+        said = s.wait_for(lambda: "is damaged" in json.dumps(s.snapshot("account") or {}), 10)
         rec("the page says why it didn't work", said, s.snapshot("account"))
         s.shot(f"{BR}-{case}-said")
         time.sleep(1.5)
