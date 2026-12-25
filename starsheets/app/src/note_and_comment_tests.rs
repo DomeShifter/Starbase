@@ -471,10 +471,12 @@ fn note_and_comment_escape_closes_the_menu_only() {
 fn note_and_comment_a_card_at_the_bottom_stays_in_the_window() {
     let mut h = app();
     let bottom = |h: &H, row: u32| cell_rect(&h.state().app, CellRef { row, col: 3 }).map(|r| r.bottom());
-    let row = (0..60).take_while(|r| bottom(&h, *r).is_some_and(|b| b < 740.0)).last().unwrap();
+    let sheet_ends = h.state().app.grid.cells_rect.unwrap().bottom();
+    let row = (0..60).take_while(|r| bottom(&h, *r).is_some_and(|b| b < sheet_ends)).last().unwrap();
     let at = CellRef { row, col: 3 }.a1();
-    run(&mut h, "review.newComment", json!({"cell": at, "text": "a remark"}));
+    run(&mut h, "review.newComment", json!({"cell": at, "text": "a long remark ".repeat(20)}));
     cell(&mut h, &at);
+    assert_eq!(h.state().app.session.active().unwrap().selection.active.a1(), at, "control: it is selected");
     let reply = target(&h, "comment:box");
     assert!(reply.y < 790.0, "{at}: the Reply box is in the window, {reply:?}");
     click(&mut h, reply);
