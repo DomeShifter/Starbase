@@ -279,7 +279,7 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
             let room = (inside.height() / 2.0 - rest - ROW / 2.0).max(ROW);
             let scroll = ui.allocate_ui(vec2(ui.available_width(), room), |ui| {
                 // A plain bar that shows whenever the words don't fit, in the bar's own colours.
-                ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 10.0, handle_min_length: 24.0, ..egui::style::ScrollStyle::solid() };
+                ui.spacing_mut().scroll = super::scroll_style();
                 let v = ui.visuals_mut();
                 v.extreme_bg_color = bg;
                 (v.widgets.inactive.bg_fill, v.widgets.hovered.bg_fill, v.widgets.active.bg_fill) =

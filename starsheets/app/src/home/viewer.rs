@@ -555,7 +555,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 v.pan = Vec2::ZERO;
             }
             Some(Does::Info) => v.info = !v.info,
-            Some(Does::Edit) => edit = pm.guest().is_none() && !is_moving(pm, &v, ctx),
+            Some(Does::Edit) => edit = pm.guest().is_none() && !pm.drive_view_only() && !is_moving(pm, &v, ctx),
             Some(Does::First) => {
                 v.pos = 0;
                 (unseen, later_unseen) = (false, false);
@@ -779,13 +779,16 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         // fixed pitch (40 px buttons, 8 px gaps), Edit | Info | Share | download | star | ⋮ | bin.
         // The buttons are placed first so the name only gets what is left (nothing is pushed off).
         let guest = pm.guest();
-        let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
+        let mut rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
+        let look_only = pm.drive_view_only();
+        rows.retain(|r| !look_only || !matches!(r.0, More::RotateLeft | More::RotateRight));
         let words = bar.width() >= BAR_WORDS_MIN;
         let keys = bar_keys(guest, !rows.is_empty(), raw_file.is_some(), cfg!(target_arch = "wasm32"));
         let mut keys = keys;
         if moving {
             keys.retain(|k| *k != "edit");
         }
+        keys.retain(|k| !look_only || !matches!(*k, "edit" | "share" | "bin"));
         let slots = bar_slots(bar, &keys, words);
         let back = bar_back(bar);
         for (k, r) in &slots {

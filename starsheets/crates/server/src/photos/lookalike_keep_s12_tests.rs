@@ -85,13 +85,21 @@ async fn s12_l2_verify_v3_alone_skips_a_file_that_is_not_mine() {
 /// NOT_MINE words (the later checks would keep the file anyway, so the ANSWER is what is asserted).
 #[tokio::test]
 async fn s12_a_not_mine_answer_names_the_file_and_why() {
-    let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42))];
+    let f = [("ben/starbase-mounts/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42))];
     let (app, th) = app_with("lk-s12-a", &["ada", "ben"], &f).await;
     super::hold_index_lag(&app.store.root);
-    pairs(&app, &th, &[("ben/T/a.jpg", "ada/M/b.jpg", "saved"), ("ben/T/a.jpg", "ada/M/c.jpg", "saved"), ("ada/M/b.jpg", "ada/M/c.jpg", "saved")]);
+    pairs(
+        &app,
+        &th,
+        &[
+            ("ben/starbase-mounts/T/a.jpg", "ada/M/b.jpg", "saved"),
+            ("ben/starbase-mounts/T/a.jpg", "ada/M/c.jpg", "saved"),
+            ("ada/M/b.jpg", "ada/M/c.jpg", "saved"),
+        ],
+    );
     let ids = ids_of(&app);
     let (g, _) = group(&app, "ada", "b.jpg").await;
-    let (ben, c) = (ids["ben/T/a.jpg"].clone(), ids["ada/M/c.jpg"].clone());
+    let (ben, c) = (ids["ben/starbase-mounts/T/a.jpg"].clone(), ids["ada/M/c.jpg"].clone());
     let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&ben, &c], &[&ben])).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![c]), "{}", r.json);
     assert!(
@@ -99,7 +107,7 @@ async fn s12_a_not_mine_answer_names_the_file_and_why() {
         "Ben's copy is named with the NOT_MINE words: {}",
         r.json
     );
-    assert!(there(&app, "ben/T/a.jpg"));
+    assert!(there(&app, "ben/starbase-mounts/T/a.jpg"));
 }
 
 /// D: Keep on an Exact group with an etag the kept copy's sidecar no longer has is a 409 and bins
