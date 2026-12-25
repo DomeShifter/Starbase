@@ -373,7 +373,7 @@ impl Home {
 
     /// No picture came from the computer's clipboard (`status`, see `store::Pasted`): paste
     /// Starbase's own Copy into `folder` (the one Paste was asked in), or say why nothing was pasted.
-    fn photo_paste_own(&mut self, ctx: &egui::Context, folder: String, status: &str) {
+    pub(super) fn photo_paste_own(&mut self, ctx: &egui::Context, folder: String, status: &str) {
         let Some((items, cut)) = self.photo_paste_from.clone() else {
             // A menu Paste whose read the browser refused: the card, then Ctrl+V (Paste standard).
             if self.photo_paste_menu && photo_menu_route(false, true, status == "denied") == PasteRoute::Prompt {
@@ -397,7 +397,7 @@ impl Home {
         }
         self.undo.for_good("Delete the copy instead.");
         for item in items {
-            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |_| Reply::PhotosPasted);
+            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |r| copied(r, Reply::PhotosPasted));
         }
     }
 
@@ -457,7 +457,7 @@ impl Home {
         }
         self.undo.for_good("Delete the copy instead.");
         for item in items {
-            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, refresh_after);
+            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, |r| copied(r, Reply::Refresh));
         }
     }
 
@@ -937,6 +937,16 @@ impl Home {
             }
             starbase_design::ui::Confirm::Open => {}
         }
+    }
+}
+
+/// The answer to a copy: `done`, or why not. A refusal by the server means that this page shows
+/// something that is not so any more: the list is read again (card 535).
+fn copied(r: Result<Vec<u8>, (u16, String)>, done: Reply) -> Reply {
+    match r {
+        Ok(_) => done,
+        Err((s, e)) if s >= 400 && s != 401 => Reply::Refused(e),
+        Err((_, e)) => Reply::Error(e),
     }
 }
 
