@@ -123,8 +123,12 @@ fn it_opens_from_the_menu_search() {
     assert!(open(&h));
 }
 
-/// Rows whose key can't be judged here, and why. The browser script presses these.
-const ELSEWHERE: &[(&str, &str)] = &[];
+/// Rows whose key can't be judged here, and why.
+const ELSEWHERE: &[(&str, &str)] = &[
+    ("File › Open (Ctrl+O)", "files.rs takes it, in the browser's page only"),
+    ("View › Full screen (F11)", "the browser's own"),
+    ("Tools › Suggestion controls › Smart Fill (Ctrl+Alt+Y)", "needs a column to fill: smartfill_quiet_tests presses it"),
+];
 
 /// All that a key may change: the workbook, what is selected, the open windows and what other parts of
 /// the page are asked to do.
@@ -135,18 +139,21 @@ fn seen(h: &Sheet) -> String {
     let file = h.ctx.data(|m| m.get_temp::<String>(egui::Id::unique("starsheets_files_request")));
     let compact = h.ctx.data(|m| m.get_temp::<bool>(egui::Id::unique(crate::shell::COMPACT_STATE)));
     let windows = (app.dialog.as_ref().map(|d| d.name.clone()), app.message.is_some(), app.editor.is_some(), open(h));
-    format!("{}{:?}{asked:?}{file:?}{compact:?}{windows:?}{}", book(h), d.selection, starbase_cmdsearch::last_state(&h.ctx).open)
+    let copied = app.session.clipboard.as_ref().map(|c| (c.cut, c.range));
+    format!("{}{:?}{copied:?}{asked:?}{file:?}{compact:?}{windows:?}{}", book(h), d.selection, starbase_cmdsearch::last_state(&h.ctx).open)
 }
 
-/// Two filled rows, the second cell picked, one thing undone.
+/// Some filled cells, a bold one picked, one thing undone.
 fn ready() -> Sheet {
     let mut h = sheet();
     let s = &mut h.state_mut().0.session;
     for (cell, v) in [("A1", "1"), ("B2", "two"), ("C3", "3"), ("A5", "x")] {
         s.execute("cell.set", json!({"cell": cell, "input": v})).expect("cell.set");
     }
-    s.execute("edit.undo", json!({})).expect("undo");
     s.execute("selection.set", json!({"range": "B2"})).expect("select");
+    s.execute("home.bold", json!({})).expect("bold");
+    s.execute("cell.set", json!({"cell": "A6", "input": "y"})).expect("cell.set");
+    s.execute("edit.undo", json!({})).expect("undo");
     h.run_steps(2);
     h
 }
@@ -158,6 +165,9 @@ fn every_key_in_the_list_does_something() {
         for row in group.rows {
             let keys = row.keys.join("+");
             let mut h = ready();
+            if row.name.ends_with("with what you typed") {
+                type_text(&mut h, "typed");
+            }
             let before = seen(&h);
             press(&mut h, &keys);
             if seen(&h) == before {

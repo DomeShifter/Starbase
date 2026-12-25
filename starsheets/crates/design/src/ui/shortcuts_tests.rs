@@ -165,7 +165,7 @@ fn what_is_typed_goes_in_the_search_box_and_never_in_the_page() {
     let mut h = open_from_text(&Look::DARK);
     h.state_mut().seen = 0;
     typed(&mut h, "bo");
-    assert_eq!(h.state().out.shown, ["Bold"]);
+    assert_eq!(h.state().out.shown, ["Insert row above", "Bold"]);
     let list = at(&h, "shortcuts:list");
     click(&mut h, list.center());
     typed(&mut h, "l");
