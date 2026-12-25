@@ -5,10 +5,12 @@
 
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
+use crate::kept_by_name;
 use crate::store::Store;
 
 pub const MAX_WORDS: usize = 5000;
@@ -22,7 +24,7 @@ pub const DAMAGED: &str = "Your dictionary file is damaged, so nothing in it was
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) fn path(store: &Store, username: &str) -> std::path::PathBuf {
+pub(crate) fn path(store: &Store, username: &str) -> PathBuf {
     store.meta().join("people").join(format!("{username}.words.json"))
 }
 
@@ -79,7 +81,20 @@ pub fn clean(word: &str) -> Result<String, &'static str> {
     }
 }
 
+/// Asked under the lock: a request that waited while its account was removed must not make the file again.
+fn still_there(store: &Store, username: &str) -> Result<(), Refused> {
+    match kept_by_name::has_account(store, |u| u == username) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err((401, "Please sign in.".into())),
+        Err(e) => {
+            eprintln!("A dictionary wasn't saved: the accounts can't be read ({e}).");
+            Err((503, UNREADABLE.into()))
+        }
+    }
+}
+
 fn save(store: &Store, username: &str, words: &[String], file: Map<String, Value>) -> Result<(), Refused> {
+    still_there(store, username)?;
     write(store, username, words, file).map_err(not_saved)
 }
 
@@ -144,6 +159,44 @@ pub fn remove(store: &Store, username: &str, word: &str) -> Result<Vec<String>, 
     Ok(words)
 }
 
+/// What stands behind the dictionary's name in the name of a damaged one that was kept aside.
+const ASIDE: &str = ".damaged-";
+
+/// The damaged ones kept aside. A folder that can't be looked through is an error, never "none".
+fn aside(store: &Store, username: &str) -> io::Result<Vec<PathBuf>> {
+    let start = format!("{username}.words.json{ASIDE}");
+    let mut all = Vec::new();
+    match fs::read_dir(store.meta().join("people")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+        Ok(dir) => {
+            for f in dir {
+                let f = f?;
+                if f.file_name().to_string_lossy().starts_with(&start) {
+                    all.push(f.path());
+                }
+            }
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+/// What is there of `username`'s dictionary, the damaged ones kept aside included (kept_by_name.rs).
+pub(crate) fn left(store: &Store, username: &str) -> io::Result<Option<String>> {
+    let all = [vec![path(store, username)], aside(store, username)?].concat();
+    let there: Vec<String> = all.iter().filter_map(|p| kept_by_name::at(store, p)).collect();
+    Ok((!there.is_empty()).then(|| there.join(", ")))
+}
+
+/// After the account is removed: the dictionary goes, with the damaged ones kept aside. Under the
+/// lock, so a save under way can't bring it back. One that can't go doesn't keep the others.
+pub(crate) fn forget(store: &Store, username: &str) -> io::Result<()> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let own = kept_by_name::gone(&path(store, username));
+    aside(store, username)?.iter().fold(own, |first, p| first.and(kept_by_name::gone(p)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,7 +219,7 @@ mod tests {
         let saving = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (s2, (done, is_done)) = (s.clone(), std::sync::mpsc::channel());
         let going = std::thread::spawn(move || {
-            let kind = crate::kept_by_name::KINDS.iter().find(|k| k.name == "own words").unwrap();
+            let kind = kept_by_name::KINDS.iter().find(|k| k.name == "own words").unwrap();
             let r = (kind.forget)(&s2, "ann");
             done.send(()).unwrap();
             r

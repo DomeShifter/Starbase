@@ -168,12 +168,12 @@ def run(case):
                 s.sign_in(u, p)
                 settings()
                 time.sleep(4)
-            rec("the new account's dictionary is empty", on_server() == [], on_server())
+            rec("a new account starts with an empty dictionary", on_server() == [], on_server())
             rec("and so is its page", spell("words") == [], spell("words"))
             s.shot(f"{BR}-account")
             add("hersword")
             rec("a word of its own goes up, alone", s.wait_for(lambda: on_server() == ["hersword"], 10), on_server())
-            rec("what waits for the first account stays as it is", waiting() == before, (before, waiting()))
+            rec("what waits for another account stays as it is", waiting() == before, (before, waiting()))
             return
 
         if case == "docsfull":
