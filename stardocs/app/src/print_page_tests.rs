@@ -16,6 +16,9 @@ use crate::shell_tests::{Win, body_text, keys, run, steps, type_text, window, wi
 const COLOUR: &str = "Print the page colour";
 const FIELDS: &str = "Update fields before printing";
 
+/// A toolbar button, to see whether the toolbar is there.
+const BOLD: &str = "Bold (Ctrl+B)";
+
 type Printed = Rc<RefCell<Vec<Vec<u8>>>>;
 
 /// A window with some text and a print hook that keeps what was printed.
@@ -81,7 +84,7 @@ fn no_command_opens_another_file_page() {
         h.state_mut().app.ui.backstage_page = page.into();
         steps(&mut h, 2);
         assert!(!is_open(&h), "{page} set directly");
-        assert_eq!(count(&h, Role::Button, "Bold"), 1, "{page}: the document and its toolbar are there");
+        assert_eq!(count(&h, Role::Button, BOLD), 1, "{page}: the document and its toolbar are there");
     }
     let _ = h.state_mut().app.run("file.recover", json!({}));
     steps(&mut h, 2);
@@ -147,13 +150,13 @@ fn the_settings_and_details_commands_still_answer() {
 fn print_fills_the_window_with_one_way_back() {
     let (mut h, _) = printer("Some text");
     open_print(&mut h);
-    for gone in ["Home", "New", "Open", "Info", "Recover", "Save", "Save As", "Export", "Close", "Options", "Bold"] {
+    for gone in ["Home", "New", "Open", "Info", "Recover", "Save", "Save As", "Export", "Close", "Options", BOLD] {
         assert_eq!(count(&h, Role::Button, gone), 0, "{gone} beside Print");
     }
     assert_eq!(count(&h, Role::Button, "Back"), 1);
     press(&mut h, Role::Button, "Back");
     assert!(!is_open(&h));
-    assert_eq!(count(&h, Role::Button, "Bold"), 1, "the toolbar is back");
+    assert_eq!(count(&h, Role::Button, BOLD), 1, "the toolbar is back");
 
     open_print(&mut h);
     keys(&mut h, Modifiers::NONE, Key::Escape);
@@ -216,7 +219,9 @@ fn the_page_colour_is_printed_only_when_chosen() {
 /// A document whose author field still says "Old", by an author called Ada.
 fn stale_field() -> (Harness<'static, Win>, Printed) {
     let (mut h, got) = printer("By ");
-    run(&mut h, "insert.field", json!({"instr": "AUTHOR", "result": "Old"}));
+    // Inserting a field works it out, so the author changes afterwards.
+    h.state_mut().app.session.doc.core.creator = "Old".into();
+    run(&mut h, "insert.field", json!({"instr": "AUTHOR"}));
     h.state_mut().app.session.doc.core.creator = "Ada".into();
     (h, got)
 }
