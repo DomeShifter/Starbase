@@ -138,8 +138,9 @@ impl Home {
         let url = sharing_url(item);
         let group = self.undo.start(label, 1, undo.is_some());
         let step = undo.map(|b| undo::Step::Share { url: url.clone(), body: b.to_string() });
-        call_any(&self.store, &self.inbox, ctx, Method::Post, url, Some(body.to_string().into_bytes()), move |r| {
-            Reply::Did(group, r.map(|_| step).map_err(|e| e.1))
+        call_any(&self.store, &self.inbox, ctx, Method::Post, url, Some(body.to_string().into_bytes()), move |r| match r {
+            Ok(_) if step.is_none() => Reply::DidForGood(group, "Change it back under Share instead.".into(), None),
+            r => Reply::did(group, r.map(|_| step), "at who has access"),
         });
     }
 

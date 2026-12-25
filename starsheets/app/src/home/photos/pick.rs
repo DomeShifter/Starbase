@@ -163,6 +163,8 @@ pub(in crate::home) enum Out {
     PasteOwn(String, String),
     /// An action was sent, under Photos' own number: Undo waits for its [`Out::Ended`] (card 539).
     Begins(u64),
+    /// The answer to (part of) it was lost, so it may have been carried out: where to look. Comes before its `Ended`.
+    Lost(u64, &'static str),
     /// It is answered (label, steps; no steps: it did nothing).
     Ended(u64, String, Vec<crate::home::undo::Step>),
     /// The Undo button of the note about this action, or Ctrl+Z (None: the last action).
@@ -470,12 +472,13 @@ impl PhotoMode {
                     &format!("{}/remove", c.api()),
                     Some(json!({ "files": ids }).to_string().into_bytes()),
                     Box::new(move |a| {
+                        let gone = lost(&a);
                         let r = match a {
                             Ok((200, _)) => Ok(step),
                             Ok((s, b)) => Err(super::said(&serde_json::from_slice(&b).unwrap_or_default(), s)),
                             Err(e) => Err(e),
                         };
-                        PhotoMode::push(&inbox, &ctx2, Got::Removed(act, label, r));
+                        PhotoMode::push(&inbox, &ctx2, Got::Removed(act, label, r, gone));
                     }),
                 );
                 let n = ids.len();
@@ -499,7 +502,7 @@ impl PhotoMode {
             Method::Post,
             &format!("{}/add", c.api()),
             Some(json!({ "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, Box::new(answer(a, id, name, asked))))),
+            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, id, name, asked))))),
         );
         self.clear_selection();
     }
@@ -549,7 +552,7 @@ impl PhotoMode {
             Method::Post,
             "api/photos/albums",
             Some(json!({ "name": name, "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, Box::new(answer(a, String::new(), String::new(), asked))))),
+            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, String::new(), String::new(), asked))))),
         );
         self.clear_selection();
     }
@@ -1106,6 +1109,11 @@ pub(super) fn share_album_name(n: usize) -> String {
 }
 
 /// The server's answer to an add or a new album, as an `Added` (or the error).
+/// No word from the server itself: the change may have been made.
+pub(super) fn lost(a: &Result<(u16, Vec<u8>), String>) -> bool {
+    a.as_ref().map_or(true, |(s, _)| crate::home::undo::lost(*s))
+}
+
 fn answer(a: Result<(u16, Vec<u8>), String>, id: String, name: String, asked: u64) -> Got {
     match a {
         Ok((200, b)) => {

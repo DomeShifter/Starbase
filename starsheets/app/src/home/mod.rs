@@ -312,6 +312,8 @@ enum Reply {
     DidForGood(u64, String, Option<String>),
     /// One item of a move answered: (group, its name, result); a refusal is kept to say which stayed.
     DidMove(u64, String, Result<Option<undo::Step>, String>),
+    /// The answer for one item of a move was lost: (group, its name, the error).
+    MoveLost(u64, String, String),
     /// A many-file job answer (batch.rs).
     Batch(batch::BatchAsk, Result<Json, String>),
     /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
@@ -809,6 +811,16 @@ fn call_any_if(
             ctx2.request_repaint();
         }),
     );
+}
+
+impl Reply {
+    /// The answer to one request of action `group`. A lost one may have been carried out all the same: `look` says where to see.
+    fn did(group: u64, r: Result<Option<undo::Step>, (u16, String)>, look: &str) -> Reply {
+        match r {
+            Err((s, e)) if undo::lost(s) => Reply::DidForGood(group, format!("It isn't known how that ended: look {look}."), Some(e)),
+            r => Reply::Did(group, r.map_err(|e| e.1)),
+        }
+    }
 }
 
 fn refresh_after(_: Vec<u8>) -> Reply {
@@ -2428,12 +2440,10 @@ impl Home {
                     self.undo.cannot(group, why);
                     self.did(ctx, group, error.map_or(Ok(None), Err), false);
                 }
-                Reply::DidMove(group, name, r) => {
-                    if let Err(e) = &r {
-                        self.undo.stayed(group, &name, e);
-                    }
-                    let many = self.undo.is_many(group);
-                    self.did(ctx, group, r, many);
+                Reply::DidMove(group, name, r) => self.did_move(ctx, group, &name, r),
+                Reply::MoveLost(group, name, e) => {
+                    self.undo.cannot(group, "It isn't known how that ended: look in both folders.".into());
+                    self.did_move(ctx, group, &name, Err(e));
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),

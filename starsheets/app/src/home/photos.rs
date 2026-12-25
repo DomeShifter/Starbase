@@ -407,10 +407,11 @@ pub(super) enum Got {
     Unmerged,
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
-    /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`).
-    AddEnded(u64, Box<Got>),
-    /// "Remove from album" (action number, its words) was answered: what undoes it, or why not.
-    Removed(u64, String, Result<super::undo::Step, String>),
+    /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`) and
+    /// whether the answer was lost.
+    AddEnded(u64, bool, Box<Got>),
+    /// "Remove from album" (action number, its words) was answered: what undoes it, or why not, and whether the answer was lost.
+    Removed(u64, String, Result<super::undo::Step, String>, bool),
     /// The "Add photos" picker's months, newest first (pick.rs), then one month's pictures at a time.
     PickerMonths(Json),
     PickerMonth(String, Json),
@@ -1258,15 +1259,21 @@ impl PhotoMode {
                 Got::Alike(id, v) => self.take_alike(&id, &v),
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
                 Got::Unmerged => self.unmerged(ctx, store),
-                Got::AddEnded(act, inner) => match *inner {
+                Got::AddEnded(act, gone, inner) => match *inner {
                     Got::Added(c, n, asked, ids) => self.added(ctx, store, act, c, n, asked, ids),
                     other => {
+                        if gone {
+                            self.out.push(Out::Lost(act, "in the album"));
+                        }
                         self.out.push(Out::Ended(act, String::new(), Vec::new()));
                         Self::push(&self.library_inbox, ctx, other);
                     }
                 },
                 Got::Added(..) => {}
-                Got::Removed(act, label, r) => {
+                Got::Removed(act, label, r, gone) => {
+                    if gone {
+                        self.out.push(Out::Lost(act, "in the album"));
+                    }
                     let (steps, then) = match r {
                         Ok(step) => (vec![step], Got::Changed),
                         Err(e) => (Vec::new(), Got::Error(e)),
@@ -1284,7 +1291,12 @@ impl PhotoMode {
                     self.lk.error = Some(e);
                 }
                 Got::Moved(ids, into) => self.moved(ctx, store, &ids, into),
-                Got::Rotated(id, left, r) => self.rotated(ctx, id, left, r),
+                Got::Rotated(id, left, r, gone) => {
+                    if gone {
+                        self.out.push(Out::Lost(self.turn, "at the pictures"));
+                    }
+                    self.rotated(ctx, id, left, r)
+                }
                 Got::InfoDetail(id, v) => {
                     if self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
                         self.info_detail = Some((id, v));
@@ -1750,6 +1762,7 @@ impl PhotoMode {
                 &format!("api/photos/rotate/{}", enc(&id)),
                 Some(super::undo::rotate_body(left)),
                 Box::new(move |a| {
+                    let gone = pick::lost(&a);
                     let r = match a {
                         Ok((200, b)) => Ok(serde_json::from_slice::<Json>(&b).ok().and_then(|v| v["thumb_v"].as_str().map(str::to_string))),
                         Ok((s, b)) => {
@@ -1758,7 +1771,7 @@ impl PhotoMode {
                         }
                         Err(e) => Err(e),
                     };
-                    Self::push(&inbox, &ctx2, Got::Rotated(id2, left, r));
+                    Self::push(&inbox, &ctx2, Got::Rotated(id2, left, r, gone));
                 }),
             );
         }

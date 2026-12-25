@@ -616,3 +616,60 @@ fn kittest_card539_undo_of_a_move_to_another_disk_uses_the_name_of_the_first_ans
     keys(&mut d, &[UNDO]);
     assert_eq!(*sent.borrow(), ["ada/Trips/Big", "ada/Box/Big (2)"]);
 }
+
+/// A small move, a new name or a change of who has access whose answer is lost: Ctrl+Z is not for the older delete.
+#[test]
+fn kittest_card539_ctrl_z_after_a_small_change_whose_answer_is_lost_says_so() {
+    for what in ["move", "rename", "share"] {
+        let (w, s) = world();
+        let mut d = Driver::at_folder(&s, "ada/Trips");
+        one_deleted_before(&w, &mut d);
+        let sent = Rc::new(Cell::new(0));
+        for url in ["api/files/*", "api/share*"] {
+            let n = sent.clone();
+            s.on_fn(Method::Post, url, move |_| {
+                n.set(n.get() + 1);
+                Reply::Fail("connection lost".into())
+            });
+        }
+        let ctx = d.h.ctx.clone();
+        let f1 = Item::File("f1".into());
+        match what {
+            "move" => d.home_mut().send_unchecked(&ctx, vec![f1], "ada/Box", true),
+            "rename" => d.home_mut().commit_rename(&ctx, &f1, "new.txt", false),
+            _ => d.home_mut().post_sharing(&ctx, &f1, &json!({"on": true}), "Shared".into(), Some(json!({"on": false}))),
+        }
+        d.frames(4);
+        assert_eq!(sent.get(), 1, "{what} was asked for");
+        keys(&mut d, &[UNDO]);
+        assert_eq!(w.asked(), ["bin f0"], "{what}");
+        assert!(
+            d.home().note_text().is_some_and(|n| n.starts_with("That can't be undone from here. It isn't known how that ended")),
+            "{what}: {:?}",
+            d.home().note_text()
+        );
+        keys(&mut d, &[UNDO]);
+        assert_eq!(w.asked(), ["bin f0", "back f0"], "the next one is for f0 ({what})");
+    }
+}
+
+/// Two deleted, the answer for one is lost: Undo brings the other back and says that isn't all.
+#[test]
+fn kittest_card539_undo_of_a_delete_half_lost_says_it_is_not_all_of_it() {
+    let (w, s) = world();
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    let x = w.clone();
+    s.on_fn(Method::Delete, "api/files/*", move |r| {
+        let id = r.path().rsplit('/').next().unwrap().to_string();
+        if id == "f1" {
+            return Reply::Fail("connection lost".into());
+        }
+        x.asked.borrow_mut().push(format!("bin {id}"));
+        Reply::Json(200, json!({"bin": format!("{id}.txt"), "ok": true, "original": format!("ada/Trips/{id}.txt"), "space": "ada"}))
+    });
+    choose(&mut d, 1..3);
+    keys(&mut d, &[DEL]);
+    keys(&mut d, &[UNDO]);
+    assert_eq!(w.asked(), ["bin f2", "back f2"]);
+    assert!(d.home().note_text().is_some_and(|n| n.contains("but not all of it. It isn't known")), "{:?}", d.home().note_text());
+}

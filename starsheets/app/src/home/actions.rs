@@ -169,7 +169,7 @@ impl Home {
         if let Item::File(id) = item
             && row(ui, "content_copy", "Make a copy", "", single)
         {
-            self.undo.for_good("That can't be undone from here. Delete the copy instead.");
+            self.undo.for_good("Delete the copy instead.");
             call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/files/{id}/copy"), None, refresh_after);
             ui.close();
         }
@@ -319,20 +319,16 @@ impl Home {
             };
             let mine = mine.clone();
             call_any(&self.store, &self.inbox, ctx, Method::Delete, url, None, move |r| {
-                let lost = matches!(&r, Err((s, _)) if *s == 0);
-                let r = r
-                    .map(|b| {
-                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
-                        let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
-                        let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
-                        Some(undo::Step::Binned { bin: bin.to_string(), original })
-                    })
-                    .map_err(|e| e.1);
+                let r = r.map(|b| {
+                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                    // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
+                    let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
+                    let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
+                    Some(undo::Step::Binned { bin: bin.to_string(), original })
+                });
                 match r {
-                    Ok(None) => Reply::DidForGood(group, format!("That can't be undone from here. {}", batch::ONLY_THEY), None),
-                    Err(e) if lost => Reply::DidForGood(group, "That can't be undone from here. Look in the Bin to see what went.".into(), Some(e)),
-                    r => Reply::Did(group, r),
+                    Ok(None) => Reply::DidForGood(group, batch::ONLY_THEY.into(), None),
+                    r => Reply::did(group, r, "in the Bin"),
                 }
             });
         }
@@ -406,7 +402,7 @@ impl Home {
             self.photo_paste_from = None;
             return self.send_to(ctx, items, folder, true);
         }
-        self.undo.for_good("That can't be undone from here. Delete the copy instead.");
+        self.undo.for_good("Delete the copy instead.");
         for item in items {
             call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |_| Reply::PhotosPasted);
         }
@@ -466,7 +462,7 @@ impl Home {
         if cut {
             return self.move_items(ctx, items, folder);
         }
-        self.undo.for_good("That can't be undone from here. Delete the copy instead.");
+        self.undo.for_good("Delete the copy instead.");
         for item in items {
             call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, refresh_after);
         }
@@ -536,7 +532,10 @@ impl Home {
                 if v["moving"] == true {
                     return Reply::Moving(start, v);
                 }
-                Reply::DidMove(group, name.clone(), r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
+                match r {
+                    Err((s, e)) if undo::lost(s) => Reply::MoveLost(group, name.clone(), e),
+                    r => Reply::DidMove(group, name.clone(), r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1)),
+                }
             });
         }
     }
@@ -695,6 +694,7 @@ impl Home {
         for o in std::mem::take(&mut self.photos.out) {
             match o {
                 photos::Out::Begins(token) => self.undo.begins(token),
+                photos::Out::Lost(token, look) => self.undo.lost_answer(token, look),
                 photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
                 o => self.photos.out.push(o),
             }
@@ -725,7 +725,7 @@ impl Home {
                             Method::Post,
                             format!("api/files/{id}/star"),
                             Some(format!("{{\"on\":{on}}}").into_bytes()),
-                            move |r| Reply::Did(group, r.map(|_| step).map_err(|e| e.1)),
+                            move |r| Reply::did(group, r.map(|_| step), "at the stars"),
                         );
                     }
                     let n = ids.len();
@@ -736,6 +736,7 @@ impl Home {
                     self.photos.say_undo(ctx, text, act);
                 }
                 photos::Out::Begins(token) => self.undo.begins(token),
+                photos::Out::Lost(token, look) => self.undo.lost_answer(token, look),
                 photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
                 photos::Out::Undo(None) => self.undo(ctx),
                 // The note's own action, whatever was done since (0: that one is gone, so there is nothing to undo).

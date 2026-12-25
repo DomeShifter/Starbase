@@ -162,7 +162,7 @@ impl Home {
                 if let Some(k) = self.big.jobs.iter().position(|j| j.id == id && j.running()) {
                     let s = self.big.jobs.remove(k).start;
                     if let Some(g) = s.group {
-                        self.undo.cannot(g, "That can't be undone from here. Look in both folders to see where it is.".into());
+                        self.undo.cannot(g, "Look in both folders to see where it is.".into());
                         self.undo.answered(g, None, now);
                     }
                     self.error = Some(format!("The server no longer knows how moving {} ended. Look in both folders to see where it is.", s.name));
@@ -336,7 +336,7 @@ impl Home {
                         Reply::Did(group, Ok(Some(start.step())))
                     }
                 },
-                Err(e) => Reply::Did(group, Err(e.1)),
+                Err(e) => Reply::did(group, Err(e), "in both folders"),
             });
         } else if !out.closed && msg.is_some() {
             self.big.message = msg.map(|m| (m, start));

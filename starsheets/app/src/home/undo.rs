@@ -120,6 +120,14 @@ impl Step {
     }
 }
 
+/// What Ctrl+Z says of an action it has no way back for, before the reason.
+const NO_WAY: &str = "That can't be undone from here.";
+
+/// No connection, or no word from the server itself: that isn't a refusal, the change may have been made.
+pub(super) fn lost(status: u16) -> bool {
+    matches!(status, 0 | 500 | 502 | 504)
+}
+
 /// The body of a rotate request.
 pub(super) fn rotate_body(left: bool) -> Vec<u8> {
     format!("{{\"dir\":\"{}\"}}", if left { "left" } else { "right" }).into_bytes()
@@ -237,8 +245,8 @@ impl Undo {
         self.waiting.get(&group).is_some_and(|w| w.total > 1)
     }
 
-    /// Part of action `group` can't be undone from here, or its answer was lost: if nothing else of it
-    /// can be undone either, Ctrl+Z says `why` instead of undoing an older action.
+    /// Part of action `group` can't be undone from here, or its answer was lost: Ctrl+Z says `why`,
+    /// after undoing the rest if there is any, and is not for an older action.
     pub(super) fn cannot(&mut self, group: u64, why: String) {
         if let Some(w) = self.waiting.get_mut(&group) {
             w.cannot = Some(why);
@@ -248,7 +256,7 @@ impl Undo {
     /// The person did something Undo has no way back for (a copy, a Restore).
     pub(super) fn for_good(&mut self, why: &str) {
         self.next += 1;
-        self.keep(Action { steps: Vec::new(), label: why.into(), serial: self.next });
+        self.keep(Action { steps: Vec::new(), label: format!("{NO_WAY} {why}"), serial: self.next });
     }
 
     /// One request of action `group` answered (`step`: what it did, None if it failed or did nothing).
@@ -292,13 +300,14 @@ impl Undo {
         if w.steps.is_empty() {
             self.all_stayed = summary;
             match w.cannot {
-                Some(why) => self.keep(Action { steps: Vec::new(), label: why, serial: group }),
+                Some(why) => self.keep(Action { steps: Vec::new(), label: format!("{NO_WAY} {why}"), serial: group }),
                 None => self.nothing_there(group, now),
             }
             return;
         }
         let serial = group;
-        self.keep(Action { steps: w.steps, label: w.label.clone(), serial });
+        let label = w.cannot.map_or_else(|| w.label.clone(), |why| format!("{}, but not all of it. {why}", w.label));
+        self.keep(Action { steps: w.steps, label, serial });
         // A move that ran as a job has its own bar with Undo: no second message.
         if w.note && (w.jobs == 0 || summary.is_some()) {
             self.note = Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true) });
@@ -368,6 +377,13 @@ impl Undo {
     /// The action Photos calls `token`.
     pub(super) fn of(&self, token: u64) -> Option<u64> {
         self.begun.get(&token).copied()
+    }
+
+    /// The answer to (part of) Photos' action `token` was lost: `look` says where to see what happened.
+    pub(super) fn lost_answer(&mut self, token: u64, look: &str) {
+        if let Some(g) = self.of(token) {
+            self.cannot(g, format!("It isn't known how that ended: look {look}."));
+        }
     }
 
     /// Photos' action `token` is answered: its steps (none: it did nothing).
@@ -704,16 +720,16 @@ mod tests {
         u.answered(g, None, 1.0);
         u.answered(g, None, 1.0);
         u.for_good("Copied.");
-        for label in ["Copied.", "No way back."] {
-            assert!(matches!(u.ask(2.0, None, false), Ask::Take(a) if a.steps.is_empty() && a.label == label));
+        for why in ["Copied.", "No way back."] {
+            assert!(matches!(u.ask(2.0, None, false), Ask::Take(a) if a.steps.is_empty() && a.label == format!("{NO_WAY} {why}")));
         }
         assert!(matches!(u.ask(3.0, None, false), Ask::Take(a) if a.label == "New folder"));
-        // One part that can be undone: then that part is.
+        // One part that can be undone: then that part is, and the rest is said.
         let g = u.start("Delete".into(), 2, true);
         u.cannot(g, "No way back.".into());
         u.answered(g, None, 4.0);
         u.answered(g, Some(Step::Made { path: "me/M".into() }), 4.0);
-        assert!(matches!(u.ask(5.0, None, false), Ask::Take(a) if a.steps.len() == 1 && a.label == "Delete"));
+        assert!(matches!(u.ask(5.0, None, false), Ask::Take(a) if a.steps.len() == 1 && a.label == "Delete, but not all of it. No way back."));
     }
 
     #[test]

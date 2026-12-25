@@ -221,7 +221,7 @@ impl Home {
             return;
         }
         self.bin.restoring.push(row.clone());
-        self.undo.for_good("That can't be undone from here. Delete it again instead.");
+        self.undo.for_good("Delete it again instead.");
         let url = format!("api/bin/restore?name={}&expect={}{}", enc(&row.name), enc(&row.original), self.bin_amp());
         self.change_bin(ctx, Method::Post, url);
     }

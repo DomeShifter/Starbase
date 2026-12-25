@@ -71,7 +71,7 @@ pub(super) struct Job {
     /// An undo: how many items it can't put back, as they went to someone else's Bin.
     pub elsewhere: usize,
     /// The items it is done with (an undo: their names in the Bin, or ids).
-    handled: std::collections::HashSet<String>,
+    pub handled: std::collections::HashSet<String>,
 }
 
 /// Home's state for the many-file job (card 348 H3b).
@@ -228,7 +228,7 @@ impl Home {
     fn batch_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Vec<u8>>, ask: BatchAsk) {
         call_any(&self.store, &self.inbox, ctx, method, url, body, move |r| {
             // No connection, or no word from the server itself: that isn't a refusal.
-            let lost = matches!(&r, Err((s, _)) if *s == 0 || matches!(*s, 500 | 502 | 504));
+            let lost = matches!(&r, Err((s, _)) if undo::lost(*s));
             let ask = if lost && matches!(ask, BatchAsk::Started) { BatchAsk::Lost } else { ask };
             Reply::Batch(ask, r.map(|b| serde_json::from_slice(&b).unwrap_or_default()).map_err(|e| e.1))
         });
@@ -327,8 +327,7 @@ impl Home {
                 if let Some(j) = self.batch.job.take() {
                     if let Some(g) = j.group {
                         if lost {
-                            self.undo
-                                .cannot(g, format!("That can't be undone from here. The connection was lost: look {} to see what went.", j.look()));
+                            self.undo.cannot(g, format!("The connection was lost: look {} to see what went.", j.look()));
                         }
                         self.undo.answered(g, None, now);
                     }
@@ -357,7 +356,7 @@ impl Home {
                 // How it ended can't be known any more: say so, and let go of it (a waiting Undo too).
                 if let Some(j) = self.batch.job.take_if(|j| j.id == id) {
                     if let Some(g) = j.group {
-                        self.undo.cannot(g, format!("That can't be undone from here. Look {} to see what went.", j.look()));
+                        self.undo.cannot(g, format!("Look {} to see what went.", j.look()));
                         self.undo.answered(g, None, now);
                     }
                     if j.undo_of.is_some() {
@@ -418,7 +417,7 @@ impl Home {
                 let step = job.step();
                 if step.is_none() && job.moved > 0 {
                     let why = if job.op == "move" { format!("Look in {}.", job.place) } else { ONLY_THEY.to_string() };
-                    self.undo.cannot(g, format!("That can't be undone from here. {why}"));
+                    self.undo.cannot(g, why);
                 }
                 self.undo.job_ended(g, job.bar().title, step, now);
             }

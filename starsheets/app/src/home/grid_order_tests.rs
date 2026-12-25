@@ -964,3 +964,36 @@ fn kittest_card539_photos_note_does_not_cover_the_job_bar() {
     // Compared by height: whether they meet sideways depends on how wide the window is.
     assert!(note.bottom() <= bar.top(), "the note {note:?} lies over the bar {bar:?}");
 }
+
+/// A turn, adding to an album or taking out of one whose answer is lost: Ctrl+Z says so, and is not for the star before it.
+#[test]
+fn kittest_card539_photos_ctrl_z_after_a_change_whose_answer_is_lost_says_so() {
+    for what in ["turn", "add", "remove"] {
+        let mut t = grid(Tab::Favourites);
+        t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
+        t.d.server.on_fn(Method::Post, "api/photos/*", |_| Reply::Fail("connection lost".into()));
+        t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()]));
+        t.d.frames(4);
+        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+        let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() };
+        let photos = &mut t.d.home_mut().photos;
+        match what {
+            "turn" => photos.rotate(&ctx, &store, vec!["p2".into()], true),
+            "add" => photos.add_to(&ctx, &store, &album, vec!["p2".into()]),
+            _ => {
+                photos.alb.tab = Tab::Albums;
+                photos.alb.open = Some(album);
+                photos.act(&ctx, &store, super::photos::Act::Remove, vec!["p2".into()], None);
+                photos.alb.open = None;
+                photos.alb.tab = Tab::Favourites;
+            }
+        }
+        t.d.frames(4);
+        let before = t.d.server.writes().len();
+        t.press(&[CTRL_Z], true);
+        let sent: Vec<String> = t.d.server.writes().split_off(before).iter().map(|r| r.path().to_string()).collect();
+        assert!(sent.is_empty(), "{what}: sent {sent:?}");
+        let note = t.d.home().note_text().map(str::to_string);
+        assert!(note.as_ref().is_some_and(|n| n.starts_with("That can't be undone from here. It isn't known how that ended")), "{what}: {note:?}");
+    }
+}

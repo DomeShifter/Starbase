@@ -280,6 +280,15 @@ impl Home {
         true
     }
 
+    /// One item of a move answered: what `did` does, and a refused one is kept to say which stayed.
+    pub(super) fn did_move(&mut self, ctx: &egui::Context, group: u64, name: &str, r: Result<Option<undo::Step>, String>) {
+        if let Err(e) = &r {
+            self.undo.stayed(group, name, e);
+        }
+        let many = self.undo.is_many(group);
+        self.did(ctx, group, r, many);
+    }
+
     /// One item of a move answered (see `Reply::DidMove`); a refusal in a bigger move is summed up
     /// once all have answered ("Moved 2 of 3. Stayed where they were: …").
     pub(super) fn did(&mut self, ctx: &egui::Context, group: u64, r: Result<Option<undo::Step>, String>, quiet: bool) {
