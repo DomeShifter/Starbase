@@ -77,7 +77,7 @@ pub fn custom_row(app: &mut WordApp, ui: &mut egui::Ui, inset: f32) {
         Some(LineSpacing::Multiple(_)) => limits,
         None => "The paragraphs differ".to_string(),
     };
-    let refused = format!("Type a number from {} to {}", step_text(LIMITS.0), step_text(LIMITS.1));
+    let refused = format!("Type {} to {}", step_text(LIMITS.0), step_text(LIMITS.1));
     let b = StepBox {
         name: "Custom line spacing",
         steps: ["Decrease line spacing", "Increase line spacing"],
@@ -96,11 +96,11 @@ pub fn custom_row(app: &mut WordApp, ui: &mut egui::Ui, inset: f32) {
             ui.add_space(inset);
             ui.add_enabled_ui(enabled, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.add_sized(
-                        egui::vec2(64.0, 28.0),
-                        egui::Label::new(egui::RichText::new("Custom").size(starbase_design::current::text::BODY).color(look.text))
-                            .halign(egui::Align::Min),
-                    );
+                    // In line with the names of the choices above it.
+                    ui.allocate_ui_with_layout(egui::vec2(64.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(64.0);
+                        ui.label(egui::RichText::new("Custom").size(starbase_design::current::text::BODY).color(look.text));
+                    });
                     ui.vertical(|ui| step_box(ui, look, id, &b)).inner
                 })
                 .inner

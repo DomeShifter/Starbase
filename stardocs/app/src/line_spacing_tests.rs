@@ -158,7 +158,7 @@ fn a_wrong_text_changes_nothing_and_the_field_says_the_limits() {
     open(&mut h, Place::Toolbar);
     for text in ["wide", "0.4", "11", ""] {
         enter(&mut h, text);
-        assert!(h.query(By::new().label("Type a number from 0.5 to 10")).is_some(), "{text:?}");
+        assert!(h.query(By::new().label("Type 0.5 to 10")).is_some(), "{text:?}");
     }
     assert_eq!((spacings(&h), h.state().app.session.undo_depth()), (vec![LineSpacing::Multiple(1.0); 2], rev));
     // The next opening starts clean.
