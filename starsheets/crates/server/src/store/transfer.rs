@@ -581,7 +581,7 @@ fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
 }
 
 pub(super) fn inside(p: &str, top: &str) -> bool {
-    !top.is_empty() && (p == top || p.starts_with(&format!("{top}/")))
+    !top.is_empty() && p.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 impl Store {
@@ -686,6 +686,7 @@ impl Store {
                 } else {
                     fs::symlink_metadata(&dst).is_ok_and(|m| m.is_file() && m.len() == 0 && Some(m.ino()) == rec["claim"].as_u64())
                 };
+                let mut left = None;
                 if !ours {
                     let no_name = |_| io::Error::other("no free name");
                     let name = if rec["dir"].as_bool() == Some(true) {
@@ -695,12 +696,20 @@ impl Store {
                         let n = self.reserve_name(&folder, &stem, &ext, None).map_err(no_name)?;
                         rec["claim"] = json!(fs::symlink_metadata(self.full(&join(&folder, &n)))?.ino());
                         rec["claimed"] = json!(join(&folder, &n));
+                        // Card 535: a new place, claimed just now: none of an earlier file's ids.
+                        let mut index = self.load_index();
+                        left = self.forget_left(&mut index, &join(&folder, &n))?.map(|before| (before, index));
                         n
                     };
                     rec["target"] = json!(join(&folder, &name));
                 }
                 rec["state"] = json!("finishing");
-                self.save_transfer(id, &rec)?;
+                if let Err(e) = self.save_transfer(id, &rec) {
+                    if let Some((before, mut index)) = left {
+                        self.give_back(before, &mut index, s(&rec, "target"))?;
+                    }
+                    return Err(e);
+                }
                 Ok(Step::More)
             }
             "finishing" => {

@@ -437,7 +437,7 @@ impl Store {
     }
 
     /// A name reserved for a move that did not happen (an empty file) is freed again.
-    fn free_reserved(&self, target: &str) {
+    pub(super) fn free_reserved(&self, target: &str) {
         let f = self.full(target);
         if f.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
             let _ = fs::remove_file(f);

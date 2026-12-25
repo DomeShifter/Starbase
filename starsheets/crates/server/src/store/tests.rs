@@ -2196,3 +2196,70 @@ fn a_failed_look_after_an_error_gives_the_ids_back() {
     assert!(log_of(&store).contains("are given back"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Card 535: a file could not be put at its place after all: the ids left there are there again, and the
+/// name is free.
+#[test]
+fn a_file_that_could_not_be_put_there_gives_the_ids_back() {
+    for how in ["upload", "copy", "move", "rename"] {
+        let (dir, store, files, _) = walkfail_store();
+        let from = if how == "rename" { "Work/z.xlsx" } else { "Other/a.xlsx" };
+        fs::write(dir.join(from), b"own").unwrap();
+        let own = id_at(&store.synced_index().unwrap(), from).unwrap();
+        fs::remove_file(dir.join("Work/a.xlsx")).unwrap();
+        let (work, away, source) = (dir.join("Work"), dir.with_extension("work"), dir.join(from));
+        let upload = how == "upload";
+        // The folder goes away, or the file itself.
+        next_meanwhile(move || if upload { fs::rename(&work, &away).unwrap() } else { fs::remove_file(&source).unwrap() });
+        let url = match how {
+            "upload" => "files?folder=Work&name=a.xlsx".to_string(),
+            "rename" => format!("files/{own}/rename?name=a.xlsx"),
+            _ => format!("files/{own}/{how}?folder=Work"),
+        };
+        let (code, v) = call(&store, "POST", &url);
+        assert!(MEANWHILE.with(|m| m.borrow().is_none()), "control: {how}: {code} {v}");
+        assert!(code >= 400, "{how}: refused: {code} {v}");
+        let earlier = id_at(&files, "Work/a.xlsx");
+        assert!(earlier.is_some() && id_at(&store.load_index(), "Work/a.xlsx") == earlier, "{how}: {:?}", store.load_index());
+        assert!(!dir.join("Work/a.xlsx").exists(), "{how}: no empty file stays behind");
+        let log = log_of(&store);
+        assert!(log.contains("given up") && log.contains("are given back"), "{how}: {log}");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(dir.with_extension("work"));
+    }
+}
+
+/// Card 535: the disk moved or copied the file but says it failed: the ids left there stay away from it.
+#[test]
+fn a_file_put_there_though_the_disk_said_no_has_no_earlier_id() {
+    for how in ["copy", "move", "rename"] {
+        let (dir, store, files, _) = walkfail_store();
+        let from = if how == "rename" { "Work/z.xlsx" } else { "Other/a.xlsx" };
+        fs::write(dir.join(from), b"own").unwrap();
+        let own = id_at(&store.synced_index().unwrap(), from).unwrap();
+        fs::remove_file(dir.join("Work/a.xlsx")).unwrap();
+        let (source, there) = (dir.join(from), dir.join("Work/a.xlsx"));
+        next_meanwhile(move || {
+            fs::copy(&source, there).unwrap();
+            fs::remove_file(&source).unwrap();
+        });
+        let url = if how == "rename" { format!("files/{own}/rename?name=a.xlsx") } else { format!("files/{own}/{how}?folder=Work") };
+        let (code, v) = call(&store, "POST", &url);
+        assert!(code >= 400, "{how}: control: {code} {v}");
+        assert_eq!(fs::read(dir.join("Work/a.xlsx")).unwrap(), b"own", "control: {how}");
+        let earlier = id_at(&files, "Work/a.xlsx").unwrap();
+        assert!(!store.load_index().contains_key(&earlier), "{how}: {:?}", store.load_index());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Card 535: the copy a live room keeps claims its name and fills it itself.
+#[test]
+fn ids_left_at_a_claimed_name_go() {
+    let (dir, store, files, folders) = walkfail_store();
+    store.forget_at_claim("Work/a.xlsx").unwrap();
+    let mut want = files.clone();
+    want.retain(|_, p| p != "Work/a.xlsx");
+    assert_eq!((store.load_index(), store.load_folders()), (want, folders));
+    let _ = fs::remove_dir_all(&dir);
+}

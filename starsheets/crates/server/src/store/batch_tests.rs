@@ -803,3 +803,33 @@ fn undo_after_the_slim_puts_back_everything_or_is_not_offered() {
     assert_eq!(one_place_each(&store, &ids), (0, 1500));
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 535: many moved at once to where files were removed outside Starbase: those that land keep their own
+/// id only; at the place of one that could not be moved the earlier id is as it was.
+#[test]
+fn many_moved_take_no_id_and_give_back_where_nothing_came() {
+    let (dir, store, ids) = library(3);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    for n in 0..3 {
+        fs::write(store.full(&format!("ann/Box/p{n}.jpg")), b"earlier").unwrap();
+    }
+    let index = store.synced_index().unwrap();
+    let earlier: Vec<String> = (0..3).map(|n| index.iter().find(|(_, p)| **p == format!("ann/Box/p{n}.jpg")).unwrap().0.clone()).collect();
+    for n in 0..3 {
+        fs::remove_file(store.full(&format!("ann/Box/p{n}.jpg"))).unwrap();
+    }
+    let gone = store.full("ann/Pics/000/p1.jpg");
+    super::super::tests::next_meanwhile(move || fs::remove_file(gone).unwrap());
+    let id = move_job(&store, &ids, "ann/Box");
+    run(&store, &id);
+    let rec = job(&store, &id);
+    assert_eq!(rec["failed"].as_object().unwrap().keys().collect::<Vec<_>>(), [&ids[1]], "control: {rec}");
+    let index = store.load_index();
+    for n in [0, 2] {
+        assert_eq!(index.get(&ids[n]), Some(&format!("ann/Box/p{n}.jpg")));
+        assert!(!index.contains_key(&earlier[n]), "p{n}: the earlier file's id");
+    }
+    assert_eq!(index.get(&earlier[1]).map(String::as_str), Some("ann/Box/p1.jpg"), "nothing came there");
+    assert!(!store.full("ann/Box/p1.jpg").exists());
+    let _ = fs::remove_dir_all(dir);
+}
