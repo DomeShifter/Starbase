@@ -339,3 +339,17 @@ fn panel_question_a_late_older_list_is_ignored() {
     d.frames(4);
     d.expect_text("Bob (can change), Cleo (can change)");
 }
+
+/// A folder's question goes to the folder it was asked about, by id: somebody may have given its
+/// name to another folder since.
+#[test]
+fn panel_question_stop_sharing_of_a_folder_sends_its_id() {
+    let (s, mut d) = world();
+    let trips = Item::Folder(d.home().dir("ada/Trips"));
+    open(&mut d, trips);
+    press(&mut d, "sharing:stop:ada/Trips");
+    press(&mut d, STOP);
+    let sent = sent(&s);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "api/folders/sharing?path=ada%2FTrips&id=62d0cbcfad5e9b4f");
+}
