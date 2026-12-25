@@ -144,20 +144,21 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         note(ui, "Reading your words\u{2026}");
         return acts;
     }
+    let failure = |ui: &mut Ui, acts: &mut Vec<SpellingAct>| {
+        if let Some(e) = view.error {
+            ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.dim)));
+        }
+        if view.can_retry {
+            let r = ui.add(secondary_button(look, "Try again"));
+            target("spell:retry", &r);
+            if r.clicked() {
+                acts.push(SpellingAct::TryAgain);
+            }
+        }
+    };
     if view.kept == WordsKept::Unread {
         note(ui, "Your words could not be read, so they can't be shown or changed now. Nothing in your dictionary was changed.");
-    }
-    if let Some(e) = view.error {
-        ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.dim)));
-    }
-    if view.can_retry {
-        let r = ui.add(secondary_button(look, "Try again"));
-        target("spell:retry", &r);
-        if r.clicked() {
-            acts.push(SpellingAct::TryAgain);
-        }
-    }
-    if view.kept == WordsKept::Unread {
+        failure(ui, &mut acts);
         return acts;
     }
     ui.horizontal(|ui| {
@@ -213,6 +214,8 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
             });
         }
     });
+    // Below the words: it comes and goes by itself, and must not move what somebody is about to click.
+    failure(ui, &mut acts);
     gap(ui);
     label(ui, "Import words", "Paste words, one per line (or separated by commas), and press Import.");
     let r = ui.add(egui::TextEdit::multiline(&mut form.import).desired_rows(3).desired_width(f32::INFINITY).hint_text("kanban\nstarbase"));
