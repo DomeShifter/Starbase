@@ -285,6 +285,7 @@ pub fn keep_bin(old: &[u8], new: &[u8], by: &Saver) -> Result<Option<Vec<u8>>, R
             continue;
         }
         let from = was.find(&card, false).cloned();
+        let from_column = kanbancolumns::of_card(&old, uid(&card));
         let Some(obj) = card.as_object_mut() else { continue };
         let mut want: Map<String, Value> = Map::new();
         want.insert("binned".into(), json!(now));
@@ -293,7 +294,7 @@ pub fn keep_bin(old: &[u8], new: &[u8], by: &Saver) -> Result<Option<Vec<u8>>, R
         if let Some(f) = from.or_else(|| obj.get("from").and_then(Value::as_str).map(str::to_string)) {
             want.insert("from".into(), json!(f));
         }
-        if let Some(id) = kanbancolumns::of_card(&old, uid(&card)) {
+        if let Some(id) = from_column {
             want.insert(FROM_COLUMN.into(), json!(id));
         }
         for k in BIN_FIELDS {
