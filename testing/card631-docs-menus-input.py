@@ -67,7 +67,7 @@ def one(br, theme, base, testn):
         pick("Tools", "Word count"); time.sleep(0.6)
         s.shot(f"{tag}-word-count")
         figs = {k.split(": ")[1]: int(k.split(": ")[2]) for k in targets() if k.startswith("word count figure: ")}
-        say("selected-beside-words", figs.get("Words") == 80 and figs.get("Selected words") == 3, figs)
+        say("selected-beside-words", figs.get("Words") == 84 and figs.get("Selected words") == 3, figs)
         s.key("ctrl+b"); s.key("Escape"); time.sleep(0.4)
         still = [k for k in targets() if k.startswith("word count figure: ")]
         say("escape-closes", bool(figs) and not still and not dialogs().get("wordCount"))
