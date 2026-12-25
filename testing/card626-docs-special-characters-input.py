@@ -146,9 +146,9 @@ def checks(s):
     s.hook("caret.docStart"); time.sleep(0.4)
     c1 = s.snapshot("caret")
     open_menu(s)
-    # The left half of its first letter in both browsers: in Chromium a real click arrives about 4 px right of
-    # where it is aimed (the window's border), in Firefox about half a px left; measured with and without the panel.
-    s.click_xy(c1["x"] - 1, c1["y"] + c1["h"] / 2, name="the first line")
+    # The browser's own mouse, 2 px into the first letter: xdotool's click arrives 3 px too far right in Chromium
+    # (the window's border), and 1 px left of the line is the margin, where a click selects the line.
+    s.pg.mouse.click(c1["x"] + 2, c1["y"] + c1["h"] / 2); time.sleep(0.8)
     pick(s, "–")
     check("after a click in the text it goes in there", text(s).splitlines()[0].lower() == "–first", text(s))
 
