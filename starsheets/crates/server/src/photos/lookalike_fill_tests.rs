@@ -75,9 +75,9 @@ pub(super) fn share(app: &Shared, folder: &str, with: &str, on: bool) {
 }
 
 /// Ben's a.jpg in `ben_dir` (the bigger picture, never ada's to change), ada's b.jpg (her best
-/// copy: kept) and c.jpg (binned by default) in ada/M. Ben's folder is shared with nobody: ada
-/// owns the server, so it is in her library and Ben's copy is in her group (card 345 S4, James
-/// 19 Dec: shared with her by name, it would only be in her Shared with me).
+/// copy: kept) and c.jpg (binned by default) in ada/M. `ben_dir` is a
+/// server folder in his space that ada has too, so his copy is in her group (card 548: his own
+/// folders are not in her library).
 /// Returns Ben's picture's path.
 pub(super) async fn with_ben(what: &str, ben_dir: &str) -> (Shared, String) {
     let ben = format!("{ben_dir}/a.jpg");
@@ -208,7 +208,7 @@ async fn p5_a_typed_date_is_never_replaced_and_half_a_place_is_filled() {
 /// byte-identical afterwards, and his rating is not copied.
 #[tokio::test]
 async fn p5_bens_copy_gives_its_date_and_bens_files_are_byte_identical() {
-    let (app, ben) = with_ben("lk-fill-ben", "ben/T").await;
+    let (app, ben) = with_ben("lk-fill-ben", "ben/starbase-mounts/T").await;
     set_side(&app, &ben, &[(EXIF, "exif", "DateTimeOriginal", OLD), (XMP, "xmp", "Rating", "5")]);
     meta(&app, &ben, Some(OLD), None, None);
     let before = (std::fs::read(app.store.full(&ben)).unwrap(), side_of(&app, &ben));
@@ -227,7 +227,7 @@ async fn p5_bens_copy_gives_its_date_and_bens_files_are_byte_identical() {
 /// file; the page answer says it no more often than before the Keep).
 #[tokio::test]
 async fn p5_bens_folder_is_stored_and_shown_nowhere() {
-    let (app, ben) = with_ben("lk-fill-m3", &format!("ben/{SECRET}")).await;
+    let (app, ben) = with_ben("lk-fill-m3", &format!("ben/starbase-mounts/{SECRET}")).await;
     give(&app, &ben, OLD);
     let (g, p) = fresh(&app, "ada", "b.jpg").await;
     let page_before = g.to_string().matches(SECRET).count();
@@ -426,7 +426,7 @@ async fn p5_the_kept_photo_moves_month_and_undo_moves_it_back() {
 #[tokio::test]
 async fn p5_ben_as_the_caller_sees_his_own_answer_and_never_writes_adas_file() {
     let (a, e) = ("ben/T/a.jpg", "ben/T/e.jpg");
-    let adas = format!("ada/{SECRET}/b.jpg");
+    let adas = format!("ada/starbase-mounts/{SECRET}/b.jpg");
     let (app, th) = app_with("lk-fill-ben-calls", &["ben", "ada"], &[(a, (80, 60)), (e, (72, 54)), (adas.as_str(), (64, 48))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(a, e, "saved"), (a, &adas, "saved"), (e, &adas, "saved")]);

@@ -103,10 +103,10 @@ fn id_of_path(paths: &HashMap<String, String>, path: &str) -> String {
 }
 
 /// Three identical files: ada's two and Ben's; b.jpg is ada's re-save holding the date. Ben's
-/// folder is shared with nobody (ada owns the server: it is in her library); ada's folders are
+/// lies in a server folder that ada has too (card 548); ada's folders are
 /// shared with Ben by name, so they are only in his Shared with me (card 345 S4, James 19 Dec).
 async fn with_ben(what: &str) -> (Shared, HashMap<String, String>) {
-    let (a1, a2, bn, b) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg", "ada/Tb/b.jpg");
+    let (a1, a2, bn, b) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/starbase-mounts/B/a.jpg", "ada/Tb/b.jpg");
     let (app, th) = app_with(what, &["ada", "ben"], &[(a1, (80, 60)), (a2, (80, 60)), (bn, (80, 60)), (b, (72, 54))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(a1, b, "saved"), (a2, b, "saved"), (bn, b, "saved")]);
@@ -123,7 +123,7 @@ async fn with_ben(what: &str) -> (Shared, HashMap<String, String>) {
 /// Keep of his can name them.
 #[tokio::test]
 async fn q1_bens_file_in_the_stack_stays_and_ben_as_caller_never_bins_adas_file() {
-    let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg");
+    let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/starbase-mounts/B/a.jpg");
     let (app, ids) = with_ben("lk-one2-ben").await;
     let bens = std::fs::read(app.store.full(bn)).unwrap();
     let b = "ada/Tb/b.jpg";
