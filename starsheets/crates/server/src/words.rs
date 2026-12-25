@@ -162,9 +162,23 @@ pub fn remove(store: &Store, username: &str, word: &str) -> Result<Vec<String>, 
 /// What stands behind the dictionary's name in the name of a damaged one that was kept aside.
 const ASIDE: &str = ".damaged-";
 
+/// Whether `file` is a damaged dictionary of `username`'s, by the whole name this program gives one:
+/// the day, and a number from the second on. Never by how it begins: "ann.words.json.damaged-x" may
+/// be somebody's username, and their files begin with it.
+fn is_aside(file: &str, username: &str) -> bool {
+    let Some(rest) = file.strip_prefix(username).and_then(|f| f.strip_prefix(".words.json")).and_then(|f| f.strip_prefix(ASIDE)) else {
+        return false;
+    };
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    match rest.split('-').collect::<Vec<_>>()[..] {
+        [y, m, d] => digits(y, 4) && digits(m, 2) && digits(d, 2),
+        [y, m, d, n] => digits(y, 4) && digits(m, 2) && digits(d, 2) && !n.is_empty() && digits(n, n.len()),
+        _ => false,
+    }
+}
+
 /// The damaged ones kept aside. A folder that can't be looked through is an error, never "none".
 fn aside(store: &Store, username: &str) -> io::Result<Vec<PathBuf>> {
-    let start = format!("{username}.words.json{ASIDE}");
     let mut all = Vec::new();
     match fs::read_dir(store.meta().join("people")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -172,7 +186,7 @@ fn aside(store: &Store, username: &str) -> io::Result<Vec<PathBuf>> {
         Ok(dir) => {
             for f in dir {
                 let f = f?;
-                if f.file_name().to_string_lossy().starts_with(&start) {
+                if is_aside(&f.file_name().to_string_lossy(), username) {
                     all.push(f.path());
                 }
             }
