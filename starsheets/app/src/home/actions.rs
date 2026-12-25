@@ -311,13 +311,14 @@ impl Home {
                 Item::Folder(p) => (format!("api/folders?{}", p.query()), p.to_string()),
             };
             let mine = mine.clone();
+            let id = if let Item::File(id) = item { id } else { String::new() };
             call_any(&self.store, &self.inbox, ctx, Method::Delete, url, None, move |r| {
                 let r = r.map(|b| {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                     // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
                     let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
                     let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
-                    Some(undo::Step::Binned { bin: bin.to_string(), original })
+                    Some(undo::Step::Binned { bin: bin.to_string(), original, id })
                 });
                 match r {
                     Ok(None) => Reply::DidForGood(group, batch::ONLY_THEY.into(), None),
@@ -373,7 +374,7 @@ impl Home {
 
     /// No picture came from the computer's clipboard (`status`, see `store::Pasted`): paste
     /// Starbase's own Copy into `folder` (the one Paste was asked in), or say why nothing was pasted.
-    fn photo_paste_own(&mut self, ctx: &egui::Context, folder: String, status: &str) {
+    pub(super) fn photo_paste_own(&mut self, ctx: &egui::Context, folder: String, status: &str) {
         let Some((items, cut)) = self.photo_paste_from.clone() else {
             // A menu Paste whose read the browser refused: the card, then Ctrl+V (Paste standard).
             if self.photo_paste_menu && photo_menu_route(false, true, status == "denied") == PasteRoute::Prompt {
@@ -397,7 +398,7 @@ impl Home {
         }
         self.undo.for_good("Delete the copy instead.");
         for item in items {
-            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |_| Reply::PhotosPasted);
+            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |r| copied(r, Reply::PhotosPasted));
         }
     }
 
@@ -457,7 +458,7 @@ impl Home {
         }
         self.undo.for_good("Delete the copy instead.");
         for item in items {
-            call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, refresh_after);
+            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, |r| copied(r, Reply::Refresh));
         }
     }
 
@@ -733,7 +734,17 @@ impl Home {
                 photos::Out::Ended(token, label, steps) => self.undo.ended(token, label, steps, ctx.input(|i| i.time)),
                 photos::Out::Undo(None) => self.undo(ctx),
                 // The note's own action, whatever was done since (0: that one is gone, so there is nothing to undo).
-                photos::Out::Undo(Some(act)) => self.undo_one(ctx, Some(self.undo.of(act).unwrap_or(0))),
+                photos::Out::Undo(Some(act)) => {
+                    let which = self.undo.of(act).unwrap_or(0);
+                    self.photos.undo_asked(which, None);
+                    self.undo_one(ctx, Some(which));
+                }
+                photos::Out::ViewerUndo(turn) => {
+                    if let Some(which) = self.undo.newest() {
+                        self.photos.undo_asked(which, Some(turn));
+                    }
+                    self.undo(ctx);
+                }
                 photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
                 photos::Out::Delete(ids, n) => {
                     // An older note's Undo is not for this delete.
@@ -937,6 +948,16 @@ impl Home {
             }
             starbase_design::ui::Confirm::Open => {}
         }
+    }
+}
+
+/// The answer to a copy: `done`, or why not. A refusal by the server means that this page shows
+/// something that is not so any more: the list is read again (card 535).
+fn copied(r: Result<Vec<u8>, (u16, String)>, done: Reply) -> Reply {
+    match r {
+        Ok(_) => done,
+        Err((s, e)) if s >= 400 && s != 401 => Reply::Refused(e),
+        Err((_, e)) => Reply::Error(e),
     }
 }
 

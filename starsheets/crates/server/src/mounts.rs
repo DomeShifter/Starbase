@@ -1439,6 +1439,13 @@ pub fn fake_mount(store: &Store, path: &str) {
     FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(full, Some(mount));
 }
 
+/// Tests: what [`fake_mount`] put at `path` is not mounted any more.
+#[cfg(test)]
+pub fn fake_unmount(store: &Store, path: &str) {
+    let full = fs::canonicalize(&store.root).unwrap().join(path);
+    FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&full);
+}
+
 fn parse_mount_table(info: &[u8]) -> MountTable {
     let mut mounts = HashMap::new();
     for (target, mount) in mount_lines(info) {
