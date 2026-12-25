@@ -658,7 +658,7 @@ fn share_window_looks_the_same_whatever_the_apps_fonts_and_style() {
             s.spacing.icon_width = 24.0;
             s.spacing.interact_size.y = 30.0;
             s.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(9);
-            for (_, f) in s.text_styles.iter_mut() {
+            for f in s.text_styles.values_mut() {
                 f.size += 3.0;
             }
         },
