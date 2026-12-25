@@ -2055,6 +2055,13 @@ impl Shell {
                 run(app, id, p);
             }
         }
+        // Docs' superscript and subscript, which the menu names. Not with Alt: Alt Gr with these types a
+        // character on some keyboards. After Ctrl+Shift+. and Ctrl+Shift+, above, which these would match.
+        for (k, id) in [(Key::Period, "format.superscript"), (Key::Comma, "format.subscript")] {
+            if ctx.input_mut(|i| !i.modifiers.alt && i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k))) {
+                run(app, id, json!({}));
+            }
+        }
         if count {
             run(app, "ui.dialog:wordCount", json!({}));
         }
@@ -2563,10 +2570,10 @@ impl Tools<'_> {
                 tool(app, ui, "image", "Insert image", "insert.picture", json!({}), false);
             }
             Group::Align => {
-                tool(app, ui, "format_align_left", "Left align (Ctrl+Shift+L)", "para.alignLeft", json!({}), false);
-                tool(app, ui, "format_align_center", "Centre align (Ctrl+Shift+E)", "para.alignCenter", json!({}), false);
-                tool(app, ui, "format_align_right", "Right align (Ctrl+Shift+R)", "para.alignRight", json!({}), false);
-                tool(app, ui, "format_align_justify", "Justify (Ctrl+Shift+J)", "para.justify", json!({}), false);
+                tool(app, ui, "format_align_left", "Left align (Ctrl+L)", "para.alignLeft", json!({}), false);
+                tool(app, ui, "format_align_center", "Centre align (Ctrl+E)", "para.alignCenter", json!({}), false);
+                tool(app, ui, "format_align_right", "Right align (Ctrl+R)", "para.alignRight", json!({}), false);
+                tool(app, ui, "format_align_justify", "Justify (Ctrl+J)", "para.justify", json!({}), false);
                 line_spacing_menu(app, ui);
             }
             Group::Lists => {

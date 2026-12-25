@@ -781,7 +781,7 @@ fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool)
     match (alt, shift) {
         (false, false) => {
             matches!(key.as_str(), "b" | "i" | "u" | "k" | "h" | "d" | "e" | "l" | "r" | "j" | "g" | "f" | "y" | "m" | "s" | "p" | "o")
-                || matches!(code, "Backslash" | "BracketLeft" | "BracketRight")
+                || matches!(code, "Backslash" | "BracketLeft" | "BracketRight" | "Period" | "Comma")
         }
         (false, true) => matches!(key.as_str(), "x" | "z") || matches!(code, "Digit7" | "Digit8" | "Digit9" | "Period" | "Comma"),
         (true, false) => matches!(code, "Digit0" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6"),

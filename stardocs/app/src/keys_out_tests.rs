@@ -80,14 +80,24 @@ fn zooming_in_and_back_changes_no_text() {
         keys(&mut h, mods(bits), key);
         assert_eq!(all_of(&mut h), before, "{}", name(bits, key, "Ctrl"));
     }
-    // Control: the keys Docs' menu names for them.
-    for key in [Key::Comma, Key::Period] {
+}
+
+/// The keys the menu names for them did nothing: only the two that zoom as well did.
+#[test]
+fn ctrl_full_stop_and_comma_are_superscript_and_subscript() {
+    use wordcraft_doc::props::VertAlign::{Baseline, Subscript, Superscript};
+    for (key, on) in [(Key::Period, Superscript), (Key::Comma, Subscript)] {
         let mut h = window(1400.0);
         type_text(&mut h, "Alpha beta");
         run(&mut h, "select.all", json!({}));
-        let before = all_of(&mut h);
-        keys(&mut h, mods(1), key);
-        assert_ne!(all_of(&mut h), before, "Ctrl+{}", key.name());
+        let is = |h: &Harness<'static, Win>| h.state().app.session.caret_props().vert_align;
+        for want in [on, Baseline] {
+            keys(&mut h, mods(1), key);
+            assert_eq!(is(&h), Some(want), "Ctrl+{}", key.name());
+        }
+        // Alt Gr is Ctrl+Alt in Windows browsers, and types a character with these.
+        keys(&mut h, mods(3), key);
+        assert_eq!(is(&h), Some(Baseline), "Alt Gr+{}", key.name());
     }
 }
 
