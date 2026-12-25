@@ -26,6 +26,7 @@
 // The window and what it needs: both the browser and the desktop.
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 mod bundled_fonts;
+mod columns;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
@@ -37,6 +38,9 @@ mod download;
 mod emoji;
 mod find_row;
 mod icons;
+// Card 631: the engine's keys that have no place in Docs; paper and unit from the account.
+#[cfg(any(target_arch = "wasm32", test))]
+mod keys_out;
 mod line_spacing;
 mod looks;
 mod mystyles;
@@ -55,6 +59,8 @@ mod wordcount;
 
 mod opening;
 mod own_format;
+#[cfg(any(target_arch = "wasm32", test))]
+mod page_units;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -106,10 +112,21 @@ use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod about_tests;
+// Cards 631, 622, 623: keys that are out, grey rows for viewers, paper and unit, Word count, Columns.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod help_menu_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod keys_out_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod menu_rows_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod page_units_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod word_count_tests;
 // Card 624: what Borders and shading changes, and what it leaves alone.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_kinds_tests;
