@@ -152,12 +152,15 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         order = start(0)
         slow(ms)
         time.sleep(0.4)
-        xdo("keydown", "Right", "sleep", 0.9, "keyup", "Right", "key", "Delete")
+        xdo("keydown", "Right", "sleep", 0.75, "keyup", "Right", "key", "Delete")
         time.sleep(1.5)
         slow(0)
         got, now = gone(), opened()
         k = order.index(got[0]) if len(got) == 1 else None
-        say(k not in (None, 0) and now == order[(k + 1) % total], f"arrow held, then Delete, {ms} ms a frame", f"in the Bin {got}, open {now}, {len(log())} keys")
+        rights = sum(x[0] == "ArrowRight" for x in log())
+        assert 1 < rights < total, ("the arrow went round, or never repeated", rights)
+        # On the quick page every repeat is a step; a slow one takes one a frame.
+        say(k is not None and (k == rights if ms == 0 else 0 < k <= rights) and now == order[(k + 1) % total], f"arrow held, then Delete, {ms} ms a frame", f"in the Bin {got}, open {now}, {len(log())} keys")
 
     # 4. Undo shows the picture that came back.
     order = start()
@@ -193,8 +196,8 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     # 6. A copy made in the editor and opened there. The page's own list with the copy in it is held back and let go in a
     # known frame: a Delete logged before that list can have been drawn, or while it is drawn, is not for the copy.
     near = far = 0
-    for gap in [0.36, 0.45, 0.52, 0.60, 0.68, 0.76, 2.0]:
-        if near >= 3 and gap < 1:
+    for gap in [0.60, 0.68, 0.72, 0.76, 0.80, 0.68, 0.76, 2.0]:
+        if near >= 2 and gap < 1:
             continue
         with U.setup_phase("a copy"):
             order = start()
@@ -223,8 +226,10 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         slow(0)
         keys, let = log(), p.evaluate("() => window.__letgo")
         frames, got, now = keys[0][1] - let, gone(), opened()
-        if 0 <= frames <= 1:
-            near += 1
+        # The page has the list one to three frames after it was let go: logged in the second, a Delete comes with it or
+        # while the copy is drawn (the version before took the copy there).
+        if 0 <= frames <= 2:
+            near += frames == 2
             say(got in ([], order[2:3]), "the editor's copy comes, Delete in the same moment", f"{frames} frames after the list, in the Bin {got}, copy {made}, open {now}")
         elif frames >= 6:
             far += 1

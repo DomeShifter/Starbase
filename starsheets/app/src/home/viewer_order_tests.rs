@@ -596,21 +596,23 @@ fn card570_a_slideshow_of_one_picture_stays_awake() {
     assert_eq!(t.asked(), ["star p0"]);
 }
 
+/// The list with the editor's copy in it is there.
+fn copy_listed(t: &mut T) {
+    t.pm().open_when_listed = Some("copy".into());
+    t.pm().pics.insert(2, pic("copy"));
+    t.pm().show_listed_copy();
+}
+
 /// A copy saved in the editor comes on the screen when the list is read again. A key or a click of that moment was for
 /// the picture shown until then.
 #[test]
 fn card570_the_editors_copy_takes_no_key_or_click_of_the_moment_it_comes() {
-    fn listed(t: &mut T) {
-        t.pm().open_when_listed = Some("copy".into());
-        t.pm().pics.insert(2, pic("copy"));
-        t.pm().show_listed_copy();
-    }
     for frames in 0..=2 {
         for click in [false, true] {
             let mut t = viewer(5, 1);
             let bin = t.target("viewer:bin");
             t.hover(bin);
-            listed(&mut t);
+            copy_listed(&mut t);
             t.h.run_steps(frames);
             if click {
                 t.click(bin);
@@ -628,7 +630,7 @@ fn card570_the_editors_copy_takes_no_key_or_click_of_the_moment_it_comes() {
     t.hover(bin);
     t.button(bin, true);
     t.h.run_steps(2);
-    listed(&mut t);
+    copy_listed(&mut t);
     t.h.run_steps(3);
     t.button(bin, false);
     t.h.run_steps(3);
