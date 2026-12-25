@@ -41,7 +41,7 @@ fn the_card_shows_when_each_entry_was_written() {
         .with_size(egui::vec2(1280.0, 800.0))
         .allow_missing_glyphs()
         .with_accessibility_check(false)
-        .build_ui(|ui| comments.ui(&mut a, ui, false));
+        .build_ui(|ui| comments.ui(&mut a, ui, false, None));
     h.run_steps(4);
     // Both times are drawn on the card (found by their words), next to the words they belong to.
     h.get_by_label(&t[0]);
@@ -64,7 +64,7 @@ fn the_card_with_times_pictured_light_and_dark() {
         ctx.set_fonts(defs);
         crate::theme::install(&ctx);
         crate::theme::sync_dark(&ctx, dark);
-        let shot = starbase_design::shot::render(&ctx, egui::vec2(700.0, 420.0), 4, |ui| comments.ui(&mut a, ui, false));
+        let shot = starbase_design::shot::render(&ctx, egui::vec2(700.0, 420.0), 4, |ui| comments.ui(&mut a, ui, false, None));
         crate::theme::sync_dark(&ctx, false);
         let first = &shot.rgba[..4];
         assert!(shot.rgba.chunks(4).filter(|p| *p != first).count() > 2000, "dark={dark}: blank picture");
