@@ -328,7 +328,8 @@ fn kittest_card570_marked_words_are_copied_and_the_ticked_picture_is_not() {
             e.extend(t.events(DEL));
             t.send_together(e);
             t.d.frames(8);
-            assert_eq!((t.asked(), t.copied()), (vec!["bin p1".to_string()], picture), "{key:?}, marked: {marked}: Delete behind it is the picture's");
+            let what = format!("{key:?}, marked: {marked}: Delete behind it is the picture's");
+            assert_eq!((t.asked(), t.copied()), (vec!["bin p1".to_string()], picture), "{what}");
         });
     }
 }
