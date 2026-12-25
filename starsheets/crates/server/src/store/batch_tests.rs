@@ -880,3 +880,28 @@ fn what_is_put_back_takes_no_id_of_a_later_file() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// Card 535: one thing could not be put back: the id of what stood at its place later is as it was. The
+/// others are back without.
+#[test]
+fn a_put_back_that_did_not_happen_gives_the_ids_back() {
+    for many in [true, false] {
+        let (dir, store, ids, items, later) = binned_with_later_ids();
+        let gone = store.bin("ann").join(&items[1].0);
+        assert!(gone.is_file(), "control");
+        super::super::tests::next_meanwhile(move || fs::remove_file(gone).unwrap());
+        if many {
+            let id = restore_job(&store, &items);
+            run(&store, &id);
+        } else {
+            let q: HashMap<String, String> = [("space", "ann"), ("name", items[1].0.as_str())].map(|(k, v)| (k.to_string(), v.to_string())).into();
+            assert!(store.route_said("POST", &["bin".into(), "restore".into()], &q, None, b"").is_err(), "refused");
+        }
+        let index = store.load_index();
+        assert_eq!(index.get(&later[1]), Some(&items[1].1), "many {many}: nothing came there");
+        assert!(!store.full(&items[1].1).exists(), "many {many}: no empty file stays behind");
+        assert_eq!(index.contains_key(&later[2]), !many, "many {many}");
+        assert_eq!(index.get(&ids[2]), many.then_some(&items[2].1), "many {many}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}

@@ -5217,21 +5217,34 @@ impl Store {
             }
             Back::To(target) => target,
         };
-        self.move_back(bin, name, &target)?;
-        #[cfg(test)]
-        crash_point();
-        let record = bins.clone();
-        let saved = self.put_ids_back(&info, &target, index).and_then(|()| {
-            bins.remove(&key);
-            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))
-        });
-        if let Err(e) = saved {
-            // Card 514: back into the Bin as it was, so the next try finds it there. Its record
-            // was the last to be saved, so it is still there.
-            let (at, src) = (self.full(&target), bin.join(name));
-            let back = if at.is_dir() { back_to(&at, &src) } else { back_with_sidecar(&at, &src, &binned_sidecar(bin, name)) };
-            *bins = record;
-            return Err(self.take_back(before, index, e, back).into());
+        let src = bin.join(name);
+        // Card 535: what stood there later, and is gone, leaves it none of its ids.
+        let put = |index: &mut Index, placed: &mut bool| -> R<()> {
+            let moved = self.move_back(bin, name, &target);
+            *placed = moved.is_ok() || free_place::went(fs::symlink_metadata(&src), self.lstat(&target));
+            moved?;
+            #[cfg(test)]
+            crash_point();
+            let record = bins.clone();
+            let saved = self.put_ids_back(&info, &target, index).and_then(|()| {
+                bins.remove(&key);
+                self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))
+            });
+            if let Err(e) = saved {
+                // Card 514: back into the Bin as it was, so the next try finds it there. Its record
+                // was the last to be saved, so it is still there.
+                let at = self.full(&target);
+                let back = if at.is_dir() { back_to(&at, &src) } else { back_with_sidecar(&at, &src, &binned_sidecar(bin, name)) };
+                *placed = back.is_err();
+                *bins = record;
+                return Err(self.take_back(before, index, e, back).into());
+            }
+            Ok(())
+        };
+        if src.is_dir() {
+            self.at_free_place(index, &target, put)?
+        } else {
+            self.at_claimed(index, &target, put)?
         }
         let shown = match (foreign, access) {
             (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
@@ -5448,7 +5461,20 @@ impl Store {
             }
         };
         let dst = self.full(&target);
-        fs::rename(&job.stage, &dst)?;
+        // Card 535: none of the ids of what stood there later (a file's claim may have one of its own).
+        let left = match (job.is_dir, probe(self.lstat(&target))) {
+            (true, Probe::Present(_)) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            (_, Probe::Unknown(e)) => return Err(e),
+            _ => self.forget_left(&mut index, &target)?,
+        };
+        if let Err(e) = fs::rename(&job.stage, &dst) {
+            if let Some(before) = left
+                && !free_place::went(fs::symlink_metadata(&job.stage), self.lstat(&target))
+            {
+                self.give_back(before, &mut index, &target)?;
+            }
+            return Err(e);
+        }
         let staged_side = sidecar_of(&job.stage);
         if fs::symlink_metadata(&staged_side).is_ok_and(|m| m.is_file()) {
             let to = sidecar_of(&dst);
