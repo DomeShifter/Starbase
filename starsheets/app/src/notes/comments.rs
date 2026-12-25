@@ -5,7 +5,7 @@
 //! (Ctrl+Alt+M) opens an empty card to write a new one. Everything runs GridCraft's `review.*`
 //! commands, so comments are undoable, live-synced and saved in the .xlsx as threaded comments.
 
-use egui::{Align2, Rect, Ui, vec2};
+use egui::{Align2, Rect, Ui};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::Comment;
 use gridcraft_engine::model::threads::threads_mark;
