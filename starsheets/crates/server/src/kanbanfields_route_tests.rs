@@ -455,3 +455,59 @@ async fn only_a_card_that_went_to_another_column_has_moved() {
     let got = s.save(&s.bob, &sent, true).await;
     assert_eq!((by(&got, 1, 1).as_deref(), by(&got, 1, 0).as_deref() == Some("bob")), (Some("bob"), false), "{got}");
 }
+
+/// A board from before ids; the first thing a new page does is delete a card, by a save or by the Bin's own
+/// request. Its column gets another name before the card is restored.
+async fn restore_after_a_rename(by_op: bool) {
+    let s = Site::new(&board(json!([["A", []], ["B", [card(1, "a")]]]))).await;
+    let ids = crate::kanbancolumns::ids(&s.read().await);
+    let known = |mut b: Value| {
+        for (c, id) in b["columns"].as_array_mut().unwrap().iter_mut().zip(&ids) {
+            c["uid"] = json!(id);
+        }
+        b
+    };
+    if by_op {
+        assert_eq!(s.op(&s.bob, 1, "bin").await, 200);
+    } else {
+        let mut sent = known(board(json!([["A", []], ["B", []]])));
+        sent["bin"] = json!([with(card(1, "a"), json!({"from": "B", "from_column": ids[1]}))]);
+        s.save(&s.bob, &sent, true).await;
+    }
+    let mut sent = known(s.read().await);
+    sent["columns"][1]["name"] = json!("Busy");
+    s.save(&s.bob, &sent, true).await;
+    assert_eq!(s.op(&s.bob, 1, "restore").await, 200);
+    let got = s.read().await;
+    assert_eq!(got["columns"][1]["cards"][0]["title"], "a", "{got}");
+}
+
+#[tokio::test]
+async fn a_card_deleted_on_a_board_from_before_ids_finds_its_renamed_column() {
+    restore_after_a_rename(false).await;
+}
+
+#[tokio::test]
+async fn a_card_binned_on_a_board_from_before_ids_finds_its_renamed_column() {
+    restore_after_a_rename(true).await;
+}
+
+/// Two of one name, the empty one is moved before the full one by an old tab.
+#[tokio::test]
+async fn old_tab_moves_twins() {
+    let mut start = board(json!([["A", [card(1, "a")]], ["A", []]]));
+    (start["columns"][0]["uid"], start["columns"][1]["uid"]) = (json!(11), json!(12));
+    let s = Site::new(&start).await;
+    let got = s.save(&s.bob, &board(json!([["A", []], ["A", [card(1, "a")]]])), false).await;
+    assert_eq!(columns(&got), [(Some(12), "A"), (Some(11), "A")]);
+}
+
+/// An old tab gives a column the name another one had, both in one save.
+#[tokio::test]
+async fn old_tab_passes_a_name_on() {
+    let mut start = board(json!([["Doing", [card(1, "a")]], ["Done", [card(2, "b")]]]));
+    (start["columns"][0]["uid"], start["columns"][1]["uid"]) = (json!(11), json!(12));
+    let s = Site::new(&start).await;
+    let got = s.save(&s.bob, &board(json!([["Done", [card(1, "a")]], ["Old", [card(2, "b")]]])), false).await;
+    assert_eq!(columns(&got), [(Some(11), "Done"), (Some(12), "Old")]);
+}

@@ -278,3 +278,56 @@ fn two_pages_give_an_old_board_the_same_ids() {
     assert!(said.contains("\u{201c}Theirs\u{201d}") && w.name == "Typed", "{said}");
     assert_eq!(w.follow(&theirs), Ok(None), "said once");
 }
+
+/// A board as every page reads it.
+fn opened(columns: &[Value]) -> Board {
+    let board = json!({"columns": columns, "numbering": false, "last_number": 0, "archive": []});
+    Board::from_file(&serde_json::to_vec(&board).unwrap()).unwrap()
+}
+
+fn said(uid: u64, description: &str) -> Value {
+    json!({"uid": uid, "title": "Buy", "number": null, "description": description, "label": "", "due": "", "checklist": []})
+}
+
+/// The first save of a new card arrived, its answer got lost, and I typed on.
+#[test]
+fn lost_answer_new_card_keeps_later_typing() {
+    let base = opened(&[column(11, "A", &[])]);
+    let landed = opened(&[column(11, "A", &[said(5, "first")])]);
+    let mine = opened(&[column(11, "A", &[said(5, "first and much more")])]);
+    let m = merge(&base, &mine, &landed);
+    assert!(serde_json::to_string(&m.board).unwrap().contains("much more"), "later typing dropped; notes {:?} conflicts {:?}", m.notes, m.conflicts);
+}
+
+/// The same with a column renamed twice.
+#[test]
+fn lost_answer_second_rename_is_kept() {
+    let base = opened(&[column(11, "A", &[])]);
+    let landed = opened(&[column(11, "Busy", &[])]);
+    let mine = opened(&[column(11, "Busier", &[])]);
+    let m = merge(&base, &mine, &landed);
+    assert_eq!(m.board.columns[0].name, "Busier", "notes {:?}", m.notes);
+}
+
+/// Both take one card out of the Bin; I also write on it.
+#[test]
+fn restored_by_both_keeps_my_typing() {
+    let mut base = opened(&[column(11, "A", &[])]);
+    base.bin = vec![serde_json::from_value(said(5, "first")).unwrap()];
+    let theirs = opened(&[column(11, "A", &[said(5, "first")])]);
+    let mine = opened(&[column(11, "A", &[said(5, "first and much more")])]);
+    let m = merge(&base, &mine, &theirs);
+    assert!(serde_json::to_string(&m.board).unwrap().contains("much more"), "typing dropped; notes {:?}", m.notes);
+}
+
+/// Its settings are open on a column both made: the window goes along to the one that stays.
+#[test]
+fn column_window_open_on_a_column_both_made() {
+    let base = opened(&[column(11, "A", &[])]);
+    let mine = opened(&[column(11, "A", &[]), column(21, "X", &[])]);
+    let theirs = opened(&[column(11, "A", &[]), column(22, "X", &[])]);
+    let mut w = ColumnEditor::open(&mine, 1);
+    w.limit = 7;
+    let m = merge(&base, &mine, &theirs);
+    assert_eq!(w.follow(&m.board), Ok(None));
+}
