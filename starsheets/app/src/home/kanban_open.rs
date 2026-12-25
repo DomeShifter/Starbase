@@ -10,7 +10,15 @@ use std::collections::HashMap;
 
 use egui::{Id, Ui, UiBuilder};
 
+use starbase_design::ui::not_open::Why;
+
 use super::kanban_model::{Board, Card, CardPosition, Column, new_uid};
+
+/// Card 647: why the board the address names could not be found. Only a list that was really read can
+/// say that it isn't in it.
+pub(super) fn not_listed(list_failed: bool) -> Why {
+    if list_failed { Why::Away } else { Why::NotHere }
+}
 
 fn card_at(board: &Board, (column, i): CardPosition) -> Option<&Card> {
     board.columns.get(column)?.cards.get(i)

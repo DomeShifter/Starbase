@@ -31,6 +31,7 @@ use crate::savequeue::{
 pub(crate) use starbase_design::browser_file::{api, fetch, sign_out};
 use starbase_design::browser_file::{enc, go_home, header, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return};
 use starbase_design::save::Reply;
+use starbase_design::ui::not_open::Why;
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -143,6 +144,8 @@ struct State {
     /// The saves: on its way, the newest waiting, one failed (card 329: [`Saves`]).
     saves: Saves,
     saved: Saved,
+    /// Why the file could not be opened, while it never was (card 647).
+    absent: Option<Why>,
     /// Messages for the status line, and the newest one for the title row.
     news: Vec<String>,
     notice: Option<(String, f64)>,
@@ -426,6 +429,7 @@ impl Link {
                     s.view_only = true;
                     s.back.next = f64::INFINITY;
                     s.back.told = true;
+                    s.absent = Some(Why::refused(code, &reason(code, &body)));
                     drop(s);
                     self.fail(&why);
                 } else {
@@ -434,7 +438,12 @@ impl Link {
             }
             Err(e) => {
                 let why = format!("Couldn't reach the server: {e}");
-                if base.is_empty() { self.fail(&why) } else { self.not_read(cycle, &why) }
+                if base.is_empty() {
+                    self.state.borrow_mut().absent = Some(Why::Away);
+                    self.fail(&why);
+                } else {
+                    self.not_read(cycle, &why);
+                }
             }
         }
         self.ctx.request_repaint();
@@ -657,6 +666,7 @@ impl Link {
             let mut s = self.state.borrow_mut();
             s.name = o.name.clone();
             s.folder = o.folder.clone();
+            s.absent = Some(Why::Damaged);
         }
         self.fail("Couldn't open the presentation (the file is damaged, or isn't really a presentation)");
         if let Some(id) = self.id() {
@@ -1121,9 +1131,22 @@ impl crate::shell::Drive for Link {
             return None;
         }
         Some(match &s.saved {
-            Saved::Failed(why) => NoFile::Failed(why.clone()),
+            Saved::Failed(why) => NoFile::Failed(s.absent.clone().unwrap_or_else(|| Why::Said(why.clone()))),
             _ => NoFile::Opening { slow: now() - s.back.since >= SIGN_AFTER_MS },
         })
+    }
+
+    fn read_again(&self) {
+        let Some(id) = self.id() else { return };
+        {
+            let mut s = self.state.borrow_mut();
+            s.saved = Saved::Nothing;
+            s.absent = None;
+            s.view_only = false;
+            s.back = Return { since: now(), ..Return::default() };
+        }
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move { link.read(&id).await });
     }
 
     fn say_not_open(&self) {

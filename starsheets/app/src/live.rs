@@ -794,6 +794,13 @@ fn keep_draft(app: &SheetApp, file: &str) {
     let _ = s.set_item(&format!("starsheets_draft_{file}"), &v.to_string());
 }
 
+/// The words [`keep_draft`] kept for a file, left where they are (card 647: the file can't be opened).
+pub fn kept_draft(file: &str) -> Option<String> {
+    let s = web_sys::window()?.session_storage().ok()??;
+    let v = serde_json::from_str::<serde_json::Value>(&s.get_item(&format!("starsheets_draft_{file}")).ok()??).ok()?;
+    v["lost"].as_str().or(v["text"].as_str()).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
 /// Opens the kept cell again with its text, once, after the file has loaded.
 fn restore_draft(app: &mut SheetApp, file: &str) {
     let Some(s) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else { return };

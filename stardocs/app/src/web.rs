@@ -354,6 +354,34 @@ impl WebShell {
     }
 }
 
+impl WebShell {
+    /// The document of the address isn't open: a page in place of the paper (card 647). True when drawn.
+    fn not_open(&mut self, ui: &mut egui::Ui) -> bool {
+        use starbase_design::ui::not_open::{Act, NotOpen, Thing, not_open_page};
+        let Some((link, (why, keeps_trying, kept))) = self.link.as_ref().and_then(|l| Some((l, l.stands_there()?))) else { return false };
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let (pressed, targets) = not_open_page(ui, look, &NotOpen { thing: Thing::Document, why: &why, keeps_trying, kept: &kept });
+        for (name, rect) in targets {
+            crate::shell::target(ui.ctx(), &name, rect);
+        }
+        use starbase_design::own_doc::Door;
+        match pressed {
+            Some(Act::Home) => self.shell.door(&mut self.app, ui.ctx(), self.link.as_ref(), Door::Open),
+            Some(Act::New) => self.shell.door(&mut self.app, ui.ctx(), self.link.as_ref(), Door::New),
+            Some(Act::Download(i)) => {
+                if let Some((name, bytes)) = link.left_here(i)
+                    && let Some(window) = web_sys::window()
+                    && let Err(e) = trigger_anchor_download(&window, &name, &bytes)
+                {
+                    link.news(format!("Couldn't download it: {e}"));
+                }
+            }
+            Some(Act::Again) | None => {}
+        }
+        true
+    }
+}
+
 impl eframe::App for WebShell {
     /// What shows wherever a frame draws nothing: the panel colour of the current look. eframe's
     /// default is a near-black grey, which flashed dark between the light loading screen and the
@@ -471,7 +499,9 @@ impl eframe::App for WebShell {
             }
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
-        self.app.ui(ui);
+        if !self.not_open(ui) {
+            self.app.ui(ui);
+        }
         crate::shell::own_about(&mut self.app, ui.ctx());
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);

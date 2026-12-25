@@ -4,6 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
 use starbase_design::ui as blocks;
+use starbase_design::ui::not_open::{Act, NotOpen, Thing, Why, not_open_page};
 use starsheets_sync::boardfields::HEADER;
 
 use super::{
@@ -77,6 +78,10 @@ pub(super) struct Kanban {
     retry_at: f64,
     name: String,
     id: String,
+    /// The address names this board and it can't be opened: why, in place of a board (card 647), and
+    /// the button pressed there.
+    not_here: Option<Why>,
+    not_here_act: Option<Act>,
     version: String,
     writable: bool,
     /// Card 177 B4: the board's folder is being moved: the band shows, nothing can be changed.
@@ -854,7 +859,7 @@ impl Kanban {
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
-            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(),
+            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "notHere": self.not_here.as_ref().map(|w| format!("{w:?}")),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "notePage": { "links": self.note_page.0, "opened": self.note_page.1 }, "richNote": rich_note_json(), "askUnsaved": self.ask_unsaved, "cardSave": self.save_note().map(|n| n.words()), "gone": self.gone, "message": self.message.as_ref().map(|m| m.text.clone()),
             "cardEdit": self.editor.as_ref().map(|(_, index, _, c)| serde_json::json!({
@@ -1738,6 +1743,15 @@ impl Kanban {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
+                if let Some(why) = &self.not_here {
+                    let page = NotOpen { thing: Thing::Board, why, keeps_trying: false, kept: &[] };
+                    let (pressed, targets) = not_open_page(ui, theme::look(), &page);
+                    for (name, rect) in targets {
+                        house::target(ui.ctx(), &name, rect);
+                    }
+                    self.not_here_act = pressed;
+                    return;
+                }
                 if let Some(error) = &self.error {
                     ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
                 }
@@ -1895,8 +1909,14 @@ impl Home {
         if let Some(id) = self.pending_board.take()
             && !self.open_kanban(ctx, &id)
         {
-            set_board_url(None, false);
+            self.board_not_here(&id);
         }
+    }
+
+    /// The board the address names can't be opened: said in its place (card 647), and the address keeps it.
+    fn board_not_here(&mut self, id: &str) {
+        let why = kanban_open::not_listed(self.load_failed.is_some());
+        self.kanban = Some(Kanban { id: id.to_string(), not_here: Some(why), ..Kanban::default() });
     }
 
     /// Back or Forward: show the board the address now names, or the Kanban home when it names none.
@@ -1904,14 +1924,21 @@ impl Home {
         if !POPPED.with(|p| p.replace(false)) {
             return;
         }
+        // A board still waited for ("Try again") is not the one the address names now.
+        self.pending_board = None;
         match (query_board(), self.kanban.as_ref()) {
             (Some(id), Some(open)) if open.id == id => {}
             (Some(id), _) => {
                 if !self.open_kanban(ctx, &id) {
-                    set_board_url(None, false);
+                    // Changes that are not saved yet stay in sight.
+                    if self.kanban.as_ref().is_some_and(Kanban::has_local_edit) {
+                        set_board_url(None, false);
+                    } else {
+                        self.board_not_here(&id);
+                    }
                 }
             }
-            (None, Some(open)) if open.board.is_some() || open.pending => {
+            (None, Some(open)) if open.board.is_some() || open.pending || open.not_here.is_some() => {
                 self.show_kanban_home();
                 self.refresh(ctx);
             }
@@ -1925,8 +1952,23 @@ impl Home {
         let Some(board) = self.kanban.as_mut() else { return };
         let next = board.ui(ui, photos);
         self.top_shown = board.top;
+        match board.not_here_act.take() {
+            Some(Act::Home) => {
+                set_board_url(None, false);
+                self.pending_board = None;
+                self.show_kanban_home();
+                self.refresh(ui.ctx());
+                return;
+            }
+            Some(Act::Again) => {
+                self.pending_board = Some(board.id.clone());
+                self.refresh(ui.ctx());
+            }
+            _ => {}
+        }
         if let Some(next) = next {
             self.kanban = None;
+            self.pending_board = None;
             set_board_url(None, false);
             self.switch_workspace(ui.ctx(), next);
             self.refresh(ui.ctx());

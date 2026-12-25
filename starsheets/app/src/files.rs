@@ -9,12 +9,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::notopen::{Absent, NOT_OPEN};
 use crate::filename::{copy_name, display_name, rename_to, stem};
 use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starbase_design::ui::not_open::{Act, Why};
 use starbase_design::ui::version_client::{self as vc, Listing};
 use wasm_bindgen::JsCast as _;
 
@@ -53,6 +55,8 @@ enum Reply {
         bytes: Vec<u8>,
     },
     Failed(String),
+    /// The file of the address could not be read.
+    NotOpened(Why),
     /// `api/new` answered (the popup's File › New): the file's (id, name), or the words.
     NewMade(Result<(String, String), String>),
     Listed(Vec<crate::filebrowser::FileInfo>, Vec<String>),
@@ -102,6 +106,8 @@ pub struct Files {
     changed_at: f64,
     status: String,
     error: Option<String>,
+    /// The file the address names, while it is not on the page.
+    absent: Option<Absent>,
     /// File › Open, and the keys it took from the grid this frame.
     browser: crate::filebrowser::Browser,
     browser_keys: Vec<egui::Event>,
@@ -183,10 +189,12 @@ impl Files {
                 Reply::Info(v["location"].as_str().unwrap_or("the server").to_string(), locked, user)
             });
             if let Some(id) = query_file() {
-                self.status = "Opening…".into();
-                self.busy = true;
-                get_file(id, self.inbox.clone(), ctx.clone());
+                self.absent = Some(Absent::opening());
+                self.read_file(id, ctx);
             }
+        }
+        if self.absent.as_mut().is_some_and(|a| !a.holds(app)) {
+            self.absent = None;
         }
         if let Some((r, shown)) = self.opening.take() {
             if shown {
@@ -227,6 +235,10 @@ impl Files {
                 i.events = keep;
             });
         }
+        // There is nothing to share: the empty spreadsheet that stands there must not be made a file for it.
+        if self.absent.is_some() && ctx.data_mut(|m| m.remove_temp::<()>(egui::Id::unique(crate::share::REQUEST))).is_some() {
+            app.message = Some(("Not open".into(), NOT_OPEN.into()));
+        }
         if let Some(req) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
             self.request(app, ctx, &req);
         }
@@ -261,6 +273,9 @@ impl Files {
             .unwrap_or_default();
         let status = match live {
             Some(l) => Some(l.status),
+            None if self.absent.as_ref().is_some_and(Absent::has_failed) => {
+                Some(crate::shell::SaveStatus::new(crate::shell::SaveState::Problem, "This spreadsheet isn't open"))
+            }
             None => crate::shell::file_status(
                 !self.status.is_empty(),
                 self.error.as_deref(),
@@ -275,6 +290,45 @@ impl Files {
             m.insert_temp(egui::Id::unique(LAST_EDIT), last_edit);
             m.insert_temp(egui::Id::unique(crate::shell::SAVE_WHEN), when);
         });
+    }
+
+    /// Reads the file the address names.
+    fn read_file(&mut self, id: String, ctx: &egui::Context) {
+        self.status = "Opening…".into();
+        self.busy = true;
+        get_file(id, self.inbox.clone(), ctx.clone());
+    }
+
+    /// The file of the address could not be opened: said in its place. False when another spreadsheet
+    /// came on the page meanwhile, which must not be covered.
+    fn not_opened(&mut self, why: Why) -> bool {
+        let Some(absent) = self.absent.as_mut() else { return false };
+        absent.failed(why, query_file().and_then(|id| crate::live::kept_draft(&id)));
+        true
+    }
+
+    /// Before the engine's messages show: what they say of the file that isn't open.
+    pub fn reword(&self, app: &mut SheetApp) {
+        if self.absent.is_some() {
+            Absent::reword(app);
+        }
+    }
+
+    /// What stands in place of the cells while the address's file is not open. True when drawn.
+    pub fn absent_ui(&mut self, app: &mut SheetApp, ui: &mut Ui) -> bool {
+        let Some(absent) = self.absent.as_mut() else { return false };
+        match absent.ui(ui) {
+            Some(Act::Home) => self.request(app, &ui.ctx().clone(), "home"),
+            Some(Act::New) => self.request(app, &ui.ctx().clone(), "new"),
+            Some(Act::Again) => {
+                if let (Some(id), Some(absent)) = (query_file(), self.absent.as_mut()) {
+                    absent.again();
+                    self.read_file(id, ui.ctx());
+                }
+            }
+            Some(Act::Download(_)) | None => {}
+        }
+        true
     }
 
     /// Reopens a file on the sheet this person was last on in it (as Sheets does), and
@@ -307,6 +361,11 @@ impl Files {
     }
 
     fn request(&mut self, app: &mut SheetApp, ctx: &egui::Context, req: &str) {
+        // Of the file that isn't there, not of the empty spreadsheet that stands for it.
+        if self.absent.is_some() && matches!(req, "versions" | "copy" | "details" | "bin") {
+            app.message = Some(("Not open".into(), NOT_OPEN.into()));
+            return;
+        }
         match req {
             "open" => {
                 // With accounts, everyone starts in their own folder (`<username>/`).
@@ -430,6 +489,11 @@ impl Files {
                 crate::account::ask_sign_in();
             }
             Reply::NewMade(r) => self.new_made(ctx, r),
+            Reply::NotOpened(why) => {
+                self.busy = false;
+                self.status.clear();
+                self.not_opened(why);
+            }
             Reply::Failed(e) => {
                 self.busy = false;
                 self.status.clear();
@@ -518,10 +582,17 @@ impl Files {
                             d.saved = d.wb.clone();
                         }
                         self.link = Some(Link { doc, id, name, version, folder, saved: modified });
+                        self.absent = None;
+                        app.session.read_only = false;
                         self.restore = Some(doc);
                         app.after_engine();
                     }
-                    Err(e) => self.error = Some(gridcraft_ui_egui::clean_error(&e)),
+                    Err(e) => {
+                        let e = gridcraft_ui_egui::clean_error(&e);
+                        if !self.not_opened(Why::Said(format!("The file came, but it can't be read ({e})."))) {
+                            self.error = Some(e);
+                        }
+                    }
                 }
             }
             Reply::Renamed(name) => {
@@ -578,6 +649,11 @@ impl Files {
     /// Saves the active spreadsheet once it has data and nothing changed for a moment.
     fn autosave(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let now = gridcraft_ui_egui::monotonic_ms();
+        // The empty spreadsheet that stands for a file is nobody's: it is never saved.
+        if self.absent.is_some() {
+            self.save_now = false;
+            return;
+        }
         let Some(d) = app.session.active() else { return };
         // A new spreadsheet that has just arrived on the server as it was before its first edits:
         // those edits are live editing's to send (as changes the server can undo), in a moment.
@@ -1462,17 +1538,24 @@ fn post_new(doc: u64, sent: Arc<Workbook>, bytes: Vec<u8>, name: String, folder:
     });
 }
 
+/// Reads the file of the address. Only its own answer says anything about it (card 647).
 fn get_file(id: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
-    send(Method::Get, format!("{API}/{id}"), None, None, inbox, ctx, move |status, headers, bytes| {
-        if status != 200 {
-            return Reply::Failed("file not found".into());
-        }
-        let name =
-            headers.get("X-File-Name").ok().flatten().and_then(|n| serde_json::from_str::<String>(&n).ok()).unwrap_or_else(|| "file.xlsx".into());
-        let version = headers.get("ETag").ok().flatten().unwrap_or_default();
-        let folder = headers.get("X-Folder").ok().flatten().and_then(|n| serde_json::from_str::<String>(&n).ok()).unwrap_or_default();
-        let modified = headers.get("X-Modified").ok().flatten().and_then(|n| n.parse().ok()).unwrap_or(0);
-        Reply::Opened { id, name, version, bytes, folder, modified }
+    wasm_bindgen_futures::spawn_local(async move {
+        let reply = match fetch(Method::Get, &format!("{API}/{id}"), None, None).await {
+            Ok((200, headers, bytes)) => {
+                let words = |key: &str| headers.get(key).ok().flatten().and_then(|n| serde_json::from_str::<String>(&n).ok());
+                let name = words("X-File-Name").unwrap_or_else(|| "file.xlsx".into());
+                let version = headers.get("ETag").ok().flatten().unwrap_or_default();
+                let folder = words("X-Folder").unwrap_or_default();
+                let modified = headers.get("X-Modified").ok().flatten().and_then(|n| n.parse().ok()).unwrap_or(0);
+                Reply::Opened { id, name, version, bytes, folder, modified }
+            }
+            Ok((401, ..)) => Reply::Failed("please sign in".into()),
+            Ok((status, _, bytes)) => Reply::NotOpened(Why::refused(status, &starbase_design::browser_file::reason(status, &bytes))),
+            Err(_) => Reply::NotOpened(Why::Away),
+        };
+        inbox.borrow_mut().push(reply);
+        ctx.request_repaint();
     });
 }
 

@@ -52,7 +52,7 @@ const QUIET_MS: f64 = 2000.0;
 use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
-use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
+use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out};
 use starbase_design::browser_file::{
@@ -61,6 +61,7 @@ use starbase_design::browser_file::{
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
+use starbase_design::ui::not_open::{KeptHere, Why};
 use starbase_design::ui::version_client as vc;
 use starbase_design::unsent::{Browser, GONE, Kept, Whose, person};
 
@@ -243,6 +244,9 @@ struct State {
     placing: Option<(Arrived, u64)>,
     /// Why the file could not be opened ([`Page::NotOpened`]).
     not_opened: Option<String>,
+    /// The page that says so (card 647), and what this browser kept of the document, read once.
+    absent: Absent,
+    left_here: Option<Vec<Unsent>>,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
     history: Option<(Result<crate::versions::Listing, String>, bool)>,
 }
@@ -586,26 +590,68 @@ impl Link {
                         .unwrap_or_else(|| "Document.docx".into());
                     let folder = header(&headers, "X-Folder").map(|n| serde_json::from_str::<String>(&n).unwrap_or(n)).unwrap_or_default();
                     let version = header(&headers, "ETag").unwrap_or_default();
-                    link.state.borrow_mut().arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder } });
+                    let mut s = link.state.borrow_mut();
+                    s.absent.came();
+                    s.arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder } });
                 }
                 Ok((401, ..)) => link.signed_out(cycle),
                 // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
                 Ok((403 | 404, headers, _)) if starbase_design::page_person::answered_other(&headers) => {
-                    link.not_read(
-                        cycle,
-                        "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them",
-                    );
+                    let why = "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them";
+                    link.absent(cycle, Why::Said(why.into()));
+                    link.not_read(cycle, why);
                 }
                 // Gone, or taken away: nothing to edit.
                 Ok((code @ (403 | 404), _, body)) => {
                     link.state.borrow_mut().view_only = true;
-                    link.no_document(cycle, format!("Couldn't open the document ({})", reason(code, &body)));
+                    let why = reason(code, &body);
+                    link.absent(cycle, Why::refused(code, &why));
+                    link.no_document(cycle, format!("Couldn't open the document ({why})"));
                 }
-                Ok((code, _, body)) => link.not_read(cycle, &format!("Couldn't open the document ({})", reason(code, &body))),
-                Err(e) => link.not_read(cycle, &format!("Couldn't reach the server: {e}")),
+                Ok((code, _, body)) => {
+                    let why = reason(code, &body);
+                    link.absent(cycle, Why::refused(code, &why));
+                    link.not_read(cycle, &format!("Couldn't open the document ({why})"));
+                }
+                Err(e) => {
+                    link.absent(cycle, Why::Away);
+                    link.not_read(cycle, &format!("Couldn't reach the server: {e}"));
+                }
             }
             link.ctx.request_repaint();
         });
+    }
+
+    /// Why the document isn't there, for the page in its place. Not from a read of an earlier page.
+    fn absent(&self, cycle: u64, why: Why) {
+        let mut s = self.state.borrow_mut();
+        if s.cycle == cycle {
+            s.absent.failed(why);
+        }
+    }
+
+    /// What stands in place of a document that isn't open: why, whether it is asked for again by itself,
+    /// and what this browser kept of it.
+    pub fn stands_there(&self) -> Option<(Why, bool, Vec<KeptHere>)> {
+        let mut s = self.state.borrow_mut();
+        let (why, again) = s.absent.shown(s.page, s.placing.is_some()).map(|(w, a)| (w.clone(), a))?;
+        if s.left_here.is_none()
+            && let Some(whose) = s.whose()
+        {
+            s.left_here = Some(Kept::all(&Browser, &whose));
+        }
+        // Somebody else sits here now: they are not shown the first person's words.
+        let kept = if matches!(why, Why::Said(_)) { &[][..] } else { s.left_here.as_deref().unwrap_or_default() };
+        let t = now();
+        let words = |u: &Unsent| KeptHere::Copy(starbase_design::save::kept_words(&u.name, u.at, t / 1000.0, offset_min(t)));
+        let kept = kept.iter().map(words).collect();
+        Some((why, again, kept))
+    }
+
+    /// Copy `i` of [`Self::stands_there`]: its name and bytes. It stays in the browser.
+    pub fn left_here(&self, i: usize) -> Option<(String, Vec<u8>)> {
+        let s = self.state.borrow();
+        s.left_here.as_ref()?.get(i).map(|u| (u.name.clone(), u.bytes.clone()))
     }
 
     /// The file could not be read: said, and read again soon.
@@ -703,8 +749,12 @@ impl Link {
                 }
                 set_title(&self.name(), "Docs");
                 match failed {
-                    None => self.set_page(Page::Live),
+                    None => {
+                        self.set_page(Page::Live);
+                        self.state.borrow_mut().absent.opened();
+                    }
                     Some(why) => {
+                        self.absent(a.cycle, Why::Damaged);
                         self.owns(opening::blank(app));
                         self.no_document(a.cycle, format!("Couldn't open the document ({why})"));
                     }

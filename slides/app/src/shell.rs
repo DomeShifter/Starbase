@@ -45,6 +45,8 @@ pub trait Drive {
     fn no_file(&self) -> Option<NoFile> {
         None
     }
+    /// "Try again" on the page of a presentation that isn't open (card 647).
+    fn read_again(&self) {}
     /// Something was typed or asked for then: said, as it goes nowhere.
     fn say_not_open(&self) {}
     /// Card 303: why it is read-only, inside a shared drive ("You are a Viewer in Team").

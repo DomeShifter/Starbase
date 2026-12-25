@@ -343,7 +343,7 @@ impl Notes {
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
-            "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
+            "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|n| format!("{:?}", n.1)),
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waitsForSignIn": self.waits_for_sign_in, "typed_lost": self.typed_lost,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
@@ -389,6 +389,7 @@ impl Home {
             self.notes = Some(Notes {
                 finding: true,
                 want: Some(id),
+                named: true,
                 last_used: last_used(),
                 me: my_name(),
                 todo: vec![Todo::List, Todo::BinList],
@@ -416,8 +417,12 @@ impl Home {
         match (query_notes(), open_id) {
             (Some(id), Some(open)) if open == id => {}
             (Some(id), _) => {
-                if !self.open_notes(ctx, &id, false) {
-                    set_notes_url(None, false);
+                if !self.open_notes(ctx, &id, false)
+                    && let Some(open) = self.notes.as_mut()
+                {
+                    // Not in the list Notes holds: the server is asked, and then it opens or says why not.
+                    let next = open.find_named(&id);
+                    self.notes = Some(next);
                 }
             }
             (None, Some(_)) => {
@@ -479,6 +484,7 @@ impl Home {
             self.notes = Some(Notes {
                 finding: true,
                 want: Some(id.to_string()),
+                named: true,
                 last_used: last_used(),
                 me: my_name(),
                 todo: vec![Todo::List, Todo::BinList],

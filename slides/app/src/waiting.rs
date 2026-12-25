@@ -4,7 +4,8 @@
 
 use deckcraft_ui_egui::SlideApp;
 use egui::{Event, Sense, Ui};
-use starbase_design::ui::{Look, pages, status_page};
+use starbase_design::ui::not_open::{Act, NotOpen, Thing, Why, not_open_page};
+use starbase_design::ui::{Look, pages};
 
 use crate::shell::Drive;
 
@@ -21,7 +22,7 @@ pub enum NoFile {
     /// It is being read. `slow`: long enough to say so.
     Opening { slow: bool },
     /// It could not be read or opened, and why.
-    Failed(String),
+    Failed(Why),
 }
 
 /// Whether a menu or toolbar entry can be used without the file: only what has nothing to do with
@@ -49,7 +50,7 @@ fn from_keyboard(e: &Event) -> bool {
 /// The slides, or what stands there while the file isn't. The window above them is drawn first, so
 /// its own boxes and shortcuts have had their keys.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
-pub fn page(app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, look: &Look) {
+pub fn page(app: &mut SlideApp, shell: &mut crate::shell::Shell, ui: &mut Ui, drive: Option<&dyn Drive>, look: &Look) {
     let Some((drive, none)) = drive.and_then(|d| d.no_file().map(|n| (d, n))) else { return app.ui(ui) };
     let typed = ui.input_mut(|i| {
         let typed = i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::PasteImage(_)));
@@ -73,9 +74,18 @@ pub fn page(app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, look: &L
             }
         }
         NoFile::Failed(why) => {
-            over.painter().rect_filled(area, 0.0, look.card);
-            let _ = status_page(&mut over, look, None, "This presentation isn't open", &why, &[]);
-            crate::shell::target(ui.ctx(), "page:not-open", area);
+            let page = NotOpen { thing: Thing::Presentation, why: &why, keeps_trying: false, kept: &[] };
+            let (pressed, targets) = not_open_page(&mut over, look, &page);
+            for (name, rect) in targets {
+                crate::shell::target(ui.ctx(), &name, rect);
+            }
+            use starbase_design::own_doc::Door;
+            match pressed {
+                Some(Act::Home) => shell.door(app, drive, Door::Open),
+                Some(Act::New) => shell.door(app, drive, Door::New),
+                Some(Act::Again) => drive.read_again(),
+                Some(Act::Download(_)) | None => {}
+            }
         }
     }
 }

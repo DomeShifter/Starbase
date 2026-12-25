@@ -11,7 +11,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use starbase_design::ui::Look;
 
-use super::{NOT_OPEN, NoFile, page};
+use super::{NOT_OPEN, NoFile, Why, page};
 use crate::shell::{Drive, Saved, Shell};
 use crate::theme::Mode;
 
@@ -20,6 +20,7 @@ struct Link {
     none: RefCell<Option<NoFile>>,
     said: Cell<usize>,
     went_home: Cell<usize>,
+    read_again: Cell<usize>,
 }
 
 impl Drive for Link {
@@ -41,6 +42,9 @@ impl Drive for Link {
     fn say_not_open(&self) {
         self.said.set(self.said.get() + 1);
     }
+    fn read_again(&self) {
+        self.read_again.set(self.read_again.get() + 1);
+    }
     fn home(&self) {
         self.went_home.set(self.went_home.get() + 1);
     }
@@ -59,7 +63,7 @@ const OPENING: NoFile = NoFile::Opening { slow: false };
 const SLOW: NoFile = NoFile::Opening { slow: true };
 
 fn failed() -> NoFile {
-    NoFile::Failed("Couldn't open the presentation (it is damaged)".into())
+    NoFile::Failed(Why::Damaged)
 }
 
 /// The page as it starts, with a text box in the middle of the empty slide to click in.
@@ -72,7 +76,7 @@ fn window(none: Option<NoFile>) -> Window {
         |ui, p: &mut Page| {
             p.app.logic(ui.ctx());
             p.shell.ui(&mut p.app, ui, Some(&p.link));
-            page(&mut p.app, ui, Some(&p.link), &Look::LIGHT);
+            page(&mut p.app, &mut p.shell, ui, Some(&p.link), &Look::LIGHT);
         },
         Page { app, shell: Shell::new(Mode::Light), link },
     );
@@ -187,7 +191,7 @@ fn a_loading_sign_only_once_it_takes_long_and_why_when_it_failed() {
     assert_eq!(sign(Some(SLOW)), (true, true), "the page and the save icon");
     assert_eq!(sign(None), (false, false));
     let h = window(Some(failed()));
-    assert!(h.query_by_label_contains("it is damaged").is_some(), "why");
+    assert!(h.query_by_label_contains("The file is damaged").is_some(), "why");
     assert!(h.query_by_label_contains("Opening the presentation").is_none());
 }
 
@@ -223,4 +227,20 @@ fn once_the_file_is_there_everything_works() {
     for (what, changed) in try_everything(&mut h) {
         assert!(changed, "{what}");
     }
+}
+
+/// Card 647: the shared page, with a way on that fits the reason.
+#[test]
+fn the_page_leads_on() {
+    let mut h = window(Some(NoFile::Failed(Why::NotHere)));
+    assert!(h.query_by_label("This presentation isn't open").is_some());
+    assert!(h.query_by_label("Try again").is_none(), "asking again can't help");
+    h.get_by_label("Open Drive").click();
+    h.run_steps(3);
+    assert_eq!(h.state().link.went_home.get(), 1);
+    let mut h = window(Some(NoFile::Failed(Why::Away)));
+    assert!(h.query_by_label_contains("may have been deleted").is_none());
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert_eq!((h.state().link.read_again.get(), h.state().link.went_home.get()), (1, 0));
 }

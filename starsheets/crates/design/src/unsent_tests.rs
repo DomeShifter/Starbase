@@ -536,3 +536,21 @@ fn s546_the_copy_follows_the_page_to_another_file() {
 fn s546_visits_differ() {
     assert_ne!(Kept::default().visit, Kept::default().visit);
 }
+
+/// Card 647: a file that can't be opened still gives back everything this browser kept for it.
+#[test]
+fn all_copies_of_a_file_can_be_read_without_touching_them() {
+    let store = Fake::new();
+    for (visit, text, at) in [("a", "older", T), ("b", "newest", T + MINUTE)] {
+        assert!(store.set(&(whose("ada").prefix() + visit), &copy(text, at).to_text()));
+    }
+    assert!(store.set(&unsent_key("docs", "ada", "f1"), &copy("oldest", T - DAY).to_text()));
+    assert!(store.set(&(whose("bob").prefix() + "c"), &copy("somebody else's", T).to_text()));
+    assert!(store.set(&(whose("ada").prefix() + "d"), "not a copy"));
+    let before = store.map.borrow().clone();
+    let texts = |user| Kept::all(&store, &whose(user)).iter().map(words).collect::<Vec<_>>();
+    assert_eq!(texts("ada"), ["newest", "older", "oldest"]);
+    assert_eq!(texts("bob"), ["somebody else's"]);
+    assert_eq!(texts("cy"), Vec::<String>::new());
+    assert_eq!(*store.map.borrow(), before, "only read");
+}

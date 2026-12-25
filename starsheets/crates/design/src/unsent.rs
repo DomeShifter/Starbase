@@ -251,6 +251,21 @@ impl Kept {
         Some(offline_words(keeping, now_ms / 1000.0, offset_min))
     }
 
+    /// Every copy of `whose` this browser holds, newest first, for a file that can't be opened. Only
+    /// read: nothing is offered, taken or forgotten.
+    pub fn all(store: &dyn Store, whose: &Whose) -> Vec<Unsent> {
+        let prefix = whose.prefix();
+        let mut found: Vec<Unsent> = store
+            .keys()
+            .into_iter()
+            .filter(|k| k.starts_with(&prefix))
+            .chain([unsent_key(whose.app, &whose.user, &whose.file)])
+            .filter_map(|k| read(store, &k))
+            .collect();
+        found.sort_by(|a, b| b.at.total_cmp(&a.at));
+        found
+    }
+
     /// Looks for copies of earlier visits, once. Unreadable ones stay unmentioned.
     pub fn look(&mut self, store: &dyn Store, whose: &Whose) {
         if std::mem::replace(&mut self.looked, true) {

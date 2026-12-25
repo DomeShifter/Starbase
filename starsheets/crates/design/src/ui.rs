@@ -63,6 +63,7 @@ pub mod folder_picker;
 pub use folder_picker::*;
 pub mod pages;
 pub use pages::*;
+pub mod not_open;
 pub mod chip;
 pub mod new_button;
 pub mod photo_stack;

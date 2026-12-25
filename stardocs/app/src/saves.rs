@@ -2,6 +2,8 @@
 //! the desktop (card 418). What Slides decides the same way is in `starbase_design::save_rules`
 //! (card 349), and the queue both use in `starbase_design::save_queue`.
 
+use starbase_design::ui::not_open::Why;
+
 pub use starbase_design::save_queue::{Answer, Saves};
 pub use starbase_design::save_rules::{Copied, Page, Save, Step, copied, next_step, typed_too_early};
 
@@ -27,6 +29,44 @@ pub fn send_step(page: Page, typing: bool, saves: &Saves) -> SendStep {
     }
     let refused = page == Page::Live && !typing && saves.refused();
     if refused || page == Page::NotOpened { SendStep::OfferAgain } else { SendStep::Wait }
+}
+
+/// Card 647: the document the address names, as long as it has never been on the page. A page says why in
+/// place of the empty sheet of paper. One that was on the page and is refused later is not this case.
+#[derive(Default)]
+pub struct Absent {
+    why: Option<Why>,
+    opened: bool,
+}
+
+impl Absent {
+    /// It could not be read, or not opened.
+    pub fn failed(&mut self, why: Why) {
+        if !self.opened {
+            self.why = Some(why);
+        }
+    }
+
+    /// Its bytes came: what was said of the last try is over.
+    pub fn came(&mut self) {
+        self.why = None;
+    }
+
+    /// It is on the page.
+    pub fn opened(&mut self) {
+        *self = Absent { why: None, opened: true };
+    }
+
+    /// Why it isn't there, and whether it is asked for again by itself. `asking`: a question about it
+    /// (its password) is on the page.
+    pub fn shown(&self, page: Page, asking: bool) -> Option<(&Why, bool)> {
+        let why = self.why.as_ref().filter(|_| !asking)?;
+        match page {
+            Page::NotOpened => Some((why, false)),
+            Page::Returning { .. } => Some((why, true)),
+            Page::Live | Page::Older { .. } => None,
+        }
+    }
 }
 
 /// Why nothing can be downloaded now: a download is what is on the page, and there is nothing real
