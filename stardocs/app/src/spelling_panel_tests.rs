@@ -662,7 +662,8 @@ fn special_characters_takes_the_place_of_the_panel() {
         characters(&mut h);
         characters_have_it(&mut h, typed);
         type_text(&mut h, "check mark");
-        assert_eq!((picker(&h).query(), text(&mut h).as_str()), ("check mark", "See teh cat."), "the search got it all");
+        assert_eq!(picker(&h).query(), "check mark", "the search got it all");
+        assert_eq!(text(&mut h), "See teh cat.");
         let sign = picker(&h).marked(starbase_design::ui::character_picker::special_characters()).unwrap();
         press(&mut h, Key::Enter);
         type_text(&mut h, "!");
