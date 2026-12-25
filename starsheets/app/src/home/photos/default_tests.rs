@@ -14,7 +14,7 @@ fn photomode_starting_values_are_unchanged() {
         flat, flat_builds, turning, failed, frame, viewer, reveal, info_faces, info_detail, info_edit, image_requests, stats,
         tile_heights, editor, alb, shared, map, dups, pick, lk, dated, folder_chip, ftree, counts, shared_counts, drive_counts,
         counts_asked, header_count, slideshow_in_menu, bg, bg_asked, bar_count, tree_side, up, shell, out, bg_open,
-        keys_free, more_open, suggest_open, paste_keys, can_paste,
+        keys_free, grid_keys, more_open, suggest_open, paste_keys, can_paste,
     } = PhotoMode::default();
 
     for (slot, got, want) in [
@@ -113,5 +113,6 @@ fn photomode_starting_values_are_unchanged() {
     // Records with a `Default` of their own, which P0 leaves alone: PhotoMode starts with exactly that.
     let _: (empty::Below, months::Months, hashtile::HashTiles, stats::Stats, albums::Albums) = (below, months, hashtiles, stats, alb);
     let _: (sharedpage::Shared, map::PlacesMap, dups::Dups, pick::Pick, locked::Locked) = (shared, map, dups, pick, lk);
+    let _: grid_keys::GridKeys = grid_keys;
     let _: (timeline::Dated, crate::foldertree::Tree, upload::Uploads, shell::Shell) = (dated, ftree, up, shell);
 }

@@ -70,7 +70,7 @@ impl Server {
 
     /// Takes Ada's change, made on the newest revision; its number and what everyone hears of it.
     fn take(&mut self, m: &ToServer) -> (u64, Change) {
-        let ToServer::Change { cseq, base, change } = serde_json::from_str(&serde_json::to_string(m).unwrap()).unwrap() else {
+        let ToServer::Change { cseq, base, change, .. } = serde_json::from_str(&serde_json::to_string(m).unwrap()).unwrap() else {
             panic!("not a change: {m:?}")
         };
         assert_eq!(base, self.seq, "made on the newest revision");
@@ -134,7 +134,7 @@ impl Ada {
 fn sent(ms: &[ToServer]) -> Vec<(u64, u64, bool)> {
     ms.iter()
         .map(|m| match m {
-            ToServer::Change { cseq, base, change } => (*cseq, *base, matches!(change, Change::State { .. })),
+            ToServer::Change { cseq, base, change, .. } => (*cseq, *base, matches!(change, Change::State { .. })),
             m => panic!("not a change: {m:?}"),
         })
         .collect()
@@ -180,7 +180,7 @@ fn queue_sends_what_waited_again_after_a_reconnect() {
     assert!(!a.q.is_empty(), "sent is not confirmed");
     for (m, base) in h.send.iter().zip(12..) {
         let ToServer::Change { cseq, change, .. } = m.clone() else { unreachable!() };
-        let answer = server.take(&ToServer::Change { cseq, base, change });
+        let answer = server.take(&ToServer::Change { cseq, base, made: Some(base), change });
         a.confirmed(base + 1, answer);
     }
     assert!(a.q.is_empty() && !a.q.unsaved());
@@ -199,7 +199,7 @@ fn queue_puts_waiting_changes_on_a_replaced_file() {
     assert_eq!(["B1", "C1"].map(|c| cell(&a.s, c)), ["one", "replaced"]);
     assert!(!a.q.is_empty());
     let ToServer::Change { cseq, change, .. } = out[0].clone() else { unreachable!() };
-    let answer = server.take(&ToServer::Change { cseq, base: 11, change });
+    let answer = server.take(&ToServer::Change { cseq, base: 11, made: Some(11), change });
     a.confirmed(12, answer);
     assert!(a.q.is_empty());
     assert_eq!(sent(&a.run("cell.set", typed("B2", "two"), true)), [(2, 12, false)]);
@@ -222,7 +222,7 @@ fn queue_keeps_the_first_of_several_when_it_is_confirmed() {
     let ToServer::Change { cseq, .. } = second[0] else { unreachable!() };
     // As the server answers: on its copy, with Ben's change in it.
     let change = a.q.pending[0].change.clone();
-    let answer = server.take(&ToServer::Change { cseq, base: 12, change });
+    let answer = server.take(&ToServer::Change { cseq, base: 12, made: Some(12), change });
     a.confirmed(13, answer);
     assert!(a.q.is_empty());
     // Nothing waits: Ben's next one goes straight on, and again on a later rebuild.
@@ -299,11 +299,12 @@ fn queue_gives_up_typing_when_the_refused_change_could_move_cells() {
     assert_eq!(["A1", "B5"].map(|c| cell(&a.s, c)), ["x", ""]);
     assert_eq!(undone.draft, Some(true));
     let text = undone.text(LATE_OTHERS, false).unwrap();
-    assert!(text.ends_with(" What you did right after it was not done either."), "{text}");
+    assert!(text.ends_with(" What you did right after it was not done either.\nNot put in: B5 (\u{201c}typed\u{201d})"), "{text}");
 }
 
+/// Card 529: what was done on top of a refused typed value was done on a screen that never was.
 #[test]
-fn queue_gives_up_nothing_for_a_refused_typed_value() {
+fn queue_gives_up_what_was_done_on_top_of_a_refused_typed_value() {
     let server = Server::new();
     let mut a = Ada::join(&server);
     a.run("cell.set", typed("B1", "one"), true);
@@ -312,10 +313,173 @@ fn queue_gives_up_nothing_for_a_refused_typed_value() {
     // An undo in between is no reason to say more either.
     a.run("edit.undo", json!({}), true);
     let (_, undone) = a.q.rejected(&mut a.s, 1).unwrap();
-    assert_eq!(a.waits(), [2, 3]);
-    assert_eq!(["A1", "B1"].map(|c| cell(&a.s, c)), ["over x", ""]);
-    assert_eq!(undone.draft, None, "a cell being typed in stays open");
-    assert_eq!(undone.text("broken", false).as_deref(), Some("broken"));
+    assert!(a.waits().is_empty());
+    assert_eq!(["A1", "B1"].map(|c| cell(&a.s, c)), ["x", ""]);
+    assert_eq!(undone.draft, Some(true), "her rows went back");
+    let text =
+        "broken What you did right after it was not done either.\nNot put in: B1 (\u{201c}one\u{201d})\nNot put in: A1 (\u{201c}over x\u{201d})";
+    assert_eq!(undone.text("broken", false).as_deref(), Some(text));
+}
+
+/// Her own row is refused while she types in a cell, which can't stay open: the text is in the message.
+/// So is the text of a text box, which has no cell.
+#[test]
+fn queue_a_refusal_names_what_was_in_the_open_cell() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("home.insertRows", json!({"rows": "1:1"}), true);
+    let (_, undone) = a.q.rejected(&mut a.s, 1).unwrap();
+    assert_eq!(undone.draft, Some(true), "the cell is closed");
+    let text = undone.says("moved", Some(("B5", "half a sentence"))).unwrap();
+    assert!(text.starts_with("moved") && text.contains("B5 (\u{201c}half a sentence\u{201d})"), "{text}");
+    assert_eq!(undone.says("moved", None).as_deref(), Some("moved"));
+    a.s.sync_log = None;
+    let id = a.s.execute("insert.textBox", json!({})).unwrap()["shape"].clone();
+    a.s.sync_log = Some(Vec::new());
+    a.run("shape.setText", json!({"id": id, "text": "a long note"}), true);
+    let cseq = a.q.cseq;
+    let (_, undone) = a.q.rejected(&mut a.s, cseq).unwrap();
+    let text = undone.says("moved", None).unwrap();
+    assert!(text.ends_with("\nNot put in: a text box (\u{201c}a long note\u{201d})"), "{text}");
+}
+
+/// Values in empty cells only add: they go on their own way. The cell being typed in stays open.
+#[test]
+fn queue_a_refused_typed_value_leaves_typing_in_empty_cells() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "one"), true);
+    a.run("cell.set", typed("B2", "two"), true);
+    a.run("range.fill", json!({"input": "all"}), true);
+    let (_, undone) = a.q.rejected(&mut a.s, 1).unwrap();
+    assert_eq!((a.waits(), undone.draft), (vec![2], None));
+    let text = undone.text("broken", false).unwrap();
+    assert!(text.contains(" Some of what you did right after it") && text.ends_with("(\u{201c}all\u{201d})"), "{text}");
+}
+
+/// Card 529: an undo pressed before the refusal was heard was meant for the refused value.
+#[test]
+fn queue_says_that_an_undo_after_a_refused_typed_value_was_not_done() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "one"), true);
+    a.run("edit.undo", json!({}), true);
+    let (_, undone) = a.q.rejected(&mut a.s, 1).unwrap();
+    assert!(undone.text("broken", false).unwrap().contains("What you did right after it was not done either."));
+}
+
+/// What each message says it was made on.
+fn made(ms: &[ToServer]) -> Vec<Option<u64>> {
+    ms.iter()
+        .map(|m| match m {
+            ToServer::Change { made, .. } => *made,
+            m => panic!("not a change: {m:?}"),
+        })
+        .collect()
+}
+
+/// Card 529: put on newer copies again and again, a change still says on which one the person made
+/// it; also one undone while offline and redone later.
+#[test]
+fn queue_made_is_never_raised() {
+    let mut server = Server::new();
+    let mut a = Ada::join(&server);
+    assert_eq!(made(&a.run("cell.set", typed("B1", "one"), false)), [None; 0]);
+    a.run("cell.set", typed("B2", "two"), false);
+    a.run("edit.undo", json!({}), false);
+    server.ben("home.insertRows", json!({"rows": "1:1"}));
+    let h = rejoin(&mut a, &server, &Done::default());
+    assert_eq!((sent(&h.send), made(&h.send)), (vec![(3, 11, false)], vec![Some(10)]));
+    let redone = a.run("edit.redo", json!({}), true);
+    assert_eq!(made(&redone), [Some(10)], "redone");
+    let ben = server.ben("cell.set", typed("C1", "ben"));
+    a.hears(12, &ben);
+    a.q.closed(0);
+    let h = rejoin(&mut a, &server, &Done::default());
+    assert_eq!(made(&h.send), [Some(10), Some(10)]);
+    assert_eq!(made(&a.run("cell.set", typed("B3", "now"), true)), [Some(12)]);
+}
+
+/// Card 529: her cells put in by whole sheets are off the screen but may still go into the file:
+/// what she types then can't be placed. A paste moves nothing.
+#[test]
+fn queue_made_is_unknown_while_moved_cells_are_off_the_screen() {
+    for (id, want) in [("home.insertCopiedCells", 0), ("edit.paste", 11)] {
+        let mut server = Server::new();
+        let mut a = Ada::join(&server);
+        quietly(&mut a.s, "edit.copy", json!({"range": "A1"}));
+        a.run(id, json!({}), true);
+        let ben = server.ben("cell.set", typed("C1", "ben"));
+        a.hears(11, &ben);
+        assert_eq!(made(&a.run("cell.set", typed("B5", "where"), true)), [Some(want)], "{id}");
+    }
+}
+
+/// Card 529: thirty values typed offline, one of them long, and all refused: every one is named
+/// whole, however the refusal reaches her.
+#[test]
+fn queue_names_every_refused_value_whole() {
+    let long = "0123456789".repeat(20);
+    let text = |n: usize| if n == 7 { long.clone() } else { format!("value {n}") };
+    let line = |n: usize| format!("\nNot put in: B{n} (\u{201c}{}\u{201d})", text(n));
+    let start = || {
+        let mut a = Ada::join(&Server::new());
+        for n in 1..=30 {
+            a.run("cell.set", typed(&format!("B{n}"), &text(n)), true);
+        }
+        a
+    };
+    // One by one.
+    let mut a = start();
+    for n in 1..=30 {
+        assert_eq!(a.refused(n as u64, "why"), Some(format!("why{}", line(n))));
+    }
+    // The answers were lost; the last ones never got there.
+    let mut a = start();
+    let refused = (1..=30).map(|n| (n, "why".to_string())).collect();
+    let h = rejoin(&mut a, &Server::new(), &Done { upto: 30, unsure_to: 0, refused });
+    let (title, said) = h.says(None).unwrap();
+    assert_eq!(title, "Change not saved");
+    assert!((1..=30).all(|n| said.contains(&line(n))), "{said}");
+    // The server can't tell: every one too.
+    let mut a = start();
+    let said = rejoin(&mut a, &Server::new(), &forgot(30)).says(None).unwrap().1;
+    assert!((1..=30).all(|n| said.contains(&format!("B{n} (\u{201c}{}\u{201d})", text(n)))), "{said}");
+}
+
+/// A comment is text too, and not the cell's content.
+#[test]
+fn queue_names_a_refused_comment() {
+    let mut a = Ada::join(&Server::new());
+    a.run("review.newComment", json!({"cell": "B1", "text": "why so?", "author": "Ada"}), true);
+    a.run("cell.set", typed("A1", "over"), true);
+    a.run("review.newComment", json!({"cell": "A1", "text": "mine", "author": "Ada"}), true);
+    let said = a.refused(1, "why").unwrap();
+    let want =
+        ["B1 (\u{201c}why so?\u{201d})", "A1 (\u{201c}over\u{201d})", "A1 (\u{201c}mine\u{201d})"].map(|t| format!("\nNot put in: {t}")).concat();
+    assert!(said.ends_with(&want), "{said}");
+}
+
+/// Card 529: for the cell being typed in, `welcome` tells what others did apart from a value of hers
+/// that turned out not to be in the file.
+#[test]
+fn queue_joined_again_it_knows_the_servers_copies() {
+    let mut server = Server::new();
+    let mut a = Ada::join(&server);
+    let mine = a.run("cell.set", typed("B1", "in"), true);
+    a.run("cell.set", typed("B2", "not in"), true);
+    let answer = server.take(&mine[0]);
+    a.confirmed(11, answer);
+    let refused = vec![(2, "why".to_string())];
+    let h = rejoin(&mut a, &server, &Done { upto: 2, unsure_to: 0, refused });
+    let (was, is) = h.server.expect("both");
+    let at = |wb: &Workbook, c: &str| wb.sheets[0].value(CellRef::parse(c).unwrap()).to_text().unwrap();
+    for wb in [&was, &is] {
+        assert_eq!([at(wb, "B1"), at(wb, "B2")], ["in", ""]);
+    }
+    // Rows of her own that wait: the screen and the server's copy name other cells.
+    a.run("home.insertRows", json!({"rows": "1:1"}), false);
+    assert!(rejoin(&mut a, &server, &Done { upto: 2, ..Done::default() }).server.is_none());
 }
 
 #[test]
@@ -408,7 +572,8 @@ fn queue_drops_what_was_done_after_a_change_too_big_to_send() {
     let (_, undone) = a.q.drop_too_big(&mut a.s).unwrap();
     assert_eq!(undone.draft, Some(true));
     let text = undone.text(why, false).unwrap();
-    assert_eq!(text, "too big Some of what you did right after it was not done either.");
+    let named = "\nNot put in: A1 (\u{201c}over x\u{201d})\nNot put in: B9 (\u{201c}nine\u{201d})";
+    assert_eq!(text, format!("too big Some of what you did right after it was not done either.{named}"));
     assert_eq!(["A1", "B2", "B9", "D4"].map(|c| cell(&a.s, c)), ["x", "two", "", ""]);
     assert_eq!(a.waits(), [4]);
     // What moved does not count for the next one.
@@ -473,7 +638,7 @@ fn queue_sends_the_finished_state_when_asked_then_the_rest_again() {
     assert!(!h.changed && !h.rebuilt);
     assert_eq!(sent(&h.send), [(2, 10, true), (3, 10, false)], "made before her first was confirmed, which only she changed");
     let ToServer::Change { cseq, change, .. } = h.send[0].clone() else { unreachable!() };
-    let (_, state) = server.take(&ToServer::Change { cseq, base: 11, change });
+    let (_, state) = server.take(&ToServer::Change { cseq, base: 11, made: Some(11), change });
     assert!(matches!(state, Change::State { patch } if patch.by == "cell.set"), "it names its command");
     assert_eq!(["B1", "B2", "B3"].map(|c| cell(&server.s, c)), ["one", "two", ""], "its own finished state, no later one's");
     assert!(matches!(a.q.need_state(9).send[..], [ToServer::Dropped { cseq: 9 }]), "not waiting here: nothing");
@@ -624,22 +789,26 @@ fn queue_once_a_refusal_that_was_lost_is_said_on_joining() {
     let done = Done { upto: 2, unsure_to: 0, refused: vec![(1, LATE.into()), (2, LATE.into())] };
     let h = rejoin(&mut a, &server, &done);
     let (undone, why) = h.refused.expect("said");
-    assert_eq!(undone.text(&why, false).unwrap(), format!("{LATE} Some of what you did right after it was not done either."));
+    let named = "\nNot put in: A1 (\u{201c}over x\u{201d})\nNot put in: B2 (\u{201c}hers\u{201d})";
+    assert_eq!(undone.text(&why, false).unwrap(), format!("{LATE} Some of what you did right after it was not done either.{named}"));
     assert_eq!(sent(&h.send), [(5, 11, false)]);
     assert_eq!(["A1", "B1", "B2", "D4"].map(|c| cell(&a.s, c)), ["x", "adds", "ben's", ""]);
 }
 
 #[test]
-fn queue_once_a_refused_typed_value_that_was_lost_gives_up_nothing_else() {
+fn queue_once_a_refused_typed_value_that_was_lost_takes_along_what_followed() {
     let server = Server::new();
     let mut a = Ada::join(&server);
     a.run("cell.set", typed("B1", "no"), true);
     a.run("cell.set", typed("A1", "over x"), false);
+    a.run("cell.set", typed("B2", "adds"), false);
     let h = rejoin(&mut a, &server, &Done { upto: 1, unsure_to: 0, refused: vec![(1, "why".into())] });
     let (undone, why) = h.refused.expect("said");
-    assert_eq!((undone.text(&why, false).as_deref(), undone.draft), (Some("why"), None));
-    assert_eq!(sent(&h.send), [(3, 10, false)]);
-    assert_eq!(["A1", "B1"].map(|c| cell(&a.s, c)), ["over x", ""]);
+    let named = "\nNot put in: B1 (\u{201c}no\u{201d})\nNot put in: A1 (\u{201c}over x\u{201d})";
+    let text = format!("why Some of what you did right after it was not done either.{named}");
+    assert_eq!((undone.text(&why, false), undone.draft), (Some(text), None));
+    assert_eq!(sent(&h.send), [(5, 10, false)]);
+    assert_eq!(["A1", "B1", "B2"].map(|c| cell(&a.s, c)), ["x", "", "adds"]);
 }
 
 /// The server can't tell about this tab up to this number.
@@ -708,7 +877,7 @@ fn queue_once_typing_after_an_unsure_move_is_given_up() {
 }
 
 #[test]
-fn queue_once_every_unsure_cell_is_named_or_counted() {
+fn queue_once_every_unsure_cell_is_named_and_the_rest_counted() {
     let server = Server::new();
     let mut a = Ada::join(&server);
     let long = "0123456789".repeat(7);
@@ -720,9 +889,8 @@ fn queue_once_every_unsure_cell_is_named_or_counted() {
     }
     let text = |a: &mut Ada, upto| rejoin(a, &server, &forgot(upto)).says(None).unwrap().1;
     let said = text(&mut a, 22);
-    assert!(said.contains(&format!("missing: A1 (emptied), B1 (\u{201c}{}\u{2026}\u{201d}), C2 (\u{201c}2\u{201d}), ", &long[..60])), "{said}");
-    assert!(said.contains(" C19 (\u{201c}19\u{201d}), and 1 more cell. We can't tell about one other change you made then either."), "{said}");
-    assert!(!said.contains("C20"), "{said}");
+    assert!(said.contains(&format!("missing: A1 (emptied), B1 (\u{201c}{long}\u{201d}), C2 (\u{201c}2\u{201d}), ")), "{said}");
+    assert!(said.contains(" C20 (\u{201c}20\u{201d}). We can't tell about one other change you made then either."), "{said}");
     // Only changes that can't be named.
     a.paste(true);
     a.run("home.insertRows", json!({"rows": "1:1"}), true);

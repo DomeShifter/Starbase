@@ -111,6 +111,9 @@ def check(browser, testn, width):
             m = missing[0]
             before = sorted(m["accounts"])
             s.click_text(f"settings:folders:server:row:{m['path']}:remove")
+            time.sleep(0.8)
+            ok("Remove asks first", any(f["path"] == m["path"] and sorted(f.get("accounts", [])) == before for f in server()), server())
+            s.click_text(f"settings:folders:server:row:{m['path']}:confirm")
             gone = s.wait_for(lambda: next((True for fl in [server()] if not any(f["path"] == m["path"] and f.get("accounts") for f in fl)), None), secs=10)
             ok("Remove takes it off everyone", gone, server())
             ok("Undo is offered", sorted(st().get("server_undo_from") or []) == before, st().get("server_undo_from"))
