@@ -137,9 +137,77 @@ fn messages_round_trip() {
         change: Change::State {
             patch: Patch { rest: serde_json::value::to_raw_value(&json!({})).unwrap(), sheets: vec![], spills: vec![], by: String::new() },
         },
+        made: Some(8),
     };
     let t = serde_json::to_string(&m).unwrap();
-    assert!(matches!(serde_json::from_str::<ToServer>(&t).unwrap(), ToServer::Change { cseq: 3, base: 9, .. }));
+    let made = |t: &str| match serde_json::from_str::<ToServer>(t).unwrap() {
+        ToServer::Change { cseq: 3, base: 9, made, .. } => made,
+        m => panic!("{m:?}"),
+    };
+    assert_eq!(made(&t), Some(8));
+    // Card 529: a tab from before it says nothing; what can't be read is no revision at all.
+    assert_eq!(made(&t.replace("\"made\":8,", "")), None);
+    for odd in ["null", "\"8\"", "-1", "8.5", "{}"] {
+        assert_eq!(made(&t.replace("\"made\":8", &format!("\"made\":{odd}"))), Some(0), "{odd}");
+    }
+}
+
+/// Card 529: never on another sheet because its own is gone.
+#[test]
+fn a_command_for_a_sheet_that_is_gone_fails() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    let params = json!({"cell": "A1", "input": "t"});
+    let set = |sheet| Change::Cmd {
+        sheet,
+        sel: Selection::default(),
+        id: "cell.set".into(),
+        params: params.clone(),
+        locale: InputLocale::default(),
+        fp: String::new(),
+    };
+    let before = s.active().unwrap().wb.clone();
+    assert_eq!(apply(&mut s, &set(1)), Err(NO_SHEET.into()));
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().wb));
+    assert_eq!(apply(&mut s, &set(0)), Ok(()));
+}
+
+/// Card 529: every command that is said to leave the cells in place does, with the parameters it runs
+/// with on its own. Those that need more are looked at one by one.
+#[test]
+fn stay_put_commands_leave_every_cell_in_its_place() {
+    let mut start = Session::new();
+    start.execute("file.new", json!({})).unwrap();
+    for (cell, input) in [("A1", "name"), ("B1", "n"), ("A2", "c"), ("B2", "3"), ("A3", "a"), ("B3", "1"), ("A4", "b"), ("B4", "2")] {
+        start.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let shown = |s: &Session| {
+        let wb = s.active().unwrap().wb.clone();
+        ["A1", "B1", "A2", "B2", "A3", "B3", "A4", "B4"].map(|c| wb.sheets[0].value(CellRef::parse(c).unwrap()).to_text().unwrap())
+    };
+    let wb = start.active().unwrap().wb.clone();
+    let (mut ran, mut left) = (0, Vec::new());
+    for id in STAY_PUT.iter().filter(|id| ["home.", "data.", "view.", "review.", "sheet."].iter().any(|a| id.starts_with(a))) {
+        assert!(gridcraft_engine::find_command(id).is_some(), "{id} is a command");
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        restore_workbook(&mut s, &wb);
+        s.execute("selection.set", json!({"range": "A1:B4"})).unwrap();
+        let more = match *id {
+            "data.filterBy" => json!({"column": 0, "values": ["a"]}),
+            _ => json!({"cell": "A3", "text": "t"}),
+        };
+        if *id == "data.filterBy" || *id == "data.reapply" || *id == "data.clearFilter" {
+            s.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
+        }
+        if s.execute(id, json!({})).is_ok() || s.execute(id, more).is_ok() {
+            ran += 1;
+            assert_eq!(shown(&s), shown(&start), "{id}");
+        } else {
+            left.push(*id);
+        }
+    }
+    assert!(ran >= 40, "{ran} ran; not: {left:?}");
 }
 
 /// Random command runs replay to identical workbooks (seeds 1-8, 150 steps each).
@@ -1297,12 +1365,21 @@ fn only_adds_is_typing_into_an_empty_cell() {
     for c in not {
         assert!(!only_adds(&wb, &c, false), "{c:?}");
     }
-    for id in ["cell.set", "home.bold", "edit.clearContents"] {
+    for id in ["cell.set", "home.bold", "edit.clearContents", "home.alignCenter", "data.filter", "data.validation", "view.freezePanes"] {
         assert!(!could_move(&cmd(0, id, json!({}))), "{id}");
     }
-    for id in
-        ["home.insertSheet", "home.deleteSheet", "sheet.move", "home.insertRows", "home.deleteCells", "range.move", "data.sort", "new.command", ""]
-    {
+    for id in [
+        "home.insertSheet",
+        "home.deleteSheet",
+        "sheet.move",
+        "home.insertRows",
+        "home.deleteCells",
+        "range.move",
+        "data.sort",
+        "home.mergeCells",
+        "new.command",
+        "",
+    ] {
         assert!(could_move(&cmd(0, id, json!({}))), "{id}");
     }
     assert!(!could_move(&state_change("edit.paste", &wb, &wb)));

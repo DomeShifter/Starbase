@@ -129,7 +129,7 @@ impl Tab {
         let fp = sync::change_fingerprint(&st.before, &st.after);
         let change = Change::Cmd { sheet: st.sheet, sel: st.selection, id: st.id, params: st.params, locale: sync::InputLocale::current(), fp };
         self.cseq += 1;
-        self.send(&ToServer::Change { cseq: self.cseq, base: self.seq, change })?;
+        self.send(&ToServer::Change { cseq: self.cseq, base: self.seq, made: Some(self.seq), change })?;
         Ok(self.cseq)
     }
 
