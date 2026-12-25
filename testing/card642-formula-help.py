@@ -184,6 +184,8 @@ def run(case, theme="light"):
             is_("switched on again: the answer is back", lambda: box().get("value"), "148")
             s.key("Escape")
         if case == "looks":
+            # Room for the opened box under row 25; from row 34 it still opens upwards.
+            s.pg.set_viewport_size({"width": 1280, "height": 1100}); s.pg.wait_for_timeout(800)
             for name, first in (("started", "=SUM("), ("typing", "=SUM(C22:C24"), ("no-function", "=C22*2"), ("mistake", "=C22/D1"), ("vlookup", "=VLOOKUP(A23")):
                 start("C25", first); s.shot(f"{theme}-{name}")
                 if name in ("typing", "vlookup"):
