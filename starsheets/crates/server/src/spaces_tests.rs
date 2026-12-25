@@ -11,6 +11,9 @@ fn store() -> Store {
 fn a_server_from_before_moves_into_peoples_folders() {
     let s = store();
     let r = &s.root;
+    // The old server had its accounts already (a new one gets no name with a folder in the way).
+    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
     fs::create_dir_all(r.join("Work/Deep")).unwrap();
     fs::create_dir_all(r.join("ann")).unwrap(); // a folder that happens to share a name
     fs::write(r.join("Budget.xlsx"), "b").unwrap();
@@ -23,8 +26,6 @@ fn a_server_from_before_moves_into_peoples_folders() {
     let index = s.synced_index().unwrap();
     let id = |p: &str| index.iter().find(|(_, v)| *v == p).unwrap().0.clone();
     let (budget, anns, plan) = (id("Budget.xlsx"), id("Anns.xlsx"), id("Work/Deep/Plan.xlsx"));
-    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
-    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
     // Before: per-file owners (Ann made two of them).
     s.save_json(
         &s.meta().join("sharing.json"),

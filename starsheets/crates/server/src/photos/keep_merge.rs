@@ -618,6 +618,7 @@ pub(super) type Done = Result<(Value, Option<(String, Side)>), Response<Body>>;
 
 #[path = "keep_moves.rs"]
 mod moves;
+pub use moves::undo_file;
 
 #[path = "keep_fill.rs"]
 mod fill;

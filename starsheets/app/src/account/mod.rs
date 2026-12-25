@@ -2870,7 +2870,8 @@ impl Account {
             (
                 "Delete all face data?",
                 format!(
-                    "Every face found in {whose}, the names you gave people, merges and 'not this person' choices are deleted. Your photos are never touched. Face recognition is turned off for {whose} so it doesn't rebuild straight away (turn it on again to start over)."
+                    "Every face found in {whose}, the names you gave people, merges and 'not this person' choices are deleted. Your photos are never touched. Face recognition is turned off for {whose} so it doesn't rebuild straight away (turn it on again to start over).{}",
+                    if everyone { "" } else { " If someone else has the same picture in their own folder, its face data stays for them." }
                 ),
                 "Delete face data",
                 "settings:photos:delete-faces-confirm",
@@ -2879,7 +2880,8 @@ impl Account {
             (
                 "Delete all AI tags?",
                 format!(
-                    "Every suggested tag on {whose} is deleted. Tags you typed yourself stay, and your photos are never touched. AI tags are turned off for {whose} so they don't come straight back (turn them on again to start over)."
+                    "Every suggested tag on {whose} is deleted. Tags you typed yourself stay, and your photos are never touched. AI tags are turned off for {whose} so they don't come straight back (turn them on again to start over).{}",
+                    if everyone { "" } else { " If the same picture is also in someone else's folder or in a shared drive, its tags stay." }
                 ),
                 "Delete AI tags",
                 "settings:photos:delete-tags-confirm",

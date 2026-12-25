@@ -1,9 +1,9 @@
 //! An album's Share window (shared albums, card #69): the ONE Share window of every app
 //! (`starbase_design::ui::share_dialog`, card 159 step D) with [`Kind::Album`]. A move only: the
 //! roles Viewer, Editor and Manager, the same rule as files (up to your own role, #411), the
-//! album's "Anyone signed in with the link can view" switch with Copy link, and the same two
-//! requests on Done as before (`settings` with the link, `members` with the whole list). Only
-//! named people with an account on this server. The server side is
+//! album's "Anyone signed in with the link can view" switch with Copy link. Save sends one
+//! request (`members`) with the people changed here and, if it was changed, the link: the server
+//! keeps both or neither (card 550). Only named people with an account on this server. The server side is
 //! `crates/server/src/photos/shared_albums.rs`. Photos is always dark, so the window is too.
 
 use serde_json::{Value as Json, json};
@@ -12,7 +12,7 @@ use starbase_design::ui::Look;
 use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
 
 use super::Got;
-use super::albums::{Card, Inbox, album_path, get, post, post_get};
+use super::albums::{Card, Inbox, album_path, get_or, post_get_or};
 use crate::house;
 use crate::store::Backend;
 
@@ -21,6 +21,8 @@ pub(in crate::home) struct AlbumShare {
     dialog: Option<ShareDialog>,
     /// The album as OWNER/ID.
     key: String,
+    /// Which opening of the window this is: an answer asked for by an earlier one is not its own.
+    opening: u64,
     /// The two answers the window waits for: the album (members + my role) and the accounts.
     album: Option<Json>,
     users: Option<Json>,
@@ -68,19 +70,15 @@ fn people(album: &Json, users: &Json, me: &str) -> (Vec<SharePerson>, Vec<ShareP
     (with, everyone, owner, Role::or_viewer(album["role"].as_str()))
 }
 
-/// The member list Done sends (as before step D): everyone ticked but the owner, the album's
-/// members first in their order, then the people added, in the server's album words.
-fn to_send(d: &ShareDialog, album: &Json) -> Json {
-    let owner = d.owner.clone().unwrap_or_default();
-    let mut names: Vec<String> = album["members"].as_array().into_iter().flatten().filter_map(|m| m["username"].as_str().map(String::from)).collect();
-    for p in &d.people {
-        if !names.contains(&p.username) {
-            names.push(p.username.clone());
-        }
+/// What Save sends: only the people changed in the window, in the server's album words, and the
+/// link only when it was switched here. Nobody another Manager added or removed meanwhile is touched.
+fn to_send(people: &[(String, &'static str)], link: Option<&'static str>) -> Json {
+    let people: serde_json::Map<String, Json> = people.iter().map(|(u, r)| (u.clone(), json!(r))).collect();
+    let mut body = json!({ "people": people });
+    if let Some(l) = link {
+        body["link"] = json!(l != "none");
     }
-    let list: Vec<Json> =
-        names.iter().filter(|u| **u != owner && d.ticked(u)).filter_map(|u| d.shown_role(u).map(|r| json!([u, Kind::Album.word(Some(r))]))).collect();
-    json!({ "members": list })
+    body
 }
 
 impl AlbumShare {
@@ -88,14 +86,15 @@ impl AlbumShare {
     pub fn open(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox, c: &Card) {
         let owner = if c.owner.is_empty() { my_username() } else { c.owner.clone() };
         let key = format!("{owner}/{}", c.id);
-        *self = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &c.name)), key, ..AlbumShare::default() };
+        *self = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &c.name)), key, opening: self.opening + 1, ..AlbumShare::default() };
         self.fetch(ctx, store, inbox);
     }
 
     fn fetch(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox) {
-        let key = self.key.clone();
-        get(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&key)), move |v| Got::AlbumMembers(key, v));
-        get(ctx, store, inbox, "api/users", Got::AlbumUsers);
+        let n = self.opening;
+        let failed = move |e| Got::AlbumShareFailed(n, e);
+        get_or(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&self.key)), move |v| Got::AlbumMembers(n, v), failed);
+        get_or(ctx, store, inbox, "api/users", move |v| Got::AlbumUsers(n, v), failed);
     }
 
     pub fn close(&mut self) {
@@ -107,15 +106,15 @@ impl AlbumShare {
         self.dialog.is_some()
     }
 
-    pub fn take_members(&mut self, key: &str, v: &Json) {
-        if self.dialog.is_some() && key == self.key {
+    pub fn take_members(&mut self, opening: u64, v: &Json) {
+        if self.dialog.is_some() && opening == self.opening {
             self.album = Some(v.clone());
             self.load();
         }
     }
 
-    pub fn take_users(&mut self, v: &Json) {
-        if self.dialog.is_some() {
+    pub fn take_users(&mut self, opening: u64, v: &Json) {
+        if self.dialog.is_some() && opening == self.opening {
             self.users = Some(v.clone());
             self.load();
         }
@@ -133,8 +132,8 @@ impl AlbumShare {
     }
 
     /// The server took the changes: say so and close.
-    pub fn saved(&mut self, ctx: &egui::Context, key: &str) {
-        if key != self.key {
+    pub fn saved(&mut self, ctx: &egui::Context, opening: u64) {
+        if opening != self.opening {
             return;
         }
         if let Some(mut d) = self.dialog.take() {
@@ -143,14 +142,16 @@ impl AlbumShare {
         }
     }
 
-    pub fn failed(&mut self, e: &str) {
-        if let Some(d) = self.dialog.as_mut() {
-            if d.loaded {
-                d.failed(e);
-            } else {
-                d.error = Some(e.to_string());
-            }
+    /// A request of this window failed (its reads, or its save): said in it. False when that
+    /// window is gone: an answer of an earlier opening never touches the one shown now.
+    pub fn failed(&mut self, opening: u64, e: &str) -> bool {
+        let Some(d) = self.dialog.as_mut().filter(|_| opening == self.opening) else { return false };
+        if d.loaded {
+            d.failed(e);
+        } else {
+            d.error = Some(e.to_string());
         }
+        true
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -183,15 +184,18 @@ impl AlbumShare {
         starbase_design::typing::consume_escape(ctx);
         match self.out.event.clone() {
             Some(ShareEvent::Close) => self.dialog = None,
-            Some(ShareEvent::Save { .. }) => {
-                let key = self.key.clone();
-                let members = to_send(d, self.album.as_ref().unwrap_or(&Json::Null));
-                post(ctx, store, inbox, &format!("api/photos/albums/{}/settings", album_path(&key)), json!({ "link": d.link.is_some() }));
-                post_get(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&key)), members, move |_| Got::AlbumShared(key));
+            Some(ShareEvent::Save { people, link }) => {
+                let n = self.opening;
+                let url = format!("api/photos/albums/{}/members", album_path(&self.key));
+                post_get_or(ctx, store, inbox, &url, to_send(&people, link), move |_| Got::AlbumShared(n), move |e| Got::AlbumShareFailed(n, e));
             }
             Some(ShareEvent::Retry) => {
-                *self =
-                    AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &d_name(&self.dialog))), key: self.key.clone(), ..AlbumShare::default() };
+                *self = AlbumShare {
+                    dialog: Some(ShareDialog::new(Kind::Album, &d_name(&self.dialog))),
+                    key: self.key.clone(),
+                    opening: self.opening + 1,
+                    ..AlbumShare::default()
+                };
                 self.fetch(ctx, store, inbox);
             }
             Some(ShareEvent::CopyLink) => {
@@ -207,6 +211,10 @@ impl AlbumShare {
 fn d_name(d: &Option<ShareDialog>) -> String {
     d.as_ref().map(|d| d.name.clone()).unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "share_tests.rs"]
+mod share_tests;
 
 #[cfg(test)]
 mod tests {
@@ -235,10 +243,9 @@ mod tests {
         assert!(all.iter().any(|p| p.username == "cat" && p.you));
     }
 
-    /// Done sends the whole member list as before step D: never the owner, nobody removed,
-    /// the album's order kept, the people added after; and the album link as it was loaded.
+    /// Save sends the people changed here and nobody else; the link only when it was switched.
     #[test]
-    fn done_sends_the_whole_member_list_as_before() {
+    fn save_sends_only_the_changes() {
         let mut d = ShareDialog::new(Kind::Album, "Summer");
         let mut a = album();
         a["link"] = json!(true);
@@ -249,8 +256,14 @@ mod tests {
         d.set("bob", Some(Role::Owner));
         d.set("cat", None);
         d.add("dan");
-        assert!(matches!(d.changes(), Some(ShareEvent::Save { link: None, .. })));
-        assert_eq!(to_send(&d, &a), json!({"members": [["bob", "manager"], ["dan", "viewer"]]}));
+        let sent = |d: &ShareDialog| match d.changes() {
+            Some(ShareEvent::Save { people, link }) => to_send(&people, link),
+            e => panic!("{e:?}"),
+        };
+        let people = json!({"bob": "manager", "cat": "remove", "dan": "viewer"});
+        assert_eq!(sent(&d), json!({"people": people}));
+        d.link = None;
+        assert_eq!(sent(&d), json!({"people": people, "link": false}));
         assert!(album_link("ann/1").starts_with("?app=photos&album=ann"), "{}", album_link("ann/1"));
     }
 
@@ -263,8 +276,8 @@ mod tests {
         let store = Backend::default();
         let inbox = Inbox::default();
         let mut share = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, "Summer")), key: "ann/1".into(), ..AlbumShare::default() };
-        share.take_members("ann/1", &album());
-        share.take_users(&users());
+        share.take_members(0, &album());
+        share.take_users(0, &users());
         let under = Rc::new(Cell::new(false));
         let (seen, shown) = (under.clone(), Rc::new(Cell::new(true)));
         let open = shown.clone();

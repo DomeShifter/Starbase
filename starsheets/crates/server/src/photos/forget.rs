@@ -7,7 +7,8 @@
 //!
 //! Scope: without `everyone` it is the caller's own library: the pictures under their own folder
 //! (`<user>/…`) that no other account's folder also holds (faces and tags are kept by picture
-//! content, so a picture two accounts hold keeps its data for the other one). Those pictures are
+//! content, so a picture two accounts hold keeps its data for the other one; the dialog says so).
+//! A copy in a shared drive keeps its tags but no faces: none are learned from a drive (card 590). Those pictures are
 //! then marked as looked at, so the workers don't rebuild them straight away (face recognition
 //! and AI tags are one switch for the whole server). `everyone` is the server's owner only: it
 //! empties the lot and turns the feature off, so turning it on again starts over.
@@ -32,28 +33,32 @@ pub enum Scope {
     Mine(HashSet<String>),
 }
 
-fn scope(a: &App, s: &Photos, me: &Option<auth::User>, owner: bool, b: &Value) -> Result<Scope, Response<Body>> {
+fn scope(a: &App, s: &Photos, me: &Option<auth::User>, owner: bool, b: &Value, drives_keep: bool) -> Result<Scope, Response<Body>> {
     if b["everyone"].as_bool() == Some(true) {
         return if owner { Ok(Scope::Everyone) } else { Err(error(403, "Only the server's owner can delete this for everyone.")) };
     }
     match me {
-        Some(u) => Ok(Scope::Mine(s.with_db(|ix| own_thumbs(ix, &u.username)).map_err(|_| error(500, "couldn't read the index"))?)),
+        Some(u) => Ok(Scope::Mine(
+            s.with_db(|ix| own_thumbs(ix, &u.username, drives_keep || !a.store.spaces)).map_err(|_| error(500, "couldn't read the index"))?,
+        )),
         // No accounts on this server: the one library is everyone's.
         None if !a.auth => Ok(Scope::Everyone),
         None => Err(error(401, "Sign in first.")),
     }
 }
 
-/// The picture keys under `user/` that no other folder also holds.
-pub fn own_thumbs(ix: &Index, user: &str) -> rusqlite::Result<HashSet<String>> {
+/// The picture keys under `user/` that no other folder also holds; without `drives_keep` a copy in
+/// a shared drive doesn't count (only on a server with spaces: elsewhere `+...` is any folder).
+pub fn own_thumbs(ix: &Index, user: &str, drives_keep: bool) -> rusqlite::Result<HashSet<String>> {
     let prefix = format!("{user}/");
-    let mut st = ix.conn().prepare(
+    let but = if drives_keep { String::new() } else { format!("AND NOT {}", super::index::IN_A_DRIVE) };
+    let mut st = ix.conn().prepare(&format!(
         "SELECT DISTINCT COALESCE(thumb, hash) AS k FROM photos
          WHERE COALESCE(thumb, hash) IS NOT NULL AND substr(path, 1, length(?1)) = ?1
            AND COALESCE(thumb, hash) NOT IN (
-             SELECT COALESCE(thumb, hash) FROM photos
-             WHERE COALESCE(thumb, hash) IS NOT NULL AND substr(path, 1, length(?1)) != ?1)",
-    )?;
+             SELECT COALESCE(p.thumb, p.hash) FROM photos p
+             WHERE COALESCE(p.thumb, p.hash) IS NOT NULL AND substr(p.path, 1, length(?1)) != ?1 {but})"
+    ))?;
     st.query_map([prefix], |r| r.get(0))?.collect()
 }
 
@@ -171,7 +176,7 @@ pub(super) fn drop_crops_in(base: &std::path::Path, thumbs: Option<&[String]>) {
 
 pub fn faces_route(a: &App, me: &Option<auth::User>, owner: bool, b: &Value) -> Answer {
     let s = service(&a.store).ok_or_else(|| error(503, "Photos aren't available on this server."))?;
-    let scope = scope(a, &s, me, owner, b)?;
+    let scope = scope(a, &s, me, owner, b, false)?;
     let user = me.as_ref().map_or("", |u| u.username.as_str());
     let model = s.face_model().to_string();
     let (n, crops) = s.with_db(|ix| delete_faces(ix, &scope, user, &model)).map_err(|_| error(500, "couldn't delete the face data"))?;
@@ -182,7 +187,7 @@ pub fn faces_route(a: &App, me: &Option<auth::User>, owner: bool, b: &Value) -> 
 
 pub fn tags_route(a: &App, me: &Option<auth::User>, owner: bool, b: &Value) -> Answer {
     let s = service(&a.store).ok_or_else(|| error(503, "Photos aren't available on this server."))?;
-    let scope = scope(a, &s, me, owner, b)?;
+    let scope = scope(a, &s, me, owner, b, true)?;
     let model = s.tags_model();
     let n = s.with_db(|ix| delete_tags(ix, &scope, model)).map_err(|_| error(500, "couldn't delete the AI tags"))?;
     s.ml.poke();

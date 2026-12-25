@@ -257,12 +257,28 @@ pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
             }
         }
     }
+    // Their notebooks were handed over before; a record still theirs is for one that isn't there.
+    if store.spaces
+        && let Some(Value::Object(notebooks)) = all.get_mut("notebooks")
+    {
+        let before = notebooks.len();
+        notebooks.retain(|_, r| r.get("owner").and_then(Value::as_str) != Some(username));
+        changed |= notebooks.len() != before;
+    }
     if !changed {
         return Ok(());
     }
     let saved = store.save_json(&path(store), &Value::Object(all));
     crate::listcache::changed();
     saved
+}
+
+/// Whether a share in `all` (sharing.json) names `username` ([`forget_person`]).
+pub fn names(store: &Store, all: &Map<String, Value>, username: &str) -> bool {
+    let is = |v: Option<&Value>| v.and_then(Value::as_str) == Some(username);
+    ["files", "folders", "notebooks"].iter().filter_map(|group| all.get(*group)?.as_object()).flat_map(|items| items.values()).any(|item| {
+        store.spaces && is(item.get("owner")) || item.get("people").and_then(Value::as_array).is_some_and(|l| l.iter().any(|p| is(p.get("username"))))
+    })
 }
 
 /// Notebook shares (card 311). The record is {people, link, owner}: `owner` = the account whose
@@ -1348,7 +1364,8 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
 
 /// Applies a sharing request from someone with access `you`, as a PER-PERSON DIFF (card 159):
 /// `people` maps username → "view", "comment", "edit" or "remove", and only the people named
-/// change (everyone else keeps their place and role); `link` (General access: "none", "view",
+/// change (everyone else keeps their place and role); `everyone`: "remove" takes off all who are
+/// on the list when the request arrives (`people` is not read then, card 471); `link` (General access: "none", "view",
 /// "comment" or "edit") and `public` change only when sent. The rules are the
 /// apps' own (`starbase_design::share_rule`): anyone who can change the item may share it, up to
 /// their own role; only the owner changes the owner and the public link.
@@ -1379,37 +1396,43 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
     let owner = owner_of(store, relpath);
     let known: std::collections::HashSet<String> = auth::users(store).into_iter().map(|u| u.username).collect();
     let mut skipped = Vec::new();
-    if let Some(people) = body.get("people").and_then(Value::as_object) {
-        for (username, role) in people {
-            let role = role.as_str().unwrap_or("");
-            if *username == owner {
-                if owner_side {
-                    continue;
-                }
-                return Err(refuse(OwnerOnly::Owner.refusal()));
+    // Card 471: everyone who is on the list now, whoever the page knew of.
+    let people: Vec<(String, String)> = match body.get("everyone") {
+        None => {
+            let named = body.get("people").and_then(Value::as_object);
+            named.into_iter().flatten().map(|(u, r)| (u.clone(), r.as_str().unwrap_or("").to_string())).collect()
+        }
+        Some(v) if v == "remove" => share.people.iter().filter(|(u, _)| *u != owner).map(|(u, _)| (u.clone(), "remove".to_string())).collect(),
+        Some(_) => return Err((400, "Everyone can only be removed.".into())),
+    };
+    for (username, role) in &people {
+        if *username == owner {
+            if owner_side {
+                continue;
             }
-            let from = share.people.iter().find(|(u, _)| u == username).map(|(_, r)| *r);
-            let to = match role {
-                "remove" => None,
-                _ => match Role::parse(role) {
-                    Role::None => return Err((400, "A person can view, comment or edit.".into())),
-                    r => Some(r),
-                },
-            };
-            if to.is_some() && !known.contains(username) {
-                if from.is_some() {
-                    skipped.push(username.clone());
-                    continue;
-                }
-                return Err((400, format!("There's no account called {username}.")));
+            return Err(refuse(OwnerOnly::Owner.refusal()));
+        }
+        let from = share.people.iter().find(|(u, _)| u == username).map(|(_, r)| *r);
+        let to = match role.as_str() {
+            "remove" => None,
+            _ => match Role::parse(role) {
+                Role::None => return Err((400, "A person can view, comment or edit.".into())),
+                r => Some(r),
+            },
+        };
+        if to.is_some() && !known.contains(username) {
+            if from.is_some() {
+                skipped.push(username.clone());
+                continue;
             }
-            share_rule::may_set_person(me, from.and_then(Role::shared), to.and_then(Role::shared)).map_err(refuse)?;
-            match (from, to) {
-                (Some(a), Some(b)) if a == b => {}
-                (Some(_), Some(r)) => share.people.iter_mut().filter(|(u, _)| u == username).for_each(|p| p.1 = r),
-                (None, Some(r)) => share.people.push((username.clone(), r)),
-                (_, None) => share.people.retain(|(u, _)| u != username),
-            }
+            return Err((400, format!("There's no account called {username}.")));
+        }
+        share_rule::may_set_person(me, from.and_then(Role::shared), to.and_then(Role::shared)).map_err(refuse)?;
+        match (from, to) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(_), Some(r)) => share.people.iter_mut().filter(|(u, _)| u == username).for_each(|p| p.1 = r),
+            (None, Some(r)) => share.people.push((username.clone(), r)),
+            (_, None) => share.people.retain(|(u, _)| u != username),
         }
     }
     if let Some(link) = body.get("link").and_then(Value::as_str) {

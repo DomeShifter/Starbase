@@ -131,14 +131,7 @@ impl Home {
             }
         }
         if share_row {
-            let (folder, key) = match item {
-                Item::Folder(p) => (true, p.to_string()),
-                Item::File(id) => (false, id.clone()),
-            };
-            #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), folder, &key, &self.folder_link(&key), &self.label_of(item));
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (folder, key);
+            self.open_share(ui.ctx(), item, &self.label_of(item));
             ui.close();
         }
         // A drive file found in Search, Recent or Starred: open the drive folder that holds it.
@@ -776,13 +769,7 @@ impl Home {
                 Reply::Activity(id, serde_json::from_slice(&b).unwrap_or_default())
             });
         }
-        if self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/')) {
-            let url = match &item {
-                Item::File(id) => format!("api/files/{id}/sharing"),
-                Item::Folder(p) => format!("api/folders/sharing?path={}", enc(p)),
-            };
-            call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| Reply::Access(item, serde_json::from_slice(&b).unwrap_or_default()));
-        }
+        self.reload_access(ctx);
     }
 
     /// A click in Details › Versions: download an earlier version, restore it (a new version;
