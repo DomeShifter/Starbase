@@ -153,9 +153,9 @@ impl ErrorTip {
             |ui| {
                 house::card_frame().inner_margin(egui::Margin::same(house::M as i8)).show(ui, |ui| {
                     ui.set_max_width(300.0);
-                    ui.label(RichText::new(title).size(house::BODY).strong().color(house::ERROR));
+                    ui.add(starbase_design::ui::copyable(RichText::new(title).size(house::BODY).strong().color(house::ERROR)));
                     ui.add_space(house::XS);
-                    ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::text())).wrap());
+                    ui.add(starbase_design::ui::copyable(RichText::new(text).size(house::BODY).color(theme::text())).wrap());
                 });
             },
         );

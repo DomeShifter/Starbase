@@ -201,12 +201,11 @@ pub(super) fn name_line(name: &str) -> String {
     format!("{}…{}{ext}", stem[..head].iter().collect::<String>(), stem[stem.len() - tail..].iter().collect::<String>())
 }
 
-/// A link inside a line of text: a clickable label, so it sits on the text's baseline (a
+/// Words in a line of text that do something when clicked: a clickable label, so it sits on the text's baseline (a
 /// house::link button is BUTTON_HEIGHT tall and hung ~10 px low in the details box).
 pub(super) fn inline_link(ui: &mut Ui, text: &str) -> egui::Response {
     let colour = ui.visuals().hyperlink_color;
     ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(colour)).sense(Sense::click()))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// One painted line of a tile, also named for screen readers (and tests); `hover`: full text.

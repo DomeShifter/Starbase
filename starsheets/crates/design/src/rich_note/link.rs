@@ -382,7 +382,9 @@ pub fn form_ui(
                 f.bad = false;
             }
             if f.bad {
-                ui.label(RichText::new("Use a web address (https://…) or an email address").size(12.0).color(Color32::from_rgb(217, 48, 37)));
+                ui.add(crate::ui::copyable(
+                    RichText::new("Use a web address (https://…) or an email address").size(12.0).color(Color32::from_rgb(217, 48, 37)),
+                ));
             }
             let enter = (r.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.add_space(6.0);

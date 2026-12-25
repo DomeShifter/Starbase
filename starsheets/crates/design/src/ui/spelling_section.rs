@@ -145,7 +145,7 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         note(ui, "Your words could not be read, so they can't be shown or changed now. Nothing in your dictionary was changed.");
     }
     if let Some(e) = view.error {
-        note(ui, e);
+        ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.dim)));
     }
     if view.can_retry {
         let r = ui.add(secondary_button(look, "Try again"));

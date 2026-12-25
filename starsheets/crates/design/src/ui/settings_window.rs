@@ -122,7 +122,6 @@ pub fn settings_tabs(ui: &mut Ui, look: &Look, current: usize, tabs: &[&str], ap
             let galley = ui.painter().layout_no_wrap(label.to_string(), font, colour);
             let w = galley.size().x + 2.0 * space::M;
             let (rect, r): (Rect, Response) = ui.allocate_exact_size(vec2(w, size::BUTTON_HEIGHT + space::XS), Sense::click());
-            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *label));
             if r.hovered() && !on {
                 ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 6.0, look.hover);

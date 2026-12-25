@@ -50,7 +50,7 @@ fn boxed(ui: &mut Ui, fill: egui::Color32, ink: egui::Color32, head: &str, line:
                 )
                 .wrap(),
             );
-            ui.add(egui::Label::new(RichText::new(line).size(text::BODY).color(ink)).wrap());
+            ui.add(super::copyable(RichText::new(line).size(text::BODY).color(ink)).wrap());
         });
     });
     ui.add_space(space::S);
@@ -68,7 +68,7 @@ pub fn drive_move_dialog(ctx: &egui::Context, look: &Look, prefix: &str, ask: &D
         ui.set_width(512.0);
         ui.label(RichText::new(&ask.title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
-        ui.add(egui::Label::new(RichText::new(&ask.intro).size(text::BODY).color(look.dim)).wrap());
+        ui.add(super::copyable(RichText::new(&ask.intro).size(text::BODY).color(look.dim)).wrap());
         ui.add_space(space::M);
         if let Some((head, line)) = &ask.loses {
             let (fill, ink) = warn_colours(look);
