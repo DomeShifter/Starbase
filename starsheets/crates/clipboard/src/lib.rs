@@ -379,6 +379,10 @@ pub fn copy(text: &str, html: Option<&str>) -> bool {
         let ok = d.set_data("text/plain", text).is_ok();
         if let Some(h) = html.filter(|h| !h.is_empty()) {
             let _ = d.set_data("text/html", h);
+        } else {
+            // The app may have copied its own selection into this same event first (cells, a page's text). Left
+            // there, its HTML would be pasted instead of these words (card 578).
+            let _ = d.clear_data_with_format("text/html");
         }
         e.prevent_default();
         ok

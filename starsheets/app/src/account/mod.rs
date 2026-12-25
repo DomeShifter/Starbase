@@ -136,6 +136,7 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
             | "refocus"
             | "settings"
             | "photos-settings"
+            | "folders"
             | "faces-settings"
             | "photos-scan"
             | "server-settings"
@@ -1315,6 +1316,10 @@ impl Account {
                 Reply::Error(e) => {
                     self.error = Some(e);
                     self.folders.server_queue.clear();
+                    // A Remove that was refused (the folder is back, card 447): show what is there now.
+                    if self.folders.server_undo_next.take().is_some() {
+                        call(&self.inbox, ctx, Method::Get, "api/server-folders", None, |v| Reply::ServerFolders(v, None, false));
+                    }
                     // A failed save must not leave a switch (Backups > Extra folders) in the new position.
                     if self.backups.settings.is_some() {
                         self.ask_backup_settings(ctx);
@@ -1628,7 +1633,7 @@ impl Account {
 
     fn messages(&self, ui: &mut Ui) {
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+            ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
         }
         if let Some(d) = &self.done {
             ui.label(RichText::new(d).size(house::NOTE).color(house::GREEN));
@@ -1746,7 +1751,7 @@ impl Account {
         // Card #145: where this account's My files really is, by the data folder's own name (never a host path).
         let username = me().map(|m| m.username).unwrap_or_default();
         let stored = stored_line(location, &username);
-        let line = ui.label(RichText::new(&stored).small().color(theme::text_dim()));
+        let line = ui.add(starbase_design::ui::copyable(RichText::new(&stored).small().color(theme::text_dim())));
         house::target(ctx, "settings:storage:stored", line.rect);
         STORAGE_STORED.with(|s| *s.borrow_mut() = stored);
         house::gap(ui);
@@ -2266,7 +2271,8 @@ impl Account {
             if !owner {
                 // Card 118: a person who cannot add server folders is told who can.
                 house::gap(ui);
-                let r = ui.label(RichText::new("Need a folder that isn't listed? Ask the owner of this server.").weak());
+                let words = RichText::new("Need a folder that isn't listed? Ask the owner of this server.").weak();
+                let r = ui.add(starbase_design::ui::copyable(words));
                 house::target(ctx, "settings:folders:ask-owner", r.rect);
             }
             if owner {
@@ -2506,7 +2512,8 @@ impl Account {
                 .find(|a| a.0 == u)
                 .map_or((u.to_string(), String::new()), |a| (if a.1.is_empty() { a.0.clone() } else { a.1.clone() }, a.2.clone()))
         };
-        let act = house::settings_section(ui, "Server folders", help, |ui| sf::list_ui(ui, &rows, &who, !self.busy));
+        let asking = self.folders.server_remove_ask.clone();
+        let act = house::settings_section(ui, "Server folders", help, |ui| sf::list_ui(ui, &rows, &who, !self.busy, asking.as_deref()));
         match act {
             Some(sf::RowAct::Share(path)) => {
                 if let Some(row) = rows.iter().find(|r| r.path == path) {
@@ -2521,7 +2528,10 @@ impl Account {
                     self.folders.server_picker = Some((path, picker));
                 }
             }
+            Some(sf::RowAct::AskRemove(path)) => self.folders.server_remove_ask = Some(path),
+            Some(sf::RowAct::KeepIt) => self.folders.server_remove_ask = None,
             Some(sf::RowAct::RemoveAll(path)) => {
+                self.folders.server_remove_ask = None;
                 if let Some(row) = rows.iter().find(|r| r.path == path) {
                     let (off, back) = sf::remove_all(row);
                     let said = if off.len() > 1 { "Folder removed from everyone." } else { "Folder removed." };
@@ -2652,7 +2662,7 @@ impl Account {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(RichText::new(title).small().weak());
-            let path = ui.label(RichText::new(&shown).strong());
+            let path = ui.add(starbase_design::ui::copyable(RichText::new(&shown).strong()));
             house::target(ctx, &format!("{t}:path"), path.rect);
             let tone = match &answer {
                 Some(PathAnswer::Refused(why)) => Some((starbase_design::ui::MessageTone::Problem, why.clone())),
@@ -3303,7 +3313,7 @@ impl Account {
                 );
                 ui.add_space(house::S);
                 for c in &codes {
-                    ui.label(RichText::new(c).monospace().size(house::BODY).color(theme::text()));
+                    ui.add(starbase_design::ui::copyable(RichText::new(c).monospace().size(house::BODY).color(theme::text())));
                 }
                 ui.add_space(house::S);
                 let done = ui.add(house::secondary("Done"));
@@ -3344,7 +3354,9 @@ impl Account {
                         }
                     }
                     ui.add_space(house::XS);
-                    ui.label(RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text()));
+                    ui.add(starbase_design::ui::copyable(
+                        RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text()),
+                    ));
                     ui.add_space(house::S);
                     house::note(ui, "2. Type the 6-digit code it shows.");
                     let r = Self::field(ui, &mut self.code, "6-digit code", false);

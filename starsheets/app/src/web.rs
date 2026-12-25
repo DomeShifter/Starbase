@@ -356,7 +356,10 @@ impl eframe::App for WebShell {
                 doc.is_dirty()
             }
         });
-        crate::unload_guard::set(crate::unload_guard::should_guard(self.app.editor.is_some() || self.notes.typed(), dirty));
+        crate::unload_guard::set(crate::unload_guard::should_guard(
+            self.app.editor.is_some() || self.notes.typed(),
+            dirty || crate::arrived::unread_changes(),
+        ));
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         // Settings change after input (the frame of a click or key and the one after it, as the
         // change happens in `ui`), so only then, and once a second for anything else.
@@ -389,7 +392,7 @@ impl eframe::App for WebShell {
         starbase_design::typing::install(ctx);
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
-        starbase_design::copy_out::begin(ctx, &raw.events);
+        starbase_design::copy_out::begin(ctx, &mut raw.events);
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);

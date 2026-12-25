@@ -404,7 +404,7 @@ impl Home {
             ui.add_space(house::S);
             house::note(ui, "You'll be its Manager. You can add people next.");
             if let Some(e) = &self.drv.new_drive_err {
-                ui.label(RichText::new(e).color(house::ERROR).size(house::NOTE));
+                ui.add(starbase_design::ui::copyable(RichText::new(e).color(house::ERROR).size(house::NOTE)));
             }
             ui.add_space(house::M);
             match house::actions_gated(ui, &["Cancel", "Create"], !name.trim().is_empty()) {
@@ -622,7 +622,7 @@ impl Home {
                 house::target(ui.ctx(), "drive:activity:empty", r.rect);
             }
             if let Some(e) = &a.error {
-                house::note(ui, e);
+                ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(theme::text_dim())));
             }
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 let bold = starbase_design::header::bold(ui.ctx(), house::BODY);
@@ -901,13 +901,22 @@ impl Home {
                 if !loaded {
                     starbase_design::ui::loading_line(ui, crate::theme::look());
                 }
+                let same = starbase_design::people::SameNames::of_people(list.iter().map(|(n, u, _)| (n.as_str(), u.as_str())));
                 for (n, u, r) in &list {
                     ui.horizontal(|ui| {
-                        let shown = if n.is_empty() { u } else { n };
-                        let l = ui.label(RichText::new(shown).size(house::BODY).color(theme::text()));
-                        house::target(ui.ctx(), &format!("drive:members:row:{u}"), l.rect);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(r).size(house::NOTE).color(theme::text_dim()));
+                            let room = ui.available_width();
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let who = starbase_design::ui::PersonName {
+                                    name: n,
+                                    username: u,
+                                    tag: same.username_shown(n, u, ""),
+                                    ..Default::default()
+                                };
+                                let l = starbase_design::ui::person_name(ui, crate::theme::look(), who, room);
+                                house::target(ui.ctx(), &format!("drive:members:row:{u}"), l.rect);
+                            });
                         });
                     });
                 }

@@ -37,7 +37,7 @@ pub fn pick_dialog<R>(
             });
         });
         if !line.is_empty() {
-            ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+            super::dim_sentence(ui, look, line);
         }
         ui.add_space(space::M);
         body(ui)

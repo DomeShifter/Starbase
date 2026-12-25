@@ -182,6 +182,8 @@ impl Rig {
         let (pm, store) = (&mut self.pm, &self.store);
         let mut out = self.ctx.run_ui(input, |ui| {
             pm.logic(&ui.ctx().clone(), store, Some("ada".into()));
+            // The keys first, as Home does it (card 570).
+            pm.keys_first(&ui.ctx().clone(), store);
             // The page's own entry (its empty state comes before the grid).
             pm.folder_ui(ui, store, "ada");
         });

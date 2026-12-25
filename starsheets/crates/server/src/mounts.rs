@@ -1709,6 +1709,15 @@ pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<
     })
 }
 
+/// [`take_folder`] for a folder the page showed as Missing (card 447): refused when it is back,
+/// because its shares and links would end for good.
+pub fn take_missing_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<()> {
+    if server_folders(store).iter().any(|f| f.path == path && f.mounted) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "That folder is back, so it wasn't removed."));
+    }
+    take_folder(store, path, from)
+}
+
 /// Records whether `account` has `path` as "Can view" (true) or "Can change" (false).
 fn set_access(store: &Store, path: &str, account: &str, view: bool) -> io::Result<()> {
     let file = store.meta().join(ACCESS_CHOICES);

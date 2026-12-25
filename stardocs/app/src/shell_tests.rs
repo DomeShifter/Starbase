@@ -1710,6 +1710,40 @@ fn proofing(word: &str) -> Harness<'static, Win> {
     h
 }
 
+/// The browser has no voice, so Read aloud is offered nowhere there: not in the pane, the Tools
+/// menu, the command search or by its keys. The desktop keeps it.
+#[test]
+fn read_aloud_is_offered_only_where_it_can_speak() {
+    for offers in [true, false] {
+        let mut h = window(1400.0);
+        assert!(h.state().app.offers_read_aloud, "the desktop offers it");
+        h.state_mut().app.offers_read_aloud = offers;
+        type_text(&mut h, "The teh cat.");
+        run(&mut h, "review.spelling", json!({}));
+        steps(&mut h, 4);
+        assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane is open");
+        assert_eq!(h.query_by_label("Read Aloud").is_some(), offers, "the pane's button");
+        click(&mut h, "Tools");
+        assert_eq!(h.query_by_label_contains("Read aloud").is_some(), offers, "Tools");
+        close_menus(&mut h);
+        keys(&mut h, Modifiers::ALT, Key::Slash);
+        type_text(&mut h, "read aloud");
+        let s = h.state_mut().state()["cmdsearch"].clone();
+        assert_eq!(s["open"], true, "{s}");
+        assert_eq!(s["results"].to_string().contains("Read aloud"), offers, "the command search: {s}");
+    }
+}
+
+#[test]
+fn read_alouds_keys_do_nothing_in_the_browser() {
+    let mut h = window(1400.0);
+    h.state_mut().app.offers_read_aloud = false;
+    type_text(&mut h, "One. Two.");
+    keys(&mut h, Modifiers::CTRL | Modifiers::ALT, Key::Space);
+    assert!(!h.state().app.session.read_aloud.open);
+    assert_eq!(body_text(&mut h).trim(), "One. Two.");
+}
+
 #[test]
 fn proofing_pane_change_replaces_the_word() {
     let mut h = proofing("teh");
@@ -2631,4 +2665,148 @@ fn card_567_normal_text_is_12_in_new_documents_only() {
     menu(&mut h, &["Format", "Paragraph styles", "Options", "Reset styles"]);
     assert_eq!(font_size(&mut h), json!(12.0));
     assert_eq!(heads(&h.state().app.session.doc), new_heads, "Reset styles gives the new heading sizes");
+}
+
+/// Card 574: File › Settings opens the shared Settings window over the document.
+#[test]
+fn s574_file_settings_opens_over_the_document() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "The unsaved words");
+    let caret = h.state().app.session.sel.clone();
+    click(&mut h, "File");
+    click(&mut h, "Settings");
+    assert!(h.query_by_label("Close settings").is_some(), "the window is over the document");
+    click(&mut h, "Close settings");
+    assert!(h.query_by_label("Close settings").is_none());
+    assert_eq!(h.state().app.session.sel, caret, "the caret is where it was");
+    type_text(&mut h, "!");
+    assert!(body_text(&mut h).contains("The unsaved words!"), "typing goes on at the caret");
+}
+
+/// A stand-in for the server's word list, answering through `words::step` as the browser does.
+fn serve(sync: &mut crate::words::Sync, server: &mut Vec<String>) {
+    let mut answer = None;
+    while let Some(op) = crate::words::step(sync, answer.take()) {
+        use crate::words::Op;
+        match op {
+            Op::Read => {}
+            Op::Add(w) => server.push(w),
+            Op::Import(l) => server.extend(l),
+            Op::Remove(w) => server.retain(|x| *x != w),
+        }
+        answer = Some(Ok(server.clone()));
+    }
+}
+
+fn red(word: &str) -> bool {
+    !crate::dict::is_correct(word, Some("en-GB"))
+}
+
+/// Clicks where the test target `name` was drawn (a text field has no label of its own).
+fn click_target(h: &mut Harness<'static, Win>, name: &str) {
+    let at = crate::shell::targets(&h.ctx)[name].clone();
+    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    steps(h, 3);
+}
+
+fn open_spelling(h: &mut Harness<'static, Win>) {
+    click(h, "File");
+    click(h, "Settings");
+    click(h, "Spelling");
+}
+
+/// Card 574: a word added in Settings loses its red line in the open document, a removed one gets
+/// it again, Undo puts it back, and what this page sends never brings a removed word back.
+/// One test: WordCraft's word list is one per process.
+#[test]
+fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
+    crate::dict::install_embedded();
+    let (mut sync, mut server) = (crate::words::Sync::default(), vec!["qzaccount".to_string()]);
+    let mut h = window(1400.0);
+    type_text(&mut h, "qzaccount qznew");
+    let before = body_text(&mut h);
+    crate::words::ask_read();
+    serve(&mut sync, &mut server);
+    assert!(!red("qzaccount") && red("qznew"));
+    open_spelling(&mut h);
+    serve(&mut sync, &mut server);
+    steps(&mut h, 2);
+
+    h.get(By::new().label("Remove qzaccount")).click();
+    steps(&mut h, 3);
+    assert!(red("qzaccount"), "red again at once");
+    serve(&mut sync, &mut server);
+    assert!(!server.contains(&"qzaccount".into()) && red("qzaccount"));
+    // The page looks at the server again and again: the word stays gone on both sides.
+    crate::words::ask_read();
+    serve(&mut sync, &mut server);
+    assert!(!server.contains(&"qzaccount".into()) && red("qzaccount"), "sending back does not revive it");
+    click(&mut h, "Undo");
+    serve(&mut sync, &mut server);
+    assert!(server.contains(&"qzaccount".into()) && !red("qzaccount"));
+
+    // Removed in another app while this document is open.
+    server.retain(|w| w != "qzaccount");
+    crate::words::ask_read();
+    serve(&mut sync, &mut server);
+    assert!(red("qzaccount") && !server.contains(&"qzaccount".into()));
+
+    click_target(&mut h, "spell:new");
+    type_text(&mut h, "qznew");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(!red("qznew"), "no red line any more");
+    serve(&mut sync, &mut server);
+    assert!(server.contains(&"qznew".into()));
+    assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
+    crate::words::forget("qznew");
+}
+
+/// Keys pressed over the window never reach the document, in the frame it opens and closes too.
+#[test]
+fn s574_keys_stay_out_of_the_document_behind_settings() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "The kept words");
+    let before = body_text(&mut h);
+    click(&mut h, "File");
+    click(&mut h, "Settings");
+    type_text(&mut h, "xx");
+    for (m, k) in [(Modifiers::COMMAND, Key::Z), (Modifiers::COMMAND, Key::A), (Modifiers::NONE, Key::Backspace), (Modifiers::NONE, Key::Enter)] {
+        keys(&mut h, m, k);
+    }
+    keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    assert_eq!(h.state_mut().state()["compact"], false);
+    assert_eq!(body_text(&mut h), before);
+    // Escape and a letter in one frame: the window closes, the letter goes nowhere.
+    let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([esc, Event::Text("q".into())]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Close settings").is_none());
+    assert_eq!(body_text(&mut h), before);
+    type_text(&mut h, "!");
+    assert!(body_text(&mut h).contains("The kept words!"));
+}
+
+/// Opens on Docs' own section; what only Drive draws opens there in a new tab; Spelling is found
+/// by "dictionary".
+#[test]
+fn s574_sections_search_and_open_in_drive() {
+    let mut h = window(1400.0);
+    click(&mut h, "File");
+    click(&mut h, "Settings");
+    assert!(h.query_by_label("Synonyms on double-click switch").is_some());
+    click(&mut h, "Folders");
+    h.get(By::new().label("Open in Drive")).click();
+    h.step();
+    let opened = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::OpenUrl(o) => Some((o.url.clone(), o.new_tab)),
+        _ => None,
+    });
+    assert_eq!(opened, Some(("../?ss_account=folders".to_string(), true)));
+    click_target(&mut h, "settings:search");
+    type_text(&mut h, "dictionary");
+    click_target(&mut h, "settings:hit:spelling");
+    assert!(h.query_by_label("Check spelling while typing").is_some());
 }

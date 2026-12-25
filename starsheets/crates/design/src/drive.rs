@@ -7,8 +7,8 @@
 pub const ACCOUNT_PARAM: &str = "ss_account";
 
 /// The account windows another page may open through the address: "Your profile" (after
-/// confirming who you are at the sign-in service) and Settings.
-pub const ACCOUNT_PAGES: &[&str] = &["profile", "settings"];
+/// confirming who you are at the sign-in service) and Settings, on its first section or another.
+pub const ACCOUNT_PAGES: &[&str] = &["profile", "settings", "photos-settings", "folders", "backups"];
 
 /// `base` with `ss_account=<page>` added (`?` or `&` as needed): opens that account window when
 /// Drive loads. `base` is Drive's address as the caller sees it (Docs: `../`).
@@ -20,6 +20,17 @@ pub fn account_link(base: &str, page: &str) -> String {
 /// Drive's Settings window, from a page whose Drive is at `base`.
 pub fn settings_link(base: &str) -> String {
     account_link(base, "settings")
+}
+
+/// Drive's Settings window on the section with catalogue id `id` (Docs: a section it can't draw).
+pub fn settings_section_link(base: &str, id: &str) -> String {
+    let page = match id {
+        "photos" => "photos-settings",
+        "folders" => "folders",
+        "backups" => "backups",
+        _ => "settings",
+    };
+    account_link(base, page)
 }
 
 /// The account window an `ss_account` value asks for, when it is one another page may open.
@@ -118,6 +129,12 @@ mod tests {
         assert_eq!(account_page(Some("settings")), Some("settings"));
         assert_eq!(account_page(Some("profile")), Some("profile"));
         assert_eq!(account_page(Some("people")), None);
+        // Every section Drive draws can be linked to, and its link opens a window Drive allows.
+        for (id, page) in [("appearance", "settings"), ("photos", "photos-settings"), ("folders", "folders"), ("backups", "backups")] {
+            let link = settings_section_link("../", id);
+            assert_eq!(link, format!("../?ss_account={page}"));
+            assert_eq!(account_page(Some(page)), Some(page));
+        }
         assert_eq!(account_page(None), None);
     }
 

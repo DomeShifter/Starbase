@@ -1010,7 +1010,7 @@ impl Files {
             egui::Grid::new("starsheets_details_grid").num_columns(2).spacing(vec2(crate::house::L, crate::house::S)).show(ui, |ui| {
                 for (k, v) in &rows {
                     ui.label(RichText::new(*k).size(crate::house::BODY).color(crate::theme::text_dim()));
-                    ui.label(RichText::new(v).size(crate::house::BODY).color(crate::theme::text()));
+                    ui.add(starbase_design::ui::copyable(RichText::new(v).size(crate::house::BODY).color(crate::theme::text())));
                     ui.end_row();
                 }
             });
