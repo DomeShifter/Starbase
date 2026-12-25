@@ -233,8 +233,10 @@ pub(crate) async fn put(
         if !same_run && a.store.keep_version(&file, &fpath).is_err() {
             return error(500, "couldn't keep the earlier version");
         }
-        if a.store.write_file(&fpath, &merged.bytes).is_err() {
-            return error(500, "couldn't save the document");
+        match a.store.write_over(&fpath, &merged.bytes, Some(&now_version)) {
+            Ok(true) => {}
+            Ok(false) => return send_json(&json!({"error": "changed elsewhere", "name": name}), 409),
+            Err(_) => return error(500, "couldn't save the document"),
         }
         let version = a.store.version_of(&fpath).unwrap_or_default();
         let at = if same_run { last["at"].as_u64().unwrap_or_else(now) } else { now() };
