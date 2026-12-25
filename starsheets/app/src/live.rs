@@ -541,12 +541,11 @@ impl Live {
                 app.session.read_only = true;
                 // No longer "being moved": a comment being written would wait for that for ever.
                 self.moving = Default::default();
-                app.message = Some(if typed.is_empty() {
-                    ("No access".into(), text)
-                } else {
+                app.message = Some(("No access".into(), text.clone()));
+                if !typed.is_empty() {
                     let not = "What you typed last may not be in the file";
-                    (crate::messages::NOT_ENTERED.into(), format!("{text}\n\n{not}: {typed}"))
-                });
+                    app.message = Some((crate::messages::NOT_ENTERED.into(), format!("{text}\n\n{not}: {typed}")));
+                }
                 true
             }
             ToClient::Reload => {
