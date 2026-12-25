@@ -656,10 +656,7 @@ impl Shell {
     /// Whether a window lies over the slides (the menu search doesn't count: its own key works in it).
     fn covered(&self, app: &SlideApp, ctx: &egui::Context) -> bool {
         !self.search.is_open()
-            && (app.dialog.is_some()
-                || self.shortcuts.open
-                || starbase_design::about::is_open(ctx)
-                || ctx.memory(|m| m.top_modal_layer()).is_some())
+            && (app.dialog.is_some() || self.shortcuts.open || starbase_design::about::is_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some())
     }
 
     /// Alt+/, Ctrl+/ and the shortcuts window's Esc, in `raw_input_hook`: DeckCraft reads the keys before
@@ -692,8 +689,7 @@ impl Shell {
     /// Help › Keyboard shortcuts (Ctrl+/). Drawn before the slides, which get no keys while it is open.
     fn shortcuts_ui(&mut self, ctx: &egui::Context, dark: bool) {
         if std::mem::take(&mut self.shortcuts_esc) {
-            let esc =
-                egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
             ctx.input_mut(|i| i.events.push(esc));
         }
         let look = starbase_design::ui::Look::pick(dark);
@@ -1818,17 +1814,12 @@ enum Help {
 /// A key pressed or something typed; a key let go doesn't count.
 fn is_typing(e: &egui::Event) -> bool {
     use egui::Event;
-    matches!(
-        e,
-        Event::Key { pressed: true, .. } | Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut
-    )
+    matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut)
 }
 
 /// Takes the first Esc out of `events`; where it stood.
 fn take_esc(events: &mut Vec<egui::Event>) -> Option<usize> {
-    let esc = |e: &egui::Event| {
-        matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, modifiers, .. } if *modifiers == egui::Modifiers::NONE)
-    };
+    let esc = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, modifiers, .. } if *modifiers == egui::Modifiers::NONE);
     let at = events.iter().position(esc)?;
     events.remove(at);
     Some(at)

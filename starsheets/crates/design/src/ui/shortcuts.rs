@@ -101,10 +101,7 @@ fn split_columns(groups: Vec<ShortcutGroup>, n: usize) -> Vec<Vec<ShortcutGroup>
 
 /// Something typed or a key pressed. A key let go is left alone.
 fn is_typing(e: &Event) -> bool {
-    matches!(
-        e,
-        Event::Key { pressed: true, .. } | Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut
-    )
+    matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut)
 }
 
 /// The window, kept by the app. Set `open`, and call [`Self::ui`] every frame, also while it is shut.
@@ -274,7 +271,8 @@ impl ShortcutsWindow {
             out.shown = list.iter().flat_map(|g| g.rows.iter().map(|r| r.name.clone())).collect();
             // The same height whatever is found, so the window stands still while someone types.
             let height = (ctx.content_rect().height() * 0.8 - AROUND_LIST).max(160.0);
-            let mut scroll = egui::ScrollArea::vertical().id_salt("shortcuts_list").max_height(height).min_scrolled_height(height).auto_shrink([false, false]);
+            let mut scroll =
+                egui::ScrollArea::vertical().id_salt("shortcuts_list").max_height(height).min_scrolled_height(height).auto_shrink([false, false]);
             if to_end || was != self.search {
                 scroll = scroll.vertical_scroll_offset(0.0);
             }

@@ -48,7 +48,8 @@ pub fn check(menu: &str, rows: &[Seen], missing: &[&str]) -> Vec<String> {
     let shared: &[&Shared] = ALL.iter().find(|(m, _)| *m == menu).map_or(&[], |(_, s)| s);
     let mut at = Vec::new();
     for s in shared {
-        let found: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r, Seen::Row { name, .. } if *name == s.name)).map(|(i, _)| i).collect();
+        let found: Vec<usize> =
+            rows.iter().enumerate().filter(|(_, r)| matches!(r, Seen::Row { name, .. } if *name == s.name)).map(|(i, _)| i).collect();
         match (found.as_slice(), missing.contains(&s.name)) {
             ([], false) => bad.push(format!("{menu}: \"{}\" is missing", s.name)),
             ([], true) => {}

@@ -444,7 +444,10 @@ fn one_keyboard_shortcuts_window() {
             own.push(rel);
         }
     }
-    assert_eq!(own, OWN_SHORTCUTS, "use starbase_design::ui::ShortcutsWindow and menus::SHORTCUTS; a file that no longer has its own goes off the list");
+    assert_eq!(
+        own, OWN_SHORTCUTS,
+        "use starbase_design::ui::ShortcutsWindow and menus::SHORTCUTS; a file that no longer has its own goes off the list"
+    );
 }
 
 /// Card 639: public pieces of `ui` that nothing but tests calls, with what is to become of them. A shared
