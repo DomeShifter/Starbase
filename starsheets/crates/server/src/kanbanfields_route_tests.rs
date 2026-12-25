@@ -315,7 +315,8 @@ async fn uploading_a_new_version_of_a_board_keeps_the_one_before() {
     edited["columns"][0]["cards"][0]["title"] = json!("b");
     let before = s.save(&s.ann, &edited, true).await;
     assert_eq!(kept().len(), 0, "an ordinary save");
-    let put = |body: Vec<u8>| send(&s.app, &s.ip, "PUT", &format!("/api/files/{}", s.id), &s.ann, &[("if-match", "*")], body);
+    let url = format!("/api/files/{}", s.id);
+    let put = |body: Vec<u8>| send(&s.app, &s.ip, "PUT", &url, &s.ann, &[("if-match", "*")], body);
     // Refused: nothing is written and nothing kept.
     let refused = put(b"no board".to_vec()).await;
     assert!(refused.status >= 400 && kept().is_empty(), "{} {:?}", refused.status, refused.json);
