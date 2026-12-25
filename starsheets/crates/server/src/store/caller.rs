@@ -21,6 +21,9 @@ pub struct Caller {
     pub refused: Option<Map<String, Value>>,
     /// Whether they may put an earlier version back.
     pub can_restore: bool,
+    /// Card 595: the save says its sender knows a board's own fields (a header, read in `main.rs`).
+    /// It only decides whether what the save leaves out was left out on purpose.
+    pub knows_fields: bool,
 }
 
 /// One request as [`Store::route`] got it, handed on whole: what was sent and who sent it.
@@ -55,7 +58,13 @@ mod said {
         pub(crate) fn said(q: &Q) -> Caller {
             let word = |k: &str| q.get(k).cloned().unwrap_or_default();
             let refused = Some(serde_json::from_str(&word("refused")).unwrap_or_default());
-            Caller { who: word("who"), space: word("space"), refused, can_restore: word("can_restore") == "1" }
+            Caller {
+                who: word("who"),
+                space: word("space"),
+                refused,
+                can_restore: word("can_restore") == "1",
+                knows_fields: word("knows_fields") == "1",
+            }
         }
     }
 

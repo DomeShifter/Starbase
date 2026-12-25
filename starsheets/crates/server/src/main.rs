@@ -100,6 +100,7 @@ mod hidepath;
 mod home_start_tests;
 mod imports;
 mod kanbanbin;
+mod kanbanfields;
 #[cfg(test)]
 mod legacy_save_tests;
 #[cfg(test)]
@@ -1194,7 +1195,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         })
         .await;
     }
-    let (q, by) = match gate(&app, &m, &p, q, me.clone(), &body).await {
+    let (q, mut by) = match gate(&app, &m, &p, q, me.clone(), &body).await {
         Ok(passed) => passed,
         Err(resp) => {
             // Sharing is answered inside the gate: open live rooms check access straight away.
@@ -1215,6 +1216,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             return resp;
         }
     };
+    by.knows_fields = headers.get(starsheets_sync::boardfields::HEADER).is_some_and(|v| v.as_bytes() == b"1");
     let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
     // A file replaced through the API (a version restored) is read again by its live room.
     let restored = m == "POST" && p.len() == 5 && p[0] == "files" && p[2] == "versions" && p[4] == "restore";
@@ -1437,6 +1439,8 @@ mod tests;
 
 #[cfg(test)]
 mod kanbanbin_route_tests;
+#[cfg(test)]
+mod kanbanfields_route_tests;
 #[cfg(test)]
 mod notes_bin_items_tests;
 #[cfg(test)]

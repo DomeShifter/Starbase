@@ -245,7 +245,7 @@ impl ColumnEditor {
         let limit = (self.limit != 0).then_some(self.limit);
         let Some(i) = self.index else {
             if act == ColumnAct::Apply {
-                board.columns.push(Column { name: self.name.trim().into(), limit, colour: self.colour, cards: Vec::new() });
+                board.columns.push(Column { name: self.name.trim().into(), limit, colour: self.colour, ..Column::default() });
             }
             return act == ColumnAct::Apply;
         };

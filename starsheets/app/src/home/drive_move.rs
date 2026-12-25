@@ -280,6 +280,15 @@ impl Home {
         true
     }
 
+    /// One item of a move answered: what `did` does, and a refused one is kept to say which stayed.
+    pub(super) fn did_move(&mut self, ctx: &egui::Context, group: u64, name: &str, r: Result<Option<undo::Step>, String>) {
+        if let Err(e) = &r {
+            self.undo.stayed(group, name, e);
+        }
+        let many = self.undo.is_many(group);
+        self.did(ctx, group, r, many);
+    }
+
     /// One item of a move answered (see `Reply::DidMove`); a refusal in a bigger move is summed up
     /// once all have answered ("Moved 2 of 3. Stayed where they were: …").
     pub(super) fn did(&mut self, ctx: &egui::Context, group: u64, r: Result<Option<undo::Step>, String>, quiet: bool) {
@@ -297,7 +306,7 @@ impl Home {
         if let Some(all) = self.undo.all_stayed.take() {
             self.error = Some(all);
         }
-        if !self.undo.waiting.contains_key(&group) {
+        if self.undo.only_jobs_left(group) {
             self.refresh(ctx);
             self.reload_access(ctx);
             self.photos.person_files_changed(ctx, &self.store, false);
@@ -308,19 +317,18 @@ impl Home {
     /// the server's own words when it refused on purpose (too many items, a busy drive).
     pub(super) fn drive_move_answer(&mut self, seq: u64, what: Result<(Option<usize>, Json), Option<String>>) {
         let Some(dm) = self.moves.drive_move.as_mut().filter(|d| d.seq == seq) else { return };
-        let undoing = dm.undo.is_some();
         match what {
-            Err(Some(said)) => {
-                self.moves.drive_move = None;
-                self.error = Some(said);
-            }
-            Err(None) => {
-                self.moves.drive_move = None;
-                self.error = Some(if undoing {
-                    "Couldn't check who has access, so Undo did nothing: the files stay where they are. Try Undo again.".into()
-                } else {
-                    "Couldn't check who has access, so nothing was moved. Try again.".into()
+            Err(said) => {
+                // Nothing was undone: the next Undo is for the same action.
+                let undone = self.moves.drive_move.take().and_then(|d| d.undo);
+                self.error = Some(match (said, &undone) {
+                    (Some(said), _) => said,
+                    (None, Some(_)) => "Couldn't check who has access, so Undo did nothing: the files stay where they are. Try Undo again.".into(),
+                    (None, None) => "Couldn't check who has access, so nothing was moved. Try again.".into(),
                 });
+                if let Some(action) = undone {
+                    self.undo.put_back(action);
+                }
             }
             // The preview (the server's list of who loses access).
             Ok((Some(_), v)) => dm.preview = Some(v),
@@ -363,7 +371,12 @@ impl Home {
             house::target(ctx, &n, r);
         }
         match answer {
-            starbase_design::ui::Confirm::Cancel => self.moves.drive_move = None,
+            starbase_design::ui::Confirm::Cancel => {
+                // "Not now": that Undo can be asked for again.
+                if let Some(action) = self.moves.drive_move.take().and_then(|dm| dm.undo) {
+                    self.undo.put_back(action);
+                }
+            }
             starbase_design::ui::Confirm::Yes => {
                 if let Some(dm) = self.moves.drive_move.take() {
                     match dm.undo {
