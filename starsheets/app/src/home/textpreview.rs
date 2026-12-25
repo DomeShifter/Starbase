@@ -652,7 +652,7 @@ fn json_tree(ui: &mut egui::Ui, key: &str, v: &serde_json::Value, id: Id, depth:
         _ => {
             ui.horizontal(|ui| {
                 ui.weak(format!("{key}:"));
-                ui.label(RichText::new(v.to_string()).monospace());
+                ui.add(Label::new(RichText::new(v.to_string()).monospace()).selectable(true));
             });
         }
     }
@@ -660,6 +660,7 @@ fn json_tree(ui: &mut egui::Ui, key: &str, v: &serde_json::Value, id: Id, depth:
 
 fn markdown_view(ui: &mut egui::Ui, blocks: &[Block]) {
     ScrollArea::vertical().id_salt("textpreview.md").auto_shrink([false, false]).show(ui, |ui| {
+        ui.style_mut().interaction.selectable_labels = true;
         let body = egui::TextStyle::Body.resolve(ui.style()).size;
         for (i, b) in blocks.iter().enumerate() {
             match b {
@@ -766,7 +767,7 @@ fn table_view(ui: &mut egui::Ui, rows: &[Vec<String>]) {
     let cell = |ui: &mut egui::Ui, text: &str, strong: bool| {
         let flat = text.replace('\n', " ");
         let t = if strong { RichText::new(flat).strong() } else { RichText::new(flat) };
-        let r = ui.add(Label::new(t).truncate());
+        let r = ui.add(Label::new(t).selectable(true).truncate());
         if text.len() > 40 || text.contains('\n') {
             r.on_hover_text(text);
         }

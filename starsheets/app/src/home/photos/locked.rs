@@ -236,7 +236,7 @@ impl PhotoMode {
             let enter = r.lost_focus() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             if let Some(e) = &self.lk.error {
                 ui.add_space(house::S);
-                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
             }
             ui.add_space(house::L);
             let ok = !self.lk.pw.is_empty() && !self.lk.busy;

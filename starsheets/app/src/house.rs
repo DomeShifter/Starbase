@@ -575,6 +575,7 @@ pub fn folder_colour(hex_text: &str) -> Option<Color32> {
 /// Applies the parts of the house style that egui can carry for everything at once, including
 /// GridCraft's own windows: window padding, corners and shadows.
 pub fn install(ctx: &egui::Context) {
+    starbase_design::ui::arrow_over_words(ctx);
     ctx.all_styles_mut(|s| {
         s.spacing.window_margin = Margin::same(XL as i8);
         s.spacing.menu_margin = Margin::symmetric(0, S as i8);
@@ -825,7 +826,7 @@ pub fn status_line(ui: &mut Ui, kind: Status, text: &str) -> bool {
         }
         Status::Error => {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(text).size(NOTE).color(ERROR));
+                ui.add(starbase_design::ui::copyable(RichText::new(text).size(NOTE).color(ERROR)));
                 let r = ui.add(quiet("Dismiss"));
                 target(ui.ctx(), "status:dismiss", r.rect);
                 dismissed = r.clicked();
@@ -943,25 +944,7 @@ pub fn panel_frame() -> Frame {
 /// Sets a dialog or panel `Ui` up in the house style: 14 px text, 36 px fields with a thin grey
 /// outline and 4 px corners, 8 px between items.
 pub fn form_style(ui: &mut Ui) {
-    let st = ui.style_mut();
-    st.spacing.item_spacing = vec2(S, S);
-    st.spacing.button_padding = vec2(M, S);
-    st.spacing.interact_size.y = FIELD_HEIGHT;
-    st.spacing.combo_height = 320.0;
-    for ts in [egui::TextStyle::Body, egui::TextStyle::Button] {
-        st.text_styles.insert(ts, egui::FontId::proportional(BODY));
-    }
-    let w = &mut st.visuals.widgets;
-    for (state, stroke) in
-        [(&mut w.inactive, theme::edge()), (&mut w.hovered, theme::text()), (&mut w.active, theme::BLUE), (&mut w.open, theme::BLUE)]
-    {
-        state.bg_fill = theme::card();
-        state.weak_bg_fill = theme::card();
-        state.bg_stroke = Stroke::new(1.0, stroke);
-        state.corner_radius = CornerRadius::same(FIELD_RADIUS);
-        state.expansion = 0.0;
-    }
-    st.visuals.selection.stroke = Stroke::new(2.0, theme::BLUE);
+    ui::form_style(ui, theme::look(), theme::BLUE);
 }
 
 /// Shows a dialog in the house style: title (with ✕ when `close` is given), then the body.
@@ -1082,8 +1065,15 @@ pub fn caps(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).size(CAPS).strong().color(theme::text_dim()));
 }
 
-/// Body text.
+/// A sentence in a window: a message, an explanation, an error. Copyable without being marked
+/// (`ui::sentence`, card 578); words that only name something are [`plain_words`], [`label`] or [`note`].
 pub fn text(ui: &mut Ui, text: &str) {
+    ui.add(ui::copyable(RichText::new(text).size(BODY).color(theme::text())));
+}
+
+/// Words that name what stands beside them (a switch, a list), in the size of [`text`]: not copyable.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn plain_words(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(BODY).color(theme::text()));
 }
 

@@ -190,7 +190,7 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
         }
     }
     if let Some(err) = state["download"]["error"].as_str().filter(|e| !e.is_empty()) {
-        house::note(ui, &format!("The download failed: {err}"));
+        ui.add(starbase_design::ui::copyable(RichText::new(format!("The download failed: {err}")).size(house::NOTE).color(crate::theme::text_dim())));
     }
     let tagged = if on { tagging_progress(state) } else { None };
     if let Some(t) = &tagged {

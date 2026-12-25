@@ -179,6 +179,8 @@ def main():
                 s.wait_for(lambda: "photos:tile:0" in tg(), 30)
                 ph0 = pg().get("photos_total") or 0
                 cmd("home:photos:select", indexes=[0])
+                s.wait_for(lambda: "photos:sel:more" in tg(), 10)
+                click("photos:sel:more")  # card 607: the row is under More in the shared bar
                 rec(f"{tag}: photos bar", s.wait_for(lambda: "people:photos-not" in tg(), 10))
                 s.shot(f"{tag}-photos-bar")
                 click("people:photos-not")
