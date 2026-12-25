@@ -60,8 +60,7 @@ impl Home {
     /// Makes "New folder" in `folder`; `go` opens `folder` first (when no folder is shown).
     pub(super) fn new_folder_in(&mut self, ctx: &egui::Context, folder: &str, go: bool) {
         call(&self.store, &self.inbox, ctx, Method::Post, format!("api/folders?path={}&name=New%20folder", enc(folder)), None, |b| {
-            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
+            Reply::NewFolder(super::chosen_folder::Dir::made(&b))
         });
         if go {
             self.navigate(View::Mine(folder.to_string()));
@@ -168,10 +167,7 @@ impl Home {
                 match (row, folder) {
                     (PhotoNew::Folder, Some(folder)) => {
                         let url = format!("api/folders?path={}&name=New%20folder", enc(folder));
-                        call(&self.store, &self.inbox, ui.ctx(), Method::Post, url, None, |b| {
-                            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                            Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
-                        });
+                        call(&self.store, &self.inbox, ui.ctx(), Method::Post, url, None, |b| Reply::NewFolder(super::chosen_folder::Dir::made(&b)));
                     }
                     (PhotoNew::Upload, _) => self.photos.upload_pick(ui.ctx(), &self.store),
                     (PhotoNew::Folder, None) => {}
@@ -248,7 +244,8 @@ impl Home {
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Rename(id, name))) => {
                 if let Some(p) = tree_path(&id) {
-                    self.commit_rename(&ctx, &Item::Folder(p), &name, false);
+                    let item = self.tree_named(&p);
+                    self.commit_rename(&ctx, &item, &name, false);
                 }
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(id))) => {
@@ -282,7 +279,7 @@ impl Home {
             let mut paths = vec![];
             match it {
                 Item::File(id) => paths.extend(self.file(id).map(|f| f.folder.clone())),
-                Item::Folder(p) => paths.extend([p.clone(), parent_of(p).to_string()]),
+                Item::Folder(p) => paths.extend([p.to_string(), parent_of(p).to_string()]),
             }
             for p in paths {
                 no.extend(["m", "x", "s", "e"].map(|pre| format!("{pre}:{p}")));
@@ -300,11 +297,12 @@ impl Home {
             ui.close();
             return;
         };
-        let item = Item::Folder(path.clone());
+        let item = Item::Folder(self.dir(&path));
         self.item_menu(ui, &item);
         if let Some((Item::Folder(r), text, _)) = &self.renaming
-            && *r == path
+            && **r == path
         {
+            self.held.tree = Some(r.clone());
             self.ftree.renaming = Some((id.to_string(), text.clone(), true));
             self.renaming = None;
         }

@@ -33,7 +33,11 @@ async fn world(name: &str, picks: bool, files: &[(&str, u32)]) -> (Shared, Strin
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(full, jpeg(&halves(20 + n, 30))).unwrap();
     }
-    app.store.synced_index().unwrap();
+    {
+        // The server may be writing the same list now: every caller holds the store lock.
+        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        app.store.synced_index().unwrap();
+    }
     crate::listcache::changed();
     ask("/api/photos/enable?folder=bob/Pics", json!({})).await;
     let g = get(&app, &format!("/api/photos?folder=%2B{id}&sub=1"), Some("bob"), &[]).await;

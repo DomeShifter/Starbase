@@ -84,6 +84,8 @@ mod failed_read_names_tests;
 mod failed_read_tests;
 mod findpath;
 #[cfg(test)]
+mod folder_ident_tests;
+#[cfg(test)]
 mod folder_leak_tests;
 mod folderlive;
 mod gate;
@@ -513,6 +515,9 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .iter()
         .map(|f| {
             let id = a.folder_ids.get(f).cloned().unwrap_or_default();
+            // Card 535: the id the list was made with. The access rules are read a moment later,
+            // when another folder may already have this name: Delete would then hit that one.
+            let of_list = v["folder_ids"].get(f).and_then(Value::as_str).map_or_else(|| id.clone(), str::to_string);
             let facts = starbase_api::FolderInfo {
                 colour: Some(colours.get(&id).and_then(Value::as_str).unwrap_or("").to_string()),
                 owner: Some(store::space_of(f).to_string()),
@@ -520,7 +525,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
                 shared: Some(a.folder_shared(f)),
                 sharing: a.my_folder_share(f),
                 starred: Some(starred.contains(&format!("d:{id}"))),
-                id: Some(id),
+                id: Some(of_list),
             };
             (f.clone(), serde_json::to_value(facts).unwrap_or(Value::Null))
         })
@@ -1437,6 +1442,8 @@ mod notes_bin_items_tests;
 mod notes_purge_tests;
 #[cfg(test)]
 mod notes_tests;
+#[cfg(test)]
+mod nothing_lost_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;

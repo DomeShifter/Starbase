@@ -4,6 +4,8 @@ use crate::store::Store;
 use std::collections::HashMap;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[path = "live_late_value_tests.rs"]
+mod late_value;
 #[path = "live_stale_tests.rs"]
 mod stale;
 #[path = "live_taken_tests.rs"]
@@ -89,6 +91,10 @@ pub(crate) fn next(t: &mut Tab) -> ToClient {
                 t.seen.push(m);
                 continue;
             }
+            // Its file is the new one from here on.
+            if let ToClient::Reset { seq, .. } = &m {
+                t.seq = *seq;
+            }
             return m;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -140,7 +146,11 @@ pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_jso
             sync::state_change(&st.id, &st.before, &st.after)
         };
         t.cseq += 1;
-        app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg: ToServer::Change { cseq: t.cseq, base: t.seq, change } });
+        app.rooms.send(
+            app,
+            file,
+            RoomMsg::From { client: t.name.clone(), msg: ToServer::Change { cseq: t.cseq, base: t.seq, made: Some(t.seq), change } },
+        );
     }
 }
 
@@ -203,20 +213,26 @@ fn a_tab_on_an_older_protocol_reloads() {
 /// One person makes the sheet smaller while another types below the new end: the typing
 /// isn't lost, the grid grows to hold it (on the server and in the first person's tab).
 #[test]
-fn shrinking_while_someone_types_below_keeps_the_typing() {
+fn shrinking_while_someone_types_below_takes_no_typing_from_before() {
     let (app, file, dir) = app();
     let mut a = join(&app, &file, "a");
     let mut b = join(&app, &file, "b");
     edit(&app, &file, &mut a, "home.deleteRows", json!({"rows": "51:1048576"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    // b types before it hears that a made the sheet 40 rows (b's change is on an older base);
-    // the server runs b's typing after a's delete, so the grid grows back to hold it.
+    // b types before it hears that a made the sheet 40 rows: its row 45 is gone, so that is refused
+    // (card 529). Once it heard, the grid grows back to hold what it types there.
     edit(&app, &file, &mut a, "home.deleteRows", json!({"rows": "41:50"}));
-    edit(&app, &file, &mut b, "cell.set", json!({"cell": "B45", "input": "typed"}));
-    for _ in 0..2 {
-        take_applied(&mut a);
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "B45", "input": "late"}));
+    take_applied(&mut a);
+    take_applied(&mut b);
+    match next(&mut b) {
+        ToClient::Rejected { why, .. } => assert_eq!(why, sync::MOVED_OTHERS),
+        m => panic!("{m:?}"),
     }
+    take_applied(&mut b); // of the refusal: nothing changed
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "B45", "input": "typed"}));
+    take_applied(&mut a);
     let sh = a.session.active().unwrap().wb.sheets[0].clone();
     assert_eq!(sh.value(gridcraft_engine::core::CellRef::parse("B45").unwrap()), gridcraft_engine::core::Value::Text("typed".into()));
     assert!(sh.row_count() >= 45, "the grid grew to hold it: {}", sh.row_count());
@@ -389,6 +405,23 @@ fn changes_made_outside_starsheets_are_never_overwritten() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Card 505: the outside change lands in the instant the room saves, after its check.
+#[test]
+fn a_room_save_never_covers_a_change_from_outside_in_its_last_instant() {
+    let (app, file, dir) = app();
+    let mut a = join(&app, &file, "a");
+    let at = app.store.full("t.csv");
+    let ran = crate::nothing_lost_tests::theirs_in_the_gap(&at);
+    edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "ours"}));
+    take_applied(&mut a);
+    app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
+    wait_until(|| ran.load(std::sync::atomic::Ordering::SeqCst));
+    let copy = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains("Starbase Sheets copy"));
+    wait_until(|| copy().is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)));
+    crate::nothing_lost_tests::assert_theirs_stands(&at, &ran);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The safety copy can't be written (read-only folder, full disk): the edits stay open in
 /// the tab, nothing is reloaded over them, no empty copy is left, and it says so (card 315).
 #[test]
@@ -541,7 +574,7 @@ fn a_wrong_replay_asks_for_the_finished_state() {
         locale: sync::InputLocale::current(),
         fp: "not the right one".into(),
     };
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change } });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, made: Some(a.seq), change } });
     assert!(matches!(next(&mut a), ToClient::NeedState { cseq: 1 }));
     // Until the state comes, its next change is dropped; the state is accepted.
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "B9", "input": "later"}));
@@ -550,7 +583,7 @@ fn a_wrong_replay_asks_for_the_finished_state() {
     app.rooms.send(
         &app,
         &file,
-        RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change: Change::State { patch } } },
+        RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, made: Some(a.seq), change: Change::State { patch } } },
     );
     assert_eq!(take_applied(&mut a), ("a".into(), 1));
     let _ = std::fs::remove_dir_all(dir);

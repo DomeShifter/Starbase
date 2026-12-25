@@ -730,9 +730,9 @@ fn say_undone(app: &mut SheetApp, shown: Option<Arc<Workbook>>, undone: &Refusal
     // Which cells: not when rows or columns moved too, then every cell below differs.
     let place = shown.as_ref().zip(on_screen(app)).filter(|_| undone.draft != Some(true));
     let place = place.and_then(|(shown, now)| arrived::cells_changed(shown, &now));
-    let closed = undone.draft.and_then(|moved| close_draft(app, shown, moved)).is_some();
-    if let Some(text) = undone.text(why, closed) {
-        arrived::say(app, "Change not saved", text, place);
+    let closed = undone.draft.and_then(|moved| close_draft(app, shown, moved));
+    if let Some(text) = undone.says(why, closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
+        arrived::refused(app, why, text, place);
     }
 }
 

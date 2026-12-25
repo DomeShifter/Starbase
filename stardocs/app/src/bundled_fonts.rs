@@ -66,18 +66,29 @@ fn add_files(files: Vec<(Vec<u8>, String)>, what: &str) {
     }
 }
 
+fn named(faces: &[&[u8]], family: &str) -> Vec<(Vec<u8>, String)> {
+    faces.iter().map(|b| (b.to_vec(), family.to_string())).collect()
+}
+
+/// The faces every Docs has from its first frame, in the browser too, and what a warning calls them.
+pub(crate) fn at_start() -> [(Vec<(Vec<u8>, String)>, &'static str); 3] {
+    use starbase_design::fonts::roboto;
+    [
+        (named(&[roboto::REGULAR, roboto::BOLD], starbase_design::DEFAULT_FONT), "Roboto (new documents' font)"),
+        (named(&ARIMO, "Arimo"), "Arimo (the bundled stand-in for Arial)"),
+        (named(&[NOTO_EMOJI], "Noto Emoji"), "Noto Emoji (the emoji fallback)"),
+    ]
+}
+
 /// Adds the bundled fonts before any text is laid out. In the browser Carlito and Caladea are
 /// not in the program (3.0 MB, 0.83 MB brotli: a tenth more to download): [`fetch_office`] fetches them.
 pub fn add() {
-    use starbase_design::fonts::roboto;
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut, reason = "the desktop adds the italics"))]
-    let mut faces = vec![roboto::REGULAR, roboto::BOLD];
+    for (files, what) in at_start() {
+        add_files(files, what);
+    }
     // The browser fetches the italics after start ([`fetch_office`]); a desktop carries them.
     #[cfg(not(target_arch = "wasm32"))]
-    faces.extend(roboto::italics());
-    add_files(faces.into_iter().map(|b| (b.to_vec(), starbase_design::DEFAULT_FONT.to_string())).collect(), "Roboto (new documents' font)");
-    add_files(ARIMO.iter().map(|b| (b.to_vec(), "Arimo".to_string())).collect(), "Arimo (the bundled stand-in for Arial)");
-    add_files(vec![(NOTO_EMOJI.to_vec(), "Noto Emoji".to_string())], "Noto Emoji (the emoji fallback)");
+    add_files(named(&starbase_design::fonts::roboto::italics(), starbase_design::DEFAULT_FONT), "Roboto's italics");
     #[cfg(not(target_arch = "wasm32"))]
     add_files(
         OFFICE_BYTES.iter().zip(OFFICE).map(|(b, (_, family))| (b.to_vec(), family.to_string())).collect(),

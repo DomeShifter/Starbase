@@ -1316,6 +1316,10 @@ impl Account {
                 Reply::Error(e) => {
                     self.error = Some(e);
                     self.folders.server_queue.clear();
+                    // A Remove that was refused (the folder is back, card 447): show what is there now.
+                    if self.folders.server_undo_next.take().is_some() {
+                        call(&self.inbox, ctx, Method::Get, "api/server-folders", None, |v| Reply::ServerFolders(v, None, false));
+                    }
                     // A failed save must not leave a switch (Backups > Extra folders) in the new position.
                     if self.backups.settings.is_some() {
                         self.ask_backup_settings(ctx);
@@ -2508,7 +2512,8 @@ impl Account {
                 .find(|a| a.0 == u)
                 .map_or((u.to_string(), String::new()), |a| (if a.1.is_empty() { a.0.clone() } else { a.1.clone() }, a.2.clone()))
         };
-        let act = house::settings_section(ui, "Server folders", help, |ui| sf::list_ui(ui, &rows, &who, !self.busy));
+        let asking = self.folders.server_remove_ask.clone();
+        let act = house::settings_section(ui, "Server folders", help, |ui| sf::list_ui(ui, &rows, &who, !self.busy, asking.as_deref()));
         match act {
             Some(sf::RowAct::Share(path)) => {
                 if let Some(row) = rows.iter().find(|r| r.path == path) {
@@ -2523,7 +2528,10 @@ impl Account {
                     self.folders.server_picker = Some((path, picker));
                 }
             }
+            Some(sf::RowAct::AskRemove(path)) => self.folders.server_remove_ask = Some(path),
+            Some(sf::RowAct::KeepIt) => self.folders.server_remove_ask = None,
             Some(sf::RowAct::RemoveAll(path)) => {
+                self.folders.server_remove_ask = None;
                 if let Some(row) = rows.iter().find(|r| r.path == path) {
                     let (off, back) = sf::remove_all(row);
                     let said = if off.len() > 1 { "Folder removed from everyone." } else { "Folder removed." };

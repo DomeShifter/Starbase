@@ -1179,8 +1179,16 @@ pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (72.0, 72.0, 72.0, 72.0);
 }
 
+/// `items` without Read aloud (and the line above it) where it isn't offered: the browser.
+fn offered<'a>(app: &WordApp, items: &'a [Item]) -> &'a [Item] {
+    match items {
+        [rest @ .., Sep, Cmd(_, "review.readAloud", ..)] if !app.offers_read_aloud => rest,
+        _ => items,
+    }
+}
+
 /// Every menu command as (menu path, id, parameters, keys), in menu order, for the command search.
-fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
+fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'static str)> {
     fn walk(items: &[Item], path: &str, out: &mut Vec<(String, &'static str, &'static str, &'static str)>) {
         for item in items {
             match item {
@@ -1194,7 +1202,7 @@ fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
     }
     let mut out = Vec::new();
     for (menu, items) in MENUS {
-        walk(items, menu, &mut out);
+        walk(offered(app, items), menu, &mut out);
     }
     out
 }
@@ -1939,7 +1947,7 @@ impl Shell {
         if !self.palette.is_open() {
             return;
         }
-        let all = menu_commands();
+        let all = menu_commands(app);
         let commands: Vec<starbase_cmdsearch::Command> = all
             .iter()
             .enumerate()
@@ -2864,6 +2872,7 @@ fn menu_sep(ui: &mut Ui, width: f32) {
 
 fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item], link: Option<&Link>) {
     menu_look(ui);
+    let items = offered(app, items);
     let column = has_icons(items);
     // Every row takes the menu's full width, so the arrows and shortcuts stand in one column at
     // its right edge. The measured width can come out a little short of what a row really needs;

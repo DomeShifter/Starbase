@@ -2863,6 +2863,12 @@ impl Store {
         transfer::crash_at(2)?;
         crate::photolink::folder_moved(self, old, new);
         let mut folders = self.load_folders();
+        // Card 535: an id left at `new` by a folder that went outside Starbase (a linked folder is
+        // never walked) is not this folder's. Only while its own ids are still at `old`: on a redo
+        // after a crash they may be at `new` already.
+        if folders.values().any(|p| transfer::inside(p, old)) {
+            folders.retain(|_, p| !transfer::inside(p, new));
+        }
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)?;
         transfer::crash_at(3)
@@ -3576,6 +3582,23 @@ impl Store {
 
     /// Stages the write beside its destination so replacing it also works on bind mounts.
     pub fn write_file(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        self.write_if(path, data, || Ok(true)).map(|_| ())
+    }
+
+    /// [`Self::write_file`] over a file that was at version `seen` when the caller looked (`None`:
+    /// not there). Looked at once more when the new bytes are on the disk, right before they become
+    /// the file: Word or the sync may have written it meanwhile (card 505). `false`: it changed, and
+    /// is left as it is.
+    pub fn write_over(&self, path: &Path, data: &[u8], seen: Option<&str>) -> io::Result<bool> {
+        self.write_if(path, data, || match self.version_of(path) {
+            Ok(now) => Ok(Some(now.as_str()) == seen),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(seen.is_none()),
+            Err(e) => Err(e),
+        })
+    }
+
+    /// Writes `data` beside `path` and, if `still` says so then, makes it the file.
+    fn write_if(&self, path: &Path, data: &[u8], still: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
         use std::io::Write as _;
 
         let tmp = path.with_file_name(format!(".{}.tmp", random_hex(6)));
@@ -3584,8 +3607,10 @@ impl Store {
         // the old file or the whole new one, never an empty or half-written name.
         let written = out.write_all(data).and_then(|()| out.sync_all());
         drop(out);
-        let result = written.and_then(|()| fs::rename(&tmp, path));
-        if result.is_err() {
+        #[cfg(test)]
+        crate::nothing_lost_tests::about_to_replace(path);
+        let result = written.and_then(|()| still()).and_then(|yes| if yes { fs::rename(&tmp, path).map(|()| true) } else { Ok(false) });
+        if !matches!(result, Ok(true)) {
             let _ = fs::remove_file(&tmp);
         }
         result
@@ -4343,6 +4368,9 @@ impl Store {
                 // Saving over an existing file must name the version it was made from (`If-Match`).
                 // `If-Match: *` is the explicit "replace whatever is there"; no header or an empty one
                 // is refused, so a client that lost track of the version cannot silently overwrite.
+                let seen = self.version_of(&fpath)?;
+                let changed = || Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path), "folder": parent_of(&path)}), 409));
+                let replace = if_match.map(str::trim) == Some("*");
                 match if_match.map(str::trim) {
                     None | Some("") => {
                         return Ok(Reply::Json(
@@ -4351,14 +4379,14 @@ impl Store {
                         ));
                     }
                     Some("*") => {}
-                    Some(want) if want != self.version_of(&fpath)? => {
-                        // Where the file is now, too: the page's copy goes beside it.
-                        return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path), "folder": parent_of(&path)}), 409));
-                    }
+                    // Where the file is now, too: the page's copy goes beside it.
+                    Some(want) if want != seen => return changed(),
                     Some(_) => {}
                 }
-                // Kanban and Notes autosaves retain the current file. Other writes keep their existing history policy.
-                if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban") || ext.eq_ignore_ascii_case("notes")) {
+                // Kanban and Notes autosaves keep no version each (one put over it on purpose does, below).
+                // Other writes keep their existing history policy.
+                let autosaved = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban") || ext.eq_ignore_ascii_case("notes"));
+                if !autosaved {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
                         self.keep_version_before(fid, &fpath, body)?;
                     } else {
@@ -4385,7 +4413,14 @@ impl Store {
                     None
                 };
                 let written = kept.as_deref().unwrap_or(body);
-                self.write_file(&fpath, written)?;
+                // Card 448: "Upload new version" over a board: what was there is kept first (not when the
+                // same upload is sent again: then it is there already).
+                if autosaved && replace && fs::read(&fpath)? != written {
+                    self.keep_version_before(fid, &fpath, written)?;
+                }
+                if !self.write_over(&fpath, written, Some(&seen))? {
+                    return changed();
+                }
                 let mut answer = json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)});
                 // Review round 3 (2g): the stored Bin's stamps come back with the save (no read back).
                 if is_board(&path) {
@@ -4402,6 +4437,7 @@ impl Store {
                 if *what == "forget" && self.spaces && space_of(&path) != who {
                     return refused((403, "Only the owner of this board can delete a card forever."));
                 }
+                let seen = self.version_of(&fpath)?;
                 let stored = match crate::kanbanbin::read_board(&fpath) {
                     Ok(b) => b,
                     Err(e) => return refused(e),
@@ -4410,8 +4446,10 @@ impl Store {
                 let id = card.parse::<u64>().unwrap_or(0);
                 match crate::kanbanbin::item_op(&stored, what, id, qs(q, "binned"), &now, who, &crate::auth::account_id(self, who)) {
                     Ok((bytes, card)) => {
-                        if let Some(b) = bytes {
-                            self.write_file(&fpath, &b)?;
+                        if let Some(b) = bytes
+                            && !self.write_over(&fpath, &b, Some(&seen))?
+                        {
+                            return refused((409, "changed elsewhere"));
                         }
                         ok(json!({"ok": true, "card": card, "version": self.version_of(&fpath)?}))
                     }
@@ -4571,6 +4609,7 @@ impl Store {
                     return Err(Bad::new(404, "no such version"));
                 }
                 let data = fs::read(vdir.join(v))?;
+                let seen = self.version_of(&fpath)?;
                 let mut meta = self.load_json(&vdir.join(VERSIONS_META));
                 let from = meta.get(*v).and_then(|e| e["saved"].as_i64());
                 // The file as it was just before the restore is kept as a "Before restore"
@@ -4581,7 +4620,9 @@ impl Store {
                 fs::create_dir_all(&vdir)?;
                 self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
                 self.keep_version_before(fid, &fpath, &data)?;
-                self.write_file(&fpath, &data)?;
+                if !self.write_over(&fpath, &data, Some(&seen))? {
+                    return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path), "folder": parent_of(&path)}), 409));
+                }
                 let mut meta = self.load_json(&vdir.join(VERSIONS_META));
                 meta.insert("current".into(), json!({"restored_from": from}));
                 self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
@@ -4605,11 +4646,19 @@ impl Store {
             // Card 187: no walk per request, so the new folder gets its id now (write-through).
             let mut ids = self.load_folders();
             // A held id at that path is not this new folder's (card 177 r3): it gets its own.
-            if !ids.iter().any(|(id, p)| *p == made && !self.held('d', id)) {
-                ids.insert(random_hex(8), made.clone());
-                self.save_folders(&ids)?;
-            }
-            return Ok(Reply::Json(json!({"path": made}), 201));
+            let known = ids.iter().find(|(id, p)| **p == made && !self.held('d', id)).map(|(id, _)| id.clone());
+            let id = match known {
+                Some(id) => id,
+                None => {
+                    let id = random_hex(8);
+                    ids.insert(id.clone(), made.clone());
+                    self.save_folders(&ids)?;
+                    id
+                }
+            };
+            // Card 535: its id, as the file list gives it (only with accounts), so what is done
+            // to it next names this very folder.
+            return Ok(Reply::Json(if self.spaces { json!({"path": made, "id": id}) } else { json!({"path": made}) }, 201));
         }
         let path = rel(qs(q, "path"))?;
         if path.is_empty() {
@@ -4625,7 +4674,8 @@ impl Store {
             return Err(Bad::new(403, "The deployment manages this mount folder."));
         }
         let folder_ids = self.synced_folders()?;
-        let fid = folder_ids.iter().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
+        // The last one, as the lists give it, where an id was left behind at this path (card 535).
+        let fid = folder_ids.iter().rev().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
         // ?id=<the folder's id> (an Undo): the folder at `path` must still be the one the action
         // being undone moved or renamed, not another that has taken its name since.
         if qs(q, "id").is_some_and(|want| want != fid) {

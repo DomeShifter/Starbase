@@ -188,7 +188,7 @@ fn queue_undo_goes_with_the_lost_change_before_it() {
     let done = Done { upto: 1, unsure_to: 0, refused: vec![(1, "no".into())] };
     let h = rejoin(&mut a, &server, &done);
     assert!(h.send.is_empty() && a.q.asked.is_empty(), "{:?}", h.send);
-    assert_eq!(h.says(None).unwrap().1, "no What you did right after it was not done either.");
+    assert_eq!(h.says(None).unwrap().1, "no What you did right after it was not done either.\nNot put in: B1 (\u{201c}one\u{201d})");
 }
 
 /// The server waits for the finished state: the undo after that change is asked for again after
@@ -207,7 +207,7 @@ fn queue_undo_waits_for_the_finished_state_before_it() {
             a.q.too_big(&h.send[0]);
             assert!(a.q.goes_with_too_big(&h.send[1]) && a.q.asked.is_empty());
             let text = a.q.drop_too_big(&mut a.s).unwrap().1.text("big", false);
-            assert_eq!(text, why("big What you did right after it was not done either."));
+            assert_eq!(text, why("big What you did right after it was not done either.\nNot put in: B1 (\u{201c}one\u{201d})"));
         }
     }
     // The change was given up here meanwhile: the server took nothing after it, so that goes again.
@@ -255,7 +255,7 @@ fn queue_paste_the_server_takes_after_all_comes_on_screen() {
     let ben = server.ben("cell.set", typed("C1", "import"));
     a.hears(11, &ben);
     assert_eq!(["C1", "D4"].map(|c| cell(&a.s, c)), ["import", ""], "off the screen until the server has judged");
-    let ToServer::Change { cseq, base: 10, change } = m[0].clone() else { panic!("{m:?}") };
+    let ToServer::Change { cseq, base: 10, change, .. } = m[0].clone() else { panic!("{m:?}") };
     let h = a.confirmed(12, (cseq, change));
     assert!(h.changed && h.rebuilt && a.q.is_empty());
     assert_eq!(cell(&a.s, "D4"), "x");
