@@ -105,14 +105,18 @@ impl Shortcuts {
         // The page, or a box that had the keyboard before, reads them now. A window that is opened again too.
         if self.open || self.give_back == 0 || (page && !was) {
             self.give_back = 0;
-            let late = std::mem::take(&mut self.late);
-            ctx.input_mut(|i| i.events.splice(0..0, late));
+            let mut late = std::mem::take(&mut self.late);
+            if !late.is_empty() {
+                ctx.input_mut(|i| {
+                    late.append(&mut i.events);
+                    i.events = late;
+                });
+            }
             return;
         }
         ctx.input_mut(|i| {
-            let (typed, rest) = std::mem::take(&mut i.events).into_iter().partition(is_typing);
+            let (typed, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(is_typing);
             i.events = rest;
-            let typed: Vec<egui::Event> = typed;
             self.late.extend(typed);
         });
         ctx.request_repaint();
