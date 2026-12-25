@@ -21,7 +21,7 @@ def read(data):
     """Every part's page settings as {name: value}; what Word takes for granted is filled in."""
     out = []
     for s in ET.fromstring(zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml")).iter(W + "sectPr"):
-        v = {"start": "nextPage", "direction": "portrait", "place": "top", "columns": "1", "own first page": s.find(W + "titlePg") is not None}
+        v = {"start": "nextPage", "direction": "portrait", "place": "top", "columns": "1", "numbers": "decimal", "own first page": s.find(W + "titlePg") is not None}
         for tag, names in {"pgSz": {"w": "width", "h": "height", "orient": "direction"}, "type": {"val": "start"}, "vAlign": {"val": "place"},
                            "pgMar": {k: k for k in ("top", "bottom", "left", "right", "header", "footer", "gutter")},
                            "pgNumType": {"start": "first number", "fmt": "numbers"}, "cols": {"num": "columns", "sep": "line between"}}.items():
