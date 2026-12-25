@@ -59,6 +59,10 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         assert not binned()
         # The server finds what came back a moment later; the page reads its list once.
         assert wait(lambda: ready() and len(api.get(f"{base}/api/photos?folder={me}&sub=1").json().get("photos") or []) == N, 60), "not all listed again"
+        # The old page goes first: two of these at once can pass the browser's memory limit in Firefox.
+        p.goto("about:blank")
+        if hasattr(p, "request_gc"):
+            p.request_gc()
         s.goto("/?app=photos&test")
         # My files, not All photos: there Ctrl+A waits for the server, and Delete came first by luck.
         U.click_target(p, f"photos:tree:row:{me}", settle=1.0)
