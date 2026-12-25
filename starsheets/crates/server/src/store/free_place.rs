@@ -11,6 +11,11 @@
 //! after all, the ids go back ([`Store::give_back`]), whatever is at the place by then. Callers hold the
 //! store lock throughout.
 //!
+//! A network disk can say no to what it did. So after an error, and only then, there is a look at what
+//! came of it: what was to be moved is gone from its old place ([`went`]), or an empty folder is where one
+//! was to be made. Then it did happen, and the ids stay away. (An earlier folder that is empty and comes
+//! back at that very moment loses its ids too.) When that look fails as well, they go back.
+//!
 //! The ids given up are written to the server log first, with their paths: when the earlier folder comes
 //! back later, or the server stopped in between, its sharing can be put right by hand.
 
@@ -95,9 +100,9 @@ impl Store {
 
     /// Makes the folder `rel`, for [`Self::at_free_place`].
     pub(super) fn make_top(&self, rel: &str, placed: &mut bool) -> R<()> {
-        self.make_dir(rel)?;
-        *placed = true;
-        Ok(())
+        let made = self.make_dir(rel);
+        *placed = made.is_ok() || fs::read_dir(self.full(rel)).is_ok_and(|mut inside| inside.next().is_none());
+        Ok(made?)
     }
 
     /// Makes the folder `rel` (with a test seam).
@@ -108,4 +113,10 @@ impl Store {
         }
         fs::create_dir(self.full(rel))
     }
+}
+
+/// After an error of a rename, from a look at where it started and where it was to go: it happened all the
+/// same. A look that fails is no yes.
+pub(super) fn went(from: io::Result<fs::Metadata>, to: io::Result<fs::Metadata>) -> bool {
+    matches!(probe(from), Probe::Absent) && !matches!(probe(to), Probe::Absent)
 }

@@ -4731,8 +4731,9 @@ impl Store {
     /// says whether it is at `new` at the end.
     fn move_folder(&self, index: &mut Index, path: &str, new: &str, placed: &mut bool) -> R<()> {
         let before = self.before_move(index, path, new)?;
-        fs::rename(self.full(path), self.full(new))?;
-        *placed = true;
+        let moved = fs::rename(self.full(path), self.full(new));
+        *placed = moved.is_ok() || free_place::went(self.lstat(path), self.lstat(new));
+        moved?;
         if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
             let back = back_to(&self.full(new), &self.full(path));
             *placed = back.is_err();

@@ -716,7 +716,9 @@ impl Store {
                 #[cfg(test)]
                 super::tests::meanwhile();
                 if let Err(e) = fs::rename(&stage, &dst) {
-                    if let Some(before) = left {
+                    if let Some(before) = left
+                        && !free_place::went(self.lstat(s(&rec, "stage")), self.lstat(&target))
+                    {
                         self.give_back(before, &mut index, &target)?;
                     }
                     return Err(e);
