@@ -269,6 +269,62 @@ async fn a_restored_card_is_dropped_only_if_its_values_are_the_same() {
     }
 }
 
+/// A card is live while an older copy of it lies in the Bin. A tab from before fields that doesn't
+/// have that copy deletes the card: what was filled in on the live card goes along, not the old copy's.
+#[tokio::test]
+async fn a_deleted_card_keeps_its_own_values_next_to_an_old_copy_in_the_bin() {
+    let mut start = board(json!([["To do", [with(card(5, "v2"), values("o1"))]]]));
+    start["fields"] = stage();
+    start["bin"] = json!([with(
+        card(5, "v1"),
+        json!({"values": {"f1": ["o2"]}, "binned": "2026-12-20T10:00:00Z", "deleted_by": "ann", "deleted_by_id": "x", "from": "To do"})
+    )]);
+    let s = Site::new(&start).await;
+    let mut sent = board(json!([["To do", []]]));
+    sent["bin"] = json!([card(5, "v2")]);
+    let got = s.save(&s.bob, &sent, false).await;
+    let of = |title: &str| got["bin"].as_array().unwrap().iter().filter(|c| c["title"] == title).map(|c| c["values"].clone()).collect::<Vec<_>>();
+    assert_eq!((of("v2"), of("v1")), (vec![json!({"f1": ["o1"]})], vec![json!({"f1": ["o2"]})]), "{got}");
+}
+
+/// Two cards from before ids that say the same: each keeps what was filled in on it.
+#[tokio::test]
+async fn two_equal_cards_without_ids_keep_their_own_values() {
+    let mut old = card(0, "same");
+    old["number"] = Value::Null;
+    let mut start = board(json!([["To do", [with(old.clone(), values("o1")), with(old.clone(), values("o2"))]]]));
+    start["fields"] = stage();
+    let s = Site::new(&start).await;
+    let got = s.save(&s.bob, &board(json!([["To do", [old.clone(), old]]])), false).await;
+    let cards = &got["columns"][0]["cards"];
+    assert_eq!((&cards[0]["values"], &cards[1]["values"]), (&json!({"f1": ["o1"]}), &json!({"f1": ["o2"]})), "{got}");
+}
+
+/// "Upload new version" puts another board in this one's place, fields and all: the one before it is
+/// kept as an earlier version. An ordinary save keeps none, as before.
+#[tokio::test]
+async fn uploading_a_new_version_of_a_board_keeps_the_one_before() {
+    let mut start = board(json!([["To do", [with(card(1, "a"), values("o1"))]]]));
+    start["fields"] = stage();
+    let s = Site::new(&start).await;
+    let kept = || {
+        let files = std::fs::read_dir(s.app.store.meta().join("versions").join(&s.id)).into_iter().flatten().flatten().map(|f| f.path());
+        files.filter(|p| p.extension().is_some_and(|e| e == "kanban")).map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>()
+    };
+    let mut edited = s.read().await;
+    edited["columns"][0]["cards"][0]["title"] = json!("b");
+    let before = s.save(&s.ann, &edited, true).await;
+    assert_eq!(kept().len(), 0, "an ordinary save");
+    let put = |body: Vec<u8>| send(&s.app, &s.ip, "PUT", &format!("/api/files/{}", s.id), &s.ann, &[("if-match", "*")], body);
+    // Refused: nothing is written and nothing kept.
+    let refused = put(b"no board".to_vec()).await;
+    assert!(refused.status >= 400 && kept().is_empty(), "{} {:?}", refused.status, refused.json);
+    assert_eq!(put(serde_json::to_vec(&board(json!([["Other", []]]))).unwrap()).await.status, 200);
+    let kept = kept();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(serde_json::from_slice::<Value>(&kept[0]).unwrap(), before);
+}
+
 /// A public link gives a board away without the names of who made and changed its cards.
 #[tokio::test]
 async fn a_public_link_names_nobody_who_changed_a_card() {
