@@ -17,6 +17,9 @@ pub const MAX_LEN: usize = 64;
 /// What the person is told when their list can't be read. Never an empty list, and never a "no" to the word.
 pub const UNREADABLE: &str = "Your dictionary can't be read right now, so nothing in it was changed. Try again later.";
 
+/// The same for a file that is there but isn't a list of words: waiting doesn't help.
+pub const DAMAGED: &str = "Your dictionary file is damaged, so nothing in it was changed.";
+
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn path(store: &Store, username: &str) -> std::path::PathBuf {
@@ -37,19 +40,26 @@ pub fn list(store: &Store, username: &str) -> Result<Vec<String>, Refused> {
 /// and that is written back as it was.
 fn read(store: &Store, username: &str) -> Result<(Vec<String>, Map<String, Value>), Refused> {
     let file = path(store, username);
-    let unreadable = |why: &str| {
-        eprintln!("A dictionary can't be read ({why}); it is left alone.");
-        (503, UNREADABLE.to_string())
+    let refuse = |why: &str, said: &str| {
+        eprintln!("A dictionary can't be used ({why}); it is left alone.");
+        (503, said.to_string())
     };
-    let map = store.try_load_json(&file).map_err(|e| unreadable(&e.to_string()))?;
-    let Some(words) = map.get("words") else {
-        return match fs::symlink_metadata(&file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), map)),
-            _ => Err(unreadable("damaged")),
+    let mut map = store.try_load_json(&file).map_err(|e| refuse(&e.to_string(), UNREADABLE))?;
+    if !map.contains_key("words") {
+        let bytes = match fs::read(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), map)),
+            r => r.map_err(|e| refuse(&e.to_string(), UNREADABLE))?,
         };
-    };
-    let words: Option<Vec<String>> = words.as_array().and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect());
-    let mut words = words.ok_or_else(|| unreadable("damaged"))?;
+        // Some editors put a byte order mark in front; a blank file holds nothing that could be lost.
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        if text.trim_ascii().is_empty() {
+            return Ok((Vec::new(), Map::new()));
+        }
+        map = serde_json::from_slice(text).map_err(|e| refuse(&e.to_string(), DAMAGED))?;
+    }
+    let words: Option<Vec<String>> =
+        map.get("words").and_then(Value::as_array).and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect());
+    let mut words = words.ok_or_else(|| refuse("not a list of words", DAMAGED))?;
     words.sort();
     words.dedup();
     Ok((words, map))

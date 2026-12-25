@@ -21,6 +21,8 @@ pub enum WordsKept {
     Loading,
     Account,
     ThisBrowser,
+    /// Signed in, but the account's list can't be read now: these are kept in this browser until it can.
+    BrowserMeanwhile,
     /// Not signed in: gone when the page closes.
     ThisVisit,
     /// The account's list could not be read: that is not an empty list, and nothing may change it.
@@ -129,6 +131,7 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
 
     let title = match view.kept {
         WordsKept::ThisBrowser => "My words (kept in this browser: you are not signed in)",
+        WordsKept::BrowserMeanwhile => "My words (kept in this browser until your account's list can be read)",
         WordsKept::ThisVisit => "My words (kept until you close this page: you are not signed in)",
         _ => "My words (kept on your account, in every app)",
     };

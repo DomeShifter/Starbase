@@ -29,9 +29,9 @@ impl Desk {
         self.ask("POST", "/api/words", &json!({ "word": word })).await
     }
 
-    /// Every way to look at the words or change them is refused as "can't be read", in words, and
+    /// Every way to look at the words or change them is refused for the reason `why`, and
     /// never as 400 ("no to this word": the apps then drop it).
-    async fn all_refused(&self, case: &str) {
+    async fn all_refused(&self, case: &str, why: &str) {
         for (method, uri, body) in [
             ("GET", "/api/words", Value::Null),
             ("POST", "/api/words", json!({ "word": "newword" })),
@@ -39,7 +39,7 @@ impl Desk {
             ("DELETE", "/api/words/kept", Value::Null),
         ] {
             let got = self.ask(method, uri, &body).await;
-            assert_eq!((got.status, got.json["error"].as_str()), (503, Some(words::UNREADABLE)), "{case}: {method} {uri}: {:?}", got.json);
+            assert_eq!((got.status, got.json["error"].as_str()), (503, Some(why)), "{case}: {method} {uri}: {:?}", got.json);
         }
     }
 }
@@ -49,9 +49,9 @@ async fn a_damaged_dictionary_is_left_alone_and_the_add_is_refused() {
     let d = Desk::new().await;
     assert_eq!(d.add("kept").await.json["words"], json!(["kept"]), "control: a first word makes the file");
     let whole = std::fs::read(d.file()).unwrap();
-    for damaged in [&whole[..whole.len() - 4], b"", b"[]", b"{}", br#"{"words":"kept"}"#, br#"{"words":["kept",7]}"#] {
+    for damaged in [&whole[..whole.len() - 4], b"[]", b"{}", br#"{"words":"kept"}"#, br#"{"words":["kept",7]}"#] {
         std::fs::write(d.file(), damaged).unwrap();
-        d.all_refused(&String::from_utf8_lossy(damaged)).await;
+        d.all_refused(&String::from_utf8_lossy(damaged), words::DAMAGED).await;
         assert_eq!(std::fs::read(d.file()).unwrap(), damaged, "the file is what it was");
     }
     // Mended by hand: every word is there, and adding works again.
@@ -64,7 +64,7 @@ async fn a_damaged_dictionary_is_left_alone_and_the_add_is_refused() {
 async fn a_dictionary_the_storage_cannot_give_is_not_an_empty_one() {
     let d = Desk::new().await;
     std::fs::create_dir_all(d.file()).unwrap();
-    d.all_refused("a read error").await;
+    d.all_refused("a read error", words::UNREADABLE).await;
     assert!(d.file().is_dir());
 }
 
@@ -116,6 +116,26 @@ async fn what_a_newer_server_wrote_in_the_dictionary_is_not_lost() {
     // Words that are more than text: this server can't tell which is which.
     let richer = br#"{"words":["plain",{"word":"Kept","language":"nl"}]}"#;
     std::fs::write(d.file(), richer).unwrap();
-    d.all_refused("words that aren't plain text").await;
+    d.all_refused("words that aren't plain text", words::DAMAGED).await;
     assert_eq!(std::fs::read(d.file()).unwrap(), richer);
+}
+
+/// Review: an empty file, or a whole one with a byte order mark, holds nothing that could be lost by going on.
+#[tokio::test]
+async fn r632_a_harmless_oddity_does_not_lock_the_dictionary() {
+    let d = Desk::new().await;
+    d.add("kept").await;
+    let whole = std::fs::read(d.file()).unwrap();
+    let mut got = vec![];
+    assert!(!words::DAMAGED.contains("later"));
+    for (what, bytes) in [
+        ("empty", vec![]),
+        ("blank", b"\xef\xbb\xbf \n".to_vec()),
+        ("mark", [b"\xef\xbb\xbf".as_slice(), &whole].concat()),
+        ("twice", br#"{"words":["kept","kept"]}"#.to_vec()),
+    ] {
+        std::fs::write(d.file(), bytes).unwrap();
+        got.push((what, d.add("newword").await.status));
+    }
+    assert_eq!(got, [("empty", 200), ("blank", 200), ("mark", 200), ("twice", 200)]);
 }

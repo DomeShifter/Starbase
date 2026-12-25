@@ -116,3 +116,56 @@ fn s632_the_message_bar_says_it_once() {
     assert_eq!(said().as_deref(), Some("Your dictionary can't be read"));
     assert!(with(|s| s.news.is_none()));
 }
+
+/// Review: "more" was added while "wrld" was on its way; "wrld" fails; "more" was never tried.
+#[test]
+fn r632_a_word_waiting_behind_a_failed_one_is_still_sent() {
+    let mut s = read(&["kept"]);
+    have(&mut s, &["kept", "wrld"]);
+    s.next_op();
+    have(&mut s, &["kept", "more", "wrld"]);
+    s.took(&err(503), &[]);
+    assert!(s.next_op().is_some(), "the waiting word goes up");
+}
+
+/// Review: two words sent together, one is too long: the server skips it and answers 200.
+#[test]
+fn r632_a_word_the_server_skipped_is_said() {
+    let mut s = read(&["kept"]);
+    have(&mut s, &["kept", "more", "toolong"]);
+    assert!(matches!(s.next_op(), Some(Op::Import(_))));
+    s.took(&Ok(list(&["kept", "more"])), &[]);
+    assert!(s.words.contains(&"toolong".to_string()) || s.news.is_some(), "gone from the page without a word: {:?}", s.words);
+}
+
+/// Review: another tab kept a word in this browser while the old list was on its way.
+#[test]
+fn r632_the_browsers_list_is_not_dropped_when_it_grew_meanwhile() {
+    let mut s = asked();
+    s.took(&Ok(list(&["kept"])), &list(&["old"]));
+    s.next_op();
+    assert_eq!(s.took(&Ok(list(&["kept", "old"])), &list(&["old", "othertab"])), Old::Keep, "othertab is nowhere else");
+}
+
+/// Card 632: the account couldn't be read, later it can: the words kept here go up and "not read" is over.
+#[test]
+fn s632_words_kept_here_go_up_when_the_list_can_be_read_again() {
+    let mut s = asked();
+    have(&mut s, &["wrld"]);
+    s.took(&err(503), &[]);
+    s.news = None;
+    s.sync.due(0.0, false);
+    assert_eq!(s.sync.due(2.0, false), Some(0.0));
+    assert_eq!(s.next_op(), Some(Op::Read));
+    s.took(&err(503), &list(&["wrld"]));
+    assert_eq!(s.news, None, "said once");
+    s.sync.due(2.0, false);
+    s.sync.due(9.0, true);
+    s.next_op();
+    s.took(&Ok(list(&["kept"])), &list(&["wrld"]));
+    assert_eq!((s.source, s.unread.clone(), s.next_op()), (Source::Server, None, Some(Op::Add("wrld".into()))));
+    // Taken out again before the old list is let go: it does not come back from there.
+    have(&mut s, &["kept"]);
+    s.took(&Ok(list(&["kept", "wrld"])), &list(&["wrld"]));
+    assert_eq!((s.words.clone(), s.next_op()), (list(&["kept"]), Some(Op::Remove("wrld".into()))));
+}

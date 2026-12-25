@@ -476,7 +476,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, WordsKept, spelling_section};
     use starbase_spell::Language;
     spelling::request_words();
-    let (p, words, source, error) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone()));
+    let (p, words, source, error, unread) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone(), s.unread.is_some()));
     let parts = SpellingParts {
         look: house::house_look(),
         tick: house::checkbox,
@@ -488,6 +488,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     let kept = match source {
         Source::Unasked | Source::Loading => WordsKept::Loading,
         Source::Server => WordsKept::Account,
+        Source::Local if unread => WordsKept::BrowserMeanwhile,
         Source::Local => WordsKept::ThisBrowser,
     };
     let view = SpellingView {

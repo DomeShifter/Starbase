@@ -97,3 +97,113 @@ fn s632_an_entry_travels_whole() {
     s.answered(&Ok(vec![]), 2, &BTreeSet::from([new.clone()]));
     assert_eq!(s.next(false, 2, || BTreeSet::from([new.clone()])), Some(Op::Add(new)));
 }
+
+/// Review: the removal reached the server but its answer was lost; the person puts the word back (Undo).
+#[test]
+fn r632_a_word_put_back_after_a_lost_answer_is_not_lost() {
+    let mut s = read(&["kept"]);
+    assert_eq!(s.next(false, 3, || set(&[])), Some(Op::Remove("kept".into())));
+    s.answered(&err(0), 3, &set(&[]));
+    let sent = s.next(false, 4, || set(&["kept"]));
+    // The next change, answered with what the server really holds.
+    s.next(false, 5, || set(&["kept", "new"]));
+    let c = s.answered(&Ok(list(&["new"])), 5, &set(&["kept", "new"]));
+    assert_eq!((sent, c.remove), (Some(Op::Add("kept".into())), vec![]), "sent again, and not taken from the page");
+}
+
+/// Review: the adding reached the server but its answer was lost; the person takes the word away.
+#[test]
+fn r632_a_word_removed_after_a_lost_answer_does_not_come_back() {
+    let mut s = read(&["kept"]);
+    assert_eq!(s.next(false, 3, || set(&["kept", "wrld"])), Some(Op::Add("wrld".into())));
+    s.answered(&err(0), 3, &set(&["kept", "wrld"]));
+    let sent = s.next(false, 4, || set(&["kept"]));
+    s.next(false, 5, || set(&["kept", "new"]));
+    let c = s.answered(&Ok(list(&["kept", "new", "wrld"])), 5, &set(&["kept", "new"]));
+    assert_eq!((sent, c.add), (Some(Op::Remove("wrld".into())), vec![]), "removed on the server, and not back on the page");
+}
+
+/// The answers to all requests get lost, whatever the server did: once one arrives, page and server
+/// both hold what the person wanted last.
+#[test]
+fn s632_the_last_wish_wins_whatever_got_lost() {
+    for (had, first, done, wish) in [(true, false, true, true), (true, false, false, true), (false, true, true, false), (false, true, false, false)] {
+        let words = |on: bool| if on { set(&["w"]) } else { set(&[]) };
+        let mut server = words(had);
+        let mut s = read(if had { &["w"] } else { &[] });
+        assert!(s.next(false, 3, || words(first)).is_some());
+        if done {
+            server = words(first);
+        }
+        s.answered(&err(0), 3, &words(first));
+        let mut n = 0;
+        // Also when a fresh read comes first.
+        let mut read = true;
+        while let Some(op) = s.next(std::mem::take(&mut read), 4, || words(wish)) {
+            match op {
+                Op::Add(w) => drop(server.insert(w)),
+                Op::Remove(w) => drop(server.remove(&w)),
+                _ => {}
+            }
+            assert_eq!(s.answered(&Ok(server.iter().cloned().collect()), 4, &words(wish)), Change::default());
+            n += 1;
+            assert!(n < 5);
+        }
+        assert_eq!((server, s.unsent(&words(wish))), (words(wish), false), "{had} {first} {done}");
+    }
+}
+
+#[test]
+fn s632_what_failed_is_tried_again_by_itself() {
+    let mut s = read(&[]);
+    let mine = || set(&["wrld"]);
+    assert_eq!(s.due(0.0, true), None, "nothing failed");
+    s.next(false, 3, mine);
+    s.answered(&err(0), 3, &mine());
+    assert!(s.unsent(&mine()) && !s.auto());
+    let mut now = 100.0;
+    for gap in [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0] {
+        assert_eq!((s.due(now, false), s.next(false, 3, mine)), (Some(gap), None));
+        now += gap;
+        assert_eq!(s.due(now, false), Some(0.0));
+        assert_eq!(s.next(false, 3, mine), Some(Op::Add("wrld".into())));
+        s.answered(&err(503), 3, &mine());
+        assert!(s.auto(), "said once, not every time");
+    }
+    s.due(now, false);
+    assert_eq!(s.due(now + 1.0, true), Some(0.0), "at once when the connection is back");
+    s.next(false, 3, mine);
+    s.answered(&Ok(list(&["wrld"])), 3, &mine());
+    assert_eq!((s.next(false, 3, mine), s.due(now + 900.0, true), s.unsent(&mine())), (None, None, false));
+    // A first read that failed is asked again too; signed out is no failure.
+    for (status, again) in [(503, Some(Op::Read)), (401, None)] {
+        let mut s = Sync::default();
+        s.next(true, 1, mine);
+        s.answered(&err(status), 1, &mine());
+        s.due(0.0, false);
+        s.due(2.0, false);
+        assert_eq!(s.next(false, 1, mine), again, "{status}");
+    }
+}
+
+/// The server leaves a word out of a list: it is asked about that one alone, and says why.
+#[test]
+fn s632_a_word_left_out_is_asked_about_alone() {
+    let mut s = read(&[]);
+    let mine = || set(&["good", "toolong"]);
+    assert_eq!(s.next(false, 3, mine), Some(Op::Import(list(&["good", "toolong"]))));
+    assert_eq!(s.answered(&Ok(list(&["good"])), 3, &mine()), Change::default());
+    let op = s.next(false, 3, mine).unwrap();
+    assert_eq!(op, Op::Add("toolong".into()));
+    let no = WordsError { status: 400, message: "Too long.".into() };
+    assert_eq!(said(&op, &no), "\u{201c}toolong\u{201d} was not added to your dictionary. Too long.");
+    assert_eq!(s.answered(&Err(no), 3, &mine()), Change { add: vec![], remove: list(&["toolong"]) });
+    assert_eq!(s.next(false, 4, || set(&["good"])), None);
+}
+
+#[test]
+fn s632_this_browsers_list_is_added_to_not_written_over() {
+    let l = |a: &[&str]| list(a);
+    assert_eq!(keep_here(&l(&["old", "other"]), &[], &l(&["wrld"])), l(&["old", "other", "wrld"]), "during the first read");
+    assert_eq!(keep_here(&l(&["old", "other"]), &l(&["old"]), &[]), l(&["other"]), "removed here; another tab's word stays");
+}

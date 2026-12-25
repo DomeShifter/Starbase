@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use starbase_spell::web::WordsError;
-use starbase_spell::word_sync::Change;
+use starbase_spell::word_sync::{Change, said};
 pub use starbase_spell::word_sync::{Op, Sync};
 use wordcraft_engine::proof;
 
@@ -35,6 +35,10 @@ pub struct Info {
     news: Option<String>,
     /// The words here when the first read failed: a later change can't be sent, and that is said.
     unread_at: u64,
+    /// Something here is not on the account yet: closing the page would lose it.
+    pub unsent: bool,
+    /// The words `unsent` was worked out for.
+    unsent_at: Option<u64>,
 }
 
 pub fn info() -> Info {
@@ -76,6 +80,7 @@ fn apply(change: &Change) {
 /// One round of the bookkeeping, the same in the browser and in the tests: takes the answer that
 /// came in, if any, and gives the request to send now.
 pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) -> Option<Op> {
+    let mut look = answer.is_some();
     if let Some(answer) = answer {
         let op = sync.out().cloned();
         apply(&sync.answered(&answer, proof::dictionary_generation(), &mine()));
@@ -97,8 +102,8 @@ pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) ->
                 }
                 (Err(e), op) => {
                     i.failed += 1;
-                    if op != Some(Op::Read) && !e.signed_out() {
-                        i.news = Some(e.said());
+                    if let Some(op) = op.filter(|op| *op != Op::Read && !e.signed_out() && (!sync.auto() || e.status == 400)) {
+                        i.news = Some(said(&op, e));
                     }
                 }
             }
@@ -116,6 +121,12 @@ pub fn step(sync: &mut Sync, answer: Option<Result<Vec<String>, WordsError>>) ->
     let op = sync.next(read, proof::dictionary_generation(), mine);
     if op == Some(Op::Read) {
         update_info(|i| i.read_asked = false);
+    }
+    let now = proof::dictionary_generation();
+    look |= op.is_some() || info().unsent_at != Some(now);
+    if look {
+        let unsent = sync.unsent(&mine());
+        update_info(|i| (i.unsent, i.unsent_at) = (unsent, Some(now)));
     }
     op
 }

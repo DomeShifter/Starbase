@@ -7,6 +7,10 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
  damaged   the dictionary file on the server is cut off. Sheets: "Add to dictionary" says why it didn't work, the file
            keeps every byte; mended, the old words are there and the new one joins them.
  docs      the same file, Docs: its list is "could not be read", never empty, and the file keeps every byte.
+ lost      Sheets, Settings > Spelling: a word is removed and the answer gets lost although the server did it; Undo must put
+           it back on the server too. Then the connection goes: a word added now is asked about on closing the page, and
+           goes up by itself when the connection is back.
+ lostdocs  the same in Docs.
  notebook  two people with one notebook open: B saves, then A presses Done. B's text stays on the server, A is told, and
            what A typed is still on the page.
 Args: [CASES comma].  Run by starbase-browser-kit."""
@@ -19,7 +23,7 @@ from starbase_ui import Session, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "order,damaged,docs,notebook").split(",")
+CASES = (ARGS[0] if ARGS else "order,damaged,docs,lost,lostdocs,notebook").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
@@ -89,6 +93,49 @@ def run(case):
             time.sleep(1.5)
             rec("the removed word is gone on the server", on_server() == ["keptword"], (on_server(), done))
             rec("and on the page", spell("words") == ["keptword"], spell("words"))
+            return
+
+        if case in ("lost", "lostdocs"):
+            app = "docs" if case == "lostdocs" else "sheets"
+            here = lambda: spell("userWords" if app == "docs" else "words") or []
+            closing_asks = lambda: pg.evaluate("!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+            with s.setup():
+                put("keptword")
+                s.open(app)
+                if app == "docs":
+                    s.click_text("menu:File")
+                else:
+                    s.click_xy(71, 44)
+                time.sleep(0.5)
+                s.click_text("Settings"); s.click_text("settings:section:spelling")
+                assert s.wait_for(lambda: here() == ["keptword"], 30), s.snapshot("spell")
+                gone = []
+                def lose(x):
+                    if x.request.method == "DELETE" and not gone:
+                        x.fetch()
+                        gone.append(1)
+                        return x.abort()
+                    x.continue_()
+                pg.route(re.compile("/api/words"), lose)
+            s.click_text("spell:remove:keptword")
+            s.need(s.wait_for(lambda: gone and on_server() == [], 15), "the server took the word out, the page never heard", on_server())
+            time.sleep(0.5)
+            s.click_text("spell:undo")
+            rec("Undo puts the word back on the server", s.wait_for(lambda: on_server() == ["keptword"], 25), on_server())
+            time.sleep(1.5)
+            rec("and it stays on the page", here() == ["keptword"], here())
+            rec("closing the page asks nothing now", not closing_asks())
+            with s.setup():
+                pg.unroute(re.compile("/api/words"))
+                s.ctx.set_offline(True)
+            s.click_text("spell:new")
+            pg.keyboard.type(w, delay=40)
+            s.click_text("spell:add")
+            time.sleep(5)
+            rec("without a connection the word stays on the page", w in here(), here())
+            rec("and closing the page asks first", closing_asks())
+            s.ctx.set_offline(False)
+            rec("the connection is back: it goes up by itself", s.wait_for(lambda: w in on_server(), 12), on_server())
             return
 
         w = "wrld"  # short, so the click below lands on it

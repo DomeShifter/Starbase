@@ -5,6 +5,10 @@
 //! Every answer holds the whole list: what changed on the server since the last answer (another tab
 //! or app) is taken over, what changed here since then is kept and sent. A read that failed is no
 //! list at all: nothing is changed and nothing is sent before one has succeeded.
+//!
+//! When an answer is lost nobody knows whether the server did it: the person's last wish for those
+//! words is sent again (adding and removing are safe to repeat). What failed is tried again by
+//! itself, with a growing gap ([`Sync::due`]).
 
 use std::collections::BTreeSet;
 
@@ -42,11 +46,39 @@ pub struct Sync<E = String> {
     out: Option<Op<E>>,
     /// The list at this generation is the server's, or could not be sent: nothing to do until it changes.
     rest: Option<u64>,
+    /// The generation the request that is out was made from.
+    sent: u64,
+    /// Words of requests whose answer was lost: the server may hold them or not.
+    unsure: BTreeSet<E>,
+    /// Words the server left out of a list: sent one by one, so it says why.
+    alone: BTreeSet<E>,
+    /// How often in a row it failed, and when the last time was seen by [`due`](Self::due).
+    fails: u32,
+    failed_at: Option<f64>,
+    /// A read that failed is wanted again.
+    again: bool,
+    /// The request that is (or was last) out is a new try by itself.
+    auto: bool,
 }
+
+/// Longest wait between two tries, in seconds.
+const LONGEST_GAP: f64 = 60.0;
 
 impl<E> Default for Sync<E> {
     fn default() -> Self {
-        Self { server: BTreeSet::new(), loaded: false, out: None, rest: None }
+        Self {
+            server: BTreeSet::new(),
+            loaded: false,
+            out: None,
+            rest: None,
+            sent: 0,
+            unsure: BTreeSet::new(),
+            alone: BTreeSet::new(),
+            fails: 0,
+            failed_at: None,
+            again: false,
+            auto: false,
+        }
     }
 }
 
@@ -56,63 +88,153 @@ impl<E: Ord + Clone> Sync<E> {
         self.out.as_ref()
     }
 
+    /// Whether the request that is out, or was answered last, was a new try by itself: the person
+    /// was told the first time.
+    pub fn auto(&self) -> bool {
+        self.auto
+    }
+
+    /// A read that failed is wanted again.
+    pub fn wants_read(&self) -> bool {
+        self.again
+    }
+
+    /// Something here has not reached the account (closing the page would lose it).
+    pub fn unsent(&self, mine: &BTreeSet<E>) -> bool {
+        matches!(self.out, Some(Op::Add(_) | Op::Import(_) | Op::Remove(_)))
+            || !self.unsure.is_empty()
+            || ((self.loaded || self.fails > 0) && *mine != self.server)
+    }
+
+    /// Call often: seconds until what failed is tried again; 0 = now, ask [`next`](Self::next).
+    /// `None` = nothing failed. `now` in seconds; `back` = the connection has just come back.
+    pub fn due(&mut self, now: f64, back: bool) -> Option<f64> {
+        if self.fails == 0 || self.out.is_some() || self.again {
+            return None;
+        }
+        let gap = 2f64.powi(self.fails.min(6) as i32).min(LONGEST_GAP);
+        let left = *self.failed_at.get_or_insert(now) + gap - now;
+        if left > 0.0 && !back {
+            return Some(left);
+        }
+        (self.failed_at, self.rest, self.auto) = (None, None, true);
+        self.again = !self.loaded;
+        Some(0.0)
+    }
+
     /// The next request to send, if any. `read` = a fresh read is wanted; `generation` and `mine`
     /// are the app's own list (looked at only when it changed). `None` with `read` = ask again later.
     pub fn next(&mut self, read: bool, generation: u64, mine: impl FnOnce() -> BTreeSet<E>) -> Option<Op<E>> {
         if self.out.is_some() {
             return None;
         }
-        if read {
-            self.rest = None;
+        // Tried again by itself only when nothing else asked for it.
+        let auto = std::mem::take(&mut self.auto) && !read && (self.again || self.sent == generation);
+        if read || self.again {
+            (self.rest, self.again) = (None, false);
             self.out = Some(Op::Read);
         } else if self.loaded && self.rest != Some(generation) {
             let mine = mine();
-            let add: Vec<E> = mine.difference(&self.server).cloned().collect();
-            self.out = match (self.server.difference(&mine).next(), add.len()) {
-                (Some(w), _) => Some(Op::Remove(w.clone())),
+            let gone = self.server.iter().chain(&self.unsure).find(|w| !mine.contains(*w)).cloned();
+            let mut add: Vec<E> = mine.iter().filter(|w| !self.server.contains(*w) || self.unsure.contains(*w)).cloned().collect();
+            if let Some(w) = add.iter().find(|w| self.alone.contains(*w)).cloned() {
+                add = vec![w];
+            }
+            self.out = match (gone, add.len()) {
+                (Some(w), _) => Some(Op::Remove(w)),
                 (None, 0) => None,
                 (None, 1) => add.into_iter().next().map(Op::Add),
                 (None, _) => Some(Op::Import(add)),
             };
             if self.out.is_none() {
-                self.rest = Some(generation);
+                (self.rest, self.fails) = (Some(generation), 0);
             }
+        }
+        if self.out.is_some() {
+            (self.sent, self.auto) = (generation, auto);
         }
         self.out.clone()
     }
 
     /// The request that was out is answered. Gives what changes here; `generation` = of `mine`.
-    pub fn answered(&mut self, answer: &Result<Vec<E>, WordsError>, generation: u64, mine: &BTreeSet<E>) -> Change<E> {
+    pub fn answered(&mut self, answer: &Result<Vec<E>, WordsError>, _generation: u64, mine: &BTreeSet<E>) -> Change<E> {
         let Some(op) = self.out.take() else { return Change::default() };
+        self.failed_at = None;
+        let asked: BTreeSet<E> = match &op {
+            Op::Read => BTreeSet::new(),
+            Op::Add(w) | Op::Remove(w) => BTreeSet::from([w.clone()]),
+            Op::Import(l) => l.iter().cloned().collect(),
+        };
         match answer {
             Ok(list) => {
-                // What was asked for is done; only what changed here after it still counts as ours.
-                match op {
-                    Op::Read => {}
-                    Op::Add(w) => drop(self.server.insert(w)),
-                    Op::Import(l) => self.server.extend(l),
-                    Op::Remove(w) => drop(self.server.remove(&w)),
-                }
                 let theirs: BTreeSet<E> = list.iter().cloned().collect();
-                let add = theirs.iter().filter(|w| !mine.contains(*w) && !self.server.contains(*w)).cloned().collect();
-                let remove = mine.iter().filter(|w| !theirs.contains(*w) && self.server.contains(*w)).cloned().collect();
-                (self.server, self.loaded, self.rest) = (theirs, true, None);
+                // What was asked for is done; only what changed here after it still counts as ours.
+                let mut rest = None;
+                match &op {
+                    Op::Read => {}
+                    Op::Add(w) => {
+                        self.server.insert(w.clone());
+                        self.alone.remove(w);
+                        rest = (!theirs.contains(w)).then_some(self.sent);
+                    }
+                    Op::Import(l) => {
+                        self.server.extend(l.iter().cloned());
+                        self.alone.extend(l.iter().filter(|w| !theirs.contains(*w)).cloned());
+                    }
+                    Op::Remove(w) => {
+                        self.server.remove(w);
+                        rest = theirs.contains(w).then_some(self.sent);
+                    }
+                }
+                // A word just asked about, or one nobody is sure of, is as the person wants it here:
+                // the next request makes the server agree.
+                let ours = |w: &E| asked.contains(w) || self.unsure.contains(w);
+                let add = theirs.iter().filter(|w| !mine.contains(*w) && !self.server.contains(*w) && !ours(w)).cloned().collect();
+                let remove = mine.iter().filter(|w| !theirs.contains(*w) && self.server.contains(*w) && !ours(w)).cloned().collect();
+                (self.server, self.loaded, self.rest, self.fails) = (theirs, true, rest, 0);
+                self.unsure.clear();
                 Change { add, remove }
             }
             // The server says no to the words themselves (too long, the dictionary is full): not kept here either.
-            Err(e) if e.status == 400 => match op {
-                Op::Read => Change::default(),
-                Op::Add(w) => Change { add: vec![], remove: vec![w] },
-                Op::Import(l) => Change { add: vec![], remove: l },
-                Op::Remove(w) => Change { add: vec![w], remove: vec![] },
-            },
-            // Unknown: keep everything, wait for the next change or a fresh read.
-            Err(_) => {
-                self.rest = Some(generation);
+            Err(e) if e.status == 400 => {
+                self.unsure.retain(|w| !asked.contains(w));
+                self.alone.retain(|w| !asked.contains(w));
+                match op {
+                    Op::Read => Change::default(),
+                    Op::Add(w) => Change { add: vec![], remove: vec![w] },
+                    Op::Import(l) => Change { add: vec![], remove: l },
+                    Op::Remove(w) => Change { add: vec![w], remove: vec![] },
+                }
+            }
+            // Unknown: keep everything; a change made meanwhile goes now, the rest when it is due.
+            Err(e) => {
+                self.rest = Some(self.sent);
+                if e.signed_out() {
+                    self.fails = 0;
+                } else {
+                    self.fails += 1;
+                    self.unsure.extend(asked);
+                }
                 Change::default()
             }
         }
     }
+}
+
+/// What the person is told when `op` failed: which word, and why.
+pub fn said(op: &Op, e: &WordsError) -> String {
+    match op {
+        Op::Add(w) if e.status == 400 => format!("\u{201c}{w}\u{201d} was not added to your dictionary. {}", e.message),
+        _ => e.said(),
+    }
+}
+
+/// The words a browser without the account's list keeps in its own storage: `there` = what the
+/// storage holds now (another tab may have written it), changed as this page changed `before` into `now`.
+pub fn keep_here(there: &[String], before: &[String], now: &[String]) -> Vec<String> {
+    let gone = |w: &String| before.contains(w) && !now.contains(w);
+    let all: BTreeSet<String> = there.iter().filter(|w| !gone(w)).chain(now).cloned().collect();
+    all.into_iter().collect()
 }
 
 #[cfg(test)]

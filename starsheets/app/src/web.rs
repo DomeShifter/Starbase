@@ -268,6 +268,7 @@ impl eframe::App for WebShell {
         // Spelling follows the account once it answers (card 142 slice 6b).
         crate::spelling::follow_account(starbase_design::settings_view::spell_read());
         crate::spelling::tell(ctx);
+        crate::spelling::try_again(ctx);
         // The colour scheme follows the account (card 142 slice 3a), never before the one-time
         // question about this computer's own choices is settled (slice 4).
         if !starbase_design::settings_ask::hold()
@@ -305,7 +306,7 @@ impl eframe::App for WebShell {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.
             self.home.logic(ctx);
             crate::account::set_typing(false);
-            crate::unload_guard::set(self.home.unsaved_work());
+            crate::spelling::guard_unload(self.home.unsaved_work());
             self.share.logic(&self.app, ctx, &self.files);
             let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             for (name, bytes) in dropped {
@@ -357,7 +358,7 @@ impl eframe::App for WebShell {
                 doc.is_dirty()
             }
         });
-        crate::unload_guard::set(crate::unload_guard::should_guard(
+        crate::spelling::guard_unload(crate::unload_guard::should_guard(
             self.app.editor.is_some() || self.notes.typed(),
             dirty || crate::arrived::unread_changes(),
         ));

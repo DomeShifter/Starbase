@@ -152,6 +152,29 @@ mod net {
         }
     }
 
+    thread_local! {
+        static BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether the connection came back since this was last asked. The first call starts listening;
+    /// `wake` is called when it comes back.
+    pub fn came_back(wake: impl Fn() + 'static) -> bool {
+        thread_local! {
+            static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !LISTENING.replace(true)
+            && let Some(w) = web_sys::window()
+        {
+            let f = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+                BACK.set(true);
+                wake();
+            });
+            let _ = w.add_event_listener_with_callback("online", f.as_ref().unchecked_ref());
+            f.forget();
+        }
+        BACK.take()
+    }
+
     /// Fetches a language's Hunspell files as text: (`.aff`, `.dic`). For an engine that has its
     /// own parser (Slides).
     pub async fn fetch_dictionary_files(lang: Language) -> Result<(String, String), String> {
@@ -176,7 +199,7 @@ mod net {
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{add, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, import, list, remove, send};
+pub use net::{add, came_back, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, import, list, remove, send};
 
 #[cfg(test)]
 mod tests {

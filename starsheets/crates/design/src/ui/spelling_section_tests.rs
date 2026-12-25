@@ -123,3 +123,13 @@ fn s574_the_list_keeps_its_height_in_the_settings_window() {
     assert!(h.query_by_label("Remove word0").is_some(), "the list is there");
     assert!(h.query_by_label("Remove word4").is_some(), "the list is squeezed");
 }
+
+/// Card 632: signed in, but the account's list can't be read: never "you are not signed in".
+#[test]
+fn s632_words_kept_here_meanwhile_say_why() {
+    let mut h = harness(&["kanban"], WordsKept::BrowserMeanwhile);
+    h.run();
+    assert!(h.query_by_label("My words (kept in this browser until your account's list can be read)").is_some());
+    assert!(h.query_by_label_contains("not signed in").is_none());
+    assert!(h.query_by_label("Remove kanban").is_some());
+}

@@ -103,7 +103,7 @@ impl Notes {
             let response = match fetch(method, &url, bytes, version).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 Ok((409, _, _)) => {
-                    Err("A newer version of this notebook was saved elsewhere. Your notes are still here. Reload the page to see the newer version."
+                    Err("A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version."
                         .into())
                 }
                 Ok((status, _, bytes)) => {
