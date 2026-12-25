@@ -1335,6 +1335,7 @@ mod store_lock_tests;
 #[cfg(test)]
 mod tests;
 
+pub mod boardcolumns;
 pub mod boardfields;
 pub mod clash;
 pub mod queue;

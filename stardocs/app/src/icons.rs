@@ -152,6 +152,7 @@ static MENU_ICONS: &[(&str, &str)] = &[
     ("Columns", "view_column"),
     ("Bullets and numbering", "format_list_numbered"),
     ("Borders and shading", "border_all"),
+    ("Page border", "border_all"),
     ("Clear formatting", "format_clear"),
     ("Bold", "format_bold"),
     ("Italic", "format_italic"),
@@ -180,7 +181,7 @@ static MENU_ICONS: &[(&str, &str)] = &[
     // Help
     ("Search the menus", "search"),
     ("Keyboard shortcuts", "keyboard"),
-    ("About Starbase Docs", "info"),
+    (starbase_design::about::TITLE, "info"),
 ];
 
 /// The page's right-click menus (WordCraft's, StarDocs 0021): WordCraft's Word-style Title Case

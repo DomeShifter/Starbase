@@ -31,12 +31,15 @@ impl Home {
             c("sort.folders", if mixed { "Sort › Keep folders at the top" } else { "Sort › Mix folders in with files" }, ""),
             c("help.search", "Help › Search every command", "Alt+/"),
             c("help.shortcuts", "Help › Keyboard shortcuts", "Ctrl+/"),
+            c("help.about", "Help › About Starbase", ""),
         ]
     }
 
     /// Takes Alt+/ and Ctrl+/, draws the box and runs what was picked.
     pub(super) fn commands_ui(&mut self, ctx: &egui::Context) {
-        self.finder.palette.keys(ctx, true);
+        if !starbase_design::about::is_open(ctx) {
+            self.finder.palette.keys(ctx, true);
+        }
         if !self.finder.palette.is_open() {
             return;
         }
@@ -113,6 +116,7 @@ impl Home {
             }
             "help.search" => self.finder.palette.open(Mode::Search),
             "help.shortcuts" => self.finder.palette.open(Mode::Shortcuts),
+            "help.about" => starbase_design::about::open(ctx),
             _ => {}
         }
         ctx.request_repaint();

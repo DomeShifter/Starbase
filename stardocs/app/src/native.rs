@@ -501,6 +501,7 @@ impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shell.ui(&mut self.app, ui, Some(&self.link));
         self.app.ui(ui);
+        crate::shell::own_about(&mut self.app, ui.ctx());
         let app = &mut self.app;
         if let Some(server) = self.connect.ui(ui.ctx(), &mut |msg| app.status(msg)) {
             self.link.set_server(server.as_ref().map(|s| s.url.clone()));

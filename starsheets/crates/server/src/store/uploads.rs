@@ -234,6 +234,32 @@ impl Store {
         let _ = fs::remove_file(self.upload_path(&u.id));
     }
 
+    /// Whether an unfinished upload is `who`'s (kept_by_name.rs). A record that can't be read is an
+    /// error, never "nobody's".
+    pub(crate) fn uploads_left(&self, who: &str) -> io::Result<Option<String>> {
+        let unread = |e: String| io::Error::other(format!("an unfinished upload in .starsheets/uploads can't be read ({e})"));
+        let rd = match fs::read_dir(self.uploads_dir()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            rd => rd.map_err(|e| unread(e.to_string()))?,
+        };
+        for e in rd {
+            let path = e.map_err(|e| unread(e.to_string()))?.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let bytes = match fs::read(&path) {
+                // It ended just now.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                r => r.map_err(|e| unread(e.to_string()))?,
+            };
+            let rec: Value = serde_json::from_slice(&bytes).map_err(|e| unread(e.to_string()))?;
+            if rec["who"] == *who {
+                return Ok(Some(format!("an unfinished upload of {who} in .starsheets/uploads (it is cleaned up after a day)")));
+            }
+        }
+        Ok(None)
+    }
+
     fn all_uploads(&self) -> Vec<(Upload, std::time::SystemTime)> {
         let Ok(rd) = fs::read_dir(self.uploads_dir()) else { return Vec::new() };
         let mut out = Vec::new();

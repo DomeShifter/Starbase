@@ -540,7 +540,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sub("Image", IMAGE),
-            Cmd("Borders and shading", "ui.dialog:borders", NO, ""),
+            Cmd("Borders and shading", "stardocs.borders", NO, ""),
+            Cmd("Page border", "stardocs.pageBorder", NO, ""),
             Cmd("Clear formatting", "format.clear", NO, "Ctrl+\\"),
         ],
     ),
@@ -597,7 +598,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Search the menus", "tools.search", NO, "Alt+/"),
             Cmd("Keyboard shortcuts", "stardocs.shortcuts", NO, "Ctrl+/"),
             Sep,
-            Cmd("About Starbase Docs", "ui.dialog:about", NO, ""),
+            Cmd(starbase_design::about::TITLE, "stardocs.about", NO, ""),
         ],
     ),
 ];
@@ -660,6 +661,7 @@ pub struct Shell {
     comments_were_on: bool,
     shortcuts: crate::shortcuts::Shortcuts,
     pub(crate) settings: crate::settings_window::SettingsWindow,
+    pub(crate) borders: crate::borders_window::BordersWindow,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
@@ -714,6 +716,9 @@ struct Flags {
     settings: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
+    /// Asks for Format › Borders and shading, or Page border.
+    borders: bool,
+    page_border: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
@@ -1002,6 +1007,8 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
         // It changes the text, so it is for those who may (card 621).
         "review.spelling" => app.session.view.viewing || app.session.view.commenting,
+        "stardocs.borders" => app.session.why_disabled("para.borders").is_some(),
+        "stardocs.pageBorder" => app.session.why_disabled("design.pageBorders").is_some(),
         // The browser's full screen is ours, not an engine command: the engine would grey it out.
         "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
@@ -1074,6 +1081,7 @@ fn is_own(id: &str) -> bool {
             | "stardocs.commentsExpand"
             | "stardocs.commentsSideBar"
             | "stardocs.shortcuts"
+            | "stardocs.about"
             | "stardocs.editing"
             | "stardocs.suggesting"
             | "stardocs.viewing"
@@ -1085,12 +1093,23 @@ fn is_own(id: &str) -> bool {
             | "stardocs.settings"
             | "stardocs.restartNumbering"
             | "stardocs.emoji"
+            | "stardocs.borders"
+            | "stardocs.pageBorder"
             | "stardocs.versionHistory"
             | "stardocs.nameVersion"
             | "stardocs.saveMyStyles"
             | "stardocs.useMyStyles"
             | "stardocs.resetStyles"
     )
+}
+
+/// WordCraft's own About (its File page links to it, and so do its key tips) is never shown: ours is.
+/// Called before and after WordCraft draws.
+pub(crate) fn own_about(app: &mut WordApp, ctx: &egui::Context) {
+    if matches!(app.dialog, Some(wordcraft_ui_egui::dialogs::Dialog::About { .. })) {
+        app.dialog = None;
+        starbase_design::about::take_over(ctx);
+    }
 }
 
 /// Menu commands: a few mean something else when the Starbase server keeps the document.
@@ -1106,8 +1125,11 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
+        ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
+        ("stardocs.borders", _) => flags.borders = true,
+        ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
@@ -1221,6 +1243,11 @@ fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'st
         walk(offered(app, items), menu, &mut out);
     }
     out
+}
+
+#[cfg(test)]
+pub(crate) fn menu_paths(app: &WordApp) -> Vec<String> {
+    menu_commands(app).into_iter().map(|c| c.0).collect()
 }
 
 /// The menu commands as (menu path, id, parameters), for tests.
@@ -1533,7 +1560,9 @@ impl Shell {
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
                 "settings": self.settings.is_open(),
+                "borders": self.borders.state(),
                 "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
+                "about": self.ctx.as_ref().is_some_and(starbase_design::about::is_open),
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
                 "emoji": self.emoji.open,
@@ -1657,6 +1686,8 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
+        crate::borders::install(&mut app.session);
+        own_about(app, ui.ctx());
         // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
         // that would change a document nobody can see at that moment (card 540).
         if let Some(why) = app.copy_failed.take() {
@@ -1668,7 +1699,7 @@ impl Shell {
             self.share.ui(ui.ctx());
             return;
         }
-        if !self.settings.is_open() {
+        if !self.settings.is_open() && !self.borders.is_open() && !starbase_design::about::is_open(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
@@ -1744,8 +1775,17 @@ impl Shell {
             self.settings.open(ui.ctx());
         }
         self.settings.ui(app, ui.ctx());
+        let (text, page) = (std::mem::take(&mut self.flags.borders), std::mem::take(&mut self.flags.page_border));
+        if text || page {
+            self.borders.open(app, page);
+        }
+        self.borders.instead_of_wordcrafts(app);
+        self.borders.ui(app, ui.ctx());
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
+        for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
+            target(ui.ctx(), &name, rect);
+        }
         self.flags.sync(before);
     }
 
@@ -2018,7 +2058,7 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
-        if self.settings.is_open() {
+        if self.settings.is_open() || self.borders.is_open() || starbase_design::about::is_open(ctx) {
             return;
         }
         // What the door opens is drawn over the document, so Print makes room for it.
@@ -2037,7 +2077,9 @@ impl Shell {
 
     /// Alt+/: every menu command in one searchable list (the shared box); a pick runs as the menu would.
     fn command_search(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
-        self.palette.keys(ctx, false);
+        if !starbase_design::about::is_open(ctx) {
+            self.palette.keys(ctx, false);
+        }
         if !self.palette.is_open() {
             return;
         }
@@ -2994,7 +3036,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
                     server_menu(ui, link, width, column);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                if *id == "ui.dialog:about" && link.is_some() {
+                if *id == "stardocs.about" && link.is_some() {
                     crate::updates::menu(app, ui, width, column);
                 }
             }
