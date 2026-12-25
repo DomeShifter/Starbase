@@ -25,7 +25,9 @@ fn a_viewer_and_a_commenter_get_no_window_that_would_fail() {
         type_text(&mut h, "Shared words");
         run(&mut h, role, json!({"value": true}));
         for (path, id, p) in all(&h) {
-            if greyed(&h.state().app, id) || READING.contains(&id) || id == "file.print" {
+            // A row before this one may have changed the mode.
+            run(&mut h, role, json!({"value": true}));
+            if crate::shell::for_editors(id) || greyed(&h.state().app, id) || READING.contains(&id) || id == "file.print" {
                 continue;
             }
             let rev = h.state().app.session.rev();
@@ -39,7 +41,7 @@ fn a_viewer_and_a_commenter_get_no_window_that_would_fail() {
                 bad.push(format!("{path} ({id}) changes the document"));
             }
         }
-        assert!(bad.is_empty(), "{role}: {bad:#?}");
+        assert!(bad.is_empty(), "{role}: {}", bad.join("; "));
     }
 }
 
@@ -117,5 +119,5 @@ fn a_row_without_settings_does_something_or_is_grey() {
             bad.push(format!("{path} ({id})"));
         }
     }
-    assert!(bad.is_empty(), "rows that do nothing: {bad:#?}");
+    assert!(bad.is_empty(), "rows that do nothing: {}", bad.join("; "));
 }

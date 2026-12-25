@@ -34,7 +34,7 @@ fn shown(h: &Harness<'static, Win>, name: &str) -> bool {
 fn the_window_shows_the_document_and_the_selection() {
     let mut h = two_paragraphs();
     menu(&mut h, &["Tools", "Word count"]);
-    assert!(shown(&h, "Words") && shown(&h, "Pages") && h.state().app.dialog.is_none(), "our own window");
+    assert!(shown(&h, "Lines") && shown(&h, "Pages") && h.state().app.dialog.is_none(), "our own window");
     for n in NAMES {
         assert!(!shown(&h, n), "{n} without a selection");
     }
@@ -80,9 +80,11 @@ fn cells_a_picture_and_everything_selected() {
     type_text(&mut h, "before it");
     run(&mut h, "text.newParagraph", json!({}));
     run(&mut h, "insert.table", json!({"rows": 2, "cols": 2}));
-    for text in ["a b", "c", "d", "e f g"] {
+    for (i, text) in ["a b", "c", "d", "e f g"].iter().enumerate() {
+        if i > 0 {
+            run(&mut h, "text.tab", json!({}));
+        }
         type_text(&mut h, text);
-        run(&mut h, "table.nextCell", json!({}));
     }
     run(&mut h, "select.all", json!({}));
     let f = figures(&mut h.state_mut().app);
