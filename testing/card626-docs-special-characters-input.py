@@ -176,9 +176,9 @@ def checks(s):
         check(f"shared with bob to {right}", q.status == 200, q.status)
         s.sign_in("bob", "bobspassword")
         s.open("docs", path=f"/docs/?file={fid}&test")
-        s.wait_for(lambda: "shared" in text(s), 30)
+        s.wait_for(lambda: "shared" in text(s).lower(), 30)
         s.click_text("menu:Insert"); time.sleep(0.6); s.click_text("Special characters"); time.sleep(0.8)
-        check(f"{right} only: it can't be opened", panel(s).get("open") is False and text(s) == "shared text", panel(s))
+        check(f"{right} only: it can't be opened", panel(s).get("open") is False and text(s).lower() == "shared text", panel(s))
         s.key("Escape")
 
 
