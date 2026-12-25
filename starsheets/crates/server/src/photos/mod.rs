@@ -86,6 +86,12 @@ pub mod lookalike_keep;
 pub mod lookalike_route;
 #[cfg(test)]
 mod lookalike_tests;
+pub mod mapdraw;
+pub mod mapfile;
+pub mod mappiece;
+pub mod maproute;
+#[cfg(test)]
+mod maproute_tests;
 pub mod ml;
 pub mod model;
 pub mod people;

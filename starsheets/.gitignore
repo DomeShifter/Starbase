@@ -5,3 +5,4 @@
 .DS_Store
 /app/dictionary/
 *.cj
+/map/*.pmtiles

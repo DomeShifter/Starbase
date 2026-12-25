@@ -1,6 +1,6 @@
 //! Photos → Places as a world map: a built-in offline base map (Natural Earth, public domain,
-//! built by scripts/worldmap.py into assets/worldmap.bin), optional detailed tiles fetched through
-//! the server (`STARBASE_MAP_TILES`), and the pictures stacked where they were taken. Clicking a
+//! built by scripts/worldmap.py into assets/worldmap.bin), over it the detailed map of this server
+//! (finemap.rs) or the tiles an installer chose (`STARBASE_MAP_TILES`), and the pictures stacked where they were taken. Clicking a
 //! stack opens it in a panel along the bottom of the map: three rows of small pictures, newest
 //! first, scrolling up and down, with the library's date slider on the right when the stack has more
 //! than three rows; a picture there opens the viewer.
@@ -46,6 +46,8 @@ const MINI_OVERVIEW_ZOOM: f32 = 6.0;
 const MINI_TILE_ZOOM: f32 = 11.0;
 /// The Places map's zoom when opened from the small map.
 const PLACES_ZOOM: f32 = 13.0;
+/// The closest the map goes by itself to show all pictures.
+const FIT_ZOOM: f32 = 14.0;
 /// Past this zoom the built-in map shows its close-up band (1:50m).
 const CLOSE_UP: f32 = 2.6;
 /// Detailed tiles (when the server has them) take over from this zoom.
@@ -283,7 +285,7 @@ pub(in crate::home) struct PlacesMap {
     tiles: Option<(u32, String)>,
     /// The middle of the view (Mercator) and the zoom (world = 256 × 2^zoom points wide).
     centre: [f32; 2],
-    zoom: f32,
+    pub(super) zoom: f32,
     fitted: bool,
     /// The stack open in the bottom strip (picture indexes).
     open: Option<Vec<usize>>,
@@ -306,6 +308,10 @@ pub(in crate::home) struct PlacesMap {
     /// The strip's date rail (card 209: the same rules as the library's).
     rail: scrub::Rail,
     view: Option<Rect>,
+    /// This server's detailed map (card 45), when it has one.
+    pub(super) fine: super::finemap::FineMap,
+    /// The person moved the map: it isn't fitted again by itself.
+    moved: bool,
 }
 
 /// The open strip as drawn last frame: its picture area, the rows, and how far it is scrolled.
@@ -417,7 +423,22 @@ impl PlacesMap {
         let (lo, hi) = bounds(&self.pts);
         self.centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let span = (hi[0] - lo[0]).max(1e-5).max((hi[1] - lo[1]) * view.width() / view.height().max(1.0));
-        self.zoom = ((view.width() * 0.7 / span) / 256.0).log2().clamp(MIN_ZOOM, 14.0);
+        self.zoom = ((view.width() * 0.7 / span) / 256.0).log2().clamp(MIN_ZOOM, self.near(FIT_ZOOM, 3));
+    }
+
+    /// `zoom`, or less when the detailed map has nothing to show that close: its last level and
+    /// `more`. A village on the map of level 6 would stand on an empty plain.
+    fn near(&self, zoom: f32, more: u32) -> f32 {
+        self.fine.info.as_ref().map_or(zoom, |i| zoom.min((i.level + more) as f32))
+    }
+
+    pub(super) fn take_fine(&mut self, v: Option<Json>, now: f64) {
+        let had = self.fine.info.is_some();
+        self.fine.take_state(v, now);
+        // It came after the pictures: fitted again, unless somebody moved the map already.
+        if !had && self.fine.info.is_some() && !self.moved {
+            self.fitted = false;
+        }
     }
 
     fn world_px(&self) -> f32 {
@@ -431,6 +452,7 @@ impl PlacesMap {
 
     /// Zoom by `steps` keeping the world point under `at` still.
     fn zoom_at(&mut self, view: Rect, at: Pos2, steps: f32) {
+        self.moved = true;
         let w0 = self.world_px();
         let before = [self.centre[0] + (at.x - view.center().x) / w0, self.centre[1] + (at.y - view.center().y) / w0];
         self.zoom = (self.zoom + steps).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -446,12 +468,17 @@ impl PlacesMap {
         self.centre[1] = self.centre[1].clamp(half, 1.0 - half);
     }
 
+    #[cfg(test)]
+    pub fn drawn_rects(&self) -> Vec<Rect> {
+        self.drawn.iter().map(|d| d.0).collect()
+    }
+
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let r = |r: &Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         json!({
             "list": self.list, "loaded": self.loaded, "zoom": self.zoom, "centre": self.centre, "pictures": self.pics.len(),
-            "tiles": self.tiles.as_ref().map(|t| &t.1), "view": self.view.as_ref().map(r),
+            "tiles": self.tiles.as_ref().map(|t| &t.1), "fine": self.fine.test_state(), "view": self.view.as_ref().map(r),
             "stacks": self.drawn.iter().map(|(rc, ix, ok)| json!({"rect": r(rc), "count": ix.len(), "loaded": *ok, "badge": ix.len() > 1})).collect::<Vec<_>>(),
             "title": self.title.as_ref().map(r), "switch": self.switch.as_ref().map(r),
             "controls": self.ctl.iter().map(|(n, rc)| json!({"name": n, "rect": r(rc)})).collect::<Vec<_>>(),
@@ -480,36 +507,40 @@ impl PhotoMode {
             self.map.asked = true;
             super::albums::get(ctx, store, &self.library_inbox, "api/photos/places?all=1", Got::Map);
         }
+        self.map.fine.boot(ctx, store, &self.library_inbox);
     }
 
     /// The Info panel's small map around (`lat`, `lon`) with a pin: the built-in map, and the
     /// server's tiles once the Places map knows them. `view` is the whole map, `shown` the part of
     /// it on screen (see [`mini_map_shown`]): everything, the pin too, is clipped to `shown`, so a
     /// scrolled panel scrolls the pin away with the map. Returns whether it was clicked.
-    pub(in crate::home) fn mini_map(&mut self, ui: &Ui, store: &Backend, view: Rect, shown: Rect, lat: f64, lon: f64) -> bool {
+    pub(in crate::home) fn mini_map(&mut self, ui: &mut Ui, store: &Backend, view: Rect, shown: Rect, lat: f64, lon: f64) -> bool {
         let ctx = ui.ctx().clone();
         self.map_boot(&ctx, store);
         let saved = (self.map.centre, self.map.zoom);
         self.map.centre = mercator(lat, lon);
-        self.map.zoom = if self.map.tiles.is_some() { MINI_TILE_ZOOM } else { MINI_OVERVIEW_ZOOM };
+        self.map.zoom = if self.map.tiles.is_some() || self.map.fine.info.is_some() { self.map.near(MINI_TILE_ZOOM, 1) } else { MINI_OVERVIEW_ZOOM };
         let painter = ui.painter_at(shown);
         painter.rect_filled(view, 4, SEA);
-        self.draw_base(&painter, view);
-        self.draw_tiles(&ctx, store, &painter, view);
+        // The pin's place is kept free of names.
+        self.draw_map(&ctx, store, &painter, view, &[mercator(lat, lon)], 8.0);
         (self.map.centre, self.map.zoom) = saved;
         let pin = view.center();
         painter.circle_filled(pin, 7.0, crate::theme::rgb(starbase_design::current::photos::MAP_PIN));
         painter.circle_stroke(pin, 7.0, Stroke::new(2.0, Color32::WHITE));
         house::target(&ctx, "viewer:info:map", shown);
         house::target(&ctx, "viewer:info:map:pin", Rect::from_center_size(pin, vec2(14.0, 14.0)).intersect(shown));
-        ui.interact(shown, egui::Id::unique("info_mini_map"), Sense::click()).clicked()
+        let clicked = ui.interact(shown, egui::Id::unique("info_mini_map"), Sense::click()).clicked();
+        self.map.fine.credit_ui(ui, view.left_bottom(), shown);
+        clicked
     }
 
     /// The Places map (not its list), centred close in on (`lat`, `lon`).
     pub(in crate::home) fn places_at(&mut self, lat: f64, lon: f64) {
         self.map.list = false;
         self.map.centre = mercator(lat, lon);
-        self.map.zoom = PLACES_ZOOM;
+        self.map.zoom = self.map.near(PLACES_ZOOM, 2);
+        self.map.moved = true;
         self.map.fitted = true;
         self.map.open = None;
     }
@@ -550,9 +581,12 @@ impl PhotoMode {
         self.map_input(ui, view, strip, &resp);
         let painter = ui.painter_at(view);
         painter.rect_filled(view, house::PANEL_RADIUS, SEA);
-        self.draw_base(&painter, view);
-        self.draw_tiles(&ctx, store, &painter, view);
-        self.draw_stacks(ui, &ctx, store, view, strip_h, &resp);
+        let w = self.map.world_px();
+        let stacks = cluster(&self.map.pts, w, CLUSTER);
+        let middles: Vec<[f32; 2]> = stacks.iter().map(|(at, _)| [at[0] / w, at[1] / w]).collect();
+        self.draw_map(&ctx, store, &painter, view, &middles, THUMB / 2.0);
+        self.draw_stacks(ui, &ctx, store, view, strip_h, &resp, &stacks);
+        self.map.fine.credit_ui(ui, pos2(view.min.x + 6.0, view.max.y - strip_h - 6.0), view);
         if let Some((_, credit)) = &self.map.tiles
             && self.map.zoom >= TILES_FROM
         {
@@ -625,6 +659,7 @@ impl PhotoMode {
         if resp.dragged() && resp.interact_pointer_pos().is_some_and(|p| !strip.contains(p) || strip.height() == 0.0) {
             let w = m.world_px();
             let d = resp.drag_delta();
+            m.moved = true;
             m.centre = [m.centre[0] - d.x / w, m.centre[1] - d.y / w];
             m.clamp(view);
         }
@@ -665,7 +700,24 @@ impl PhotoMode {
         (left.floor() as i32..=right.floor() as i32).map(|k| k as f32).collect()
     }
 
-    fn draw_base(&self, painter: &egui::Painter, view: Rect) {
+    /// The map itself, the best there is: the detailed one of this server; under it, while its
+    /// pictures are on their way, the built-in one; or an installer's own tiles over that.
+    /// `stacks` and `half`: what will lie on top, where no name is written.
+    fn draw_map(&mut self, ctx: &egui::Context, store: &Backend, painter: &egui::Painter, view: Rect, stacks: &[[f32; 2]], half: f32) {
+        if self.map.fine.info.is_none() || self.map.tiles.is_some() {
+            self.draw_base(painter, view, true);
+            self.draw_tiles(ctx, store, painter, view);
+            return;
+        }
+        let look = super::finemap::Look { view, centre: self.map.centre, zoom: self.map.zoom, ppp: ctx.pixels_per_point() };
+        if !self.map.fine.prepare(ctx, store, &self.library_inbox, &look) {
+            self.draw_base(painter, view, false);
+        }
+        self.map.fine.draw(painter, &look);
+        self.map.fine.write(painter, &look, stacks, half);
+    }
+
+    fn draw_base(&self, painter: &egui::Painter, view: Rect, names: bool) {
         let m = &self.map;
         let wd = world();
         let band = u8::from(m.zoom >= CLOSE_UP);
@@ -709,7 +761,7 @@ impl PhotoMode {
             // Town names, more of them as you zoom in.
             // Far out only the biggest cities; the rest as you zoom in.
             let most = if m.zoom < 2.0 { 0 } else { ((m.zoom - 2.0) * 2.0 + 1.0) as u8 };
-            for l in wd.labels.iter().filter(|l| l.rank <= most) {
+            for l in wd.labels.iter().filter(|l| names && l.rank <= most) {
                 let at = m.to_screen(view, l.at, shift);
                 if view.contains(at) {
                     painter.circle_filled(at, 2.0, LABEL);
@@ -744,15 +796,14 @@ impl PhotoMode {
         }
     }
 
-    fn draw_stacks(&mut self, ui: &Ui, ctx: &egui::Context, store: &Backend, view: Rect, strip_h: f32, resp: &egui::Response) {
+    fn draw_stacks(&mut self, ui: &Ui, ctx: &egui::Context, store: &Backend, view: Rect, strip_h: f32, resp: &egui::Response, stacks: &[([f32; 2], Vec<usize>)]) {
         let w = self.map.world_px();
-        let stacks = cluster(&self.map.pts, w, CLUSTER);
         let painter = ui.painter_at(Rect::from_min_max(view.min, pos2(view.max.x, view.max.y - strip_h)));
         self.map.drawn.clear();
         let mut clicked = None;
         let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
         for shift in self.shifts(view) {
-            for (at, ix) in &stacks {
+            for (at, ix) in stacks {
                 let p = self.map.to_screen(view, [at[0] / w, at[1] / w], shift);
                 let r = Rect::from_center_size(p, Vec2::splat(THUMB));
                 if !r.intersects(view) {
@@ -915,10 +966,12 @@ impl PhotoMode {
         if let (Some(lat), Some(lon)) = (p.get("lat").and_then(Json::as_f64), p.get("lon").and_then(Json::as_f64)) {
             self.map.centre = mercator(lat, lon);
             self.map.fitted = true;
+            self.map.moved = true;
         }
         if let Some(z) = p.get("zoom").and_then(Json::as_f64) {
             self.map.zoom = (z as f32).clamp(MIN_ZOOM, MAX_ZOOM);
             self.map.fitted = true;
+            self.map.moved = true;
         }
         if let Some(s) = p.get("stack").and_then(Json::as_u64) {
             let ix = self.map.drawn.get(s as usize).ok_or("no such stack on screen")?.1.clone();

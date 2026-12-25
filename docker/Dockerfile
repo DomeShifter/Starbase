@@ -6,12 +6,16 @@
 #   site/                                  (artifact starsheets-web)
 #   site/docs/                             (artifact stardocs-web)
 #   site/slides/                           (artifact slides-web)
+#   map/                                   (starsheets/scripts/fetch-map.sh build/map)
 #   docker run -d -p 8080:8080 -v starbase:/data ghcr.io/domeshifter/starbase
 FROM mirror.gcr.io/library/debian:13.7-slim
 ARG TARGETARCH
 # The certificate list: single sign-on (starsheets/docs/oidc.md) checks the sign-in service's HTTPS against it.
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates libstdc++6 ffmpeg && rm -rf /var/lib/apt/lists/*
 RUN useradd -u 1000 -M -s /usr/sbin/nologin starbase && mkdir -p /data /backups && chown starbase /data /backups
+# The world map of Photos > Places (starsheets/scripts/fetch-map.sh puts it here and checks it), with its
+# licence. Before the program and the sites: this layer stays the same for as long as the map does.
+COPY map/ /usr/share/starbase/map/
 COPY --chmod=755 server-bin/${TARGETARCH}/starsheets-server /usr/local/bin/starsheets-server
 COPY site/ /site/
 ENV STORE=/data SITE=/site PORT=8080 LOCATION="the server"

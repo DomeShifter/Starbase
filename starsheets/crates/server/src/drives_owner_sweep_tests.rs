@@ -36,6 +36,8 @@ const NO_DATA: &[(&str, &str)] = &[
     ("/api/photos/events", "needs trips; a drive's pictures never join a library (card 303)"),
     ("/api/photos/locked", "a yes or no"),
     ("/api/photos/locked/ids", "ids of one's own locked pictures, after the password"),
+    ("/api/photos/map", "which world map the server has, the same for everybody"),
+    ("/api/photos/map/{x}/{x}/{x}/{x}", "pictures of the world, none in tests"),
     ("/api/photos/people/{person}/alike", "needs a second person who looks alike; faces of one's own library"),
     ("/api/photos/places", "needs places; a drive's pictures never join a library (card 303)"),
     ("/api/photos/tiles/{x}/{x}/{x}", "map pictures, none in tests"),

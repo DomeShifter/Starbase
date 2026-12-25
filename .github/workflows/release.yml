@@ -132,6 +132,8 @@ jobs:
           ../scripts/precompress.sh site
           cp ../docker/Dockerfile .
           du -sh site site/docs site/slides; ls -la server-bin/*
+      - name: The world map for Photos > Places (stops here when it can't be had or is another file)
+        run: starsheets/scripts/fetch-map.sh build/map
       - uses: docker/setup-qemu-action@v4
         with:
           image: mirror.gcr.io/tonistiigi/binfmt:latest
