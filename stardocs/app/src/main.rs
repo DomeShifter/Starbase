@@ -114,6 +114,8 @@ mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod copy_name_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod keys_out_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_rows_tests;
@@ -121,8 +123,6 @@ mod menu_rows_tests;
 mod page_units_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod word_count_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod copy_name_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drawn_characters_tests;

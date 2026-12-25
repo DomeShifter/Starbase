@@ -12,4 +12,5 @@
 - Docs: Format > Columns no longer takes the columns of a document away.
 - Docs: a shortcut pressed while Word count is open no longer changes the document behind it.
 
+Can now: see how many words the selected text has beside the whole document, and set one, two or three columns in Docs
 Area: Docs

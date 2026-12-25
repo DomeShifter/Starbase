@@ -75,8 +75,19 @@ fn rows_about_the_file_go_by_the_persons_rights() {
 fn a_row_without_settings_does_something_or_is_grey() {
     // Rows whose work is outside this window: another tab, the server, the clipboard, the browser.
     const OUTSIDE: &[&str] = &[
-        "file.open", "file.print", "file.exportPdf", "stardocs.bin", "stardocs.rename", "stardocs.download", "stardocs.makeCopy",
-        "edit.copy", "edit.paste", "edit.pasteText", "view.fullScreen", "insert.picture", "ui.changePicture",
+        "file.open",
+        "file.print",
+        "file.exportPdf",
+        "stardocs.bin",
+        "stardocs.rename",
+        "stardocs.download",
+        "stardocs.makeCopy",
+        "edit.copy",
+        "edit.paste",
+        "edit.pasteText",
+        "view.fullScreen",
+        "insert.picture",
+        "ui.changePicture",
     ];
     // Already so in a new document, or nothing there to act on.
     const NOTHING_YET: &[&str] = &["stardocs.editing", "para.alignLeft", "stardocs.resetStyles", "review.nextChange", "review.previousChange"];

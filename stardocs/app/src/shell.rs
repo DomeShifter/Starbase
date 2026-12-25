@@ -2131,7 +2131,9 @@ impl Shell {
         let commands: Vec<starbase_cmdsearch::Command> = all
             .iter()
             .enumerate()
-            .map(|(i, (label, id, _, keys))| starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!row_greyed(app, link, id)))
+            .map(|(i, (label, id, _, keys))| {
+                starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!row_greyed(app, link, id))
+            })
             .collect();
         let look = starbase_cmdsearch::Look {
             card: palette_card(),
