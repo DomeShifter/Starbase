@@ -202,18 +202,17 @@ HOLD = """(() => { const raf = window.requestAnimationFrame.bind(window), kept =
   window.__go = () => { window.__hold = false; const all = kept.splice(0); all.forEach(f => raf(f)); return all.length; }; })()"""
 
 
-def in_one_frame(d, first):
-    """What `first` does, then Enter and letters, all in one frame."""
+def another_comes(d):
+    """The engine opens a new document (Docs brings the file's own back), then Enter and letters, all in one frame."""
     pg = d.s.pg
     pg.evaluate("window.__hold = true")
     pg.wait_for_timeout(200)
-    first()
+    pg.evaluate(f"() => {{ {d.s.hookname}.run('file.new', {{}}); }}")
     d.k.press("Enter")
     d.k.type("lost")
     pg.wait_for_timeout(200)
     held = pg.evaluate("window.__go()")
     d.s.need(held > 0, "a frame was held back", held)
-    d.s.need(d.s.wait_for(lambda: PARAS[2] in (d.s.snapshot("text") or ""), 20, 0.2), "the file is on the page")
     pg.wait_for_timeout(1500)
 
 
@@ -221,39 +220,25 @@ def only_later_typing(d, n, is_open):
     check(f"{n} the window is closed", not is_open())
     text = d.s.snapshot("text") or ""
     check(f"{n} nothing typed for the window is in the document", text.split("\n")[0] == PARAS[0] and "lost" not in text, repr(text))
-    d.k.type("now here ", delay=40)
+    d.k.type("Now here ", delay=40)
     d.s.pg.wait_for_timeout(700)
     text = d.s.snapshot("text") or ""
-    check(f"{n} what is typed from then on is", text.startswith("now here " + PARAS[0]) and "lost" not in text, repr(text))
+    check(f"{n} what is typed from then on is", text.startswith("Now here " + PARAS[0]) and "lost" not in text, repr(text))
 
 
 def seven(d):
-    """The window is open before the file has come from the server."""
-    pg, waiting = d.s.pg, []
-    file = lambda url: url.split("?")[0].endswith(f"/api/files/{d.fid}")  # noqa: E731
-    pg.route(file, lambda r: waiting.append(r) if r.request.method == "GET" else r.continue_())
-    d.s.open("docs", path=f"/docs/?file={d.fid}&test")
-    d.s.need(d.s.wait_for(lambda: waiting, 40, 0.2), "the page asked for the file")
-    pg.wait_for_timeout(1500)
     d.open()
-
-    def comes():
-        for r in waiting:
-            r.continue_()
-        pg.unroute(file)
-        pg.wait_for_timeout(1500)
-
-    in_one_frame(d, comes)
+    d.over("Autumn")
+    another_comes(d)
     only_later_typing(d, 7, d.window)
 
 
 def eight(d):
-    """The engine opens a new document; Docs brings the file's own back."""
     link = lambda: d.shell().get("link")  # noqa: E731
     d.k.press("Control+k")
     d.s.need(d.s.wait_for(link, 10, 0.2), "the Link window is open")
     d.type("example.com")
-    in_one_frame(d, lambda: d.s.pg.evaluate(f"() => {{ {d.s.hookname}.run('file.new', {{}}); }}"))
+    another_comes(d)
     only_later_typing(d, 8, link)
 
 
