@@ -244,7 +244,7 @@ impl Files {
         }
         // There is nothing to share: the empty spreadsheet that stands there must not be made a file for it.
         if self.absent.is_some() && ctx.data_mut(|m| m.remove_temp::<()>(egui::Id::unique(crate::share::REQUEST))).is_some() {
-            app.message = Some(("Not open".into(), NOT_OPEN.into()));
+            crate::arrived::say(app, "Not open", NOT_OPEN.into(), None);
         }
         if let Some(req) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
             self.request(app, ctx, &req);
@@ -374,7 +374,7 @@ impl Files {
     fn request(&mut self, app: &mut SheetApp, ctx: &egui::Context, req: &str) {
         // Of the file that isn't there, not of the empty spreadsheet that stands for it.
         if self.absent.is_some() && matches!(req, "versions" | "copy" | "details" | "bin") {
-            app.message = Some(("Not open".into(), NOT_OPEN.into()));
+            crate::arrived::say(app, "Not open", NOT_OPEN.into(), None);
             return;
         }
         match req {

@@ -264,6 +264,25 @@ impl Rng {
     }
 }
 
+/// More than one: it is asked for more often.
+const STEPS: [&str; 16] = [
+    "open",
+    "open",
+    "open",
+    "type",
+    "type",
+    "enter",
+    "escape",
+    "lock",
+    "lock",
+    "lock",
+    "unlock",
+    "reconnect",
+    "reload",
+    "reload",
+    "rows moved",
+    "box read",
+];
 const CELLS: [&str; 3] = ["A1", "B2", "C3"];
 
 fn in_cell(app: &SheetApp, sheet: usize, at: CellRef) -> String {
@@ -282,7 +301,7 @@ fn is_locked(app: &SheetApp, sheet: usize, at: CellRef) -> bool {
 fn typed_words_are_never_lost_in_any_order() {
     // How often a draft waited for an open cell, opened, was locked out; a page stayed as it was.
     let mut met = [0; 4];
-    for seed in 1..=400u64 {
+    for seed in 1..=600u64 {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (tab, mut app, me) = (Tab::default(), book(), account("a1"));
         let (mut typed, mut n, mut did): (Vec<String>, usize, Vec<&str>) = (Vec::new(), 0, Vec::new());
@@ -292,7 +311,7 @@ fn typed_words_are_never_lost_in_any_order() {
             typed.last().cloned().unwrap()
         };
         for _ in 0..60 {
-            let step = ["open", "type", "type", "enter", "escape", "lock", "unlock", "reconnect", "reload", "rows moved", "box read"][r.below(11)];
+            let step = STEPS[r.below(STEPS.len())];
             did.push(step);
             let waits = tab.get(&key(&me, "f1"));
             match step {
