@@ -3,7 +3,7 @@
 use super::*;
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 const LONG: &str = "A title that is far too long for a window as narrow as this one is, and goes on";
 
@@ -271,6 +271,7 @@ fn enter_on_another_button_is_that_button() {
 #[test]
 fn the_button_knows_what_was_typed_in_the_same_frame() {
     let mut h = opened(|_| ());
+    assert!(h.ctx.memory(|m| m.has_focus(word_box())));
     at_once(&mut h, [text("bad"), key(Key::Enter, false)]);
     assert_eq!((ends(&h), h.state().word.as_str()), (&[][..], "bad"));
 }
@@ -381,9 +382,9 @@ fn a_note_has_its_own_colour() {
     let ctx = Context::default();
     let own = Color32::from_rgb(1, 2, 3);
     let mut found = false;
+    let mut form = PickForm::default();
     for _ in 0..3 {
-        let mut form = PickForm::default();
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let o = FormOptions {
                 id: "t:note",
                 width: 300.0,
@@ -396,6 +397,7 @@ fn a_note_has_its_own_colour() {
             };
             form.show(ui.ctx(), &Look::LIGHT, &o, &mut (), |_, ()| (), |()| FormButtons::default());
         });
+        out.textures_delta.clear();
         found |= format!("{:?}", out.shapes).contains(&format!("{own:?}"));
     }
     assert!(found);

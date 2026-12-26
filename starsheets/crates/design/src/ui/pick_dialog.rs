@@ -137,6 +137,8 @@ pub struct FormOut<R> {
 /// Frames in which the keyboard is offered to what had it before: egui drops a wish made while the window
 /// still lies over the widget.
 const GIVE_BACK_FRAMES: u8 = 3;
+/// egui draws a new window unseen to measure it, and takes the keyboard from its boxes then.
+const OPENING_FRAMES: u8 = 2;
 
 /// The common window with its buttons, kept by the caller. Call [`Self::show`] every frame while it is open,
 /// [`Self::close`] in the frame it closes and [`Self::settle`] every frame while it is shut. While it is open
@@ -146,7 +148,7 @@ const GIVE_BACK_FRAMES: u8 = 3;
 /// to the page when the window closes, else to the window in the next frame.
 #[derive(Default)]
 pub struct PickForm {
-    drawn: bool,
+    drawn: u8,
     /// Typed after a key or click that may end the window.
     later: Vec<Event>,
     /// What had the keyboard when the window opened, and in the window's last frame.
@@ -171,10 +173,10 @@ pub fn split_typing(events: &mut Vec<Event>, at: usize) -> Vec<Event> {
 }
 
 impl PickForm {
-    /// Nothing was drawn yet: the body asks for the keyboard where typing should go. What is typed in this
-    /// frame waits for it.
+    /// Nobody has seen the window yet: the body asks for the keyboard where typing should go, in each of these
+    /// frames. What is typed meanwhile waits for it.
     pub fn is_opening(&self) -> bool {
-        !self.drawn
+        self.drawn < OPENING_FRAMES
     }
 
     /// Hands over what was typed before the window could be drawn.
@@ -184,7 +186,7 @@ impl PickForm {
 
     /// The keys of this frame that are the window's: where the first Enter or Escape and the first click stand.
     fn take_keys(&mut self, ctx: &Context, enter: bool) -> (Option<usize>, Option<usize>) {
-        let opening = !self.drawn;
+        let opening = self.is_opening();
         // A held Enter types lines, and does nothing else.
         let in_text = ctx.text_edit_focused();
         let waited = std::mem::take(&mut self.later);
@@ -215,12 +217,14 @@ impl PickForm {
         buttons: impl FnOnce(&S) -> FormButtons<'b>,
     ) -> FormOut<R> {
         let id = window_id(o.id);
-        if !self.drawn {
+        let opening = self.is_opening();
+        if self.drawn == 0 {
             // Opened again before the keyboard was back: then it goes where it was going.
             self.before = self.give_back.take().map(|(id, _)| id).or_else(|| ctx.memory(|m| m.focused()));
+            ctx.memory_mut(|m| self.before.iter().for_each(|id| m.surrender_focus(*id)));
         }
         // Another window above this one has the keys.
-        let on_top = !self.drawn || ctx.memory(|m| m.top_modal_layer()).is_none_or(|l| l.id == id);
+        let on_top = opening || ctx.memory(|m| m.top_modal_layer()).is_none_or(|l| l.id == id);
         // Before the body: a list that this frame's key closes is still open here.
         let list_open = egui::Popup::is_any_open(ctx);
         let (key, click) = if on_top { self.take_keys(ctx, o.enter) } else { (None, None) };
@@ -249,7 +253,7 @@ impl PickForm {
             // still has it answers Enter itself.
             (pressed && main_on && focused.is_none()).then_some(FormEnd::Main)
         };
-        let outside = o.outside_closes && !list_open && shown.backdrop_response.clicked();
+        let outside = o.outside_closes && !opening && !list_open && shown.backdrop_response.clicked();
         let by_click = places.iter().find(|(_, r)| r.clicked()).map(|(end, _)| *end).or(outside.then_some(FormEnd::Outside));
         // The first of the two, when both came in one frame.
         let end = match (by_key, by_click) {
@@ -268,8 +272,8 @@ impl PickForm {
             ctx.memory_mut(|m| m.request_focus(last));
         }
         self.focus = ctx.memory(|m| m.focused()).or(self.focus);
-        self.drawn = true;
-        if !self.later.is_empty() {
+        self.drawn = self.drawn.saturating_add(1);
+        if opening || !self.later.is_empty() {
             ctx.request_repaint();
         }
         let places = places.drain(..).map(|(end, r)| (end, r.rect)).collect();
@@ -290,7 +294,7 @@ impl PickForm {
                 }
             }),
         }
-        (self.drawn, self.focus) = (false, None);
+        (self.drawn, self.focus) = (0, None);
         self.settle(ctx);
         ctx.request_repaint();
     }
