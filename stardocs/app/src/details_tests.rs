@@ -557,7 +557,7 @@ fn everything_is_in_view_in_a_small_window() {
     for dark in [false, true] {
         for zoom in [1.0, 1.5] {
             let mut h = with(CoreProps { title: long.clone(), subject: long.clone(), last_modified_by: long.clone(), ..core() });
-            h.state_mut().app.ui.theme = if dark { wordcraft_ui_egui::Appearance::Dark } else { wordcraft_ui_egui::Appearance::Light };
+            crate::theme::set_browser_dark(&mut h.state_mut().app, dark);
             h.set_size(egui::vec2(1200.0, 700.0));
             h.ctx.set_zoom_factor(zoom);
             steps(&mut h, 6);
@@ -600,10 +600,8 @@ mod on_disk {
             steps(h, 2);
         }
         let all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
-        h.input_mut().modifiers = Modifiers::COMMAND;
         h.input_mut().events.push(all);
         steps(h, 1);
-        h.input_mut().modifiers = Modifiers::NONE;
         h.input_mut().events.push(if text.is_empty() { super::key(Key::Delete, false) } else { Event::Paste(text.into()) });
         steps(h, 2);
         h.input_mut().events.push(super::key(Key::Enter, false));
