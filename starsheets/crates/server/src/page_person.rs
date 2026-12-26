@@ -5,7 +5,7 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Response, header};
 use serde_json::json;
-use starbase_design::page_person::{HEADER, PERSON, STATUS, refused};
+use starbase_design::page_person::{ACCOUNT, HEADER, PAGE_ACCOUNT, PERSON, STATUS, refused};
 
 use crate::{App, auth, routes, send_json};
 
@@ -35,15 +35,26 @@ pub(crate) fn refusal(app: &App, headers: &HeaderMap, me: Option<&auth::User>, m
     }
     // What carries a file, a note or a picture's edits is typed or made on the page; the rest is not.
     let saves = matches!(routes::body(m, p), routes::Body::File | routes::Body::PhotosEdit);
-    let why = headers.get_all(HEADER).iter().find_map(|page| why_not(app, page.as_bytes(), me, saves))?;
+    let by_name = headers.get_all(HEADER).iter().find_map(|page| why_not(app, page.as_bytes(), me, saves));
+    // Accounts are compared by id too, when the page knows its own.
+    let by_account = || {
+        let mut said = headers.get_all(PAGE_ACCOUNT).iter().peekable();
+        said.peek()?;
+        let mine = auth::account_id(&app.store, &me.username);
+        said.any(|id| id.as_bytes() != mine.as_bytes()).then(|| refused(&me.name, None, saves))
+    };
+    let why = by_name.or_else(by_account)?;
     Some(send_json(&json!({ "error": why, "other_person": true }), STATUS))
 }
 
-/// Tells the page who was answered. Only on a reply the browser never keeps: a kept one could
-/// name the person who used the browser before.
-pub(crate) fn name(resp: &mut Response<Body>, me: Option<&str>) {
+/// Tells the page who was answered: `me` = their username and their own account's id. Only on a reply
+/// the browser never keeps: a kept one could name the person who used the browser before.
+pub(crate) fn name(resp: &mut Response<Body>, me: Option<(&str, &str)>) {
     let never_kept = resp.headers().get(header::CACHE_CONTROL).is_some_and(|v| v == "no-store");
-    if let Some(v) = me.filter(|_| never_kept).and_then(|u| HeaderValue::from_str(u).ok()) {
-        resp.headers_mut().insert(PERSON, v);
+    let Some((username, id)) = me.filter(|_| never_kept) else { return };
+    let Ok(v) = HeaderValue::from_str(username) else { return };
+    resp.headers_mut().insert(PERSON, v);
+    if let Some(v) = HeaderValue::from_str(id).ok().filter(|v| !v.is_empty()) {
+        resp.headers_mut().insert(ACCOUNT, v);
     }
 }
