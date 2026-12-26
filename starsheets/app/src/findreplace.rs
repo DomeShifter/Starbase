@@ -78,7 +78,7 @@ enum Why {
     TurnsFormula,
     Logical,
     Error,
-    /// Last: its sentence says what to do.
+    /// Last: it can say what to do instead.
     Mark,
 }
 
@@ -104,10 +104,16 @@ impl Why {
             Why::TurnsFormula => ("text that would become a formula", "texts that would become formulas"),
             Why::Logical => ("a TRUE or FALSE", "TRUE or FALSE"),
             Why::Error => ("an error", "errors"),
-            Why::Mark => (
-                "a number with a currency sign, % or thousands mark: change it by typing",
-                "numbers with a currency sign, % or thousands mark: change those by typing",
-            ),
+            Why::Mark => ("a number with a currency sign, % or thousands mark", "numbers with a currency sign, % or thousands mark"),
+        }
+    }
+
+    /// What the person can do instead, for `n` cells.
+    fn instead(self, n: usize) -> &'static str {
+        match self {
+            Why::Mark if n == 1 => ": change it by typing",
+            Why::Mark => ": change those by typing",
+            _ => "",
         }
     }
 
@@ -147,8 +153,9 @@ struct Done {
 }
 
 impl Done {
-    /// The sentence, with the first `named` reasons by name and the others as a number.
-    fn says(&self, named: usize) -> String {
+    /// The sentence, with the first `named` reasons by name and the others as a number; with what
+    /// to do `instead`, or without.
+    fn says(&self, named: usize, instead: bool) -> String {
         let mut out = match self.changed {
             0 => "Nothing changed.".to_string(),
             1 => "1 cell changed.".to_string(),
@@ -158,7 +165,7 @@ impl Done {
         if total == 0 {
             return out;
         }
-        // The one that says what to do is always named, at the end.
+        // The one that can say what to do is always named, at the end.
         let (last, mut rest): (Vec<_>, Vec<_>) = self.left.iter().map(|(w, n)| (*w, *n)).partition(|(w, _)| *w == Why::Mark);
         rest.sort_by_key(|(w, n)| (std::cmp::Reverse(*n), *w));
         let others: usize = rest.iter().skip(named).map(|(_, n)| n).sum();
@@ -166,16 +173,24 @@ impl Done {
         if others > 0 {
             parts.push(format!("{others} for {}", if parts.is_empty() && last.is_empty() { "several reasons" } else { "other reasons" }));
         }
-        parts.extend(last.iter().map(|(w, n)| w.counted(*n)));
+        parts.extend(last.iter().map(|(w, n)| w.counted(*n) + if instead { w.instead(*n) } else { "" }));
         out += &format!(" {total} left alone: {}.", parts.join(", "));
         out
     }
 
-    /// The longest sentence that takes no more than two lines here.
-    fn fitting(&self, ui: &egui::Ui) -> String {
+    /// Shows the sentence that names most in no more than two lines; the whole of it on hover.
+    fn show(&self, ui: &mut egui::Ui) {
         let font = egui::FontId::proportional(house::BODY);
-        let rows = |text: &str| ui.painter().layout(text.to_string(), font.clone(), egui::Color32::PLACEHOLDER, ui.available_width()).rows.len();
-        (0..=self.left.len()).rev().map(|n| self.says(n)).find(|t| rows(t) <= 2).unwrap_or_else(|| self.says(0))
+        let width = ui.available_width();
+        let fits = |text: &String| ui.painter().layout(text.clone(), font.clone(), egui::Color32::PLACEHOLDER, width).rows.len() <= 2;
+        let whole = self.says(self.left.len(), true);
+        let shorter = (0..=self.left.len()).rev().flat_map(|n| [(n, true), (n, false)]).map(|(n, instead)| self.says(n, instead));
+        let text = shorter.into_iter().find(fits).unwrap_or_else(|| self.says(0, false));
+        let folded = text != whole;
+        let r = ui.label(RichText::new(text).size(house::BODY));
+        if folded {
+            r.on_hover_text(whole);
+        }
     }
 
     /// Whether every cell it wrote still holds that. Not when the server refused the change (it is
@@ -461,7 +476,7 @@ impl FindReplace {
             ui.checkbox(&mut self.regex, "Search using regular expressions");
             ui.checkbox(&mut self.formulas, "Also search within formulas");
             if let Some(done) = &self.done {
-                ui.label(RichText::new(done.fitting(ui)).size(house::BODY));
+                done.show(ui);
             } else if !self.status.is_empty() {
                 ui.label(RichText::new(&self.status).size(house::BODY));
             }
@@ -619,7 +634,7 @@ impl FindReplace {
         if let Some(why) = left {
             // "No results" would deny the one just named.
             let next = if self.status.starts_with("Result") { format!(" {}.", self.status) } else { String::new() };
-            self.status = format!("Left alone: {}.{next}", why.words().0);
+            self.status = format!("Left alone: {}{}.{next}", why.words().0, why.instead(1));
         }
     }
 

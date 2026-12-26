@@ -190,28 +190,42 @@ def run(browser, base):
         done()
         check("keep -> lose, Replace all in Shet9!C1", [(first, "C1", ("text", "keep"))], "C1", {"C1": "keep"})
 
-        # Pictures of the longest realistic sentence.
-        def many():
-            s.hook("range.setValues", range="E1", values=[["item 5"]] * 120)
-            for c, v, code in (("F1", 5, "£0"), ("F2", 15, "£0"), ("F3", 5.123, "0"), ("F4", 5.25, "0"), ("F5", 45, "d mmm yyyy")):
-                s.hook("range.setValues", range=c, values=[[v]])
-                s.hook("home.numberFormat", range=c, code=code)
-            s.hook("cell.set", cell="F7", input="=5*1")
-            s.hook("cell.set", cell="F6", input="item 5")
-            s.hook("cell.set", cell="A1", input="5", sheet=other)
-
-        for dark in (False, True):
-            if dark:
-                s.ensure_theme(True)
-                s.open("sheets", path=f"/?file={fid}&test")
-                s.need(s.wait_for(lambda: s.snapshot("live") and s.snapshot("peers"), secs=30), "the file is open again, with bob")
-            many()
-            replace("5", "6", "find:all")
-            s.shot(f"{browser}-c645-window-{'dark' if dark else 'light'}")
-            done()
-            ok(f"many cells, {'dark' if dark else 'light'}", on_screen(s, "E1:F120").get("E120") == "item 6", on_screen(s, "E120:F120"))
         print(f"SBK browser: {browser}", flush=True)
+    for theme in ("light", "dark"):
+        pictures(browser, base, fid, other, theme, ok)
     return wrong
+
+
+def pictures(browser, base, fid, other, theme, ok):
+    """The window with the longest realistic sentence: many reasons, more than 100 cells, bob in the file."""
+    with Session(browser, base=base, outdir=os.environ.get("SBK_SHOTS", "shots"), theme=theme) as s:
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
+        s.sign_in("ada")
+        ctxb = s.b.new_context(viewport={"width": 1280, "height": 800})
+        s.need(ctxb.request.post(s.base + "/api/login", data={"username": "bob", "password": "bobspassword"}).ok, "bob signs in")
+        ctxb.new_page().goto(f"{s.base}/?file={fid}&test")
+        s.open("sheets", path=f"/?file={fid}&test")
+        s.need(s.wait_for(lambda: s.snapshot("live") and s.snapshot("peers"), secs=40), "the file is open, with bob")
+        s.pg.bring_to_front()
+        s.hook("range.setValues", range="E1", values=[["item 5"]] * 120)
+        for c, v, code in (("F1", 5, "£0"), ("F2", 15, "£0"), ("F3", 5.123, "0"), ("F4", 5.25, "0"), ("F5", 46157, "d mmm yyyy")):
+            s.hook("range.setValues", range=c, values=[[v]])
+            s.hook("home.numberFormat", range=c, code=code)
+        s.hook("cell.set", cell="F7", input="=5*1")
+        s.hook("cell.set", cell="F6", input="item 5")
+        s.hook("cell.set", cell="A1", input="5", sheet=other)
+        s.key("ctrl+h", settle=1.0)
+        s.pg.keyboard.type("5", delay=60)
+        s.click_text("find:with")
+        s.pg.keyboard.type("6", delay=60)
+        s.click_text("find:all")
+        time.sleep(1.5)
+        s.shot(f"{browser}-c645-window-{theme}")
+        s.click_text("find:done")
+        s.hook("selection.set", range="E120")
+        s.wait_for(lambda: s.snapshot("active") == "E120", secs=5)
+        got = (s.snapshot("cell") or {}).get("input")
+        ok(f"121 cells, {theme} window", got == "item 6", got)
 
 
 if __name__ == "__main__":

@@ -420,7 +420,7 @@ fn the_window_says_that_others_are_here() {
     says(&h, "others, after", "Others are in this file too.");
 }
 
-/// Many reasons at once: two lines at most, and the one that says what to do is there.
+/// Many reasons at once: two lines at most, the largest one is named, and the pointer shows them all.
 #[test]
 fn the_longest_sentence_takes_two_lines() {
     use super::{Done, Why};
@@ -446,6 +446,11 @@ fn the_longest_sentence_takes_two_lines() {
     h.run_steps(2);
     let height = h.get_by_label_contains("12345 cells changed.").rect().height();
     assert!(height < 2.5 * crate::house::BODY * 1.4, "{height} points high is more than two lines");
+    assert!(h.query_by_label_contains("1212 errors").is_some(), "the largest of the others is named");
     assert!(h.query_by_label_contains("for other reasons").is_some());
+    silent(&h, "1200 on hidden sheets");
+    h.get_by_label_contains("12345 cells changed.").hover();
+    h.run_steps(90);
+    assert!(h.query_by_label_contains("1200 on hidden sheets").is_some(), "the pointer shows every reason");
     assert!(h.query_by_label_contains("thousands mark: change those by typing.").is_some());
 }
