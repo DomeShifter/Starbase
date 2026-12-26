@@ -215,6 +215,9 @@ def viewer(o):
             s.open("slides", path=f"/slides/?file={fid}&test")
             time.sleep(3)
             s.need(s.snapshot("shell.viewOnly"), "bob may only look")
+            if compact(s):  # the account keeps it: a run that was cut off leaves the menus hidden
+                s.key(BARS)
+                s.need(s.wait_for(lambda: not compact(s), 5), "the menus are shown")
         name = "viewer"
         rows(s, name)
         s.key(HISTORY)
@@ -227,6 +230,8 @@ def viewer(o):
         s.key(BARS)
         check(f"{name}: Ctrl+Shift+F hides the menus", s.wait_for(lambda: compact(s), 5))
         s.key(BARS)
+        check(f"{name}: and shows them", s.wait_for(lambda: not compact(s), 5))
+        time.sleep(3)  # until the account has it
 
 
 def small(s, name):

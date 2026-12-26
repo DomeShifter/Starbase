@@ -1710,9 +1710,10 @@ fn menu_width(ui: &Ui, items: &[Item]) -> f32 {
         .iter()
         .map(|i| match i {
             Cmd(label, _, _, keys) | Check(label, _, _, keys, _) => {
-                measure(label, BODY) + if keys.is_empty() { 0.0 } else { 32.0 + measure(keys, starbase_design::ui::MENU_KEYS_SIZE) }
+                measure(label, BODY) + if keys.is_empty() { 2.0 * ICON_GAP } else { 32.0 + measure(keys, starbase_design::ui::MENU_KEYS_SIZE) }
             }
-            Sub(label, _) => measure(label, BODY) + ICON + ICON_GAP + 8.0,
+            // The shared row keeps a gap on both sides of its (empty) keys and before the arrow.
+            Sub(label, _) => measure(label, BODY) + ICON + 4.0 * ICON_GAP,
             Sep | Themes | Desktop => 120.0,
         })
         .fold(0.0_f32, f32::max);

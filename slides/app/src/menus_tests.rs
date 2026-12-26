@@ -327,6 +327,20 @@ fn painted(h: &Deck) -> Vec<(Rect, Vec<(String, FontFamily)>)> {
     out
 }
 
+/// How long the menu's lines are, by where the menu starts.
+fn lines(h: &Deck, left: f32) -> Vec<f32> {
+    fn add(shape: &egui::Shape, left: f32, out: &mut Vec<f32>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, left, out)),
+            egui::Shape::LineSegment { points: [a, b], .. } if a.y == b.y && (a.x - left).abs() < 0.5 && b.x - a.x > 100.0 => out.push(b.x - a.x),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| add(&s.shape, left, &mut out));
+    out
+}
+
 fn whole(runs: &[(String, FontFamily)]) -> String {
     runs.iter().map(|(t, _)| t.as_str()).collect()
 }
@@ -359,7 +373,7 @@ fn the_rows_of_every_menu_are_in_the_house_face_and_as_wide_as_the_menu() {
         let mut h = ready();
         open_menu(&mut h, &names);
         let drawn = painted(&h);
-        let mut widths = Vec::new();
+        let (mut widths, mut left) = (Vec::new(), 0.0);
         for i in items {
             let (name, keys) = match i {
                 Item::Cmd(name, _, _, keys) | Item::Check(name, _, _, keys, _) => (*name, *keys),
@@ -368,6 +382,7 @@ fn the_rows_of_every_menu_are_in_the_house_face_and_as_wide_as_the_menu() {
             };
             let at = row(&h, name).rect();
             widths.push(at.width());
+            left = at.left();
             for text in [name, keys].into_iter().filter(|t| !t.is_empty()) {
                 let (_, runs) = drawn
                     .iter()
@@ -380,6 +395,10 @@ fn the_rows_of_every_menu_are_in_the_house_face_and_as_wide_as_the_menu() {
             }
         }
         assert!(widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5), "{path}: a row is wider than its menu {widths:?}");
+        // The lines are as wide as the menu was measured: a wider row makes the menu grow past them.
+        let lines = lines(&h, left);
+        assert_eq!(lines.len(), items.iter().filter(|i| matches!(i, Item::Sep)).count(), "{path}");
+        assert!(lines.iter().all(|w| (w - widths[0]).abs() < 0.5), "{path}: lines {lines:?}, rows {}", widths[0]);
     }
 }
 
