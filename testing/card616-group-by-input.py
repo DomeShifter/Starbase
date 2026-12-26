@@ -78,6 +78,8 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         """A row of the Sort menu's Group by; False where the page has none (today's version)."""
         U.click_target(p, "Sort", settle=1.0)
         if row not in U.targets(p):
+            print("no row", row, sorted(k for k in U.targets(p) if "roup" in k or "old" in k), flush=True)
+            s.shot(f"c616-{B}-no-row")
             key("Escape")
             return False
         U.click_target(p, row, settle=1.0)
@@ -129,7 +131,11 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
     check(wait(lambda: viewer() == ids["alps.jpg"], 12), "the viewer is open", viewer())
     key("Right", pause=1.5)
     check(viewer() == ids["beach.jpg"], "the next picture is the next on the page", viewer())
-    key("Escape", pause=1.5)
+    key("Escape", pause=1.0)
+    if viewer():
+        key("Escape", pause=1.0)  # the first one closed the viewer's Info
+    assert wait(lambda: viewer() is None, 10), ("the viewer did not close", viewer())
+    time.sleep(1.0)
 
     # Dates: the browser's calendar, not the test's.
     check(choose("Group by date", "date"), "Group by, Date modified")
