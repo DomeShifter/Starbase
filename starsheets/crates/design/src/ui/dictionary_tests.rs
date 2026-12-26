@@ -128,7 +128,9 @@ fn at_once(h: &mut H, events: Vec<Event>) {
     for e in events {
         // A key goes up again before the next one comes down; one that is held goes on.
         let up = match e {
-            Event::Key { key, repeat: false, modifiers, .. } => Some(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }),
+            Event::Key { key, repeat: false, modifiers, .. } => {
+                Some(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers })
+            }
             _ => None,
         };
         h.input_mut().events.push(e);
