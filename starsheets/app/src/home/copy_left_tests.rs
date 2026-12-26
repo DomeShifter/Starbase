@@ -210,7 +210,7 @@ fn pasted_in_photos(big: bool) {
     d.frames(14);
     assert_eq!(s.sent(Method::Post, COPY).len(), 1, "control: the copy was asked for");
     assert!(d.home().photos.relist_until > 0.0, "big {big}: the folder is listed again");
-    d.expect_text(THREE);
+    assert_eq!(d.count_text(THREE), if big { 2 } else { 1 }, "in the message, and on the card of a big one");
 }
 
 #[test]
