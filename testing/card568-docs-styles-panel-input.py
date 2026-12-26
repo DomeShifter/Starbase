@@ -155,7 +155,7 @@ def one(br, theme, base, testn):
         r = s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": "view"}, "link": "none"}), headers={"content-type": "application/json"})
         s.need(r.ok, "shared with bob", r.status)
         if theme == "light":
-            long = upload("long", LONG); load(long, "Chapter 1999")
+            long = upload("long", LONG); load(long, "Chapter 0")
             click("toolbar:style"); click("Styles")
             s.need(s.wait_for(fresh, 60), "the long document is counted")
             p = panel()

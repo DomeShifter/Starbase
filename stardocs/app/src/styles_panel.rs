@@ -6,7 +6,7 @@
 
 use egui::{Align as Side, Color32, Layout, RichText, Ui, vec2};
 use serde_json::{Value, json};
-use starbase_design::current::{house, radius, space, text};
+use starbase_design::current::{house, radius, size, space, text};
 use starbase_design::ui::{self, Look};
 use wordcraft_doc::props::LineSpacing;
 use wordcraft_doc::resolve::ResolvedChar;
@@ -332,7 +332,17 @@ impl Draw<'_> {
     fn notice(&self, ui: &mut Ui, words: &str) {
         egui::Frame::new().fill(self.look.hover).corner_radius(radius::PANEL).inner_margin(space::M).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            self.words(ui, RichText::new(words).size(text::LIST_META).color(self.look.text));
+            ui.horizontal_top(|ui| {
+                let icon = match words {
+                    SUGGESTING => "rate_review",
+                    PROTECTED => "info",
+                    _ => "visibility",
+                };
+                if let Some(icon) = crate::icons::icon(icon) {
+                    ui.add(icon.tint(self.look.dim));
+                }
+                self.words(ui, RichText::new(words).size(text::LIST_META).color(self.look.text));
+            });
         });
     }
 
@@ -405,10 +415,12 @@ impl Draw<'_> {
         }
         ui.add_space(space::XS);
         ui.horizontal(|ui| {
-            let small = vec2(0.0, 0.0);
-            self.pressed(ui, ui::text_button(self.look, "Show").min_size(small), &format!("styles:show{n}"), None, Act::Show(n), act);
+            let small = |pill: ui::Pill| pill.min_size(egui::Vec2::ZERO).exact_height(size::ROW_HEIGHT);
+            // The words of a button without a line stand where the lines above start.
+            ui.add_space(-space::L);
+            self.pressed(ui, small(ui::text_button(self.look, "Show")), &format!("styles:show{n}"), None, Act::Show(n), act);
             if self.refused.is_none() && !row.waiting {
-                let pill = ui::secondary_button(self.look, "Make it match").min_size(small);
+                let pill = small(ui::secondary_button(self.look, "Make it match"));
                 self.pressed(ui, pill, &format!("styles:match{n}"), self.why, Act::Match(n), act);
             }
         });
