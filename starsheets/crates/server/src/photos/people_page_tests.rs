@@ -316,6 +316,10 @@ async fn confirmed_faces_are_no_longer_to_check() {
     // Undo.
     let r = post(&app, "/api/photos/people/p1/unconfirm", "ada", json!({"faces": ids})).await;
     assert_eq!((r.status, count(app.clone()).await), (200, start), "{}", r.json);
+    // Card 651: "Confirm all" is gone; an old open page that still asks is told so, and nothing is confirmed.
+    let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"all": true})).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (400, Some("Reload this page to confirm faces.")), "{}", r.json);
+    assert_eq!(count(app.clone()).await, start);
     // Not a face of this person, nobody's, or someone else's account: refused.
     assert_eq!(post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [999_999]})).await.status, 404);
     assert_ne!(post(&app, "/api/photos/people/p1/confirm", "bob", json!({"faces": [ids[0]]})).await.status, 200);

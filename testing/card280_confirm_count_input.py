@@ -4,9 +4,9 @@ a "to check" view never freezes, even when the server has none left.
 Usage: card280_confirm_count_input.py URL [--browser chromium|firefox]   (no --remote; runs through ship_and_run)
 Seed first (as bob): starbase-seed-people.sh URL (FEATURES=ml server). Per width 1280, 960 (dark), on the first person
 with faces to check (named "Sally Ride" if unnamed):
- A. selection path (live 6 Dec): click people:to-check, people:face-select:0, people:select-shown, people:confirm-selected
+ A. selection path (live 6 Dec): click people:to-check, people:face-select:0, people:select-more > people:select-shown, people:confirm-selected
     -> page to_check 0 and people:to-check gone within 2 s; reload the page: still 0; Undo (message-bar:action) brings it back.
- B. Confirm all: people:to-check, people:confirm-all -> 0 within 2 s; Undo brings it back.
+ B. the same after a reload: still gone; the old "Confirm all" call is refused and confirms nothing (card 651).
  C. stale count (the freeze): the faces are confirmed on the server behind the page's back, then people:to-check is
     clicked -> the view ends with 0 to check within 5 s and the page still answers (restarts stay small).
  Smoke: wheel-scroll the faces grid (offset grows), click a face (viewer opens), Escape, type in the search box.
@@ -116,6 +116,8 @@ def main():
                 click("people:to-check")
                 s.wait_for(lambda: pg().get("check") and pg().get("held"), 15)
                 click("people:face-select:0")
+                click("people:select-more")
+                s.wait_for(lambda: "people:select-shown" in tg(), 5)
                 click("people:select-shown")
                 sel = len(pp().get("selected") or [])
                 rec(f"{tag}: A every face to check selected", sel == want.get("to_check"), (sel, want.get("to_check")))
@@ -128,12 +130,18 @@ def main():
                 click("message-bar:action")
                 q = s.wait_for(lambda: (pg().get("to_check") or 0) > 0 and pg(), 15) or {}
                 rec(f"{tag}: A Undo brings them back", q.get("to_check") == want.get("to_check") and "people:to-check" in tg(), q.get("to_check"))
-                # B. Confirm all, then reload: still gone
+                # B. "Confirm all" is gone; confirmed again by hand, then reload: still gone
+                r = post(f"/api/photos/people/{who_id}/confirm", {"all": True})
+                rec(f"{tag}: B the old Confirm all is refused", r.status == 400 and api(f"/api/photos/people/{who_id}").get("to_check") == want.get("to_check"), (r.status, r.text()[:200]))
                 click("people:to-check")
-                s.wait_for(lambda: "people:confirm-all" in tg(), 10)
-                click("people:confirm-all", settle=0.1)
+                s.wait_for(lambda: pg().get("check") and pg().get("held") and "people:face-select:0" in tg(), 15)
+                click("people:face-select:0")
+                click("people:select-more")
+                s.wait_for(lambda: "people:select-shown" in tg(), 5)
+                click("people:select-shown")
+                click("people:confirm-selected", settle=0.1)
                 q, t = gone(2.0)
-                rec(f"{tag}: B Confirm all: count gone within 2 s", q.get("to_check") == 0, (t, pg()))
+                rec(f"{tag}: B count gone within 2 s", q.get("to_check") == 0, (t, pg()))
                 s.wait_for(lambda: api(f"/api/photos/people/{who_id}").get("to_check") == 0, 10)  # the confirm reached the server (a reload would cancel it in flight)
                 s.pg.reload()
                 time.sleep(6)
@@ -144,7 +152,8 @@ def main():
                 want = reset()
                 q = open_person()
                 rec(f"{tag}: C page shows faces to check", (q.get("to_check") or 0) > 0, q.get("to_check"))
-                post(f"/api/photos/people/{who_id}/confirm", {"all": True})
+                left = api(f"/api/photos/people/{who_id}/faces?check=1&limit=500").get("faces") or []
+                post(f"/api/photos/people/{who_id}/confirm", {"faces": [x["face"] for x in left]})
                 click("people:to-check", settle=0.1)
                 q, t = gone(5.0)
                 s.shot(f"{tag}-C-stale")
