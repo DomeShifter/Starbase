@@ -11,11 +11,12 @@ use gridcraft_engine::core::addr::letters_to_col;
 use gridcraft_engine::formula::adjust::{Edit, adjust};
 use gridcraft_engine::formula::lexer::{Tok, tokenize};
 use gridcraft_engine::formula::{Anchor, Expr, RefKind, Reference, SheetSel};
-use gridcraft_engine::model::Workbook;
+use gridcraft_engine::model::{Sheet, Workbook};
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::editor::{EditState, formula_refs, sheet_order};
 use starsheets_sync::queue::Heard;
 use starsheets_sync::{self as sync, Change};
+use std::sync::Arc;
 
 /// Something arrived from the server and is on screen. `shown`: the workbook before it; `change`:
 /// what it was, None for the whole file again; `heard`: what the queue made of it. Before
@@ -36,10 +37,8 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
         return;
     };
     let Some(sheet) = d.wb.sheet(i) else { return };
-    // Joined again: what others did, without a value of our own that turned out not to be in the file.
-    let named = |wb: &Workbook, name: &str| wb.sheets.iter().find(|s| s.name == name).cloned();
-    let server = heard.server.as_ref().and_then(|(a, b)| named(a, &was.name).zip(named(b, &sheet.name)));
-    let (before, after) = server.as_ref().map_or((was, sheet), |(a, b)| (&**a, &**b));
+    let (before, after) = by_others(heard, was, sheet);
+    let (before, after) = (before.as_deref().unwrap_or(was), after.as_deref().unwrap_or(sheet));
     let same_place = !heard.own_waits && sync::cell_still_there(before, after, e.cell, change, &heard.edits);
     if same_place && !points_elsewhere(e, &was.name, &heard.edits) {
         if e.sheet_uid != sheet.uid.get() {
@@ -48,6 +47,13 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
     } else {
         (e.sheet, e.sheet_uid) = (i, 0);
     }
+}
+
+/// Joined again: the sheet `was`, now `sheet`, as others changed it, without a value of our own
+/// that turned out not to be in the file. Both or neither.
+pub fn by_others(heard: &Heard, was: &Sheet, sheet: &Sheet) -> (Option<Arc<Sheet>>, Option<Arc<Sheet>>) {
+    let named = |wb: &Workbook, name: &str| wb.sheets.iter().find(|s| s.name == name).cloned();
+    heard.server.as_ref().and_then(|(a, b)| named(a, &was.name).zip(named(b, &sheet.name))).unzip()
 }
 
 /// Whether an entered formula with this text, in a cell of `sheet`, would read otherwise after
@@ -98,7 +104,7 @@ fn readable(mut text: &str) -> &str {
 
 /// Which sheet of `now` is sheet `i` of `shown`, come again as a new one: the one with its name or,
 /// renamed by the same change, the one in its place. None: it was deleted.
-fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
+pub fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
     let name = &shown.sheet(i)?.name;
     let renamed = || now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
     now.sheets.iter().position(|sh| sh.name == *name).or_else(|| renamed().then_some(i))

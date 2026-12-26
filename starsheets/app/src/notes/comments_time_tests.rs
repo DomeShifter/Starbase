@@ -17,7 +17,7 @@ fn app() -> SheetApp {
     app.session.execute("review.replyComment", json!({ "cell": "B2", "text": "From an old file", "author": "Sam (sam)" })).unwrap();
     app.session.execute("review.replyComment", json!({ "cell": "B2", "text": "Yes", "author": "Sam (sam)", "date": OLD })).unwrap();
     app.session.execute("selection.set", json!({ "range": "B2" })).unwrap();
-    app.grid.cells_rect = Some(egui::Rect::from_min_size(egui::pos2(40.0, 30.0), vec2(900.0, 600.0)));
+    app.grid.cells_rect = Some(egui::Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(900.0, 600.0)));
     app.fonts_ready = true;
     app
 }
@@ -38,10 +38,10 @@ fn the_card_shows_when_each_entry_was_written() {
     assert_eq!(t[2], old);
     let mut comments = Comments::default();
     let mut h = egui_kittest::Harness::builder()
-        .with_size(vec2(1280.0, 800.0))
+        .with_size(egui::vec2(1280.0, 800.0))
         .allow_missing_glyphs()
         .with_accessibility_check(false)
-        .build_ui(|ui| comments.ui(&mut a, ui, false));
+        .build_ui(|ui| comments.ui(&mut a, ui, false, None));
     h.run_steps(4);
     // Both times are drawn on the card (found by their words), next to the words they belong to.
     h.get_by_label(&t[0]);
@@ -64,7 +64,7 @@ fn the_card_with_times_pictured_light_and_dark() {
         ctx.set_fonts(defs);
         crate::theme::install(&ctx);
         crate::theme::sync_dark(&ctx, dark);
-        let shot = starbase_design::shot::render(&ctx, vec2(700.0, 420.0), 4, |ui| comments.ui(&mut a, ui, false));
+        let shot = starbase_design::shot::render(&ctx, egui::vec2(700.0, 420.0), 4, |ui| comments.ui(&mut a, ui, false, None));
         crate::theme::sync_dark(&ctx, false);
         let first = &shot.rgba[..4];
         assert!(shot.rgba.chunks(4).filter(|p| *p != first).count() > 2000, "dark={dark}: blank picture");

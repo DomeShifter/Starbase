@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gridcraft_engine::formula::adjust::Edit;
 use gridcraft_engine::model::Workbook;
-use gridcraft_engine::{Session, SyncStep};
+use gridcraft_engine::{KeptComments, Session, SyncStep};
 use serde_json::Value as Json;
 
 use crate::taken::Done;
@@ -42,6 +42,8 @@ struct Pending {
     pasted: Option<String>,
     before: Arc<Workbook>,
     after: Arc<Workbook>,
+    /// The notes and comments it left when it was run again on what others did (card 580).
+    kept: Option<KeptComments>,
     /// It went out on a connection: the server may have it. One that never did is always sent.
     sent: bool,
 }
@@ -97,6 +99,8 @@ pub struct Heard {
     /// what waited here: a value of this tab's that is not in the file after all is no change by
     /// somebody else. None before there was one, or when a change that `could_move` cells waited.
     pub server: Option<(Arc<Workbook>, Arc<Workbook>)>,
+    /// Deletes of ours that are in the file now, but left notes or comments that others changed.
+    pub kept: Vec<KeptComments>,
 }
 
 /// The title when it can't be told what is in the file.
@@ -207,6 +211,12 @@ impl Queue {
         !self.pending.is_empty() || !self.asked.is_empty() || self.held.is_some()
     }
 
+    /// What was typed among the waiting changes, for the person to read when they are dropped; empty
+    /// when nothing was typed.
+    pub fn typed_waiting(&self) -> String {
+        typed_in(&self.pending.iter().collect::<Vec<_>>()).0.unwrap_or_default()
+    }
+
     /// Drops the waiting changes (the file is not this person's to change any more).
     pub fn clear(&mut self) {
         self.pending.clear();
@@ -294,6 +304,7 @@ impl Queue {
             pasted,
             before: st.before,
             after: st.after,
+            kept: None,
             sent: online,
         };
         let send = if online { vec![p.message()] } else { Vec::new() };
@@ -471,7 +482,7 @@ impl Queue {
             self.undo_after = renumbered(self.undo_after);
         }
         // The lost ones: why refused, None when the server can't tell.
-        let (mut lost, mut waits) = (Vec::new(), VecDeque::new());
+        let (mut lost, mut waits, mut kept) = (Vec::new(), VecDeque::new(), Vec::new());
         for mut p in self.pending.drain(..) {
             if !p.sent {
                 p.cseq = renumbered(p.cseq);
@@ -482,6 +493,10 @@ impl Queue {
                 lost.push((p, Some(why)));
             } else if p.cseq <= done.unsure_to {
                 lost.push((p, None));
+            } else if gridcraft_engine::COMMENT_DELETES.contains(&p.id.as_str()) {
+                // Done, but its answer never came: what it left is what it would leave now.
+                crate::restore_workbook(s, &wb);
+                kept.extend(crate::apply_own(s, &p.change).ok().flatten());
             }
         }
         self.pending = waits;
@@ -523,6 +538,7 @@ impl Queue {
             undo = Some(UNDO_UNSURE.into());
         }
         heard.undo = undo;
+        heard.kept = kept;
         heard.server = server;
         heard.draft = from.and_then(|_| draft_after(lost.iter().all(|(p, _)| typing(p)), moved));
         let refused = || lost.iter().filter_map(|(p, why)| Some((p, (*why)?)));
@@ -555,7 +571,8 @@ impl Queue {
         // Ours, unless it was given up here with a refused one and the server took it after all:
         // then it comes as news, like someone else's.
         if mine && self.pending.front().is_some_and(|p| p.cseq == cseq) {
-            let p = self.pending.pop_front();
+            let mut p = self.pending.pop_front();
+            let kept = p.as_mut().and_then(|p| p.kept.take()).into_iter().collect();
             if p.as_ref().is_some_and(|p| p.hidden) {
                 return self.rebuild(s, Some(change));
             }
@@ -565,7 +582,7 @@ impl Queue {
             } else if let Some(p) = p {
                 self.acked.push(p.change);
             }
-            Heard::default()
+            Heard { kept, ..Heard::default() }
         } else if self.pending.is_empty() && self.acked.is_empty() {
             let mut heard = Heard { changed: true, ..Heard::default() };
             if let Err(e) = heard.apply(s, change) {
@@ -674,10 +691,13 @@ impl Queue {
                 }
             }
             p.base = base;
-            if crate::apply(s, &p.change).is_err() {
+            match crate::apply_own(s, &p.change) {
+                Ok(left) => p.kept = left,
                 // It no longer applies (its sheet went): the server will reject it too.
-                kept.push_back(p);
-                continue;
+                Err(_) => {
+                    kept.push_back(p);
+                    continue;
+                }
             }
             let Some(after) = s.active().map(|d| d.wb.clone()) else { break };
             if let Change::Cmd { fp, .. } = &mut p.change {
