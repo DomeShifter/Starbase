@@ -240,7 +240,7 @@ async fn the_drives_i_am_in_and_no_other() {
     let team_pics = [format!("{DRIVE}team-deep.jpg"), format!("{DRIVE}team.jpg")];
     for (who, role) in [("sbob", "view"), ("sann", "owner")] {
         let g = quiet(&w.app, &url, who).await;
-        assert_eq!(names(&g), team_pics, "{who}: {}", g.json);
+        assert_eq!((names(&g), &g.json["incomplete"]), (team_pics.iter().map(String::as_str).collect(), &json!(false)), "{who}: {}", g.json);
         keeps(&g, &format!("{DRIVE}other"));
         for p in g.json["photos"].as_array().unwrap() {
             assert_eq!((&p["role"], &p["drive"], &p["drive_name"]), (&json!(role), &json!(team), &json!(format!("{DRIVE}team"))), "{who}");
@@ -251,11 +251,13 @@ async fn the_drives_i_am_in_and_no_other() {
         let all = get(&w.app, "/api/photos?all=1", Some(who), &[]).await;
         assert!(!names(&all).is_empty() && !names(&all).iter().any(|n| n.contains(DRIVE)), "{who}'s All photos: {}", all.json);
     }
-    // Not the server's owner, who is in no drive.
-    keeps(&quiet(&w.app, &url, "sboss").await, DRIVE);
+    // Not the server's owner, who is in no drive; nor a mark: another's drive isn't "missing".
+    let g = quiet(&w.app, &url, "sboss").await;
+    assert_eq!((names(&g).len(), &g.json["incomplete"]), (0, &json!(false)), "{}", g.json);
+    keeps(&g, DRIVE);
     members(&w.app, &team, "sann", json!([["sann", "manager"]])).await;
     let g = get(&w.app, &url, Some("sbob"), &[]).await;
-    assert_eq!((g.status, names(&g).len()), (200, 0), "taken out of the drive: {}", g.json);
+    assert_eq!((g.status, names(&g).len(), &g.json["incomplete"]), (200, 0, &json!(false)), "taken out of the drive: {}", g.json);
     keeps(&g, DRIVE);
 }
 
