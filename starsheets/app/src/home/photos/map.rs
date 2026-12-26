@@ -661,6 +661,8 @@ impl PhotoMode {
                     ui.set_width(inner);
                     house::form_style(ui);
                     let most = view.height() - 2.0 * EDGE - 2.0 * pad - 2.0;
+                    // An Area offers only the size it had last frame: without this it never grows with its rows.
+                    ui.set_max_height(most);
                     egui::ScrollArea::vertical().id_salt("places-map-detail").max_height(most).show(ui, |ui| {
                         ui.set_width(inner);
                         detail.ui(ui, store, "places:map-detail");
