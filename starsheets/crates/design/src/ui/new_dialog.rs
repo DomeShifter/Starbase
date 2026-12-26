@@ -22,6 +22,8 @@ pub const SLOW_AFTER: f64 = 8.0;
 pub const GIVE_UP_AFTER: f64 = 30.0;
 pub const SLOW: &str = "Starbase is slow to answer. Still trying…";
 pub const OFFLINE: &str = "Could not reach Starbase. Nothing was lost: press Create to try again.";
+/// [`OFFLINE`] where the button reads Save.
+pub const OFFLINE_SAVE: &str = "Could not reach Starbase. Nothing was lost: press Save to try again.";
 pub const NEW_TAB: &str = "Opens in a new tab";
 /// The popup's width on a wide window; below [`BIG_DIALOG_NARROW`] it fills the window.
 pub const NEW_DIALOG_WIDTH: f32 = 540.0;
@@ -30,6 +32,8 @@ const CARD_H: f32 = 148.0;
 const PREVIEW_H: f32 = 64.0;
 /// Template descriptions show this many lines (then an ellipsis).
 const BLURB_ROWS: usize = 2;
+/// Names on the cards, the same.
+const NAME_ROWS: usize = 2;
 
 /// What is being made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +106,47 @@ impl Choice {
     }
 }
 
+/// What the popup is open for (card 629). The name, the place, the picker, the clash note, the errors
+/// and the token work the same for all three.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Purpose {
+    /// A new file: Blank or one of the view's choices.
+    #[default]
+    New,
+    /// Save as template: `key` names the file it is made from (`template=`).
+    SaveTemplate { key: String },
+    /// A new file from this one template.
+    From(Choice),
+}
+
+pub const TEMPLATE_LINE: &str = "Comments are left out. Everything else in the file is kept.";
+
+/// What the message bar says after Save as template; `name` without its ending.
+pub fn template_saved(name: &str) -> String {
+    format!("Saved as a template: “{name}”. To use it, right-click it in Drive and choose New document from it.")
+}
+
+impl Purpose {
+    /// Save as template, or a new file from it: `id` is the file on the server.
+    pub fn file_key(id: &str) -> String {
+        format!("file:{id}")
+    }
+
+    fn saves_template(&self) -> bool {
+        matches!(self, Purpose::SaveTemplate { .. })
+    }
+
+    /// The main button's word.
+    pub fn verb(&self) -> &'static str {
+        if self.saves_template() { "Save" } else { "Create" }
+    }
+
+    /// The words when Starbase did not answer: [`OFFLINE`], naming the button that is there.
+    pub fn offline(&self) -> &'static str {
+        if self.saves_template() { OFFLINE_SAVE } else { OFFLINE }
+    }
+}
+
 /// What the host knows about the place and the choices (redrawn every frame).
 pub struct NewView<'a> {
     /// "My files › Home projects"; empty = no "Save in" row (notebooks have no folder).
@@ -141,15 +186,20 @@ pub struct NewAsk {
     pub folder: String,
     /// "" = Blank.
     pub template: String,
+    /// `as=template`: a template is made of `template`, not a new file from it.
+    pub as_template: bool,
     pub token: String,
 }
 
 impl NewAsk {
-    /// `api/new?kind=…&name=…&folder=…[&template=…]&token=…` (POST, no body).
+    /// `api/new?kind=…&name=…&folder=…[&template=…][&as=template]&token=…` (POST, no body).
     pub fn query(&self) -> String {
         let mut q = format!("api/new?kind={}&name={}&folder={}", self.kind.api(), enc(&self.name), enc(&self.folder));
         if !self.template.is_empty() {
             q += &format!("&template={}", enc(&self.template));
+        }
+        if self.as_template {
+            q += "&as=template";
         }
         q + &format!("&token={}", enc(&self.token))
     }
@@ -194,6 +244,7 @@ pub struct NewOut {
 /// The popup's own state (the host keeps it while the popup is open).
 pub struct NewState {
     pub kind: NewKind,
+    pub purpose: Purpose,
     pub name: String,
     pub name_touched: bool,
     /// Index into Blank + the view's choices.
@@ -218,6 +269,7 @@ impl NewState {
     pub fn new(kind: NewKind, place: &str, folder: &str, token: &str) -> Self {
         NewState {
             kind,
+            purpose: Purpose::New,
             name: kind.default_name().into(),
             name_touched: false,
             picked: 0,
@@ -235,6 +287,23 @@ impl NewState {
         }
     }
 
+    /// The same popup for a template (card 629), with `name` in the name field.
+    pub fn with_purpose(mut self, purpose: Purpose, name: &str) -> Self {
+        self.purpose = purpose;
+        self.name = name.into();
+        self
+    }
+
+    /// "Save as template", or the kind's "New document".
+    pub fn title(&self) -> &'static str {
+        if self.purpose.saves_template() { "Save as template" } else { self.kind.title() }
+    }
+
+    /// The ending the file gets.
+    pub fn ending(&self) -> &'static str {
+        if self.purpose.saves_template() { starbase_templates::names::TEMPLATE_ENDING } else { self.kind.ending() }
+    }
+
     pub fn creating(&self) -> bool {
         matches!(self.phase, Phase::Creating { .. })
     }
@@ -246,7 +315,7 @@ impl NewState {
 
     /// Picks card `i` (0 = Blank). An untouched name follows the template's name.
     pub fn pick(&mut self, i: usize, choices: &[Choice]) {
-        if i > choices.len() {
+        if i > choices.len() || self.purpose != Purpose::New {
             return;
         }
         self.picked = i;
@@ -270,13 +339,19 @@ impl NewState {
     }
 
     fn ask(&self, choices: &[Choice]) -> NewAsk {
-        let template = if self.picked == 0 { String::new() } else { choices.get(self.picked - 1).map(|c| c.key.clone()).unwrap_or_default() };
+        let template = match &self.purpose {
+            Purpose::SaveTemplate { key } => key.clone(),
+            Purpose::From(c) => c.key.clone(),
+            Purpose::New if self.picked == 0 => String::new(),
+            Purpose::New => choices.get(self.picked - 1).map(|c| c.key.clone()).unwrap_or_default(),
+        };
         NewAsk {
             kind: self.kind,
             name: self.name.trim().into(),
             place: self.place.clone(),
             folder: self.folder.clone(),
             template,
+            as_template: self.purpose.saves_template(),
             token: self.token.clone(),
         }
     }
@@ -322,10 +397,15 @@ pub fn clean_stem(kind: NewKind, name: &str) -> String {
 
 /// The name the server will give when `name` is already in the folder: "Garden jobs (2)".
 pub fn clash_name(kind: NewKind, name: &str, taken: &[String]) -> Option<String> {
+    clash_name_as(kind, kind.ending(), name, taken)
+}
+
+/// [`clash_name`] for a file that gets `ending` (a template has its own).
+fn clash_name_as(kind: NewKind, ending: &str, name: &str, taken: &[String]) -> Option<String> {
     let cleaned = clean_stem(kind, name);
     let stem = cleaned.as_str();
     let has = |s: &str| {
-        let full = format!("{s}{}", kind.ending()).to_lowercase();
+        let full = format!("{s}{ending}").to_lowercase();
         taken.iter().any(|t| t.to_lowercase() == full)
     };
     if stem.is_empty() || !has(stem) {
@@ -398,8 +478,8 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         // Title, with room for ✕ at the right (drawn last so Tab reaches it last).
         ui.horizontal(|ui| {
             ui.set_min_height(32.0);
-            let t = ui.label(RichText::new(state.kind.title()).size(text::TITLE).color(look.text));
-            out.targets.push((format!("new:title:{}", state.kind.title()), t.rect));
+            let t = ui.label(RichText::new(state.title()).size(text::TITLE).color(look.text));
+            out.targets.push((format!("new:title:{}", state.title()), t.rect));
             close_rect = Rect::from_min_size(egui::pos2(top.x + inner_w - 32.0, top.y), vec2(32.0, 32.0));
         });
         ui.add_space(space::M);
@@ -423,9 +503,9 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         if let Some(words) = &problem {
             ui.add_space(space::XS);
             note_line(ui, icon, "error", look.danger, words);
-        } else if let Some(second) = clash_name(state.kind, &state.name, view.taken) {
+        } else if let Some(second) = clash_name_as(state.kind, state.ending(), &state.name, view.taken) {
             ui.add_space(space::XS);
-            let words = format!("“{}” is already in {}. Create makes a second one called “{second}”.", state.name.trim(), view.place_name);
+            let words = format!("“{}” is already in {}. {} makes a second one called “{second}”.", state.name.trim(), view.place_name, state.purpose.verb());
             note_line(ui, icon, "warning", warning_colour(dark), &words);
         }
         // No place words = the file has no folder (a notebook, card 311): no "Save in" row.
@@ -471,11 +551,21 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
                 note_line(ui, icon, "error", look.danger, &words);
             }
         }
-        if !view.choices.is_empty() {
+        let from = match &state.purpose {
+            Purpose::New => (!view.choices.is_empty()).then_some("Start from"),
+            Purpose::From(_) => Some("Template"),
+            Purpose::SaveTemplate { .. } => None,
+        };
+        if let Some(words) = from {
             ui.add_space(space::L);
-            ui.label(RichText::new("Start from").size(text::LABEL).color(look.text));
+            ui.label(RichText::new(words).size(text::LABEL).color(look.text));
             ui.add_space(space::XS);
             cards(ui, look, state, view, icon, inner_w, narrow, &mut out);
+        }
+        if state.purpose.saves_template() {
+            ui.add_space(space::L);
+            let l = ui.label(RichText::new(TEMPLATE_LINE).size(text::LABEL).color(look.dim));
+            out.targets.push(("new:template-line".into(), l.rect));
         }
         // The error after Create, and the slow line.
         if let Phase::Failed(words) = &state.phase {
@@ -513,7 +603,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                let create = ui.add_enabled(can_create, primary_button(look, "Create"));
+                let create = ui.add_enabled(can_create, primary_button(look, state.purpose.verb()));
                 out.targets.push(("new:create".into(), create.rect));
                 if create.clicked() {
                     state.try_create(view, now, &mut out.events);
@@ -567,7 +657,11 @@ fn rhythm_footer() -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, icon: Icon<'_>, inner_w: f32, narrow: bool, out: &mut NewOut) {
-    let all: Vec<Choice> = std::iter::once(Choice::blank()).chain(view.choices.iter().cloned()).collect();
+    let all: Vec<Choice> = match &state.purpose {
+        Purpose::From(c) => vec![c.clone()],
+        _ => std::iter::once(Choice::blank()).chain(view.choices.iter().cloned()).collect(),
+    };
+    let blank_first = state.purpose == Purpose::New;
     let per_row = if narrow { 2 } else { 4 };
     let gap = space::M;
     let w = ((inner_w - gap * (per_row as f32 - 1.0)) / per_row as f32).floor();
@@ -583,7 +677,7 @@ fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, ico
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, !creating, picked, &c.name));
                 out.card_ids.push(r.id);
                 out.targets.push((format!("new:card:{}", c.name), rect));
-                paint_card(ui, look, icon, rect, c, i, picked, r.hovered() || r.has_focus());
+                paint_card(ui, look, icon, rect, c, blank_first && i == 0, picked, r.hovered() || r.has_focus());
                 if r.clicked() {
                     state.pick(i, view.choices);
                     out.events.push(NewEvent::Picked(i));
@@ -612,7 +706,7 @@ fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, ico
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: usize, picked: bool, hot: bool) {
+fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, blank: bool, picked: bool, hot: bool) {
     let p = ui.painter();
     let fill = if picked {
         look.selected
@@ -630,7 +724,7 @@ fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: u
     if let Some(tex) = &tex {
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         p.image(tex.id(), page.shrink(1.0), uv, Color32::WHITE);
-    } else if i > 0 {
+    } else if !blank {
         let ink = Color32::from_gray(150);
         let mut y = page.top() + 12.0;
         for (n, frac) in [0.4, 0.75, 0.6, 0.75, 0.5].iter().enumerate() {
@@ -645,12 +739,16 @@ fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: u
     let x = rect.left() + space::S;
     let name_y = page.bottom() + space::S;
     let wrap = rect.width() - 2.0 * space::S;
-    let name = p.layout(c.name.clone(), FontId::proportional(text::BODY), look.text, wrap);
-    let name_h = name.size().y;
+    // A long name of somebody's own file: two lines, then an ellipsis, and one line under it.
+    let mut job = egui::text::LayoutJob::simple(c.name.clone(), FontId::proportional(text::BODY), look.text, wrap);
+    job.wrap.max_rows = NAME_ROWS;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let name = p.layout_job(job);
+    let (name_h, long) = (name.size().y, name.rows.len() > 1);
     p.galley(egui::pos2(x, name_y), name, look.text);
     // The description wraps to two lines and only then ends in an ellipsis (card 293 S7).
     let mut job = egui::text::LayoutJob::simple(c.blurb.clone(), FontId::proportional(text::NOTE), look.dim, wrap);
-    job.wrap.max_rows = BLURB_ROWS;
+    job.wrap.max_rows = if long { 1 } else { BLURB_ROWS };
     job.wrap.break_anywhere = false;
     job.wrap.overflow_character = Some('\u{2026}');
     let blurb = p.layout_job(job);

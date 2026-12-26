@@ -15,6 +15,8 @@ struct Fake {
     opened: RefCell<Vec<String>>,
     /// The address bar, e.g. `?test&new=doc&dir=Docs`; read by the same `param` the web store uses.
     search: &'static str,
+    /// What `api/files` lists; none = two folders, no files.
+    listing: RefCell<Option<serde_json::Value>>,
 }
 
 impl Store for Fake {
@@ -31,6 +33,7 @@ impl Store for Fake {
                 "folders": ["Docs", "Shared"],
                 "folder_info": {"Shared": {"role": "view", "owner": "ann"}},
             });
+            let body = self.listing.borrow().clone().unwrap_or(body);
             Ok((200, body.to_string().into_bytes()))
         } else {
             Ok((200, b"{}".to_vec()))
@@ -387,4 +390,187 @@ fn s6_board_cancel_makes_nothing_and_the_address_opens_it() {
     settle(&mut h);
     assert!(h.state().new_popup.is_none(), "closed");
     assert!(posts(&fake).is_empty() && fake.opened.borrow().is_empty(), "nothing made or opened");
+}
+
+// Card 629: templates of your own.
+
+fn with_files() -> Rc<Fake> {
+    let fake = Rc::new(Fake::default());
+    let file = |id: &str, name: &str, folder: &str, owner: &str, role: &str| {
+        serde_json::json!({"id": id, "name": name, "folder": folder, "owner": owner, "role": role, "size": 4, "modified": 1, "version": "1-1"})
+    };
+    *fake.listing.borrow_mut() = Some(serde_json::json!({
+        "space": "ada", "admin": false,
+        "files": [
+            file("d1", "Club letter.docx", "ada/Letters", "ada", "owner"),
+            file("t1", "Club letter.dotx", "ada/Letters", "ada", "owner"),
+            file("x1", "Budget.xlsx", "ada/Letters", "ada", "owner"),
+        ],
+        "folders": ["ada", "ada/Letters"],
+        "folder_info": {"ada": {"id": "r0", "owner": "ada"}, "ada/Letters": {"id": "r1", "owner": "ada"}},
+        "shared": {"folders": [], "files": [file("s1", "Rota.docx", "bob/Private", "bob", "view"), file("s2", "Rota plan.dotx", "bob/Private", "bob", "view")], "roles": {}},
+        "people": [{"username": "ada", "name": "Ada"}, {"username": "bob", "name": "Bob"}],
+    }));
+    fake
+}
+
+fn in_letters(fake: &Rc<Fake>) -> egui_kittest::Harness<'static, Home> {
+    let mut h = drive(fake);
+    h.state_mut().go_folder("ada/Letters");
+    settle(&mut h);
+    h
+}
+
+fn press(h: &mut egui_kittest::Harness<'static, Home>, at: egui::Pos2, button: egui::PointerButton) {
+    h.event(egui::Event::PointerMoved(at));
+    settle(h);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
+        settle(h);
+    }
+}
+
+/// The rows of the right-click menu of the file shown as `target`.
+fn menu_of(h: &mut egui_kittest::Harness<'static, Home>, target: &str) -> Vec<String> {
+    let c = crate::house::targets(&h.ctx)[target].clone();
+    let at = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
+    press(h, at, egui::PointerButton::Secondary);
+    h.state().menu_rects.iter().map(|(l, _)| l.clone()).collect()
+}
+
+fn pick(h: &mut egui_kittest::Harness<'static, Home>, label: &str) {
+    let r = h.state().menu_rects.iter().find(|(l, _)| l == label).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {label}"));
+    press(h, r.center(), egui::PointerButton::Primary);
+}
+
+/// The rows: a document can become a template, a template can also be used; other files have neither.
+#[test]
+fn the_right_click_menu_offers_templates_for_word_files_only() {
+    for (target, from, save) in [("item:Club letter.docx", false, true), ("item:Club letter.dotx", true, true), ("item:Budget.xlsx", false, false)] {
+        let mut h = in_letters(&with_files());
+        let rows = menu_of(&mut h, target);
+        assert!(!rows.is_empty(), "{target}: a menu");
+        assert_eq!(rows.iter().any(|l| l == "New document from it"), from, "{target}: {rows:?}");
+        assert_eq!(rows.iter().any(|l| l == "Save as template"), save, "{target}: {rows:?}");
+    }
+}
+
+/// Save as template: beside the file, one post, the message with the server's name, and nothing opens.
+#[test]
+fn save_as_template_saves_beside_the_file_and_opens_nothing() {
+    let fake = with_files();
+    fake.answers.borrow_mut().push_back(Ok((201, r#"{"id":"n1","name":"Club letter (2).dotx"}"#.into())));
+    let mut h = in_letters(&fake);
+    menu_of(&mut h, "item:Club letter.docx");
+    pick(&mut h, "Save as template");
+    let p = h.state().new_popup.as_ref().expect("the window");
+    assert_eq!((p.state.name.as_str(), p.state.place.as_str(), p.state.folder.as_str()), ("Club letter", "ada", "Letters"));
+    h.get_by_label("Save as template");
+    let lists = |f: &Fake| f.calls.borrow().iter().filter(|(m, u)| *m == Method::Get && u == "api/files").count();
+    let before = lists(&fake);
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    let sent = posts(&fake);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("&template=file%3Ad1&as=template&token="), "{sent:?}");
+    assert!(sent[0].contains("folder=ada%2FLetters"), "{sent:?}");
+    assert!(h.state().new_popup.is_none(), "the window closed");
+    assert!(fake.opened.borrow().is_empty(), "nothing opens");
+    assert!(lists(&fake) > before, "the list is read again");
+    let said = starbase_design::ui::message_bar::current(&h.ctx).expect("a message");
+    assert_eq!(said.text, "Saved as a template: “Club letter (2)”. To use it, right-click it in Drive and choose New document from it.");
+}
+
+/// Somebody else's file, whose folder I don't see: the template goes in My files, not beside it.
+#[test]
+fn a_shared_file_s_template_is_saved_in_my_files() {
+    let fake = with_files();
+    let mut h = in_letters(&fake);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_save_template(&ctx, "s1");
+    settle(&mut h);
+    let p = h.state().new_popup.as_ref().expect("the window");
+    assert_eq!((p.state.name.as_str(), p.state.place.as_str(), p.state.folder.as_str()), ("Rota", "ada", ""));
+}
+
+/// New document from it: always My files at first, no note about it; the new document opens once.
+#[test]
+fn a_new_document_from_a_template_starts_in_my_files_and_opens() {
+    let fake = with_files();
+    fake.answers.borrow_mut().push_back(Ok((201, r#"{"id":"n2","name":"Club letter.docx"}"#.into())));
+    let mut h = in_letters(&fake);
+    menu_of(&mut h, "item:Club letter.dotx");
+    pick(&mut h, "New document from it");
+    let p = h.state().new_popup.as_ref().expect("the window");
+    assert_eq!((p.state.name.as_str(), p.state.place.as_str(), p.state.folder.as_str()), ("Club letter", "ada", ""));
+    assert!(p.fell_back_from.is_none(), "no note");
+    h.get_by_label("Create").click();
+    settle(&mut h);
+    let sent = posts(&fake);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("&template=file%3At1&token=") && !sent[0].contains("&as="), "{sent:?}");
+    assert_eq!(*fake.opened.borrow(), ["n2"]);
+}
+
+/// A refusal keeps the window with the server's words; no answer names the Save button; the token stays.
+#[test]
+fn a_refused_template_keeps_the_window_and_the_token() {
+    let fake = with_files();
+    fake.answers.borrow_mut().push_back(Ok((422, r#"{"error":"This file is signed, so it can't be a template."}"#.into())));
+    fake.answers.borrow_mut().push_back(Err("network down".into()));
+    let mut h = in_letters(&fake);
+    menu_of(&mut h, "item:Club letter.docx");
+    pick(&mut h, "Save as template");
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    h.get_by_label("This file is signed, so it can't be a template.");
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    h.get_by_label("Could not reach Starbase. Nothing was lost: press Save to try again.");
+    let sent = posts(&fake);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "the same request, the same token");
+    assert!(starbase_design::ui::message_bar::current(&h.ctx).is_none(), "nothing was said to be saved");
+}
+
+/// The answer to a window that was closed says and opens nothing.
+#[test]
+fn a_late_answer_after_cancel_does_nothing() {
+    let fake = with_files();
+    let mut h = in_letters(&fake);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_save_template(&ctx, "d1");
+    settle(&mut h);
+    h.state_mut().new_made(&ctx, "another-token", Ok(("n9".into(), "Old.dotx".into())));
+    assert!(h.state().new_popup.is_some(), "the window of now stays");
+    assert!(starbase_design::ui::message_bar::current(&h.ctx).is_none());
+    assert!(fake.opened.borrow().is_empty());
+}
+
+/// Only templates carry the mark, in the grid, the list and what I'm sharing; it stands after the name.
+#[test]
+fn only_templates_carry_the_mark() {
+    for list in [false, true] {
+        let mut h = in_letters(&with_files());
+        h.state_mut().list = list;
+        settle(&mut h);
+        let t = crate::house::targets(&h.ctx);
+        let marks: Vec<&String> = t.keys().filter(|k| k.starts_with("drive:template-mark:")).collect();
+        assert_eq!(marks, ["drive:template-mark:Club letter"], "list {list}");
+    }
+    // What I'm sharing: a template and a document of the same name.
+    let fake = with_files();
+    if let Some(l) = fake.listing.borrow_mut().as_mut() {
+        for i in [0, 1] {
+            l["files"][i]["shared"] = true.into();
+            l["files"][i]["sharing"] = serde_json::json!({"people": [{"username": "bob", "role": "view"}], "link": "none", "public": false});
+        }
+    }
+    let mut h = in_letters(&fake);
+    h.state_mut().navigate(View::Sharing);
+    settle(&mut h);
+    let t = crate::house::targets(&h.ctx);
+    let row = |id: &str| t[&format!("sharing:row:{id}")][1].as_f64().expect("y");
+    let mark = t["drive:template-mark:Club letter"][1].as_f64().expect("y");
+    assert!((mark - row("t1")).abs() < 2.0 && (mark - row("d1")).abs() > 2.0, "the mark stands in the template's row");
 }

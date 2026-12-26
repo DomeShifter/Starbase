@@ -8,7 +8,7 @@
 
 use super::*;
 use starbase_design::ui::folder_browse::{Ask, Place};
-use starbase_design::ui::new_dialog::{Choice, GIVE_UP_AFTER, NewEvent, NewKind, NewState, NewView, OFFLINE, new_dialog};
+use starbase_design::ui::new_dialog::{Choice, GIVE_UP_AFTER, NewEvent, NewKind, NewState, NewView, Purpose, new_dialog};
 
 /// The open popup.
 pub(super) struct NewPopup {
@@ -16,6 +16,15 @@ pub(super) struct NewPopup {
     choices: Vec<Choice>,
     /// The default folder was view-only, so the popup saves in My files: that folder's name.
     fell_back_from: Option<String>,
+}
+
+/// Who says that a template was saved.
+const TEMPLATE_OWNER: &str = "save-as-template";
+
+/// A file Save as template takes (card 629: Word files, as the server does).
+pub(super) fn can_be_template(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".docx") || lower.ends_with(starbase_templates::names::TEMPLATE_ENDING)
 }
 
 /// The kind `?new=` / an app home names ("doc", "sheet", "slides", "board"). Notebooks are not
@@ -99,6 +108,35 @@ impl Home {
         ctx.request_repaint();
     }
 
+    /// Save as template (card 629): the popup with the file's own name, saving beside it; in My files when
+    /// it is somebody else's file whose folder I don't see, or in a shared drive (not offered here yet).
+    pub(super) fn open_save_template(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(f) = self.file(id) else { return };
+        let (name, folder) = (super::items::shown_name(&f.name).to_string(), f.folder.clone());
+        let mine = self.mine_root().unwrap_or_default().to_string();
+        let offered = folder == mine || (self.folder(&folder).is_some() && super::drives::drive_id_of(&folder).is_none());
+        self.open_new(ctx, NewKind::Document, if offered { &folder } else { &mine });
+        self.new_purpose(Purpose::SaveTemplate { key: Purpose::file_key(id) }, &name);
+    }
+
+    /// New document from it (card 629): the popup with this one template. It saves in My files at first,
+    /// never in the template's own folder, which others may see.
+    pub(super) fn open_from_template(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(f) = self.file(id) else { return };
+        let name = super::items::shown_name(&f.name).to_string();
+        let card = Choice::new(&Purpose::file_key(id), &name, &ago(f.modified));
+        let mine = self.mine_root().unwrap_or_default().to_string();
+        self.open_new(ctx, NewKind::Document, &mine);
+        self.new_purpose(Purpose::From(card), &name);
+    }
+
+    /// The popup just opened is for a template. (None is open when My files is unavailable: that was said.)
+    fn new_purpose(&mut self, purpose: Purpose, name: &str) {
+        if let Some(p) = self.new_popup.take() {
+            self.new_popup = Some(NewPopup { state: p.state.with_purpose(purpose, name), ..p });
+        }
+    }
+
     /// Answers the Save in picker's "what's inside" from the folders Drive has loaded.
     fn answer_new_browse(&self, p: &mut NewPopup, ask: Ask) {
         let Ask::Browse { place, at } = ask else { return };
@@ -116,7 +154,7 @@ impl Home {
         let now = ctx.input(|i| i.time);
         if let starbase_design::ui::new_dialog::Phase::Creating { since } = p.state.phase {
             if now - since > GIVE_UP_AFTER {
-                p.state.failed(OFFLINE);
+                p.state.failed(p.state.purpose.offline());
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
@@ -148,7 +186,7 @@ impl Home {
             match e {
                 NewEvent::Create(mut ask) => {
                     ask.folder = joined(&ask.place, &ask.folder);
-                    let token = ask.token.clone();
+                    let (token, offline) = (ask.token.clone(), p.state.purpose.offline());
                     call_any(&self.store, &self.inbox, ctx, Method::Post, ask.query(), None, move |r| {
                         Reply::Made(
                             token,
@@ -157,8 +195,8 @@ impl Home {
                                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                                     Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
                                 }
-                                Err((0, _)) => Err(OFFLINE.to_string()),
-                                Err((_, words)) if words.is_empty() => Err(OFFLINE.to_string()),
+                                Err((0, _)) => Err(offline.to_string()),
+                                Err((_, words)) if words.is_empty() => Err(offline.to_string()),
                                 Err((_, words)) => Err(words),
                             },
                         )
@@ -189,6 +227,12 @@ impl Home {
             return;
         }
         match made {
+            Ok((_, name)) if matches!(p.state.purpose, Purpose::SaveTemplate { .. }) => {
+                self.new_popup = None;
+                let words = starbase_design::ui::new_dialog::template_saved(super::items::shown_name(&name));
+                starbase_design::ui::message_bar::say_until_closed(ctx, TEMPLATE_OWNER, &words);
+                self.refresh(ctx);
+            }
             Ok((id, name)) => {
                 let board = p.state.kind == NewKind::Board;
                 self.new_popup = None;
