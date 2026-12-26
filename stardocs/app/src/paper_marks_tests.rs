@@ -31,7 +31,8 @@ fn commented_text_is_seen_on_every_paper() {
     let least = apart(Rgb(0xFE, 0xF2, 0xCD), Rgb::WHITE);
     let mut bad = Vec::new();
     for p in papers() {
-        let [plain, used] = on(p).comments.map(drawn(p));
+        let page = look(p);
+        let [plain, used] = on(p).comments.map(|c| page.ink_fill(Rgb(c.r(), c.g(), c.b())));
         let far = [apart(plain, p), apart(used, p), apart(plain, used)];
         let read = contrast(letters(p), plain).min(contrast(letters(p), used));
         if far.iter().any(|d| *d < least) || read < 4.5 {
@@ -55,4 +56,25 @@ fn a_selection_is_seen_and_read_on_every_paper() {
         }
     }
     none_of("selected text", bad);
+}
+
+/// The engine's rule for text (StarDocs 0075), as Docs uses it: what reads on white reads on every paper,
+/// also where it is commented on.
+#[test]
+fn text_of_every_colour_is_read_on_every_paper() {
+    let stored = [Rgb::BLACK, Rgb(0x59, 0x59, 0x59), Rgb(0xC0, 0, 0), Rgb(0x2F, 0x54, 0x96), Rgb(0, 0x61, 0), Rgb(0x70, 0x30, 0xA0)];
+    let mut bad = Vec::new();
+    for p in papers() {
+        let page = look(p);
+        let fill = on(p).comments[0];
+        let fill = Rgb(fill.r(), fill.g(), fill.b());
+        for c in stored {
+            let (plain, noted) = (contrast(page.ink_text(c, None), p), contrast(page.ink_text(c, Some(fill)), page.ink_fill(fill)));
+            let wanted = contrast(c, fill).min(4.5);
+            if plain < 4.5 || noted < wanted {
+                bad.push((p, format!("{c:?}: {plain:.2}, commented {noted:.2}")));
+            }
+        }
+    }
+    none_of("coloured text", bad);
 }

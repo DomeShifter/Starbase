@@ -32,9 +32,9 @@ fn comments(paper: Rgb) -> [Color32; 2] {
     let tone = |k: usize| if k == 24 { tones[3] } else { tones[k / 8].lerp_to_gamma(tones[k / 8 + 1], (k % 8) as f32 / 8.0) };
     let rgb = |c: Color32| Rgb(c.r(), c.g(), c.b());
     let least = apart(rgb(HIGHLIGHT), Rgb::WHITE);
-    let (drawn, letters) = (drawn(paper), letters(paper));
+    let (page, letters) = (look(paper), letters(paper));
     let good: Vec<(usize, Rgb)> =
-        (0..=24).map(|k| (k, drawn(tone(k)))).filter(|(_, c)| apart(*c, paper) >= least && contrast(letters, *c) >= READABLE).collect();
+        (0..=24).map(|k| (k, page.ink_fill(rgb(tone(k))))).filter(|(_, c)| apart(*c, paper) >= least && contrast(letters, *c) >= READABLE).collect();
     let pairs = good.iter().flat_map(|a| good.iter().map(move |b| (*a, *b)));
     let far = pairs.filter(|((_, a), (_, b))| apart(*a, *b) >= least);
     // The comment in use has the stronger tone wherever there is one.
@@ -92,17 +92,20 @@ fn apart(a: Rgb, b: Rgb) -> f32 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
 }
 
-/// How a fill given to the engine comes out on a page of `paper`.
-fn drawn(paper: Rgb) -> impl Fn(Color32) -> Rgb {
-    let dark = starbase_design::page_dark::is_dark([paper.0, paper.1, paper.2]);
+/// How the engine draws a page of `paper`.
+fn look(paper: Rgb) -> RenderOptions {
     let mut page = RenderOptions::default();
-    page.set_page(if dark { PageLook::Dark(paper) } else { PageLook::Light(paper) });
-    move |c| page.ink_fill(Rgb(c.r(), c.g(), c.b()))
+    page.set_page(if is_dark(paper) { PageLook::Dark(paper) } else { PageLook::Light(paper) });
+    page
+}
+
+fn is_dark(paper: Rgb) -> bool {
+    starbase_design::page_dark::is_dark([paper.0, paper.1, paper.2])
 }
 
 /// The colour ordinary text has on `paper`.
 fn letters(paper: Rgb) -> Rgb {
-    if starbase_design::page_dark::is_dark([paper.0, paper.1, paper.2]) { Rgb::WHITE } else { Rgb::BLACK }
+    if is_dark(paper) { Rgb::WHITE } else { Rgb::BLACK }
 }
 
 #[cfg(test)]
