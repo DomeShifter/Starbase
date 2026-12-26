@@ -3,7 +3,7 @@
 
 use serde_json::json;
 use wordcraft_engine::Session;
-use wordcraft_engine::doc::{Document, InlineObject, Path, Pos, StoryRef};
+use wordcraft_engine::doc::{Block, Document, InlineObject, Path, Pos, StoryRef};
 use wordcraft_engine::io::{open_bytes, save_bytes};
 
 use super::{Taken, letters, mark, plain_words, take_in};
@@ -410,13 +410,34 @@ fn comment_merge_goes_only_with_deleted_words() {
         pick(s, "first");
         run(s, "edit.copy", json!({}));
     }
+    /// As a step of its own, in the text or in the table: its row goes, or comes.
+    fn change(s: &mut Session, f: impl Fn(&mut Document)) {
+        s.checkpoint("Lines");
+        f(&mut s.doc);
+        s.touch();
+    }
+    fn without_line(s: &mut Session, n: usize) {
+        change(s, |d| if let Block::Table(t) = std::sync::Arc::make_mut(&mut d.body[0]) { drop(t.rows.remove(n)) } else { drop(d.body.remove(n)) });
+    }
+    fn new_line(s: &mut Session, n: usize) {
+        change(s, |d| {
+            let mut other = Document::from_text("Outcome").body[0].clone();
+            if let Block::Table(t) = std::sync::Arc::make_mut(&mut d.body[0]) {
+                let mut row = t.rows[0].clone();
+                std::mem::swap(&mut row.cells[0].blocks[0], &mut other);
+                t.rows.insert(n, row);
+            } else {
+                d.body.insert(n, other);
+            }
+        });
+    }
     fn quiet(s: &mut Session) {
         replace(s, "alone", "all alone");
         replace(s, "middle", "centre");
         replace(s, "between", "after it");
     }
     let (heading, phrase) = ("Results and discussion", "participants in the group");
-    let rows: [(&str, &str, bool, Mine); 14] = [
+    let rows: [(&str, &str, bool, Mine); 16] = [
         ("deleted", heading, true, |s| replace(s, "Results and discussion", "")),
         ("deleted in two steps", heading, true, |s| {
             replace(s, "Results", "");
@@ -471,6 +492,14 @@ fn comment_merge_goes_only_with_deleted_words() {
             replace(s, " discussion", "");
             replace(s, "Outcome and", "Outcome");
         }),
+        ("its whole line deleted, another line put there", heading, false, |s| {
+            without_line(s, 3);
+            new_line(s, 3);
+        }),
+        ("the last line deleted, another one put there", "The last line of all.", false, |s| {
+            without_line(s, 5);
+            new_line(s, 5);
+        }),
         ("deleted, then other words typed there", heading, false, |s| {
             replace(s, "Results and discussion", "");
             run(s, "caret.docStart", json!({}));
@@ -502,6 +531,27 @@ fn comment_merge_goes_only_with_deleted_words() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The last line goes, and the header reads the same: nothing in the header is this comment's.
+#[test]
+fn comment_merge_a_header_with_the_same_words() {
+    let mut s = session(&word_file("<w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>On top</w:t></w:r></w:p>"), "Ada");
+    s.doc.body.truncate(2);
+    let start = saved(&mut s);
+    let lines = open_bytes("t.docx", &start).unwrap().shown_stories();
+    assert_eq!(lines[0], StoryRef::Body);
+    let mine = |s: &mut Session| {
+        s.checkpoint("Line");
+        s.doc.body.remove(1);
+        s.touch();
+        s.checkpoint("Header");
+        let header = *s.doc.shown_stories().iter().find(|t| **t != StoryRef::Body && s.doc.plain_text(**t).trim() == "On top").unwrap();
+        s.doc.para_mut(header, &Path::top(0)).unwrap().delete(0, 6).unwrap();
+        s.touch();
+    };
+    let (s, t) = both(&start, mine, |s| _ = comment_on(s, "On top", "New"));
+    assert_eq!((t.unwrap().no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]));
+}
+
 /// Typed right before it, a word with the same first letter: it isn't in the comment.
 #[test]
 fn comment_merge_a_word_with_the_same_first_letter() {
@@ -513,6 +563,14 @@ fn comment_merge_a_word_with_the_same_first_letter() {
     let theirs = |s: &mut Session| _ = comment_on(s, "People forget", "New");
     let (mut s, t) = both(&file(TEXT), typed, theirs);
     assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), vec!["New|People forget".to_string()]));
+    assert!(states(&mut s).iter().all(|d| comments(d) == ["New|People forget"]));
+    // And taken away again.
+    let back = |s: &mut Session| {
+        typed(s);
+        replace(s, "Plainly ", "");
+    };
+    let (mut s, t) = both(&file(TEXT), back, theirs);
+    t.unwrap();
     assert!(states(&mut s).iter().all(|d| comments(d) == ["New|People forget"]));
     let deleted = |s: &mut Session| {
         typed(s);
@@ -1619,16 +1677,20 @@ fn comment_merge_how_long_it_takes() {
             s.doc.comments.len()
         );
     }
-    // 200 comments whose words were deleted one by one, and 300 quiet steps after that.
-    let mut s = ada(&start);
-    for i in 0..200 {
-        replace(&mut s, &format!("\u{2009}{}. This is", i * 5), "");
+    // 200 comments whose words were deleted one by one, and 300 quiet steps after that; and 200 others.
+    for (what, on) in [("200 deleted", 0), ("200 not deleted", 4)] {
+        let mut s = ada(&start);
+        for i in 0..200 {
+            replace(&mut s, &format!("\u{2009}{}. This is", i * 5), "");
+        }
+        for i in 0..300 {
+            replace(&mut s, &format!("\u{2009}{}. This", i * 3 + 1 + usize::from((i * 3 + 1) % 5 == 0)), "Now");
+        }
+        let newer = bob(&start, |s| {
+            (0..200).for_each(|i| _ = comment_on(s, &format!("\u{2009}{}. {}", i * 5 + on, if on == 0 { "This is" } else { "" }), "New"))
+        });
+        let began = std::time::Instant::now();
+        let taken = take_in(&mut s, &start, &newer).unwrap();
+        println!("test SPEED {what}: {:?} for {} steps, {taken:?}, {} in it", began.elapsed(), s.undo_depth(), s.doc.comments.len());
     }
-    for i in 0..300 {
-        replace(&mut s, &format!("\u{2009}{}. This", i * 3 + 1 + usize::from((i * 3 + 1) % 5 == 0)), "Now");
-    }
-    let newer = bob(&start, |s| (0..200).for_each(|i| _ = comment_on(s, &format!("\u{2009}{}. This is", i * 5), "New")));
-    let began = std::time::Instant::now();
-    let taken = take_in(&mut s, &start, &newer).unwrap();
-    println!("test SPEED 200 deleted: {:?} for {} steps, {taken:?}, {} in it", began.elapsed(), s.undo_depth(), s.doc.comments.len());
 }

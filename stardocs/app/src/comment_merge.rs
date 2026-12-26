@@ -340,7 +340,10 @@ impl Work<'_> {
         }
         let (mut found, mut fates) = (BTreeMap::new(), BTreeMap::new());
         let mut put: Vec<(u32, Span)> = Vec::new();
+        let (file, lines) = (self.newer_text.lines(), text.lines());
         let look = Look {
+            file: &file,
+            lines: &lines,
             newer: self.newer_text,
             places: self.places,
             text,
@@ -348,6 +351,7 @@ impl Work<'_> {
             direct: Default::default(),
             beside: Default::default(),
             change: Default::default(),
+            at: Default::default(),
         };
         let wanted = plan.wanted();
         let roots: BTreeSet<u32> = wanted.iter().map(|id| plan.root(*id)).collect();
@@ -638,49 +642,52 @@ struct Look<'a> {
     text: &'a Text,
     /// The step beside it, done already.
     before: Option<&'a Step>,
-    direct: std::cell::OnceCell<BTreeMap<u32, Found>>,
+    /// The newer file's lines, and this step's.
+    file: &'a [&'a str],
+    lines: &'a [&'a str],
+    direct: std::cell::OnceCell<Search<'a>>,
     beside: std::cell::OnceCell<BTreeMap<u32, Found>>,
     change: std::cell::OnceCell<Change<'a>>,
+    /// Where each paragraph is, in the step beside it and in this one (`None`: at more than one place).
+    at: std::cell::OnceCell<[HashMap<*const Paragraph, Option<usize>>; 2]>,
 }
 
 impl Look<'_> {
     /// Where comment `id` is, and what became of its words. Gone: only by its fate.
     fn find(&self, id: u32) -> (Found, Option<Fate>) {
         let Some(place) = self.places.get(&id) else { return (Found::Unsure, None) };
-        let at = self.place(id);
         let words = self.newer.pieces(*place);
         if words.iter().all(|w| w.trim().is_empty()) {
-            return (at, None); // on no words: there is nothing that can be deleted
+            return (self.place(id), None); // on no words: there is nothing that can be deleted
         }
-        if let Found::At(left) = at
-            && self.text.pieces(left) == words
-        {
-            return (at, Some(Fate { left, taken: Vec::new() }));
-        }
-        let fate = self.fate(id, &words);
-        // The words stand whole somewhere, and this is another place.
-        let at = if fate.as_ref().is_some_and(|f| f.taken.is_empty()) { Found::Unsure } else { at };
         let none_left = |f: &Fate| self.text.pieces(f.left).iter().all(|w| w.trim().is_empty());
-        let gone = !matches!(at, Found::At(_)) && fate.as_ref().is_some_and(none_left);
-        (if gone { Found::Gone } else { at }, fate)
+        let fate = self.fate(id, &words);
+        if fate.as_ref().is_some_and(none_left) {
+            return (Found::Gone, fate);
+        }
+        match self.place(id) {
+            Found::At(left) if self.text.pieces(left) == words => (Found::At(left), Some(Fate { left, taken: Vec::new() })),
+            at => (at, fate),
+        }
     }
 
     /// Where the words at `span` of the step beside it are, if they are whole and there as often.
     fn whole(&self, span: Span) -> Option<Span> {
         let b = self.before?;
         let words = b.text.pieces(span);
-        let to = self.change.get_or_init(|| Change::new(&b.text, &self.text)).follow(&Fate { left: span, taken: Vec::new() })?;
+        let to = self.change.get_or_init(|| Change::new(&b.text, self.text)).follow(&Fate { left: span, taken: Vec::new() })?;
         let same =
             !words.is_empty() && self.text.pieces(to.left) == words && words.iter().all(|w| count(&b.text.paras, w) == count(&self.text.paras, w));
-        (same && self.checked(&b.text, span, Found::At(to.left)) == Found::At(to.left)).then_some(to.left)
+        same.then_some(to.left)
     }
 
     fn fate(&self, id: u32, words: &[String]) -> Option<Fate> {
         let b = self.before?;
         let old = b.fates.get(&id)?;
-        let fate = match self.untouched(&b.text, old.left) {
-            Some(left) if old.taken.is_empty() => Fate { left, taken: Vec::new() },
-            _ => self.change.get_or_init(|| Change::new(&b.text, &self.text)).follow(old)?,
+        let untouched = if old.taken.is_empty() { self.untouched(&b.text, old.left) } else { None };
+        let fate = match untouched {
+            Some(left) => Fate { left, taken: Vec::new() },
+            _ => self.change.get_or_init(|| Change::new(&b.text, self.text)).follow(old)?,
         };
         // Not from the text into a header. And not deleted if as many stand here as in the file:
         // they were copied to elsewhere first.
@@ -709,12 +716,10 @@ impl Look<'_> {
         if let Some(found) = beside.get(&id).filter(|f| matches!(f, Found::At(_))) {
             return *found;
         }
-        let direct = self.direct.get_or_init(|| {
-            let (old, new) = (self.newer.lines(), self.text.lines());
-            let search = Search::new(&old, &new);
-            self.places.iter().map(|(id, s)| (*id, self.checked(self.newer, *s, search.find(*s)))).collect()
-        });
-        direct.get(&id).copied().filter(|f| *f != Found::Gone).unwrap_or(Found::Unsure)
+        let Some(place) = self.places.get(&id) else { return Found::Unsure };
+        let found = self.direct.get_or_init(|| Search::new(self.file, self.lines)).find(*place);
+        // Whether it was deleted the file can't tell: only its fate.
+        if found == Found::Gone { Found::Unsure } else { self.checked(self.newer, *place, found) }
     }
 
     /// The same paragraphs, not only the same words, as in the step beside it.
@@ -722,11 +727,17 @@ impl Look<'_> {
         let run = old.paras.get(span.start.para..=span.end.para)?;
         let new = &self.text.paras;
         let first = run.first()?.is;
-        let mut hits = new.iter().enumerate().filter(|(_, p)| p.is == first).map(|(i, _)| i);
-        let (Some(at), None) = (hits.next(), hits.next()) else { return None };
+        let places = |t: &Text| {
+            let mut out = HashMap::with_capacity(t.paras.len());
+            t.paras.iter().enumerate().for_each(|(i, p)| _ = out.entry(p.is).and_modify(|x| *x = None).or_insert(Some(i)));
+            out
+        };
+        let [there, here] = self.at.get_or_init(|| [places(old), places(self.text)]);
+        let (Some(Some(_)), Some(Some(at))) = (there.get(&first), here.get(&first)) else { return None };
+        let at = *at;
         let same = new.get(at..at + run.len())?.iter().zip(run).all(|(a, b)| a.is == b.is && a.story == b.story);
         let to = |s: Spot| Spot { para: s.para - span.start.para + at, at: s.at };
-        (same && old.paras.iter().filter(|p| p.is == first).count() == 1).then(|| Span { start: to(span.start), end: to(span.end) })
+        same.then(|| Span { start: to(span.start), end: to(span.end) })
     }
 
     /// Never from the text into a header or a note, and never over two of them.
@@ -796,8 +807,9 @@ impl<'a> Change<'a> {
         let gone = a.len().saturating_sub(b.len());
         let (start, stop, more) = if begin + end < a.len().min(b.len()) {
             // Other text in place of `begin..`: whole again only if that is beside the words.
-            let (near, far) = if taken.is_empty() { (from, to) } else { (blank(&a, from, true), blank(&a, to, false)) };
-            let beside = if taken.is_empty() { a.len() - end <= near || begin >= far } else { a.len() - end < near || begin > far };
+            let (before, after) = (a.len() - end <= from, begin >= to);
+            let touches = !taken.is_empty() && (a.len() - end == from || begin == to);
+            let beside = (before || after) && !touches;
             if !beside {
                 return None;
             }
@@ -811,7 +823,7 @@ impl<'a> Change<'a> {
                     return None;
                 }
                 (at, at, b.len() - a.len())
-            } else if low <= blank(&a, to, false) && high >= blank(&a, from, true) {
+            } else if low <= to && high >= from {
                 return None;
             } else {
                 (high, high, b.len() - a.len())
@@ -837,18 +849,6 @@ impl<'a> Change<'a> {
         let start_at = to_new_start(from);
         Some(Fate { left: Span { start: spot(start_at)?, end: spot(to_new(to).max(start_at))? }, taken })
     }
-}
-
-/// From `at` over the spaces before it, or after it.
-fn blank(text: &[char], mut at: usize, back: bool) -> usize {
-    let space = |c: Option<&char>| c.is_some_and(|c| c.is_whitespace() && *c != PARA);
-    while back && space(at.checked_sub(1).and_then(|i| text.get(i))) {
-        at -= 1;
-    }
-    while !back && space(text.get(at)) {
-        at += 1;
-    }
-    at
 }
 
 // ---------------------------------------------------------------- words
