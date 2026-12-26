@@ -214,7 +214,10 @@ def pictures(browser, base, fid, other, theme, ok):
         s.hook("cell.set", cell="F7", input="=5*1")
         s.hook("cell.set", cell="F6", input="item 5")
         s.hook("cell.set", cell="A1", input="5", sheet=other)
+        # A click first: bob's page was opened last, and in Firefox the keys still went there.
+        s.click_xy(700, 600)
         s.key("ctrl+h", settle=1.0)
+        s.need(s.wait_for(lambda: "find:with" in (s.snapshot("targets") or {}), secs=8), "Find and replace opens")
         s.pg.keyboard.type("5", delay=60)
         s.click_text("find:with")
         s.pg.keyboard.type("6", delay=60)
