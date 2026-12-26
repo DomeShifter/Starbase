@@ -137,7 +137,7 @@ async fn publicdl_locked_private_and_drive_files_are_refused() {
     assert_eq!(get(&app, &ip, "GET", &format!("/api/public/{token}/content"), &[VIEWER]).await.bytes, b"ZZLOCKED-BYTES", "positive control");
     // (Locked takes pictures through its route; the store's own record is what the link checks.)
     app.store.save_json(&app.store.meta().join("locked.json"), &json!({"files": {id.clone(): "boss"}})).unwrap();
-    assert!(crate::photos::locked::is_locked(&app.store, &id));
+    assert!(crate::photos::locked::may_be_locked(&app.store, &id, "ZZNAME-locked.docx"));
     check(app.clone(), ip.clone(), token, "ZZLOCKED-BYTES").await;
     // Private: a file in the account's linked-folder directory.
     let folder = format!("boss/{}/Library", crate::mounts::DIRECTORY);

@@ -342,7 +342,10 @@ def run(app, scen):
             assert page.call("GET", "/api/users")[0] == 401
             s.ctx.clear_cookies()
             if app == "sheets":
-                assert pg.evaluate("(() => { const o = window.__ws.filter(w => w.readyState === 1); o.forEach(w => w.close()); return o.length; })()"), "a live connection to cut"
+                # The server itself ends the live connection with the sign-in; nobody cuts it here.
+                assert pg.evaluate("window.__ws.length"), "a live connection was open"
+                gone = s.wait_for(lambda: pg.evaluate("window.__ws.every(w => w.readyState === 3)"), 10)
+                rec("the live connection ends with the sign-in", bool(gone), pg.evaluate("window.__ws.map(w => w.readyState)"))
                 pg.wait_for_timeout(300)
             if app == "notes":
                 note()

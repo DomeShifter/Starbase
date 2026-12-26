@@ -52,6 +52,13 @@ fn unique(taken: &mut HashSet<String>, name: &str) -> String {
 
 fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[String]) -> Result<Plan, Response<Body>> {
     let acc = sharing::Access::new(&app.store, app.auth, me);
+    if acc.locks_unknown && !folders.is_empty() {
+        // Its pictures are left out of `acc`: a copy that lacks them without saying so is no copy.
+        return Err(error(
+            503,
+            "This folder can't be downloaded right now: Starbase couldn't read which pictures are locked. Try again in a moment.",
+        ));
+    }
     let (all_files, all_folders) = app.store.walk();
     let by_path: HashMap<&String, &String> = acc.file_paths.iter().map(|(k, v)| (v, k)).collect();
     let mut taken = HashSet::new();

@@ -520,6 +520,9 @@ pub struct Access {
     pub folder_ids: HashMap<String, String>,
     pub file_paths: HashMap<String, String>,
     hidden: std::collections::HashSet<String>,
+    /// The list of locked pictures couldn't be read: every picture and video is left out, and no id
+    /// without a file here has a role. (A failed read, so this view is used once: [`Access::cached`].)
+    pub locks_unknown: bool,
     private_roots: Vec<String>,
     /// Server folders given to me as "Can view" (card 116): I may look, never change.
     view_roots: Vec<String>,
@@ -683,7 +686,9 @@ impl Access {
         let folder_ids: HashMap<String, String> =
             store.folder_index().iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
-        let mut hidden = crate::photolink::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
+        let locked = crate::photolink::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
+        let locks_unknown = locked.is_none();
+        let mut hidden = locked.unwrap_or_default();
         let drives: HashMap<String, Role> = if auth && store.spaces { crate::drives::access_roles(store, me) } else { Default::default() };
         // Card 303, THE id rule (review 5): a file in a shared drive I'm not in is left out of this
         // view altogether, not hidden, so `file_role` and every path lookup through `file_paths`
@@ -696,7 +701,7 @@ impl Access {
             .filter(|(_, p)| !(auth && store.spaces && unseen_drive(&drives, &homes, p).is_some()))
             .map(|(id, p)| (id.clone(), p.clone()))
             .filter(|(id, p)| {
-                if !allowed(p) && !shared_files.contains(id) {
+                if (!allowed(p) && !shared_files.contains(id)) || (locks_unknown && crate::photolink::lockable(p)) {
                     hidden.insert(id.clone());
                 }
                 !hidden.contains(id)
@@ -710,6 +715,7 @@ impl Access {
             folder_ids,
             file_paths,
             hidden,
+            locks_unknown,
             private_roots,
             view_roots,
             photo_root: std::sync::OnceLock::new(),
@@ -1087,9 +1093,15 @@ impl Access {
         None
     }
 
+    /// The list of locked pictures couldn't be read, and this view has no such file: it may be one
+    /// that was left out for that, so [`Self::file_role`] says None without knowing.
+    pub(crate) fn cannot_tell(&self, file: &str) -> bool {
+        self.locks_unknown && !self.hidden.contains(file) && !self.file_paths.contains_key(file)
+    }
+
     /// What I may do with a file.
     pub fn file_role(&self, file: &str) -> Role {
-        if self.hidden.contains(file) {
+        if self.hidden.contains(file) || self.cannot_tell(file) {
             return Role::None;
         }
         if let Some(path) = self.file_paths.get(file).filter(|p| self.in_drive(p)) {
