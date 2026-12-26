@@ -4,6 +4,7 @@
 - Offline, signed out, can't save, view only, comment only and a file in the Bin now have the same words and colour in all three, with what you can do about it.
 
 ### Fixed
+- Docs and Slides: a file that comes back from the Bin while it is open says that the page must be loaded again before you can change it. It said only "View only".
 - Docs, Sheets and Slides: when the network comes back, your changes are sent at once and "Offline" goes away by itself. It could stay for up to a minute.
 - Docs and Slides: Retry beside "Can't save" did nothing. Now it tries again at once, and it shows only where trying again can help.
 
