@@ -165,6 +165,8 @@ mod sidebar;
 #[cfg(test)]
 mod sidebar_lazy_tests;
 #[cfg(test)]
+mod sort_pages_tests;
+#[cfg(test)]
 mod state_keys_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod test;
@@ -2152,6 +2154,14 @@ impl Home {
             self.sort_items(&mut items);
         }
         items
+    }
+
+    /// Whether Sort changes the page shown (card 616). Recent, Storage, the Bins and the page of all
+    /// shared drives have an order of their own, so they show no Sort button and no Sort commands. What
+    /// a search finds does follow Sort, on every page.
+    fn sort_works(&self) -> bool {
+        !self.finder.search.trim().is_empty()
+            || !matches!(self.view, Some(View::Recent | View::Storage | View::Bin | View::DriveBin(_) | View::Drives))
     }
 
     fn save_sort(&self) {

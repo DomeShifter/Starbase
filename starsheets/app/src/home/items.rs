@@ -660,7 +660,7 @@ impl Home {
             }
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         }
-        let sort = ["Name", "Date modified", "Size"].get(self.sort.sort_by as usize).unwrap_or(&"Name").to_string();
+        let sort = self.sort_works().then(|| ["Name", "Date modified", "Size"].get(self.sort.sort_by as usize).unwrap_or(&"Name").to_string());
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
         let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
@@ -670,7 +670,7 @@ impl Home {
             nav,
             clear: searching,
             left,
-            sort: Some(sort.clone()),
+            sort: sort.clone(),
             view,
             menus: Vec::new(),
             selection: None,

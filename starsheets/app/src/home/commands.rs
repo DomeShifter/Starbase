@@ -12,7 +12,7 @@ impl Home {
         let up = self.up_view().is_some();
         let mixed = self.sort.mixed;
         let c = |id: &str, label: &str, keys: &str| Command::new(id, label, keys);
-        vec![
+        let mut all = vec![
             c("go.mine", "Go › My Drive", ""),
             c("go.shared", "Go › Shared with me", ""),
             c("go.sharing", "Go › Shared by me", ""),
@@ -32,7 +32,11 @@ impl Home {
             c("help.search", "Help › Search every command", "Alt+/"),
             c("help.shortcuts", "Help › Keyboard shortcuts", "Ctrl+/"),
             c("help.about", "Help › About Starbase", ""),
-        ]
+        ];
+        if !self.sort_works() {
+            all.retain(|c| !c.id.starts_with("sort."));
+        }
+        all
     }
 
     /// Takes Alt+/ and Ctrl+/, draws the box and runs what was picked.
