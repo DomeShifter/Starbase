@@ -64,19 +64,18 @@ def main():
             return s.pg.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(target)},{json.dumps(kw)}))")
 
         s.sign_in("bob")
-        # The seed's groups are small: all of them joined make one big person (again after a run in another browser took faces off).
-        lst = people()
-        all_ = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda g: -(g.get("count") or 0))
-        big = person_id() or (all_ and all_[0]["id"])
-        rest = [g["id"] for g in all_ if g["id"] != big]
-        if (faces_total() or 0) < 18 and rest:
-            r = s.ctx.request.post(s.base + "/api/photos/people/merge", data=json.dumps({"ids": rest, "into": big}), headers=J)
-            big = r.json().get("person") or big if r.ok else big
-        if person_id() is None and big:
-            s.ctx.request.post(s.base + f"/api/photos/people/{big}/name", data=json.dumps({"name": WHO}), headers=J)
-        rec("seed: a person with many faces", (faces_total() or 0) >= 18, (faces_total(), [g.get("count") for g in all_]))
-        s.open("drive", tab="photos")
-        time.sleep(6)
+        def big_person():
+            # The seed's groups are small: all of them joined make one big person (again after a run in another browser took faces off).
+            lst = people()
+            all_ = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda g: -(g.get("count") or 0))
+            big = person_id() or (all_ and all_[0]["id"])
+            rest = [g["id"] for g in all_ if g["id"] != big]
+            if (faces_total() or 0) < 18 and rest:
+                r = s.ctx.request.post(s.base + "/api/photos/people/merge", data=json.dumps({"ids": rest, "into": big}), headers=J)
+                big = r.json().get("person") or big if r.ok else big
+            if person_id() is None and big:
+                s.ctx.request.post(s.base + f"/api/photos/people/{big}/name", data=json.dumps({"name": WHO}), headers=J)
+            rec("seed: a person with many faces", (faces_total() or 0) >= 18, (faces_total(), [g.get("count") for g in all_]))
 
         def open_faces():
             if "people:back" in tg():
@@ -106,6 +105,9 @@ def main():
             s.pg.set_viewport_size({"width": w, "height": 520})  # (low, so that some twenty faces scroll)
             time.sleep(1.5)
             tag = f"{br}-{w}"
+            big_person()
+            s.open("drive", tab="photos")  # afresh: the Undo message of the width before covers faces in a low window
+            time.sleep(6)
             try:
                 open_faces()
                 n0 = faces_total() or 0
