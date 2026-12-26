@@ -3,6 +3,7 @@
 //! changes in the order they arrive, sends them to every tab and saves the file a moment after
 //! things go quiet.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,7 @@ use starsheets_sync::{self as sync, Change, Moves, ToClient, ToServer};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::Shared;
+use crate::lines::{self, Line};
 use crate::store::now;
 
 #[path = "live_points.rs"]
@@ -55,6 +57,11 @@ const HISTORY: usize = 200;
 const RECHECK: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const RECHECK: Duration = Duration::from_millis(300);
+/// ... and this long after a check that could not be made (`Room::held`).
+#[cfg(not(test))]
+const RECHECK_AGAIN: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const RECHECK_AGAIN: Duration = Duration::from_millis(300);
 /// A tab gets the whole file again (Resync) at most this often; asks in between are answered
 /// together when the time is up.
 #[cfg(not(test))]
@@ -75,6 +82,8 @@ enum RoomMsg {
         can_edit: bool,
         out: UnboundedSender<String>,
         have: Option<String>,
+        /// Its sign-in (None: a desktop app, or sign-in off).
+        line: Option<Arc<Line>>,
     },
     Leave {
         client: String,
@@ -284,9 +293,9 @@ impl Rooms {
 /// role from the old place. `None`: something could not be read, so nobody can tell (card 518);
 /// that is neither a role nor "no access". Call under the store lock.
 pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file: &str) -> Option<crate::sharing::Role> {
-    let failed = crate::store::failed_reads::count_here();
+    let failed = crate::store::failed_reads::count_here_but_locks();
     let role = live_role_at(app, user, file, app.store.path_of(file).ok()?);
-    (failed == crate::store::failed_reads::count_here()).then_some(role)
+    (failed == crate::store::failed_reads::count_here_but_locks()).then_some(role)
 }
 
 /// [`live_role`] with the file's place already found (`now`, from `path_of` or [`recheck_place`]):
@@ -295,6 +304,10 @@ pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file
 fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, now: Option<String>) -> crate::sharing::Role {
     use crate::sharing::{Access, Role};
     let a = Access::new(&app.store, app.auth, user);
+    if a.cannot_tell(file) {
+        crate::store::failed_reads::count_one();
+        return Role::None;
+    }
     let Some(now) = now.filter(|_| app.auth && app.store.spaces) else { return a.file_role(file) };
     // A drive's file, also in a second copy of the files (card 407). The view leaves such a file
     // out, and `file_role` gives the server's owner every id it doesn't know, so it is asked first.
@@ -390,6 +403,8 @@ pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocke
     // Listening for removed devices before the sign-in is checked: a device removed in between
     // is caught either way (refused here, or seen as a change at once).
     let revoked = crate::devices::REVOKED.subscribe();
+    // The same for the sign-in itself.
+    let line = crate::session_line(&app, &headers);
     // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
     let user = crate::current_user(&app, &headers);
     if app.auth && user.is_none() {
@@ -400,7 +415,10 @@ pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocke
     let device = crate::guard::device_token(&headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
     // A tab's biggest message is a change sent whole; packed it stays well under MAX_FRAME (and
     // a frame may unpack to at most sync::MAX_UNPACKED).
-    upgrade.max_message_size(sync::MAX_FRAME).max_frame_size(sync::MAX_FRAME).on_upgrade(move |socket| connection(app, socket, user, device, revoked))
+    upgrade
+        .max_message_size(sync::MAX_FRAME)
+        .max_frame_size(sync::MAX_FRAME)
+        .on_upgrade(move |socket| connection(app, socket, user, device, revoked, line))
 }
 
 /// Whether a file open in a room imports from `file`, directly or through at most `hops` more
@@ -437,12 +455,40 @@ fn who(user: &Option<crate::auth::User>) -> String {
     user.as_ref().map_or_else(|| "a guest".to_string(), |u| u.username.clone())
 }
 
+/// One tab's connection, until it closes or the sign-in it was opened with is over (lines.rs).
 async fn connection(
     app: Shared,
     mut socket: WebSocket,
     user: Option<crate::auth::User>,
     device: Option<String>,
+    revoked: tokio::sync::watch::Receiver<u64>,
+    line: Option<Arc<Line>>,
+) {
+    let name = who(&user);
+    let mut joined = None;
+    let over = tokio::select! {
+        biased;
+        () = lines::over(&app, line.as_ref()) => true,
+        () = serve(&app, &mut socket, user, device, revoked, line.clone(), &mut joined) => false,
+    };
+    if let Some((file, client)) = joined {
+        app.rooms.send(&app, &file, RoomMsg::Leave { client });
+    }
+    if over {
+        crate::log::note(&app.store, &format!("a page of {name} was closed off: its sign-in is over"));
+        lines::close(&mut socket).await;
+    }
+}
+
+/// `joined`: the file and the connection's name there, once it is in the file's room.
+async fn serve(
+    app: &Shared,
+    socket: &mut WebSocket,
+    user: Option<crate::auth::User>,
+    device: Option<String>,
     mut revoked: tokio::sync::watch::Receiver<u64>,
+    line: Option<Arc<Line>>,
+    joined: &mut Option<(String, String)>,
 ) {
     // The first message says which file.
     let (file, tab, have) = loop {
@@ -458,7 +504,7 @@ async fn connection(
                     // Card 424: a tab loaded for somebody else does not join as the person signed in now.
                     // A message, never "no access": the tab keeps its unsent changes and tries again.
                     if let (Some(page), Some(me)) = (&page, &user)
-                        && let Some(why) = crate::page_person::why_not(&app, page.as_bytes(), me, true)
+                        && let Some(why) = crate::page_person::why_not(app, page.as_bytes(), me, true)
                     {
                         let _ = socket.send(Message::Text(text(&ToClient::OtherPerson { text: why }).into())).await;
                         return;
@@ -521,7 +567,7 @@ async fn connection(
     // (a photo, a PDF…) is never read or saved as a spreadsheet.
     let path = {
         let (app, file) = (app.clone(), file.clone());
-        crate::lockstat::spawn_blocking(move || app.store.path_of(&file).ok().flatten()).await.ok().flatten()
+        crate::blocking(&app, move |app| app.store.path_of(&file).ok().flatten()).await.flatten()
     };
     let refuse = match path.as_deref() {
         Some(p) if crate::store::is_doc(p) => Some("That's a document: open it in Starbase Docs."),
@@ -538,7 +584,8 @@ async fn connection(
     let (out, mut outbox) = unbounded_channel::<String>();
     let _open = app.rooms.ending.socket();
     let name = who(&user);
-    app.rooms.send(&app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have });
+    *joined = Some((file.clone(), client.clone()));
+    app.rooms.send(app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have, line });
     // A ping now and then keeps proxies from closing a quiet connection.
     let mut ping = tokio::time::interval(Duration::from_secs(30));
     ping.tick().await;
@@ -567,7 +614,7 @@ async fn connection(
                     _ => break,
                 };
                 match t.and_then(|t| serde_json::from_str::<ToServer>(&t).map_err(|e| e.to_string())) {
-                    Ok(msg) => app.rooms.send(&app, &file, RoomMsg::From { client: client.clone(), msg }),
+                    Ok(msg) => app.rooms.send(app, &file, RoomMsg::From { client: client.clone(), msg }),
                     Err(e) => {
                         let _ = socket.send(Message::Text(text(&ToClient::Message { text: format!("bad message: {e}") }).into())).await;
                     }
@@ -590,13 +637,12 @@ async fn connection(
                 }
                 // The room let this tab go (or ended with the server).
                 None => {
-                    stop::goodbye(&mut socket).await;
+                    stop::goodbye(socket).await;
                     break;
                 }
             },
         }
     }
-    app.rooms.send(&app, &file, RoomMsg::Leave { client });
 }
 
 // ---------------------------------------------------------------- rooms
@@ -606,8 +652,48 @@ const NO_ACCESS: &str = "You don't have access to this file.";
 const NO_NUMBER: &str = "This change has no number the server can keep. Please reload the page.";
 const DEVICE_REMOVED: &str = "This app was disconnected from your account. Connect it again to carry on.";
 
+/// The way to one tab. Once its sign-in is over (lines.rs) nothing more is taken from it or handed to it.
+struct Out {
+    to: UnboundedSender<String>,
+    /// None: a desktop app, or sign-in off.
+    line: Option<Arc<Line>>,
+    /// While nobody can tell who may still have the file open (`Room::held`): what is to go out then.
+    waits: RefCell<Option<Vec<String>>>,
+}
+
+impl Out {
+    fn is_over(&self) -> bool {
+        self.line.as_ref().is_some_and(|l| l.is_over())
+    }
+
+    fn send(&self, message: String) {
+        if self.is_over() {
+            return;
+        }
+        match self.waits.borrow_mut().as_mut() {
+            Some(waits) => waits.push(message),
+            None => drop(self.to.send(message)),
+        }
+    }
+
+    /// From now on nothing goes out ([`Self::go_on`], [`Self::forget_waiting`]).
+    fn wait(&self) {
+        self.waits.borrow_mut().get_or_insert_default();
+    }
+
+    fn go_on(&self) {
+        for message in self.waits.take().unwrap_or_default() {
+            self.send(message);
+        }
+    }
+
+    fn forget_waiting(&self) {
+        self.waits.take();
+    }
+}
+
 struct Client {
-    out: UnboundedSender<String>,
+    out: Out,
     can_edit: bool,
     /// Who it is (None: a guest, with sign-in off), to check their access again.
     user: Option<crate::auth::User>,
@@ -772,6 +858,9 @@ struct Room {
     saving: Option<(u64, std::sync::mpsc::Receiver<Saved>)>,
     /// When everyone's access was last checked again.
     access_checked: Instant,
+    /// Some: at the last check nobody could tell who may still have the file open. Everybody stays,
+    /// and what came since waits here, in order, until the check can be made.
+    held: Option<VecDeque<RoomMsg>>,
     /// The tab that made the last change and the sheet it is on: the file is saved open on that
     /// sheet, so a download or another device opens where the work was (each tab itself reopens
     /// where its person last was, remembered in the browser).
@@ -874,6 +963,7 @@ impl Room {
             hash: None,
             saving: None,
             access_checked: Instant::now(),
+            held: None,
             last_sheet: None,
             announced: None,
             pending: None,
@@ -915,7 +1005,7 @@ impl Room {
             if room.saving.is_none() && room.disk_checked.elapsed() >= DISK_CHECK {
                 room.check_disk();
             }
-            if room.access_checked.elapsed() >= RECHECK {
+            if room.access_checked.elapsed() >= if room.held.is_some() { RECHECK_AGAIN } else { RECHECK } {
                 room.recheck();
             }
             room.serve_resyncs();
@@ -983,21 +1073,21 @@ impl Room {
 
     fn to(&self, client: &str, m: &ToClient) {
         if let Some(c) = self.clients.get(client) {
-            let _ = c.out.send(text(m));
+            c.out.send(text(m));
         }
     }
 
     /// Card 252: a message that may name a folder, worded for each tab's own person.
     fn all_each(&self, make: impl Fn(&Client) -> ToClient) {
         for c in self.clients.values() {
-            let _ = c.out.send(text(&make(c)));
+            c.out.send(text(&make(c)));
         }
     }
 
     fn all(&self, m: &ToClient) {
         let t = text(m);
         for c in self.clients.values() {
-            let _ = c.out.send(t.clone());
+            c.out.send(t.clone());
         }
     }
 
@@ -1061,13 +1151,39 @@ impl Room {
         ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done, dirty, save_problem }
     }
 
-    fn handle(&mut self, msg: RoomMsg) {
+    /// While nobody can tell who may have the file open: keeps `msg` for later, unless it is one that
+    /// needs no answer to that. Sheets to add are refused, as the person who asks waits for it.
+    fn hold(&mut self, msg: RoomMsg) -> Option<RoomMsg> {
+        let Some(held) = &mut self.held else { return Some(msg) };
         match msg {
-            RoomMsg::Join { client, tab, user, can_edit, out, have } => {
+            RoomMsg::Recheck | RoomMsg::Stop | RoomMsg::Workbook { .. } => return Some(msg),
+            RoomMsg::AddSheets { reply, .. } => {
+                let _ = reply.send(Err(crate::store::failed_reads::NOT_SAVED.into()));
+            }
+            msg => {
+                // Of one tab's moves about the sheet only the last counts.
+                let place = |m: &RoomMsg| match m {
+                    RoomMsg::From { client, msg: ToServer::Presence { .. } } => Some(client.clone()),
+                    _ => None,
+                };
+                if place(&msg).is_some() && held.back().and_then(place) == place(&msg) {
+                    held.pop_back();
+                }
+                held.push_back(msg);
+            }
+        }
+        None
+    }
+
+    fn handle(&mut self, msg: RoomMsg) {
+        let Some(msg) = self.hold(msg) else { return };
+        match msg {
+            RoomMsg::Join { client, tab, user, can_edit, out, have, line } => {
+                let out = Out { to: out, line, waits: RefCell::default() };
                 // Names are the server's and never reused, so this doesn't happen; if it did, the
                 // one already here stays (nobody can push someone else out).
                 if self.clients.contains_key(&client) {
-                    let _ = out.send(text(&ToClient::Message { text: "This connection is already open.".into() }));
+                    out.send(text(&ToClient::Message { text: "This connection is already open.".into() }));
                     return;
                 }
                 let undo_as = format!("{}/{tab}", user.as_ref().map_or("", |u| u.username.as_str()));
@@ -1080,7 +1196,7 @@ impl Room {
                 let welcome = self.welcome(have, can_edit, &client, mark.as_deref(), user.as_ref());
                 // Without the workbook: the tab has this very copy, also under what it did meanwhile.
                 let has_it = matches!(welcome, ToClient::Welcome { workbook: None, .. }).then_some(self.seq);
-                let _ = out.send(text(&welcome));
+                out.send(text(&welcome));
                 let answered = mark.as_deref().map_or(0, |m| self.marks.last(m));
                 // Without sign-in (STARBASE_AUTH=off) people are guests, numbered as they come.
                 let person = match user.clone() {
@@ -1094,7 +1210,7 @@ impl Room {
                 };
                 for (other, c) in &self.clients {
                     if let Some((sheet, sel)) = &c.presence {
-                        let _ = out.send(text(&ToClient::Presence { client: other.clone(), sheet: *sheet, sel: sel.clone() }));
+                        out.send(text(&ToClient::Presence { client: other.clone(), sheet: *sheet, sel: sel.clone() }));
                     }
                 }
                 let name = client.clone();
@@ -1147,8 +1263,9 @@ impl Room {
             RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
             RoomMsg::RereadImports => self.refresh_imports(None),
             RoomMsg::Stop => {}
-            // From a connection that isn't (or is no longer) in the room: nothing it says counts.
-            RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
+            // From a connection that isn't (or is no longer) in the room, or whose sign-in is over:
+            // nothing it says counts. No answer: the tab keeps it and sends it when signed in again.
+            RoomMsg::From { client, .. } if self.clients.get(&client).is_none_or(|c| c.out.is_over()) => {}
             RoomMsg::From { client, msg }
                 if matches!(msg, ToServer::Change { .. } | ToServer::Undo { .. } | ToServer::Redo { .. })
                     && !self.clients.get(&client).is_some_and(|c| c.can_edit) =>
@@ -1192,7 +1309,7 @@ impl Room {
                     let m = text(&ToClient::Presence { client: client.clone(), sheet, sel });
                     for (other, c) in &self.clients {
                         if *other != client {
-                            let _ = c.out.send(m.clone());
+                            c.out.send(m.clone());
                         }
                     }
                 }
@@ -1211,7 +1328,7 @@ impl Room {
         let mut people: Vec<sync::Person> = self.clients.values().map(|c| c.person.clone()).collect();
         people.sort_by(|a, b| a.name.cmp(&b.name).then(a.client.cmp(&b.client)));
         for (id, c) in &self.clients {
-            let _ = c.out.send(text(&ToClient::People { people: people.clone(), you: id.clone() }));
+            c.out.send(text(&ToClient::People { people: people.clone(), you: id.clone() }));
         }
     }
 
@@ -1768,9 +1885,9 @@ impl Room {
             if let Some(c) = self.clients.get_mut(&k) {
                 c.resync_wanted = false;
                 c.resync_at = Some(Instant::now());
-                let _ = c.out.send(m.clone());
+                c.out.send(m.clone());
                 if let Some(saved) = &saved {
-                    let _ = c.out.send(saved.clone());
+                    c.out.send(saved.clone());
                 }
             }
         }
@@ -1779,18 +1896,19 @@ impl Room {
     /// Checks again what everyone here may do, the same way joining does (security review
     /// #10). Someone who may no longer open the file is told and disconnected; someone whose
     /// role changed between viewing and editing gets the file again with the new role.
-    /// Card 518: when a record could not be read meanwhile, nobody's role changes; the next check
-    /// looks again.
+    /// Card 518: when a record could not be read meanwhile, nobody's role changes and nobody is put
+    /// out, but until a check can be made nothing is taken from anybody or handed to anybody
+    /// (`Room::held`): the pages keep what is not answered.
     fn recheck(&mut self) {
         self.access_checked = Instant::now();
-        if self.clients.is_empty() {
+        if self.clients.is_empty() && self.held.is_none() {
             return;
         }
         #[cfg(test)]
         {
             PLACE_TEST.lock().unwrap_or_else(|e| e.into_inner()).entry(self.file.clone()).or_default().0 += 1;
         }
-        let failed = crate::store::failed_reads::count_here();
+        let failed = crate::store::failed_reads::count_here_but_locks();
         // Found once for everyone here, before the lock (data review S1).
         let place = recheck_place(&self.app, &self.file);
         let roles: Vec<(String, crate::sharing::Role)> = {
@@ -1827,10 +1945,17 @@ impl Room {
                 .collect()
         };
         // Before anyone is told anything: a record that could not be read says nothing about them.
-        if failed != crate::store::failed_reads::count_here() {
-            eprintln!("{}: who may still have it open can't be checked now; looked at again.", self.path.clone().unwrap_or_default());
+        if failed != crate::store::failed_reads::count_here_but_locks() {
+            if self.held.is_none() {
+                eprintln!("{}: who may still have it open can't be checked now; looked at again.", self.path.clone().unwrap_or_default());
+                self.held = Some(VecDeque::new());
+                self.clients.values().for_each(|c| c.out.wait());
+            }
+            // The look itself may have taken long.
+            self.access_checked = Instant::now();
             return;
         }
+        let held = self.held.take();
         let mut left = false;
         for (k, role) in roles {
             if role == crate::sharing::Role::None {
@@ -1839,11 +1964,15 @@ impl Room {
                         &self.app.store,
                         &format!("{} no longer has access to {}: disconnected", who(&c.user), self.path.clone().unwrap_or_default()),
                     );
+                    c.out.forget_waiting();
                     // Dropping `out` ends the connection once this is sent.
-                    let _ = c.out.send(text(&ToClient::NoAccess { text: NO_ACCESS.into() }));
+                    c.out.send(text(&ToClient::NoAccess { text: NO_ACCESS.into() }));
                 }
                 left = true;
                 continue;
+            }
+            if let Some(c) = self.clients.get(&k) {
+                c.out.go_on();
             }
             let can_edit = role >= crate::sharing::Role::Edit;
             if self.clients.get(&k).is_some_and(|c| c.can_edit != can_edit) {
@@ -1852,7 +1981,7 @@ impl Room {
                 if let Some(c) = self.clients.get_mut(&k) {
                     c.can_edit = can_edit;
                     c.blocked = None;
-                    let _ = c.out.send(text(&welcome));
+                    c.out.send(text(&welcome));
                 }
             }
         }
@@ -1862,6 +1991,9 @@ impl Room {
                 self.empty_since = Some(Instant::now());
                 self.save_if_due(true);
             }
+        }
+        for msg in held.into_iter().flatten() {
+            self.handle(msg);
         }
     }
 
@@ -2214,7 +2346,10 @@ fn save_file(
     }
     sync::into_host(&mut wb);
     sync::taken::put(&mut wb, taken);
-    let name = app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into());
+    let name = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into())
+    };
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string().into()))?;
     // The contents are hashed before the lock too: a big file takes a while.
     let shown = points::Shown { sha: points::hash(&bytes), look };

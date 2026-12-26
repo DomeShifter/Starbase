@@ -593,7 +593,7 @@ pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str,
 
 // ---------------------------------------------------------------- sessions
 
-fn token_hash(token: &str) -> String {
+pub(crate) fn token_hash(token: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(token.as_bytes()))
 }
@@ -648,6 +648,13 @@ fn look_sessions(store: &Store) -> Map<String, Value> {
     store.try_load_json(&sessions_path(store)).unwrap_or_default()
 }
 
+/// The sign-ins that are good now, by hash. An error: nobody can tell (the list can't be read, is
+/// damaged, or is missing although there was one).
+pub(crate) fn sessions_now(store: &Store) -> std::io::Result<std::collections::HashSet<String>> {
+    let (sessions, t) = (crate::spaces::try_json_strict(store, &sessions_path(store))?, now());
+    Ok(sessions.into_iter().filter(|(_, v)| v.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > t).map(|(hash, _)| hash).collect())
+}
+
 /// A session made through single sign-on, still valid: when it was made.
 pub fn sso_session_made(store: &Store, token: &str) -> Option<f64> {
     let sessions = look_sessions(store);
@@ -691,7 +698,8 @@ pub fn session_id_token(store: &Store, token: &str) -> Option<String> {
 }
 
 /// Ends one sign-in. The browser forgets its cookie whatever happens here, so a sign-in that
-/// stays in the list is tried once more and then logged (card 514).
+/// stays in the list is tried once more and then logged (card 514). Its open lines end either way:
+/// that was asked for, and no page loses anything by it (lines.rs).
 pub fn end_session(store: &Store, token: &str) {
     let end = || {
         let mut sessions = store.try_load_json(&sessions_path(store))?;
@@ -703,6 +711,17 @@ pub fn end_session(store: &Store, token: &str) {
     if let Err(e) = end().or_else(|_| end()) {
         eprintln!("a sign-in could not be ended: {e}");
     }
+    crate::lines::end(store, &[token_hash(token)]);
+}
+
+/// Ends the sign-ins `which` picks, and then their open lines (lines.rs).
+fn end_where(store: &Store, which: impl Fn(&Value) -> bool) -> std::io::Result<()> {
+    let mut sessions = store.try_load_json(&sessions_path(store))?;
+    let gone: Vec<String> = sessions.iter().filter(|(_, v)| which(v)).map(|(hash, _)| hash.clone()).collect();
+    sessions.retain(|_, v| !which(v));
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    crate::lines::end(store, &gone);
+    Ok(())
 }
 
 /// Signs `username` out everywhere, desktop apps included. An error = some sign-ins are
@@ -710,9 +729,7 @@ pub fn end_session(store: &Store, token: &str) {
 pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps connected to the account too (devices.rs).
     let devices = crate::devices::remove_all(store, username);
-    let mut sessions = store.try_load_json(&sessions_path(store))?;
-    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
-    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    end_where(store, |v| v.get("user").and_then(Value::as_str) == Some(username))?;
     devices
 }
 
@@ -720,9 +737,7 @@ pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
 pub fn end_sso_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps allowed from such a session go with them (devices.rs).
     let devices = crate::devices::remove_sso(store, username);
-    let mut sessions = store.try_load_json(&sessions_path(store))?;
-    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
-    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    end_where(store, |v| v.get("user").and_then(Value::as_str) == Some(username) && v.get("sso").and_then(Value::as_bool) == Some(true))?;
     devices
 }
 

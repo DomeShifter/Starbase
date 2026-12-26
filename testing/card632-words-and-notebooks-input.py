@@ -13,7 +13,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
            keeps every byte; mended, the old words are there and the new one joins them.
  docs      the same file, Docs: its list is "could not be read", never empty, and the file keeps every byte.
  lost      Sheets, Settings > Spelling: a word is removed and the answer gets lost although the server did it; Undo must put
-           it back on the server too. Then the connection goes: a word added now is asked about on closing the page, and
+           it back on the server too. Then the connection goes: a word added now waits in this browser, and
            goes up by itself when the connection is back.
  lostdocs  the same in Docs.
  notebook  two people with one notebook open: B saves, then A presses Done. B's text stays on the server, A is told, and
@@ -86,8 +86,9 @@ def run(case):
                 s.click_text("Settings"); s.click_text("settings:section:spelling")
                 assert s.wait_for(lambda: spell("source") == "Server" and spell("words") == ["keptword"], 20), s.snapshot("spell")
                 held, done = [], []
-                pg.route("**/api/words", lambda x: held.append(x) if x.request.method == "POST" else x.continue_())
-                pg.on("response", lambda r: done.append((r.request.method, r.url.split("/api/")[1], r.status)) if "/api/words" in r.url else None)
+                # Card 634: every change is a POST to /api/words/change.
+                pg.route(re.compile(r"/api/words(/change)?$"), lambda x: held.append(x) if x.request.method == "POST" and not held else x.continue_())
+                pg.on("response", lambda r: done.append((r.request.method, r.status)) if "/api/words" in r.url else None)
                 s.click_text("spell:new")
                 pg.keyboard.type(w, delay=40)
                 s.click_text("spell:add")
@@ -95,7 +96,7 @@ def run(case):
             s.click_text(f"spell:remove:{w}")
             time.sleep(2)
             held[0].continue_()
-            both = s.wait_for(lambda: {("POST", "words"), ("POST", "words/remove")} <= {(m, u) for m, u, _ in done}, 20)
+            both = s.wait_for(lambda: sum(m != "GET" for m, _ in done) >= 2, 20)
             s.need(both, "both changes were answered", done)
             time.sleep(1.5)
             rec("the removed word is gone on the server", on_server() == ["keptword"], (on_server(), done))
@@ -207,9 +208,11 @@ def run(case):
                 time.sleep(0.5)
                 s.click_text("Settings"); s.click_text("settings:section:spelling")
                 assert s.wait_for(lambda: here() == ["keptword"], 30), s.snapshot("spell")
-                gone = []
+                gone, again = [], []
                 def lose(x):
-                    if x.request.url.endswith("/remove") and not gone:
+                    if gone and again is not None and x.request.method == "GET":
+                        return again.append(x)  # the page reads the list again at once, and with it the note goes
+                    if (x.request.post_data_json or {}).get("remove") and not gone:
                         x.fetch()
                         return gone.append(x)
                     x.continue_()
@@ -223,6 +226,9 @@ def run(case):
             gone[0].abort()
             s.need(s.wait_for(lambda: spell("failed") if app == "docs" else spell("error"), 10), "the page knows that no answer came", s.snapshot("spell"))
             s.shot(f"{BR}-{case}-no-answer")
+            reads, again = again, None
+            for x in reads:
+                x.continue_()
             s.click_xy(*at)
             rec("Undo shows the word again at once", s.wait_for(lambda: here() == ["keptword"], 5), here())
             rec("Undo puts the word back on the server", s.wait_for(lambda: on_server() == ["keptword"], 25), on_server())
@@ -238,7 +244,9 @@ def run(case):
             time.sleep(5)
             s.shot(f"{BR}-{case}-offline")
             rec("without a connection the word stays on the page", w in here(), here())
-            rec("and closing the page asks first", closing_asks())
+            # Card 634: it waits in this browser, so closing the page loses nothing and need not ask.
+            waits = pg.evaluate("Object.entries(localStorage).filter(e => e[0].startsWith('starbase.words.')).map(e => e[1]).join()")
+            rec("it waits in this browser, so closing the page asks nothing", w in waits and not closing_asks(), waits)
             s.ctx.set_offline(False)
             rec("the connection is back: it goes up by itself", s.wait_for(lambda: w in on_server(), 12), on_server())
             return

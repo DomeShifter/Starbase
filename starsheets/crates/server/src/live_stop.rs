@@ -157,6 +157,9 @@ impl Room {
     pub(super) fn finish(&mut self) {
         let app = self.app.clone();
         let Some((report, until)) = app.rooms.ending.begun.get() else { return };
+        // Nothing that waited for a check of who has access goes out any more. What became of the
+        // changes taken before it does.
+        self.clients.values().for_each(|c| c.out.forget_waiting());
         let end = if self.dirty_since.is_none() && self.saving.is_none() {
             End::Clean
         } else {

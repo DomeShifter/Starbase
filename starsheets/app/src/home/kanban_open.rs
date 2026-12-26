@@ -10,7 +10,19 @@ use std::collections::HashMap;
 
 use egui::{Id, Ui, UiBuilder};
 
+use starbase_design::ui::not_open::Why;
+
 use super::kanban_model::{Board, Card, CardPosition, Column, new_uid};
+
+/// Card 647: an answer of the server came, and the board the address names is not among the files here.
+/// None: the list is being read once more, that answer decides. `failed`: why it could not be read. Only
+/// a list that was really read can say that the board isn't in it.
+pub(super) fn not_listed(read_again: bool, failed: Option<&str>) -> Option<Why> {
+    if read_again {
+        return None;
+    }
+    Some(failed.map_or(Why::NotHere, |why| Why::Trouble(if why.is_empty() { "you're signed out" } else { why }.into())))
+}
 
 fn card_at(board: &Board, (column, i): CardPosition) -> Option<&Card> {
     board.columns.get(column)?.cards.get(i)

@@ -751,6 +751,8 @@ mod library_cache_tests;
 mod library_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
+#[path = "locked_unread_tests.rs"]
+mod locked_unread_tests;
 #[path = "lookalike_allowed_tests.rs"]
 mod lookalike_allowed_tests;
 #[path = "lookalike_cache_tests.rs"]
@@ -841,6 +843,8 @@ mod progress_route_tests;
 mod rank_speed_tests;
 #[path = "removed_name_tests.rs"]
 mod removed_name_tests;
+#[path = "same_faces_tests.rs"]
+mod same_faces_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "search_months_tests.rs"]

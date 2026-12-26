@@ -94,7 +94,8 @@ Things to know:
 - If you tried a pre-release build of single sign-on (never in a release): owners the owner
   group made then stay owners after leaving the group (fix by hand: `"owner": false` for them
   in `.starsheets/users.json`, with the server stopped), and sessions made then last 30 days
-  (deleting `.starsheets/sessions.json` signs everyone out).
+  (deleting `.starsheets/sessions.json` with the server stopped signs everyone out; while the
+  server runs, sign-in is refused until the file is back or the server is started again).
 - Starbase Sheets checks the service's certificate against the computer's (or container's) own list:
   see "Your own certificate" below.
 - The server reads the service's settings at start (a problem shows in its log straight away),

@@ -20,15 +20,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::Response;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::routes::{mark_stars, photo_json, stars_of};
-use crate::store::Store;
+use crate::store::{Store, failed_reads};
 use crate::{Shared, auth, blocking, error, guard, send_json, sharing};
 
 /// How long Locked stays open after it was last used.
@@ -40,22 +41,86 @@ fn file(store: &Store) -> std::path::PathBuf {
     store.meta().join("locked.json")
 }
 
-/// Locked file id -> its owner (username; `removed:<username>` once that account is gone).
-pub fn all(store: &Store) -> HashMap<String, String> {
-    store
-        .load_json(&file(store))
-        .get("files")
-        .and_then(Value::as_object)
-        .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
-        .unwrap_or_default()
+/// What the person is told while nobody can tell which pictures are locked.
+const UNKNOWN_NOW: &str = "Pictures can't be shown right now: Starbase couldn't read which ones are locked. Try again in a moment.";
+
+/// The server folders whose list couldn't be read at the last look ([`all`]).
+static UNKNOWN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+/// Locked file id -> its owner (username; `removed:<username>` once that account is gone). Nothing
+/// is locked only when the file is MISSING. One that can't be read or is damaged is an error, never
+/// an empty list: it counts as a failed read (what is worked out meanwhile is used once, never
+/// kept), and this request writes nothing over it (store/failed_reads.rs).
+pub fn all(store: &Store) -> std::io::Result<HashMap<String, String>> {
+    let path = file(store);
+    let got = failed_reads::of_locks(|| crate::spaces::try_json_strict(store, &path).and_then(|m| entries(&m)));
+    let mut unknown = UNKNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    match &got {
+        Ok(_) => {
+            if unknown.remove(&store.root) {
+                // Lists kept from before it could be read again lack every picture: none is used again.
+                sharing::bump_access_gen(&store.root);
+                crate::listcache::changed();
+            }
+        }
+        Err(e) => {
+            failed_reads::note(&path);
+            if unknown.insert(store.root.clone()) {
+                eprintln!("{} can't be read ({e}): no picture is shown until it can.", path.display());
+            }
+        }
+    }
+    got
+}
+
+fn entries(m: &Map<String, Value>) -> std::io::Result<HashMap<String, String>> {
+    let read = match m.get("files") {
+        None if m.is_empty() => Some(HashMap::new()),
+        Some(Value::Object(files)) => files.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+        _ => None,
+    };
+    read.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "the list of locked pictures is damaged"))
+}
+
+/// Whether the file at `path` can be in Locked at all: only pictures and videos go in. While the
+/// list can't be read, these are the files nobody is shown.
+pub fn lockable(path: &str) -> bool {
+    super::media_of(path).is_some()
+}
+
+fn unavailable() -> Response<Body> {
+    error(503, UNKNOWN_NOW)
+}
+
+/// A request to Photos; closing Locked needs no list and always works.
+fn needs_the_list(path: &str) -> bool {
+    (path == "/api/photos" || path.starts_with("/api/photos/")) && path != "/api/photos/locked/lock"
+}
+
+/// Before a request to Photos is answered: 503 while the list still can't be read. A list kept
+/// meanwhile is empty and must not be given as "no pictures".
+pub(crate) async fn closed(app: &Shared, path: &str) -> Option<Response<Body>> {
+    if !needs_the_list(path) || !UNKNOWN.lock().unwrap_or_else(|e| e.into_inner()).contains(&app.store.root) {
+        return None;
+    }
+    let app = app.clone();
+    let read = crate::lockstat::spawn_blocking(move || all(&app.store).is_ok()).await.unwrap_or(false);
+    (!read).then(unavailable)
+}
+
+/// The answer to a look at Photos: 503 when the list couldn't be read at some point while it was
+/// worked out, since pictures may be left out of it. (A change that was made keeps its own answer.)
+pub(crate) fn checked(store: &Store, looks: bool, path: &str, request: &crate::lockstat::Acc, out: Response<Body>) -> Response<Body> {
+    if looks && needs_the_list(path) && request.had_failed_read(&file(store)) { unavailable() } else { out }
 }
 
 fn save(store: &Store, m: &HashMap<String, String>) -> std::io::Result<()> {
     store.save_json(&file(store), &json!({ "files": m }))
 }
 
-pub fn is_locked(store: &Store, id: &str) -> bool {
-    all(store).contains_key(id)
+/// Whether the file `id`, at `path`, is in anyone's Locked, or may be (the list can't be read).
+pub fn may_be_locked(store: &Store, id: &str, path: &str) -> bool {
+    all(store).map_or_else(|_| lockable(path), |m| m.contains_key(id))
 }
 
 /// Whether `user` has Locked open right now; `touch` restarts the idle time.
@@ -100,9 +165,15 @@ pub fn release(store: &Store, user: &str) -> std::io::Result<()> {
 }
 
 /// The locked ids that stay out of `user`'s view: all of them, except the user's own while Locked is open.
-pub fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> HashSet<String> {
+/// None: not known now, so everything [`lockable`] stays out.
+pub fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> Option<HashSet<String>> {
     let open = with_mine && user.is_some_and(|u| is_open(u, true));
-    all(store).into_iter().filter(|(_, owner)| !(open && Some(owner.as_str()) == user)).map(|(id, _)| id).collect()
+    let all = all(store).ok()?;
+    Some(all.into_iter().filter(|(_, owner)| !(open && Some(owner.as_str()) == user)).map(|(id, _)| id).collect())
+}
+
+fn mine(store: &Store, me: &str) -> std::io::Result<Vec<String>> {
+    Ok(all(store)?.into_iter().filter(|(_, owner)| owner == me).map(|(id, _)| id).collect())
 }
 
 fn ids_of(b: &Value) -> Vec<String> {
@@ -122,10 +193,11 @@ pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, 
             if !is_open(&me.username, true) {
                 return Some(error(403, "Locked is closed: type your password."));
             }
-            let mine: Vec<String> = blocking(app, move |a| all(&a.store).into_iter().filter(|(_, o)| *o == me.username).map(|(i, _)| i).collect())
-                .await
-                .unwrap_or_default();
-            send_json(&json!({ "ids": mine }), 200)
+            match blocking(app, move |a| mine(&a.store, &me.username)).await {
+                Some(Ok(mine)) => send_json(&json!({ "ids": mine }), 200),
+                Some(Err(_)) => unavailable(),
+                None => error(500, "server error"),
+            }
         }
         ("POST", Some("unlock")) => unlock(app, me, ip, &b).await,
         ("POST", Some("lock")) => {
@@ -161,15 +233,13 @@ async fn change(app: &Shared, me: auth::User, b: &Value, into: bool) -> Response
         return error(403, "Locked is closed: type your password.");
     }
     let ids = ids_of(b);
-    let r = blocking(app, move |a| -> Result<usize, String> {
-        let mut m = all(&a.store);
+    let r = blocking(app, move |a| -> Result<usize, Response<Body>> {
+        let mut m = all(&a.store).map_err(|_| unavailable())?;
         let mut n = 0;
         if into {
             let acc = sharing::Access::new(&a.store, a.auth, Some(&me));
             for id in ids {
-                let ok = acc.file_paths.get(&id).is_some_and(|p| super::media_of(p).is_some())
-                    && acc.file_role(&id) >= sharing::Role::Owner
-                    && !m.contains_key(&id);
+                let ok = acc.file_paths.get(&id).is_some_and(|p| lockable(p)) && acc.file_role(&id) >= sharing::Role::Owner && !m.contains_key(&id);
                 if ok {
                     m.insert(id, me.username.clone());
                     n += 1;
@@ -183,13 +253,13 @@ async fn change(app: &Shared, me: auth::User, b: &Value, into: bool) -> Response
                 }
             }
         }
-        save(&a.store, &m).map_err(|e| e.to_string())?;
+        save(&a.store, &m).map_err(|e| error(if failed_reads::is_not_saved(&e) { 503 } else { 500 }, &e.to_string()))?;
         Ok(n)
     })
     .await;
     match r {
         Some(Ok(n)) => send_json(&json!({ "changed": n }), 200),
-        Some(Err(e)) => error(500, &e),
+        Some(Err(e)) => e,
         None => error(500, "server error"),
     }
 }
@@ -199,16 +269,17 @@ async fn list(app: &Shared, me: auth::User) -> Response<Body> {
         return send_json(&json!({ "unlocked": false }), 200);
     }
     let stars = stars_of(app, Some(&me)).await;
-    let Some(vis) = blocking(app, move |a| {
+    let vis = match blocking(app, move |a| -> std::io::Result<Vec<_>> {
         #[cfg(test)]
         super::albums::die_if_asked(&a.store);
         let acc = sharing::Access::with_locked(&a.store, a.auth, Some(&me));
-        let mine: Vec<String> = all(&a.store).into_iter().filter(|(_, o)| *o == me.username).map(|(i, _)| i).collect();
-        mine.iter().filter_map(|id| super::albums::seen(a, &acc, id)).collect::<Vec<_>>()
+        Ok(mine(&a.store, &me.username)?.iter().filter_map(|id| super::albums::seen(a, &acc, id)).collect())
     })
     .await
-    else {
-        return error(500, "server error");
+    {
+        Some(Ok(vis)) => vis,
+        Some(Err(_)) => return unavailable(),
+        None => return error(500, "server error"),
     };
     let app = app.clone();
     // Card 364 slice 4c-1: a failed index read is 503, never an empty Locked folder.

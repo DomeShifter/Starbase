@@ -22,15 +22,17 @@ mod big_dialog;
 mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
-mod dialog_scroll;
 #[cfg(feature = "settings")]
+mod custom_colour;
+mod dialog_scroll;
 mod page_dark;
 mod setting_rows;
 mod settings_frame;
 mod settings_window;
 mod spelling_section;
-pub use dialog_scroll::*;
 #[cfg(feature = "settings")]
+pub use custom_colour::*;
+pub use dialog_scroll::*;
 pub use page_dark::*;
 pub use setting_rows::*;
 pub use settings_frame::*;
@@ -74,6 +76,7 @@ pub use pages::*;
 pub mod chip;
 mod grip;
 pub mod new_button;
+pub mod not_open;
 pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
@@ -349,7 +352,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
-        arrow: false,
+        bare: false,
         font: None,
     }
 }
@@ -367,7 +370,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         icon: None,
         painted: None,
         height: None,
-        arrow: false,
+        bare: false,
         font: None,
     }
 }
@@ -385,7 +388,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         font: None,
         painted: None,
         height: None,
-        arrow: false,
+        bare: false,
     }
 }
 
@@ -411,7 +414,8 @@ pub struct Pill {
     painted: Option<fn(&Ui, Rect, Color32)>,
     /// Exact height (the top bar's 32 px controls) instead of the 36 px button height.
     height: Option<f32>,
-    arrow: bool,
+    /// The icon alone, in a square button: the label is only its name.
+    bare: bool,
 }
 
 impl Pill {
@@ -447,9 +451,11 @@ impl Pill {
         self
     }
 
-    /// The shared drop-down arrow after the label: this button opens a menu (card 589).
-    pub fn arrow(mut self, arrow: bool) -> Self {
-        self.arrow = arrow;
+    /// The icon instead of the label, in a square button (the three dots). The label stays the
+    /// button's name.
+    pub fn icon_only(mut self, icon: egui::Image<'static>) -> Self {
+        self.icon = Some(icon);
+        self.bare = true;
         self
     }
 
@@ -466,12 +472,14 @@ impl Pill {
 
     /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
     pub fn width(&self, ui: &Ui) -> f32 {
+        if self.bare {
+            return size::BUTTON_HEIGHT;
+        }
         let font = self.font.clone().unwrap_or_else(|| ui_font(ui.style(), text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-        let arrow = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
-        (galley.size().x + icon + arrow + 2.0 * space::L).max(min.x)
+        (galley.size().x + icon + 2.0 * space::L).max(min.x)
     }
 }
 
@@ -501,9 +509,12 @@ impl egui::Widget for Pill {
             painter.set_opacity(1.0);
             let painter = &painter;
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
+            if let (true, Some(icon)) = (self.bare, &self.icon) {
+                icon.clone().tint(colour).paint_at(ui, Rect::from_center_size(rect.center(), vec2(ICON_SIZE, ICON_SIZE)));
+                return response;
+            }
             let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
-            let arrow_w = if self.arrow { dropdown::GAP + ARROW_W } else { 0.0 };
-            let pos = rect.center() - galley.size() / 2.0 + vec2((icon_w - arrow_w) / 2.0, 0.0);
+            let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
             if let Some(icon) = &self.icon {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 icon.clone().tint(colour).paint_at(ui, at);
@@ -511,9 +522,6 @@ impl egui::Widget for Pill {
             if let Some(paint) = self.painted {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 paint(ui, at, colour);
-            }
-            if self.arrow {
-                paint_dropdown_arrow(painter, egui::pos2(pos.x + galley.size().x + dropdown::GAP + ARROW_W / 2.0, rect.center().y), colour);
             }
             painter.galley(pos, galley, colour);
         }
@@ -615,8 +623,21 @@ pub fn password_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn e
 
 /// A text box that grows with what is typed (a note, a comment): like [`text_field`], several lines.
 pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    text_area_rows(ui, look, id_salt, value, hint, 1)
+}
+
+/// [`text_area`], at least `rows` lines high from the start.
+pub fn text_area_rows(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str, rows: usize) -> Response {
     let id = ui.scope_id().with(("starbase_area", id_salt));
-    framed_field(ui, look, egui::TextEdit::multiline(value).desired_rows(1), id, text::BODY, hint, radius::PANEL)
+    let edit = egui::TextEdit::multiline(value).desired_rows(rows);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let shown = field_frame(look, focused, radius::PANEL).show(ui, |ui| {
+        ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
+        // The first line stands at the top of a box with room for more.
+        let edit = edit_of(edit, id, text::BODY, ui_font(ui.style(), text::BODY).family, look, hint).align(egui::Align2::LEFT_TOP);
+        named(&ui.ctx().clone(), ui.add(edit), hint)
+    });
+    shown.inner
 }
 
 /// A one-line text field that fills exactly `rect` (a name typed in place on a tile): the house
@@ -1863,18 +1884,24 @@ pub fn dialog_footer_each(ui: &mut Ui, look: &Look, labels: &[&str], enabled: &[
 }
 
 fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool)) -> Vec<Response> {
+    footer_left(ui, labels, pick, |_| ()).1
+}
+
+/// [`footer`] with something at the left edge of the same row.
+fn footer_left<R>(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool), left: impl FnOnce(&mut Ui) -> R) -> (R, Vec<Response>) {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = space::S;
         // Right to left: the last (main) button first, so it ends up at the right edge.
         for (i, l) in labels.iter().enumerate().rev() {
             let (b, enabled) = pick(i, l);
             out.push(ui.add_enabled(enabled, b));
         }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left).inner
     });
     out.reverse();
-    out
+    (row.inner, out)
 }
 
 /// [`dialog_footer`] with one more (secondary) button at the LEFT edge of the same row, e.g. the
@@ -1897,19 +1924,8 @@ pub fn dialog_footer_left_ui<R>(
     main_enabled: bool,
     left: impl FnOnce(&mut Ui) -> R,
 ) -> (R, Vec<Response>) {
-    ui.add_space(space::XL - space::S);
-    let mut out = Vec::with_capacity(labels.len());
-    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = space::S;
-        for (i, l) in labels.iter().enumerate().rev() {
-            let main = i + 1 == labels.len();
-            let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
-            out.push(ui.add_enabled(!main || main_enabled, b));
-        }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left).inner
-    });
-    out.reverse();
-    (row.inner, out)
+    let main = labels.len();
+    footer_left(ui, labels, |i, l| if i + 1 == main { (primary_button(look, l), main_enabled) } else { (secondary_button(look, l), true) }, left)
 }
 
 /// [`dialog_footer_left`] with a dim note on the left instead of a button ("They'll see it under

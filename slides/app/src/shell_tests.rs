@@ -201,7 +201,7 @@ fn download_hands_over_a_pptx() {
 
 /// A pretend server link, to see the title row and what a viewer may do.
 pub(crate) struct FakeDrive {
-    view_only: bool,
+    pub(crate) view_only: bool,
     /// Card 303: the drive reason and the not-saved line a demotion brings.
     reason: Option<String>,
     lost: Option<String>,
@@ -217,6 +217,8 @@ pub(crate) struct FakeDrive {
     pub(crate) window: RefCell<Option<String>>,
     /// How often Version history was opened.
     pub(crate) histories: std::cell::Cell<u32>,
+    /// The presentation is still being fetched: every change is refused.
+    pub(crate) opening: std::cell::Cell<bool>,
 }
 
 impl Drive for FakeDrive {
@@ -238,6 +240,10 @@ impl Drive for FakeDrive {
     fn moving(&self) -> bool {
         self.moving
     }
+    fn no_file(&self) -> Option<crate::waiting::NoFile> {
+        self.opening.get().then_some(crate::waiting::NoFile::Opening { slow: false })
+    }
+    fn say_not_open(&self) {}
     fn home(&self) {}
     fn file_id(&self) -> Option<String> {
         Some("f1".into())
@@ -281,6 +287,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
             s.app.logic(ui.ctx());
             s.shell.ui(&mut s.app, ui, Some(&*d));
             s.app.ui(ui);
+            s.shell.own_windows(&mut s.app, ui.ctx());
         },
         (
             State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
@@ -295,6 +302,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 answer: Default::default(),
                 window: Default::default(),
                 histories: Default::default(),
+                opening: Default::default(),
             },
         ),
     );
@@ -620,6 +628,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     answer: Default::default(),
                     window: Default::default(),
                     histories: Default::default(),
+                    opening: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),

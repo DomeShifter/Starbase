@@ -91,8 +91,8 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
 }
 
 /// Like [`message_bar`], but with `inside` set it sits centred on that rect's bottom edge (a dialog
-/// such as Settings, card 116) instead of the window's. Without it, a job bar on the page is never
-/// covered: the message sits above it.
+/// such as Settings, card 116) instead of the window's. Without it, a job bar or a question
+/// ([`choice_bar`]) on the page is never covered: the message sits above it.
 pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>, inside: Option<Rect>) -> MessageBarOut {
     let now = ctx.input(|i| i.time);
     let Some(m) = msg.as_ref() else { return MessageBarOut::default() };
@@ -101,7 +101,10 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
         return MessageBarOut::default();
     }
     let screen = ctx.content_rect();
-    let inside = inside.or_else(|| super::job_bar::job_bar_top(ctx).map(|top| screen.with_max_y(top)));
+    let inside = inside.or_else(|| {
+        let tops = [super::job_bar::job_bar_top(ctx), choice_top(ctx)];
+        tops.into_iter().flatten().reduce(f32::min).map(|top| screen.with_max_y(top))
+    });
     let width = message_bar_width(screen.width());
     let mut out = MessageBarOut::default();
     let (words, action, second) = (m.text.clone(), m.action.clone(), m.second.clone());
@@ -224,17 +227,34 @@ pub fn is_bar_layer(id: egui::Id) -> bool {
 /// A bar that asks: words and two buttons ("Unsent changes found, up to today 14:05.   Discard   Send",
 /// card 174), no × and no timer: it stays until one is clicked. Same place and colours as
 /// [`message_bar`]. `first` is `action`/`action_clicked`, `second` is `second`/`second_clicked`.
-pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, second: &str) -> MessageBarOut {
+/// `about`: which thing is asked about. When it is answered the next question can come at the same place,
+/// so a press counts only when it was pressed and released on the buttons of the same thing, and the second
+/// press of a double one counts for nothing (card 647). A [`message_bar`] that is up sits above the question.
+pub fn choice_bar(ctx: &egui::Context, look: &Look, about: u64, words: &str, first: &str, second: &str) -> MessageBarOut {
     let width = message_bar_width(ctx.content_rect().width());
     let mut out = MessageBarOut::default();
     let area = egui::Area::new(egui::Id::unique("starbase_choice_bar"))
         .order(egui::Order::Tooltip)
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN))
         .show(ctx, |ui| {
-            out = bar_body(ui, look, width, words, Some(first), Some(second), false);
+            out = ui.push_id(about, |ui| bar_body(ui, look, width, words, Some(first), Some(second), false)).inner;
         });
+    if ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) || i.pointer.button_triple_clicked(egui::PointerButton::Primary)) {
+        (out.action_clicked, out.second_clicked) = (false, false);
+    }
     out.bar = Some(area.response.rect);
+    let (pass, top) = (ctx.cumulative_pass_nr(), area.response.rect.top());
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CHOICE_TOP), (pass, top)));
     out
+}
+
+/// Where [`choice_bar`] says how high it is.
+const CHOICE_TOP: &str = "starbase_choice_bar_top";
+
+/// The top of the question on the page now (drawn in this pass or the one before), if there is one.
+fn choice_top(ctx: &egui::Context) -> Option<f32> {
+    let (pass, top) = ctx.data(|d| d.get_temp::<(u64, f32)>(egui::Id::unique(CHOICE_TOP)))?;
+    (pass + 1 >= ctx.cumulative_pass_nr()).then_some(top)
 }
 
 /// The layer [`notice_bar`] draws on: cards and dialogs are above it.
@@ -573,7 +593,7 @@ mod tests {
             for width in [1280.0, 640.0] {
                 let mut h = Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
                     |ui, st: &mut (MessageBarOut, &'static Look)| {
-                        st.0 = choice_bar(&ui.ctx().clone(), st.1, "Unsent changes from Tuesday found", "Discard", "Send");
+                        st.0 = choice_bar(&ui.ctx().clone(), st.1, 1, "Unsent changes from Tuesday found", "Discard", "Send");
                     },
                     (MessageBarOut::default(), look),
                 );
@@ -676,11 +696,95 @@ mod tests {
         assert!(filled, "a bar-wide rect filled {want:?}");
     }
 
+    /// The things asked about, the first one in the bar; a message that is up; how often the bar was pressed.
+    type Asked = (Vec<u64>, Option<Message>, MessageBarOut, MessageBarOut);
+
+    /// As an editor: Discard takes the first one away, and the next is asked about at once.
+    fn asks(things: &[u64], message: Option<Message>) -> Harness<'static, Asked> {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, st: &mut Asked| {
+                let ctx = ui.ctx().clone();
+                st.3 = message_bar(&ctx, &Look::LIGHT, &mut st.1);
+                if st.3.closed || st.3.action_clicked {
+                    st.1 = None;
+                }
+                st.2 = MessageBarOut::default();
+                if let Some(about) = st.0.first() {
+                    st.2 = choice_bar(&ctx, &Look::LIGHT, *about, "Unsent changes found", "Discard", "Send");
+                    if st.2.action_clicked {
+                        st.0.remove(0);
+                    }
+                }
+            },
+            (things.to_vec(), message, MessageBarOut::default(), MessageBarOut::default()),
+        );
+        h.run_steps(30);
+        h
+    }
+
+    fn button(h: &mut Harness<'static, Asked>, pressed: bool) {
+        let pos = h.state().2.action.expect("Discard").center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+
+    /// Card 647: another copy came into the bar between the press and the release.
+    #[test]
+    fn a_press_counts_only_for_what_it_was_pressed_on() {
+        let mut h = asks(&[1, 2], None);
+        button(&mut h, true);
+        h.state_mut().0 = vec![3, 2];
+        h.run_steps(2);
+        button(&mut h, false);
+        h.run_steps(2);
+        assert_eq!(h.state().0, [3, 2], "pressed on 1, released on 3");
+        h.run_steps(60);
+        button(&mut h, true);
+        h.run_steps(2);
+        button(&mut h, false);
+        h.run_steps(2);
+        assert_eq!(h.state().0, [2], "one press and release takes one away");
+    }
+
+    #[test]
+    fn a_double_press_takes_one_away() {
+        for between in [0, 1, 3, 6] {
+            let mut h = asks(&[1, 2, 3], None);
+            for _ in 0..3 {
+                button(&mut h, true);
+                button(&mut h, false);
+                h.run_steps(between);
+            }
+            assert_eq!(h.state().0, [2, 3], "{between} frames between the presses");
+            h.run_steps(60);
+            button(&mut h, true);
+            button(&mut h, false);
+            assert_eq!(h.state().0, [3], "a press of its own counts");
+        }
+    }
+
+    /// A message and a question are up together: each has its own place, so that a press reaches the one
+    /// that is seen, also in the moment the message goes.
+    #[test]
+    fn a_message_never_lies_over_the_question() {
+        let mut h = asks(&[1, 2], Some(Message::new(0.0, "t", "Shared with you", Some("Open"))));
+        let (question, message) = (h.state().2.bar.unwrap(), h.state().3.bar.expect("the message"));
+        assert!(message.bottom() <= question.top(), "{message:?} above {question:?}");
+        button(&mut h, true);
+        button(&mut h, false);
+        assert_eq!(h.state().0, [2], "the first press reaches the question");
+        assert!(h.state().1.is_some(), "and not the message");
+        h.state_mut().0.clear();
+        h.run_steps(4);
+        assert_eq!(h.state().3.bar.unwrap().bottom(), question.bottom(), "without a question it is in its usual place");
+    }
+
     #[test]
     fn choice_bar_actions_are_painted_in_the_accent() {
         let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
             |ui, st: &mut MessageBarOut| {
-                *st = choice_bar(&ui.ctx().clone(), &Look::LIGHT, "Unsent changes", "Discard", "Send");
+                *st = choice_bar(&ui.ctx().clone(), &Look::LIGHT, 1, "Unsent changes", "Discard", "Send");
             },
             MessageBarOut::default(),
         );

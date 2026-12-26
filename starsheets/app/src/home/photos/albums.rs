@@ -667,6 +667,7 @@ impl PhotoMode {
             if t == Tab::People {
                 // Card 224: a skipped "Same person?" comes back when People is next opened.
                 self.alb.ppl.skipped.clear();
+                self.sheet_drop();
             }
             self.alb.open = None;
             self.clear_selection();

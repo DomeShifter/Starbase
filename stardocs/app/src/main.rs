@@ -46,9 +46,11 @@ mod icons;
 #[cfg(any(target_arch = "wasm32", test))]
 mod keys_out;
 mod line_spacing;
+mod link_window;
 mod looks;
 mod mystyles;
 mod page_setup;
+mod paper_marks;
 mod pasting;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]
