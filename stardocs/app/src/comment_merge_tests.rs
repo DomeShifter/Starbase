@@ -455,7 +455,7 @@ fn comment_merge_goes_only_with_deleted_words() {
     fn copied(s: &mut Session, words: &str) {
         moved(s, words, "edit.copy");
     }
-    let rows: [(&str, &str, bool, Mine); 32] = [
+    let rows: [(&str, &str, bool, Mine); 33] = [
         ("deleted", heading, true, |s| replace(s, "Results and discussion", "")),
         ("deleted in two steps", heading, true, |s| {
             replace(s, "Results", "");
@@ -537,6 +537,10 @@ fn comment_merge_goes_only_with_deleted_words() {
             copied(s, "in the group");
             in_copy(s, "in the group", "among them");
             replace(s, "participants in the group", "");
+        }),
+        ("all but three letters deleted, and those moved", phrase, false, |s| {
+            replace(s, "ticipants in the group", "");
+            moved(s, "par", "edit.cut");
         }),
         ("one short word of it copied, then all deleted", phrase, false, |s| {
             copied(s, "group");
@@ -683,6 +687,7 @@ fn comment_merge_the_same_words_changed_elsewhere() {
             replace(s, "when they are", "while");
             replace(s, "is when they", "says they");
             replace(s, "People read", "Many read");
+            replace(s, "sleep more", "rest more");
             replace(s, on, "");
         };
         let (mut s, t) = both(&start, mine, |s| _ = comment_on(s, on, "New"));
