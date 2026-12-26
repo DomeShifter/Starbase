@@ -61,12 +61,10 @@ impl List {
         }
         self.items = (0..self.rows.len()).map(Item::Word).collect();
         if !find.is_empty() {
-            let typed = |i: &Item| self.row(*i).is_some_and(|r| from.line.as_ref() == Some(&r.key));
-            self.items.retain(|i| typed(i) || self.row(*i).is_some_and(|r| r.fold.contains(&find)));
-            let later = |i: &Item| self.row(*i).is_some_and(|r| !r.fold.starts_with(&find));
             let mut items = std::mem::take(&mut self.items);
+            items.retain(|i| self.row(*i).is_some_and(|r| r.fold.contains(&find) || from.line.as_ref() == Some(&r.key)));
             if !newest {
-                items.sort_by_key(later);
+                items.sort_by_key(|i| self.row(*i).is_some_and(|r| !r.fold.starts_with(&find)));
             }
             self.items = items;
         }
