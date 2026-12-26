@@ -8,8 +8,8 @@
 //!  "next": CURSOR | null, "incomplete": bool}
 //! ```
 //!
-//! - `incomplete` (card 586): someone's albums couldn't be read and are left out, whether or not one of them
-//!   was for me; it goes with the albums, so it is only ever true on the first page.
+//! - `incomplete` (card 586): something couldn't be read just now and is left out: someone's albums (whether
+//!   or not one of them was for me; they go with the first page), or who shared what.
 //! - Built only from [`sharing::Access::shared_roots`]: what someone shared with me BY NAME, never
 //!   what I reach as the server's owner or through a link (critic L3, card 265). `role` is the
 //!   share's own role for everyone, owner included.
@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use super::albums::{Seen, cover, index_for, rows_from, seen_in};
 use super::library::Unreadable;
 use super::{media_of, service};
+use crate::store::failed_reads;
 use crate::{Shared, auth, blocking, error, send_json, sharing, store};
 
 const LIMIT: usize = 200;
@@ -92,12 +93,13 @@ pub(super) struct Gathered {
     albums: Vec<(Value, Vec<Seen>)>,
     singles: Vec<Single>,
     me: Option<auth::User>,
-    /// Someone's albums couldn't be read and are left out.
+    /// Someone's albums, or who shared what, couldn't be read: something may be left out.
     incomplete: bool,
 }
 
 pub(super) fn gather(a: &crate::App, me: Option<auth::User>, after: usize) -> Gathered {
     let Some(me) = me.as_ref().filter(|_| a.auth) else { return Gathered::default() };
+    let failed = failed_reads::count_here();
     super::give_mount_ids(&a.store);
     let acc = sharing::Access::new(&a.store, a.auth, Some(me));
     let names: HashMap<String, String> = auth::users(&a.store).into_iter().map(|u| (u.username, u.name)).collect();
@@ -131,8 +133,9 @@ pub(super) fn gather(a: &crate::App, me: Option<auth::User>, after: usize) -> Ga
         })
         .collect();
     by_since(&mut singles, |s| (s.since, s.id.clone()));
-    let (albums, incomplete) =
-        if after == 0 { super::shared_albums::try_shared_with_me(a, me).unwrap_or((Vec::new(), true)) } else { (Vec::new(), false) };
+    let (albums, lost) = if after == 0 { super::shared_albums::try_shared_with_me(a, me).unwrap_or((Vec::new(), true)) } else { (Vec::new(), false) };
+    // Who may see what couldn't be read (the shares, say): something of mine may be left out.
+    let incomplete = lost || failed_reads::count_here() != failed;
     Gathered { folders, albums, singles, me: Some(me.clone()), incomplete }
 }
 
