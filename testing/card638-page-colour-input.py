@@ -94,7 +94,10 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
 
     def drive(name, colour):
         """Back in Drive: the card has this paper (many pixels of exactly this colour) and the photo as it is."""
-        u.open("drive"); ok = False
+        u.open("drive"); ok = False; time.sleep(2)
+        # A second browser with the same account is asked once which settings to use.
+        try: u.click_text("Keep the ones here")
+        except Exception: pass
         for _ in range(20):
             im = shot(); n = dict((c, k) for k, c in im.getcolors(1 << 24)); ok = n.get(colour, 0) > 3000 and n.get(PHOTO, 0) > 300
             if ok: break
@@ -113,10 +116,11 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
     check(u.snapshot("dirty") is False, "the setting does not change the document", u.snapshot("dirty"))
     # Type and select with real keys: this version is the one Drive shows next.
     x, y, w, h = u.snapshot("pages")[0]; ox, oy = u.origin()
-    u.click_xy(ox + x + w / 2, oy + y + 90); u.pg.keyboard.press("Control+Home"); u.pg.keyboard.type("Typed on Midnight "); time.sleep(1)
-    check(u.snapshot("dirty") is True and is_page(MIDNIGHT), "typed on Midnight", u.snapshot("dirty"))
+    u.click_xy(ox + x + w / 2, oy + y + 90); was = version(fid); u.pg.keyboard.press("Control+Home"); u.pg.keyboard.type("Typed on Midnight "); time.sleep(1)
+    check(is_page(MIDNIGHT), "the page stays Midnight while typing", page())
     u.pg.keyboard.press("Shift+Home"); time.sleep(1); u.shot("docs-midnight-selected"); u.pg.keyboard.press("End")
     u.pg.keyboard.press("Control+s"); setup(u.wait_for(lambda: u.snapshot("dirty") is False, 20), "saved")
+    check(u.wait_for(lambda: version(fid) != was, 20), "what was typed is saved", (was, version(fid)))
     check(u.wait_for(lambda: exact(fid), 60), "both pictures of the saved version arrive", version(fid))
     check(rq.get(u.base + f"/api/files/{fid}/thumb?exact=1&version=0-0").status == 404, "a picture of another version is refused")
     drive("midnight", MIDNIGHT)
