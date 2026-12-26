@@ -686,6 +686,10 @@ impl Home {
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".
     pub(super) fn note_ui(&mut self, ctx: &egui::Context) {
+        // Both have the same place: what went wrong comes first, the note after it.
+        if self.big.message.is_some() {
+            return;
+        }
         let Some(note) = &self.undo.note else { return };
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {

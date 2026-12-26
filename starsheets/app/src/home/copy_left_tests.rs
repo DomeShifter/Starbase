@@ -194,6 +194,26 @@ fn kittest_card518_a_copy_that_did_not_happen_says_no_count() {
     }
 }
 
+/// The count of an earlier copy stays until it is closed; a big copy that then fails has the same
+/// place for its reason.
+#[test]
+fn kittest_card518_why_a_copy_failed_is_not_covered_by_an_earlier_count() {
+    let (s, mut d) = drive(|p| if p == "ada/A" { made(3) } else { job("B") });
+    copy(&mut d, &["ada/A"]);
+    d.frames(6);
+    d.expect_text(THREE);
+    let mut v = status("B", "copy", "failed", 0);
+    v["message"] = json!("Pictures can't be shown right now.");
+    s.on(Method::Get, "api/transfers/B", v);
+    copy(&mut d, &["ada/B"]);
+    d.frames(12);
+    d.expect_text("Pictures can't be shown right now.");
+    d.expect_no_text(THREE);
+    d.home_mut().big.message = None;
+    d.frames(3);
+    d.expect_text(THREE);
+}
+
 /// Pasted in a Photos folder: said there, and the folder is listed again as before. One home screen
 /// a test: a second one in the same thread starts in the dark look Photos left, before its fonts are there.
 fn pasted_in_photos(big: bool) {

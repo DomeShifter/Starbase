@@ -135,7 +135,7 @@ def run(browser, testn):
         good = found[0].read_bytes()
         try:
             found[0].write_bytes(b"{")
-            for name, where in ((a, "error"), (big, "bigMove")):
+            for name, where in ((a, "error"), (big, "bigMessage")):
                 go(top)
                 s.need(s.wait_for(lambda: "item:" + name in targets(s)), "back in the folder")
                 select_items(s, [name])
@@ -160,6 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
+        os.environ["BOX"] = "ct105"  # step 5 damages a file of the test server, so it runs beside it
         shots = str(Path.home() / ".cache/starbase-shots" / os.environ.get("SHOTS", "card518-copy-says-left-out"))
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-card518-copy", env="set -o pipefail &&", shots_to=shots))
     for name in [args.browser] if args.browser else ["chromium", "firefox"]:
