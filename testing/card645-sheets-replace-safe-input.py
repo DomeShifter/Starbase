@@ -8,7 +8,7 @@ setup: ada's new spreadsheet, shared with bob, open in both browsers. A1 = 3.141
  4. 7 -> 8, Replace all: the text "item 7" and the number 17 change, the number is still a number.
  5. keep -> lose, Replace all, Specific range "Shet9!C1" (no such sheet): C1 of the open sheet stays (it was changed).
 Every result is read in ada's window, in bob's window, and from the saved .xlsx (its XML: the kind of value and the value). What was read is printed.
-Pictures: the window after 3, light and dark.
+Pictures: the window after a Replace all with many reasons, more than 100 cells and bob in the file, light and dark.
 Run: starbase-browser-kit run JOB testing/card645-sheets-replace-safe-input.py [firefox]"""
 import copy
 import io
@@ -189,6 +189,27 @@ def run(browser, base):
         s.shot(f"{browser}-c645-5-range")
         done()
         check("keep -> lose, Replace all in Shet9!C1", [(first, "C1", ("text", "keep"))], "C1", {"C1": "keep"})
+
+        # Pictures of the longest realistic sentence.
+        def many():
+            s.hook("range.setValues", range="E1", values=[["item 5"]] * 120)
+            for c, v, code in (("F1", 5, "£0"), ("F2", 15, "£0"), ("F3", 5.123, "0"), ("F4", 5.25, "0"), ("F5", 45, "d mmm yyyy")):
+                s.hook("range.setValues", range=c, values=[[v]])
+                s.hook("home.numberFormat", range=c, code=code)
+            s.hook("cell.set", cell="F7", input="=5*1")
+            s.hook("cell.set", cell="F6", input="item 5")
+            s.hook("cell.set", cell="A1", input="5", sheet=other)
+
+        for dark in (False, True):
+            if dark:
+                s.ensure_theme(True)
+                s.open("sheets", path=f"/?file={fid}&test")
+                s.need(s.wait_for(lambda: s.snapshot("live") and s.snapshot("peers"), secs=30), "the file is open again, with bob")
+            many()
+            replace("5", "6", "find:all")
+            s.shot(f"{browser}-c645-window-{'dark' if dark else 'light'}")
+            done()
+            ok(f"many cells, {'dark' if dark else 'light'}", on_screen(s, "E1:F120").get("E120") == "item 6", on_screen(s, "E120:F120"))
         print(f"SBK browser: {browser}", flush=True)
     return wrong
 

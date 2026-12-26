@@ -418,3 +418,33 @@ fn the_window_says_that_others_are_here() {
     says(&h, "the first press does it", "2 cells changed.");
     says(&h, "others, after", "Others are in this file too.");
 }
+
+/// Many reasons at once: two lines at most, and the one that says what to do is there.
+#[test]
+fn the_longest_sentence_takes_two_lines() {
+    use super::{Done, Why};
+    let all = [
+        Why::HiddenSheet,
+        Why::HiddenLine,
+        Why::Merged,
+        Why::Protected,
+        Why::Formula,
+        Why::Rounded,
+        Why::Date,
+        Why::NoNumber,
+        Why::ShownOtherwise,
+        Why::Format,
+        Why::TextFormat,
+        Why::Logical,
+        Why::Error,
+        Why::Mark,
+    ];
+    let mut h = window("cat", "dog", &cats(1));
+    let left = all.iter().enumerate().map(|(i, w)| (*w, 1200 + i)).collect();
+    h.state_mut().1.done = Some(Done { changed: 12_345, left, wrote: vec![], seen: None });
+    h.run_steps(2);
+    let height = h.get_by_label_contains("12345 cells changed.").rect().height();
+    assert!(height < 2.5 * crate::house::BODY * 1.4, "{height} points high is more than two lines");
+    assert!(h.query_by_label_contains("for other reasons").is_some());
+    assert!(h.query_by_label_contains("thousands mark: change those by typing.").is_some());
+}
