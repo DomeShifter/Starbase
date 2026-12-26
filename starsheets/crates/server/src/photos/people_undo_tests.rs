@@ -537,7 +537,8 @@ fn undo_gives_no_face_to_a_person_an_undone_change_put_it_with() {
         let t = open();
         let (s, a, c, b) = (t.face("s", 0.1, SAM), t.face("a", 0.1, SAM), t.face("c", 0.1, SAM), t.face("b", 0.1, ADA));
         let bo = t.person("Bo", &[b], &[]);
-        let sam = t.person("Sam", if how == "batch" { &[s] } else { &[s, a, c] }, &[]);
+        let given = [s, a, c];
+        let sam = t.person("Sam", if how == "batch" { &given[..1] } else { &given }, &[]);
         let m = match how {
             "merge" => t.merge("ada", sam, bo),
             "batch" => t.batch("ada", bo, &[a, c], &[a, c]).unwrap(),
