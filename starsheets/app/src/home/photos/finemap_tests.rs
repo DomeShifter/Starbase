@@ -491,6 +491,7 @@ fn map_detail_lies_over_the_map() {
         delta: vec2(0.0, 90.0),
         modifiers: Default::default(),
         phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
     });
     r.frame();
     click(&mut r, panel.center());
