@@ -1,11 +1,9 @@
-//! The Keyboard shortcuts dialog, as Google Docs' Help › Keyboard shortcuts (Ctrl+/): every menu
-//! command that has a shortcut, grouped by its menu, plus the usual text-editing keys that no menu
-//! lists. A search box filters by name or by keys.
+//! Help › Keyboard shortcuts (Ctrl+/): the rows Docs puts in the window every app shares (card 639): every
+//! menu command that has a shortcut, grouped by its menu, plus the usual text-editing keys that no menu lists.
 
-use egui::{Align, Layout, RichText, Ui};
+use starbase_design::ui::{Look, Shortcut, ShortcutGroup, ShortcutsWindow};
 
 use crate::shell::Item;
-use crate::theme::palette;
 
 /// Keys that work while typing but have no menu entry.
 const TEXT_EDITING: &[(&str, &str)] = &[
@@ -25,14 +23,6 @@ const TEXT_EDITING: &[(&str, &str)] = &[
     ("Select to the end of the document", "Ctrl+Shift+End"),
     ("New line in the same paragraph", "Shift+Enter"),
 ];
-
-#[derive(Default)]
-pub struct Shortcuts {
-    pub open: bool,
-    filter: String,
-    /// Whether the dialog was drawn last frame, so opening it clears and focuses the search box.
-    shown: bool,
-}
 
 /// Every command with a shortcut under `items`, as (label, keys); a command inside a sub-menu is
 /// named "Sub-menu › Command" so "Left" reads as "Align & indent › Left".
@@ -54,112 +44,36 @@ fn collect(items: &[Item], path: &str, out: &mut Vec<(String, &'static str)>) {
     }
 }
 
-/// "Ctrl+Shift+V" as its keys; a "+" key itself ("Ctrl++") stays one key.
-fn keys_of(keys: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut rest = keys;
-    while !rest.is_empty() {
-        // A '+' at the start of what's left is the key, not a separator.
-        let cut = rest.char_indices().skip(1).find(|&(_, c)| c == '+').map_or(rest.len(), |(i, _)| i);
-        out.push(&rest[..cut]);
-        rest = rest.get(cut + 1..).unwrap_or("");
-    }
-    out
+/// The window's rows. `menus` is shell::MENUS.
+pub fn groups(menus: &[(&str, &[Item])]) -> Vec<ShortcutGroup> {
+    let mut groups: Vec<ShortcutGroup> = menus
+        .iter()
+        .map(|(menu, items)| {
+            let mut list = Vec::new();
+            collect(items, "", &mut list);
+            ShortcutGroup { title: (*menu).to_string(), rows: list.into_iter().map(|(name, keys)| Shortcut::new(name, keys)).collect() }
+        })
+        .collect();
+    let typing = TEXT_EDITING.iter().map(|(name, keys)| Shortcut::new(*name, keys)).collect();
+    groups.push(ShortcutGroup { title: "Text editing".into(), rows: typing });
+    groups
 }
 
-/// How the keys read: "Ctrl + Shift + V", plain grey text as Google lists them.
-fn spaced(keys: &str) -> String {
-    keys_of(keys).join(" + ")
-}
-
-/// One shortcut: what it does at the left, its keys in grey at the right, a 36 px row.
-fn row(ui: &mut Ui, label: &str, keys: &str) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(36.0);
-        ui.label(RichText::new(label).size(14.0).color(palette().text));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(spaced(keys)).size(14.0).color(palette().text_dim));
-        });
-    });
+#[derive(Default)]
+pub struct Shortcuts {
+    pub open: bool,
+    window: ShortcutsWindow,
 }
 
 impl Shortcuts {
-    /// Draws the dialog when open. `menus` is shell::MENUS.
+    /// Draws the window when open. `menus` is shell::MENUS.
     pub fn ui(&mut self, ctx: &egui::Context, menus: &[(&str, &[Item])]) {
-        if !self.open {
-            self.shown = false;
-            return;
-        }
-        let opening = !self.shown;
-        self.shown = true;
-        if opening {
-            self.filter.clear();
-        }
-        let mut groups: Vec<(&str, Vec<(String, &str)>)> = menus
-            .iter()
-            .map(|(menu, items)| {
-                let mut list = Vec::new();
-                collect(items, "", &mut list);
-                (*menu, list)
-            })
-            .collect();
-        groups.push(("Text editing", TEXT_EDITING.iter().map(|(l, k)| ((*l).to_string(), *k)).collect()));
-        let needle = self.filter.trim().to_lowercase();
-        // "ctrl+b", "ctrl b" and "ctrlb" all find Ctrl+B.
-        let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '+').collect::<String>().to_lowercase();
-        let needle_keys = squash(&needle);
-        for (_, list) in &mut groups {
-            list.retain(|(l, k)| {
-                needle.is_empty() || l.to_lowercase().contains(&needle) || (!needle_keys.is_empty() && squash(k).contains(&needle_keys))
-            });
-        }
-
-        let mut close = false;
-        // Google's dialog: most of the window's height, the list scrolling inside it.
-        let screen = ctx.content_rect();
-        let list_height = (screen.height() * 0.8 - 190.0).max(160.0);
-        let width = (screen.width() - 48.0).clamp(320.0, 720.0);
-        let modal = egui::Modal::new(egui::Id::unique("stardocs_shortcuts")).frame(crate::looks::dialog_frame());
-        let shown = modal.show(ctx, |ui| {
-            ui.set_width(width);
-            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-            crate::looks::title(ui, "Keyboard shortcuts");
-            ui.add_space(12.0);
-            let search = starbase_design::ui::search_field(ui, look, "shortcuts_search", &mut self.filter, "Search shortcuts");
-            crate::shell::target(ui.ctx(), "shortcuts: search", search.rect);
-            if opening {
-                search.request_focus();
-            }
-            ui.add_space(8.0);
-            // A fixed height, so the dialog keeps its size while the list is filtered.
-            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_height).min_scrolled_height(list_height).show(ui, |ui| {
-                let mut any = false;
-                for (menu, list) in &groups {
-                    if list.is_empty() {
-                        continue;
-                    }
-                    ui.add_space(if any { 16.0 } else { 4.0 });
-                    any = true;
-                    ui.label(RichText::new(*menu).font(wordcraft_ui_egui::theme::medium(16.0)).color(palette().text));
-                    ui.add_space(4.0);
-                    for (label, keys) in list {
-                        row(ui, label, keys);
-                    }
-                }
-                if !any {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("No shortcuts match your search.").size(14.0).color(palette().text_dim));
-                }
-            });
-            let buttons = starbase_design::ui::dialog_footer(ui, look, &["Close"], true);
-            crate::shell::target(ui.ctx(), "shortcuts: close", buttons[0].rect);
-            if buttons[0].clicked() {
-                close = true;
-            }
-        });
-        if close || shown.should_close() {
-            self.open = false;
-            self.shown = false;
+        self.window.open = self.open;
+        let look = Look::pick(crate::theme::is_dark());
+        let shown = self.window.ui(ctx, look, || groups(menus), &|name, _| crate::icons::icon(name));
+        self.open = self.window.open;
+        for (name, rect) in &shown.targets {
+            crate::shell::target(ctx, name, *rect);
         }
     }
 }

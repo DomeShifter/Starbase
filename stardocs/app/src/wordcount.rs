@@ -284,8 +284,9 @@ impl WordCount {
     }
 
     /// Tools › Word count (card 622), in the place of WordCraft's window: that one counts the selection
-    /// alone when there is one. Every way to it opens WordCraft's, which is taken over here.
-    pub fn window(&mut self, app: &mut WordApp, ctx: &egui::Context) {
+    /// alone when there is one. Every way to it opens WordCraft's, which is taken over here. `to_page`: the
+    /// keyboard goes to the page when it closes, not to a panel that has it.
+    pub fn window(&mut self, app: &mut WordApp, ctx: &egui::Context, to_page: bool) {
         if matches!(app.dialog, Some(wordcraft_ui_egui::dialogs::Dialog::WordCount { .. })) {
             app.dialog = None;
             self.window = Some(figures(app));
@@ -293,7 +294,7 @@ impl WordCount {
         let Some(mut f) = self.window else {
             if self.give_back > 0 {
                 self.give_back -= 1;
-                app.canvas.want_focus = true;
+                app.canvas.want_focus |= to_page;
                 ctx.request_repaint();
             }
             return;

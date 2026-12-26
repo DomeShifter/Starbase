@@ -26,6 +26,7 @@
 
 // The window and what it needs: both the browser and the desktop.
 mod account_region;
+mod after_window;
 mod borders;
 mod borders_window;
 mod bundled_fonts;
@@ -54,6 +55,7 @@ mod prefs;
 mod public;
 mod shell;
 mod shortcuts;
+mod spelling_panel;
 mod synonyms;
 mod theme;
 mod versions;
@@ -120,9 +122,13 @@ mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod help_menu_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod keys_out_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_rows_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod page_dark_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_units_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -175,6 +181,8 @@ mod paste_table_tests;
 mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod spelling_panel_tests;
 // Card 540: File > Print is the only one of the engine's File pages.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod print_page_tests;

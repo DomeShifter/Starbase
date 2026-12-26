@@ -19,6 +19,7 @@ pub fn restore(app: &mut WordApp, stored: Option<&str>) {
     {
         // A chosen size keeps the engine from bringing back one under its older name (`interfaceSize`).
         ui.interface_size = theme::InterfaceSize::from_percent(100.0).unwrap_or_default();
+        ui.dark_page = false;
         app.apply_prefs(ui);
         without_a_switch(app);
     }
@@ -52,6 +53,7 @@ fn without_a_switch(app: &mut WordApp) {
     kept.overtype = usual.overtype;
     kept.insert_key_overtype = usual.insert_key_overtype;
     kept.typing_replaces_selection = usual.typing_replaces_selection;
+    kept.paper_color = usual.paper_color;
     app.ui.interface_size = theme::InterfaceSize::AUTO;
     app.ui.language = i18n::AUTO.into();
 }
@@ -94,6 +96,8 @@ impl PrefsSync {
         if let Some(left) = &self.words_left {
             prefs.dictionary = left.clone();
         }
+        // The colour of the pages is on the account (card 638): no second copy here.
+        prefs.dark_page = false;
         if let Some((host, own)) = &self.host_author
             && prefs.author.as_deref() == Some(host.as_str())
         {

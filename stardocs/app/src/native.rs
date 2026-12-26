@@ -432,6 +432,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         use egui::{Key, KeyboardShortcut, Modifiers};
+        self.shell.before_keys(&self.app, ctx);
         // Docs' Ctrl+O is the Open dialog (WordCraft's would open the file in another window of
         // its own, without our menus); Ctrl+S saves now.
         let (open, save) = ctx.input_mut(|i| {

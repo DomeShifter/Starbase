@@ -6,6 +6,7 @@
 use egui::{Align, Button, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::menus;
 
 use crate::{house, icons, theme};
 
@@ -332,12 +333,11 @@ pub const MENUS: &[(&str, &[Item])] = &[
     (
         "Help",
         &[
-            Cmd("Search the menus", "panel:searchMenus", "Alt+/"),
-            Sep,
+            Cmd(menus::SEARCH.name, "panel:searchMenus", menus::SEARCH.keys),
+            Cmd(menus::SHORTCUTS.name, "panel:shortcuts", menus::SHORTCUTS.keys),
             Cmd("Function list", "formulas.insertFunction", ""),
-            Cmd("Keyboard shortcuts", "panel:shortcuts", "Ctrl+/"),
             Sep,
-            Cmd(starbase_design::about::TITLE, ABOUT, ""),
+            Cmd(menus::ABOUT.name, ABOUT, menus::ABOUT.keys),
         ],
     ),
 ];
@@ -406,7 +406,7 @@ const COMPACT_ARROW_ROOM: f32 = 40.0;
 /// Asks the shell to flip "Hide the menus" (View › Show the menus).
 pub const COMPACT_REQUEST: &str = "starsheets_compact_request";
 /// Whether the menus are hidden, for the View menu's tick (the shell sets it each frame).
-const COMPACT_STATE: &str = "starsheets_compact_state";
+pub(crate) const COMPACT_STATE: &str = "starsheets_compact_state";
 
 /// The toolbar as overflow units: every tool but `Gap`, each with whether a divider follows it.
 pub fn toolbar_units() -> Vec<(&'static Tool, bool)> {
@@ -720,10 +720,11 @@ impl Shell {
         about_ui(&ctx);
         self.custom.ui(app, &ctx);
         self.currency.ui(app, &ctx);
+        // First, so that what is typed right after Ctrl+/ is already the search box's.
+        sheets_keys(app, &ctx, &mut self.smart, &self.help);
         if let Some(found) = self.help.ui(app, &ctx) {
             run_found(app, &ctx, &found);
         }
-        sheets_keys(app, &ctx, &mut self.smart);
         self.smart.ui(app, &ctx);
         crate::formulaimages::fetch_wanted(&ctx);
         if !self.started {
@@ -1474,9 +1475,14 @@ pub const MENU_ICONS: &[(&str, &str)] = &[
 ];
 
 fn menu_icon(label: &str) -> Option<egui::Image<'static>> {
-    let exact = MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n);
+    icons::icon(menu_icon_name(label)?)
+}
+
+/// The icon of the menu row worded `label`: the one every app has for a shared row, else Sheets' own.
+pub(crate) fn menu_icon_name(label: &str) -> Option<&'static str> {
+    let exact = menus::icon(label).or_else(|| MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n));
     // GridCraft's counted labels ("Insert 3 rows above", "Delete rows 3 - 5", patch 0015).
-    let name = exact.or_else(|| {
+    exact.or_else(|| {
         if label.starts_with("Insert ") && (label.contains(" row") || label.contains(" column")) {
             Some("add")
         } else if label.starts_with("Delete rows") || label.starts_with("Delete columns") {
@@ -1484,8 +1490,7 @@ fn menu_icon(label: &str) -> Option<egui::Image<'static>> {
         } else {
             None
         }
-    })?;
-    icons::icon(name)
+    })
 }
 
 /// Grey for shortcuts and the submenu arrow, as in Sheets.
@@ -1756,10 +1761,22 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 /// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and
 /// Ctrl+Shift+V (paste values only). `card` says whether the Smart Fill key fills or first shows
 /// its card ([`crate::smartfill::SmartFill::key`]).
-fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartfill::SmartFill) {
+fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartfill::SmartFill, help_windows: &crate::shortcuts::Help) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     // Behind the About window they would change cells or open something on top of it.
     if starbase_design::about::is_open(ctx) {
+        return;
+    }
+    // Over an open window (Insert function, Share) the two Help keys do nothing (card 639).
+    let covered = !help_windows.palette.is_open()
+        && (app.dialog.is_some() || crate::input::modal_showing(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some());
+    if covered {
+        ctx.input_mut(|i| {
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash));
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::Slash));
+        });
+    }
+    if help_windows.shortcuts.open {
         return;
     }
     // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.

@@ -51,6 +51,15 @@ impl SettingsWindow {
         words::ask_read();
     }
 
+    /// Opens the window at one setting.
+    pub fn open_at(&mut self, ctx: &Context, section: &'static str, row: &'static str) {
+        self.open(ctx);
+        with_state(ctx, |s| {
+            s.select(section);
+            s.scroll_to = Some(row);
+        });
+    }
+
     /// Draws the window when it is open. Call before the page is drawn: the keys of a frame with
     /// the window open are the window's, none may reach the document.
     pub fn ui(&mut self, app: &mut WordApp, ctx: &Context) {
@@ -108,6 +117,11 @@ fn row_control(ui: &mut egui::Ui, look: &Look, id: &str, label: &str) {
         target(ui.ctx(), "settings:synonyms", r.rect);
         if r.changed() {
             crate::synonyms::set_on(on);
+        }
+    } else if id == starbase_design::page_dark::ROW {
+        let parts = ui::page_dark_choice(ui, look, crate::theme::is_dark());
+        for (name, r) in ["dark", "white"].into_iter().zip(parts) {
+            target(ui.ctx(), &format!("settings:page-{name}"), r);
         }
     }
 }

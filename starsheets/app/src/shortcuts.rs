@@ -1,14 +1,13 @@
 //! Help › Keyboard shortcuts (Ctrl+/) and Help › Search the menus (Alt+/), as in Google Sheets.
 //! Both read the menu table (`shell::MENUS`), so a new menu entry shows up in them by itself.
-//! The shortcuts window mirrors StarDocs' (stardocs/app/src/shortcuts.rs): a search box, then
-//! every shortcut grouped by menu under bold headings, keys as plain grey text ("Ctrl + B") in a
-//! list about 80% of the window tall.
+//! The shortcuts window is the one every app shows (starbase_design::ui::ShortcutsWindow, card 639);
+//! only its rows are Sheets' own.
 
-use egui::{Align, Layout, RichText, Ui, vec2};
 use gridcraft_ui_egui::SheetApp;
+use starbase_design::ui::{Shortcut, ShortcutGroup, ShortcutsWindow};
 
 use crate::shell::{Entry, entries};
-use crate::{house, theme};
+use crate::theme;
 
 /// Ask for the windows (the menus and keys set these in egui's memory).
 pub const SHORTCUTS_REQUEST: &str = "starsheets_shortcuts";
@@ -28,10 +27,7 @@ const GRID_KEYS: &[(&str, &str)] = &[
     ("Go to the start of the sheet", "Ctrl+Home"),
     ("Go to the last cell with data", "Ctrl+End"),
     ("Find", "Ctrl+F"),
-    ("Hide the menus", "Ctrl+Shift+F"),
 ];
-
-const WIDTH: f32 = 592.0;
 
 /// Whether a menu's right-hand text is a key combination (Number formats show examples there).
 pub fn is_keys(keys: &str) -> bool {
@@ -39,61 +35,22 @@ pub fn is_keys(keys: &str) -> bool {
         || (keys.starts_with('F') && keys[1..].chars().all(|c| c.is_ascii_digit()) && keys.len() > 1)
 }
 
-/// "Ctrl+Shift+V" as its keys; a "+" key itself ("Ctrl++") stays one key.
-fn keys_of(keys: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut rest = keys;
-    while !rest.is_empty() {
-        let cut = rest.char_indices().skip(1).find(|&(_, c)| c == '+').map_or(rest.len(), |(i, _)| i);
-        out.push(&rest[..cut]);
-        rest = rest.get(cut + 1..).unwrap_or("");
-    }
-    out
-}
-
-/// Keys as Google writes them: plain grey text, "Ctrl + Shift + V".
-fn keys_text(keys: &str) -> String {
-    keys_of(keys).join(" + ")
-}
-
-/// One shortcut: its name at the left, the keys in grey at the right, a 32 px row.
-fn key_row(ui: &mut Ui, label: &str, keys: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), house::ROW_HEIGHT), egui::Sense::hover());
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-        ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(house::S);
-            ui.label(RichText::new(keys_text(keys)).size(house::BODY).color(theme::text_dim()));
-        });
-    });
-}
-
-/// The shortcut list, grouped by menu: (group, [(name, keys)]), filtered by `filter` (a name, or
-/// keys typed as "ctrl+b", "ctrl b" or "ctrlb").
-pub fn groups(filter: &str) -> Vec<(String, Vec<(String, String)>)> {
-    let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
+/// The shortcut list, grouped by menu.
+pub fn groups() -> Vec<ShortcutGroup> {
+    let mut out: Vec<ShortcutGroup> = Vec::new();
     for e in entries() {
         if !is_keys(e.keys) {
             continue;
         }
-        let menu = e.path.split(" › ").next().unwrap_or_default().to_string();
-        let name = e.path.split_once(" › ").map_or(e.path.clone(), |(_, rest)| rest.to_string());
-        match out.iter_mut().find(|(m, _)| *m == menu) {
-            Some((_, list)) if !list.iter().any(|(n, k)| *n == name && k == e.keys) => list.push((name, e.keys.to_string())),
-            Some(_) => {}
-            None => out.push((menu, vec![(name, e.keys.to_string())])),
+        let (menu, name) = e.path.split_once(" › ").unwrap_or((&e.path, &e.path));
+        let row = Shortcut::new(name, e.keys);
+        match out.iter_mut().find(|g| g.title == menu) {
+            Some(g) if g.rows.contains(&row) => {}
+            Some(g) => g.rows.push(row),
+            None => out.push(ShortcutGroup { title: menu.to_string(), rows: vec![row] }),
         }
     }
-    out.push(("Grid".into(), GRID_KEYS.iter().map(|(l, k)| ((*l).to_string(), (*k).to_string())).collect()));
-    let needle = filter.trim().to_lowercase();
-    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '+').collect::<String>().to_lowercase();
-    let needle_keys = squash(&needle);
-    for (_, list) in &mut out {
-        list.retain(|(l, k)| {
-            needle.is_empty() || l.to_lowercase().contains(&needle) || (!needle_keys.is_empty() && squash(k).contains(&needle_keys))
-        });
-    }
-    out.retain(|(_, l)| !l.is_empty());
+    out.push(ShortcutGroup { title: "Grid".into(), rows: GRID_KEYS.iter().map(|(name, keys)| Shortcut::new(*name, keys)).collect() });
     out
 }
 
@@ -109,67 +66,29 @@ pub fn search(query: &str) -> Vec<Entry> {
 
 #[derive(Default)]
 pub struct Help {
-    shortcuts: Option<String>,
+    pub shortcuts: ShortcutsWindow,
     /// Alt+/: the shared command search (crates/cmdsearch).
     pub palette: starbase_cmdsearch::Palette,
-    focus: bool,
 }
 
 impl Help {
     /// Draws whichever window is open; a picked search result comes back to run.
     pub fn ui(&mut self, app: &SheetApp, ctx: &egui::Context) -> Option<Entry> {
         if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(SHORTCUTS_REQUEST))).is_some() {
-            self.shortcuts = Some(String::new());
-            self.focus = true;
+            self.shortcuts.open = true;
         }
         if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(SEARCH_REQUEST))).is_some() {
             self.palette.open(starbase_cmdsearch::Mode::Search);
         }
-        if self.shortcuts.is_some() {
-            self.shortcuts_ui(ctx);
+        let shown = self.shortcuts.ui(ctx, theme::look(), groups, &|name, colour| crate::icons::icon_in(name, colour));
+        for (name, rect) in &shown.targets {
+            crate::house::target(ctx, name, *rect);
+        }
+        if self.shortcuts.open && shown.columns > 0 {
+            crate::input::note_modal(ctx);
             return None;
         }
         self.search_ui(app, ctx)
-    }
-
-    fn shortcuts_ui(&mut self, ctx: &egui::Context) {
-        let Some(filter) = self.shortcuts.as_mut() else { return };
-        let mut closed = false;
-        let mut quit = false;
-        let focus = std::mem::take(&mut self.focus);
-        house::dialog(ctx, "starsheets_shortcuts", WIDTH, "Keyboard shortcuts", Some(&mut closed), |ui| {
-            let r = ui.add(house::field(filter, house::SEARCH_TEXT).hint_text("Search shortcuts").desired_width(WIDTH));
-            if focus {
-                r.request_focus();
-            }
-            ui.add_space(house::S);
-            let list = groups(filter);
-            // A tall list, as in Sheets: about 80% of the window, less the title, search box and
-            // the dialog's padding, so the last row is never cut off.
-            let height = (ctx.content_rect().height() * 0.8 - 140.0).max(160.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(height).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (i, (menu, rows)) in list.iter().enumerate() {
-                    ui.add_space(if i > 0 { house::L } else { house::XS });
-                    ui.label(RichText::new(menu).font(gridcraft_ui_egui::theme::ui_bold(house::BODY + 2.0)).color(theme::text()));
-                    ui.add_space(house::XS);
-                    for (label, keys) in rows {
-                        key_row(ui, label, keys);
-                    }
-                }
-                ui.add_space(house::S);
-                if list.is_empty() {
-                    ui.add_space(house::M);
-                    house::note(ui, "No shortcuts match your search.");
-                }
-            });
-            if starbase_design::typing::escape_pressed(ui.ctx()) {
-                quit = true;
-            }
-        });
-        if closed || quit {
-            self.shortcuts = None;
-        }
     }
 
     /// The command list the shared search shows: every menu entry, its id the position in
@@ -204,17 +123,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_shortcut_list_holds_menu_keys_and_filters() {
-        let all = groups("");
-        let edit = all.iter().find(|(m, _)| m == "Edit").expect("an Edit group");
-        assert!(edit.1.iter().any(|(n, k)| n == "Paste special › Values only" && k == "Ctrl+Shift+V"), "{edit:?}");
-        let help = all.iter().find(|(m, _)| m == "Help").expect("a Help group");
-        assert!(help.1.iter().any(|(_, k)| k == "Ctrl+/"));
+    fn the_shortcut_list_holds_every_menu_key() {
+        let all = groups();
+        let has = |menu: &str, name: &str, keys: &str| all.iter().any(|g| g.title == menu && g.rows.contains(&Shortcut::new(name, keys)));
+        assert!(has("Edit", "Paste special › Values only", "Ctrl+Shift+V") && has("Help", "Keyboard shortcuts", "Ctrl+/"));
         // Number formats show examples on the right ("1,000.12"), not keys.
-        assert!(all.iter().all(|(_, l)| l.iter().all(|(_, k)| is_keys(k))));
-        let bold = groups("ctrl b");
-        assert!(bold.iter().any(|(_, l)| l.iter().any(|(n, _)| n.ends_with("Bold"))), "{bold:?}");
-        assert!(groups("no such shortcut xyz").is_empty());
+        assert!(!has("Format", "Number › Number", "1,000.12") && all.iter().flat_map(|g| &g.rows).all(|r| is_keys(&r.keys.join("+"))));
+        let named = |keys: &str| all.iter().flat_map(|g| &g.rows).filter(|r| **r == Shortcut::new(r.name.as_str(), keys)).count();
+        assert_eq!(named("Ctrl+Shift+F"), 1, "in the View menu, and not again under Grid");
     }
 
     #[test]
@@ -233,8 +149,5 @@ mod tests {
         for k in ["1,000.12", "£1,000", "", "Fig"] {
             assert!(!is_keys(k), "{k}");
         }
-        assert_eq!(keys_of("Ctrl++"), ["Ctrl", "+"]);
-        assert_eq!(keys_text("Ctrl+Shift+V"), "Ctrl + Shift + V");
-        assert_eq!(keys_text("F2"), "F2");
     }
 }
