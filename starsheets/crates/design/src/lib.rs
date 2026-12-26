@@ -821,6 +821,9 @@ pub mod settings_sync;
 #[cfg(feature = "settings")]
 pub mod settings_view;
 pub mod thumb;
+/// Centimetres or inches (card 627); no egui.
+#[cfg(feature = "settings")]
+pub mod units;
 /// Card 546: what a page keeps in the browser while the server can't be reached; no egui.
 pub mod unsent;
 /// Which rows of a long list or grid are on screen (card 191).

@@ -167,6 +167,21 @@ mod tests {
         assert!(!UiState::from_json(stored.as_bytes()).unwrap().editing.overtype);
     }
 
+    /// Card 627: the unit is the account's. One kept in this browser is not used, and none is kept.
+    #[test]
+    fn a_unit_is_not_kept_in_the_browser() {
+        let kept = r#"{"editing": {"measurementUnits": "inches", "ignoreNumbers": false}}"#;
+        let mut before = app();
+        before.apply_prefs(UiState::from_json(kept.as_bytes()).unwrap());
+        assert_eq!(before.session.prefs.units, Some(wordcraft_geom::Unit::Inches), "the name is the engine's");
+        let mut a = app();
+        restore(&mut a, Some(kept));
+        assert_eq!((a.session.prefs.units, a.session.prefs.ignore_numbers), (None, false));
+        a.session.prefs.units = Some(wordcraft_geom::Unit::Centimeters);
+        let stored = PrefsSync::new(Some(kept.into())).changed(&a).expect("the repair is stored");
+        assert_eq!(UiState::from_json(stored.as_bytes()).unwrap().editing.units, None);
+    }
+
     /// The interface size under its older name is not brought back on the first frame.
     #[test]
     fn an_old_interface_size_is_not_brought_back() {

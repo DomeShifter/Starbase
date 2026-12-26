@@ -1872,6 +1872,7 @@ impl Shell {
         if std::mem::take(&mut self.flags.page_colour) {
             self.settings.open_at(ui.ctx(), "docs.page", starbase_design::page_dark::ROW);
         }
+        self.settings.automatic = self.region.automatic(app);
         self.settings.ui(app, ui.ctx());
         // Chosen this very frame.
         crate::theme::page_colour(app);

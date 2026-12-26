@@ -574,6 +574,12 @@ fn row_control(ui: &mut egui::Ui, look: &starbase_design::ui::Look, app: &mut Sh
                 house::target(&ctx, &format!("settings:page-{name}"), r);
             }
         }
+        starbase_design::units::ROW => {
+            let parts = starbase_design::ui::units_choice(ui, look, starbase_design::units::automatic_here());
+            for (name, r) in ["auto", "cm", "in"].into_iter().zip(parts) {
+                house::target(&ctx, &format!("settings:units-{name}"), r);
+            }
+        }
         _ => {}
     }
 }

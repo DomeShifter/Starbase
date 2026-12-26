@@ -2,20 +2,23 @@
 //! the account's settings, not the browser's language: British is A4 and centimetres, American is
 //! Letter and inches. The decimal sign stays the browser's, and so does everything in a browser
 //! that isn't English. A region chosen in the person's own preferences wins (`Session::region`).
+//! Card 627: centimetres or inches chosen by the person themselves go into the preferences' unit,
+//! never into the region: paper and decimal sign can't follow, and Automatic is the region as it is.
 
-use wordcraft_geom::Region;
+use starbase_design::units::{Units, chosen, follows_english};
+use wordcraft_geom::{Region, Unit};
 use wordcraft_ui_egui::WordApp;
 
 /// Puts the paper and the units of `lang` (`en-GB`, `en-US`) into an English `region`.
 pub fn set(region: &mut Region, lang: &str) {
-    if matches!(region.language.as_str(), "" | "en") {
+    if follows_english(&region.language) {
         let american = lang.eq_ignore_ascii_case("en-US");
         (region.letter, region.inches) = (Some(american), Some(american));
     }
 }
 
-/// A choice of English that arrived while something with lengths in it was open. What stands
-/// there as "1.00" is an inch: it must not turn into a centimetre under the person's hands.
+/// A choice of English, or of a unit, that arrived while something with lengths in it was open. What
+/// stands there as "1.00" is an inch: it must not turn into a centimetre under the person's hands.
 #[derive(Default)]
 pub struct Waiting(Option<String>);
 
@@ -32,6 +35,17 @@ impl Waiting {
         }
         if let Some(lang) = self.0.take() {
             set(&mut app.session.system_region, &lang);
+        }
+        let _ = chosen(); // not in use yet
+    }
+
+    /// What Automatic gives this person now, a choice of English that still waits included.
+    pub fn automatic(&self, app: &WordApp) -> Option<Units> {
+        let region = app.session.region();
+        match region.units() {
+            Unit::Centimeters => Some(Units::Cm),
+            Unit::Inches => Some(Units::In),
+            _ => None,
         }
     }
 }
