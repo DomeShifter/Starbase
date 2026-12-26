@@ -75,6 +75,12 @@ impl World {
         }
         n
     }
+    /// Time passes, and what failed is sent again.
+    fn later(&mut self, b: &mut Book) {
+        b.due(0.0, false);
+        b.due(99.0, false);
+        self.run(b);
+    }
     /// The next request fails with `status`, before or (`done`) after the server did it.
     fn fail(&mut self, b: &mut Book, status: u16, done: bool) {
         let op = b.next(&self.mem).unwrap();
@@ -154,17 +160,19 @@ fn s634_an_answer_that_was_lost_is_asked_again() {
     b.ask_read();
     w.run(&mut b);
     assert_eq!((w.texts(), w.waits("ann"), b.error()), (vec!["kept", "Wrld"], 0, None));
-    // An edit: it goes back to what the server has, whatever that is.
-    b.edit("wrld", "World", &w.mem);
-    w.fail(&mut b, 0, true);
-    assert!(b.take_news().is_some());
-    w.run(&mut b);
-    assert_eq!(b.texts(), ["kept", "World"]);
-    b.edit("world", "Welt", &w.mem);
+    // An edit and a removal are tried again too, whether they were done or not, while the page is open.
+    for (done, from, to) in [(true, "wrld", "World"), (false, "world", "Welt")] {
+        b.edit(from, to, &w.mem);
+        w.fail(&mut b, 0, done);
+        assert!(b.take_news().is_some_and(|n| n.contains("Keep this page open")) && b.unsent());
+        assert_eq!((b.next(&w.mem), b.texts()), (None, vec!["kept".to_string(), to.into()]), "never without the word");
+        w.later(&mut b);
+        assert_eq!((w.texts(), b.texts(), b.unsent()), (vec!["kept", to], vec!["kept".to_string(), to.into()], false));
+    }
+    b.remove("welt", &w.mem);
     w.fail(&mut b, 500, false);
-    assert_eq!(b.texts(), ["kept", "World"], "never without the word");
-    w.run(&mut b);
-    assert_eq!(w.texts(), ["kept", "World"]);
+    w.later(&mut b);
+    assert_eq!((w.texts(), b.texts()), (vec!["kept"], vec!["kept".to_string()]));
 }
 
 #[test]
@@ -206,12 +214,12 @@ fn s634_waiting_words_belong_to_one_account() {
     b.answered(a, &w.mem);
     assert_eq!((b.kept(), w.texts()), (Kept::SomeoneElse, vec!["Bobs"]));
     assert!(b.take_news().is_some());
-    // Read again: nothing changes.
+    // Read again: nothing changes there. A removal waits on the page, so closing asks.
     b.remove("kept", &w.mem);
     w.run(&mut b);
     b.ask_read();
     w.run(&mut b);
-    assert_eq!((b.texts(), w.texts()), (vec!["kept".to_string(), "Mine".into()], vec!["Bobs"]));
+    assert_eq!((b.texts(), w.texts(), b.unsent()), (vec!["Mine".to_string()], vec!["Bobs"], true));
     // Each account has its own; Ann's next page sends hers.
     assert_eq!(w.page().texts(), ["Bobs"]);
     w.is("ann", &["kept"]);
@@ -251,7 +259,7 @@ fn s634_undo_at_any_moment() {
             assert_eq!(b.texts(), ["Kept"]);
             let good = if status == 200 || done && status == 0 { Some(w.answer(&op)) } else { None };
             b.answered(if status == 200 { good.unwrap() } else { w.no(status) }, &w.mem);
-            w.run(&mut b);
+            w.later(&mut b);
             assert_eq!((w.texts(), b.texts(), w.waits("ann")), (vec!["Kept"], vec!["Kept".to_string()], 0), "{status} {done}");
         }
     }
@@ -580,7 +588,7 @@ fn s634_the_old_list_is_only_picked_from() {
     assert!(b.undo(id, &w.mem));
     w.run(&mut b);
     assert_eq!((w.texts().len(), old_words(&w.mem)), (0, picked(&["alpha"])));
-    assert_eq!(w.mem.get(OLD_LIST), None, "not where an older Sheets page would add it to somebody's account");
+    assert_eq!(w.mem.get(OLD_LIST), None, "a list belongs to the account that made it");
 }
 
 /// The username is no key: an account made anew under the same name gets nothing of the one before,
@@ -680,7 +688,7 @@ fn s634_a_copy_without_an_owner_is_compared_then_listed() {
     assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["alpha"]), Some("kept\nmine\nstranger\nother".into())));
     let mut b = w.page();
     assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["alpha", "stranger", "other"]), None));
-    assert_eq!(w.mem.get(OLD_LIST).as_deref(), Some("alpha"), "an older Sheets page adds that list to whoever is signed in");
+    assert_eq!(w.mem.get(OLD_LIST).as_deref(), Some("alpha"), "a list belongs to the account that made it");
     assert_eq!((w.texts(), b.texts().len()), (vec!["Kept", "Mine"], 2), "none by itself");
     // Forgotten is forgotten: the next page has nothing to compare.
     forget_old(&words(&["alpha", "stranger", "other"]), &w.mem);
@@ -871,4 +879,237 @@ fn m634_undo_of_a_second_removal_after_a_lost_answer() {
     b.answered(a, &w.mem);
     w.run(&mut b);
     assert_eq!((w.texts(), b.texts()), (vec!["Kept"], vec!["Kept".to_string()]));
+}
+
+/// What the model test found, each in as few steps as it takes. Page and server end with the last wish.
+fn same(w: &World, b: &Book, words: &[&str], case: &str) {
+    assert_eq!((w.texts(), b.texts()), (words.to_vec(), words.iter().map(|s| s.to_string()).collect()), "{case}");
+    assert_eq!((w.waits("ann"), b.unsent()), (0, false), "{case}");
+}
+
+/// Before the list is read nobody knows what is there: a removal is sent, a word that was there stays.
+#[test]
+fn m634_changes_before_the_list_is_read() {
+    for undo in [false, true] {
+        let mut w = World::new(&["Kept"]);
+        let mut b = Book::default();
+        b.ask_read();
+        let id = b.add(&one("Kept"), &w.mem).unwrap();
+        if undo {
+            b.undo(id, &w.mem);
+        } else {
+            b.remove("kept", &w.mem);
+        }
+        w.run(&mut b);
+        same(&w, &b, if undo { &["Kept"] } else { &[] }, &format!("Undo: {undo}"));
+    }
+}
+
+#[test]
+fn m634_undo_of_an_edit_into_another_word() {
+    // Into a word that is there, undone while it waits: that one stays.
+    let mut w = World::new(&["Fen", "Kita"]);
+    let mut b = w.page();
+    let id = b.edit("fen", "Kita", &w.mem).unwrap();
+    b.undo(id, &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Fen", "Kita"], "undone");
+    // Into one that was just taken out: Undo takes it out again.
+    b.remove("kita", &w.mem);
+    let id = b.edit("fen", "Kita", &w.mem).unwrap();
+    b.undo(id, &w.mem);
+    assert_eq!(b.texts(), ["Fen"]);
+    w.run(&mut b);
+    same(&w, &b, &["Fen"], "taken out before");
+}
+
+/// The word is on its way in one spelling, and wished in another: Undo brings back what was seen.
+#[test]
+fn m634_undo_brings_back_the_spelling_that_showed() {
+    let mut w = World::new(&[]);
+    let mut b = w.page();
+    b.add(&one("WRLD"), &w.mem);
+    let op = b.next(&w.mem).unwrap();
+    b.remove("wrld", &w.mem);
+    b.add(&one("Wrld"), &w.mem);
+    let id = b.remove("wrld", &w.mem).unwrap();
+    let a = w.answer(&op);
+    b.answered(a, &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &[], "removed");
+    b.undo(id, &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Wrld"], "undone");
+}
+
+/// Several words refused together, one of which is there in another spelling: the other still gets in.
+#[test]
+fn m634_a_new_spelling_among_refused_words() {
+    let mut w = World::new(&["Bad"]);
+    let mut b = w.page();
+    b.remove("bad", &w.mem);
+    b.add(&[Entry::new("BAD"), Entry::new("Good")], &w.mem);
+    let mut said = vec![];
+    while let Some(op) = b.next(&w.mem) {
+        let Op::Change { change, .. } = &op else { panic!("{op:?}") };
+        let a = if change.add.iter().any(|e| e.text == "BAD") { w.no(400) } else { w.answer(&op) };
+        b.answered(a, &w.mem);
+        said.extend(b.take_news());
+    }
+    assert!(w.server.contains_key("good") && said.iter().any(|n| n.contains("BAD")), "{:?} {said:?}", w.texts());
+}
+
+/// A removal was refused, but the word's adding may have been done before that. Removed again: it goes.
+#[test]
+fn m634_after_a_refusal_the_list_is_not_known() {
+    let mut w = World::new(&["Fen"]);
+    let mut b = w.page();
+    b.add(&one("Zed"), &w.mem);
+    w.fail(&mut b, 0, true);
+    b.remove("zed", &w.mem);
+    w.fail(&mut b, 400, false);
+    assert_eq!(b.take_news().as_deref(), Some("\u{201c}Zed\u{201d} was not removed from your dictionary. no 400"));
+    assert_eq!(b.texts(), ["Fen", "Zed"]);
+    b.remove("zed", &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Fen"], "removed");
+    // The same with an edit into a word that is gone by a lost answer.
+    let id = b.edit("fen", "Zed", &w.mem).unwrap();
+    w.run(&mut b);
+    b.remove("zed", &w.mem);
+    w.fail(&mut b, 0, true);
+    b.undo(id, &w.mem);
+    w.later(&mut b);
+    same(&w, &b, &["Fen"], "undone");
+}
+
+/// An edit that is refused names both words, and the first one stays.
+#[test]
+fn m634_a_refused_edit_is_said_with_its_words() {
+    let mut w = World::new(&["Fen"]);
+    let mut b = w.page();
+    b.edit("fen", "Zed", &w.mem);
+    w.fail(&mut b, 400, false);
+    assert_eq!(b.take_news().as_deref(), Some("\u{201c}Fen\u{201d} was not changed to \u{201c}Zed\u{201d}. no 400"));
+    w.run(&mut b);
+    same(&w, &b, &["Fen"], "refused");
+}
+
+/// A refusal that wasn't said yet: closing the page asks first.
+#[test]
+fn m634_a_refusal_is_said_before_the_page_closes() {
+    let w = World::new(&[]);
+    let mut b = Book::default();
+    b.opened_by("ann", Some("ann-1"), &w.mem);
+    let mut w = w;
+    b.ask_read();
+    w.run(&mut b);
+    b.add(&one("Bad"), &w.mem);
+    b.add(&one("Good"), &w.mem);
+    w.fail(&mut b, 400, false);
+    assert_eq!((b.take_news(), b.unsent()), (None, true));
+    w.run(&mut b);
+    assert!(b.take_news().is_some_and(|n| n.contains("Bad")) && !b.unsent());
+}
+
+/// Two tabs share the words that wait: the other one has sent a word this one never did. Removed or
+/// undone here, it goes from the account too.
+#[test]
+fn m634_a_word_that_another_tab_sent() {
+    for undo in [false, true] {
+        for out in [false, true] {
+            let mut w = World::new(&["Kept"]);
+            let (mut b, mut other) = (w.page(), w.page());
+            let id = b.add(&one("Wrld"), &w.mem).unwrap();
+            let op = if out { b.next(&w.mem) } else { None };
+            other.ask_read();
+            w.run(&mut other);
+            assert_eq!(w.texts(), ["Kept", "Wrld"]);
+            if undo {
+                b.undo(id, &w.mem);
+            } else {
+                b.remove("wrld", &w.mem);
+            }
+            if op.is_some() {
+                b.answered(w.no(400), &w.mem);
+            }
+            w.run(&mut b);
+            same(&w, &b, &["Kept"], &format!("Undo: {undo}, on its way: {out}"));
+        }
+    }
+}
+
+/// Another tab sees the word on the account and takes it off the shelf, while this one has taken it out
+/// and put it back: it waits here again.
+#[test]
+fn m634_another_tab_reads_while_a_word_is_put_back() {
+    let mut w = World::new(&["Kept"]);
+    let (mut b, mut other) = (w.page(), w.page());
+    let id = b.remove("kept", &w.mem).unwrap();
+    let op = b.next(&w.mem).unwrap();
+    b.undo(id, &w.mem);
+    other.ask_read();
+    w.run(&mut other);
+    assert_eq!(w.waits("ann"), 0);
+    b.next(&w.mem);
+    assert_eq!((w.waits("ann"), b.unsent()), (1, false));
+    w.answer(&op).unwrap();
+    drop(b);
+    let b = w.page();
+    same(&w, &b, &["Kept"], "closed before the answer");
+}
+
+/// Another tab takes up a word from the shelf that this one is still changing its mind about.
+#[test]
+fn m634_a_word_with_a_new_spelling_that_another_tab_sent() {
+    let mut w = World::new(&["Kept"]);
+    let (mut b, mut other) = (w.page(), w.page());
+    b.add(&one("WRLD"), &w.mem);
+    b.next(&w.mem).unwrap();
+    b.remove("wrld", &w.mem);
+    b.add(&one("Wrld"), &w.mem);
+    other.ask_read();
+    w.run(&mut other);
+    assert_eq!(w.texts(), ["Kept", "Wrld"]);
+    b.answered(w.no(400), &w.mem);
+    b.remove("wrld", &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Kept"], "removed");
+}
+
+/// This tab took the word over from another one, which has it on its way: a list from before that is no
+/// proof that it isn't there.
+#[test]
+fn m634_a_word_that_another_tab_is_sending() {
+    let mut w = World::new(&["Kept"]);
+    let (mut b, mut other) = (w.page(), w.page());
+    other.add(&one("Wrld"), &w.mem);
+    let op = other.next(&w.mem).unwrap();
+    b.ask_read();
+    let read = b.next(&w.mem).unwrap();
+    b.add(&one("Fen"), &w.mem);
+    let a = w.answer(&read);
+    b.answered(a, &w.mem);
+    // Fen goes first.
+    let fen = b.next(&w.mem).unwrap();
+    let a = w.answer(&fen);
+    b.answered(a, &w.mem);
+    let a = w.answer(&op);
+    other.answered(a, &w.mem);
+    b.remove("wrld", &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Fen", "Kept"], "removed");
+}
+
+/// A new spelling fails twice: the old one on the account is no sign that another tab changed its mind.
+#[test]
+fn m634_a_new_spelling_that_failed_goes_on() {
+    let mut w = World::new(&["Wrld"]);
+    let mut b = w.page();
+    b.remove("wrld", &w.mem);
+    b.add(&one("WRLD"), &w.mem);
+    w.fail(&mut b, 502, false);
+    b.ask_read();
+    w.later(&mut b);
+    same(&w, &b, &["WRLD"], "sent again");
 }

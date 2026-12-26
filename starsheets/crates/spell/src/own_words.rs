@@ -103,7 +103,7 @@ impl Take {
         }
     }
 
-    fn fits(&self, there: &Entry) -> bool {
+    pub(crate) fn fits(&self, there: &Entry) -> bool {
         match self {
             Take::Word(_) => true,
             Take::Like(e) => e.text == there.text && e.extra.iter().all(|(k, v)| there.extra.get(k).unwrap_or(&Value::Null) == v),

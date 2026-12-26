@@ -1,20 +1,21 @@
 //! THE book of a person's own words in an app: Sheets with Kanban and Notes, Docs and Slides all use
-//! it. It holds the account's list (`/api/words`) and the changes on their way to it; what the app
-//! shows and checks with is the two together ([`Book::words`]).
+//! it. It holds the account's list (`/api/words`) and, for every word that should be different there, the
+//! person's LAST wish ([`Wish`]); what the app shows and checks with is the two together ([`Book::words`]).
 //!
-//! One request is out at a time, so changes arrive in order. A read that failed is no list at all:
-//! nothing is sent before one has succeeded. Words added while nothing can be sent wait in this
-//! browser under the account's id ([`Shelf`]), survive a reload and go up later; an edit or a
-//! removal that failed goes back to what the server has. Undo reverses what the server says was
-//! really done; when its answer was lost, what it would have done. What failed is tried again by
-//! itself, with a growing gap ([`Book::due`]); what is refused for good is given up and said.
+//! A wish is sent, again and again, until the server has answered it, and only a refusal for good ends
+//! it otherwise (that is said). A later wish for the same word takes its place, also while a request is
+//! out. One request is out at a time, one for each thing the person did. A read that failed is no list at
+//! all: nothing is sent before one has succeeded. Words to add also wait in this browser under the
+//! account's id ([`Shelf`]) and survive a reload; for anything else closing the page asks first
+//! ([`Book::unsent`]). Undo wishes back what was there, as far as this page really changed it. What
+//! failed is tried again by itself, with a growing gap ([`Book::due`]).
 //!
 //! With nobody signed in, or an account whose id isn't known, there is nothing to keep words under:
 //! they are only on the page. Lists of older versions ([`OLD_LIST`], [`UNOWNED`]) have no owner either:
 //! they are never added by themselves, a person picks from them ([`old_words`], [`Book::add_old`],
 //! [`forget_old`]).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::{Map, Value};
 
@@ -24,7 +25,7 @@ use crate::web::WordsError;
 /// The list a browser kept before accounts had one: a word per line, with no name on it.
 pub const OLD_LIST: &str = "starsheets_words";
 /// More words without an owner, a word per line: [`COPY`] once compared, and what was picked or forgotten
-/// and put back. Not in [`OLD_LIST`]: Sheets pages of before card 632 add that one to whoever is signed in.
+/// and put back. Not in [`OLD_LIST`]: a list belongs to the account that made it.
 pub const UNOWNED: &str = "starbase.words.unowned";
 /// Words out of Docs' own preferences, which held a copy of the list without saying whose it was
 /// (until card 634), until an account's list was read to compare them with.
@@ -95,34 +96,75 @@ pub enum Kept {
     SomeoneElse,
 }
 
-/// A change on its way.
+/// How one word should be on the account.
 #[derive(Clone, Debug, Default)]
-struct Want {
-    id: u64,
-    change: Change,
-    /// Undo was pressed while it was out: reversed as soon as it is known what it did.
-    undone: bool,
-    /// It was out and no clear answer came.
+struct Wish {
+    /// `None` = not there.
+    want: Option<Entry>,
+    /// What may be taken out for it: any spelling, or only what this page knew or sent.
+    takes: Vec<Take>,
+    /// What the person did: its words go in one request, so an edit is never half done.
+    by: u64,
+    /// Refused together with others: asked about by itself.
+    alone: bool,
+    /// It was sent, and no list came since: the account may have it or not, whatever `base` says.
+    sent: bool,
+    /// Its answer was lost, or it is from an earlier page: another tab may have sent it since.
     tried: bool,
-    /// On the shelf too.
+    /// Its word waits in this browser too, where another tab may take it up.
     stored: bool,
     /// The person was told that it waits.
     said: bool,
-    /// A removal took these out of the words that waited to be sent: the server may never have had
-    /// them, so Undo has to bring them itself.
-    back: Vec<Entry>,
 }
 
-impl Want {
-    /// Only words to add: these wait when they can't be sent.
-    fn waits(&self) -> bool {
-        self.change.remove.is_empty() && !self.undone
+impl Wish {
+    fn change(&self) -> Change {
+        let same = |t: &Take| matches!((t, &self.want), (Take::Like(e), Some(w)) if e.text == w.text);
+        let any = self.takes.iter().find(|t| matches!(t, Take::Word(_)));
+        let remove = any.map_or_else(|| self.takes.iter().filter(|t| !same(t)).cloned().collect(), |t| vec![t.clone()]);
+        Change { remove, add: self.want.clone().into_iter().collect() }
     }
 
-    /// The words it brings here: those it adds, or once undone those it had taken out of the waiting ones.
-    fn comes(&self) -> &[Entry] {
-        if self.undone { &self.back } else { &self.change.add }
+    /// Closing the page loses nothing: all of it is kept in this browser.
+    fn safe(&self) -> bool {
+        self.stored && self.takes.iter().all(|t| matches!((t, &self.want), (Take::Like(e), Some(w)) if e.text == w.text))
     }
+
+    /// It may be on the account now: whatever is wished later may take it out, as this page's own.
+    fn own(&mut self) {
+        if let Some(own) = self.want.as_ref().map(|e| Take::Like(Entry::new(&e.text))).filter(|t| !self.takes.contains(t)) {
+            self.takes.push(own);
+        }
+    }
+
+    /// Whether the account would change by it. `there` = the word on the account; `known` = its list was read.
+    fn matters(&self, there: Option<&Entry>, known: bool) -> bool {
+        let remove = self.change().remove;
+        match there {
+            _ if !known => self.want.is_some() || !remove.is_empty(),
+            None => self.want.is_some(),
+            Some(there) => self.want.as_ref().is_none_or(|w| w.text != there.text) && remove.iter().any(|t| t.fits(there)),
+        }
+    }
+}
+
+/// The changes of several wishes in one.
+fn together<'a>(wishes: impl IntoIterator<Item = &'a Wish>) -> Change {
+    let mut all = Change::default();
+    for c in wishes.into_iter().map(Wish::change) {
+        all.remove.extend(c.remove);
+        all.add.extend(c.add);
+    }
+    all
+}
+
+/// Something the person did, for Undo.
+#[derive(Clone, Debug)]
+struct Act {
+    id: u64,
+    did: Did,
+    /// Words it took out that were only wished: the server may never have had them.
+    waited: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -137,11 +179,14 @@ pub struct Book {
     local: bool,
     /// That is because nobody was signed in when the page opened: closing it loses the words.
     nobody: bool,
-    queue: VecDeque<Want>,
+    /// `base` is the account's list. Not before the first read, nor when a request that was refused may have
+    /// been done by an earlier try.
+    known: bool,
+    /// By word.
+    wishes: BTreeMap<String, Wish>,
     out: Option<Op>,
-    /// The answer to a change was lost, and no list came since: the server may have more or less than
-    /// `base`, so taking a word out is always asked of it.
-    unsure: bool,
+    /// The change that is out: [`Wish::by`], and its words, each with what [`Wish::sent`] was before.
+    sending: (u64, Vec<(String, bool)>),
     read: bool,
     /// The last try failed: wait until it is [`due`](Self::due), for the next change or a fresh read.
     rest: bool,
@@ -154,7 +199,7 @@ pub struct Book {
     damaged: bool,
     start: bool,
     ids: u64,
-    done: VecDeque<(u64, Did)>,
+    done: VecDeque<Act>,
     shown: Words,
     version: u64,
     error: Option<String>,
@@ -250,9 +295,9 @@ impl Book {
         self.start = self.damaged;
     }
 
-    /// Something here is nowhere else: closing the page would lose it.
+    /// Something here is nowhere else, or wasn't said yet: closing the page would lose it.
     pub fn unsent(&self) -> bool {
-        self.queue.iter().any(|w| !w.stored) || (self.nobody && !self.base.is_empty())
+        !self.refused.is_empty() || self.wishes.values().any(|w| !w.safe()) || (self.nobody && !self.base.is_empty())
     }
 
     /// Call often: seconds until what failed is tried again; 0 = now, ask [`next`](Self::next).
@@ -289,24 +334,17 @@ impl Book {
         self.account = Some(account.to_string());
         // The list was read before the id was known: what waits here is looked at now.
         self.read |= self.kept == Kept::Server;
-        for i in 0..self.queue.len() {
-            if self.queue[i].waits() {
-                let entries = self.queue[i].change.add.clone();
-                self.queue[i].stored = self.put(&entries, shelf);
-            }
-        }
+        let wished: Vec<String> = self.wishes.keys().cloned().collect();
+        self.shelve(&wished, shelf);
     }
 
     /// Adds words; those that are there already stay as they are. Gives what [`undo`](Self::undo) takes.
     pub fn add(&mut self, words: &[Entry], shelf: &dyn Shelf) -> Option<u64> {
         let mut new = Words::new();
-        // A word that shows here, but may be gone from the server by an answer that was lost, is sent.
-        let coming = |k: &String| self.queue.iter().any(|w| w.comes().iter().any(|e| e.key() == *k));
-        let there = |k: &String| self.shown.contains_key(k) && (!self.unsure || coming(k));
         for e in words {
             match e.check() {
                 Err(why) => self.news = Some(why.into()),
-                Ok(()) if there(&e.key()) => {}
+                Ok(()) if self.shown.contains_key(&e.key()) => {}
                 Ok(()) => drop(new.entry(e.key()).or_insert_with(|| e.clone())),
             }
         }
@@ -315,29 +353,12 @@ impl Book {
             self.full(new.len() - room);
         }
         let add: Vec<Entry> = new.into_values().take(room).collect();
-        (!add.is_empty()).then(|| self.push(Want { change: Change { remove: vec![], add }, ..Want::default() }, shelf))
+        (!add.is_empty()).then(|| self.act(&Change { remove: vec![], add }, shelf))
     }
 
     pub fn remove(&mut self, word: &str, shelf: &dyn Shelf) -> Option<u64> {
-        let k = key(word);
-        let there = self.shown.get(&k)?.clone();
-        // Still waiting to be added: it simply isn't sent.
-        let sent = usize::from(matches!(self.out, Some(Op::Change { .. })));
-        let (mut tried, waited) = (false, self.queue.iter().any(|w| w.comes().iter().any(|e| e.key() == k)));
-        for w in self.queue.iter_mut().skip(sent) {
-            let n = w.change.add.len();
-            w.change.add.retain(|e| e.key() != k);
-            tried |= w.tried && w.change.add.len() != n;
-        }
-        self.unput([k.clone()], shelf);
-        self.refresh();
-        if !self.shown.contains_key(&k) && !tried && !self.unsure {
-            self.ids += 1;
-            self.keep_did(self.ids, Did { removed: vec![there], ..Did::default() });
-            return Some(self.ids);
-        }
-        let change = Change { remove: vec![Take::Word(there.text.clone())], add: vec![] };
-        Some(self.push(Want { change, back: waited.then_some(there).into_iter().collect(), ..Want::default() }, shelf))
+        let there = self.shown.get(&key(word))?.text.clone();
+        Some(self.act(&Change { remove: vec![Take::Word(there)], add: vec![] }, shelf))
     }
 
     /// Spells a word differently, in one request: there is no moment without the word. If the new
@@ -353,8 +374,11 @@ impl Book {
             return None;
         }
         new.extra.entry("added").or_insert(Value::Null);
-        let change = Change { remove: vec![Take::Word(there.text)], add: vec![new] };
-        Some(self.push(Want { change, ..Want::default() }, shelf))
+        let before = self.wishes.get(&there.key()).map(|w| w.by);
+        let id = self.act(&Change { remove: vec![Take::Word(there.text)], add: vec![new] }, shelf);
+        // An edit of an edit: the first word goes when the last one comes.
+        self.wishes.values_mut().filter(|w| Some(w.by) == before && w.want.is_none()).for_each(|w| w.by = id);
+        Some(id)
     }
 
     /// Reverses what change `id` really did. `false`: it did nothing (or is too long ago).
@@ -363,74 +387,115 @@ impl Book {
             // Back among the words to pick from.
             set_old(shelf, &[], &self.picked.remove(at).1);
         }
-        if let Some(at) = self.queue.iter().position(|w| w.id == id && !w.undone) {
-            if at == 0 && matches!(self.out, Some(Op::Change { .. })) {
-                // Nobody knows yet what it did. Words it takes out wait here, should the page close.
-                let there = self.queue[0].change.remove.iter().filter_map(|t| self.base.get(&t.key()).cloned());
-                let back: Vec<Entry> = self.queue[0].back.iter().cloned().chain(there).collect();
-                // Then closing the page loses nothing; what an edit put in would stay, though.
-                let kept = self.put(&back, shelf) && self.queue[0].change.add.is_empty();
-                (self.queue[0].undone, self.queue[0].stored) = (true, kept);
-            } else if let Some(w) = self.queue.remove(at) {
-                self.unput(w.change.add.iter().map(Entry::key), shelf);
-                if (w.tried || self.unsure) && !w.change.add.is_empty() {
-                    self.push(Want { change: Did { added: w.change.add, ..Did::default() }.undo(), ..Want::default() }, shelf);
-                }
-                self.bring_back(w.back, shelf);
-            }
-            self.refresh();
-            return true;
-        }
-        let Some(at) = self.done.iter().position(|(i, _)| *i == id) else { return false };
-        let change = self.done.remove(at).map(|(_, did)| did.undo()).unwrap_or_default();
+        let Some(at) = self.done.iter().position(|a| a.id == id) else { return false };
+        let change = self.done.remove(at).map(|a| a.did.undo()).unwrap_or_default();
         let some = change != Change::default();
         if some {
-            self.push(Want { change, ..Want::default() }, shelf);
+            self.wish(&change, shelf);
         } else {
             self.news = Some("That was already changed somewhere else, so there was nothing to undo.".into());
         }
         some
     }
 
-    /// The removal of these waiting words is taken back before it was sent.
-    fn bring_back(&mut self, back: Vec<Entry>, shelf: &dyn Shelf) {
-        self.refresh();
-        let mut add = Vec::new();
-        for e in back {
-            let k = e.key();
-            let there = |w: &Want| w.waits() && w.change.add.iter().any(|a| a.key() == k);
-            if let Some(at) = self.queue.iter().position(there) {
-                // On its way up itself: it only left the shelf.
-                self.queue[at].stored &= self.put(&[e], shelf);
-            } else if !self.shown.contains_key(&k) {
-                add.push(e);
-            }
+    /// Something the person does, that can be undone.
+    fn act(&mut self, change: &Change, shelf: &dyn Shelf) -> u64 {
+        let act = self.wish(change, shelf);
+        let id = act.id;
+        self.done.push_back(act);
+        if self.done.len() > UNDO {
+            self.done.pop_front();
         }
-        if !add.is_empty() {
-            self.push(Want { change: Change { remove: vec![], add }, ..Want::default() }, shelf);
-        }
+        id
     }
 
-    fn push(&mut self, mut w: Want, shelf: &dyn Shelf) -> u64 {
+    /// From now on the words of `change` should be as it says.
+    fn wish(&mut self, change: &Change, shelf: &dyn Shelf) -> Act {
+        self.hold_shelf(shelf);
         self.ids += 1;
         let id = self.ids;
-        if self.local {
-            let did = apply(&mut self.base, &w.change, None);
-            self.keep_did(id, did);
-        } else {
-            w.id = id;
-            w.stored = w.waits() && self.put(&w.change.add, shelf);
-            self.queue.push_back(w);
+        let mut shown = self.shown.clone();
+        let mut did = apply(if self.local { &mut self.base } else { &mut shown }, change, None);
+        let (removed, added) = (by_key(&did.removed), by_key(&did.added));
+        let waits = |k: &String| self.wishes.get(k).is_some_and(|w| w.want.is_some());
+        let waited = removed.keys().filter(|k| waits(k)).cloned().collect();
+        if !self.local {
+            for t in change.remove.iter().filter(|t| removed.contains_key(&t.key())) {
+                self.set(t.key(), None, Some(t), id);
+            }
+            for e in &change.add {
+                let k = e.key();
+                // It shows already: then it stays as it is, and is asked for only when nobody knows if it is there.
+                let there = self.shown.get(&k).filter(|_| !added.contains_key(&k));
+                if there.is_some() && self.known {
+                    continue;
+                }
+                let e = there.unwrap_or(e).clone();
+                self.set(k.clone(), Some(e), change.remove.iter().find(|t| t.key() == k), id);
+            }
+            let new: Vec<String> = self.wishes.iter().filter(|(_, w)| w.by == id).map(|(k, _)| k.clone()).collect();
+            self.shelve(&new, shelf);
             self.rest = false;
             // Not readable a moment ago, or signed out: look again before giving up.
             self.read |= self.kept != Kept::Server && self.out != Some(Op::Read);
+            self.tidy(shelf);
         }
         self.refresh();
-        id
+        // The day it gets is not known before the server says it.
+        did.added.iter_mut().for_each(|e| e.extra.clear());
+        Act { id, did, waited }
+    }
+
+    /// The last wish for one word, in place of the one before.
+    fn set(&mut self, k: String, want: Option<Entry>, take: Option<&Take>, by: u64) {
+        let old = self.wishes.remove(&k).unwrap_or_default();
+        let mut takes = old.takes;
+        // Any spelling only when that is asked for now, or as long as nobody knows which one is there.
+        takes.retain(|t| !self.known || matches!(t, Take::Like(_)));
+        let any = take.filter(|t| matches!(t, Take::Word(_))).cloned();
+        for t in self.base.get(&k).cloned().map(Take::Like).into_iter().chain(any) {
+            if !takes.contains(&t) {
+                takes.push(t);
+            }
+        }
+        self.wishes.insert(k, Wish { want, takes, by, sent: old.sent, ..Wish::default() });
+    }
+
+    /// Keeps these wishes in this browser too. Only what is just to be added can be kept there.
+    fn shelve(&mut self, keys: &[String], shelf: &dyn Shelf) {
+        let add: Vec<Entry> = keys.iter().filter_map(|k| self.wishes.get(k)?.want.clone()).collect();
+        let put = self.put(&add, shelf);
+        self.unput(keys.iter().filter(|k| self.wishes.get(*k).is_some_and(|w| w.want.is_none())).cloned(), shelf);
+        for k in keys {
+            if let Some(w) = self.wishes.get_mut(k) {
+                w.stored = put && w.want.is_some();
+            }
+        }
+    }
+
+    /// The wishes for these words are over.
+    fn end(&mut self, keys: &[String], shelf: &dyn Shelf) {
+        let added = |k: &&String| self.wishes.remove(*k).is_some_and(|w| w.want.is_some());
+        let added: Vec<String> = keys.iter().filter(added).cloned().collect();
+        self.unput(added, shelf);
+    }
+
+    /// Wishes the account fulfils already are over.
+    fn tidy(&mut self, shelf: &dyn Shelf) {
+        let over = |(k, w): &(&String, &Wish)| !w.sent && !w.matters(self.base.get(*k), self.known);
+        let over: Vec<String> = self.wishes.iter().filter(over).map(|(k, _)| k.clone()).collect();
+        // Nothing was to be taken out for it: it was there all along, and Undo leaves it.
+        let theirs = |k: &String| self.wishes.get(k).filter(|w| w.want.is_some() && w.takes.is_empty()).map(|w| (w.by, k.clone()));
+        let theirs: BTreeSet<(u64, String)> = over.iter().filter_map(theirs).collect();
+        for a in self.done.iter_mut().filter(|a| theirs.iter().any(|(by, _)| *by == a.id)) {
+            a.did.added.retain(|e| !theirs.contains(&(a.id, e.key())));
+        }
+        self.end(&over, shelf);
     }
 
     /// The next request to send, if any.
     pub fn next(&mut self, shelf: &dyn Shelf) -> Option<Op> {
+        self.hold_shelf(shelf);
         if self.out.is_some() || self.local {
             return None;
         }
@@ -439,6 +504,8 @@ impl Book {
             self.out = Some(Op::New { who });
             return self.out.clone();
         }
+        // The list says which of the two it was.
+        self.read |= self.kept == Kept::Server && !self.rest && !self.left_shelf(shelf).is_empty();
         if self.read {
             (self.read, self.rest) = (false, false);
             self.out = Some(Op::Read);
@@ -447,36 +514,54 @@ impl Book {
         if self.kept != Kept::Server || self.rest {
             return None;
         }
-        let who = self.who.clone().unwrap_or_default();
-        while let Some(w) = self.queue.front_mut() {
-            if w.tried
-                && w.stored
-                && let Some(there) = self.account.as_deref().and_then(|a| waiting(shelf, a))
-            {
-                // Another tab may have sent it, or taken it back, since.
-                w.change.add.retain(|e| there.contains_key(&e.key()));
-            }
-            if w.change != Change::default() {
-                self.out = Some(Op::Change { who, change: w.change.clone() });
-                break;
-            }
-            self.queue.pop_front();
-        }
-        if self.out.is_none() {
+        let Some(by) = self.wishes.values().map(|w| w.by).min() else {
             self.say_refused();
+            return None;
+        };
+        let one = self.wishes.iter().find(|(_, w)| w.by == by && w.alone).map(|(k, _)| k.clone());
+        let mut sending = Vec::new();
+        for (k, w) in self.wishes.iter_mut().filter(|(k, w)| w.by == by && one.as_ref().is_none_or(|o| o == *k)) {
+            sending.push((k.clone(), std::mem::replace(&mut w.sent, true)));
+            w.own();
         }
-        self.refresh();
+        let change = together(sending.iter().filter_map(|(k, _)| self.wishes.get(k)));
+        self.sending = (by, sending);
+        self.out = Some(Op::Change { who: self.who.clone().unwrap_or_default(), change });
         self.out.clone()
+    }
+
+    /// Another tab takes a word off the shelf when it has sent it, or saw it on the account. While this
+    /// page has still to send it, it stays there; and the account may have it already.
+    fn hold_shelf(&mut self, shelf: &dyn Shelf) {
+        if !self.wishes.values().any(|w| w.stored && !w.tried) {
+            return;
+        }
+        let Some(there) = self.account.as_deref().and_then(|a| waiting(shelf, a)) else { return };
+        let gone = |(k, w): &(&String, &Wish)| !w.tried && w.stored && !there.contains_key(*k);
+        let gone: Vec<String> = self.wishes.iter().filter(gone).map(|(k, _)| k.clone()).collect();
+        self.sending.1.iter_mut().filter(|(k, _)| gone.contains(k)).for_each(|(_, before)| *before = true);
+        for k in &gone {
+            if let Some(w) = self.wishes.get_mut(k) {
+                w.sent = true;
+                w.own();
+            }
+        }
+        self.shelve(&gone, shelf);
+    }
+
+    /// Words that waited on the shelf and are gone from it: another tab has sent them, or taken them back.
+    fn left_shelf(&self, shelf: &dyn Shelf) -> Vec<String> {
+        let Some(there) = self.account.as_deref().and_then(|a| waiting(shelf, a)) else { return vec![] };
+        let gone = |(k, w): &(&String, &Wish)| w.tried && w.safe() && !there.contains_key(*k);
+        self.wishes.iter().filter(gone).map(|(k, _)| k.clone()).collect()
     }
 
     /// The request that was out is answered.
     pub fn answered(&mut self, answer: Answer, shelf: &dyn Shelf) {
         let Some(op) = self.out.take() else { return };
         self.failed_at = None;
-        match &answer {
-            Ok(_) => self.unsure = false,
-            Err(e) => self.unsure |= matches!(op, Op::Change { .. }) && !e.signed_out() && !e.other_person() && !e.refused(),
-        }
+        self.hold_shelf(shelf);
+        let sending = std::mem::take(&mut self.sending);
         self.damaged = answer.as_ref().is_err_and(|e| e.damaged);
         match &answer {
             Ok(_) => (self.fails, self.read_failed) = (0, false),
@@ -512,10 +597,10 @@ impl Book {
                 }
             }
             (Op::Read | Op::New { .. }, Err(e)) => self.not_read(&e, shelf),
-            (Op::Change { .. }, Ok(list)) => self.changed(list, shelf),
-            (Op::Change { .. }, Err(e)) => self.not_changed(&e, shelf),
+            (Op::Change { .. }, Ok(list)) => self.changed(sending, list, shelf),
+            (Op::Change { change, .. }, Err(e)) => self.not_changed(sending, change, &e, shelf),
         }
-        if self.rest || self.kept != Kept::Server || !self.queue.iter().any(Want::waits) {
+        if self.rest || self.kept != Kept::Server || self.wishes.values().all(|w| w.want.is_none()) {
             self.say_refused();
         }
         self.refresh();
@@ -532,19 +617,30 @@ impl Book {
     }
 
     fn have_read(&mut self, list: List, shelf: &dyn Shelf) {
-        (self.base, self.kept, self.rest, self.error) = (list.words, Kept::Server, false, None);
+        (self.kept, self.rest) = (Kept::Server, false);
+        self.have_list(list.words);
+        for k in self.left_shelf(shelf) {
+            self.wishes.remove(&k);
+        }
         let there: Vec<String> = self.waits_here(shelf).into_keys().filter(|k| self.base.contains_key(k)).collect();
         self.unput(there, shelf);
         self.take_waiting(shelf);
         self.compare_copy(shelf);
         self.let_go(shelf);
+        self.tidy(shelf);
+    }
+
+    /// The account's list as it is now, with everything that was sent done or not.
+    fn have_list(&mut self, words: Words) {
+        (self.base, self.known, self.error) = (words, true, None);
+        // Not what another tab may be sending just now.
+        self.wishes.iter_mut().for_each(|(k, w)| w.sent = w.tried && !self.base.contains_key(k));
     }
 
     /// Words of [`COPY`] that are this account's are no news; the others can be picked from.
     fn compare_copy(&self, shelf: &dyn Shelf) {
         let Some(copy) = shelf.get(COPY) else { return };
-        let queued: BTreeSet<String> = self.queue.iter().flat_map(|w| w.change.add.iter().map(Entry::key)).collect();
-        let mine = |w: &str| self.base.contains_key(&key(w)) || queued.contains(&key(w));
+        let mine = |w: &str| self.base.contains_key(&key(w)) || self.wishes.get(&key(w)).is_some_and(|w| w.want.is_some());
         let others: Vec<String> = copy.lines().filter(|w| !mine(w)).map(str::to_string).collect();
         if set_old(shelf, &[], &others) {
             shelf.set(COPY, None);
@@ -555,23 +651,22 @@ impl Book {
         self.account.as_deref().and_then(|a| waiting(shelf, a)).unwrap_or_default()
     }
 
-    /// Words that waited here since an earlier page join the queue.
+    /// Words that waited here since an earlier page, or were put there by another tab.
     fn take_waiting(&mut self, shelf: &dyn Shelf) {
-        let mut wait = self.waits_here(shelf);
-        let queued: Vec<String> = self.queue.iter().flat_map(|w| w.change.add.iter().map(Entry::key)).collect();
-        wait.retain(|k, e| !self.base.contains_key(k) && !queued.contains(k) && e.check().is_ok());
-        if !wait.is_empty() {
-            let change = Change { remove: vec![], add: wait.into_values().collect() };
-            self.queue.push_back(Want { change, tried: true, stored: true, said: true, ..Want::default() });
+        self.ids += 1;
+        for (k, e) in self.waits_here(shelf) {
+            if !self.base.contains_key(&k) && !self.wishes.contains_key(&k) && e.check().is_ok() {
+                let takes = vec![Take::Like(e.clone())];
+                let w = Wish { want: Some(e), takes, by: self.ids, sent: true, tried: true, stored: true, said: true, alone: false };
+                self.wishes.insert(k, w);
+            }
         }
     }
 
     fn not_read(&mut self, e: &WordsError, shelf: &dyn Shelf) {
         if e.signed_out() && self.who.is_none() {
             (self.local, self.nobody, self.kept) = (true, true, Kept::SignedOut);
-            for w in std::mem::take(&mut self.queue) {
-                apply(&mut self.base, &w.change, None);
-            }
+            apply(&mut self.base, &together(std::mem::take(&mut self.wishes).values()), None);
             return;
         }
         // Something to check with meanwhile.
@@ -586,139 +681,132 @@ impl Book {
         self.stop(&e.said(), e.signed_out(), shelf);
     }
 
-    fn changed(&mut self, list: List, shelf: &dyn Shelf) {
-        let Some(w) = self.queue.pop_front() else { return };
-        (self.base, self.error) = (list.words, None);
-        self.unput(w.change.add.iter().map(Entry::key), shelf);
-        self.let_go(shelf);
-        if list.did.left_out > 0 {
-            self.full(list.did.left_out);
-        }
-        if !w.undone {
-            // The server says yes and still has the word: it shows here again, and that is said.
-            let stays = |t: &&Take| matches!(t, Take::Word(_)) && !list.did.removed.iter().any(|e| e.key() == t.key());
-            let stays = w.change.remove.iter().filter(stays).find_map(|t| self.base.get(&t.key()));
-            if let Some(e) = stays.filter(|e| !w.change.add.iter().any(|a| a.key() == e.key())) {
-                self.news = Some(format!("\u{201c}{}\u{201d} was not removed from your dictionary: it is still in the list on the server.", e.text));
+    fn changed(&mut self, (by, sent): (u64, Vec<(String, bool)>), list: List, shelf: &dyn Shelf) {
+        self.have_list(list.words);
+        let did = list.did;
+        let (removed, added) = (by_key(&did.removed), by_key(&did.added));
+        // Sent for the first time: this is what it did. After a lost answer it says only what was left to do.
+        let first = sent.iter().all(|(_, before)| !before);
+        let any = |w: &Wish| w.takes.iter().any(|t| matches!(t, Take::Word(_)));
+        let mut over = Vec::new();
+        for (k, _) in &sent {
+            let Some(w) = self.wishes.get(k) else { continue };
+            if w.by == by {
+                // The server says yes and still has the word: it shows here again, and that is said.
+                let stays = self.base.get(k).filter(|_| w.want.is_none() && any(w) && !removed.contains_key(k));
+                if let Some(e) = stays {
+                    self.news =
+                        Some(format!("\u{201c}{}\u{201d} was not removed from your dictionary: it is still in the list on the server.", e.text));
+                }
+                over.push(k.clone());
+            } else if first && w.want.is_none() && !any(w) && !removed.contains_key(k) && !added.contains_key(k) {
+                // Added and undone meanwhile, and it was there already: somebody else's.
+                over.push(k.clone());
             }
-            self.keep_did(w.id, with_back(list.did, w.back));
-            return;
         }
-        self.unput(w.change.remove.iter().map(Take::key), shelf);
-        self.first(with_back(list.did, w.back).undo(), shelf);
+        self.end(&over, shelf);
+        if let Some(a) = self.done.iter_mut().find(|a| a.id == by && first) {
+            let asked: BTreeSet<&String> = sent.iter().map(|(k, _)| k).collect();
+            // What only waited here comes back as it was here, whatever spelling the server had.
+            let really = |e: &Entry, did: &Words, own: bool| {
+                let there = did.get(&e.key()).filter(|t| !own || t.text == e.text).cloned();
+                there.or_else(|| (own || !asked.contains(&e.key())).then(|| e.clone()))
+            };
+            a.did.removed = a.did.removed.iter().filter_map(|e| really(e, &removed, a.waited.contains(&e.key()))).collect();
+            a.did.added = a.did.added.iter().filter_map(|e| really(e, &added, false)).collect();
+        }
+        self.let_go(shelf);
+        self.tidy(shelf);
+        if did.left_out > 0 {
+            self.full(did.left_out);
+        }
     }
 
-    fn not_changed(&mut self, e: &WordsError, shelf: &dyn Shelf) {
+    fn not_changed(&mut self, (by, sent): (u64, Vec<(String, bool)>), change: Change, e: &WordsError, shelf: &dyn Shelf) {
+        let refused = e.refused();
+        for (k, before) in &sent {
+            if let Some(w) = self.wishes.get_mut(k) {
+                // "No" and "who are you" are clear answers: it wasn't done this time.
+                w.sent = *before || !(refused || e.signed_out());
+                w.tried |= w.sent && w.by == by;
+            }
+        }
         if e.signed_out() {
-            self.kept = Kept::SignedOut;
-            self.error = Some(e.message.clone());
+            (self.kept, self.error) = (Kept::SignedOut, Some(e.message.clone()));
             return self.stop(&e.said(), true, shelf);
         }
-        let refused = e.refused();
-        if self.queue.front().is_some_and(Want::waits) && !refused {
-            self.queue[0].tried = true;
+        if !refused {
             (self.rest, self.error) = (true, Some(e.message.clone()));
             return self.stop(&e.said(), false, shelf);
         }
-        let Some(mut w) = self.queue.pop_front() else { return };
-        if refused && w.waits() && w.change.add.len() > 1 {
+        self.not_wanted(by, &sent, change, e, shelf);
+        self.tidy(shelf);
+    }
+
+    /// Refused for good: given up and said, so that it never holds up the others.
+    fn not_wanted(&mut self, by: u64, sent: &[(String, bool)], mut change: Change, e: &WordsError, shelf: &dyn Shelf) {
+        let mine = |k: &String| self.wishes.get(k).filter(|w| w.by == by);
+        if sent.len() > 1 && sent.iter().filter_map(|(k, _)| mine(k)).all(|w| w.want.is_some()) {
             // One of them isn't wanted: each is asked about alone, so the others get in and it is
             // said which one it was.
-            let one = |e: &Entry| Want { change: Change { remove: vec![], add: vec![e.clone()] }, ..w.clone() };
-            let each: Vec<Want> = w.change.add.iter().map(one).collect();
-            return each.into_iter().rev().for_each(|w| self.queue.push_front(w));
+            return self.wishes.values_mut().filter(|w| w.by == by).for_each(|w| w.alone = true);
         }
-        self.unput(w.change.add.iter().map(Entry::key), shelf);
-        if !refused {
-            // It may have been done all the same: Undo takes back what it would have done.
-            let did = with_back(apply(&mut self.base.clone(), &w.change, None), std::mem::take(&mut w.back));
-            if w.undone {
-                self.unput(w.change.remove.iter().map(Take::key), shelf);
-                self.first(did.undo(), shelf);
-            } else {
-                self.keep_did(w.id, did);
+        if !sent.iter().all(|(k, _)| mine(k).is_some()) {
+            return; // something else is wished meanwhile: what is left of this is asked by itself
+        }
+        let over: Vec<String> = sent.iter().map(|(k, _)| k.clone()).collect();
+        self.end(&over, shelf);
+        // An earlier try may have been done all the same: see what is there.
+        if sent.iter().any(|(_, before)| *before) {
+            (self.read, self.known) = (true, false);
+        }
+        let new = change.add.pop();
+        let old = change.remove.iter().map(text).find(|t| new.as_ref().is_some_and(|n| n.text != *t));
+        let what = match (old.or(change.remove.first().map(text)), new) {
+            (Some(old), Some(new)) if old != new.text => format!("\u{201c}{old}\u{201d} was not changed to \u{201c}{}\u{201d}.", new.text),
+            (_, Some(new)) => {
+                self.refused.push(new.text);
+                self.refused_why = e.message.clone();
+                String::new()
             }
-        } else {
-            if w.undone {
-                self.unput(w.change.remove.iter().map(Take::key), shelf);
-            }
-            // Not taken out, so a word that waited waits again.
-            self.first(Change { remove: vec![], add: std::mem::take(&mut w.back) }, shelf);
+            (Some(old), None) if change.remove.len() == 1 => format!("\u{201c}{old}\u{201d} was not removed from your dictionary."),
+            _ => format!("{} words were not removed from your dictionary.", change.remove.len()),
+        };
+        if !what.is_empty() {
+            self.news = Some(format!("{what} {}", e.message));
         }
-        if refused && w.waits() {
-            self.refused.extend(w.change.add.pop().map(|word| word.text));
-            self.refused_why = e.message.clone();
-        } else if !w.undone {
-            self.news = Some(match (w.change.add.pop(), w.change.remove.pop()) {
-                (None, Some(Take::Word(word))) if refused => format!("\u{201c}{word}\u{201d} was not removed from your dictionary. {}", e.message),
-                _ => e.said(),
-            });
-        }
-        if !refused {
-            // Back to what the server has, whatever that is.
-            self.error = Some(e.message.clone());
-            self.read = true;
-        }
+        let Some(a) = self.done.iter_mut().find(|a| a.id == by) else { return };
+        let asked = |e: &Entry| over.contains(&e.key());
+        // Not taken out, so a word that waited waits again.
+        let add = a.did.removed.iter().filter(|e| asked(e) && a.waited.contains(&e.key())).cloned().collect();
+        a.did.removed.retain(|e| !asked(e));
+        a.did.added.retain(|e| !asked(e));
+        self.done.retain(|a| a.id != by || a.did != Did::default());
+        self.refresh();
+        self.wish(&Change { remove: vec![], add }, shelf);
     }
 
-    /// `change` goes before everything that waits.
-    fn first(&mut self, change: Change, shelf: &dyn Shelf) {
-        if change == Change::default() {
-            return;
-        }
-        let mut w = Want { change, ..Want::default() };
-        w.stored = w.waits() && self.put(&w.change.add, shelf);
-        self.queue.push_front(w);
-    }
-
-    /// Nothing can be sent now: words to add wait, everything else is given up, and the person is
-    /// told once (`quiet` = not about the words that wait).
+    /// Nothing can be sent now: every wish waits, and the person is told once (`quiet` = not about
+    /// words to add).
     fn stop(&mut self, why: &str, quiet: bool, shelf: &dyn Shelf) {
-        let (mut say, mut waits, mut gone) = (false, false, Vec::new());
-        for mut w in std::mem::take(&mut self.queue) {
-            if w.waits() {
-                say |= !quiet && !w.said;
-                waits |= w.stored;
-                w.said |= !quiet;
-                self.queue.push_back(w);
-            } else if w.undone {
-                self.unput(w.change.add.iter().map(Entry::key).chain(w.change.remove.iter().map(Take::key)), shelf);
-                if !w.back.is_empty() {
-                    let stored = self.put(&w.back, shelf);
-                    (say, waits) = (say | !quiet, waits | stored);
-                    let change = Change { remove: vec![], add: w.back };
-                    self.queue.push_back(Want { change, tried: true, stored, said: !quiet, ..Want::default() });
-                }
-            } else {
-                say = true;
-                if w.change.add.is_empty() {
-                    gone.extend(w.change.remove.iter().map(Take::key));
-                }
-                if !w.back.is_empty() {
-                    // It is out of what waits, so Undo must still know it.
-                    self.keep_did(w.id, Did { removed: w.back, ..Did::default() });
-                }
-            }
+        self.tidy(shelf);
+        let mut say = false;
+        for w in self.wishes.values_mut().filter(|w| !quiet || w.want.is_none()) {
+            say |= !std::mem::replace(&mut w.said, true);
         }
-        // Taken out again while it was on its way up: then it doesn't wait either.
-        self.queue.iter_mut().for_each(|w| w.change.add.retain(|e| !gone.contains(&e.key())));
-        self.unput(gone, shelf);
         if say {
-            let later = if waits { " Words you add are kept in this browser until then." } else { "" };
-            self.news = Some(format!("{why}{later}"));
+            let has = |safe: bool, says| if self.wishes.values().any(|w| w.safe() == safe) { says } else { "" };
+            let (kept, open) = (
+                has(true, " Words you add are kept in this browser until then."),
+                has(false, " Keep this page open, so that your change can still be sent."),
+            );
+            self.news = Some(format!("{why}{kept}{open}"));
         }
     }
 
     fn full(&mut self, left_out: usize) {
         let which = if left_out == 1 { "One word was".to_string() } else { format!("{left_out} words were") };
         self.news = Some(format!("Your dictionary is full ({MAX_WORDS} words). {which} left out. Remove some first."));
-    }
-
-    fn keep_did(&mut self, id: u64, did: Did) {
-        self.done.push_back((id, did));
-        if self.done.len() > UNDO {
-            self.done.pop_front();
-        }
     }
 
     fn put(&self, words: &[Entry], shelf: &dyn Shelf) -> bool {
@@ -757,10 +845,7 @@ impl Book {
 
     fn refresh(&mut self) {
         let mut now = self.base.clone();
-        for w in &self.queue {
-            let remove = if w.undone { vec![] } else { w.change.remove.clone() };
-            apply(&mut now, &Change { remove, add: w.comes().to_vec() }, None);
-        }
+        apply(&mut now, &together(self.wishes.values()), None);
         if now != self.shown {
             self.shown = now;
             self.version += 1;
@@ -768,11 +853,15 @@ impl Book {
     }
 }
 
-/// `did`, with the words a removal took out of those that waited here.
-fn with_back(mut did: Did, mut back: Vec<Entry>) -> Did {
-    back.retain(|e| !did.removed.iter().any(|r| r.key() == e.key()));
-    did.removed.extend(back);
-    did
+fn by_key(words: &[Entry]) -> Words {
+    words.iter().map(|e| (e.key(), e.clone())).collect()
+}
+
+fn text(take: &Take) -> &str {
+    match take {
+        Take::Word(w) => w,
+        Take::Like(e) => &e.text,
+    }
 }
 
 /// Writes a list and looks whether it is there: only then may the words be taken out elsewhere.

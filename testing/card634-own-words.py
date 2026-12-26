@@ -19,7 +19,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
           closing the page asks first.
  old      Sheets, then Docs: words an older version left in the browser without an owner are counted in Settings, and shown
           only after "Show words"; none is added by itself. One is added, one forgotten and put back, the rest forgotten.
-          Docs' ones are never where an older Sheets page would add them to an account. Pictures light and dark.
+          A list belongs to the account that made it. Pictures light and dark.
  back     Sheets: a word that can't be sent is removed and put back with Undo, also while the word itself is still on its
           way: it waits in the browser, is there after a reload, closing asks nothing, and it goes up.
  slideadd Slides: a word added from the menu of the text while it can't be sent waits under the account's id, and goes up
@@ -279,7 +279,7 @@ def run(case):
                 press("spell:old-forget-all")
                 rec("all are forgotten, and none reached the account", s.wait_for(lambda: old() == [], 10) and words()["words"] == ["alphaq", "keptword"], (old(), words()))
                 if app == "docs":
-                    rec("they never stood where an older Sheets page takes them from", nameless_seen == [None] * 2, nameless_seen)
+                    rec("a list belongs to the account that made it: they stand apart", nameless_seen == [None] * 2, nameless_seen)
                 with s.setup():
                     js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": "alphaq"}), headers=H))
             return

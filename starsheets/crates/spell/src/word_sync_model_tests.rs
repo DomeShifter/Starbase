@@ -52,6 +52,11 @@ struct Model {
     /// What was last asked for each word. `None` = nobody can say: two tabs at once, or the person was told.
     wish: BTreeMap<String, Option<Spelt>>,
     last: BTreeMap<String, usize>,
+    /// Asked while the page didn't know the list as it is: a spelling that is there already stays.
+    loose: BTreeSet<String>,
+    /// The other tab saw these on the account and took them off the shelf, just when this one was taking them out
+    /// and putting them back. Its next look at the shelf mends that; only closing before it doesn't.
+    taken: BTreeSet<(usize, String)>,
     /// Refused for good, and not said yet.
     refused: BTreeSet<String>,
 }
@@ -72,8 +77,9 @@ impl Model {
         let wish = TEXTS.iter().map(|t| (key(t), Some(spelt(&ann, &key(t))))).collect();
         let bob = list(&["Bobs"]);
         let tabs = (0..1 + seed % 2).map(|_| Tab::default()).collect();
-        let (last, refused, mem) = Default::default();
-        let mut m = Model { dice, log: vec![], ann, bob, signed: "ann", mem, tabs, now: 0.0, wish, last, refused };
+        let last = TEXTS.iter().map(|t| (key(t), 0)).collect();
+        let (loose, taken, refused, mem) = Default::default();
+        let mut m = Model { dice, log: vec![], ann, bob, signed: "ann", mem, tabs, now: 0.0, wish, last, loose, taken, refused };
         (0..m.tabs.len()).for_each(|t| m.open(t));
         m
     }
@@ -103,10 +109,19 @@ impl Model {
             if spelt(self.tabs[t].book.words(), k) != *to {
                 return Err(format!("{k} doesn't show at once as {to:?}"));
             }
-            knew &= self.wish[k] == Some(spelt(&before, k));
+            knew &= self.wish[k] == Some(spelt(&before, k)) && !self.loose.contains(k);
             was.push((k.clone(), spelt(&before, k), to.clone()));
-            self.wants(t, k, Some(to.clone()));
         }
+        for (k, _, to) in &was {
+            if !knew {
+                self.loose.insert(k.clone());
+            }
+            // A page that is behind the other tab can't tell what its person would say of the other's change.
+            let behind = self.tabs.len() > 1 && self.loose.contains(k);
+            self.wants(t, k, (!behind).then(|| to.clone()));
+        }
+        // Both tabs at once: which of the two was first is anybody's guess, so what Undo goes back to is too.
+        knew &= was.iter().all(|(k, ..)| self.wish[k].is_some());
         let at = self.log.len();
         self.tabs[t].acts.push(Act { id, at, was, knew });
         Ok(())
@@ -121,32 +136,39 @@ impl Model {
         let a = self.tabs[t].acts.remove(n - 1 - back);
         self.log.push(format!("{t}: undo {:?}", a.was));
         // Nothing else was asked about its words since, and nobody was told that it failed.
-        let clear = a.knew && a.was.iter().all(|(k, _, to)| self.last[k] == a.at && self.wish[k] == Some(to.clone()));
+        let clear = a.knew && a.was.iter().all(|(k, _, to)| self.last[k] == a.at && !self.refused.contains(k) && self.wish[k] == Some(to.clone()));
+        let before = self.tabs[t].book.words().clone();
         let did = self.tabs[t].book.undo(a.id, &self.mem);
         if clear && !did && a.was.iter().any(|(_, from, to)| from != to) {
             return Err("Undo did nothing".into());
         }
         for (k, from, _) in &a.was {
+            let unsaid = !did && self.refused.contains(k);
             let shows = spelt(self.tabs[t].book.words(), k);
             if clear && shows != *from {
                 return Err(format!("Undo shows {k} as {shows:?}, not {from:?}"));
             }
-            let unknown = !clear && (!a.knew || self.wish[k].is_none());
+            let behind = self.tabs.len() > 1 && self.wish[k] != Some(spelt(&before, k));
+            let unknown = !clear && (!a.knew || behind || self.wish[k].is_none());
             self.wants(t, k, (!unknown).then_some(shows));
+            // Nothing changed, so what is still to be said about the word is no older than this.
+            if unsaid {
+                self.refused.insert(k.clone());
+            }
         }
         Ok(())
     }
 
     fn pump(&mut self, t: usize) {
-        if self.tabs[t].book.out().is_none()
-            && let Some(op) = self.tabs[t].book.next(&self.mem)
-        {
+        self.taken.retain(|(by, k)| *by == t || !self.tabs[t].hot.contains(k));
+        if let Some(op) = self.tabs[t].book.next(&self.mem) {
             let what = match op {
                 Op::Change { change, .. } => format!("{:?}", change_body("", &change)),
                 op => format!("{op:?}"),
             };
             self.log.push(format!("{t}: sends {what}"));
         }
+        self.news(t);
         self.at_rest(t);
     }
 
@@ -172,7 +194,8 @@ impl Model {
         if self.tabs[t].book.who().is_none() {
             self.signed = "ann";
         }
-        let no = |status: u16, who: Option<&str>| Err(WordsError { status, message: format!("no {status}"), who: who.map(Into::into), damaged: false });
+        let no =
+            |status: u16, who: Option<&str>| Err(WordsError { status, message: format!("no {status}"), who: who.map(Into::into), damaged: false });
         let (a, how) = match (self.signed, how) {
             ("", _) => (no(401, None), "signed out"),
             ("bob", 1) => (no(crate::web::OTHER_PERSON, None), "for somebody else"),
@@ -188,13 +211,21 @@ impl Model {
         }
         let read = matches!(op, Op::Read);
         let kept_here = waiting(&self.mem, &id("ann")).unwrap();
+        let shelf: Vec<String> = kept_here.keys().cloned().collect();
         let tab = &mut self.tabs[t];
         tab.book.opened_by("ann", Some(&id("ann")), &self.mem);
         tab.book.answered(a, &self.mem);
         if read {
+            // Taken over from the other tab: which of the two really adds it is anybody's guess.
+            let own: Vec<usize> = tab.acts.iter().map(|a| a.at).collect();
+            self.last.iter_mut().filter(|(k, at)| kept_here.contains_key(*k) && !own.contains(at)).for_each(|(_, at)| *at = 0);
             tab.hot.extend(kept_here.into_keys());
         }
         self.signed = signed;
+        if read && self.tabs.len() > 1 {
+            let left = waiting(&self.mem, &id("ann")).unwrap();
+            self.taken.extend(shelf.into_iter().filter(|k| !left.contains_key(k)).map(|k| (t, k)));
+        }
         self.news(t);
     }
 
@@ -202,11 +233,12 @@ impl Model {
     fn news(&mut self, t: usize) {
         let Some(news) = self.tabs[t].book.take_news() else { return };
         self.log.push(format!("{t}: says {news}"));
-        let (small, wish) = (key(&news), &mut self.wish);
+        let (small, wish, last) = (key(&news), &mut self.wish, &mut self.last);
         self.refused.retain(|k| {
             let named = small.contains(k.as_str()) || small.contains("words were not added");
             if named {
                 wish.insert(k.clone(), None);
+                last.insert(k.clone(), 0);
             }
             !named
         });
@@ -276,7 +308,6 @@ impl Model {
             }
             _ => {}
         }
-        self.news(t);
         if self.dice.roll(4) > 0 {
             self.pump(t);
         }
@@ -292,13 +323,16 @@ impl Model {
         {
             self.log.push(format!("{t}: what was out is done"));
             let _ = self.serve(&op);
+            // The other tab may have sent the word already that was added here after this removal: a known limit.
+            if let (Op::Change { change, .. }, true) = (&op, self.tabs.len() > 1) {
+                self.wish.extend(change.remove.iter().map(|t| (t.key(), None)));
+            }
         }
-        if asks {
-            // The person was asked, and chose to leave.
-            let hot = std::mem::take(&mut self.tabs[t].hot);
-            self.wish.extend(hot.into_iter().map(|k| (k, None)));
-        }
+        // Asked, the person chose to leave.
+        let hot = std::mem::take(&mut self.tabs[t].hot);
+        self.wish.extend(hot.iter().filter(|k| asks || self.taken.contains(&(t ^ 1, k.to_string()))).map(|k| (k.clone(), None)));
         self.open(t);
+        self.tabs[t].hot = hot;
     }
 
     /// Ann is signed in, every answer comes: then the account has what was wished, and every page shows it.
@@ -328,7 +362,7 @@ impl Model {
         for (k, wish) in &self.wish {
             let there = spelt(&self.ann, k);
             // Two tabs may each have spelt it their way.
-            let same = |w: &Spelt| *w == there || (self.tabs.len() > 1 && w.is_some() == there.is_some());
+            let same = |w: &Spelt| *w == there || ((self.tabs.len() > 1 || self.loose.contains(k)) && w.is_some() == there.is_some());
             if let Some(w) = wish.as_ref().filter(|w| !same(w)) {
                 return Err(format!("{k}: the last wish was {w:?}, the account has {there:?}"));
             }
@@ -351,6 +385,7 @@ impl Model {
         let ann = &self.ann;
         self.wish = self.wish.keys().map(|k| (k.clone(), Some(spelt(ann, k)))).collect();
         self.refused.clear();
+        self.loose.clear();
         Ok(())
     }
 }
