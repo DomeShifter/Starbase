@@ -446,10 +446,12 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], q: &HashMap<
     match (m, p.len()) {
         ("GET", 1) => {
             let owner = crate::sharing::server_owner(store);
-            let mut all: Vec<Value> = mine(store, me).iter().map(|(id, rec, r)| summary(store, id, rec, *r, &retired, &owner)).collect();
+            // `incomplete` (card 586): some drive's record can't be read, mine or not, and is left out.
+            let (mine, incomplete) = try_mine(store, me).unwrap_or((Vec::new(), true));
+            let mut all: Vec<Value> = mine.iter().map(|(id, rec, r)| summary(store, id, rec, *r, &retired, &owner)).collect();
             let key = |v: &Value| (v["name"].as_str().unwrap_or("").to_lowercase(), v["id"].as_str().unwrap_or("").to_string());
             all.sort_by_key(key);
-            send_json(&json!({ "drives": all, "notices": notices(store, me) }), 200)
+            send_json(&json!({ "drives": all, "notices": notices(store, me), "incomplete": incomplete }), 200)
         }
         ("POST", 1) => create(store, me, &b, &retired),
         ("GET", 2) => {

@@ -426,6 +426,22 @@ fn kittest_card586_the_overview_without_someones_albums_says_so() {
     d.expect_text("ALBUMS");
 }
 
+/// Nothing was shared; something changed, and asking again fails: it isn't known any more that there is nothing.
+#[test]
+fn kittest_card586_nothing_shared_is_not_said_when_asking_again_failed() {
+    let (s, mut d) = photos();
+    s.on(Method::Get, "api/photos/shared", json!({"folders": [], "albums": [], "photos": [], "next": null, "incomplete": false}));
+    hit(&mut d, WITH_ME);
+    answer(&s, &mut d, listing(&[], false));
+    d.expect_text("Nothing is shared with you yet");
+    s.on_fn(Method::Get, "api/photos/shared", |_| Reply::Json(500, json!({"error": "server error"})));
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.page_again(&ctx, &store);
+    answer(&s, &mut d, listing(&[], false));
+    d.expect_no_text("Nothing is shared with you yet");
+    d.expect_text("Nothing to show right now");
+}
+
 /// The drives: one that couldn't be read is said, also when it was the only one; Retry asks again.
 #[test]
 fn kittest_card586_a_drive_that_cant_be_read_is_said_on_the_overview() {

@@ -503,6 +503,10 @@ impl Home {
                 sharedpage::SharedFolder { path, name: d.name.clone(), who: crate::home::drives::role_label(&d.role).into(), count }
             };
             self.photos.shared.drives = self.drv.drives.as_ref().map(|v| v.iter().map(cards).collect());
+            self.photos.shared.drives_lost = self.drv.drives_lost;
+            if std::mem::take(&mut self.photos.shared.ask_drives) {
+                self.load_drives(ctx);
+            }
             for d in self.drv.drives.iter().flatten() {
                 (&d.id, &d.role).hash(&mut h);
             }

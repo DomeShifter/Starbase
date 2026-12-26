@@ -85,6 +85,9 @@ can't be read the answer is 503, never a short list. Each picture also carries:
 
 A single shared file in a folder Photos doesn't read is listed as `unsupported`, with `pid` `null`.
 
+`GET /api/photos/shared` (the folders and albums shared with me) and `GET /api/drives` (the drives I am in)
+have `incomplete` with the same meaning.
+
 ## Get a thumbnail
 
 `GET /api/photos/thumb/ID/SIZE?v=V[&fmt=best|jpeg]`

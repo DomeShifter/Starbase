@@ -5,9 +5,11 @@
 //! {"folders": [{"folder", "name", "owner", "owner_name", "role", "count", "cover"}],
 //!  "albums":  [the cards GET /api/photos/albums lists under "shared"],
 //!  "photos":  [{"id", "name", "owner", "owner_name", "role", "type", "w", "h", "v"}],
-//!  "next": CURSOR | null}
+//!  "next": CURSOR | null, "incomplete": bool}
 //! ```
 //!
+//! - `incomplete` (card 586): someone's albums couldn't be read and are left out, whether or not one of them
+//!   was for me; it goes with the albums, so it is only ever true on the first page.
 //! - Built only from [`sharing::Access::shared_roots`]: what someone shared with me BY NAME, never
 //!   what I reach as the server's owner or through a link (critic L3, card 265). `role` is the
 //!   share's own role for everyone, owner included.
@@ -90,6 +92,8 @@ pub(super) struct Gathered {
     albums: Vec<(Value, Vec<Seen>)>,
     singles: Vec<Single>,
     me: Option<auth::User>,
+    /// Someone's albums couldn't be read and are left out.
+    incomplete: bool,
 }
 
 pub(super) fn gather(a: &crate::App, me: Option<auth::User>, after: usize) -> Gathered {
@@ -127,8 +131,9 @@ pub(super) fn gather(a: &crate::App, me: Option<auth::User>, after: usize) -> Ga
         })
         .collect();
     by_since(&mut singles, |s| (s.since, s.id.clone()));
-    let albums = if after == 0 { super::shared_albums::shared_with_me(a, &Some(me.clone())) } else { Vec::new() };
-    Gathered { folders, albums, singles, me: Some(me.clone()) }
+    let (albums, incomplete) =
+        if after == 0 { super::shared_albums::try_shared_with_me(a, me).unwrap_or((Vec::new(), true)) } else { (Vec::new(), false) };
+    Gathered { folders, albums, singles, me: Some(me.clone()), incomplete }
 }
 
 /// Reads the index rows `pick` gives for the paths a page needs and builds the answer. `pick` is
@@ -141,7 +146,7 @@ pub(super) fn build(
     limit: usize,
     pick: impl Fn(&super::Photos, Vec<&str>) -> Result<HashMap<String, super::index::Row>, Unreadable>,
 ) -> Result<Value, Unreadable> {
-    let Gathered { folders, albums, singles, me } = g;
+    let Gathered { folders, albums, singles, me, incomplete } = g;
     let svc = service(&app.store);
     let first = after == 0;
     // How many pictures each shared folder holds, as the side menu counts them (card 292);
@@ -217,5 +222,5 @@ pub(super) fn build(
                 "w": field("width"), "h": field("height"), "v": field("v")})
         })
         .collect();
-    Ok(json!({"folders": folders, "albums": albums, "photos": photos, "next": next}))
+    Ok(json!({"folders": folders, "albums": albums, "photos": photos, "next": next, "incomplete": incomplete}))
 }

@@ -102,6 +102,11 @@ pub(super) struct Shared {
     pub look_only: HashSet<String>,
     /// The listing left out what the server couldn't read.
     pub incomplete: bool,
+    /// The same of the folders and albums, and of the drives (Home's).
+    cards_lost: bool,
+    pub drives_lost: bool,
+    /// Retry was clicked: Home asks for the drives again.
+    pub ask_drives: bool,
     /// The folders and albums couldn't be read again: the ones from before stay.
     late: bool,
     /// What Home knew was shared (a hash) when this page last asked.
@@ -208,6 +213,7 @@ impl PhotoMode {
             })
             .collect();
         self.shared.albums = cards(&v, "albums");
+        self.shared.cards_lost = v["incomplete"].as_bool() == Some(true);
         self.shared.late = false;
         self.shared.load = Load::Ready;
     }
@@ -245,6 +251,34 @@ impl PhotoMode {
         }
     }
 
+    /// Retry was clicked.
+    fn retry(&mut self, ctx: &egui::Context, store: &Backend) {
+        self.shared.ask_drives = self.shared_page() == Some(Page::Drives);
+        self.page_again(ctx, store);
+        ctx.request_repaint();
+    }
+
+    /// The folders and albums on the screen are from before: they couldn't be read again.
+    fn cards_late(&self, page: Page, all: bool) -> bool {
+        self.shared.late && page == Page::WithMe && !all
+    }
+
+    /// Whether what the page shows (all pictures, or its overview) may be short of something the server couldn't read.
+    fn short_of(&self, page: Page, all: bool) -> bool {
+        let cards = match page {
+            Page::WithMe => self.shared.cards_lost,
+            Page::Drives => self.shared.drives_lost,
+        };
+        self.shared.incomplete || (cards && !all)
+    }
+
+    /// Nothing to show, and it isn't known that there is nothing.
+    fn nothing_now_ui(&mut self, ui: &mut Ui, store: &Backend) {
+        if house::empty_state(ui, Some("cloud_off"), "Nothing to show right now", MISSING, Some("Retry")) {
+            self.retry(&ui.ctx().clone(), store);
+        }
+    }
+
     /// The open page, under the bar.
     pub(super) fn shared_ui(&mut self, ui: &mut Ui, store: &Backend) {
         let Some(page) = self.shared_page() else { return };
@@ -261,15 +295,16 @@ impl PhotoMode {
         } else if page == Page::WithMe {
             self.shared_overview_ui(ui, store);
         } else {
-            self.drives_overview_ui(ui);
+            self.drives_overview_ui(ui, store);
         }
     }
 
     /// One quiet line with Retry, when the page doesn't show all it should.
-    fn missing_line(&mut self, ui: &mut Ui, store: &Backend) {
-        let line = if self.list_error.is_some() || self.shared.late {
+    fn missing_line(&mut self, ui: &mut Ui, store: &Backend, page: Page) {
+        let all = self.page_all(store, page);
+        let line = if self.list_error.is_some() || self.cards_late(page, all) {
             "This page couldn\u{2019}t be refreshed just now."
-        } else if self.shared.incomplete {
+        } else if self.short_of(page, all) {
             MISSING
         } else {
             return;
@@ -283,7 +318,7 @@ impl PhotoMode {
             })
             .inner;
         if again {
-            self.page_again(&ui.ctx().clone(), store);
+            self.retry(&ui.ctx().clone(), store);
         }
         ui.add_space(house::S);
     }
@@ -314,13 +349,11 @@ impl PhotoMode {
             self.skeleton_ui(ui);
             return;
         }
-        if none && self.shared.incomplete {
-            if house::empty_state(ui, Some("cloud_off"), "Nothing to show right now", MISSING, Some("Retry")) {
-                self.page_again(&ui.ctx().clone(), store);
-            }
+        if none && self.short_of(page, true) {
+            self.nothing_now_ui(ui, store);
             return;
         }
-        self.missing_line(ui, store);
+        self.missing_line(ui, store, page);
         if none {
             let (title, hint) = match page {
                 Page::WithMe => {
@@ -362,6 +395,8 @@ impl PhotoMode {
                 self.page_failed_ui(ui, store, &e);
             } else if self.enabled.is_none() || self.loading {
                 loading(ui);
+            } else if self.short_of(Page::WithMe, false) || self.cards_late(Page::WithMe, false) {
+                self.nothing_now_ui(ui, store);
             } else {
                 house::empty_page(
                     ui,
@@ -375,17 +410,24 @@ impl PhotoMode {
             }
             return;
         }
-        self.missing_line(ui, store);
+        self.missing_line(ui, store, Page::WithMe);
         self.shared_sections(ui, store);
     }
 
     /// Include subfolders off on Shared drives: the drives I'm in.
-    fn drives_overview_ui(&mut self, ui: &mut Ui) {
+    fn drives_overview_ui(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
-        let Some(drives) = self.shared.drives.clone() else {
-            crate::home::items::loading_page(ui, "your shared drives");
-            return;
+        let lost = self.short_of(Page::Drives, false);
+        let drives = match self.shared.drives.clone() {
+            Some(d) => d,
+            None if lost => Vec::new(),
+            None => return crate::home::items::loading_page(ui, "your shared drives"),
         };
+        if drives.is_empty() && lost {
+            self.nothing_now_ui(ui, store);
+            return;
+        }
+        self.missing_line(ui, store, Page::Drives);
         if drives.is_empty() {
             house::empty_state(ui, Some("folder_shared"), "No shared drives yet", "The shared drives you are in show here.", None);
             return;
@@ -492,7 +534,7 @@ impl PhotoMode {
             "drives": self.shared.drives.iter().flatten().map(|d| &d.name).collect::<Vec<_>>(),
             "all": self.shared_page().and_then(|p| self.shared.all[p as usize]),
             "look_only": self.pics.iter().filter(|p| self.shared.look_only.contains(&p.id)).map(|p| &p.name).collect::<Vec<_>>(),
-            "incomplete": self.shared.incomplete,
+            "incomplete": self.shared_page().is_some_and(|p| self.short_of(p, self.shared.all[p as usize] == Some(true))),
         })
     }
 }
