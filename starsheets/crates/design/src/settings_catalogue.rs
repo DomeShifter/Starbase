@@ -98,6 +98,8 @@ pub enum Control {
     TickOff,
     /// A drop-down list.
     Choice,
+    /// A few choices beside each other, one of them on.
+    Parts,
     /// A colour picker (`None` = the default colour).
     Colour,
     /// A button that does something now.
@@ -406,6 +408,27 @@ pub const SECTIONS: &[Section] = &[
             key: Key::Account("docs.synonyms_off"),
             kept: Kept::Account,
             words: &["thesaurus", "synonym", "other words"],
+            owner_only: false,
+            on: Where::Web,
+            row: None,
+        }],
+    },
+    Section {
+        id: "docs.page",
+        app: Some(App::Docs),
+        title: "Page",
+        apply: Apply::Instant,
+        note: None,
+        owner_only: false,
+        body: Body::Rows,
+        settings: &[Setting {
+            id: "docs.page.dark",
+            label: "Page colour in dark mode",
+            sentence: "Only how pages look on your screen. Printing, downloads and other people are not affected.",
+            control: Control::Parts,
+            key: Key::Account("docs.page_dark"),
+            kept: Kept::Account,
+            words: &["white", "paper", "background", "color", "theme", "night"],
             owner_only: false,
             on: Where::Web,
             row: None,
