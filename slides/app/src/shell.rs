@@ -10,7 +10,9 @@ use std::rc::Rc;
 use deckcraft_ui_egui::{SlideApp, ViewMode};
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
+use starbase_design::current::text::BODY;
 use starbase_design::menus;
+use starbase_design::ui::{menu_row_button, menu_sub_button, menu_words};
 
 use crate::icons;
 use crate::theme::{Mode, Palette};
@@ -154,13 +156,13 @@ pub trait Drive {
 }
 
 /// A menu entry: a command (label, id, params as JSON text, shortcut shown), a sub-menu, a line,
-/// an on/off setting with a tick (label, id, params, what it reads: [`is_on`]), or the theme
+/// an on/off setting with a tick (label, id, params, shortcut shown, what it reads: [`is_on`]), or the theme
 /// list (filled from DeckCraft's `design.themes`).
 pub enum Item {
     Cmd(&'static str, &'static str, &'static str, &'static str),
     Sub(&'static str, &'static [Item]),
     Sep,
-    Check(&'static str, &'static str, &'static str, &'static str),
+    Check(&'static str, &'static str, &'static str, &'static str, &'static str),
     Themes,
     /// The desktop program's Open recent and Connect entries (nothing in the browser).
     Desktop,
@@ -175,14 +177,12 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "File",
         &[
             Cmd("New presentation", "slides.new", NO, ""),
-            Cmd("Open from Starbase", "slides.home", NO, ""),
+            Cmd(menus::OPEN.name, "slides.home", NO, menus::OPEN.keys),
             Desktop,
             Sep,
-            Cmd("Share", "slides.share", NO, ""),
-            Sep,
-            Cmd("Rename", "slides.rename", NO, ""),
+            Cmd(menus::SHARE.name, "slides.share", NO, menus::SHARE.keys),
             Sub(
-                "Download",
+                menus::DOWNLOAD.name,
                 &[
                     Cmd("Microsoft PowerPoint (.pptx)", "slides.download", r#"{"format":"pptx"}"#, ""),
                     Cmd("PDF document (.pdf)", "slides.download", r#"{"format":"pdf"}"#, ""),
@@ -190,30 +190,31 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Cmd("Export…", "app.exportDialog", NO, ""),
+            Cmd(menus::RENAME.name, "slides.rename", NO, menus::RENAME.keys),
             Sep,
-            Cmd("Version history", "slides.history", NO, ""),
+            Cmd(menus::HISTORY.name, "slides.history", NO, menus::HISTORY.keys),
             Sep,
             Cmd("Page setup", "app.dialog", r#"{"id":"slideSize"}"#, ""),
             Cmd("Slide numbers, date and footer", "app.dialog", r#"{"id":"headerFooter"}"#, ""),
-            Cmd("Print", "slides.print", NO, "Ctrl+P"),
+            Cmd(menus::PRINT.name, "slides.print", NO, menus::PRINT.keys),
         ],
     ),
     (
         "Edit",
         &[
-            Cmd("Undo", "edit.undo", NO, "Ctrl+Z"),
-            Cmd("Redo", "edit.redo", NO, "Ctrl+Y"),
+            Cmd(menus::UNDO.name, "edit.undo", NO, menus::UNDO.keys),
+            Cmd(menus::REDO.name, "edit.redo", NO, menus::REDO.keys),
             Sep,
-            Cmd("Cut", "edit.cut", NO, "Ctrl+X"),
-            Cmd("Copy", "edit.copy", NO, "Ctrl+C"),
-            Cmd("Paste", "edit.paste", NO, "Ctrl+V"),
-            Cmd("Paste without formatting", "edit.pasteText", NO, "Ctrl+Shift+V"),
+            Cmd(menus::CUT.name, "edit.cut", NO, menus::CUT.keys),
+            Cmd(menus::COPY.name, "edit.copy", NO, menus::COPY.keys),
+            Cmd(menus::PASTE.name, "edit.paste", NO, menus::PASTE.keys),
+            Cmd(menus::PASTE_PLAIN.name, "edit.pasteText", NO, menus::PASTE_PLAIN.keys),
             Sep,
-            Cmd("Select all", "edit.selectAll", NO, "Ctrl+A"),
+            Cmd(menus::SELECT_ALL.name, "edit.selectAll", NO, menus::SELECT_ALL.keys),
             Cmd("Delete", "edit.delete", NO, ""),
             Cmd("Duplicate", "edit.duplicate", NO, "Ctrl+D"),
             Sep,
-            Cmd("Find and replace", "app.replace", NO, "Ctrl+H"),
+            Cmd(menus::FIND_REPLACE.name, "app.replace", NO, menus::FIND_REPLACE.keys),
         ],
     ),
     (
@@ -222,26 +223,28 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Slideshow", "show.fromStart", NO, "Ctrl+Shift+Enter"),
             Cmd("Presenter view", "slides.presenter", NO, ""),
             Sep,
-            Check("Normal", "view.normal", NO, "normal"),
-            Check("Grid view", "view.sorter", NO, "sorter"),
+            Check("Normal", "view.normal", NO, "", "normal"),
+            Check("Grid view", "view.sorter", NO, "", "sorter"),
             Sep,
-            Check("Speaker notes", "view.notes", NO, "notes"),
-            Check("Comments", "view.pane", r#"{"pane":"comments","toggle":true}"#, "comments"),
-            Check("Ruler", "view.ruler", NO, "ruler"),
-            Check("Guides", "view.guides", NO, "guides"),
+            Check("Speaker notes", "view.notes", NO, "", "notes"),
+            Check("Comments", "view.pane", r#"{"pane":"comments","toggle":true}"#, "", "comments"),
+            Check("Guides", "view.guides", NO, "", "guides"),
+            Check(menus::SHOW_RULER.name, "view.ruler", NO, menus::SHOW_RULER.keys, "ruler"),
             Sep,
-            Cmd("Zoom in", "view.zoomIn", NO, "Ctrl++"),
-            Cmd("Zoom out", "view.zoomOut", NO, "Ctrl+-"),
+            Cmd(menus::ZOOM_IN.name, "view.zoomIn", NO, menus::ZOOM_IN.keys),
+            Cmd(menus::ZOOM_OUT.name, "view.zoomOut", NO, menus::ZOOM_OUT.keys),
             Cmd("Fit", "view.fit", NO, ""),
             Sep,
-            Check("Show the menus", "slides.compact", NO, "menus"),
-            Cmd("Full screen", "slides.fullscreen", NO, "F11"),
+            Check(menus::SHOW_MENUS.name, "slides.compact", NO, menus::SHOW_MENUS.keys, "menus"),
+            Cmd(menus::FULL_SCREEN.name, "slides.fullscreen", NO, menus::FULL_SCREEN.keys),
         ],
     ),
     (
         "Insert",
         &[
-            Sub("Image", &[Cmd("Upload from computer", "app.insertPictureDialog", NO, ""), Cmd("From Drive", "slides.driveImage", NO, "")]),
+            Sub(menus::IMAGE.name, &[Cmd("Upload from computer", "app.insertPictureDialog", NO, ""), Cmd("From Drive", "slides.driveImage", NO, "")]),
+            Cmd(menus::TABLE.name, "app.dialog", r#"{"id":"table"}"#, menus::TABLE.keys),
+            Cmd(menus::CHART.name, "app.dialog", r#"{"id":"chartData"}"#, menus::CHART.keys),
             Cmd("Text box", "slides.textBox", NO, ""),
             Sub(
                 "Shape",
@@ -255,16 +258,14 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("Line", "slides.shape", r#"{"preset":"line"}"#, ""),
                 ],
             ),
-            Cmd("Table", "app.dialog", r#"{"id":"table"}"#, ""),
-            Cmd("Chart", "app.dialog", r#"{"id":"chartData"}"#, ""),
             Cmd("Diagram", "app.dialog", r#"{"id":"smartart"}"#, ""),
             Sep,
             Cmd("Audio", "app.insertAudioDialog", NO, ""),
             Cmd("Video", "app.insertVideoDialog", NO, ""),
             Sep,
-            Cmd("Special characters", "app.dialog", r#"{"id":"symbol"}"#, ""),
-            Cmd("Link", "app.dialog", r#"{"id":"hyperlink"}"#, "Ctrl+K"),
-            Cmd("Comment", "app.dialog", r#"{"id":"comment"}"#, ""),
+            Cmd(menus::LINK.name, "app.dialog", r#"{"id":"hyperlink"}"#, menus::LINK.keys),
+            Cmd(menus::COMMENT.name, "app.dialog", r#"{"id":"comment"}"#, ""),
+            Cmd(menus::SPECIAL_CHARACTERS.name, "app.dialog", r#"{"id":"symbol"}"#, menus::SPECIAL_CHARACTERS.keys),
             Sep,
             Cmd("New slide", "slide.new", NO, "Ctrl+M"),
             Cmd("Slide numbers", "app.dialog", r#"{"id":"headerFooter"}"#, ""),
@@ -274,37 +275,37 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "Format",
         &[
             Sub(
-                "Text",
+                menus::TEXT.name,
                 &[
-                    Cmd("Bold", "format.bold", NO, "Ctrl+B"),
-                    Cmd("Italic", "format.italic", NO, "Ctrl+I"),
-                    Cmd("Underline", "format.underline", NO, "Ctrl+U"),
-                    Cmd("Strikethrough", "format.strikethrough", NO, ""),
-                    Cmd("Superscript", "format.superscript", NO, ""),
-                    Cmd("Subscript", "format.subscript", NO, ""),
+                    Cmd(menus::BOLD.name, "format.bold", NO, menus::BOLD.keys),
+                    Cmd(menus::ITALIC.name, "format.italic", NO, menus::ITALIC.keys),
+                    Cmd(menus::UNDERLINE.name, "format.underline", NO, menus::UNDERLINE.keys),
+                    Cmd(menus::STRIKETHROUGH.name, "format.strikethrough", NO, menus::STRIKETHROUGH.keys),
+                    Cmd(menus::SUPERSCRIPT.name, "format.superscript", NO, ""),
+                    Cmd(menus::SUBSCRIPT.name, "format.subscript", NO, ""),
                     Sep,
                     Cmd("Increase font size", "format.grow", NO, "Ctrl+Shift+."),
                     Cmd("Decrease font size", "format.shrink", NO, "Ctrl+Shift+,"),
                 ],
             ),
             Sub(
-                "Align and indent",
+                menus::ALIGN.name,
                 &[
-                    Cmd("Left", "format.alignLeft", NO, "Ctrl+Shift+L"),
-                    Cmd("Centre", "format.alignCenter", NO, "Ctrl+Shift+E"),
-                    Cmd("Right", "format.alignRight", NO, "Ctrl+Shift+R"),
-                    Cmd("Justified", "format.justify", NO, "Ctrl+Shift+J"),
+                    Cmd(menus::LEFT.name, "format.alignLeft", NO, menus::LEFT.keys),
+                    Cmd(menus::CENTRE.name, "format.alignCenter", NO, menus::CENTRE.keys),
+                    Cmd(menus::RIGHT.name, "format.alignRight", NO, menus::RIGHT.keys),
+                    Cmd(menus::JUSTIFIED.name, "format.justify", NO, menus::JUSTIFIED.keys),
                     Sep,
-                    Cmd("Increase indent", "format.indent", NO, ""),
-                    Cmd("Decrease indent", "format.outdent", NO, ""),
+                    Cmd(menus::INDENT_MORE.name, "format.indent", NO, ""),
+                    Cmd(menus::INDENT_LESS.name, "format.outdent", NO, ""),
                 ],
             ),
-            Cmd("Line and paragraph spacing", "app.dialog", r#"{"id":"paragraph"}"#, ""),
+            Cmd(menus::LINE_SPACING.name, "app.dialog", r#"{"id":"paragraph"}"#, menus::LINE_SPACING.keys),
             Sub(
-                "Bullets and numbering",
+                menus::LISTS.name,
                 &[
-                    Cmd("Bulleted list", "format.bullets", NO, ""),
-                    Cmd("Numbered list", "format.numbering", NO, ""),
+                    Cmd(menus::BULLETS.name, "format.bullets", NO, menus::BULLETS.keys),
+                    Cmd(menus::NUMBERS.name, "format.numbering", NO, menus::NUMBERS.keys),
                     Cmd("List options", "app.dialog", r#"{"id":"bullets"}"#, ""),
                 ],
             ),
@@ -313,7 +314,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Size and position", "app.dialog", r#"{"id":"sizePosition"}"#, ""),
             Cmd("Alt text", "app.dialog", r#"{"id":"altText"}"#, ""),
             Sep,
-            Cmd("Clear formatting", "format.clear", NO, "Ctrl+Space"),
+            Cmd(menus::CLEAR_FORMATTING.name, "format.clear", NO, "Ctrl+Space"),
         ],
     ),
     (
@@ -322,7 +323,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("New slide", "slide.new", NO, "Ctrl+M"),
             Cmd("Duplicate slide", "slide.duplicate", NO, ""),
             Cmd("Delete slide", "slide.delete", NO, ""),
-            Check("Skip slide", "slide.hide", NO, "hidden"),
+            Check("Skip slide", "slide.hide", NO, "", "hidden"),
             Sep,
             Sub(
                 "Apply layout",
@@ -460,6 +461,8 @@ pub struct Shell {
     pub search_key: bool,
     /// Ctrl+/ was: open the Keyboard shortcuts window.
     shortcuts_key: bool,
+    /// Ctrl+Alt+Shift+H was pressed: Version history.
+    history_key: bool,
     /// Help › Keyboard shortcuts, the window every app shares.
     pub(crate) shortcuts: starbase_design::ui::ShortcutsWindow,
     /// An Esc for that window, kept from DeckCraft.
@@ -567,9 +570,10 @@ impl Shell {
             self.presenter.set(false);
         }
         if app.show.is_some() {
-            // Neither box opens over a show, nor when it ends.
+            // None of them opens over a show, nor when it ends.
             self.search_key = false;
             self.shortcuts_key = false;
+            self.history_key = false;
             self.shortcuts.open = false;
             self.under = crate::under_window::UnderWindow::default();
             return;
@@ -593,6 +597,11 @@ impl Shell {
         }
         if std::mem::take(&mut self.shortcuts_key) && !covered {
             self.run(app, drive, "slides.shortcuts", json!({}));
+        }
+        // The panel is there already: opening it again would throw away the name being typed for a version.
+        let shown = drive.is_some_and(|d| d.history_open());
+        if std::mem::take(&mut self.history_key) && !shown && !covered && !self.search.is_open() && self.allowed(app, drive, "slides.history") {
+            self.run(app, drive, "slides.history", json!({}));
         }
         self.shortcuts_ui(&ctx, pal.dark);
         // Ctrl+Shift+F hides or shows the menus, as in Docs and Google Slides.
@@ -675,7 +684,7 @@ impl Shell {
             && (app.dialog.is_some() || self.shortcuts.open || starbase_design::about::is_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some())
     }
 
-    /// Alt+/, Ctrl+/ and the shortcuts window's Esc, in `raw_input_hook`: DeckCraft reads the keys before
+    /// Alt+/, Ctrl+/, Ctrl+Alt+Shift+H and the shortcuts window's Esc, in `raw_input_hook`: DeckCraft reads the keys before
     /// this window is drawn. What was typed after such a key in the same frame waits for the next frame, so
     /// it lands where that key puts the keyboard.
     pub fn help_keys(&mut self, app: &SlideApp, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
@@ -704,8 +713,8 @@ impl Shell {
             crate::menu_keys::translate(events, app.session.active().is_some_and(|d| d.selection.text.is_some()));
         }
         let taken = if self.shortcuts.open && app.show.is_none() { take_esc(events).map(|at| (Help::Esc, at)) } else { None };
-        // Over another window, and in a show, the two keys do nothing.
-        let taken = match take_slash(events) {
+        // Over another window, and in a show, the keys do nothing.
+        let taken = match take_help(events) {
             Some((which, at)) if taken.is_none() && app.show.is_none() && !self.covered(app, ctx) => Some((which, at)),
             _ => taken,
         };
@@ -713,6 +722,7 @@ impl Shell {
         match which {
             Help::Search => self.search_key = true,
             Help::Shortcuts => self.shortcuts_key = true,
+            Help::History => self.history_key = true,
             Help::Esc => self.shortcuts_esc = true,
         }
         let (mut typed, rest): (Vec<_>, Vec<_>) = events.split_off(at.min(events.len())).into_iter().partition(starbase_design::ui::is_typing);
@@ -755,6 +765,12 @@ impl Shell {
         if let Some(e) = picked.and_then(|i| i.parse::<usize>().ok()).and_then(|i| all.get(i)) {
             self.run(app, drive, e.id, params(e.params));
         }
+    }
+
+    /// Other names in the list of themes (tests).
+    #[cfg(test)]
+    pub(crate) fn set_themes(&mut self, names: Vec<String>) {
+        self.themes = Some(names);
     }
 
     /// Opens the New popup for a presentation, saving in `folder` (the open file's folder); `root`
@@ -863,10 +879,10 @@ impl Shell {
                 }
                 starbase_design::header::Part::Menu(i) => {
                     let (title, items) = MENUS[i];
-                    Some(menu_bar_menu(ui, look, title, pal, |ui| self.menu_items(app, ui, drive, items, pal)))
+                    Some(menu_bar_menu(ui, look, title, pal, |ui| self.menu_items(app, ui, drive, title, items, pal)))
                 }
                 starbase_design::header::Part::MoreGroup(i) => {
-                    self.menu_items(app, ui, drive, MENUS[i].1, pal);
+                    self.menu_items(app, ui, drive, MENUS[i].0, MENUS[i].1, pal);
                     None
                 }
                 starbase_design::header::Part::BeforeShare => {
@@ -1248,11 +1264,16 @@ impl Shell {
             let items = slide_sub(sub);
             let b = starbase_design::ui::Dropdown::quiet(starbase_design::ui::Look::pick(pal.dark), label).height(28.0);
             let r = ui.add(b);
-            starbase_design::ui::menu_below(ui, &r, Some(menu_style(*pal)), |ui| self.menu_items(app, ui, drive, items, pal));
+            starbase_design::ui::menu_below(ui, &r, Some(menu_style(*pal)), |ui| {
+                self.menu_items(app, ui, drive, &format!("Slide › {sub}"), items, pal)
+            });
         }
     }
-    fn menu_items(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, items: &[Item], pal: &Palette) {
+
+    /// The rows of the menu or sub-menu at `path` ("Format › Text").
+    fn menu_items(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, path: &str, items: &[Item], pal: &Palette) {
         menu_look(ui, pal);
+        starbase_design::ui::menu_face(ui);
         let width = menu_width(ui, items);
         for item in items {
             match item {
@@ -1261,37 +1282,33 @@ impl Shell {
                 Cmd(label, id, p, keys) => {
                     let enabled = self.usable(app, drive, id, p);
                     // The desktop program opens files on this computer.
-                    let (label, keys) =
-                        if *id == "slides.home" && drive.is_some_and(|d| d.desktop()) { ("Open…", "Ctrl+O") } else { (*label, *keys) };
-                    let r = ui.add_enabled(enabled, row(menu_icon(id, label), label, keys, width, pal));
+                    let icon = menu_icon(path, id, label);
+                    let label = if *id == "slides.home" && drive.is_some_and(|d| d.desktop()) { "Open…" } else { *label };
+                    let r = ui.add_enabled(enabled, row(ui, icon, label, keys, width, pal));
                     target(ui.ctx(), &format!("item:{label}"), r.rect);
                     if r.clicked() {
                         self.run(app, drive, id, params(p));
                         ui.close();
                     }
                 }
-                Check(label, id, p, key) => {
+                Check(label, id, p, keys, key) => {
                     let on = self.is_on(app, key);
                     let tick = on.then_some("check");
                     let enabled = self.allowed(app, drive, id);
-                    if ui.add_enabled(enabled, row(tick, label, "", width, pal)).clicked() {
+                    let r = ui.add_enabled(enabled, row(ui, tick, label, keys, width, pal));
+                    target(ui.ctx(), &format!("item:{label}"), r.rect);
+                    if r.clicked() {
                         self.run(app, drive, id, params(p));
                         ui.close();
                     }
                 }
                 Sub(label, inner) => {
-                    let b = row(menu_icon("", label), label, "", width, pal).right_text(match icons::icon_px("arrow_right", 20.0, pal.keys) {
-                        Some(img) => egui::Atom::from(img),
-                        None => egui::Atom::grow(),
-                    });
-                    let _ = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| self.menu_items(app, ui, drive, inner, pal));
+                    let b = sub_row(ui, menu_icon(path, "", label), label, width, pal);
+                    let (r, _) = egui::containers::menu::SubMenuButton::from_button(b)
+                        .ui(ui, |ui| self.menu_items(app, ui, drive, &format!("{path} › {label}"), inner, pal));
+                    target(ui.ctx(), &format!("item:{label}"), r.rect);
                 }
-                Sep => {
-                    ui.add_space(8.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(width, 1.0), egui::Sense::hover());
-                    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, pal.menu_line));
-                    ui.add_space(8.0);
-                }
+                Sep => starbase_design::ui::menu_divider(ui, pal.menu_line, width),
                 Desktop => {
                     if let Some(d) = drive.filter(|d| d.desktop()) {
                         self.desktop_items(app, ui, d, width, pal);
@@ -1300,7 +1317,7 @@ impl Shell {
                 Themes => {
                     let themes = self.themes.get_or_insert_with(|| theme_names(app)).clone();
                     for name in themes {
-                        if ui.add_enabled(drive.is_none_or(|d| !d.view_only()), row(None, &name, "", width, pal)).clicked() {
+                        if ui.add_enabled(drive.is_none_or(|d| !d.view_only()), row(ui, None, &name, "", width, pal)).clicked() {
                             self.run(app, drive, "design.theme", json!({ "name": name }));
                             ui.close();
                         }
@@ -1314,18 +1331,16 @@ impl Shell {
     /// Disconnect from it.
     fn desktop_items(&mut self, app: &mut SlideApp, ui: &mut Ui, d: &dyn Drive, width: f32, pal: &Palette) {
         let recent = d.recent();
-        let b = row(None, "Open recent", "", width, pal).right_text(match icons::icon_px("arrow_right", 20.0, pal.keys) {
-            Some(img) => egui::Atom::from(img),
-            None => egui::Atom::grow(),
-        });
+        let b = sub_row(ui, None, "Open recent", width, pal);
         let _ = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
             menu_look(ui, pal);
+            starbase_design::ui::menu_face(ui);
             if recent.is_empty() {
-                ui.add_enabled(false, row(None, "No recent presentations", "", 280.0, pal));
+                ui.add_enabled(false, row(ui, None, "No recent presentations", "", 280.0, pal));
             }
             for path in recent {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let r = ui.add(row(None, &name, "", 280.0, pal)).on_hover_text(path.display().to_string());
+                let r = ui.add(row(ui, None, &name, "", 280.0, pal)).on_hover_text(path.display().to_string());
                 if r.clicked() {
                     let _ = self.command(app, Some(d), "slides.openRecent", json!({ "path": path }));
                     ui.close();
@@ -1334,7 +1349,7 @@ impl Shell {
         });
         let connected = d.server();
         let label = connected.as_ref().map_or_else(|| "Connect to a server…".to_string(), |s| format!("Disconnect from {s}"));
-        if ui.add(row(None, &label, "", width, pal)).clicked() {
+        if ui.add(row(ui, None, &label, "", width, pal)).clicked() {
             let _ = self.command(app, Some(d), if connected.is_some() { "slides.disconnect" } else { "slides.connect" }, json!({}));
             ui.close();
         }
@@ -1559,7 +1574,7 @@ fn search_entries(app: &SlideApp) -> Vec<SearchEntry> {
         for item in items {
             match item {
                 Cmd(label, id, params, keys) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys }),
-                Check(label, id, params, _) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys: "" }),
+                Check(label, id, params, keys, _) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys }),
                 Sub(label, inner) => walk(inner, &format!("{path} › {label}"), out),
                 Sep | Themes | Desktop => {}
             }
@@ -1729,13 +1744,15 @@ fn menu_style(pal: Palette) -> egui::style::StyleModifier {
 
 /// How wide a menu is: its longest label plus shortcut, the tick column and the padding.
 fn menu_width(ui: &Ui, items: &[Item]) -> f32 {
-    let measure = |t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(size), Color32::WHITE).size().x;
+    let measure = |t: &str, size: f32| starbase_design::ui::menu_words_width(ui, t, size);
     let widest = items
         .iter()
         .map(|i| match i {
-            Cmd(label, _, _, keys) => measure(label, 14.0) + if keys.is_empty() { 0.0 } else { 32.0 + measure(keys, 13.0) },
-            Check(label, ..) => measure(label, 14.0),
-            Sub(label, _) => measure(label, 14.0) + ICON + ICON_GAP + 8.0,
+            Cmd(label, _, _, keys) | Check(label, _, _, keys, _) => {
+                measure(label, BODY) + if keys.is_empty() { 2.0 * ICON_GAP } else { 32.0 + measure(keys, starbase_design::ui::MENU_KEYS_SIZE) }
+            }
+            // The shared row keeps a gap on both sides of its (empty) keys and before the arrow.
+            Sub(label, _) => measure(label, BODY) + ICON + 4.0 * ICON_GAP,
             Sep | Themes | Desktop => 120.0,
         })
         .fold(0.0_f32, f32::max);
@@ -1743,44 +1760,36 @@ fn menu_width(ui: &Ui, items: &[Item]) -> f32 {
 }
 
 /// The icon at the left of a menu entry, as in Docs and Sheets' menus (none: the column stays blank).
-pub(crate) fn menu_icon(id: &str, label: &str) -> Option<&'static str> {
-    if let Some(shared) = menus::icon(label) {
+pub(crate) fn menu_icon(menu: &str, id: &str, label: &str) -> Option<&'static str> {
+    if let Some(shared) = menus::icon(menu, label) {
         return Some(shared);
     }
     Some(match (id, label) {
         ("slides.new", _) => "note_add",
-        ("slides.home", _) => "folder_open",
-        ("slides.share", _) => "share",
-        ("slides.history", _) => "history",
-        ("slides.print", _) => "print",
-        ("slides.rename", _) => "drive_file_rename_outline",
-        ("slides.download" | "app.exportDialog", _) | (_, "Download") => "download",
+        ("slides.download" | "app.exportDialog", _) => "download",
         ("app.dialog", "Page setup") => "aspect_ratio",
-        ("edit.undo", _) => "undo",
-        ("edit.redo", _) => "redo",
-        ("edit.cut", _) => "content_cut",
-        ("edit.copy" | "edit.duplicate", _) => "content_copy",
-        ("edit.paste" | "edit.pasteText", _) => "content_paste",
-        ("edit.selectAll", _) => "select_all",
+        ("edit.duplicate", _) => "content_copy",
         ("edit.delete", _) => "delete",
-        ("app.replace", _) => "find_replace",
         ("show.fromStart" | "slides.presenter", _) => "slideshow",
         ("slide.new", _) => "add",
         _ => return None,
     })
 }
 
-/// A menu row: the tick column (a tick or the same space blank), the label, the shortcut in grey.
-fn row(tick: Option<&str>, label: &str, keys: &str, width: f32, pal: &Palette) -> Button<'static> {
-    let text = RichText::new(label.to_string()).size(14.0).color(pal.text);
-    let img = icons::icon_px(tick.unwrap_or("check"), ICON, if tick.is_some() { pal.text } else { Color32::TRANSPARENT });
-    let b = match img {
-        Some(img) => Button::image_and_text(img, text),
-        None => Button::new(text),
-    };
-    let b =
-        if keys.is_empty() { b.right_text(egui::Atom::grow()) } else { b.shortcut_text(RichText::new(keys.to_string()).size(13.0).color(pal.keys)) };
-    b.min_size(vec2(width, ROW))
+/// A menu row: the icon column (an icon, a tick, or the same space blank), the label, the shortcut in grey.
+fn row(ui: &Ui, icon: Option<&str>, label: &str, keys: &str, width: f32, pal: &Palette) -> Button<'static> {
+    let keys = menu_words(ui, keys, starbase_design::ui::MENU_KEYS_SIZE, pal.keys);
+    menu_row_button(row_icon(icon, pal), menu_words(ui, label, BODY, pal.text), keys, pal.text).min_size(vec2(width, ROW))
+}
+
+/// A row that opens a sub-menu.
+fn sub_row(ui: &Ui, icon: Option<&str>, label: &str, width: f32, pal: &Palette) -> Button<'static> {
+    let arrow = icons::icon_px("arrow_right", ICON, pal.keys);
+    menu_sub_button(row_icon(icon, pal), menu_words(ui, label, BODY, pal.text), arrow, pal.text, width)
+}
+
+fn row_icon(icon: Option<&str>, pal: &Palette) -> Option<egui::Image<'static>> {
+    icons::icon_px(icon.unwrap_or("check"), ICON, if icon.is_some() { pal.text } else { Color32::TRANSPARENT })
 }
 
 /// Toolbar and menu bar buttons are flat until hovered, as in Google's apps.
@@ -1863,6 +1872,7 @@ pub(crate) fn unsaved_here(app: &SlideApp, shell: &Shell) -> bool {
 enum Help {
     Search,
     Shortcuts,
+    History,
     Esc,
 }
 
@@ -1874,11 +1884,11 @@ fn take_esc(events: &mut Vec<egui::Event>) -> Option<usize> {
     Some(at)
 }
 
-/// Takes Alt+/ (and the "/" the browser types before it) and Ctrl+/ out of this pass's raw input: which
+/// Takes Alt+/ (and the "/" the browser types before it), Ctrl+/ and Ctrl+Alt+Shift+H out of this pass's raw input: which
 /// was pressed first, and where it stood. Done in `raw_input_hook`, before DeckCraft's slide editor sees
 /// the keys: after a click on the slide or thumbnail area the editor took them, so a check in `Shell::ui`
 /// never fired (card 52). Ctrl+/ may have Shift with it: some keyboards have "/" on a shifted key.
-fn take_slash(events: &mut Vec<egui::Event>) -> Option<(Help, usize)> {
+fn take_help(events: &mut Vec<egui::Event>) -> Option<(Help, usize)> {
     let mut hit = None;
     let mut i = 0;
     while i < events.len() {
@@ -1888,6 +1898,9 @@ fn take_slash(events: &mut Vec<egui::Event>) -> Option<(Help, usize)> {
                 (false, true) => Some((Help::Shortcuts, *pressed)),
                 _ => None,
             },
+            egui::Event::Key { key: egui::Key::H, modifiers: m, pressed, .. } if m.alt && m.shift && (m.ctrl || m.command) => {
+                Some((Help::History, *pressed))
+            }
             _ => None,
         };
         let Some((which, pressed)) = which else {
@@ -1913,7 +1926,9 @@ pub(crate) fn shortcut_groups() -> Vec<starbase_design::ui::ShortcutGroup> {
         let named = |label: &str| if path.is_empty() { label.to_string() } else { format!("{path} › {label}") };
         for item in items {
             match item {
-                Cmd(label, _, _, keys) if !keys.is_empty() => out.push(starbase_design::ui::Shortcut::new(named(label), keys)),
+                Cmd(label, _, _, keys) | Check(label, _, _, keys, _) if !keys.is_empty() => {
+                    out.push(starbase_design::ui::Shortcut::new(named(label), keys))
+                }
                 Sub(label, inner) => walk(inner, &named(label), out),
                 _ => {}
             }
@@ -1949,7 +1964,7 @@ pub fn menu_ids() -> Vec<&'static str> {
 
 #[cfg(test)]
 mod slash_tests {
-    use super::{Help, take_slash};
+    use super::{Help, take_help};
     use egui::{Event, Key, Modifiers};
 
     fn key(pressed: bool, m: Modifiers) -> Event {
@@ -1959,7 +1974,7 @@ mod slash_tests {
     #[test]
     fn alt_slash_is_taken_with_its_text() {
         let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::ALT), key(false, Modifiers::ALT)];
-        assert_eq!(take_slash(&mut ev), Some((Help::Search, 0)));
+        assert_eq!(take_help(&mut ev), Some((Help::Search, 0)));
         assert!(ev.is_empty());
     }
 
@@ -1967,17 +1982,17 @@ mod slash_tests {
     fn ctrl_slash_is_taken_with_shift_but_not_with_alt() {
         for m in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
             let mut ev = vec![Event::Text("a".into()), key(true, m), Event::Text("b".into()), key(false, m)];
-            assert_eq!(take_slash(&mut ev), Some((Help::Shortcuts, 1)), "{m:?}");
+            assert_eq!(take_help(&mut ev), Some((Help::Shortcuts, 1)), "{m:?}");
             assert_eq!(ev, [Event::Text("a".into()), Event::Text("b".into())]);
         }
         let mut ev = vec![key(true, Modifiers::CTRL | Modifiers::ALT)];
-        assert_eq!((take_slash(&mut ev), ev.len()), (None, 1));
+        assert_eq!((take_help(&mut ev), ev.len()), (None, 1));
     }
 
     #[test]
     fn plain_slash_is_left_alone() {
         let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::NONE)];
-        assert_eq!(take_slash(&mut ev), None);
+        assert_eq!(take_help(&mut ev), None);
         assert_eq!(ev.len(), 2);
     }
 }

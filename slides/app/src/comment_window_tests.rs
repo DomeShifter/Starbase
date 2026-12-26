@@ -426,7 +426,7 @@ fn every_way_in_opens_our_window_and_never_deckcrafts() {
     let mut h = deck();
     h.get_by_label("Insert").click();
     steps(&mut h, 3);
-    let row = h.get_all_by_label("Comment").last().unwrap().rect().center();
+    let row = crate::menus_tests::row(&h, "Comment").rect().center();
     click_at(&mut h, row);
     ours(&mut h, "menu");
 
@@ -516,7 +516,7 @@ fn view_only(h: &mut Deck, on: bool) {
 fn insert_menu(h: &mut Deck) -> Pos2 {
     h.get_by_label("Insert").click();
     steps(h, 3);
-    h.get_all_by_label("Comment").last().unwrap().rect().center()
+    crate::menus_tests::row(h, "Comment").rect().center()
 }
 
 /// Every way in that a person has while nothing may be changed.

@@ -22,10 +22,27 @@ fn the_help_menu_is_the_shared_one() {
         })
         .collect();
     let missing: Vec<&str> = MISSING.iter().map(|(n, _)| *n).collect();
-    assert_eq!(menus::check("Help", &rows, &missing), Vec::<String>::new());
+    assert_eq!(menus::check("Sheets", "Help", &rows, &missing), Vec::<String>::new());
     for row in &rows {
         if let menus::Seen::Row { icon: Some(icon), .. } = row {
             assert!(crate::icons::has(icon), "no icon file {icon}");
+        }
+    }
+}
+
+/// Until Sheets takes the shared menus, only its Help menu does: the others keep their icons.
+#[test]
+fn the_sheets_menus_keep_their_icons() {
+    let has = |menu: &str, name: &str| match menu {
+        "File" => !["Share", "Rename"].contains(&name),
+        "Edit" => !["Paste without formatting", "Select all"].contains(&name),
+        "Insert" => name != "Special characters",
+        "Format" => ["Text", "Clear formatting"].contains(&name),
+        _ => false,
+    };
+    for (menu, rows) in menus::ALL.iter().filter(|(m, _)| *m != "Help") {
+        for s in *rows {
+            assert_eq!(menu_icon_name(s.name), has(menu, s.name).then_some(s.icon), "{menu} › {}", s.name);
         }
     }
 }
