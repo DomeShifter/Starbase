@@ -221,7 +221,16 @@ fn s634_words_without_an_owner_are_listed_to_add_or_to_forget() {
     assert!(h.query_by_label("Words found in this browser").is_none(), "nothing found, nothing said");
     h.state_mut().old = list(&["alpha", "Beta", "gamma"]);
     h.run();
-    assert!(h.query_by_label("Words found in this browser").is_some() && h.state().acts.is_empty());
+    // They may be another person's: only how many, until somebody asks to see them.
+    assert!(h.query_by_label("Words found in this browser").is_some());
+    assert!(h.query_by_label_contains("3 words").is_some() && h.query_by_label_contains("another person's").is_some());
+    for hidden in ["alpha", "Beta", "gamma"] {
+        assert!(h.query_by_label_contains(hidden).is_none(), "{hidden} is on the screen");
+    }
+    assert!(h.query_by_label_contains("all words found").is_none(), "nothing to press before they are seen");
+    h.get_by_label("Show words").click();
+    h.run();
+    assert!(h.query_by_label("Show words").is_none() && h.query_by_label("alpha").is_some() && h.state().acts.is_empty());
     h.get_by_label("Add Beta").click();
     h.run();
     h.get_by_label("Forget gamma").click();
@@ -241,11 +250,16 @@ fn s634_words_without_an_owner_are_listed_to_add_or_to_forget() {
     h.run();
     assert_eq!(h.state().acts[4..], [SpellingAct::PutBackOld(list(&["gamma", "alpha", "omega"]))]);
     assert!(h.query_by_label("Undo forgetting").is_none(), "once");
+    // Others that turn up later are hidden again.
+    h.state_mut().old = list(&["omega"]);
+    h.run();
+    assert!(h.query_by_label_contains("1 word ").is_some() && h.query_by_label_contains("omega").is_none());
     for kept in [WordsKept::Loading, WordsKept::Unread, WordsKept::BrowserMeanwhile, WordsKept::ThisBrowser, WordsKept::ThisVisit] {
         let mut h = harness(&["kanban"], kept);
         h.state_mut().old = list(&["alpha"]);
         h.run();
         assert!(h.query_by_label("Add alpha").is_none(), "{kept:?}: there is no dictionary to add them to now");
+        assert!(h.query_by_label("Show words").is_none(), "{kept:?}");
     }
 }
 

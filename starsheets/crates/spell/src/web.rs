@@ -266,8 +266,8 @@ mod tests {
         assert!(!e.damaged && parse_answer(503, r#"{"error":"Damaged","damaged":true}"#).unwrap_err().damaged);
         assert!(parse_answer(401, "").unwrap_err().signed_out());
         let no = |status| WordsError { status, message: String::new(), who: None, damaged: false }.refused();
-        assert!([400, 403, 404, 405, 409, 413].into_iter().all(no), "asking again changes nothing");
-        assert!(![0, 401, 408, 422, 425, 429, 500, 503].into_iter().any(no), "these pass, or nobody knows");
+        assert!([400, 403, 409, 413].into_iter().all(no), "asking again changes nothing");
+        assert!(![0, 401, 404, 405, 408, 422, 425, 429, 500, 503].into_iter().any(no), "these pass, or nobody knows");
         assert!(parse_answer(200, "nope").is_err() && parse_answer(200, r#"{"words":[7]}"#).is_err());
     }
 

@@ -271,6 +271,16 @@ async fn s634_no_new_dictionary_when_the_damaged_one_cannot_be_kept() {
     let got = d.ask("POST", "/api/words/new", &json!({ "for": "boss" })).await;
     assert_eq!(got.status, 500, "{:?}", got.json);
     assert_eq!(std::fs::read(d.file()).unwrap(), b"{\"words\":[\"kept\"");
+    // Tried again: the copy that was made is enough, also when it works at last.
+    let copies = || {
+        let all = std::fs::read_dir(d.file().parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        all.filter(|n| n.contains(".damaged-")).count()
+    };
+    assert_eq!(d.ask("POST", "/api/words/new", &json!({ "for": "boss" })).await.status, 500);
+    assert_eq!(copies(), 1);
+    std::fs::remove_dir(d.file().with_file_name("boss.words.json.tmp")).unwrap();
+    assert_eq!(d.ask("POST", "/api/words/new", &json!({ "for": "boss" })).await.status, 200);
+    assert_eq!(copies(), 1, "one damaged file, one copy");
 }
 
 #[tokio::test]

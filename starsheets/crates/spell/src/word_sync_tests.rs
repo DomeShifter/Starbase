@@ -1,18 +1,22 @@
 //! The book against a stand-in server that uses the real rules (`own_words::apply`): every way an
 //! answer can fail or come late, and not one word lost.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use super::*;
 
+/// The browser's storage. `.1` = it is full: what is written now isn't kept, and only sometimes said so.
 #[derive(Default)]
-struct Mem(RefCell<BTreeMap<String, String>>);
+struct Mem(RefCell<BTreeMap<String, String>>, Cell<Option<bool>>);
 impl Shelf for Mem {
     fn get(&self, name: &str) -> Option<String> {
         self.0.borrow().get(name).cloned()
     }
     fn set(&self, name: &str, value: Option<&str>) -> bool {
+        if let (Some(says), Some(_)) = (self.1.get(), value) {
+            return says;
+        }
         match value {
             Some(v) => self.0.borrow_mut().insert(name.into(), v.into()),
             None => self.0.borrow_mut().remove(name),
@@ -501,7 +505,7 @@ fn s634_an_answer_for_another_account_changes_nothing_here() {
 /// Refused for good: given up and said once, and what waits behind it still goes.
 #[test]
 fn s634_a_change_refused_for_good_never_blocks_the_others() {
-    for status in [400, 403, 404, 405, 413] {
+    for status in [400, 403, 413] {
         let mut w = World::new(&["import", "kept"]);
         let mut b = w.page();
         b.remove("import", &w.mem);
@@ -514,8 +518,8 @@ fn s634_a_change_refused_for_good_never_blocks_the_others() {
         w.fail(&mut b, status, false);
         assert!(b.take_news().is_some() && b.next(&w.mem).is_none() && w.waits("ann") == 0, "{status}");
     }
-    // These pass: the word waits.
-    for status in [408, 425, 429] {
+    // These pass: the word waits. 404 and 405 come from an older server, which doesn't know this call.
+    for status in [404, 405, 408, 425, 429] {
         let mut w = World::new(&[]);
         let mut b = w.page();
         b.add(&one("Later"), &w.mem);
@@ -561,6 +565,7 @@ fn s634_the_old_list_is_only_picked_from() {
     assert!(b.undo(id, &w.mem));
     w.run(&mut b);
     assert_eq!((w.texts().len(), old_words(&w.mem)), (0, picked(&["alpha"])));
+    assert_eq!(w.mem.get(OLD_LIST), None, "not where an older Sheets page would add it to somebody's account");
 }
 
 /// The username is no key: an account made anew under the same name gets nothing of the one before,
@@ -660,10 +665,158 @@ fn s634_a_copy_without_an_owner_is_compared_then_listed() {
     assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["alpha"]), Some("kept\nmine\nstranger\nother".into())));
     let mut b = w.page();
     assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["alpha", "stranger", "other"]), None));
+    assert_eq!(w.mem.get(OLD_LIST).as_deref(), Some("alpha"), "an older Sheets page adds that list to whoever is signed in");
     assert_eq!((w.texts(), b.texts().len()), (vec!["Kept", "Mine"], 2), "none by itself");
     // Forgotten is forgotten: the next page has nothing to compare.
     forget_old(&words(&["alpha", "stranger", "other"]), &w.mem);
     b.ask_read();
     w.run(&mut b);
     assert!(old_words(&w.mem).is_empty());
+}
+
+/// A word that never reached the account (or nobody knows), taken out again, and Undo: it is there, on
+/// the page, on the server and after a reload, whenever Undo is pressed and whatever got lost.
+#[test]
+fn r634_a_waiting_word_taken_out_and_put_back_is_not_lost() {
+    let answers = [(200, true), (0, true), (0, false), (502, true), (502, false), (403, false), (401, false)];
+    let moments = answers.iter().flat_map(|a| [("out", *a), ("after", *a)]).chain([("before", (200, true))]);
+    for (when, (status, done)) in moments {
+        for (had, earlier, closes) in (0..8).map(|n| (n & 1 > 0, n & 2 > 0, n & 4 > 0)) {
+            let case = format!("{when} {status} {done}, there: {had}, of an earlier page: {earlier}, closed: {closes}");
+            let mut w = World::new(&["Kept"]);
+            let mut b = w.page();
+            b.add(&one("Wrld"), &w.mem);
+            w.fail(&mut b, 0, had);
+            if earlier {
+                b = Book::default();
+                b.ask_read();
+                let read = b.next(&w.mem).unwrap();
+                w.tell(&mut b);
+                b.answered(w.answer(&read), &w.mem);
+            }
+            let id = b.remove("wrld", &w.mem).unwrap();
+            assert_eq!(b.texts(), ["Kept"], "{case}");
+            let mut undone = when == "before" && b.undo(id, &w.mem);
+            if when != "before" {
+                let op = b.next(&w.mem).unwrap();
+                assert!(matches!(op, Op::Change { .. }), "{case}");
+                undone = when == "out" && b.undo(id, &w.mem);
+                let good = done.then(|| w.answer(&op));
+                if !(closes && undone) {
+                    b.answered(good.filter(|_| status == 200).unwrap_or_else(|| w.no(status)), &w.mem);
+                }
+                undone |= when == "after" && b.undo(id, &w.mem);
+            }
+            assert!(undone || status == 403 || (had && earlier && status == 401), "{case}: Undo did nothing");
+            assert_eq!(b.texts(), ["Kept", "Wrld"], "{case}: at once");
+            if closes {
+                assert!(!b.unsent(), "{case}: closing would have to ask");
+                b = w.page();
+            }
+            b.ask_read();
+            w.run(&mut b);
+            assert_eq!((w.texts(), b.texts()), (vec!["Kept", "Wrld"], vec!["Kept".to_string(), "Wrld".into()]), "{case}");
+            assert_eq!((w.waits("ann"), b.unsent()), (0, false), "{case}");
+        }
+    }
+}
+
+/// Taken out and put back while the word itself is on its way up, and that answer is lost.
+#[test]
+fn r634_removed_and_put_back_while_the_word_is_on_its_way() {
+    for (status, done) in [(200, true), (0, true), (0, false), (502, false), (401, false)] {
+        for (late, closes) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{status} {done}, Undo after the answer: {late}, closed: {closes}");
+            let mut w = World::new(&["Kept"]);
+            let mut b = w.page();
+            b.add(&one("Wrld"), &w.mem);
+            let op = b.next(&w.mem).unwrap();
+            let id = b.remove("wrld", &w.mem).unwrap();
+            if !late {
+                assert!(b.undo(id, &w.mem), "{case}");
+                assert_eq!((w.waits("ann"), b.unsent()), (1, false), "{case}: kept here again");
+            }
+            let good = done.then(|| w.answer(&op));
+            b.answered(good.filter(|_| status == 200).unwrap_or_else(|| w.no(status)), &w.mem);
+            if late {
+                assert!(b.undo(id, &w.mem), "{case}");
+            }
+            assert_eq!(b.texts(), ["Kept", "Wrld"], "{case}");
+            assert!(!b.unsent(), "{case}");
+            if closes {
+                b = w.page();
+            }
+            b.ask_read();
+            w.run(&mut b);
+            assert_eq!((w.texts(), b.texts().len(), w.waits("ann")), (vec!["Kept", "Wrld"], 2, 0), "{case}");
+        }
+    }
+}
+
+/// Card 632's guard: someone changes their mind up to four times and every answer but the last is lost,
+/// whether the server did it or not. Page and server end with the last wish.
+#[test]
+fn r634_the_last_wish_wins_whatever_got_lost() {
+    for (n, done, had, by_undo) in (0..128).map(|i| (1 + i % 4, i / 4 % 8, i & 32 > 0, i & 64 > 0)) {
+        let case = format!("{n} wishes, done {done:03b}, there: {had}, with Undo: {by_undo}");
+        let mut w = World::new(if had { &["Wrld"] } else { &[] });
+        let mut b = w.page();
+        let (mut wish, mut removal) = (had, None);
+        for step in 0..n {
+            wish = !wish;
+            if wish != b.words().contains_key("wrld") {
+                if !wish {
+                    removal = b.remove("wrld", &w.mem);
+                } else if !by_undo || !removal.take().is_some_and(|id| b.undo(id, &w.mem)) {
+                    b.add(&one("Wrld"), &w.mem);
+                }
+            }
+            assert_eq!(b.words().contains_key("wrld"), wish, "{case}: step {step} shows at once");
+            if step + 1 < n
+                && let Some(op) = b.next(&w.mem)
+            {
+                if done >> step & 1 > 0 {
+                    w.answer(&op).unwrap();
+                }
+                b.answered(w.no(0), &w.mem);
+            }
+        }
+        w.run(&mut b);
+        assert_eq!((w.server.contains_key("wrld"), b.words().contains_key("wrld"), b.unsent()), (wish, wish, false), "{case}");
+    }
+}
+
+/// Several words refused for good: one message says how many, not only the last one's name.
+#[test]
+fn r634_several_words_given_up_are_counted() {
+    let mut w = World::new(&[]);
+    let mut b = w.page();
+    b.add(&["Bad1", "Good", "Bad2", "Bad3"].map(Entry::new), &w.mem);
+    let mut said = vec![];
+    while let Some(op) = b.next(&w.mem) {
+        let Op::Change { change, .. } = &op else { panic!("{op:?}") };
+        let a = if change.add.iter().any(|e| e.text.starts_with("Bad")) { w.no(400) } else { w.answer(&op) };
+        b.answered(a, &w.mem);
+        said.extend(b.take_news());
+    }
+    assert_eq!((w.texts(), said), (vec!["Good"], vec!["3 words were not added to your dictionary. no 400".to_string()]));
+}
+
+/// The browser's storage is full: a list is let go only when its words are really kept elsewhere.
+#[test]
+fn r634_a_full_browser_loses_no_words_without_an_owner() {
+    let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for says in [true, false] {
+        let mut w = World::new(&["Kept"]);
+        w.mem.1.set(Some(says));
+        assert!(!set_aside(&words(&["stranger"]), &w.mem), "it isn't kept, whatever the browser says");
+        w.mem.1.set(None);
+        assert!(set_aside(&words(&["kept", "stranger"]), &w.mem));
+        w.mem.1.set(Some(says));
+        w.page();
+        assert_eq!(w.mem.get(COPY).as_deref(), Some("kept\nstranger"), "{says}: still there");
+        w.mem.1.set(None);
+        w.page();
+        assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["stranger"]), None), "{says}");
+    }
 }
