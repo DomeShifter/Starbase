@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use egui::{
-    Align, Color32, Context, CornerRadius, Event, Frame, Id, Key, Layout, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
+    Align, Color32, Context, CornerRadius, Event, Frame, Id, Key, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
 };
 use starbase_spell::own_words::{Entry, MAX_WORDS, key};
 use starbase_spell::word_lists::{self, Found, fold};
