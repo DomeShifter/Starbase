@@ -1003,7 +1003,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     b = b.header(header::RETRY_AFTER, "5");
                 }
                 let content = match r.stream {
-                    _ if method == Method::HEAD => Body::empty(),
+                    Some(_) if method == Method::HEAD => Body::empty(),
+                    // No length: axum would say 0 for an empty body, which is not what a GET sends.
+                    None if method == Method::HEAD => Body::from_stream(futures_util::stream::empty::<Result<Bytes, std::io::Error>>()),
                     Some(st) => st.into_body(),
                     None => {
                         if held.is_some() {
