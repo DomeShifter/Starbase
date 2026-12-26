@@ -114,9 +114,11 @@ class Doc:
     def middle(self, name):
         return self.targets()[name][:2]
 
-    def saved(self):
-        """The file on the server once this page has nothing left to save."""
-        self.s.need(self.s.wait_for(lambda: self.shell().get("saved") == "saved" and not self.s.snapshot("dirty"), 40), "saved", self.shell().get("saved"))
+    def saved(self, untouched=False):
+        """The file on the server once this page has nothing left to save. `untouched`: nothing was ever changed, so
+        the page has no save to tell of, and any other state is a change that shouldn't be there."""
+        want = None if untouched else "saved"
+        self.s.need(self.s.wait_for(lambda: self.shell().get("saved") == want and not self.s.snapshot("dirty"), 40), "saved", self.shell().get("saved"))
         r = self.api.get(f"{base}/api/files/{self.fid}")
         self.s.need(r.status == 200, "the file", r.status)
         z = zipfile.ZipFile(io.BytesIO(r.body()))
@@ -276,7 +278,8 @@ def eight(d):
     check("8 and typing goes on in the box", d.link().get("address") == "example.net/a" and "/a" not in d.text(), d.link())
     d.k.press("Escape")
     d.s.pg.wait_for_timeout(600)
-    check("8 Escape closes it and changes nothing", not d.link().get("open") and d.saved()[0] == [], d.link())
+    links, paras, _ = d.saved(untouched=True)
+    check("8 Escape closes it and changes nothing", not d.link().get("open") and links == [] and paras == [t.replace("*", "") for _, t in PARAS], (d.link(), links, paras))
 
 
 def nine(d):
