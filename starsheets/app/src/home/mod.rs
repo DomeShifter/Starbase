@@ -41,6 +41,8 @@ mod chosen_folder;
 mod chosen_folder_tests;
 #[cfg(test)]
 mod clip_mark_tests;
+#[cfg(test)]
+mod copy_left_tests;
 mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
