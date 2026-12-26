@@ -73,6 +73,15 @@ fn bytes_for(kind: &str, template: Option<&str>, english: English) -> Result<&'s
     }
 }
 
+/// A template's file is being moved, or can't be read just now: it may well be there.
+const TRY_AGAIN: &str = "That file can't be read just now. Please try again.";
+
+/// Card 629: the file `id` as `me` may use it.
+#[cfg_attr(not(test), expect(dead_code, reason = "stub"))]
+fn source(_app: &crate::App, _me: Option<&crate::auth::User>, _id: &str) -> Result<Vec<u8>, Response<Body>> {
+    Err(error(404, "no such template"))
+}
+
 fn reply_of(code: u16, body: Bytes) -> Response<Body> {
     Response::builder()
         .status(code)
@@ -218,3 +227,7 @@ mod drive_tests;
 #[cfg(test)]
 #[path = "usual_language_tests.rs"]
 mod usual_language_tests;
+
+#[cfg(test)]
+#[path = "newfile_template_tests.rs"]
+mod template_tests;

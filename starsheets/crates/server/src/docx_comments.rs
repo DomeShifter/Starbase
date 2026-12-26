@@ -48,22 +48,22 @@ use std::io::{Cursor, Read, Write};
 use roxmltree::{Document, Node, ParsingOptions};
 use starbase_design::comment_place::{self, Found, Span, Spot};
 
-const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 /// The same in a "Strict Open XML" file: another name for each of these two, the elements are the same.
 const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
-const REL_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
+pub(super) const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+pub(super) const REL_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const REL_DOC: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
-const REL_COMMENTS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
-const REL_COMMENTS_EX: &str = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended";
+pub(super) const REL_COMMENTS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+pub(super) const REL_COMMENTS_EX: &str = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended";
 const CT_COMMENTS: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
 const CT_COMMENTS_EX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml";
-const REL_COMMENTS_IDS: &str = "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds";
-const REL_COMMENTS_EXT: &str = "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible";
-const REL_PEOPLE: &str = "http://schemas.microsoft.com/office/2011/relationships/people";
+pub(super) const REL_COMMENTS_IDS: &str = "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds";
+pub(super) const REL_COMMENTS_EXT: &str = "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible";
+pub(super) const REL_PEOPLE: &str = "http://schemas.microsoft.com/office/2011/relationships/people";
 const W16CID: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
 const W16CEX: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
 
@@ -675,7 +675,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
         prune(&mut szip, doc_rels.as_deref(), &dir, &deleted, &s_pid, &s_comments, (!keep.is_empty()).then_some(me.name.as_str()), &mut replace)?;
     }
     drop(uzip);
-    let bytes = write_zip(&mut szip, &replace, &add)?;
+    let bytes = write_zip(&mut szip, &replace, &add, &BTreeSet::new())?;
     if bytes.len() > server.len().saturating_add(MAX_GROWTH) {
         return Err("too much added at once".into());
     }
@@ -753,7 +753,7 @@ fn prune(
 
 // ---------------------------------------------------------------- the package
 
-fn open(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
+pub(super) fn open(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
     let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "not a .docx file".to_string())?;
     if zip.len() > MAX_ENTRIES {
         return Err("too many parts".into());
@@ -785,7 +785,7 @@ fn entries_listed(bytes: &[u8]) -> Option<usize> {
 }
 
 /// Part `name`, or `None` when there is none; at most [`MAX_PART`] bytes.
-fn read(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn read(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<Vec<u8>>, String> {
     let f = match zip.by_name(name) {
         Ok(f) => f,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
@@ -799,13 +799,21 @@ fn read(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<V
     Ok(Some(out))
 }
 
-/// The server's parts, each copied as it is, except those in `replace`; then `add`.
-fn write_zip(src: &mut zip::ZipArchive<Cursor<&[u8]>>, replace: &HashMap<String, Vec<u8>>, add: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+/// The server's parts, each copied as it is, except those in `replace` and those in `leave_out`; then `add`.
+pub(super) fn write_zip(
+    src: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    replace: &HashMap<String, Vec<u8>>,
+    add: &[(String, Vec<u8>)],
+    leave_out: &BTreeSet<String>,
+) -> Result<Vec<u8>, String> {
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let bad = |_| "couldn't write the document".to_string();
     for i in 0..src.len() {
         let name = src.name_for_index(i).ok_or("a damaged part")?.to_string();
+        if leave_out.contains(&name) {
+            continue;
+        }
         if let Some(bytes) = replace.get(&name) {
             out.start_file(name, opts).map_err(bad)?;
             out.write_all(bytes).map_err(|_| "couldn't write the document".to_string())?;
@@ -821,12 +829,12 @@ fn write_zip(src: &mut zip::ZipArchive<Cursor<&[u8]>>, replace: &HashMap<String,
     Ok(out.finish().map_err(bad)?.into_inner())
 }
 
-fn text(bytes: &[u8]) -> Result<String, String> {
+pub(super) fn text(bytes: &[u8]) -> Result<String, String> {
     let b = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     String::from_utf8(b.to_vec()).map_err(|_| "a part isn't UTF-8 text".to_string())
 }
 
-fn parse(t: &str) -> Result<Document<'_>, String> {
+pub(super) fn parse(t: &str) -> Result<Document<'_>, String> {
     Document::parse_with_options(t, ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES }).map_err(|_| "a part isn't readable XML".to_string())
 }
 
@@ -852,7 +860,7 @@ fn target_of(rels: &[u8], dir: &str, ty: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- XML helpers
 
-fn is(n: &Node, ns: &str, name: &str) -> bool {
+pub(super) fn is(n: &Node, ns: &str, name: &str) -> bool {
     n.is_element() && n.tag_name().name() == name && n.tag_name().namespace().is_some_and(|of| is_ns(of, ns))
 }
 
@@ -875,7 +883,7 @@ fn prefix_of(d: &Document, ns: &str) -> Option<String> {
     d.root_element().namespaces().find(|n| is_ns(n.uri(), ns)).and_then(|n| n.name()).map(str::to_string)
 }
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -893,13 +901,13 @@ fn esc(s: &str) -> String {
 }
 
 /// Where an element's start tag name ends (for adding an attribute after it).
-fn open_tag_name_end(src: &str, n: &Node) -> usize {
+pub(super) fn open_tag_name_end(src: &str, n: &Node) -> usize {
     let s = n.range().start;
     s + 1 + src[s + 1..].find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(0)
 }
 
 /// Where an element's end tag starts; `None` for an empty-element tag.
-fn close_tag_start(src: &str, n: &Node) -> Option<usize> {
+pub(super) fn close_tag_start(src: &str, n: &Node) -> Option<usize> {
     let r = n.range();
     let body = &src[r.clone()];
     if body.ends_with("/>") {
@@ -1041,13 +1049,13 @@ fn fresh_id(taken: &mut HashSet<String>) -> String {
 
 /// One change to a part's text: `at` replaced by `text`. Edits at the same place go in `seq`
 /// order.
-struct Edit {
-    at: std::ops::Range<usize>,
-    seq: u32,
-    text: String,
+pub(super) struct Edit {
+    pub(super) at: std::ops::Range<usize>,
+    pub(super) seq: u32,
+    pub(super) text: String,
 }
 
-fn apply(src: &str, mut edits: Vec<Edit>) -> Result<String, String> {
+pub(super) fn apply(src: &str, mut edits: Vec<Edit>) -> Result<String, String> {
     edits.sort_by_key(|e| (e.at.start, e.at.end, e.seq));
     let mut out = String::with_capacity(src.len() + 1024);
     let mut pos = 0;
@@ -1601,4 +1609,4 @@ fn split_run(src: &str, r: &Node, cuts: &[RunCut]) -> Result<String, String> {
 
 #[cfg(test)]
 #[path = "docx_comments_tests.rs"]
-mod tests;
+pub(super) mod tests;
