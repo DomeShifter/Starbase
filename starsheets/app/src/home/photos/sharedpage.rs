@@ -548,8 +548,17 @@ mod tests {
         json!({
             "folders": [{"folder": "sam/Duplicates test", "name": "Duplicates test", "owner": "sam", "owner_name": "Sam", "role": "viewer", "count": 3, "cover": null}],
             "albums": [{"id": "a1", "name": "Christmas 2025", "owner": "sam", "owner_name": "Sam", "count": 2, "role": "viewer"}],
-            "photos": [{"id": "p1", "name": "Beach.jpg", "owner": "sam", "owner_name": "Sam", "role": "viewer", "type": "image/jpeg", "w": 400, "h": 300, "v": "t1"}],
+            "photos": [],
             "next": null
+        })
+    }
+
+    /// The folders and albums, and the single pictures' own listing.
+    fn full_page() -> Harness<'static, Home> {
+        page(|p| {
+            p.take_shared(Ok(answer()));
+            p.take_list(&json!({"enabled": true, "photos": [{"id": "p1", "name": "Beach.jpg", "folder": "", "size": 1, "modified": 1, "state": "ready",
+                "media": "image/jpeg", "width": 400, "height": 300, "v": "t1", "role": "view", "owner": "sam", "owner_name": "Sam"}], "waiting": 0}));
         })
     }
 
@@ -568,7 +577,7 @@ mod tests {
     /// looks only (no Edit, no Move to bin); the pictures are not the library's.
     #[test]
     fn kittest_card316_s4_list_sections_and_read_only_viewer() {
-        let mut h = page(|p| p.take_shared(Ok(answer())));
+        let mut h = full_page();
         let _ = h.get_by_label("FOLDERS");
         let _ = h.get_by_label("ALBUMS");
         let _ = h.get_by_label("PHOTOS");
@@ -588,7 +597,7 @@ mod tests {
     /// A click on a folder row asks the screen to open it in the Library.
     #[test]
     fn kittest_card316_s4_folder_row_opens_the_folder() {
-        let mut h = page(|p| p.take_shared(Ok(answer())));
+        let mut h = full_page();
         click(&mut h, "shared:folder:Duplicates test");
         assert_eq!(h.state().photos.shared.open_folder.as_deref(), Some("sam/Duplicates test"));
     }
@@ -603,7 +612,10 @@ mod tests {
         assert_eq!(h.state().photos.shared_state()["state"], "failed");
         click(&mut h, "page:error:retry");
         assert_eq!(h.state().photos.shared.load, Load::Loading, "Try again asks again");
-        let h = page(|p| p.take_shared(Ok(json!({"folders": [], "albums": [], "photos": [], "next": null}))));
+        let h = page(|p| {
+            p.take_shared(Ok(json!({"folders": [], "albums": [], "photos": [], "next": null})));
+            p.take_list(&json!({"enabled": true, "photos": [], "waiting": 0}));
+        });
         let _ = h.get_by_label("Nothing is shared with you yet");
     }
 }
