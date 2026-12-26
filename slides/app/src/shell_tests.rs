@@ -217,6 +217,8 @@ pub(crate) struct FakeDrive {
     pub(crate) window: RefCell<Option<String>>,
     /// How often Version history was opened.
     pub(crate) histories: std::cell::Cell<u32>,
+    /// Its panel is open.
+    pub(crate) panel: std::cell::Cell<bool>,
     /// The presentation is still being fetched: every change is refused.
     pub(crate) opening: std::cell::Cell<bool>,
 }
@@ -250,6 +252,9 @@ impl Drive for FakeDrive {
     }
     fn history(&self) {
         self.histories.set(self.histories.get() + 1);
+    }
+    fn history_open(&self) -> bool {
+        self.panel.get()
     }
     fn dialogs(&self, ctx: &egui::Context) {
         let mut open = self.window.borrow_mut();
@@ -302,6 +307,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 answer: Default::default(),
                 window: Default::default(),
                 histories: Default::default(),
+                panel: Default::default(),
                 opening: Default::default(),
             },
         ),
@@ -628,6 +634,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     answer: Default::default(),
                     window: Default::default(),
                     histories: Default::default(),
+                    panel: Default::default(),
                     opening: Default::default(),
                 }),
                 egui::Rect::NOTHING,

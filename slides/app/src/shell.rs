@@ -598,7 +598,14 @@ impl Shell {
         if std::mem::take(&mut self.shortcuts_key) && !covered {
             self.run(app, drive, "slides.shortcuts", json!({}));
         }
-        if std::mem::take(&mut self.history_key) && !covered && !self.search.is_open() && self.allowed(app, drive, "slides.history") {
+        // The panel is there already: opening it again would throw away the name being typed for a version.
+        let shown = drive.is_some_and(|d| d.history_open());
+        if std::mem::take(&mut self.history_key)
+            && !shown
+            && !covered
+            && !self.search.is_open()
+            && self.allowed(app, drive, "slides.history")
+        {
             self.run(app, drive, "slides.history", json!({}));
         }
         self.shortcuts_ui(&ctx, pal.dark);

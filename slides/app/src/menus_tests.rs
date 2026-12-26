@@ -290,6 +290,20 @@ fn the_history_key_opens_nothing_over_a_window_or_a_show_nor_after_it() {
     assert_eq!(histories(&h), 0, "in a show");
 }
 
+/// Opening the panel again would throw away the name being typed for a version.
+#[test]
+fn the_history_key_leaves_an_open_history_alone() {
+    let mut h = ready();
+    h.state().1.panel.set(true);
+    press(&mut h, HISTORY);
+    assert_eq!(histories(&h), 0);
+    h.state().1.panel.set(false);
+    steps(&mut h, 4);
+    assert_eq!(histories(&h), 0, "the key is not kept for later");
+    press(&mut h, HISTORY);
+    assert_eq!(histories(&h), 1, "control: it works again");
+}
+
 /// Somebody fast: what is typed in the frame of the key is the slide's, once; the key itself types nothing.
 #[test]
 fn what_is_typed_with_the_history_key_is_not_lost() {
