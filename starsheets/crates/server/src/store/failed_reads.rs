@@ -141,6 +141,11 @@ pub(super) fn forgive(path: &Path) {
     }
 }
 
+/// Whether this thread holds a store lock now.
+pub(crate) fn lock_held() -> bool {
+    HELD.get() > 0
+}
+
 pub(crate) fn lock_taken() {
     HELD.set(HELD.get() + 1);
 }
