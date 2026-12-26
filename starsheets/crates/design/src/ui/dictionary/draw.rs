@@ -171,9 +171,7 @@ impl DictionaryWindow {
             let words = format!("{} selected", thousands(self.picked.len() as u64));
             let actions = [SelectionAction::plain("Remove", !self.picked.is_empty()), SelectionAction::plain("Cancel", true)];
             let (_, drawn) = crate::ui::selection_bar(&mut sui, parts.look, &words, &actions);
-            for (r, (name, act)) in
-                drawn.iter().zip([("dict:chosen-remove", Act::RemoveChosen), ("dict:chosen-cancel", Act::EndChoice)])
-            {
+            for (r, (name, act)) in drawn.iter().zip([("dict:chosen-remove", Act::RemoveChosen), ("dict:chosen-cancel", Act::EndChoice)]) {
                 (parts.target)(&ctx, name, r.rect);
                 if r.clicked() {
                     acts.push(act);
