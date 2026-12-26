@@ -51,6 +51,9 @@ impl Thing {
     }
 }
 
+/// Said of [`Why::SomebodyElse`].
+pub const SOMEBODY_ELSE: &str = "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them.";
+
 /// Why it isn't open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -61,6 +64,9 @@ pub enum Why {
     Away,
     /// The server answered that it can't give it now, and what it said.
     Trouble(String),
+    /// Another person is signed in on this browser now: the answer was theirs, and says nothing to
+    /// the person whose page this is.
+    SomebodyElse,
     /// It came, and could not be read.
     Damaged,
     /// Something else, in the app's own words.
@@ -78,7 +84,7 @@ impl Why {
 
     /// Asking again can help.
     pub fn may_pass(&self) -> bool {
-        matches!(self, Why::Away | Why::Trouble(_))
+        matches!(self, Why::Away | Why::Trouble(_) | Why::SomebodyElse)
     }
 
     pub fn line(&self, thing: Thing) -> String {
@@ -87,6 +93,7 @@ impl Why {
             Why::NotHere => "It may have been deleted, or it isn't shared with you. Look in the Bin, or ask whoever gave you the link.".into(),
             Why::Away => format!("The server can't be reached just now. That says nothing about the {word}: it may well be there."),
             Why::Trouble(said) => format!("The server couldn't give this {word} just now ({said}). It may well be there."),
+            Why::SomebodyElse => SOMEBODY_ELSE.into(),
             Why::Damaged => format!("The file is damaged, or isn't really a {word}. Its version history may have an older one."),
             Why::Said(why) => why.clone(),
         }
@@ -132,6 +139,10 @@ impl NotOpen<'_> {
             acts.push((Act::Again, "Try again"));
         }
         acts.push((Act::Home, self.thing.home()));
+        // Storage that is away for a moment can look the same: asking again may still help.
+        if *self.why == Why::NotHere && !self.keeps_trying {
+            acts.push((Act::Again, "Try again"));
+        }
         if !self.why.may_pass()
             && let Some(new) = self.thing.new_words()
         {

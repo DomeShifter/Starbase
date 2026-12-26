@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Card 647, real input: an address that names something that can't be opened says so, and gives nothing to type into.
-  APP:gone   (sheets, docs, slides) the file was deleted. WANTED: the page "This ... isn't open", no "Try again";
+  APP:gone   (sheets, docs, slides) the file was deleted. WANTED: the page "This ... isn't open"; "Try again" says the same;
              typing and Ctrl+S send nothing and make no file; "Open Drive" leads to Drive.
   APP:new    the same, and "New ..." asks for a new file.
   APP:hidden bob opens a file of ada's he may not see, and one that never was. WANTED: the same page to the pixel.
   APP:away   the server can't be reached for the first reads. WANTED: "Try again" (Docs: by itself); then the file opens.
+  APP:passing the first read is answered "not there" (storage away for a moment). WANTED: "Try again" opens it.
+  APP:other  (sheets, slides) the read is answered to bob, who signed in meanwhile. WANTED: not called gone; once ada is
+             back, "Try again" opens it.
   APP:damaged the file is cut in half. WANTED: the page; the file on the server is untouched.
   APP:vanish the file is deleted while it is open. WANTED: what is on the page stays (as before card 647).
   APP:whole  control: a file that is there opens without the page, and what is typed is saved.
   docs:kept  words this browser kept (saves failed), then the file is deleted. WANTED: they can be downloaded, and stay.
   sheets:typed  typed while the file is still on its way, which then turns out gone. WANTED: nothing sent.
+  sheets:draft  a kept draft belongs to the person who typed it: two people, one tab.
   kanban:gone, notes:gone   WANTED: said, no other app or notebook in its place; the button leads on.
   kanban:away, notes:away   the list can't be read. WANTED: not called gone; it opens once the server answers.
+  kanban:later  Back or Forward to a board made after the page read its list. WANTED: it opens; one that is gone: said.
   notes:back  Back to a notebook deleted meanwhile. WANTED: said.
   pictures   every page, light and dark (only when asked for).
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [app:case,...]."""
@@ -22,8 +27,8 @@ from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 EDITORS = {"sheets": ("/", "sheet", "xlsx"), "docs": ("/docs/", "doc", "docx"), "slides": ("/slides/", "slides", "pptx")}
-CASES = [f"{a}:{c}" for a in EDITORS for c in ("whole", "gone", "new", "hidden", "away", "damaged", "vanish")]
-CASES += ["docs:kept", "sheets:typed", "kanban:gone", "kanban:away", "notes:gone", "notes:away", "notes:back"]
+CASES = [f"{a}:{c}" for a in EDITORS for c in ("whole", "gone", "new", "hidden", "away", "passing", "damaged", "vanish")]
+CASES += ["docs:kept", "sheets:typed", "sheets:draft", "sheets:other", "slides:other", "kanban:gone", "kanban:away", "kanban:later", "notes:gone", "notes:away", "notes:back"]
 PAGE, AGAIN, HOME, NEW, KEPT = "page:not-open", "page:not-open:again", "page:not-open:home", "page:not-open:new", "page:not-open:kept:0"
 J = {"content-type": "application/json"}
 # The most that any colour of any point differs (0-255): the browser's own drawing gives 1 now and then.
@@ -138,7 +143,9 @@ def gone(r):
     r.go(fid)
     r.res["it is said"] = r.has(PAGE)
     r.s.shot(f"{r.app}-gone")
-    r.res["no Try again"] = r.lacks(AGAIN)
+    r.press(AGAIN)
+    r.s.pg.wait_for_timeout(3000)
+    r.res["Try again: the same is said"] = r.has(PAGE, 10) and r.has(AGAIN, 3)
     if r.app == "sheets":
         r.res["not called unsaved"] = "save-icon" not in r.targets()
     r.nothing_goes()
@@ -207,6 +214,119 @@ def away(r):
     r.res["then it opens"] = bool(s.wait_for(lambda: PAGE not in r.targets(), 40))
     s.pg.wait_for_timeout(3000)
     r.res["and typing is sent"] = r.opened(fid)
+
+
+def passing(r):
+    s, fid = r.s, r.make()
+    miss = r.rq.get(f"{s.base}/api/files/{secrets.token_hex(8)}")
+    s.need(miss.status == 404, "the server's own words for a file that isn't there", miss.status)
+    cut = [True]
+    s.pg.route(re.compile(rf"/api/files/{fid}(\?.*)?$"), lambda route: route.fulfill(status=404, headers=miss.headers, body=miss.text()) if cut[0] and route.request.method == "GET" else route.continue_())
+    r.go(fid)
+    r.res["it is said"] = r.has(PAGE)
+    cut[0] = False
+    r.press(AGAIN)
+    r.res["then it opens"] = bool(s.wait_for(lambda: PAGE not in r.targets(), 40))
+    s.pg.wait_for_timeout(3000)
+    r.res["and typing is sent"] = r.opened(fid)
+
+
+def other(r):
+    s, fid = r.s, r.make()
+    cut, held = [True], []
+    at = f"{s.base}/api/files/{fid}"
+    s.pg.route(re.compile(rf"/api/files/{fid}(\?.*)?$"), lambda route: held.append(route) if cut[0] and route.request.method == "GET" else route.continue_())
+    r.go(fid)
+    s.need(s.wait_for(lambda: held, 20), "the read is held")
+    s.pg.wait_for_timeout(2000)  # the page has heard whose it is
+    s.ctx.clear_cookies()
+    s.sign_in("bob")
+    his = r.rq.get(at)
+    s.need(his.status in (403, 404) and his.headers.get("x-starbase-person") == "bob", "bob is refused", (his.status, his.headers))
+    for h in held:
+        h.fulfill(status=his.status, headers=his.headers, body=his.text())
+    r.res["it is said"] = r.has(PAGE)
+    r.res["not as not there"] = r.lacks(NEW) and AGAIN in r.targets()
+    s.shot(f"{r.app}-other")
+    s.ctx.clear_cookies()
+    s.sign_in("ada")
+    cut[0] = False
+    r.press(AGAIN)
+    r.res["back, it opens"] = bool(s.wait_for(lambda: PAGE not in r.targets(), 40))
+    s.pg.wait_for_timeout(3000)
+    r.res["and typing is sent"] = r.opened(fid)
+
+
+# The live connection, so that the server's "load again" (a newer Starbase) can be given to the page.
+SOCKET = "(() => { const W = window.WebSocket; window.WebSocket = class extends W { constructor(...a) { super(...a); window.__c647 = this; } }; })()"
+IN_TAB = "w => Object.values(sessionStorage).some(v => v.includes(w))"
+
+
+def draft(r):
+    s, fid = r.s, r.make()
+    s.pg.add_init_script(SOCKET)
+
+    def typing(words):
+        """Into a cell, without Enter; then the page is told to load again."""
+        s.click_xy(640, 420, settle=0.3)
+        s.pg.keyboard.type(words, delay=25)
+        s.pg.wait_for_timeout(500)
+
+    def loads_again(who):
+        s.ctx.clear_cookies()
+        s.sign_in(who)
+        s.pg.evaluate("() => { for (const k of Object.keys(sessionStorage)) if (k.startsWith('starsheets_reload_')) sessionStorage.removeItem(k); window.__c647old = 1; }")
+        s.pg.evaluate("""() => window.__c647.dispatchEvent(new MessageEvent('message', { data: '{"t":"reload"}' }))""")
+        s.need(s.wait_for(lambda: s.pg.evaluate("() => !window.__c647old && !!window.starsheets"), 60), "the page loaded again")
+        s.pg.wait_for_timeout(6000)
+
+    def enters(words):
+        s.pg.mouse.move(640, 600)
+        s.pg.keyboard.press("Enter")
+        return bool(s.wait_for(lambda: words in r.server(fid), 40, 1))
+
+    r.go(fid)
+    s.pg.wait_for_timeout(5000)
+    typing("ADASONE")
+    loads_again("ada")
+    r.res["ada: her cell is open again"] = enters("ADASONE")
+    typing("ADASTWO")
+    loads_again("bob")
+    s.need(s.pg.evaluate(IN_TAB, "ADASTWO"), "ada's words are kept in this tab")
+    r.res["bob, not shared: the page"] = r.has(PAGE)
+    r.res["bob, not shared: nothing kept is shown"] = r.lacks(KEPT)
+    s.shot("sheets-draft-bob")
+    s.ctx.clear_cookies()
+    s.sign_in("ada")
+    r.js(r.rq.post(f"{s.base}/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": "edit"}}), headers=J), "shared")
+    s.ctx.clear_cookies()
+    s.sign_in("bob")
+    r.go(fid)
+    s.pg.wait_for_timeout(6000)
+    s.need(r.lacks(PAGE), "bob has it open")
+    s.pg.keyboard.press("Enter")
+    s.pg.wait_for_timeout(1000)
+    r.type("BOBSOWN")
+    r.res["bob, shared: his own typing arrives"] = bool(s.wait_for(lambda: "BOBSOWN" in r.server(fid), 40, 1))
+    r.res["bob, shared: no cell of ada's opened"] = "ADASTWO" not in r.server(fid)
+    r.res["and hers are still kept"] = s.pg.evaluate(IN_TAB, "ADASTWO")
+    s.ctx.clear_cookies()
+    s.sign_in("ada")
+    r.go(fid)
+    s.pg.wait_for_timeout(6000)
+    r.res["ada again: they are there"] = enters("ADASTWO")
+    r.res["given back once"] = not s.pg.evaluate(IN_TAB, "ADASTWO")
+    typing("ADASTHREE")
+    gone = [True]
+    miss = r.rq.get(f"{s.base}/api/files/{secrets.token_hex(8)}")
+    s.pg.route(re.compile(rf"/api/files/{fid}(\?.*)?$"), lambda route: route.fulfill(status=404, headers=miss.headers, body=miss.text()) if gone[0] and route.request.method == "GET" else route.continue_())
+    loads_again("ada")
+    r.res["ada, not there: her words are on the page"] = r.has(PAGE) and r.has(KEPT, 10)
+    s.shot("sheets-draft-ada")
+    gone[0] = False
+    r.press(AGAIN)
+    s.pg.wait_for_timeout(6000)
+    r.res["and in the cell when it opens"] = enters("ADASTHREE")
 
 
 def damaged(r):
@@ -300,6 +420,25 @@ def kanban(r):
         r.res["the button leads to the boards"] = bool(s.wait_for(lambda: PAGE not in r.targets() and "board=" not in s.pg.url, 10))
         r.res["still in Kanban"] = s.snapshot("home.view") == {"kind": "board"}
         s.shot("kanban-boards")
+        return
+    if r.case == "later":
+        make = lambda n: r.js(r.rq.post(f"{s.base}/api/new?kind=board&name={r.stem}-{n}&folder=&token={r.stem}-{n}"), "board made")["id"]  # noqa: E731
+        goto = lambda i: s.pg.evaluate("id => { const u = new URL(location.href); u.searchParams.set('board', id); history.pushState(null, '', u); dispatchEvent(new PopStateEvent('popstate')); }", i)  # noqa: E731
+        s.open(path=f"/?test&board={fid}")
+        s.need(s.wait_for(lambda: k("open") and k("id") == fid, 30), "the first board is open")
+        s.pg.wait_for_timeout(3000)
+        late = make("late")
+        goto(late)
+        r.res["one made since the list came opens"] = bool(s.wait_for(lambda: k("open") and k("id") == late, 20))
+        r.delete(fid)
+        goto(secrets.token_hex(8))
+        r.res["one that isn't there: said"] = r.has(PAGE) and k("notHere") == "NotHere"
+        s.pg.route(re.compile(r"/api/files(\?.*)?$"), lambda route: route.fulfill(status=500, body='{"error":"disk full"}', headers=J))
+        goto(secrets.token_hex(8))
+        r.res["the list can't be read: not called gone"] = bool(s.wait_for(lambda: "Trouble" in (k("notHere") or ""), 20))
+        s.pg.unroute_all()
+        r.press(AGAIN)
+        r.res["asked again"] = bool(s.wait_for(lambda: k("notHere") == "NotHere", 20))
         return
     s.pg.route(re.compile(r"/api/files(\?.*)?$"), lambda route: route.fulfill(status=500, body='{"error":"disk full"}', headers=J))
     s.open(path=f"/?test&board={fid}")

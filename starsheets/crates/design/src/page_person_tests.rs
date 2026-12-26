@@ -1,4 +1,8 @@
-use super::{for_other, learn, marks, refused};
+use super::{Person, for_other, learn, marks, refused};
+
+fn who(username: &str, account: Option<&str>) -> Person {
+    Person { username: username.into(), account: account.map(str::to_string) }
+}
 
 #[test]
 fn page_person_marks_only_writes_to_this_site() {
@@ -34,17 +38,32 @@ fn page_person_words_name_both_people() {
 /// Ben's role (viewer, "no access") is not Ann's: her page leaves such an answer alone.
 #[test]
 fn page_person_an_answer_to_somebody_else_is_not_this_pages() {
-    assert!(for_other(Some("ben"), Some("ann")));
-    assert!(!for_other(Some("ann"), Some("ann")));
+    let (ann, ben) = (who("ann", None), who("ben", None));
+    assert!(for_other(Some(&ben), Some(&ann)));
+    assert!(!for_other(Some(&ann), Some(&ann)));
     // An older server says nothing, and a page with sign-in off knows nobody: as before.
-    assert!(!for_other(None, Some("ann")) && !for_other(Some("ben"), None) && !for_other(None, None));
+    assert!(!for_other(None, Some(&ann)) && !for_other(Some(&ben), None) && !for_other(None, None));
+}
+
+/// Accounts are told apart by their id; a side that does not know it goes by the username.
+#[test]
+fn page_person_goes_by_the_account() {
+    let (one, two, old) = (who("ann", Some("a1")), who("ann", Some("b2")), who("ann", None));
+    assert!(for_other(Some(&two), Some(&one)));
+    assert!(!for_other(Some(&one), Some(&one)));
+    assert!(!for_other(Some(&old), Some(&one)) && !for_other(Some(&one), Some(&old)));
 }
 
 #[test]
 fn page_person_stays_the_one_the_page_was_loaded_for() {
     let mut page = None;
     for said in ["ann", "ben", "ann", "cy"] {
-        learn(&mut page, said.into());
-        assert_eq!(page.as_deref(), Some("ann"), "after a reply to {said}");
+        learn(&mut page, who(said, Some(said)));
+        assert_eq!(page, Some(who("ann", Some("ann"))), "after a reply to {said}");
     }
+    // The id comes with the first reply or not at all.
+    let mut page = None;
+    learn(&mut page, who("ann", None));
+    learn(&mut page, who("ann", Some("b2")));
+    assert_eq!(page, Some(who("ann", None)));
 }

@@ -49,7 +49,7 @@ fn window(absent: Option<Absent>) -> Window {
 
 fn failed(why: Why) -> Absent {
     let mut a = Absent::opening();
-    a.failed(why, None);
+    a.failed(why);
     a
 }
 
@@ -148,7 +148,10 @@ fn the_file_that_comes_after_all_can_be_edited() {
 #[test]
 fn what_was_being_typed_at_the_last_reload_can_be_read() {
     let mut a = Absent::opening();
-    a.failed(Why::NotHere, Some("half a sentence".into()));
+    a.failed(Why::NotHere);
+    assert!(a.looks_for_kept());
+    a.found(Some("half a sentence".into()));
+    assert!(!a.looks_for_kept(), "once");
     let h = window(Some(a));
     assert!(h.query_by_label("half a sentence").is_some());
 }
@@ -160,4 +163,29 @@ fn a_refused_menu_entry_does_not_speak_of_viewing() {
     h.state_mut().app.message = Some(("GridCraft".into(), gridcraft_engine::VIEW_ONLY.into()));
     h.run_steps(1);
     assert_eq!(h.state().app.message.as_ref().unwrap().1, NOT_OPEN);
+}
+
+#[test]
+fn kept_words_are_not_looked_for_while_somebody_else_is_signed_in() {
+    let mut a = failed(Why::Away);
+    a.found(Some("half a sentence".into()));
+    a.failed(Why::SomebodyElse);
+    assert!(!a.looks_for_kept());
+    let h = window(Some(a));
+    assert!(h.query_by_label("half a sentence").is_none());
+    assert!(h.query_by_label("Try again").is_some());
+    let mut a = failed(Why::SomebodyElse);
+    a.again();
+    assert!(!a.looks_for_kept(), "nor while it is being read");
+}
+
+/// The sign-in had ended: the file opens once the same person is signed in again.
+#[test]
+fn a_file_waits_for_the_sign_in_and_is_then_read_once() {
+    let mut a = Absent::opening();
+    assert!(!a.signed_in(0) && !a.signed_in(1), "it never waited");
+    a.signed_out(1);
+    assert!(!a.signed_in(1), "not back yet");
+    assert!(a.signed_in(2));
+    assert!(!a.signed_in(2) && !a.signed_in(3), "once");
 }

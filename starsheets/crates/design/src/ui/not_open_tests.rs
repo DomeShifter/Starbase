@@ -56,7 +56,9 @@ fn gone_and_not_shared_read_the_same_and_claim_neither() {
 
 #[test]
 fn only_a_sure_answer_says_it_may_be_deleted() {
-    for why in [Why::Away, Why::refused(500, "x"), Why::refused(503, "x"), Why::refused(429, "x"), Why::refused(401, "x"), Why::Damaged] {
+    for why in
+        [Why::Away, Why::refused(500, "x"), Why::refused(503, "x"), Why::refused(429, "x"), Why::refused(401, "x"), Why::SomebodyElse, Why::Damaged]
+    {
         for thing in THINGS {
             assert!(!why.line(thing).contains("deleted"), "{why:?}");
         }
@@ -71,13 +73,14 @@ fn the_buttons_fit_the_reason() {
         h.state().targets.iter().skip(1).map(|t| t.0.trim_start_matches("page:not-open:").to_string()).collect::<Vec<_>>()
     };
     for thing in [Thing::Spreadsheet, Thing::Document, Thing::Presentation] {
-        assert_eq!(names(thing, Why::NotHere, false), ["home", "new"], "{thing:?}");
+        assert_eq!(names(thing, Why::NotHere, false), ["home", "again", "new"], "{thing:?}");
         assert_eq!(names(thing, Why::Damaged, false), ["home", "new"], "{thing:?}");
         assert_eq!(names(thing, Why::Away, false), ["again", "home"], "{thing:?}");
         assert_eq!(names(thing, Why::Away, true), ["home"], "it asks again by itself");
+        assert_eq!(names(thing, Why::SomebodyElse, false), ["again", "home"], "{thing:?}");
     }
     for thing in [Thing::Board, Thing::Notebook] {
-        assert_eq!(names(thing, Why::NotHere, false), ["home"], "{thing:?}");
+        assert_eq!(names(thing, Why::NotHere, false), ["home", "again"], "{thing:?}");
     }
 }
 
@@ -92,7 +95,7 @@ fn every_button_answers_and_stays_in_the_window_light_and_dark() {
         }
         assert!(h.query_by_label("This document isn't open").is_some());
         assert!(h.query_by_label("half a sentence").is_some(), "kept words can be read");
-        for (name, act) in [("home", Act::Home), ("new", Act::New), ("kept:0", Act::Download(0))] {
+        for (name, act) in [("home", Act::Home), ("again", Act::Again), ("new", Act::New), ("kept:0", Act::Download(0))] {
             click(&mut h, &format!("page:not-open:{name}"));
             assert_eq!(std::mem::take(&mut h.state_mut().pressed), [act]);
         }

@@ -32,7 +32,7 @@ pub(crate) use starbase_design::browser_file::{api, fetch, sign_out};
 use starbase_design::browser_file::{enc, go_home, header, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return};
 use starbase_design::save::Reply;
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
-use starbase_design::ui::not_open::Why;
+use starbase_design::ui::not_open::{SOMEBODY_ELSE, Why};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -414,11 +414,14 @@ impl Link {
             }
             Ok((401, ..)) => self.signed_out(cycle),
             // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
-            Ok((403 | 404, headers, _)) if !base.is_empty() && starbase_design::page_person::answered_other(&headers) => {
-                self.not_read(
-                    cycle,
-                    "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them",
-                );
+            Ok((403 | 404, headers, _)) if starbase_design::page_person::answered_other(&headers) => {
+                let why = SOMEBODY_ELSE.trim_end_matches('.');
+                if base.is_empty() {
+                    self.state.borrow_mut().absent = Some(Why::SomebodyElse);
+                    self.fail(why);
+                } else {
+                    self.not_read(cycle, why);
+                }
             }
             Ok((code, _, body)) => {
                 let why = format!("Couldn't open the presentation ({})", reason(code, &body));

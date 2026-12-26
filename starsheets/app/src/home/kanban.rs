@@ -81,6 +81,8 @@ pub(super) struct Kanban {
     /// The address names this board and it can't be opened: why, in place of a board (card 647), and
     /// the button pressed there.
     not_here: Option<Why>,
+    /// The server is asked for it: a sign turns where the board will be.
+    finding: bool,
     not_here_act: Option<Act>,
     version: String,
     writable: bool,
@@ -859,7 +861,7 @@ impl Kanban {
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
-            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "notHere": self.not_here.as_ref().map(|w| format!("{w:?}")),
+            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|w| format!("{w:?}")),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "notePage": { "links": self.note_page.0, "opened": self.note_page.1 }, "richNote": rich_note_json(), "askUnsaved": self.ask_unsaved, "cardSave": self.save_note().map(|n| n.words()), "gone": self.gone, "message": self.message.as_ref().map(|m| m.text.clone()),
             "cardEdit": self.editor.as_ref().map(|(_, index, _, c)| serde_json::json!({
@@ -1752,6 +1754,10 @@ impl Kanban {
                     self.not_here_act = pressed;
                     return;
                 }
+                if self.finding {
+                    let _ = house::status_line(ui, house::Status::Loading, "Opening the board…");
+                    return;
+                }
                 if let Some(error) = &self.error {
                     ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
                 }
@@ -1904,19 +1910,30 @@ impl Home {
         listen_for_history(ctx);
     }
 
-    /// Opens the board from the address bar as soon as the list says whether it exists and is writable.
-    pub(super) fn open_pending_board(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.pending_board.take()
-            && !self.open_kanban(ctx, &id)
-        {
-            self.board_not_here(&id);
+    /// The file list was read, or could not be (`failed`): the board of the address opens, or why not is
+    /// said in its place (card 647), and the address keeps it.
+    pub(super) fn open_pending_board(&mut self, ctx: &egui::Context, failed: Option<&str>) {
+        let Some(id) = self.pending_board.take() else { return };
+        // Nothing was ever listed: Drive's own page says so, and its "Try again" leads here ("": signed
+        // out, and the sign-in box is over it all).
+        if self.kanban.is_none() && failed.is_some_and(|why| why.is_empty() || self.load_failed.is_some()) {
+            self.pending_board = Some(id);
+            return;
+        }
+        if self.open_kanban(ctx, &id) {
+            return;
+        }
+        match kanban_open::not_listed(self.list_flight.out, failed) {
+            Some(why) => self.kanban = Some(Kanban { id, not_here: Some(why), ..Kanban::default() }),
+            None => self.pending_board = Some(id),
         }
     }
 
-    /// The board the address names can't be opened: said in its place (card 647), and the address keeps it.
-    fn board_not_here(&mut self, id: &str) {
-        let why = kanban_open::not_listed(self.load_failed.as_deref());
-        self.kanban = Some(Kanban { id: id.to_string(), not_here: Some(why), ..Kanban::default() });
+    /// Asks the server for a board that is not in the list this page has.
+    fn find_board(&mut self, ctx: &egui::Context, id: String) {
+        self.kanban = Some(Kanban { id: id.clone(), finding: true, ..Kanban::default() });
+        self.pending_board = Some(id);
+        self.refresh(ctx);
     }
 
     /// Back or Forward: show the board the address now names, or the Kanban home when it names none.
@@ -1924,9 +1941,10 @@ impl Home {
         if !POPPED.with(|p| p.replace(false)) {
             return;
         }
-        // A board still waited for ("Try again") is not the one the address names now.
-        self.pending_board = None;
-        match (query_board(), self.kanban.as_ref()) {
+        let named = query_board();
+        // A board still looked for is not the one the address names now.
+        self.pending_board.take_if(|id| Some(&*id) != named.as_ref());
+        match (named, self.kanban.as_ref()) {
             (Some(id), Some(open)) if open.id == id => {}
             (Some(id), _) => {
                 if !self.open_kanban(ctx, &id) {
@@ -1934,11 +1952,11 @@ impl Home {
                     if self.kanban.as_ref().is_some_and(Kanban::has_local_edit) {
                         set_board_url(None, false);
                     } else {
-                        self.board_not_here(&id);
+                        self.find_board(ctx, id);
                     }
                 }
             }
-            (None, Some(open)) if open.board.is_some() || open.pending || open.not_here.is_some() => {
+            (None, Some(open)) if open.board.is_some() || open.pending || open.not_here.is_some() || open.finding => {
                 self.show_kanban_home();
                 self.refresh(ctx);
             }
@@ -1961,8 +1979,9 @@ impl Home {
                 return;
             }
             Some(Act::Again) => {
-                self.pending_board = Some(board.id.clone());
-                self.refresh(ui.ctx());
+                let id = board.id.clone();
+                self.find_board(ui.ctx(), id);
+                return;
             }
             _ => {}
         }

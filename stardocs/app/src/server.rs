@@ -61,7 +61,7 @@ use starbase_design::browser_file::{
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
-use starbase_design::ui::not_open::{KeptHere, Why};
+use starbase_design::ui::not_open::{KeptHere, SOMEBODY_ELSE, Why};
 use starbase_design::ui::version_client as vc;
 use starbase_design::unsent::{Browser, GONE, Kept, Whose, person};
 
@@ -135,9 +135,6 @@ struct Arrived {
     bytes: Vec<u8>,
     what: What,
 }
-
-/// Another person signed in on this browser: the page is not theirs.
-const SOMEBODY_ELSE: &str = "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them";
 
 enum What {
     /// The file as it is now.
@@ -294,7 +291,7 @@ impl Link {
         let folder = query_param("folder").unwrap_or_default();
         // Until the file is on the page there is nothing to edit or save.
         let page = if id.is_some() { Page::Returning { restored: false } } else { Page::Live };
-        let state = Rc::new(RefCell::new(State { id, folder, page, ..Default::default() }));
+        let state = Rc::new(RefCell::new(State { absent: Absent::new(id.is_some()), id, folder, page, ..Default::default() }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx };
         link.ask_who();
@@ -600,9 +597,8 @@ impl Link {
                 Ok((401, ..)) => link.signed_out(cycle),
                 // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
                 Ok((403 | 404, headers, _)) if starbase_design::page_person::answered_other(&headers) => {
-                    let why = SOMEBODY_ELSE;
-                    link.absent(cycle, Why::Said(why.into()));
-                    link.not_read(cycle, why);
+                    link.absent(cycle, Why::SomebodyElse);
+                    link.not_read(cycle, SOMEBODY_ELSE.trim_end_matches('.'));
                 }
                 // Gone, or taken away: nothing to edit.
                 Ok((code @ (403 | 404), _, body)) => {
@@ -644,11 +640,27 @@ impl Link {
             s.left_here = Some(Kept::all(&Browser, &whose));
         }
         // Somebody else sits here now: they are not shown the first person's words.
-        let kept = if matches!(&why, Why::Said(w) if w == SOMEBODY_ELSE) { &[][..] } else { s.left_here.as_deref().unwrap_or_default() };
+        let kept = if why == Why::SomebodyElse { &[][..] } else { s.left_here.as_deref().unwrap_or_default() };
         let t = now();
         let words = |u: &Unsent| KeptHere::Copy(starbase_design::save::kept_words(&u.name, u.at, t / 1000.0, offset_min(t)));
         let kept = kept.iter().map(words).collect();
         Some((why, again, kept))
+    }
+
+    /// "Try again" on that page: the document is read as at the start.
+    pub fn read_again(&self) {
+        {
+            let mut s = self.state.borrow_mut();
+            if s.page != Page::NotOpened || s.saves.unsaved() {
+                return;
+            }
+            s.absent.came();
+            s.view_only = false;
+            s.view_applied = false;
+            s.saved = Saved::Nothing;
+        }
+        self.set_page(Page::Returning { restored: false });
+        self.ctx.request_repaint();
     }
 
     /// Copy `i` of [`Self::stands_there`]: its name and bytes. It stays in the browser.

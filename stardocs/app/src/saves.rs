@@ -40,6 +40,11 @@ pub struct Absent {
 }
 
 impl Absent {
+    /// `named`: the address names a document. One that was started here is on the page from the start.
+    pub fn new(named: bool) -> Absent {
+        Absent { why: None, opened: !named }
+    }
+
     /// It could not be read, or not opened.
     pub fn failed(&mut self, why: Why) {
         if !self.opened {

@@ -379,7 +379,8 @@ impl WebShell {
                     link.news(format!("Couldn't download it: {e}"));
                 }
             }
-            Some(Act::Again) | None => {}
+            Some(Act::Again) => link.read_again(),
+            None => {}
         }
         true
     }

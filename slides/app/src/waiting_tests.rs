@@ -234,7 +234,9 @@ fn once_the_file_is_there_everything_works() {
 fn the_page_leads_on() {
     let mut h = window(Some(NoFile::Failed(Why::NotHere)));
     assert!(h.query_by_label("This presentation isn't open").is_some());
-    assert!(h.query_by_label("Try again").is_none(), "asking again can't help");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert_eq!(h.state().link.read_again.get(), 1, "the storage may have been away for a moment");
     h.get_by_label("Open Drive").click();
     h.run_steps(3);
     assert_eq!(h.state().link.went_home.get(), 1);

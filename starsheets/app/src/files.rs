@@ -57,6 +57,8 @@ enum Reply {
     Failed(String),
     /// The file of the address could not be read.
     NotOpened(Why),
+    /// Nor this time: nobody is signed in any more.
+    SignedOut,
     /// `api/new` answered (the popup's File › New): the file's (id, name), or the words.
     NewMade(Result<(String, String), String>),
     Listed(Vec<crate::filebrowser::FileInfo>, Vec<String>),
@@ -196,6 +198,11 @@ impl Files {
         if self.absent.as_mut().is_some_and(|a| !a.holds(app)) {
             self.absent = None;
         }
+        if self.absent.as_mut().is_some_and(|a| a.signed_in(crate::account::came_back()))
+            && let Some(id) = query_file()
+        {
+            self.read_file(id, ctx);
+        }
         if let Some((r, shown)) = self.opening.take() {
             if shown {
                 self.handle(app, ctx, r);
@@ -302,7 +309,7 @@ impl Files {
     /// came on the page meanwhile, which must not be covered.
     fn not_opened(&mut self, why: Why) -> bool {
         let Some(absent) = self.absent.as_mut() else { return false };
-        absent.failed(why, query_file().and_then(|id| crate::live::kept_draft(&id)));
+        absent.failed(why);
         true
     }
 
@@ -316,6 +323,11 @@ impl Files {
     /// What stands in place of the cells while the address's file is not open. True when drawn.
     pub fn absent_ui(&mut self, app: &mut SheetApp, ui: &mut Ui) -> bool {
         let Some(absent) = self.absent.as_mut() else { return false };
+        if absent.looks_for_kept()
+            && let (Some(id), Some(owner)) = (query_file(), crate::live::draft_owner())
+        {
+            absent.found(crate::draft::words(&crate::live::TabStore, &owner, &id));
+        }
         match absent.ui(ui) {
             Some(Act::Home) => self.request(app, &ui.ctx().clone(), "home"),
             Some(Act::New) => self.request(app, &ui.ctx().clone(), "new"),
@@ -488,6 +500,14 @@ impl Files {
                 crate::account::ask_sign_in();
             }
             Reply::NewMade(r) => self.new_made(ctx, r),
+            Reply::SignedOut => {
+                self.busy = false;
+                self.status.clear();
+                if let Some(absent) = self.absent.as_mut() {
+                    absent.signed_out(crate::account::came_back());
+                }
+                crate::account::ask_sign_in();
+            }
             Reply::NotOpened(why) => {
                 self.busy = false;
                 self.status.clear();
@@ -1549,7 +1569,9 @@ fn get_file(id: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
                 let modified = headers.get("X-Modified").ok().flatten().and_then(|n| n.parse().ok()).unwrap_or(0);
                 Reply::Opened { id, name, version, bytes, folder, modified }
             }
-            Ok((401, ..)) => Reply::Failed("please sign in".into()),
+            Ok((401, ..)) => Reply::SignedOut,
+            // Not this page's person was refused: somebody else signed in meanwhile (card 424).
+            Ok((403 | 404, headers, _)) if starbase_design::page_person::answered_other(&headers) => Reply::NotOpened(Why::SomebodyElse),
             Ok((status, _, bytes)) => Reply::NotOpened(Why::refused(status, &starbase_design::browser_file::reason(status, &bytes))),
             Err(_) => Reply::NotOpened(Why::Away),
         };

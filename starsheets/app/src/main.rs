@@ -98,6 +98,8 @@ mod currency;
 mod customdate;
 mod customnumber;
 mod datepicker;
+#[cfg(any(target_arch = "wasm32", test))]
+mod draft;
 mod dvpanel;
 mod editmenu;
 mod emacs_keys;

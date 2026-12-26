@@ -246,6 +246,19 @@ fn a_page_stands_there_only_while_the_document_was_never_here() {
     }
 }
 
+/// Started without an address, saved, and then gone or out of reach: it stays in sight.
+#[test]
+fn no_page_stands_over_a_document_that_was_started_here() {
+    let mut a = Absent::new(false);
+    a.failed(Why::NotHere);
+    for page in [RETURNING, Page::NotOpened] {
+        assert_eq!(a.shown(page, false), None, "{page:?}");
+    }
+    let mut a = Absent::new(true);
+    a.failed(Why::NotHere);
+    assert!(a.shown(Page::NotOpened, false).is_some(), "control: the address names it");
+}
+
 #[test]
 fn a_document_that_needs_its_password_is_not_called_damaged() {
     assert_eq!(not_opened(crate::opening::DAMAGED), Why::Damaged);

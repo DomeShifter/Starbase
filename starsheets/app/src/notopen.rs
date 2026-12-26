@@ -25,19 +25,43 @@ pub struct Absent {
     stand_in: Option<u64>,
     /// When the page first said that it is opening (seconds).
     since: Option<f64>,
-    kept: Vec<KeptHere>,
+    /// What this tab kept of it; None: not looked for yet.
+    kept: Option<Vec<KeptHere>>,
+    /// The sign-in had ended when it was read: the sign-ins (`account::came_back`) counted by then.
+    waits: Option<u32>,
 }
 
 impl Absent {
     /// The file is being read.
     pub fn opening() -> Absent {
-        Absent { state: State::Opening, stand_in: None, since: None, kept: Vec::new() }
+        Absent { state: State::Opening, stand_in: None, since: None, kept: None, waits: None }
     }
 
-    /// It could not be. `kept`: what was being typed in it when the page was last reloaded.
-    pub fn failed(&mut self, why: Why, kept: Option<String>) {
+    /// It could not be.
+    pub fn failed(&mut self, why: Why) {
         self.state = State::Failed(why);
-        self.kept = kept.into_iter().map(KeptHere::Text).collect();
+        self.kept = None;
+    }
+
+    /// Whether to look for what was being typed in it when the page was last loaded again
+    /// ([`Self::found`]). Not while somebody else is signed in here.
+    pub fn looks_for_kept(&self) -> bool {
+        self.kept.is_none() && matches!(&self.state, State::Failed(why) if *why != Why::SomebodyElse)
+    }
+
+    /// The words this tab kept of it, if any.
+    pub fn found(&mut self, words: Option<String>) {
+        self.kept = Some(words.into_iter().map(KeptHere::Text).collect());
+    }
+
+    /// Nobody was signed in when it was read. `times`: how often the page's person has come back.
+    pub fn signed_out(&mut self, times: u32) {
+        self.waits = Some(times);
+    }
+
+    /// Whether that person is signed in again since: the file is to be read now. True once.
+    pub fn signed_in(&mut self, times: u32) -> bool {
+        self.waits.take_if(|was| *was != times).is_some()
     }
 
     /// Asked for again.
@@ -84,7 +108,7 @@ impl Absent {
                 None
             }
             State::Failed(why) => {
-                let page = NotOpen { thing: Thing::Spreadsheet, why, keeps_trying: false, kept: &self.kept };
+                let page = NotOpen { thing: Thing::Spreadsheet, why, keeps_trying: false, kept: self.kept.as_deref().unwrap_or_default() };
                 let (pressed, targets) = not_open_page(ui, look, &page);
                 for (name, rect) in targets {
                     crate::house::target(ui.ctx(), &name, rect);
