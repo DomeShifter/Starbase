@@ -424,6 +424,14 @@ fn two_things_in_one_frame() {
     one_frame(&mut h, vec![key(Key::Escape, false), Event::Text("Q".into())]);
     steps(&mut h, 8);
     assert_eq!(body_text(&mut h).matches('Q').count(), page.matches('Q').count() + 1);
+    let_go(&mut h, Key::Escape);
+    // The first Enter saves; a letter and an Enter after it are both for the page.
+    open(&mut h);
+    write(&mut h, "title", "Summer");
+    let up = Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    one_frame(&mut h, vec![key(Key::Enter, false), up, Event::Text("Z".into()), key(Key::Enter, false)]);
+    steps(&mut h, 8);
+    assert_eq!((is_open(&h), now(&h).title, body_text(&mut h).matches('Z').count()), (false, "Summer".into(), 1));
 }
 
 /// The Enter that chose the row in the menu is still down: it doesn't press Close.
