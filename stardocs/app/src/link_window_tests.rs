@@ -333,6 +333,7 @@ fn a_link_that_the_document_makes_itself_is_left_alone() {
 fn a_column_of_text_is_not_linked() {
     let mut h = garden();
     run(&mut h, "select.column", json!({"anchor": {"block": 1, "off": 2}, "focus": {"block": 3, "off": 6}}));
+    assert!(h.state().app.session.column_segments().is_some(), "{:?}", h.state().app.session.sel);
     open(&mut h);
     type_text(&mut h, "example.com");
     assert_eq!((&shown(&mut h)["ready"], &shown(&mut h)["note"]), (&json!(false), &json!(IN_COLUMNS)));
@@ -499,7 +500,7 @@ fn put_in(h: &mut H, at: (u64, u64), new: &str) {
 fn take_out(h: &mut H, a: (u64, u64), b: (u64, u64)) {
     let app = &mut h.state_mut().app;
     app.session.run("select.range", &json!({"anchor": {"block": a.0, "off": a.1}, "focus": {"block": b.0, "off": b.1}})).unwrap();
-    app.session.run("edit.delete", &json!({})).unwrap();
+    app.session.run("text.delete", &json!({})).unwrap();
     steps(h, 2);
 }
 
@@ -651,11 +652,7 @@ fn every_way_in_opens_ours() {
         |h| keys(h, Modifiers::COMMAND, Key::K),
         |h| {
             click(h, "Insert");
-            h.get(
-                By::new()
-                    .predicate(|n| n.label().is_some_and(|l| l == "Link" || l.starts_with("Link Ctrl") || l.starts_with("Link ⌘"))),
-            )
-            .click();
+            h.get(By::new().predicate(|n| n.label().is_some_and(|l| l == "Link" || l.starts_with("Link Ctrl") || l.starts_with("Link ⌘")))).click();
         },
         |h| {
             h.state_mut().app.canvas.context_menu_from_keys = true;
@@ -703,17 +700,17 @@ fn typing_around_the_window_loses_no_letter() {
     assert!(shown(&mut h).is_null());
     assert!(text(&mut h).contains("The now shed"), "{}", body_text(&mut h));
 
-    // Everything in one frame.
+    // Everything in one frame: Enter from before the window could be seen puts nothing in, and what follows it
+    // stays out of the document.
     let mut h = garden();
     h.input_mut().events.extend([
         key(Key::K, Modifiers::COMMAND),
         Event::Text("example.com".into()),
         key(Key::Enter, Modifiers::NONE),
-        Event::Text("z".into()),
+        Event::Text("/z".into()),
     ]);
     steps(&mut h, 10);
-    assert_eq!(links(&h).len(), 1, "{:?}", shown(&mut h));
-    assert_eq!(body_text(&mut h).matches('z').count(), 1, "{}", body_text(&mut h));
+    assert_eq!((&shown(&mut h)["address"], links(&h).len(), text(&mut h)), (&json!("example.com/z"), 0, plain()));
 
     // A viewer's typing after Ctrl+K isn't kept for later.
     let mut h = garden();

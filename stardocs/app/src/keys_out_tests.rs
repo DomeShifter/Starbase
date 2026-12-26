@@ -131,8 +131,12 @@ fn the_keys_beside_them_still_work() {
     assert_ne!(body_text(&mut h).trim(), "alpha", "Shift+F3 changes the capitals");
     for key in [Key::K, Key::H] {
         keys(&mut h, mods(1), key);
-        assert!(h.state().app.dialog.is_some(), "Ctrl+{} opens its window", key.name());
+        steps(&mut h, 2);
+        // Ctrl+K's is Docs' own window (card 645), the other is WordCraft's.
+        let open = if key == Key::K { h.state().shell.link_window.is_open() } else { h.state().app.dialog.is_some() };
+        assert!(open, "Ctrl+{} opens its window", key.name());
         h.state_mut().app.dialog = None;
+        keys(&mut h, Modifiers::NONE, Key::Escape);
         steps(&mut h, 2);
     }
     let reg = h.state().app.session.registry.clone();
@@ -188,7 +192,7 @@ fn a_held_alt_f2_makes_one_copy_and_a_window_in_front_none() {
     run(&mut h, "ui.dialog", json!({"name": "link"}));
     keys(&mut h, mods(2), Key::F2);
     assert!(got.borrow().is_empty(), "no copy behind an open window");
-    assert!(h.state().app.dialog.is_some(), "which stays open");
+    assert!(h.state().shell.link_window.is_open(), "which stays open");
 }
 
 #[test]

@@ -46,6 +46,8 @@ pub struct LinkWindow {
     /// Ctrl+K was pressed: what follows waits for the window it opens.
     waiting: u8,
     held: Vec<Event>,
+    /// A column of text was selected when the frame began. The command that asks for the window ends that.
+    in_columns: bool,
 }
 
 struct Open {
@@ -221,6 +223,7 @@ impl LinkWindow {
     /// Before anything reads this frame's keys: what is typed right after Ctrl+K is for the window that it
     /// opens in a moment, not for the selected words. `free`: no other window has the keyboard.
     pub fn begin(&mut self, app: &WordApp, ctx: &Context, free: bool) {
+        self.in_columns = app.session.column_segments().is_some();
         if self.waiting > 0 {
             self.held.extend(ctx.input_mut(|i| ui::split_typing(&mut i.events, 0)));
         } else if self.open.is_none() && free && allowed(app) {
@@ -242,7 +245,7 @@ impl LinkWindow {
         if matches!(app.dialog, Some(Dialog::Link { .. })) {
             app.dialog = None;
             if self.open.is_none() && allowed(app) {
-                self.open = Open::new(app);
+                self.open = Open::new(app, self.in_columns);
                 self.form.typed_before(std::mem::take(&mut self.held));
                 self.waiting = 0;
             }
@@ -347,7 +350,7 @@ enum Goal {
 }
 
 impl Open {
-    fn new(app: &mut WordApp) -> Option<Open> {
+    fn new(app: &mut WordApp, in_columns: bool) -> Option<Open> {
         let session = &mut app.session;
         let (a, b) = session.sel.ordered();
         let text = Text::read(&session.doc, a.story);
@@ -365,8 +368,10 @@ impl Open {
             links = vec![Some(link.clone())];
         }
         let (a, b) = (text.pos(range.start)?, text.pos(range.end)?);
-        let in_field = session.doc.field_ranges(a.story).iter().any(|f| f.start < b && a <= f.end);
-        let locked = if session.column_segments().is_some() {
+        // A contents list made here is paragraphs of its own after the field; one from Word stands inside it.
+        let contents = session.doc.para(a.story, &a.path)?.props.style.as_deref().is_some_and(|s| s.starts_with("TOC"));
+        let in_field = contents || session.doc.field_ranges(a.story).iter().any(|f| f.start < b && a <= f.end);
+        let locked = if in_columns || session.column_segments().is_some() {
             Some(IN_COLUMNS)
         } else if in_field && (caret || links.iter().any(Option::is_some)) {
             Some(FILLED_IN)
