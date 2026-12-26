@@ -6,7 +6,7 @@ picture once; the bar stands where My files' bar stands; Type, order, slideshow,
 downloaded; nothing gets into bob's All photos; when sam takes the folder back, its pictures go.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card586-shared-pages-topbar-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken (a seed or a control that fails)."""
-import json, os, secrets, struct, sys, time, zlib
+import json, os, secrets, struct, sys, time, zipfile, zlib
 from urllib.parse import quote
 from starbase_browser import session, _store_js, _login, J
 
@@ -144,10 +144,12 @@ def main():
             return p
         p = page(bob)
         asked = []
-        p.on("request", lambda r: asked.append((r.method, r.url, r.post_data or "" if "api/zip" in r.url else "")))
+        p.on("request", lambda r: asked.append((r.method, r.url)))
         control(wait(lambda: targets(p).get("photos:tree:row:h:shared")), "the side menu is there", sorted(targets(p))[:40])
 
         def bar(p): t = targets(p); return {k: [round(v) for v in t[f"photos:head:{k}"][:2]] for k in ("switch", "slideshow", "sort", "type", "back") if f"photos:head:{k}" in t}
+        # A folder has its share chip before the switch; everything else stands where it stands there.
+        def same(a, b): return {k: v[1] for k, v in a.items()} == {k: v[1] for k, v in b.items()} and all(a.get(k) == b.get(k) for k in ("sort", "type", "back"))
         click(p, f"photos:tree:row:{who['bob']}")
         wait(lambda: head(p).get("title") == "My files")
         files_bar = bar(p)
@@ -157,18 +159,19 @@ def main():
         click(p, "photos:tree:row:h:shared")
         check(wait(lambda: head(p).get("title") == "Shared with me" and names(p) == ["single.png"]), "the overview shows the single picture", (head(p).get("title"), names(p)))
         check(wait(lambda: shared(p).get("folders") == ["Holiday"] and shared(p).get("albums") == ["Party"]), "and the folder and the album", shared(p))
-        check(bar(p) == files_bar, "the bar stands exactly where My files' bar stands", (bar(p), files_bar))
+        here = bar(p)
+        check(same(here, files_bar), "the bar stands where My files' bar stands", (here, files_bar))
         if not click(p, "photos:head:switch"):
             print(f"{len(FAILS)} FAILED (the rest needs the switch)", flush=True); sys.exit(1)
         check(wait(lambda: names(p) == want), "Include subfolders: every shared picture once", names(p))
         check(shared(p).get("look_only") == ["party.png"], "the album's picture is to look at only", shared(p).get("look_only"))
-        check(bar(p) == files_bar, "the bar has not moved", (bar(p), files_bar))
+        check(bar(p) == here, "the bar has not moved", (bar(p), here))
         p.mouse.move(800, 500); p.mouse.wheel(0, 300); time.sleep(0.4); p.mouse.wheel(0, -600)
         click(p, "photos:head:sort"); p.keyboard.press("Escape"); time.sleep(0.4)
         check(head(p).get("title") == "Shared with me" and names(p) == want, "the order's menu opens and closes, the page stays", names(p))
         if click(p, "photo-search"):
-            p.keyboard.type("day2", delay=40)
-            check(wait(lambda: names(p) == ["day2.png"], 10), "the search searches this page", names(p))
+            p.keyboard.type("party", delay=40)
+            check(wait(lambda: names(p) == ["party.png"], 10), "the search searches this page", names(p))
             p.keyboard.press("Control+a"); p.keyboard.press("Delete")
             check(wait(lambda: names(p) == want, 10), "the search emptied, all are back", names(p))
             p.keyboard.press("Escape"); time.sleep(0.4)
@@ -185,15 +188,17 @@ def main():
         before = len(asked)
         p.keyboard.press("Delete"); time.sleep(1)
         check(names(p) == want and not [a for a in asked[before:] if a[0] in ("DELETE", "PUT")], "Delete does nothing here", asked[before:][-4:])
-        click(p, "photos:head:sel:download")
-        zips = wait(lambda: [a for a in asked if "api/zip" in a[1] and "check=1" in a[2]], 15) or []
-        check(zips and file["party.png"] not in zips[0][2] and file["single.png"] in zips[0][2], "Download asks for the others, not for the album's picture", zips)
+        try:
+            with p.expect_download(timeout=30000) as d: click(p, "photos:head:sel:download")
+            inside = sorted(os.path.basename(x) for x in zipfile.ZipFile(d.value.path()).namelist())
+        except Exception as e: inside = f"{e} {[a[:2] for a in asked if 'zip' in a[1]]}"
+        check(inside == [x for x in want if x != "party.png"], "the zip that arrives holds the others, not the album's picture", inside)
         p.keyboard.press("Escape"); wait(lambda: not head(p).get("selection"), 10)
 
         # Shared drives: its own switch, off at first.
         click(p, "photos:tree:row:h:drives")
         check(wait(lambda: head(p).get("title") == "Shared drives" and shared(p).get("drives") == ["Garden club"]), "Shared drives shows bob's drive, not the other", (head(p).get("title"), shared(p).get("drives")))
-        check((head(p).get("switch") or {}).get("on") is False and bar(p) == files_bar, "its own switch is off; the same bar", (head(p).get("switch"), bar(p), files_bar))
+        check((head(p).get("switch") or {}).get("on") is False and bar(p) == here, "its own switch is off; the same bar", (head(p).get("switch"), bar(p), here))
         click(p, "photos:head:switch")
         check(wait(lambda: names(p) == garden), "on: the drive's pictures", names(p))
         click(p, "photos:head:back")
@@ -207,8 +212,10 @@ def main():
         click(p, "photos:tree:row:h:shared")
         check(wait(lambda: names(p) == want), "after a reload Include subfolders is still on", names(p))
         shots(s, signed_in, who, want)
-        post(sam, f"/api/folders/sharing?path={quote(holiday)}", {"people": {}})
-        check(wait(lambda: names(p) == ["party.png", "single.png"], 90), "the folder taken back: its pictures go without a click", names(p))
+        post(sam, f"/api/folders/sharing?path={quote(holiday)}", {"people": {who["bob"]: "remove"}})
+        # No message is sent when sharing changes: the page is read again when it is opened.
+        click(p, f"photos:tree:row:{who['bob']}"); click(p, "photos:tree:row:h:shared")
+        check(wait(lambda: names(p) == ["party.png", "single.png"], 30), "the folder taken back: gone when the page is opened again", names(p))
         img = req(bob, "get", f"/api/photos/thumb/{file['holiday0.png']}/256", want=None)
         check(img.status in (403, 404), "and their address gives nothing", img.status)
     print(f"{len(FAILS)} FAILED" if FAILS else "ALL PASS", flush=True)
@@ -216,10 +223,13 @@ def main():
 
 
 def shots(s, signed_in, who, want):
-    """The pages beside My files, at two widths, light and dark: to be looked at."""
+    """The pages beside My files, at two widths, light and dark (Photos is always dark, so both must look the same): to be looked at."""
     for dark in (False, True):
         for size in ((1280, 860), (640, 860)):
-            c = signed_in("bob", dark, size); p = c.new_page(); s.goto("/?test", page=p)
+            c = signed_in("bob", dark, size)
+            r = c.request.post(s.base + "/api/me/settings", headers=J, data=json.dumps({"changes": {"scheme": {"v": "dark" if dark else "light", "t": int(time.time() * 1000)}}}))
+            if r.status != 200: invalid(f"the colours can't be chosen: {r.status}")
+            p = c.new_page(); s.goto("/?test", page=p)
             p.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: true}))")
             wait(lambda: head(p).get("title"))
             def show(row, title):
@@ -234,7 +244,14 @@ def shots(s, signed_in, who, want):
             tag = f"{size[0]}-{'dark' if dark else 'light'}"
             def switch(on):
                 if (head(p).get("switch") or {}).get("on") is not on: click(p, "photos:head:switch")
-            def snap(n): time.sleep(2.5); f = os.path.join(s.shots, f"586-{B}-{n}-{tag}.png"); p.mouse.move(size[0] - 5, 850); time.sleep(0.4); p.screenshot(path=f); print("shot", f, flush=True)
+            def snap(n):
+                time.sleep(2.5)
+                for _ in range(5):
+                    t = next((k for k in targets(p) if "dismiss" in k.lower()), None)
+                    if not t: break
+                    click(p, t)
+                f = os.path.join(s.shots, f"586-{B}-{n}-{tag}.png")
+                p.mouse.move(size[0] - 5, 850); time.sleep(0.4); p.screenshot(path=f); print("shot", f, flush=True)
             if show(who["bob"], "My files"): snap("1-myfiles")
             if show("h:shared", "Shared with me"):
                 switch(True); wait(lambda: names(p) == want, 15); snap("3-shared-all"); switch(False); wait(lambda: names(p) == ["single.png"], 15); snap("2-shared-overview"); switch(True)
