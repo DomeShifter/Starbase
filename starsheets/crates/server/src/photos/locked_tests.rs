@@ -61,7 +61,7 @@ async fn locked_pictures_are_hidden_until_the_owner_types_the_password() {
     for u in ["/api/photos/albums", "/api/photos/places", "/api/photos/events"] {
         assert!(!get(&app, u, Some("lkann"), &[]).await.json.to_string().contains(a.as_str()), "{u}");
     }
-    assert!(crate::photos::locked::is_locked(&app.store, a), "a public link looks here too");
+    assert!(crate::photos::locked::may_be_locked(&app.store, a, "lkann/Trip/a.jpg"), "a public link looks here too");
 
     // Closed: no list, no move out. Wrong password refused; right one opens.
     assert_eq!(get(&app, "/api/photos/locked", Some("lkann"), &[]).await.json["unlocked"], false);

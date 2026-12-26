@@ -106,13 +106,29 @@ fn join(app: &Shared, file: &str, name: &str) -> Tab {
     join_as(app, file, name, name, None, true)
 }
 
+impl Rooms {
+    /// Joins a file as `client`, without a socket; what the room hands over comes out here.
+    pub(crate) fn join_for_tests(
+        &self,
+        app: &Shared,
+        file: &str,
+        client: &str,
+        user: Option<crate::auth::User>,
+        line: Option<Arc<Line>>,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+        let (out, heard) = unbounded_channel();
+        self.send(app, file, RoomMsg::Join { client: client.into(), tab: client.into(), user, can_edit: true, out, have: None, line });
+        heard
+    }
+}
+
 /// Joins as connection `name` (the server's name for it), from a tab with id `tab`.
 pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
     // As the socket does ([`super::ws`]). Such a guest has no role: the room's next check would put
     // them out, sooner or later depending on how busy the machine is.
     assert!(!app.auth || user.is_some(), "with sign-in on, nobody joins without an account");
     let (out, rx) = unbounded_channel();
-    app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
+    app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None, line: None });
     let mut t =
         Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
     match next(&mut t) {
@@ -323,7 +339,7 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
     let version = app.store.version_of(&dir.join("t.csv")).unwrap();
     let welcome = |have: Option<String>, name: &str| {
         let (out, rx) = unbounded_channel();
-        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have });
+        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have, line: None });
         let mut t =
             Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
         next(&mut t)
@@ -704,7 +720,11 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     let mut viewer = join_as(&app, &file, "c2", "tab1", person("vi"), false);
     // A second Join under a name already in the room is refused; the editor stays.
     let (out, rx) = unbounded_channel();
-    app.rooms.send(&app, &file, RoomMsg::Join { client: "c1".into(), tab: "tab1".into(), user: person("vi"), can_edit: false, out, have: None });
+    app.rooms.send(
+        &app,
+        &file,
+        RoomMsg::Join { client: "c1".into(), tab: "tab1".into(), user: person("vi"), can_edit: false, out, have: None, line: None },
+    );
     let mut late =
         Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
     assert!(matches!(next(&mut late), ToClient::Message { text } if text.contains("already open")));
@@ -1346,4 +1366,129 @@ fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let copies = ix.values().filter(|p| p.ends_with("m.csv") && **p != "Old/m.csv").count();
     assert!(copies <= 1, "at most the one new id for the moved file: {ix:?}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Two files made by hand in one folder (so neither is "under an empty folder" when the other goes),
+/// with their ids, for the two races below.
+fn two_files() -> (Shared, String, String, std::path::PathBuf) {
+    let dir = crate::testapp::temp_folder("starsheets-live");
+    // A store lock of its own: another test holding the shared one would put these two in turn.
+    let lock = Box::leak(Box::new(crate::lockstat::TimedMutex::new()));
+    let store = Store { root: dir.clone(), keep: 3, spaces: false };
+    let app: Shared = Arc::new(App::for_test(store).base(dir.clone()).auth(false).lock(lock).build());
+    std::fs::create_dir_all(dir.join("Two")).unwrap();
+    for n in ["gone.csv", "stays.csv"] {
+        std::fs::write(dir.join("Two").join(n), "a\n").unwrap();
+    }
+    let ix = app.store.synced_index().unwrap();
+    let id_at = |p: &str| ix.iter().find(|(_, v)| *v == p).map(|(k, _)| k.clone()).unwrap();
+    let (gone, stays) = (id_at("Two/gone.csv"), id_at("Two/stays.csv"));
+    (app, gone, stays, dir)
+}
+
+type Look = fn(&Shared, &str);
+
+/// A room's save looks its file up.
+fn save_look(app: &Shared, id: &str) {
+    let _ = save_file(app, id, (&Workbook::default(), 0), &Default::default(), None, None, None);
+}
+
+/// IMPORTRANGE looks its source up.
+fn import_look(app: &Shared, id: &str) {
+    let _ = crate::imports::fetch(app, "0000000000000000", None, id, "A1:B2");
+}
+
+/// A room reads an import somebody allowed; its source is looked up before the read itself.
+fn allowed_import_look(app: &Shared, id: &str) {
+    let dest = "0000000000000000";
+    let mut allowed = serde_json::Map::new();
+    allowed.insert(dest.into(), json!({ id: { "by": "", "at": 1 } }));
+    std::fs::write(app.store.meta().join("imports.json"), serde_json::Value::Object(allowed).to_string()).unwrap();
+    assert!(matches!(crate::imports::fetch_allowed(app, dest, id, "A1:B2"), Err(crate::imports::Fail::NotFound)), "looked up, and gone");
+}
+
+/// `look`, as its own thread does it.
+fn on_a_thread(look: Look, app: &Shared, id: &str) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (app, id) = (app.clone(), id.to_string());
+    std::thread::spawn(move || {
+        look(&app, &id);
+        let _ = tx.send(());
+    });
+    rx
+}
+
+/// Card 647's 404 on a delete: a room's save looked its file up without the store lock. With the
+/// file just gone to the Bin that look walks the folders and saves the ids itself, through the same
+/// `index.json.tmp` as the delete: one of the two then found its temp gone, and the delete answered
+/// 404 "not found" with the file in the Bin.
+#[test]
+fn a_delete_beside_the_rooms_save_is_not_answered_not_found() {
+    let (app, gone, stays, dir) = two_files();
+    let tmp = app.store.meta().join("index.json.tmp");
+    let app2 = app.clone();
+    let id = gone.clone();
+    let begun = std::cell::Cell::new(false);
+    crate::store::index_unlocked_tests::ON_SYNC.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |p| {
+            // The delete has moved the file and is about to rename its new ids in.
+            if p == tmp && !begun.replace(true) {
+                // Without the lock the save is done long before this; with it, it waits for the delete.
+                let _ = on_a_thread(save_look, &app2, &id).recv_timeout(Duration::from_secs(3));
+            }
+        }))
+    });
+    let r = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        app.store.route_said("DELETE", &["files".to_string(), gone.clone()], &Default::default(), None, b"")
+    };
+    crate::store::index_unlocked_tests::ON_SYNC.with(|h| *h.borrow_mut() = None);
+    let said = r.as_ref().err().map(|b| (b.code, b.msg.clone()));
+    let state = format!("at its place: {}, in the Bin: {}", dir.join("Two/gone.csv").exists(), dir.join(".bin/gone.csv").exists());
+    assert_eq!(said, None, "the delete's answer ({state})");
+    assert!(dir.join(".bin/gone.csv").exists(), "{state}");
+    let ix = app.store.load_index();
+    assert!(!ix.contains_key(&gone) && ix.contains_key(&stays), "{ix:?}");
+}
+
+/// The same look without the lock writes ids it read before its walk: a file made meanwhile lost
+/// the id its maker had just been given, so opening it answered "no such file".
+#[test]
+fn a_file_made_beside_the_rooms_save_keeps_its_id() {
+    made_beside(save_look);
+}
+
+#[test]
+fn a_file_made_beside_an_import_keeps_its_id() {
+    made_beside(import_look);
+}
+
+#[test]
+fn a_file_made_beside_an_allowed_import_keeps_its_id() {
+    made_beside(allowed_import_look);
+}
+
+fn made_beside(look: Look) {
+    let (app, gone, _, dir) = two_files();
+    std::fs::remove_file(dir.join("Two/gone.csv")).unwrap();
+    let root = app.store.root.clone();
+    let slow = &crate::store::tests::SLOW_WALK;
+    slow.lock().unwrap().push((root.clone(), Duration::from_millis(1500)));
+    let saved = on_a_thread(look, &app, &gone);
+    assert!(wait_secs(20, || !slow.lock().unwrap().iter().any(|(r, _)| *r == root)), "the look is in its walk");
+    let made = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let q = [("folder".to_string(), "Two".to_string()), ("name".to_string(), "new.csv".to_string())].into();
+        match app.store.route_said("POST", &["files".to_string()], &q, None, b"n\n") {
+            Ok(crate::store::Reply::Json(v, 201)) => v["id"].as_str().unwrap().to_string(),
+            _ => panic!("the new file is made"),
+        }
+    };
+    saved.recv_timeout(Duration::from_secs(20)).unwrap();
+    let read = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        app.store.route_said("GET", &["files".to_string(), made.clone()], &Default::default(), None, b"").err().map(|b| (b.code, b.msg))
+    };
+    assert!(dir.join("Two/new.csv").exists());
+    assert_eq!(read, None, "opening the new file by the id its maker got; ids now: {:?}", app.store.load_index());
 }
