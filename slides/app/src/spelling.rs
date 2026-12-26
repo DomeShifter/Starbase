@@ -139,7 +139,7 @@ mod web {
     pub fn follow(ctx: &egui::Context) {
         // Another tab may have changed the words meanwhile.
         let focused = ctx.input(|i| i.focused);
-        if focused && !FOCUSED.replace(focused) && STARTED.get().is_some_and(|(on, _)| on) {
+        if !FOCUSED.replace(focused) && focused && STARTED.get().is_some_and(|(on, _)| on) {
             book(Book::ask_read);
             pump();
         }

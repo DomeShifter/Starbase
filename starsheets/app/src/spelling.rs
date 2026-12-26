@@ -115,7 +115,7 @@ pub fn tell(ctx: &egui::Context) {
     let focused = ctx.input(|i| i.focused);
     let (news, again) = with(|s| {
         s.ctx.get_or_insert_with(|| ctx.clone());
-        let back = focused && !std::mem::replace(&mut s.focused, focused);
+        let back = !std::mem::replace(&mut s.focused, focused) && focused;
         (s.book.take_news(), back && s.book.kept() != Kept::Unasked)
     });
     if let Some(news) = news {
