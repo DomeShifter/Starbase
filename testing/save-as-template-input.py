@@ -105,8 +105,11 @@ def main():
         s.pg.keyboard.type(name, delay=30)
         s.pg.keyboard.press("Enter")
         s.pg.wait_for_url("**/docs/**", timeout=60000)
-        s.pg.wait_for_function("window.stardocs", timeout=180000)
-        s.hookname = "stardocs"
+        time.sleep(6)
+        s.shot(f"{br}-4-docs-opened")
+        at = s.pg.url[len(s.base):]
+        s.need("file=" in at, "Drive opened a document", at)
+        s.open("docs", path=at + "&test")  # the same page with its test hook, to read the text
         until(s, "the new document is open with the text", lambda: TEXT in json.dumps(s.snapshot()), 40)
         s.shot(f"{br}-4-docs")
         new = named(s, name + ".docx", "ada")
@@ -118,11 +121,19 @@ def main():
         s.need(r.status == 201, "a very long name")
         r = s.ctx.request.post(f"{s.base}/api/new?" + urllib.parse.urlencode({"kind": "doc", "name": long, "folder": folder, "template": "file:" + r.json()["id"], "as": "template", "token": s.unique("long")}))
         s.need(r.status == 201, "a template of it")
-        s.pg.set_viewport_size({"width": 1200, "height": 800})
-        for dark in (False, True):
-            look = "dark" if dark else "light"
+        ask = lambda i, tok: s.ctx.request.post(f"{s.base}/api/new?" + urllib.parse.urlencode({"kind": "doc", "name": "Mine", "folder": "", "template": "file:" + i, "token": s.unique(tok)}))
+        s.sign_in("bob")
+        a, b = ask(t, "no"), ask("0000000000000000", "none")
+        s.need((a.status, a.body()) == (404, b.body()) and b.status == 404, "not shared: the answer of a made-up id", a.status)
+        s.sign_in("ada")
+        r = s.ctx.request.post(f"{s.base}/api/files/{t}/sharing", data=json.dumps({"people": {"bob": "view"}}), headers={"content-type": "application/json"})
+        s.need(r.status == 200, "ada shares it with bob: Can view", r.status)
+
+    for look in ("light", "dark"):
+        with Session(theme=look) as s:
+            s.sign_in("ada")
+            s.pg.set_viewport_size({"width": 1200, "height": 800})
             go(s, folder)
-            s.ensure_theme(dark)
             wait_target(s, f"item:{doc}.dotx")
             s.shot(f"{br}-5-grid-1200-{look}")
             context_menu(s, long + ".dotx", "New document from it")
@@ -133,14 +144,6 @@ def main():
             context_menu(s, doc + ".docx", "Save as template")
             wait_target(s, "new:title:Save as template")
             s.shot(f"{br}-7-save-1200-{look}")
-            s.pg.keyboard.press("Escape")
-        ask = lambda i, tok: s.ctx.request.post(f"{s.base}/api/new?" + urllib.parse.urlencode({"kind": "doc", "name": "Mine", "folder": "", "template": "file:" + i, "token": s.unique(tok)}))
-        s.sign_in("bob")
-        a, b = ask(t, "no"), ask("0000000000000000", "none")
-        s.need((a.status, a.body()) == (404, b.body()) and b.status == 404, "not shared: the answer of a made-up id", a.status)
-        s.sign_in("ada")
-        r = s.ctx.request.post(f"{s.base}/api/files/{t}/sharing", data=json.dumps({"people": {"bob": "view"}}), headers={"content-type": "application/json"})
-        s.need(r.status == 200, "ada shares it with bob: Can view", r.status)
 
     with Session(theme="light") as s:
         s.sign_in("bob")

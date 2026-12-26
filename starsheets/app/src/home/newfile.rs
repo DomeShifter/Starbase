@@ -124,7 +124,9 @@ impl Home {
     pub(super) fn open_from_template(&mut self, ctx: &egui::Context, id: &str) {
         let Some(f) = self.file(id) else { return };
         let name = super::items::shown_name(&f.name).to_string();
-        let card = Choice::new(&Purpose::file_key(id), &name, &ago(f.modified));
+        // The day only: with the time it doesn't fit on the card.
+        let day = ago(f.modified);
+        let card = Choice::new(&Purpose::file_key(id), &name, day.split(',').next().unwrap_or(&day));
         let mine = self.mine_root().unwrap_or_default().to_string();
         self.open_new(ctx, NewKind::Document, &mine);
         self.new_purpose(Purpose::From(card), &name);
