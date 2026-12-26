@@ -471,10 +471,11 @@ const OWN_WINDOWS: [(&str, usize); 12] = [
     ("starsheets/crates/design/src/ui.rs", 2),
 ];
 
+const WINDOW_CALLS: [&str; 2] = ["Modal::new(", "Window::new("];
+
 /// The files that open a window of their own, and how many. Tests and the shared pieces in `ui/` don't count.
 fn own_windows(files: &[(String, String)]) -> Vec<(&str, usize)> {
-    let count =
-        |src: &str| -> usize { working_code(src).into_iter().map(|l| count_in_line("own-window", &["Modal::new(", "Window::new("], l)).sum() };
+    let count = |src: &str| -> usize { working_code(src).into_iter().map(|l| count_in_line("own-window", &WINDOW_CALLS, l)).sum() };
     let shared = |rel: &str| rel.starts_with("starsheets/crates/design/src/ui/") || rel.ends_with("tests.rs") || rel.contains("/tests/");
     let mut own: Vec<(&str, usize)> =
         files.iter().filter(|(rel, _)| !shared(rel)).map(|(rel, src)| (rel.as_str(), count(src))).filter(|(_, n)| *n > 0).collect();
