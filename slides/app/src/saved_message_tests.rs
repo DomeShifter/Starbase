@@ -24,6 +24,9 @@ impl Drive for Page {
     fn saved(&self) -> Saved {
         self.saved.clone()
     }
+    fn notice(&self) -> Option<String> {
+        None
+    }
     fn view_only(&self) -> bool {
         self.view_only
     }
