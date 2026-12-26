@@ -1373,13 +1373,11 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 _ => None,
             };
             if let (Some(id), Ok(Reply::Json(v, _))) = (saved_file, &mut r) {
-                let (u, mut answer) = (me.clone(), std::mem::take(v));
-                *v = blocking(&app, move |a| {
-                    lastsave::add(a, u.as_ref(), &id, &mut answer);
-                    answer
-                })
-                .await
-                .unwrap_or_default();
+                // The save is done: its answer goes out whatever becomes of the facts.
+                let u = me.clone();
+                if let Some(facts) = blocking(&app, move |a| lastsave::after_save(a, u.as_ref(), &id)).await.flatten() {
+                    v["last_save"] = facts;
+                }
             }
             // Sharing changed, or something moved (ownership follows the folder): open live rooms
             // check everyone's access again now, rather than at their next 30-second check.

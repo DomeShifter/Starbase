@@ -5,7 +5,7 @@
 
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
-use starbase_design::saved::{Info, Kind};
+use starbase_design::saved::{Facts, Info, Kind};
 use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
 use crate::{icons, theme::palette as chrome_palette};
@@ -1495,6 +1495,39 @@ pub fn say_copy_failed(ctx: &egui::Context, why: &str) {
     starbase_design::ui::message_bar::say(ctx, "copy-failed", &text, None);
 }
 
+/// What the page is, for [`save_kind`].
+#[derive(Clone, Copy, Default)]
+struct PageIs {
+    view_only: bool,
+    comment_only: bool,
+    /// Changed since the last save was made from it.
+    dirty: bool,
+    /// Never saved.
+    new: bool,
+    opening: bool,
+}
+
+/// Where saving stands, and the server's own words when it couldn't save.
+fn save_kind(saved: &Saved, facts: &Facts, page: PageIs) -> (Kind, String) {
+    let kind = match saved {
+        _ if facts.gone => Kind::Gone,
+        _ if page.view_only => Kind::ViewOnly,
+        Saved::Failed(why) => return facts.failed(why),
+        Saved::Saving => Kind::Saving,
+        Saved::Offline => Kind::Offline,
+        _ if page.dirty => Kind::Unsaved,
+        Saved::Done | Saved::Nothing if page.comment_only => Kind::CommentOnly,
+        Saved::Nothing if page.new => Kind::New,
+        Saved::Nothing if page.opening => Kind::Opening,
+        Saved::Done | Saved::Nothing => Kind::Saved,
+    };
+    (kind, String::new())
+}
+
+#[cfg(test)]
+#[path = "saved_message_tests.rs"]
+mod saved_message_tests;
+
 impl Shell {
     /// Forget the details bar count, so the next frame recounts at once (tests skip the debounce).
     #[cfg(test)]
@@ -1529,31 +1562,25 @@ impl Shell {
     fn save_info(app: &WordApp, link: &Link) -> Info {
         let local = link.saved_text().contains("this computer");
         let facts = link.facts();
-        let mut info = Info { last: facts.last.clone(), local, retry: link.can_retry(), ..Info::default() };
-        info.kind = match link.saved() {
-            _ if facts.gone => Kind::Gone,
-            _ if link.view_only() => {
-                info.why = link.view_reason().unwrap_or_default();
-                Kind::ViewOnly
-            }
-            Saved::Failed(why) => {
-                let (kind, said) = facts.failed(&why);
-                info.said = said;
-                kind
-            }
-            Saved::Saving => Kind::Saving,
-            Saved::Offline => {
-                info.keeping = link.keeping(app.session.dirty);
-                Kind::Offline
-            }
-            _ if app.session.dirty => Kind::Unsaved,
-            Saved::Done | Saved::Nothing if link.comment_only() => Kind::CommentOnly,
-            Saved::Nothing if !local && link.id().is_none() => Kind::New,
-            Saved::Nothing if !local && link.name().is_empty() => Kind::Opening,
-            Saved::Done | Saved::Nothing => Kind::Saved,
+        let page = PageIs {
+            view_only: link.view_only(),
+            comment_only: link.comment_only(),
+            dirty: app.session.dirty,
+            new: !local && link.id().is_none(),
+            opening: !local && link.name().is_empty(),
         };
-        info.history = !local && info.kind != Kind::New;
-        info
+        let (kind, said) = save_kind(&link.saved(), &facts, page);
+        let why = facts.back().map(str::to_string).or_else(|| link.view_reason()).filter(|_| kind == Kind::ViewOnly).unwrap_or_default();
+        Info {
+            kind,
+            said,
+            why,
+            keeping: (kind == Kind::Offline).then(|| link.keeping(app.session.dirty)).flatten(),
+            retry: link.can_retry(),
+            local,
+            history: !local && kind != Kind::New,
+            last: facts.last,
+        }
     }
 
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]

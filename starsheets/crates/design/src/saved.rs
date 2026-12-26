@@ -177,6 +177,8 @@ pub struct Facts {
     pub last: Option<LastSave>,
     /// The file is in the Bin or was taken away: the server gave its page no answer but "no such file".
     pub gone: bool,
+    /// The page, which could change the file, became read-only because it was gone.
+    lost: bool,
     /// Why the newest save was not taken, and the server's own words.
     trouble: Option<(Kind, String)>,
     back: u32,
@@ -186,6 +188,18 @@ impl Facts {
     /// The file was read again.
     pub fn opened(&mut self, last: Option<LastSave>) {
         *self = Facts { last, back: self.back, ..Facts::default() };
+    }
+
+    /// The page asked after its file, and it is `there` or gone; `could_change`: the page may change it so
+    /// far (a page that loses its file stays read-only until it is loaded again).
+    pub fn asked(&mut self, there: bool, could_change: bool) {
+        self.lost |= !there && could_change;
+        self.gone = !there;
+    }
+
+    /// Why a read-only page is read-only when the file it lost is back ([`Info::why`]).
+    pub fn back(&self) -> Option<&'static str> {
+        (self.lost && !self.gone).then_some(BACK)
     }
 
     /// A save was answered.
@@ -203,6 +217,9 @@ impl Facts {
         std::mem::replace(&mut self.back, times) != times
     }
 }
+
+/// A file came back from the Bin, or was shared again, while its page was open.
+pub const BACK: &str = "This file is back. Load this page again to change it (first download a copy, File menu, if something wasn't saved)";
 
 /// A failed save's words without the "Not saved:" they start with (the chip says that).
 pub fn plain(why: &str) -> &str {

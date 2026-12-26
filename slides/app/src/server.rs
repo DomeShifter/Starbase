@@ -256,7 +256,8 @@ impl Link {
                 let mut s = link.state.borrow_mut();
                 s.watch.answered(now(), ok);
                 if ok {
-                    s.facts.gone = !matches!(got, Ok((200, ..)));
+                    let could_change = !s.view_only;
+                    s.facts.asked(matches!(got, Ok((200, ..))), could_change);
                 }
             }
             // Card 303: taken away from this presentation while it is open: read-only, and said so.

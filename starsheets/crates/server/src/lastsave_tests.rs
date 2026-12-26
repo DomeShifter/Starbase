@@ -43,6 +43,12 @@ async fn a_file_says_when_it_was_last_saved_and_by_whom() {
     assert_eq!(said(&send(&app, &ip, "GET", &uri, &ada, &[], vec![]).await), json!({"at": at, "by": "Ben", "you": false}));
     assert_eq!(said(&send(&app, &ip, "GET", &uri, &ben, &[], vec![]).await)["you"], true);
 
+    // Somebody it isn't shared with hears nothing about it.
+    let eve = person(&app, &ip, &boss, "s640eve", "Eve").await;
+    let refused = send(&app, &ip, "GET", &uri, &eve, &[], vec![]).await;
+    assert!(refused.status >= 400 && refused.headers.get("X-Last-Save").is_none(), "{}", refused.status);
+    assert!(!refused.json.to_string().contains("Ben"));
+
     // A name that is not plain ASCII still goes in a header.
     let version = put.json["version"].as_str().unwrap().to_string();
     let put = send(&app, &ip, "PUT", &uri, &ada, &[SAME, ("If-Match", &version)], b"three".to_vec()).await;

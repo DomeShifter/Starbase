@@ -10,8 +10,9 @@ Every case runs in each app. WANTED:
              itself within seconds, and the words are on the server.
   idle     : the network goes and comes back with nothing typed: nothing stays behind.
   failed   : the server answers saves with an error: "Can't save" and why; Retry (Docs, Slides) saves at once.
-  signedout: signed out elsewhere, then typing: "Signed out" and what to do; signed in again it saves by itself.
-  bin      : the file goes to the Bin while it is open, then typing: "Can't save", and that it is in the Bin.
+  signedout: signed out, then typing: "Signed out" and what to do; signed in again it saves by itself.
+  bin      : the file goes to the Bin while it is open, then typing: "Can't save", and that it is in the Bin. Restored:
+             Docs and Slides say to load the page again.
   readers  : a viewer sees "View only", a commenter "Comment only" (Sheets, Slides: "View only"), with the last save's time and person.
   behind   : this computer's clock is an hour behind the server's: "Saved just now".
 Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case] [apps=docs,sheets] [old=..] [w=700] [dark]."""
@@ -231,7 +232,7 @@ def signedout(s, app, res, _):
     s.ctx.request.post(s.base + "/api/logout", data="{}", headers=J)
     s.ctx.clear_cookies()
     w = word()
-    if app == "sheets":  # its live line stands since before; the next one asks who it is
+    if app == "sheets":  # its connection is made again
         s.pg.evaluate("__lines.forEach(l => l.close())")
     f.type(w)
     res["signed out"] = bool(f.gets("Signed out", 60))
@@ -252,6 +253,10 @@ def bin(s, app, res, _):
     res["the Bin"] = f.says("in the Bin", "Restore it")
     res["no Retry"] = not f.retry()
     s.shot(f"{s.br}-bin-{app}")
+    if app != "sheets":  # a spreadsheet's page stays closed
+        r = f.ada.post(f"{s.base}/api/files/{f.fid}/restore", data="{}", headers=J)
+        s.need(r.status < 300, "restored", (r.status, r.text()[:200]))
+        res["restored"] = bool(f.gets("View only", 30)) and f.says("This file is back. Load this page again")
 
 
 def readers(s, app, res, _):

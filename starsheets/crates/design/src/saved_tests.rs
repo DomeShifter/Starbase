@@ -193,3 +193,27 @@ fn no_editor_words_it_itself() {
     assert!(read > 50, "the apps' sources were read: {read}");
     assert_eq!(found, Vec::<String>::new(), "say it with starbase_design::saved instead");
 }
+
+/// The page that lost its file is still read-only when the file is back: it says why, and what to do.
+#[test]
+fn a_file_that_came_back_says_load_the_page_again() {
+    let mut facts = Facts::default();
+    facts.asked(true, true);
+    assert_eq!(facts.back(), None, "never gone");
+    facts.asked(false, true);
+    assert!(facts.gone);
+    assert_eq!(facts.back(), None, "still gone");
+    // Asked again: the page is read-only by now.
+    facts.asked(false, false);
+    facts.asked(true, false);
+    assert!(!facts.gone);
+    let info = Info { why: facts.back().unwrap().into(), ..Info::new(Kind::ViewOnly) };
+    assert!(hover(&info, NOW, 0)[0].starts_with("This file is back. Load this page again to change it"));
+    facts.opened(None);
+    assert_eq!(facts.back(), None, "loaded again");
+
+    let mut reader = Facts::default();
+    reader.asked(false, false);
+    reader.asked(true, false);
+    assert_eq!(reader.back(), None, "a reader could not change it before either");
+}

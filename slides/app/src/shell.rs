@@ -1482,7 +1482,7 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> Info {
         _ if matches!(d.no_file(), Some(NoFile::Opening { slow: true })) => Kind::Opening,
         _ if facts.gone => Kind::Gone,
         _ if d.view_only() => {
-            info.why = d.view_reason().unwrap_or_default();
+            info.why = facts.back().map(str::to_string).or_else(|| d.view_reason()).unwrap_or_default();
             Kind::ViewOnly
         }
         Saved::Failed(why) => {
@@ -1502,6 +1502,10 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> Info {
     info.history = d.file_id().is_some() && !d.desktop();
     info
 }
+
+#[cfg(test)]
+#[path = "saved_message_tests.rs"]
+mod saved_message_tests;
 
 /// The toolbar's groups, left to right (names for the test hook).
 const TOOL_GROUPS: [&str; 7] = ["history", "zoom", "insert", "font", "text", "look", "slide"];

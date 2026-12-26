@@ -330,7 +330,9 @@ impl Link {
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
             if ok {
                 let mut s = link.state.borrow_mut();
-                s.facts.gone = !matches!(got, Ok((200, ..))) && s.page != Page::NotOpened;
+                let there = matches!(got, Ok((200, ..))) || s.page == Page::NotOpened;
+                let could_change = !s.view_only;
+                s.facts.asked(there, could_change);
             }
             let first = link.state.borrow_mut().watch.answered(now(), ok);
             // Card 303: taken away from this document while it is open: read-only, and said so.

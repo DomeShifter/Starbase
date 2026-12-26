@@ -26,11 +26,10 @@ pub(crate) fn facts(app: &App, me: Option<&User>, file: &str, at: i64) -> Value 
     json!({ "at": at, "by": name, "you": you })
 }
 
-/// Adds the facts to the answer of a save of `file`.
-pub(crate) fn add(app: &App, me: Option<&User>, file: &str, answer: &mut Value) {
-    if let Some(at) = app.store.path_of(file).ok().flatten().and_then(|path| written(&app.store.full(&path))) {
-        answer["last_save"] = facts(app, me, file, at);
-    }
+/// The facts of `file` right after a save, for its answer (`last_save`).
+pub(crate) fn after_save(app: &App, me: Option<&User>, file: &str) -> Option<Value> {
+    let at = app.store.path_of(file).ok().flatten().and_then(|path| written(&app.store.full(&path)))?;
+    Some(facts(app, me, file, at))
 }
 
 /// When the file at `path` was last written (Unix seconds).
