@@ -194,6 +194,16 @@ pub(super) struct Note {
     pub(super) text: String,
     serial: Option<u64>,
     until: f64,
+    /// The locked pictures these words are about ([`Undo::say_left_out`]).
+    left_out: u64,
+}
+
+/// What is said about `n` locked pictures a copy left out (card 518).
+pub(super) fn left_out_words(n: u64) -> String {
+    match n {
+        1 => "1 locked picture was left out. It stays in Locked.".into(),
+        n => format!("{n} locked pictures were left out. They stay in Locked."),
+    }
 }
 
 #[derive(Default)]
@@ -322,7 +332,7 @@ impl Undo {
         self.keep(Action { steps: w.steps, label, serial });
         // A move that ran as a job has its own bar with Undo: no second message.
         if w.note && (w.jobs == 0 || summary.is_some()) {
-            self.note = Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true) });
+            self.note = Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true), left_out: 0 });
             self.fresh = true;
         }
     }
@@ -470,7 +480,18 @@ impl Undo {
     }
 
     pub(super) fn say(&mut self, text: String, now: f64) {
-        self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
+        self.note = Some(Note { text, serial: None, until: bar_until(now, false), left_out: 0 });
+        self.fresh = true;
+    }
+
+    /// A copy left out `n` of the person's own locked pictures. Added to what is still being said about
+    /// other copies, and it stays until it is closed: who misses it may delete the original.
+    pub(super) fn say_left_out(&mut self, n: u64) {
+        if n == 0 {
+            return;
+        }
+        let left_out = n + self.note.as_ref().map_or(0, |note| note.left_out);
+        self.note = Some(Note { text: left_out_words(left_out), serial: None, until: f64::INFINITY, left_out });
         self.fresh = true;
     }
 }
@@ -665,6 +686,10 @@ impl Home {
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".
     pub(super) fn note_ui(&mut self, ctx: &egui::Context) {
+        // Both have the same place: what went wrong comes first, the note after it.
+        if self.big.message.is_some() {
+            return;
+        }
         let Some(note) = &self.undo.note else { return };
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {

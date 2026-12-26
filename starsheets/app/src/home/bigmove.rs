@@ -59,6 +59,8 @@ pub(super) struct BigJob {
     pub bytes: u64,
     pub done: u64,
     pub message: String,
+    /// The person's own locked pictures a copy left out.
+    pub left_out: u64,
     #[allow(dead_code)] // read by the test snapshot only
     pub reloaded: bool,
     pub polling: bool,
@@ -87,6 +89,9 @@ impl BigJob {
         if s.group.is_none() && bar.action.as_deref() == Some("Undo") {
             bar.action = None;
         }
+        if self.phase == "done" && self.left_out > 0 {
+            bar.detail = Some(undo::left_out_words(self.left_out));
+        }
         bar
     }
     fn update(&mut self, v: &Json) {
@@ -95,6 +100,7 @@ impl BigJob {
         self.bytes = v["bytes"].as_u64().unwrap_or(0);
         self.done = v["done"].as_u64().unwrap_or(0);
         self.message = v["message"].as_str().unwrap_or("").to_string();
+        self.left_out = v["locked_left"].as_u64().unwrap_or(0);
         self.start.landed_at(v);
     }
     #[allow(dead_code)] // the wasm test hook calls it
@@ -232,8 +238,13 @@ impl Home {
             if let Some(g) = s.group {
                 self.undo.answered(g, (job.phase == "done" && !s.was.is_empty()).then(|| s.step()), now);
             }
+            if job.phase == "done" {
+                self.undo.say_left_out(job.left_out);
+            }
             if job.phase == "failed" {
                 let (text, retry) = starbase_design::ui::big_move_failure(s.kind, &s.name, &s.to, &job.message, job.bytes);
+                // "Try again" sends a move.
+                let retry = retry && s.kind != BigKind::Copy;
                 let until = starbase_design::ui::Message::new(now, "big-move", &text, retry.then_some("Try again")).until;
                 self.big.message = Some((
                     starbase_design::ui::Message { second: None, text, action: retry.then(|| "Try again".to_string()), owner: "drive".into(), until },
