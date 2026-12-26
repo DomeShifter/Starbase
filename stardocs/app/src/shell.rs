@@ -686,7 +686,7 @@ pub struct Shell {
     /// The colour being mixed in the Custom colour dialog, while it is open.
     custom: Option<Color32>,
     /// File › Version history's panel and naming dialog (`versions.rs`).
-    history: crate::versions::History,
+    pub(crate) history: crate::versions::History,
     /// The mode the document was in when the history opened: the history shows it read-only,
     /// and closing it gives this back.
     history_mode: Option<Mode>,

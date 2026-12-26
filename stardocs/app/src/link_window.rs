@@ -253,7 +253,7 @@ impl LinkWindow {
             if self.waiting == 0 {
                 // Ctrl+K was not for the page: whoever has the keyboard gets the rest too.
                 let held = std::mem::take(&mut self.held);
-                ctx.input_mut(|i| i.events.splice(0..0, held));
+                ctx.input_mut(|i| drop(i.events.splice(0..0, held)));
             }
         }
     }

@@ -653,14 +653,14 @@ fn every_way_in_opens_ours() {
             click(h, "Insert");
             h.get(
                 By::new()
-                    .predicate(|n| n.accesskit_node().label().is_some_and(|l| l == "Link" || l.starts_with("Link Ctrl") || l.starts_with("Link ⌘"))),
+                    .predicate(|n| n.label().is_some_and(|l| l == "Link" || l.starts_with("Link Ctrl") || l.starts_with("Link ⌘"))),
             )
             .click();
         },
         |h| {
             h.state_mut().app.canvas.context_menu_from_keys = true;
             steps(h, 3);
-            h.get(By::new().predicate(|n| n.accesskit_node().label().is_some_and(|l| l.trim().starts_with("Link…")))).click();
+            h.get(By::new().predicate(|n| n.label().is_some_and(|l| l.trim().starts_with("Link…")))).click();
         },
         |h| drop(h.state_mut().app.run("insert.link", json!({}))),
         |h| drop(h.state_mut().app.run("ui.dialog", json!({"name": "link"}))),

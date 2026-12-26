@@ -15,6 +15,11 @@ without clicking at screen positions. Without `test` it is not there. Code: `src
 Requests are answered at the start of the next frame. Each answer is `{"ok": value}` or
 `{"err": "message"}`; it also lands in `stardocs.last`, with its number in `stardocs.done`.
 
+`shell.link` is the Link window, `null` when it is closed: `title`, `text` (`null` when the words can't be shown in
+one line), `address` (the Link box), `place` (`{name}`, a place chosen from the list), `places` (the list as filtered),
+`ready` (Insert or Save can be pressed) and `note` (the line under the box). `targets` has `link:text`, `link:address`,
+`link:save`, `link:cancel`, `link:close`, `link:remove` and `link:place:<row>:<name>` for the rows in view.
+
 ## With ff-shot
 
 A headless-Firefox screenshot tool (ff-shot: `ff-shot.py URL OUT.png --wait SECS --steps "…"`) runs `js:EXPR` steps in the page
