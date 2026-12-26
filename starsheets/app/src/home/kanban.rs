@@ -4,6 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
 use starbase_design::ui as blocks;
+use starbase_design::ui::not_open::{Act, NotOpen, Thing, Why, not_open_page};
 use starsheets_sync::boardfields::HEADER;
 
 use super::kanban_fields_window::FieldsWindow;
@@ -72,6 +73,12 @@ pub(super) struct Kanban {
     retry_at: f64,
     name: String,
     id: String,
+    /// The address names this board and it can't be opened: why, in place of a board (card 647), and
+    /// the button pressed there.
+    not_here: Option<Why>,
+    /// The server is asked for it: a sign turns where the board will be.
+    finding: bool,
+    not_here_act: Option<Act>,
     version: String,
     writable: bool,
     /// Card 177 B4: the board's folder is being moved: the band shows, nothing can be changed.
@@ -873,7 +880,7 @@ impl Kanban {
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
-            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(),
+            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|w| format!("{w:?}")),
             "fields": self.board.as_ref().map(|b| kanban_model::fields::fields(b).to_vec()), "fieldsWindow": self.fields_window.as_ref().map(FieldsWindow::state),
             "tagList": self.tag_list.state(), "values": self.editor.as_ref().map(|e| e.3.extra.get(starsheets_sync::boardfields::VALUES).cloned()),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
@@ -1809,6 +1816,19 @@ impl Kanban {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
+                if let Some(why) = &self.not_here {
+                    let page = NotOpen { thing: Thing::Board, why, keeps_trying: false, kept: &[] };
+                    let (pressed, targets) = not_open_page(ui, theme::look(), &page);
+                    for (name, rect) in targets {
+                        house::target(ui.ctx(), &name, rect);
+                    }
+                    self.not_here_act = pressed;
+                    return;
+                }
+                if self.finding {
+                    let _ = house::status_line(ui, house::Status::Loading, "Opening the board…");
+                    return;
+                }
                 if let Some(error) = &self.error {
                     ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
                 }
@@ -1967,13 +1987,30 @@ impl Home {
         listen_for_history(ctx);
     }
 
-    /// Opens the board from the address bar as soon as the list says whether it exists and is writable.
-    pub(super) fn open_pending_board(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.pending_board.take()
-            && !self.open_kanban(ctx, &id)
-        {
-            set_board_url(None, false);
+    /// The file list was read, or could not be (`failed`): the board of the address opens, or why not is
+    /// said in its place (card 647), and the address keeps it.
+    pub(super) fn open_pending_board(&mut self, ctx: &egui::Context, failed: Option<&str>) {
+        let Some(id) = self.pending_board.take() else { return };
+        // Nothing was ever listed: Drive's own page says so, and its "Try again" leads here ("": signed
+        // out, and the sign-in box is over it all).
+        if self.kanban.is_none() && failed.is_some_and(|why| why.is_empty() || self.load_failed.is_some()) {
+            self.pending_board = Some(id);
+            return;
         }
+        if self.open_kanban(ctx, &id) {
+            return;
+        }
+        match kanban_open::not_listed(self.list_flight.out, failed) {
+            Some(why) => self.kanban = Some(Kanban { id, not_here: Some(why), ..Kanban::default() }),
+            None => self.pending_board = Some(id),
+        }
+    }
+
+    /// Asks the server for a board that is not in the list this page has.
+    fn find_board(&mut self, ctx: &egui::Context, id: String) {
+        self.kanban = Some(Kanban { id: id.clone(), finding: true, ..Kanban::default() });
+        self.pending_board = Some(id);
+        self.refresh(ctx);
     }
 
     /// Back or Forward: show the board the address now names, or the Kanban home when it names none.
@@ -1981,14 +2018,22 @@ impl Home {
         if !POPPED.with(|p| p.replace(false)) {
             return;
         }
-        match (query_board(), self.kanban.as_ref()) {
+        let named = query_board();
+        // A board still looked for is not the one the address names now.
+        self.pending_board.take_if(|id| Some(&*id) != named.as_ref());
+        match (named, self.kanban.as_ref()) {
             (Some(id), Some(open)) if open.id == id => {}
             (Some(id), _) => {
                 if !self.open_kanban(ctx, &id) {
-                    set_board_url(None, false);
+                    // Changes that are not saved yet stay in sight.
+                    if self.kanban.as_ref().is_some_and(Kanban::has_local_edit) {
+                        set_board_url(None, false);
+                    } else {
+                        self.find_board(ctx, id);
+                    }
                 }
             }
-            (None, Some(open)) if open.board.is_some() || open.pending => {
+            (None, Some(open)) if open.board.is_some() || open.pending || open.not_here.is_some() || open.finding => {
                 self.show_kanban_home();
                 self.refresh(ctx);
             }
@@ -2002,8 +2047,24 @@ impl Home {
         let Some(board) = self.kanban.as_mut() else { return };
         let next = board.ui(ui, photos);
         self.top_shown = board.top;
+        match board.not_here_act.take() {
+            Some(Act::Home) => {
+                set_board_url(None, false);
+                self.pending_board = None;
+                self.show_kanban_home();
+                self.refresh(ui.ctx());
+                return;
+            }
+            Some(Act::Again) => {
+                let id = board.id.clone();
+                self.find_board(ui.ctx(), id);
+                return;
+            }
+            _ => {}
+        }
         if let Some(next) = next {
             self.kanban = None;
+            self.pending_board = None;
             set_board_url(None, false);
             self.switch_workspace(ui.ctx(), next);
             self.refresh(ui.ctx());

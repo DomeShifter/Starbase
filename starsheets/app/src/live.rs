@@ -17,6 +17,7 @@ use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::Closure;
 
 use crate::arrived;
+use crate::draft::{self, Owner};
 use crate::shell::{SaveState, SaveStatus};
 
 /// What the title bar shows for a live file, and whether closing the tab would lose changes.
@@ -133,6 +134,8 @@ pub struct Live {
     said_other: Option<String>,
     /// Card 177 B4: the file's folder is being moved (band, read-only).
     moving: crate::moving::Watch,
+    /// The file is on the page: what was being typed in it before the reload is to be given back.
+    draft_due: bool,
 }
 
 impl Default for Live {
@@ -166,6 +169,7 @@ impl Default for Live {
             denied: false,
             said_other: None,
             moving: Default::default(),
+            draft_due: false,
         }
     }
 }
@@ -245,6 +249,15 @@ impl Live {
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
         for ev in events {
             changed |= self.handle(app, notes, ev);
+        }
+        // At once as a rule; whose page it is may come a moment later.
+        // A box that is open comes first.
+        if self.draft_due
+            && app.message.is_none()
+            && let Some(owner) = draft_owner()
+        {
+            self.draft_due = false;
+            restore_draft(app, &owner, self.file.as_ref().map_or("", |(_, id)| id.as_str()));
         }
         if self.queue.any_too_big()
             && let (typing_on, shown) = (typing_sheet(app), on_screen(app))
@@ -418,7 +431,7 @@ impl Live {
                         if let Some((title, text)) = heard.says(closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
                             arrived::say(app, title, text, None);
                         }
-                        restore_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
+                        self.draft_due = true;
                     }
                     Err(e) => log::error!("live editing: {e}"),
                 }
@@ -563,12 +576,17 @@ impl Live {
                 let key = format!("starsheets_reload_{}", sync::BUILD);
                 let storage = web_sys::window().and_then(|w| w.session_storage().ok().flatten());
                 let tried = storage.as_ref().and_then(|s| s.get_item(&key).ok().flatten()).is_some();
-                if !tried && self.queue.is_empty() {
+                // A cell being typed in comes back after the reload with its text. Where that can't be
+                // kept, the page stays as it is.
+                let mut stays = tried || !self.queue.is_empty();
+                if !stays && !draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app) {
+                    stays = true;
+                    arrived::say(app, NOT_RELOADED, NOT_RELOADED_WHY.into(), None);
+                }
+                if !stays {
                     if let Some(s) = &storage {
                         let _ = s.set_item(&key, "1");
                     }
-                    // A cell being typed in comes back after the reload with its text.
-                    keep_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
                     if let Some(w) = web_sys::window() {
                         let _ = w.location().reload();
                     }
@@ -802,30 +820,47 @@ pub fn take_moved() -> Option<(String, String)> {
     MOVED.with(|m| m.borrow_mut().take())
 }
 
-/// Keeps the cell being typed in (sheet, cell, text) across a reload, in this tab's session
-/// storage (the page reloads when StarSheets itself was updated; nothing typed may be lost).
-fn keep_draft(app: &SheetApp, file: &str) {
-    let Some(e) = app.editor.as_ref() else { return };
-    let Some(s) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else { return };
-    let v = serde_json::json!({ "sheet": e.sheet, "row": e.cell.row, "col": e.cell.col, "text": e.text, "lost": crate::opencell::lost(app) });
-    let _ = s.set_item(&format!("starsheets_draft_{file}"), &v.to_string());
+/// This tab's own store (session storage): it outlives a reload, not the tab.
+pub struct TabStore;
+
+impl TabStore {
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.session_storage().ok()?
+    }
 }
 
-/// Opens the kept cell again with its text, once, after the file has loaded.
-fn restore_draft(app: &mut SheetApp, file: &str) {
-    let Some(s) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else { return };
-    let key = format!("starsheets_draft_{file}");
-    let Some(v) = s.get_item(&key).ok().flatten().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
-    let _ = s.remove_item(&key);
-    if let Some(text) = v["lost"].as_str() {
-        app.message = Some((crate::messages::NOT_ENTERED.into(), text.into()));
-        return;
+impl starbase_design::unsent::Store for TabStore {
+    fn keys(&self) -> Vec<String> {
+        let Some(s) = Self::storage() else { return Vec::new() };
+        (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).collect()
     }
-    let (sheet, row, col) = (v["sheet"].as_u64().unwrap_or(0), v["row"].as_u64().unwrap_or(0), v["col"].as_u64().unwrap_or(0));
-    let cell = gridcraft_engine::core::CellRef { row: row as u32, col: col as u32 };
-    let _ = app.run("sheet.activate", serde_json::json!({ "sheet": sheet }));
-    let _ = app.run("selection.set", serde_json::json!({ "range": cell.to_string() }));
-    app.begin_edit(Some(v["text"].as_str().unwrap_or("").to_string()), false);
+    fn get(&self, key: &str) -> Option<String> {
+        Self::storage()?.get_item(key).ok()?
+    }
+    fn set(&self, key: &str, text: &str) -> bool {
+        Self::storage().is_some_and(|s| s.set_item(key, text).is_ok())
+    }
+    fn remove(&self, key: &str) {
+        if let Some(s) = Self::storage() {
+            let _ = s.remove_item(key);
+        }
+    }
+}
+
+/// Whose drafts this page keeps and gives back; None while that isn't known.
+pub fn draft_owner() -> Option<Owner> {
+    use starbase_design::page_person;
+    draft::owner(page_person::account(), page_person::current().is_some(), crate::account::app_shown())
+}
+
+const NOT_RELOADED: &str = "Reload when you're ready";
+const NOT_RELOADED_WHY: &str = "Starbase was updated. The cell you're typing in could not be kept for after a reload, so the page did not reload by itself. Finish the cell, then reload the page.";
+
+/// Opens the kept cell again with its text, after the file has loaded.
+fn restore_draft(app: &mut SheetApp, owner: &Owner, file: &str) {
+    if let Some(text) = draft::restore(&TabStore, owner, file, app) {
+        app.message = Some((crate::messages::NOT_ENTERED.into(), text));
+    }
 }
 
 /// Each sheet's scroll position in this window, by sheet name. GridCraft keeps scroll positions
