@@ -4,10 +4,10 @@
 name: Model downloads
 on:
   pull_request:
-    paths: ["starsheets/crates/server/src/photos/**", "scripts/check-model-urls.sh", ".github/workflows/model-urls.yml"]
+    paths: ["starsheets/crates/server/src/photos/**", "starsheets/map/maps.json", "scripts/check-model-urls.sh", ".github/workflows/model-urls.yml"]
   push:
     branches: [main]
-    paths: ["starsheets/crates/server/src/photos/**", "scripts/check-model-urls.sh", ".github/workflows/model-urls.yml"]
+    paths: ["starsheets/crates/server/src/photos/**", "starsheets/map/maps.json", "scripts/check-model-urls.sh", ".github/workflows/model-urls.yml"]
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -23,3 +23,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/check-model-urls.sh
+      - name: The world maps in maps.json too (card 45)
+        run: starsheets/scripts/fetch-map.sh --published

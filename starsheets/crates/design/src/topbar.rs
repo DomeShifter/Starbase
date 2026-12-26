@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn switcher_panel_fits_icon_and_bold_name_in_its_cell() {
         assert_eq!((PANEL_ICON, PANEL_NAME), (44.0, 13.0));
-        assert!(12.0 + PANEL_ICON + 4.0 + PANEL_NAME + 14.0 - PANEL_NAME / 2.0 <= PANEL_CELL);
+        const { assert!(12.0 + PANEL_ICON + 4.0 + PANEL_NAME + 14.0 - PANEL_NAME / 2.0 <= PANEL_CELL) };
     }
 
     #[test]

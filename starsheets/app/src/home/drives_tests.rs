@@ -192,6 +192,22 @@ fn kittest_card303_new_shared_drive_opens_a_named_dialog() {
     assert!(h.state().drv.new_drive.is_none(), "Cancel closes the dialog");
 }
 
+/// Enter without a name makes nothing, and the box can still be typed in (card 595).
+#[test]
+fn enter_in_an_empty_new_drive_box_keeps_the_keyboard() {
+    let mut home = with_drives();
+    home.drv.new_drive = Some(String::new());
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(vec2(1280.0, 800.0))
+        .build_ui_state(|ui, h: &mut Home| h.frame_for_test_with(ui, |h, ui| h.new_drive_ui(ui.ctx())), home);
+    h.run_steps(4);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.event(egui::Event::Text("Team".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().drv.new_drive.as_deref(), Some("Team"));
+}
+
 /// Data review Low (card 303 round 1): Empty bin in My bin, then a drive's Bin as its Manager:
 /// the old dialog must be gone and Yes must never empty the drive's bin.
 #[test]

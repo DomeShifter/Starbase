@@ -172,12 +172,11 @@ impl CopyTo {
                 let r = ui.add(
                     house::field(&mut self.search, house::BODY)
                         .hint_text("Search spreadsheets")
+                        .return_key(None)
                         .desired_width(f32::INFINITY)
                         .min_size(vec2(0.0, house::FIELD_HEIGHT)),
                 );
-                if !r.has_focus() && self.search.is_empty() && !self.busy {
-                    r.request_focus();
-                }
+                starbase_design::ui::keep_keys(ui, &r, egui::Rect::EVERYTHING, false);
                 ui.add_space(house::S);
                 let q = self.search.trim().to_lowercase();
                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::divider())).corner_radius(8).inner_margin(egui::Margin::same(4)).show(

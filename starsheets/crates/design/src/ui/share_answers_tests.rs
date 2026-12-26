@@ -66,7 +66,9 @@ fn open(w: &mut ShareOpening, s: &Server, url: &str, name: &str) -> [ShareAnswer
 /// Opens the window and lets both answers in.
 fn opened(s: &Server, url: &str, name: &str) -> ShareOpening {
     let mut w = ShareOpening::default();
-    open(&mut w, s, url, name).map(|a| w.take(a));
+    for a in open(&mut w, s, url, name) {
+        w.take(a);
+    }
     assert!(w.dialog.as_ref().is_some_and(|d| d.loaded), "both answers are in");
     w
 }
@@ -173,7 +175,9 @@ fn share_answers_a_late_error_goes_to_the_bar_or_nowhere() {
     assert_eq!(error(&w), None);
     let say = w.take(ShareAnswer::NotUndone("Plan.xlsx".into(), "Storage is away.".into())).expect("said");
     assert_eq!((say.words.as_str(), error(&w)), ("Sharing \"Plan.xlsx\": Storage is away.", None));
-    own.map(|a| w.take(a));
+    for a in own {
+        w.take(a);
+    }
     assert!(w.dialog.as_ref().unwrap().loaded, "the budget loads as if nothing had happened");
 }
 
@@ -267,7 +271,9 @@ fn share_answers_a_public_link_change_is_undone_on_its_own_file() {
     let mut w = opened(&s, PLAN, "Plan.xlsx");
     w.dialog.as_mut().unwrap().public.as_mut().unwrap().now.on = false;
     let sent = save(&mut w, &mut s);
-    open(&mut w, &s, BUDGET, "Budget.xlsx").map(|a| w.take(a));
+    for a in open(&mut w, &s, BUDGET, "Budget.xlsx") {
+        w.take(a);
+    }
     let undo = w.take(ShareAnswer::Saved(sent)).and_then(|s| s.undo).expect("Undo is offered");
     let back = PublicSave { on: true, expires: String::new(), no_download: false, password: None };
     assert_eq!((undo.url.as_str(), &undo.body["public"]), (PLAN, &back.to_json()));

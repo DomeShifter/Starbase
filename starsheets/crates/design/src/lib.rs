@@ -213,6 +213,16 @@ pub mod current {
         pub const MAP_COAST: Hex = 0x5F6670;
         pub const MAP_BORDER: Hex = 0x4A5058;
         pub const MAP_LABEL: Hex = 0x9AA0A6;
+        /// The detailed map (card 45): parks and reserves, glaciers, the two kinds of border, the three
+        /// kinds of road, and the names of towns.
+        pub const MAP_GREEN: Hex = 0x2E3B38;
+        pub const MAP_ICE: Hex = 0x3B434C;
+        pub const MAP_COUNTRY_LINE: Hex = 0x8A8098;
+        pub const MAP_REGION_LINE: Hex = 0x505468;
+        pub const MAP_ROAD_SMALL: Hex = 0x444A54;
+        pub const MAP_ROAD: Hex = 0x5C636E;
+        pub const MAP_HIGHWAY: Hex = 0xB8925A;
+        pub const MAP_TOWN: Hex = 0xDCE0E6;
         /// The grey square that stands for a picture still loading on the map.
         pub const MAP_MARKER: Hex = 0x5F6368;
         /// The red pin of a single place.

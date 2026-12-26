@@ -33,7 +33,7 @@ fn s397c_every_row_is_drawn_from_the_data_with_its_label_and_sentence() {
         });
     });
     h.run();
-    assert_eq!(sec.settings.len(), 3, "the section holds the three Suggestions settings");
+    assert_eq!(sec.settings.len(), 4, "the section holds the four Suggestions settings");
     for s in sec.settings {
         assert!(h.query_by_label(s.label).is_some(), "label of {} is drawn", s.id);
         assert!(h.query_by_label(s.sentence).is_some(), "sentence of {} is drawn", s.id);
@@ -44,7 +44,7 @@ fn s397c_every_row_is_drawn_from_the_data_with_its_label_and_sentence() {
 #[test]
 fn s397c_rows_follow_the_catalogue_order_and_the_program_filter() {
     let (seen, rows) = draw("sheets.suggest", false, Where::Web);
-    assert_eq!(seen, ["sheets.suggest.smartfill", "sheets.suggest.value", "sheets.suggest.formula"]);
+    assert_eq!(seen, ["sheets.suggest.smartfill", "sheets.suggest.value", "sheets.suggest.formula", "sheets.suggest.answer"]);
     let ids: Vec<_> = rows.iter().map(|r| r.0).collect();
     assert_eq!(ids, seen);
     assert!(rows.windows(2).all(|w| w[0].1.bottom() <= w[1].1.top() + 0.5), "rows do not overlap: {rows:?}");

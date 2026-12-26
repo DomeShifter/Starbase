@@ -83,33 +83,135 @@ pub fn label_chip_removable(ui: &mut Ui, name: &str, chosen: Option<usize>) -> (
     chip_body(ui, name, chosen, true)
 }
 
-fn chip_body(ui: &mut Ui, name: &str, chosen: Option<usize>, removable: bool) -> (Response, bool) {
-    let (fg, bg) = label_colours(name, chosen, ui.visuals().dark_mode);
-    let font = FontId::proportional(text::CHIP);
+/// A label chip as it is painted: its colours and its text, cut to fit.
+struct Laid {
+    text: Color32,
+    fill: Color32,
+    /// The outline of a tag without a colour.
+    edge: Option<Color32>,
+    dot: bool,
+    galley: std::sync::Arc<egui::Galley>,
+    cut: bool,
+    width: f32,
+}
+
+fn lay(ui: &Ui, name: &str, (text, fill): (Color32, Color32), edge: Option<Color32>, bold: bool, removable: bool, most: f32) -> Laid {
+    let font = if bold { crate::header::bold(ui.ctx(), text::CHIP) } else { FontId::proportional(text::CHIP) };
     let x_w = if removable { GAP + ICON } else { 0.0 };
-    let room = LABEL_MAX_W - PAD * 2.0 - DOT * 2.0 - GAP - x_w;
-    let (galley, cut) = super::one_line(ui.painter(), name, font, fg, room);
-    let w = PAD * 2.0 + DOT * 2.0 + GAP + galley.size().x + x_w;
-    let (rect, response) = ui.allocate_exact_size(vec2(w, CHIP_HEIGHT), Sense::click());
+    let dot = edge.is_none();
+    let dot_w = if dot { DOT * 2.0 + GAP } else { 0.0 };
+    let (galley, cut) = super::one_line(ui.painter(), name, font, text, most.min(LABEL_MAX_W) - PAD * 2.0 - dot_w - x_w);
+    let width = PAD * 2.0 + dot_w + galley.size().x + x_w;
+    Laid { text, fill, edge, dot, galley, cut, width }
+}
+
+fn paint(p: &egui::Painter, rect: egui::Rect, laid: &Laid) {
+    let round = CornerRadius::same((CHIP_HEIGHT / 2.0) as u8);
+    match laid.edge {
+        Some(edge) => p.rect(rect.shrink(0.5), round, laid.fill, Stroke::new(1.0, edge), StrokeKind::Inside),
+        None => p.rect_filled(rect, round, laid.fill),
+    };
+    let mut x = rect.left() + PAD;
+    if laid.dot {
+        p.circle_filled(pos2(x + DOT, rect.center().y), DOT, laid.text);
+        x += DOT * 2.0 + GAP;
+    }
+    p.galley(pos2(x, rect.center().y - laid.galley.size().y / 2.0), laid.galley.clone(), laid.text);
+}
+
+fn chip_body(ui: &mut Ui, name: &str, chosen: Option<usize>, removable: bool) -> (Response, bool) {
+    let laid = lay(ui, name, label_colours(name, chosen, ui.visuals().dark_mode), None, false, removable, LABEL_MAX_W);
+    chip_response(ui, name, &laid, removable.then_some("Clear label"))
+}
+
+/// `remove`: what the ✕ at the end says; without it there is none.
+fn chip_response(ui: &mut Ui, name: &str, laid: &Laid, remove: Option<&str>) -> (Response, bool) {
+    let (rect, response) = ui.allocate_exact_size(vec2(laid.width, CHIP_HEIGHT), Sense::click());
     let mut cleared = false;
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same((CHIP_HEIGHT / 2.0) as u8), bg);
-        p.circle_filled(pos2(rect.left() + PAD + DOT, rect.center().y), DOT, fg);
-        let tx = rect.left() + PAD + DOT * 2.0 + GAP;
-        p.galley(pos2(tx, rect.center().y - galley.size().y / 2.0), galley.clone(), fg);
-        if removable {
+        paint(p, rect, laid);
+        if let Some(tip) = remove {
             let x = egui::Rect::from_center_size(pos2(rect.right() - PAD - ICON / 2.0 + 2.0, rect.center().y), vec2(ICON, ICON));
             let hit = ui.interact(x, response.id.with("clear"), Sense::click());
-            let s = Stroke::new(1.5, fg);
+            let s = Stroke::new(1.5, laid.text);
             let r = x.shrink(3.5);
             p.line_segment([r.left_top(), r.right_bottom()], s);
             p.line_segment([r.right_top(), r.left_bottom()], s);
-            cleared = hit.on_hover_text("Clear label").clicked();
+            cleared = hit.on_hover_text(tip).clicked();
         }
     }
-    let response = if cut { response.on_hover_text(name) } else { response };
+    let response = if laid.cut { response.on_hover_text(name) } else { response };
     (response, cleared)
+}
+
+/// How a tag of a field is coloured (card 595).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TagColour {
+    /// From its name, as a label.
+    Automatic,
+    /// Outlined, dim words, no dot.
+    #[default]
+    Plain,
+    /// One of [`LABEL_COLOURS`].
+    Chosen(usize),
+}
+
+/// A tag of a field on a card: its name and how it looks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    pub colour: TagColour,
+    /// Filled with its strong colour and in bold, so nobody misses it.
+    pub stand_out: bool,
+}
+
+/// (text, fill, outline) of a tag.
+fn tag_colours(look: &Look, tag: &Tag, dark: bool) -> (Color32, Color32, Option<Color32>) {
+    let (strong, tint) = match tag.colour {
+        TagColour::Plain if !tag.stand_out => return (look.dim, Color32::TRANSPARENT, Some(look.edge.gamma_multiply(0.45))),
+        TagColour::Plain => (look.dim, look.card),
+        TagColour::Automatic => label_colours(&tag.name, None, dark),
+        TagColour::Chosen(i) => label_colours(&tag.name, Some(i), dark),
+    };
+    if tag.stand_out { (look.card, strong, None) } else { (strong, tint, None) }
+}
+
+fn lay_tag(ui: &Ui, look: &Look, tag: &Tag, removable: bool, most: f32) -> Laid {
+    let (text, fill, edge) = tag_colours(look, tag, ui.visuals().dark_mode);
+    lay(ui, &tag.name, (text, fill), edge, tag.stand_out, removable, most)
+}
+
+/// A tag's chip. `remove`: what the ✕ at its end says ("Take off"); `None` = no ✕. Returns the chip
+/// and whether the ✕ was clicked.
+pub fn tag_chip(ui: &mut Ui, look: &Look, tag: &Tag, remove: Option<&str>) -> (Response, bool) {
+    let laid = lay_tag(ui, look, tag, remove.is_some(), LABEL_MAX_W);
+    chip_response(ui, &tag.name, &laid, remove)
+}
+
+/// How wide [`tag_chip`] will be.
+pub fn tag_width(ui: &Ui, look: &Look, tag: &Tag, removable: bool) -> f32 {
+    lay_tag(ui, look, tag, removable, LABEL_MAX_W).width
+}
+
+/// A tag painted in a row that is itself the button (a list), at most `most` wide.
+pub(super) fn paint_tag(ui: &Ui, look: &Look, left: egui::Pos2, tag: &Tag, most: f32) {
+    let laid = lay_tag(ui, look, tag, false, most);
+    paint(ui.painter(), egui::Rect::from_min_size(left - vec2(0.0, CHIP_HEIGHT / 2.0), vec2(laid.width, CHIP_HEIGHT)), &laid);
+}
+
+/// The round button with a tag's colour in the list of tags: 20 px, ringed in its strong colour and
+/// filled as the tag is.
+pub fn tag_colour_button(ui: &mut Ui, look: &Look, tag: &Tag) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let (text, fill, edge) = tag_colours(look, tag, ui.visuals().dark_mode);
+    let p = ui.painter();
+    if r.hovered() {
+        p.circle_filled(rect.center(), 12.0, look.hover);
+    }
+    let ring = if tag.stand_out { fill } else { edge.map_or(text, |_| look.edge) };
+    p.circle(rect.center(), 9.0, fill, Stroke::new(2.0, ring));
+    r.on_hover_text("Colour")
 }
 
 /// The small icon an [`icon_chip`] starts with.
@@ -131,6 +233,11 @@ pub enum ChipTone {
     Accent,
     /// Error red fill: overdue (the chip's words say so too).
     Danger,
+}
+
+/// The width of an [`icon_chip`] without an icon.
+pub fn chip_width(ui: &Ui, words: &str) -> f32 {
+    ui.painter().layout_no_wrap(words.to_string(), FontId::proportional(text::CHIP), Color32::PLACEHOLDER).size().x + PAD * 2.0
 }
 
 /// An outlined info chip: icon + words, e.g. a due date or "1/3".
@@ -193,28 +300,11 @@ pub fn due_chip(ui: &mut Ui, look: &Look, due: Option<&crate::days::Due>) -> Opt
 /// 12 colours as 20 px filled circles. Returns each circle's response (Automatic first) and sets
 /// `chosen` on a click. Name the circles for tests as `<prefix>:auto` / `<prefix>:<colour name>`.
 pub fn label_colour_swatches(ui: &mut Ui, look: &Look, name: &str, chosen: &mut Option<usize>) -> Vec<Response> {
-    let dark = ui.visuals().dark_mode;
     let mut out = Vec::with_capacity(LABEL_COLOURS.len() + 1);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        let auto = auto_label_colour(name);
         for i in std::iter::once(None).chain((0..LABEL_COLOURS.len()).map(Some)) {
-            let c = LABEL_COLOURS[i.unwrap_or(auto)];
-            let fill = rgb(if dark { c.dark.0 } else { c.light.0 });
-            let (rect, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-            let p = ui.painter();
-            if r.hovered() {
-                p.circle_filled(rect.center(), 12.0, look.hover);
-            }
-            p.circle_filled(rect.center(), 10.0, fill);
-            if i.is_none() {
-                p.text(rect.center(), Align2::CENTER_CENTER, "A", FontId::proportional(11.0), if dark { look.card } else { Color32::WHITE });
-            }
-            if *chosen == i {
-                p.circle_stroke(rect.center(), 11.5, Stroke::new(2.0, look.text));
-            }
-            let tip = i.map_or("Automatic", |i| LABEL_COLOURS[i].name);
-            let r = r.on_hover_text(tip);
+            let r = swatch(ui, look, name, i, *chosen == i);
             if r.clicked() {
                 *chosen = i;
             }
@@ -222,6 +312,71 @@ pub fn label_colour_swatches(ui: &mut Ui, look: &Look, name: &str, chosen: &mut 
         }
     });
     out
+}
+
+/// One colour circle; `i` = `None` is "Automatic".
+fn swatch(ui: &mut Ui, look: &Look, name: &str, i: Option<usize>, on: bool) -> Response {
+    let dark = ui.visuals().dark_mode;
+    let c = LABEL_COLOURS[i.unwrap_or_else(|| auto_label_colour(name))];
+    let fill = rgb(if dark { c.dark.0 } else { c.light.0 });
+    let (rect, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let p = ui.painter();
+    if r.hovered() {
+        p.circle_filled(rect.center(), 12.0, look.hover);
+    }
+    p.circle_filled(rect.center(), 10.0, fill);
+    if i.is_none() {
+        p.text(rect.center(), Align2::CENTER_CENTER, "A", FontId::proportional(11.0), if dark { look.card } else { Color32::WHITE });
+    }
+    if on {
+        p.circle_stroke(rect.center(), 11.5, Stroke::new(2.0, look.text));
+    }
+    r.on_hover_text(i.map_or("Automatic", |i| LABEL_COLOURS[i].name))
+}
+
+/// What [`tag_look`] drew: the 12 circles, "No colour" and the tick.
+pub struct TagLookOut {
+    pub colours: Vec<Response>,
+    pub plain: Response,
+    pub stand_out: Response,
+    pub changed: bool,
+}
+
+/// How one tag looks, to be chosen: the tag itself on top, six colours to a row, "No colour" and
+/// "Stand out".
+pub fn tag_look(ui: &mut Ui, look: &Look, tag: &mut Tag) -> TagLookOut {
+    let before = tag.clone();
+    tag_chip(ui, look, tag, None);
+    ui.add_space(crate::current::space::S);
+    ui.label(egui::RichText::new("Colour").size(text::BODY).color(look.text));
+    let mut colours = Vec::with_capacity(LABEL_COLOURS.len());
+    for row in 0..2 {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for i in row * 6..row * 6 + 6 {
+                let r = swatch(ui, look, &tag.name, Some(i), tag.colour == TagColour::Chosen(i));
+                if r.clicked() {
+                    tag.colour = TagColour::Chosen(i);
+                }
+                colours.push(r);
+            }
+        });
+    }
+    let (plain, _) = tag_chip(ui, look, &Tag { name: "No colour".into(), ..Tag::default() }, None);
+    if tag.colour == TagColour::Plain {
+        ui.painter().rect_stroke(plain.rect.expand(2.0), CornerRadius::same(14), Stroke::new(2.0, look.text), StrokeKind::Inside);
+    }
+    if plain.clicked() {
+        tag.colour = TagColour::Plain;
+    }
+    ui.add_space(crate::current::space::S);
+    let stand_out = super::tick_box(ui, look, &mut tag.stand_out, "Stand out");
+    ui.horizontal(|ui| {
+        ui.add_space(stand_out.rect.height().max(20.0) + crate::current::space::S - ui.spacing().item_spacing.x);
+        ui.label(egui::RichText::new("Fills the tag, so you can't miss it").size(text::NOTE).color(look.dim));
+    });
+    TagLookOut { colours, plain, stand_out, changed: *tag != before }
 }
 
 #[cfg(test)]
@@ -308,6 +463,33 @@ mod tests {
             assert!(row[1].width() <= LABEL_MAX_W + 0.5, "cut at 160 px: {}", row[1].width());
             assert!(row[2].width() > row[0].width() - 20.0, "the ✕ adds room");
         }
+    }
+
+    /// Card 595: a filled tag reads as well as a tinted one, in every colour and both looks.
+    #[test]
+    fn a_tag_that_stands_out_is_readable() {
+        for (look, dark) in [(Look::LIGHT, false), (Look::DARK, true)] {
+            for colour in (0..12).map(TagColour::Chosen).chain([TagColour::Plain]) {
+                let tag = Tag { name: "Waiting".into(), colour, stand_out: true };
+                let (text, fill, edge) = tag_colours(&look, &tag, dark);
+                let hex = |c: Color32| u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b());
+                assert!(contrast(hex(text), hex(fill)) >= 4.5, "{colour:?} dark {dark}: {:.2}", contrast(hex(text), hex(fill)));
+                assert!(edge.is_none());
+            }
+        }
+    }
+
+    /// Card 595: a tag without a colour looks like the outlined chips beside it: no dot, no fill.
+    #[test]
+    fn a_tag_without_a_colour_is_as_wide_as_an_info_chip() {
+        harness(false, |ui| {
+            let look = Look::LIGHT;
+            let (tag, _) = tag_chip(ui, &look, &Tag { name: "Small".into(), ..Tag::default() }, None);
+            let chip = icon_chip(ui, &look, ChipIcon::None, "Small", ChipTone::Plain);
+            assert!((tag.rect.width() - chip.rect.width()).abs() < 0.5 && tag.rect.height() == chip.rect.height());
+            let coloured = Tag { name: "Small".into(), colour: TagColour::Chosen(7), stand_out: false };
+            assert!((tag_width(ui, &look, &coloured, false) - tag.rect.width() - DOT * 2.0 - GAP).abs() < 0.5);
+        });
     }
 
     #[test]
