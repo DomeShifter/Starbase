@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use starbase_design::ui::message_bar;
 
@@ -504,4 +504,279 @@ fn both_buttons_stay_in_view_in_a_low_window() {
     }
     click(&mut h, "comment:send");
     assert_eq!(comments(&h).len(), 1);
+}
+
+const VIEW_ONLY: &str = "You can't change this presentation now. Your text stays here; you can copy it.";
+
+fn view_only(h: &mut Deck, on: bool) {
+    h.state_mut().1.view_only = on;
+    steps(h, 3);
+}
+
+fn insert_menu(h: &mut Deck) -> Pos2 {
+    h.get_by_label("Insert").click();
+    steps(h, 3);
+    h.get_all_by_label("Comment").last().unwrap().rect().center()
+}
+
+/// Every way in that a person has while nothing may be changed.
+fn ways() -> [(&'static str, fn(&mut Deck)); 4] {
+    [
+        ("key", comment),
+        ("toolbar", |h| click(h, "tool:Add comment")),
+        ("menu", |h| {
+            let at = insert_menu(h);
+            click_at(h, at);
+        }),
+        ("panel", |h| {
+            h.state_mut().0.app.ui.pane = Some("comments".into());
+            steps(h, 3);
+            let at = h.get_by_label("+ New Comment").rect().center();
+            click_at(h, at);
+        }),
+    ]
+}
+
+/// Neither the keys nor the button send, and the text stays.
+#[track_caller]
+fn cannot_be_sent(h: &mut Deck, words: &str) {
+    assert!(h.query_by_label(VIEW_ONLY).is_some(), "it says why");
+    send(h, [tap(Key::Enter, Modifiers::COMMAND)]);
+    click(h, "comment:send");
+    assert!(comments(h).is_empty() && !showing(h));
+    assert_eq!(text(h), words);
+}
+
+#[test]
+fn a_text_is_reached_again_when_the_file_became_view_only_under_the_window() {
+    let mut h = typed("half a thought");
+    view_only(&mut h, true);
+    cannot_be_sent(&mut h, "half a thought");
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    assert!(!is_open(&h));
+    comment(&mut h);
+    assert_eq!(text(&h), "half a thought");
+    assert_eq!(state(&h)["slide"], 2, "it keeps its place");
+    cannot_be_sent(&mut h, "half a thought");
+    // Picked and copied, as in any box.
+    h.input_mut().events.extend(tap(Key::A, Modifiers::COMMAND));
+    steps(&mut h, 1);
+    h.input_mut().events.push(Event::Copy);
+    steps(&mut h, 1);
+    let copied = format!("{:?}", h.output().platform_output.commands);
+    assert!(copied.contains("half a thought"), "{copied}");
+}
+
+#[test]
+fn a_kept_text_is_reached_by_every_way_in_when_the_file_is_view_only() {
+    for (way, open) in ways() {
+        let mut h = typed("half a thought");
+        send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+        view_only(&mut h, true);
+        // Another slide is shown: its place stays its own.
+        h.state_mut().0.app.run("slide.go", json!({"index": 0})).unwrap();
+        steps(&mut h, 2);
+        open(&mut h);
+        assert_eq!(text(&h), "half a thought", "{way}");
+        assert!(h.query_by_label("On slide 2").is_some(), "{way}");
+        cannot_be_sent(&mut h, "half a thought");
+        view_only(&mut h, false);
+        send(&mut h, [tap(Key::Enter, Modifiers::COMMAND)]);
+        assert_eq!(comments(&h), [(2, "half a thought".to_string(), None)], "{way}: with the right back it goes where it belongs");
+    }
+}
+
+#[test]
+fn a_text_closed_when_view_only_is_not_promised_to_go_on() {
+    let mut h = typed("half a thought");
+    view_only(&mut h, true);
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(message_bar::current(&h.ctx).expect("a message").text, "Comment kept. Choose Comment to see and copy it.");
+}
+
+#[test]
+fn every_kept_text_can_be_reached_when_view_only() {
+    let mut h = typed("second");
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    run(&mut h, "slide.go", json!({"index": 0}));
+    comment(&mut h);
+    send(&mut h, [letters("first"), tap(Key::Escape, Modifiers::NONE)]);
+    run(&mut h, "slide.new", json!({}));
+    view_only(&mut h, true);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        comment(&mut h);
+        seen.push(text(&h));
+        send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    }
+    seen.sort();
+    assert_eq!(seen, ["first", "second"]);
+}
+
+#[test]
+fn a_text_can_be_read_while_an_older_version_is_shown() {
+    let mut h = typed("about it");
+    let old = h.state().0.app.session.active_index().unwrap();
+    h.state_mut().1.view_only = true;
+    run(&mut h, "file.new", json!({}));
+    h.state_mut().0.app.session.close_document(old);
+    steps(&mut h, 2);
+    comment(&mut h);
+    assert_eq!(text(&h), "about it");
+    steps(&mut h, 5);
+    cannot_be_sent(&mut h, "about it");
+    view_only(&mut h, false);
+    assert_eq!(state(&h)["kept"], 1, "it has no slide yet: kept for the next Comment");
+    comment(&mut h);
+    send(&mut h, [tap(Key::Enter, Modifiers::COMMAND)]);
+    assert_eq!(comments(&h), [(1, "about it".to_string(), None)]);
+}
+
+#[test]
+fn a_viewer_without_a_kept_text_has_no_way_in() {
+    let mut h = deck();
+    view_only(&mut h, true);
+    assert!(h.get_by_label("Add comment").accesskit_node().is_disabled());
+    let at = insert_menu(&mut h);
+    click_at(&mut h, at);
+    assert!(!is_open(&h));
+
+    let mut h = typed("kept");
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    view_only(&mut h, true);
+    assert!(h.get_by_label("Insert table").accesskit_node().is_disabled(), "only Comment works");
+}
+
+#[test]
+fn a_new_object_with_a_gone_ones_id_does_not_get_its_text() {
+    let mut h = deck();
+    let a = rect(&mut h);
+    select(&mut h, a);
+    comment(&mut h);
+    send(&mut h, [letters("about it"), tap(Key::Escape, Modifiers::NONE)]);
+    // Deleted and brought back, it is the same one.
+    run(&mut h, "edit.delete", json!({"ids": [a]}));
+    run(&mut h, "edit.undo", json!({}));
+    comment(&mut h);
+    assert!(h.query_by_label_contains("That object is gone.").is_none(), "brought back");
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(rect(&mut h), a, "control: the id is given out again");
+    comment(&mut h);
+    assert_eq!(text(&h), "about it");
+    assert!(h.query_by_label("That object is gone. Comment on the slide instead?").is_some());
+    send(&mut h, [tap(Key::Enter, Modifiers::COMMAND)]);
+    assert!(comments(&h).is_empty());
+}
+
+#[test]
+fn a_new_slide_with_a_gone_ones_id_does_not_get_its_text_in_silence() {
+    let mut h = typed("about it");
+    let id = slide_id(&h, 1);
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    run(&mut h, "edit.undo", json!({}));
+    run(&mut h, "slide.new", json!({}));
+    assert_eq!(slide_id(&h, 1), id, "control: the id is given out again");
+    comment(&mut h);
+    assert_eq!(text(&h), "about it");
+    assert!(h.query_by_label_contains("a slide that can't be found any more").is_some());
+}
+
+#[test]
+fn a_second_ctrl_enter_right_after_sending_starts_no_show() {
+    let mut h = typed("one");
+    for _ in 0..2 {
+        h.input_mut().events.extend(tap(Key::Enter, Modifiers::COMMAND));
+        steps(&mut h, 1);
+    }
+    steps(&mut h, 6);
+    assert_eq!(comments(&h).len(), 1);
+    assert!(!showing(&h));
+    send(&mut h, [tap(Key::Enter, Modifiers::COMMAND)]);
+    assert!(showing(&h), "a little later it is the show's key again");
+}
+
+#[test]
+fn enter_still_held_after_ctrl_is_let_go_types_nothing() {
+    let mut h = writing();
+    let before = slide_words(&h);
+    comment(&mut h);
+    send(&mut h, [letters("note")]);
+    h.input_mut().events.push(ev(Key::Enter, Modifiers::COMMAND, true));
+    steps(&mut h, 2);
+    for _ in 0..5 {
+        h.input_mut().events.push(ev(Key::Enter, Modifiers::NONE, true));
+        steps(&mut h, 1);
+    }
+    assert_eq!(comments(&h).len(), 1);
+    assert_eq!(slide_words(&h), before, "no new lines");
+    send(&mut h, [vec![ev(Key::Enter, Modifiers::NONE, false)], tap(Key::Enter, Modifiers::NONE)]);
+    assert_ne!(slide_words(&h), before, "control: pressed again it is a new line");
+}
+
+/// The click that chooses Comment and what is typed after it, in one frame.
+fn click_and_type(h: &mut Deck, pos: Pos2) {
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    steps(h, 1);
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.push(button(true));
+    steps(h, 1);
+    h.input_mut().events.push(button(false));
+    send(h, [letters("hello")]);
+}
+
+#[test]
+fn typing_right_after_a_click_in_deckcrafts_panel_or_menu_is_all_in_the_box() {
+    let mut h = writing();
+    let before = slide_words(&h);
+    h.state_mut().0.app.ui.pane = Some("comments".into());
+    steps(&mut h, 3);
+    let at = h.get_by_label("+ New Comment").rect().center();
+    click_and_type(&mut h, at);
+    assert_eq!(text(&h), "hello", "panel");
+    assert_eq!(slide_words(&h), before, "panel");
+
+    let mut h = deck();
+    let all: Vec<u32> = h.state().0.app.session.active().unwrap().doc.slides[1].shapes.iter().map(|s| s.id.0).collect();
+    run(&mut h, "edit.delete", json!({"ids": all}));
+    pick(&mut h, pos2(700.0, 480.0), PointerButton::Secondary);
+    let at = h.get_by_label_contains("New Comment").rect().center();
+    click_and_type(&mut h, at);
+    assert_eq!(text(&h), "hello", "right-click");
+}
+
+/// The window's upper and lower edge.
+fn edges(h: &Deck) -> (f32, f32) {
+    let top = place(h, "comment:cross").y - starbase_design::current::space::XL - starbase_design::ui::ROUND_BUTTON / 2.0;
+    (top, 2.0 * place(h, "comment:window").y - top)
+}
+
+#[test]
+fn the_whole_window_is_in_view_with_its_messages() {
+    for refused in [false, true] {
+        let mut h = deck();
+        h.set_size(egui::vec2(1200.0, 600.0));
+        comment(&mut h);
+        for i in 0..40 {
+            send(&mut h, [letters(&i.to_string()), tap(Key::Enter, Modifiers::NONE)]);
+        }
+        send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+        let id = slide_id(&h, 1);
+        run(&mut h, "slide.delete", json!({"ids": [id]}));
+        let a = run(&mut h, "insert.textBox", json!({"text": "W".repeat(60)}))["id"].clone();
+        comment(&mut h);
+        assert!(h.query_by_label_contains("a slide that can't be found any more").is_some());
+        if refused {
+            h.state().1.opening.set(true);
+            send(&mut h, [tap(Key::Enter, Modifiers::COMMAND)]);
+            assert!(h.query_by_label_contains("The comment couldn't be sent:").is_some());
+        } else {
+            run(&mut h, "edit.delete", json!({"ids": [a]}));
+            assert!(h.query_by_label_contains("That object is gone.").is_some());
+        }
+        steps(&mut h, 3);
+        let (top, bottom) = edges(&h);
+        assert!(top >= 0.0 && bottom <= 600.0, "from {top} to {bottom}, refused: {refused}");
+        assert!(bottom - top > 400.0, "control: the text has the room there is, {top} to {bottom}");
+    }
 }

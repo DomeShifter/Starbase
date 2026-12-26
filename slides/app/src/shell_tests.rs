@@ -201,7 +201,7 @@ fn download_hands_over_a_pptx() {
 
 /// A pretend server link, to see the title row and what a viewer may do.
 pub(crate) struct FakeDrive {
-    view_only: bool,
+    pub(crate) view_only: bool,
     /// Card 303: the drive reason and the not-saved line a demotion brings.
     reason: Option<String>,
     lost: Option<String>,
