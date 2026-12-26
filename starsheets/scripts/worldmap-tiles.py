@@ -21,6 +21,7 @@ Format: PMTiles v3 (https://github.com/protomaps/PMTiles), pieces are gzipped Ma
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import struct
@@ -233,9 +234,12 @@ class Source:
                     if r.status != 206 or not r.headers.get("Content-Range", "").startswith(f"bytes {at}-"):
                         raise OSError(f"asked for a range, got {r.status} {r.headers.get('Content-Range')}")
                     b = r.read(size)
+                    # A connection that ends early gives a short answer without an error.
+                    if len(b) != int(r.headers.get("Content-Length", len(b))):
+                        raise OSError(f"the connection ended after {len(b)} bytes")
                 self.asked += len(b)
                 return b
-            except OSError as e:
+            except (OSError, http.client.HTTPException) as e:
                 if attempt == 4:
                     raise
                 print(f"again in {2 ** attempt} s: {e}", file=sys.stderr)
