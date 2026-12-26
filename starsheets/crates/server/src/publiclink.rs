@@ -531,6 +531,50 @@ impl Pending {
                 Ok(_) => answer,
             };
         }
+        // Card 595: a board that was given another kind's name is still a board, with its Bin and its names.
+        let most = crate::kanbanbin::MAX_BYTES as u64;
+        let named = crate::store::is_board(&rel);
+        if let (true, Ok(f)) = (head, &file)
+            && (named || crate::kanbanfields::may_be_board(f, most).unwrap_or(true))
+        {
+            // Its public copy would have to be made to know how long it is: a HEAD does without the length, and reads nothing.
+            let len = f.metadata().map_or(0, |m| m.len());
+            return match self.kind {
+                Kind::Bytes { cap: true, finish, .. } if len > MAX_SHOWN => finish(Err((413, TOO_BIG))),
+                Kind::Bytes { finish, .. } => finish(Ok(Vec::new())),
+                Kind::Stream(finish) => {
+                    let mut r = finish(file.map(|file| Streamed { file, len, rel }));
+                    r.stream = None;
+                    r
+                }
+            };
+        }
+        let board = match &file {
+            Ok(f) if !named => crate::kanbanfields::board_inside(f, most),
+            _ => Ok(None),
+        };
+        let board = match board {
+            Ok(board) => board,
+            Err(why) => {
+                return match self.kind {
+                    Kind::Bytes { finish, .. } => finish(Err(why)),
+                    Kind::Stream(finish) => finish(Err(why)),
+                };
+            }
+        };
+        if let (Some(clean), Ok(file)) = (board, &file) {
+            return match self.kind {
+                Kind::Bytes { finish, .. } => finish(Ok(clean)),
+                Kind::Stream(finish) => {
+                    let Ok(file) = file.try_clone() else { return finish(Err((500, "Couldn't read the file."))) };
+                    let mut r = finish(Ok(Streamed { file, len: clean.len() as u64, rel }));
+                    if r.stream.take().is_some() {
+                        r.body = clean;
+                    }
+                    r
+                }
+            };
+        }
         match self.kind {
             Kind::Bytes { cap, bare: true, finish } if head => {
                 let f = match file {
@@ -584,6 +628,12 @@ fn read_bare(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec
 fn stream_then(store: &Store, rel: &str, finish: impl FnOnce(Result<Streamed, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
     let file = store.open_safe(rel).ok_or((404, "That file is gone."));
     Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Stream(Box::new(finish)), on_head: None })
+}
+
+/// Card 595: a board nobody can read whole, so nobody can say what it would give away.
+fn damaged() -> Reply {
+    let (code, why) = crate::kanbanfields::DAMAGED;
+    page(code, "Damaged file", &format!("<p>{why}</p>"))
 }
 
 fn attachment_stream(name: &str, st: Streamed) -> Reply {
@@ -750,8 +800,9 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
             }
             if what == "download" && crate::store::is_board(&name) {
                 // Card 595: without the names of who made and changed each card.
-                return read_then(store, &rel, true, move |got| match got {
-                    Ok(data) => attachment(&name, crate::kanbanfields::for_public(data)),
+                return read_then(store, &rel, true, move |got| match got.and_then(crate::kanbanfields::for_public) {
+                    Ok(data) => attachment(&name, data),
+                    Err(crate::kanbanfields::DAMAGED) => damaged(),
                     Err((404, _)) => page(404, "File not found", "<p>That file is gone.</p>"),
                     Err((413, why)) => page(413, "Too big to show", &format!("<p>{why}</p>")),
                     Err(_) => page(500, "Couldn't read the file", ""),
@@ -760,6 +811,7 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
             if what == "download" {
                 return stream_then(store, &rel, move |got| match got {
                     Ok(st) => attachment_stream(&name, st),
+                    Err(crate::kanbanfields::DAMAGED) => damaged(),
                     Err((404, _)) => page(404, "File not found", "<p>That file is gone.</p>"),
                     Err(_) => page(500, "Couldn't read the file", ""),
                 });
@@ -767,6 +819,7 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
             read_bare(store, &rel, true, move |got| {
                 let data = match got {
                     Ok(d) => d,
+                    Err(crate::kanbanfields::DAMAGED) => return damaged(),
                     Err((404, _)) => return page(404, "File not found", "<p>That file is gone.</p>"),
                     Err((413, why)) => return page(413, "Too big to show", &format!("<p>{why}</p>")),
                     Err(_) => return page(500, "Couldn't read the file", ""),
