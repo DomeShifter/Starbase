@@ -1229,7 +1229,9 @@ impl Link {
         }
         let (check, waits, quiet_in) = {
             let s = self.state.borrow();
-            (s.thumb_check, s.thumb.waits_for_quiet(), s.thumb.quiet_in(t))
+            // A save's own pictures come first, without waiting: whoever leaves at once has them drawn.
+            let saved = s.thumb.pending() && !s.thumb.waits_for_quiet();
+            (s.thumb_check && !saved, s.thumb.waits_for_quiet(), s.thumb.quiet_in(t))
         };
         if check || waits {
             // Not while the document is still being read or its fonts are on their way: the picture

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Card 638: the page colour in dark mode, and Drive's preview pictures of documents. Real clicks, own accounts of the test server.
 Exit 1: the product fails; exit 3 / INVALID: the test's own set-up failed."""
-import io, os, sys, time, zipfile
+import io, json, os, sys, time, zipfile
 from PIL import Image
 from starbase_browser import unique_name
 import starbase_ui
@@ -86,6 +86,15 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
             out[look] = (r.headers.get("etag", ""), len(r.body())) if r.status == 200 else None
         return out
 
+    def both_of(fid, version):
+        """Both pictures are there, each with the tag of its own look of `version`."""
+        t = thumbs(fid); return all(t.values()) and t["L"][0].strip('W/"').endswith("/" + version) and t["D"][0].strip('W/"').endswith(f"/{version}/dark")
+
+    def puts(do):
+        """Which pictures the page sends while `do` runs."""
+        seen = []; f = lambda r: "/thumb" in r.url and r.method == "PUT" and seen.append("D" if "dark=1" in r.url else "L")
+        u.pg.on("request", f); do(); u.pg.remove_listener("request", f); return seen
+
     def info(fid):
         r = rq.get(u.base + "/api/files"); d = r.json(); d = d if isinstance(d, list) else d.get("files", [])
         f = next((f for f in d if f.get("id") == fid), {}); return {k: v for k, v in f.items() if k in ("version", "modified", "updated", "mtime", "modified_ms")}
@@ -123,12 +132,27 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
     u.open("drive"); time.sleep(5); now = thumbs(big["id"])
     print("after leaving at once:", had, now, flush=True)
     docs(big["id"])
-    ver = lambda t: {k: v and v[0].strip('"').split("-")[0].split("d")[0] for k, v in t.items()}
-    check(u.wait_for(lambda: len(set(ver(thumbs(big["id"])).values())) == 1 and thumbs(big["id"]) != had, 45), "after leaving at once and opening again both pictures are of the last version", thumbs(big["id"]))
+    last = info(big["id"]).get("version"); setup(last and last != before["version"], "the server has the new version", (before, last))
+    check(u.wait_for(lambda: both_of(big["id"], last), 45), "after leaving at once and opening again both pictures are of the last version", (last, thumbs(big["id"])))
+
+    # A viewer sends nothing; the same reading sees the owner's two.
+    seen = upload("page-viewer", colours())
+    r = rq.post(u.base + f"/api/files/{seen['id']}/sharing", data=json.dumps({"people": {"bob": "viewer"}}), headers={"content-type": "application/json"})
+    setup(r.status < 400, "shared with a viewer", r.status)
+    u.sign_in("bob"); n = puts(lambda: (docs(seen["id"]), time.sleep(12))); u.sign_in("ada")
+    check(n == [] and thumbs(seen["id"]) == {"L": None, "D": None}, "a viewer's page sends no pictures", (n, thumbs(seen["id"])))
+    n = puts(lambda: (docs(seen["id"]), time.sleep(12)))
+    check(sorted(n) == ["D", "L"], "the owner's page sends both", n)
 
     f = upload("page-colours", colours()); docs(f["id"]); time.sleep(4)
     check(is_page(DARK), "dark mode: the page is dark", page())
     u.shot("document-dark"); u.pg.keyboard.press("Control+a"); time.sleep(1); u.shot("document-dark-selected")
+    # Typing and undo on the dark page.
+    u.pg.keyboard.press("Control+Home"); u.pg.keyboard.type("Typed "); time.sleep(1); u.shot("document-dark-typed")
+    check(u.snapshot("dirty") is True and is_page(DARK), "typed on the dark page", u.snapshot("dirty"))
+    for _ in range(6): u.pg.keyboard.press("Control+z")
+    time.sleep(1); u.shot("document-dark-undone"); check(is_page(DARK), "undo leaves the page dark", page())
+    u.pg.keyboard.press("Control+s"); u.wait_for(lambda: u.snapshot("dirty") is False, 20)
     dirty = u.snapshot("dirty")
     try: choose("white")
     except Exception as e: check(False, "View > Page colour in dark mode opens the setting", e)
