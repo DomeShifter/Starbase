@@ -6,9 +6,7 @@ use egui::{Context, RichText};
 use serde_json::json;
 use starbase_design::current::text;
 use starbase_design::settings_catalogue::{App, SECTIONS, Where, first_section, with_state};
-use starbase_design::ui::{
-    self, Extra, FrameCfg, Look, SPELLING_WORDS, SpellingAct, SpellingForm, SpellingParts, SpellingView, settings_frame,
-};
+use starbase_design::ui::{self, Extra, FrameCfg, Look, SPELLING_WORDS, SpellingAct, SpellingForm, SpellingParts, SpellingView, settings_frame};
 use starbase_spell::Language;
 use starbase_spell::word_sync::Kept;
 use wordcraft_ui_egui::WordApp;

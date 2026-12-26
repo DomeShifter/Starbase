@@ -47,13 +47,7 @@ pub struct Info {
 }
 
 pub fn info() -> Info {
-    DESK.with_borrow(|d| Info {
-        words: d.book.texts(),
-        kept: d.book.kept(),
-        sent_add: d.sent_add,
-        sent_remove: d.sent_remove,
-        failed: d.failed,
-    })
+    DESK.with_borrow(|d| Info { words: d.book.texts(), kept: d.book.kept(), sent_add: d.sent_add, sent_remove: d.sent_remove, failed: d.failed })
 }
 
 /// Read the account's list again (and send what could not be sent before).

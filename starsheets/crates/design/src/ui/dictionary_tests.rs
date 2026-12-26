@@ -284,7 +284,10 @@ fn s634_several_words_are_chosen_and_find_ends_the_choice() {
 #[test]
 fn s634_delete_removes_one_word_and_undo_brings_back_all_of_it() {
     let mut h = open(&["alpha", "beta", "gamma"]);
-    let extra: Entry = Entry { extra: [("added".to_string(), "2025-01-02".into()), ("langs".to_string(), serde_json::json!(["de"]))].into_iter().collect(), ..Entry::new("Beta") };
+    let extra: Entry = Entry {
+        extra: [("added".to_string(), "2025-01-02".into()), ("langs".to_string(), serde_json::json!(["de"]))].into_iter().collect(),
+        ..Entry::new("Beta")
+    };
     elsewhere(&mut h, |s| drop(s.insert("beta".into(), extra.clone())));
     click(&mut h, "Beta");
     // Held down, a key does its work once.
@@ -347,7 +350,10 @@ fn s634_a_list_that_is_not_known_is_never_an_empty_one() {
     assert!(has(&h, "Your dictionary could not be read") && !has(&h, "No words yet") && !has(&h, "0 words"));
     assert!(!has(&h, "Start a new dictionary"), "only a damaged one is begun again");
     // Locked: no key changes anything.
-    at_once(&mut h, vec![Event::Text("x".into()), press(Key::Enter, Modifiers::NONE), press(Key::A, Modifiers::COMMAND), press(Key::Delete, Modifiers::NONE)]);
+    at_once(
+        &mut h,
+        vec![Event::Text("x".into()), press(Key::Enter, Modifiers::NONE), press(Key::A, Modifiers::COMMAND), press(Key::Delete, Modifiers::NONE)],
+    );
     click(&mut h, "Add a word");
     assert!(h.state().win.line.is_none() && !h.state().win.choosing);
     click(&mut h, "Try again");
@@ -561,7 +567,15 @@ fn s634_a_long_afternoon_loses_nothing() {
                 4 | 5 => {
                     if let Some(w) = there {
                         click(&mut h, &w);
-                        at_once(&mut h, vec![press(Key::F2, Modifiers::NONE), press(Key::A, Modifiers::COMMAND), Event::Text(word.clone()), press(Key::Enter, Modifiers::NONE)]);
+                        at_once(
+                            &mut h,
+                            vec![
+                                press(Key::F2, Modifiers::NONE),
+                                press(Key::A, Modifiers::COMMAND),
+                                Event::Text(word.clone()),
+                                press(Key::Enter, Modifiers::NONE),
+                            ],
+                        );
                         if w != word {
                             before.push(mine.clone());
                             mine.remove(&w);

@@ -39,15 +39,7 @@ fn harness() -> Harness<'static, T> {
             form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
             let error = t.failed.then_some("the word list could not be read");
             let languages: Vec<&str> = t.languages.iter().map(String::as_str).collect();
-            let view = SpellingView {
-                on: true,
-                grammar: true,
-                languages: &languages,
-                language: 0,
-                dictionary: &t.dictionary,
-                error,
-                old: &t.old,
-            };
+            let view = SpellingView { on: true, grammar: true, languages: &languages, language: 0, dictionary: &t.dictionary, error, old: &t.old };
             let acts = spelling_section(ui, &parts, &mut t.form, &view);
             t.acts.extend(acts);
         },
