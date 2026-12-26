@@ -1961,27 +1961,6 @@ impl Shell {
         }
     }
 
-    /// Whether one of Docs' own windows that take all keys stands over the document.
-    fn covered(&self, ctx: &egui::Context) -> bool {
-        self.settings.is_open()
-            || self.borders.is_open()
-            || self.page_setup.is_open()
-            || self.word_count.is_open()
-            || starbase_design::about::is_open(ctx)
-    }
-
-    /// Whether any window of Docs' own, or the version history, is open.
-    fn window_over(&self, ctx: &egui::Context) -> bool {
-        self.covered(ctx)
-            || self.history.open
-            || self.shortcuts.open
-            || self.emoji.open
-            || self.new_popup.is_some()
-            || self.share.is_open()
-            || self.restart.is_some()
-            || self.custom.is_some()
-    }
-
     /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
     /// it takes the keyboard back from a window that closed.
     fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) -> bool {
@@ -2125,6 +2104,9 @@ impl Shell {
 
     /// StarDocs' own shortcuts, taken before WordCraft sees the keys.
     fn keys(&mut self, app: &mut WordApp, ctx: &egui::Context) {
+        if self.word_count.is_open() {
+            return;
+        }
         use egui::{Key, KeyboardShortcut, Modifiers};
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let ctrl_alt = Modifiers::COMMAND | Modifiers::ALT;
