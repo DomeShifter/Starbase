@@ -1637,7 +1637,9 @@ fn comment_merge_random_writer_and_reader() {
                             }
                         }
                         _ => {
-                            let all = tokens(&seen(&b.doc).0);
+                            // A copied part of a word is found in that word first: it can't be picked.
+                            let text = seen(&b.doc).0;
+                            let all: Vec<String> = tokens(&text).into_iter().filter(|w| text.matches(w.as_str()).count() == 1).collect();
                             let mut w = all[d.roll(all.len())].clone();
                             // On two words now and then.
                             let next = all.iter().map(|n| format!("{w} {n}")).find(|two| seen(&b.doc).0.contains(two.as_str()));
