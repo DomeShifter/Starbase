@@ -6,7 +6,7 @@
 - Docs: a see-through picture with dark lines, such as a chart, gets white behind it on a dark page.
 
 ### Fixed
-- Drive: documents with a full page of text or a photo get their preview picture, and the dark and the light one are both up to date after you leave the document. Older ones are put right when you open them.
+- Drive: documents with a full page of text or a photo get their preview picture, dark and light. In Chrome and Edge, if you leave a long document right after saving, its card can show the older picture until you open the document again.
 
 Can now: write on a white page while the rest of Starbase is dark
 Area: docs
