@@ -85,3 +85,7 @@ impl AfterWindow {
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "after_window_tests.rs"]
+mod tests;

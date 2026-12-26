@@ -434,6 +434,21 @@ fn two_things_in_one_frame() {
     assert_eq!((is_open(&h), now(&h).title, body_text(&mut h).matches('Z').count()), (false, "Summer".into(), 1));
 }
 
+/// A slow frame: another box is clicked, a letter typed and Save clicked, all at once.
+#[test]
+fn a_letter_between_two_clicks_goes_into_the_box_that_was_clicked() {
+    let mut h = garden();
+    open(&mut h);
+    let page = body_text(&mut h);
+    let (author, save) = (place(&h, "details:author"), place(&h, "details:save"));
+    let click = |at| [Event::PointerMoved(at), button(at, true), button(at, false)];
+    one_frame(&mut h, [&click(author)[..], &[Event::Text("Z".into())], &click(save)].concat());
+    steps(&mut h, 8);
+    assert!(!is_open(&h));
+    assert_eq!((now(&h).creator.replace('Z', ""), now(&h).creator.matches('Z').count()), ("Ada Finch".into(), 1), "{:?}", now(&h));
+    assert_eq!((now(&h).title, body_text(&mut h)), (core().title, page));
+}
+
 /// The Enter that chose the row in the menu is still down: it doesn't press Close.
 #[test]
 fn an_enter_held_from_the_menu_does_nothing() {
@@ -499,42 +514,37 @@ fn who_saved_it_last_and_when() {
     assert_eq!(moment((2027, 1, 3, 9, 5)), "3 Jan 2027 (09:05)");
 }
 
+/// The one sentence, whatever is in the file: nothing is counted, so it can't be wrong.
 #[test]
-fn an_emptied_author_says_where_the_name_still_is() {
+fn an_emptied_author_says_that_names_can_still_be_in_the_file() {
+    const LINE: &str = "Names can still be in this file: each save adds yours as Last saved by, and comments and suggestions carry names.";
     let alone: Change = |_| ();
     let commented: Change = |h| {
         run(h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 3}}));
         run(h, "review.newComment", json!({"text": "Which tea?"}));
     };
-    let suggested: Change = |h| {
+    let restyled: Change = |h| {
         run(h, "review.trackChanges", json!({"value": true}));
-        run(h, "text.insert", json!({"text": "Good "}));
+        run(h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 3}}));
+        run(h, "format.bold", json!({}));
     };
-    for (what, change, line) in
-        [("neither", alone, STILL_NAMED), ("a comment", commented, STILL_NAMED_BESIDE), ("a suggestion", suggested, STILL_NAMED_BESIDE)]
-    {
+    let never_saved: Change = |h| h.state_mut().app.session.doc.core.last_modified_by.clear();
+    for (what, change) in [("nothing else", alone), ("a comment", commented), ("tracked formatting", restyled), ("never saved", never_saved)] {
         let mut h = garden();
         change(&mut h);
         open(&mut h);
-        let said = |h: &H| (on_screen(h, STILL_NAMED), on_screen(h, STILL_NAMED_BESIDE));
-        assert_eq!(said(&h), (false, false), "{what}");
+        assert!(!on_screen(&h, LINE), "{what}");
         write(&mut h, "author", "");
-        assert_eq!(said(&h), (line == STILL_NAMED, line == STILL_NAMED_BESIDE), "{what}");
+        assert!(on_screen(&h, LINE), "{what}");
         type_text(&mut h, "B");
-        assert_eq!(said(&h), (false, false), "{what}: there is an author again");
+        assert!(!on_screen(&h, LINE), "{what}: there is an author again");
         keys(&mut h, Modifiers::NONE, Key::Backspace);
-        assert_eq!(said(&h), (line == STILL_NAMED, line == STILL_NAMED_BESIDE), "{what}");
+        assert!(on_screen(&h, LINE), "{what}");
         save(&mut h);
         assert_eq!(now(&h).creator, "", "{what}");
         open(&mut h);
-        assert_eq!(said(&h), (false, false), "{what}: it was empty already");
+        assert!(!on_screen(&h, LINE), "{what}: it was empty already");
     }
-    // A suggestion made meanwhile.
-    let mut h = garden();
-    open(&mut h);
-    write(&mut h, "author", "");
-    suggested(&mut h);
-    assert!(on_screen(&h, STILL_NAMED_BESIDE) && !on_screen(&h, STILL_NAMED));
 }
 
 #[test]
@@ -542,7 +552,7 @@ fn a_file_that_leaves_out_names_has_no_box_for_the_author() {
     let mut h = garden();
     h.state_mut().app.session.doc.settings.remove_personal_info = true;
     open(&mut h);
-    assert!(on_screen(&h, NAMES_LEFT_OUT) && on_screen(&h, "Ada Finch"));
+    assert!(on_screen(&h, "This file asks for names to be left out. Some can still be in it.") && on_screen(&h, "Ada Finch"));
     assert_eq!(shown(&mut h)["editable"], json!([true, false, true, true]));
     write(&mut h, "keywords", "tea");
     save(&mut h);
@@ -640,20 +650,28 @@ mod on_disk {
         assert_eq!((title(&path).title, title(&dir.join("Plan (conflicted copy).docx")).title), ("Theirs".into(), "Ours".into()));
     }
 
-    /// The line under Author is true: the saved file has no author, and it has who saved it.
+    /// The line under Author is true for every kind of file that is saved: no author any more, however often it
+    /// is opened and saved again, and whoever saved it last.
     #[test]
     fn after_emptying_the_author_the_file_still_names_who_saved_it() {
-        let dir = temp_dir("details-author");
-        let path = dir.join("Plan.docx");
-        let mut doc = Document::from_text("Original");
-        doc.core.creator = "Ada Finch".into();
-        std::fs::write(&path, io::save_bytes("Plan.docx", &doc).unwrap()).unwrap();
-        let clock = Clock::default();
-        let mut h = window(&dir, Some(path.clone()), &clock);
-        h.state_mut().app.session.author = "Ada Finch (ada)".into();
-        give(&mut h, 1, "");
-        wait_for_save(&mut h, &clock);
-        let core = title(&path);
-        assert_eq!((&*core.creator, &*core.last_modified_by), ("", "Ada Finch (ada)"));
+        for ending in ["docx", "docm", "dotx", "dotm", "odt"] {
+            let dir = temp_dir(&format!("details-author-{ending}"));
+            let path = dir.join(format!("Plan.{ending}"));
+            let mut doc = Document::from_text("Original");
+            doc.core.creator = "Ada Finch".into();
+            std::fs::write(&path, io::save_bytes(&format!("Plan.{ending}"), &doc).unwrap()).unwrap();
+            for who in ["Ada Finch (ada)", "Bo Reed (bo)"] {
+                let clock = Clock::default();
+                let mut h = window(&dir, Some(path.clone()), &clock);
+                h.state_mut().app.session.author = who.into();
+                let first = who.starts_with("Ada");
+                assert_eq!(h.state().app.session.doc.core.creator, if first { "Ada Finch" } else { "" }, "{ending}");
+                // The second one changes the subject only.
+                give(&mut h, if first { 1 } else { 2 }, if first { "" } else { "Plants" });
+                wait_for_save(&mut h, &clock);
+                let core = io::open_bytes(&format!("a.{ending}"), &std::fs::read(&path).unwrap()).unwrap().core;
+                assert_eq!((&*core.creator, &*core.last_modified_by), ("", who), "{ending}");
+            }
+        }
     }
 }

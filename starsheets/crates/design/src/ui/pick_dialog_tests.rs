@@ -20,6 +20,8 @@ struct Page {
     stays: bool,
     several_lines: bool,
     list: bool,
+    /// Another box above the word's.
+    two: bool,
     // What came of it.
     form: PickForm,
     open: bool,
@@ -29,6 +31,9 @@ struct Page {
     word: String,
     text: String,
     list_shown: bool,
+    first: String,
+    /// Clicks that reached the page beside its box.
+    on_page: usize,
 }
 
 type Win = Harness<'static, Page>;
@@ -53,6 +58,7 @@ fn page(set: impl FnOnce(&mut Page)) -> Win {
         stays: false,
         several_lines: false,
         list: false,
+        two: false,
         form: PickForm::default(),
         open: false,
         ends: Vec::new(),
@@ -61,6 +67,8 @@ fn page(set: impl FnOnce(&mut Page)) -> Win {
         word: String::new(),
         text: String::new(),
         list_shown: false,
+        first: String::new(),
+        on_page: 0,
     };
     set(&mut p);
     let mut h = Harness::builder().with_size(vec2(1200.0, 600.0)).build_ui_state(draw, p);
@@ -93,6 +101,10 @@ fn draw(ui: &mut Ui, p: &mut Page) {
                 if opening {
                     ui.memory_mut(|m| m.request_focus(word_box()));
                 }
+                if p.two {
+                    let name = ui.label("First").id;
+                    ui.add(egui::TextEdit::singleline(&mut p.first)).labelled_by(name);
+                }
                 let edit = if p.several_lines { egui::TextEdit::multiline(&mut p.word) } else { egui::TextEdit::singleline(&mut p.word) };
                 let name = ui.label("Word").id;
                 ui.add(edit.id(word_box())).labelled_by(name);
@@ -120,6 +132,9 @@ fn draw(ui: &mut Ui, p: &mut Page) {
         }
     } else {
         p.form.settle(&ctx);
+    }
+    if ui.interact(ctx.content_rect(), Id::unique("the rest of the page"), Sense::click()).clicked() {
+        p.on_page += 1;
     }
     let name = ui.label("Page").id;
     ui.add(egui::TextEdit::singleline(&mut p.text).id(page_box())).labelled_by(name);
@@ -341,6 +356,57 @@ fn letters_around_the_window_arrive_once() {
     steps(&mut h, 4);
     assert_eq!((h.state().word.as_str(), h.state().text.as_str()), ("abc", ""), "the window stayed");
     assert_eq!(ends(&h), [FormEnd::Main, FormEnd::Esc]);
+}
+
+/// The mouse goes to `at` and clicks there.
+fn clicks(at: Pos2) -> [Event; 3] {
+    [Event::PointerMoved(at), button(at, true), button(at, false)]
+}
+
+/// Clicks and letters of one slow frame come one after the other, each where it was meant.
+#[test]
+fn clicks_and_letters_of_one_frame_keep_their_order() {
+    let open = || {
+        let h = opened(|p| p.two = true);
+        let at = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::TextInput, name).rect().center();
+        let (first, word, save, cancel) = (at("First"), at("Word"), place(&h, FormEnd::Main), place(&h, FormEnd::Other(0)));
+        (h, first, word, save, cancel)
+    };
+    let has = |h: &Win| (h.state().first.clone(), h.state().word.clone(), h.state().text.clone());
+    let is = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+
+    let (mut h, first, _, save, _) = open();
+    at_once(&mut h, [&clicks(first)[..], &[text("a")], &clicks(save)].concat());
+    steps(&mut h, 6);
+    assert_eq!((has(&h), ends(&h)), (is("a", "", ""), &[FormEnd::Main][..]), "a box, a letter, Insert");
+
+    let (mut h, first, word, save, _) = open();
+    at_once(&mut h, [&clicks(first)[..], &[text("a")], &clicks(word), &[text("b")], &clicks(save), &[text("c")]].concat());
+    steps(&mut h, 8);
+    assert_eq!((has(&h), ends(&h)), (is("a", "b", "c"), &[FormEnd::Main][..]), "both boxes, Insert, and on");
+
+    let (mut h, first, ..) = open();
+    at_once(&mut h, [&[text("a")][..], &clicks(first), &[text("b")]].concat());
+    steps(&mut h, 6);
+    assert_eq!((has(&h), ends(&h)), (is("b", "a", ""), &[][..]), "a letter, another box, a letter");
+
+    let (mut h, _, _, save, _) = open();
+    at_once(&mut h, [Event::PointerMoved(save), button(save, true), text("a"), button(save, false)]);
+    steps(&mut h, 6);
+    assert_eq!((has(&h), ends(&h)), (is("", "a", ""), &[FormEnd::Main][..]), "a letter while the button is down");
+    assert!(!h.ctx.input(|i| i.pointer.any_down()));
+
+    // The window is gone: a click that was meant for it doesn't reach what is behind it.
+    for end in [FormEnd::Main, FormEnd::Other(0)] {
+        let (mut h, _, _, save, cancel) = open();
+        let (one, other) = if end == FormEnd::Main { (save, cancel) } else { (cancel, save) };
+        at_once(&mut h, [&clicks(one)[..], &[text("a")], &clicks(other), &[text("b")]].concat());
+        steps(&mut h, 8);
+        assert_eq!((has(&h), ends(&h)), (is("", "", "ab"), &[end][..]), "{end:?}, letters, another button");
+        assert_eq!(h.state().on_page, 0, "{end:?}");
+        click(&mut h, other);
+        assert_eq!(h.state().on_page, 1, "the page has the mouse again");
+    }
 }
 
 #[test]

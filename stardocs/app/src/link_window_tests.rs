@@ -720,6 +720,26 @@ fn typing_around_the_window_loses_no_letter() {
     assert_eq!(text(&mut h), plain());
 }
 
+/// A slow frame: the Text box is clicked, a letter typed and Insert clicked, all at once.
+#[test]
+fn a_letter_between_two_clicks_goes_into_the_box_that_was_clicked() {
+    let mut h = garden();
+    open(&mut h);
+    type_text(&mut h, "example.com");
+    let click = |name: &str| {
+        let at = crate::shell::targets(&h.ctx)[name].clone();
+        let pos = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        [Event::PointerMoved(pos), button(true), button(false)]
+    };
+    let events = [&click("link:text")[..], &[Event::Text("Z".into())], &click("link:save")].concat();
+    h.input_mut().events.extend(events);
+    steps(&mut h, 9);
+    let found = links(&h);
+    assert_eq!((found.len(), found[0].2.as_str(), found[0].1.replace('Z', "")), (1, "https://example.com", "shared garden".into()), "{found:?}");
+    assert_eq!((found[0].1.matches('Z').count(), body_text(&mut h).matches('Z').count()), (1, 1), "{found:?}");
+}
+
 #[test]
 fn a_low_window_keeps_everything_in_view() {
     let mut h = garden();
