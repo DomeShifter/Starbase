@@ -22,7 +22,7 @@ use super::Index;
 
 /// Size, modified time, and how many times this server changed the map since it started
 /// ([`changed`]): a journal line (card 276) leaves the file's size and time as they were.
-type Stamp = (u64, Option<SystemTime>, u64);
+pub(super) type Stamp = (u64, Option<SystemTime>, u64);
 
 /// Per file: bumped after every journal line and whole write by this server.
 static VERSIONS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
@@ -55,7 +55,7 @@ thread_local! {
     pub(super) static DOC_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn stamp(path: &Path) -> Option<Stamp> {
+pub(super) fn stamp(path: &Path) -> Option<Stamp> {
     let v = version(path);
     fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok(), v))
 }

@@ -245,6 +245,8 @@ async fn locked_pictures_of_a_removed_account_stay_hidden_from_everybody() {
     let r = post("/api/users", "boss", json!({"username": "lkeve", "name": "New", "password": "lkevepassword"})).await;
     assert_eq!(r.status, 200, "{}", r.json);
     assert!(hidden("lkeve"), "the old one had it open; the new one has not");
+    let mut theirs = get(&app, "/api/photos/locked", Some("lkeve"), &[]).await;
+    assert_eq!((theirs.status, theirs.json["unlocked"].take()), (200, json!(false)), "Locked asks the new one for the password first");
     assert_eq!(post("/api/photos/locked/unlock", "lkeve", json!({"password": "lkevepassword"})).await.status, 200);
     let ids = get(&app, "/api/photos/locked/ids", Some("lkeve"), &[]).await;
     assert_eq!(ids.json["ids"], json!([]), "none of the old one's");
@@ -303,7 +305,7 @@ fn two_accounts_never_share_a_file() {
     // One of two that share a file is removed: the file is the other one's too.
     write(&s.meta().join("people/bob.words.json"), "{\"words\": [\"solstice\"]}");
     assert!(spaces::remove_account(&s, "bob.words").is_ok());
-    assert_eq!(crate::words::list(&s, "bob").unwrap(), ["solstice"]);
+    assert!(crate::words::list(&s, "bob").unwrap().keys().eq(["solstice"]));
 }
 
 /// Looking for a free name ends at the first list that can't be read: every name would be refused.

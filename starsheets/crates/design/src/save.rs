@@ -306,6 +306,11 @@ pub fn unsent_words(at: f64, now: f64, offset_min: i32) -> String {
     format!("Unsent changes found, up to {}.", clock(at, now, offset_min, "today "))
 }
 
+/// Beside a kept copy of a file that can't be opened, with its Download button.
+pub fn kept_words(name: &str, at: f64, now: f64, offset_min: i32) -> String {
+    format!("Your unsent changes to {name}, up to {}", clock(at, now, offset_min, "today "))
+}
+
 /// Year, month, day of a day number since 1970-01-01 (Howard Hinnant's civil_from_days).
 fn civil(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;

@@ -7,7 +7,7 @@ Per width 1280 then 960: Drive > Photos > People (photos:menu:view:people).
  1. Layout: people:same-card:K boxes, per row the same top y (+-1 px); all the same height and width (+-1 px),
     >= 300 px wide, <= 160 px tall (no letter-per-line text), none past the window's right edge (card 186/197).
     Unnamed suggestion reads "Same person?" (look at the shot), never "Is this this person?".
- 2. Yes twice fast on card 0 (people:same-yes:0, two clicks 80 ms apart, same spot): the box is gone at once
+ 2. Yes twice fast on the first card with a Yes (at most 3 faces, card 650; people:same-yes:K, two clicks 80 ms apart, same spot): the box is gone at once
     (home.photos.people.questions one less, its face in people.answered, within 0.5 s); no red message
     (home.photos.error stays null for 6 s); "Merged ... · Undo" bar shows.
  3. No on the next card (people:same-no:0): box gone at once, no red message.
@@ -88,14 +88,19 @@ def main():
                 q0 = pp().get("questions") or 0
                 rec(f"{w} three questions to start", q0 >= 3, q0)
                 s.shot(f"{br}-{w}-before"); even(w, "before")
-                r = tg()["people:same-yes:0"]
-                s.click_xy(r[0], r[1]); time.sleep(0.08); s.click_xy(r[0], r[1])
+                yes = sorted((k for k in tg() if k.startswith("people:same-yes:")), key=lambda k: int(k.rsplit(":", 1)[1]))
+                if not yes: raise AssertionError("every question on screen has more than 3 faces (no Yes, card 650): seed a smaller one")
+                awake = lambda which: wait(lambda: ((pp().get("same") or [{}])[0].get("awake") or [0, 0])[which])  # Yes and No sleep a second
+                wait(lambda: pp()["same"][int(yes[0].rsplit(":", 1)[1])]["awake"][0]); a0 = len(pp().get("answered") or [])
+                r = tg()[yes[0]]
+                s.click_xy(r[0], r[1], settle=0.08); s.click_xy(r[0], r[1])  # settle: 0.8 s by default, that is no double click
                 rec(f"{w} Yes: box gone at once", wait(lambda: (pp().get("questions") or 0) == q0 - 1 or len(pp().get("answered") or []) >= 1, 0.5), pp().get("answered"))
+                time.sleep(0.6); rec(f"{w} Yes twice fast answers one question", len(pp().get("answered") or []) == a0 + 1, pp().get("answered"))
                 no_red(w, "Yes twice")
                 s.shot(f"{br}-{w}-after-yes")
                 a1 = len(pp().get("answered") or [])  # count-based was racy: a refresh can bring a new question in
                 if "people:same-no:0" in tg():
-                    click("people:same-no:0")
+                    awake(1); click("people:same-no:0")
                     rec(f"{w} No: box gone at once", wait(lambda: len(pp().get("answered") or []) > a1, 0.5), pp().get("answered"))
                     no_red(w, "No")
                     s.shot(f"{br}-{w}-after-no")

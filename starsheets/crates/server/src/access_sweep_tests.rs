@@ -817,10 +817,10 @@ async fn stranger_acts(w: &World, one_model: bool) {
     assert_eq!(before.status, 200, "{}", before.json);
     assert_eq!(before.json["groups"].as_array().map(Vec::len), Some(2), "ann has two people: {}", before.json);
     assert_eq!(w.go("ann", "GET", &format!("/api/photos/people/{a}")).await.status, 200, "positive control: ann opens her own");
-    let body = |face: i64, into: &str| json!({"name": "Mallory", "into": into, "faces": [face], "face": face, "photos": [], "yes": true, "all": true, "move_to_name": "Mallory"});
+    let body = |face: i64, into: &str| json!({"name": "Mallory", "into": into, "faces": [face], "face": face, "photos": [], "yes": true, "move_to_name": "Mallory"});
     let mut seen = 0;
     for who in ["bob", "anon"] {
-        for act in ["name", "merge", "cover", "same", "ignore", "notface", "remove", "take", "confirm", "unconfirm"] {
+        for act in ["name", "merge", "cover", "same", "same/open", "ignore", "notface", "remove", "take", "confirm", "unconfirm"] {
             let (real, made) = (format!("/api/photos/people/{a}/{act}"), format!("/api/photos/people/{fake}/{act}"));
             let (x, y) = (post_as(w, who, &real, body(fa, &b)).await, post_as(w, who, &made, body(fa, &b)).await);
             seen += 1;

@@ -1,34 +1,18 @@
 //! Card 607: a person's page is also a place to find pictures and do things with them. The Photos
-//! tab has All photos' own selection bar (pick.rs); on the Faces tab "Their pictures" offers the
-//! same actions for the pictures the ticked faces are in. After pictures were binned or put back
-//! the open page is read again, so its tiles and counts are the server's.
-//!
-//! No "Move to bin" for faces: when the same picture is there twice, a face names only one of the
-//! files (the first the server finds, which may be somebody else's). The Photos tab shows both.
+//! tab has All photos' own selection bar (pick.rs); the Faces tab is only for sorting out faces and
+//! has none of it (card 651). After pictures were binned or put back the open page is read again,
+//! so its tiles and counts are the server's.
 
 use std::collections::{BTreeSet, HashSet};
 
 use serde_json::{Value as Json, json};
-use starbase_design::ui::plural;
 
 use super::super::albums::{Card, Tab};
-use super::super::pick::{Act, sel_rows};
-use super::super::{Got, PASTE_RELIST_FOR, PhotoMode, Pic, RELIST};
-use super::{FaceCard, menu_row_at};
-use crate::house;
+use super::super::{Got, PASTE_RELIST_FOR, PhotoMode, RELIST};
 use crate::store::{Backend, Method};
 
 /// The page's own read counts as lost after this long (s), and the next one may go out.
 const READ_LOST: f64 = 10.0;
-
-/// The pictures the `ticked` faces are in, in the order of `pics` (two faces in one picture: that
-/// picture once). None unless every one of them is known and listed: never a part of them.
-pub(super) fn pictures_of(faces: &[FaceCard], ticked: &BTreeSet<i64>, pics: &[Pic]) -> Option<Vec<String>> {
-    let known: Vec<&FaceCard> = faces.iter().filter(|f| ticked.contains(&f.face)).collect();
-    let ids: HashSet<&str> = known.iter().map(|f| f.id.as_str()).collect();
-    let out: Vec<String> = pics.iter().filter(|p| ids.contains(p.id.as_str())).map(|p| p.id.clone()).collect();
-    (!out.is_empty() && known.len() == ticked.len() && out.len() == ids.len()).then_some(out)
-}
 
 /// What the page shows of an answer: a read that says the same changes nothing on screen.
 pub(super) fn person_sum(v: &Json) -> u64 {
@@ -57,29 +41,6 @@ impl PhotoMode {
         self.alb.ppl.confirm = None;
         self.alb.ppl.fix.photos = None;
         self.alb.ppl.fix.anchor = None;
-    }
-
-    /// The Faces tab's "Their pictures" menu, under its button in the selection bar.
-    pub(super) fn pictures_menu(&mut self, ctx: &egui::Context, store: &Backend, button: &egui::Response) {
-        let mut chosen = None;
-        egui::Popup::menu(button).show(|ui| {
-            house::menu(ui, 220.0);
-            let Some(ids) = pictures_of(&self.alb.ppl.faces, &self.alb.ppl.selected, &self.pics) else {
-                house::note(ui, "Not all of these pictures are on the Photos tab now. Clear the search, or try again in a moment.");
-                return;
-            };
-            house::caps(ui, &plural(ids.len() as u64, "picture", "pictures"));
-            for (act, icon, label, _) in sel_rows(false) {
-                if matches!(act, Act::AddTo | Act::Favourite | Act::Download | Act::Share)
-                    && menu_row_at(ui, ctx, icon, label, &format!("people:pics-{}", label.to_lowercase().replace(' ', "-")))
-                {
-                    chosen = Some((act, ids.clone()));
-                }
-            }
-        });
-        if let Some((act, ids)) = chosen {
-            self.act(ctx, store, act, ids, None);
-        }
     }
 
     /// Pictures `ids` (`n` of them listed here) went to the bin from this person's page: its counts

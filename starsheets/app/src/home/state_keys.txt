@@ -129,6 +129,7 @@
 # not filled: home photos.people.same
 # not filled: home photos.people.scan
 # not filled: home photos.people.selected
+# not filled: home photos.people.sheet
 # not filled: home photos.pick.anchor
 # not filled: home photos.pick.dialog
 # not filled: home photos.pick.note
@@ -288,6 +289,7 @@
 # not filled: photomode people.same
 # not filled: photomode people.scan
 # not filled: photomode people.selected
+# not filled: photomode people.sheet
 # not filled: photomode pick.anchor
 # not filled: photomode pick.dialog
 # not filled: photomode pick.note
@@ -749,6 +751,7 @@ home photos.people.same
 home photos.people.same_all
 home photos.people.scan
 home photos.people.selected
+home photos.people.sheet
 home photos.people.unnamed_all
 home photos.people.view
 home photos.photo_edit
@@ -1312,6 +1315,7 @@ photomode people.same
 photomode people.same_all
 photomode people.scan
 photomode people.selected
+photomode people.sheet
 photomode people.unnamed_all
 photomode people.view
 photomode photo_edit

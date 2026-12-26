@@ -19,11 +19,7 @@
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
-/// Links open only when they are web or mail links (shared with Drive's file preview).
-pub fn safe_link(url: &str) -> bool {
-    let u = url.trim_start().to_ascii_lowercase();
-    u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:")
-}
+pub use crate::link_address::safe_link;
 
 /// Inline look of a run of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
