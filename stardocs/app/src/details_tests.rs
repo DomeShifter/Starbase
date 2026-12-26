@@ -16,6 +16,7 @@ use crate::shell_tests::{Win, body_text, click, click_target, keys, menu, run, s
 
 type H = Harness<'static, Win>;
 
+const NO_FIELD: [bool; 4] = [false; 4];
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC";
 
 fn core() -> CoreProps {
@@ -279,7 +280,7 @@ fn whoever_may_not_change_it_sees_text_and_close() {
         steps(&mut h, 2);
         open(&mut h);
         let before = mark(&h);
-        assert_eq!(shown(&mut h)["editable"], json!([false; 4]), "{who}");
+        assert_eq!(shown(&mut h)["editable"], json!(NO_FIELD), "{who}");
         for words in [LOOK_ONLY, "Ada Finch", "None", "Ada", "25 Dec 2026 (14:21)", "Close"] {
             assert!(on_screen(&h, words), "{who}: {words}");
         }
@@ -308,7 +309,7 @@ fn when_the_right_goes_the_typed_words_stay_to_copy_and_nothing_is_sent() {
         one_frame(&mut h, vec![button(at, false)]);
         steps(&mut h, 2);
         assert!(is_open(&h) && on_screen(&h, "Autumn") && on_screen(&h, LOOK_ONLY), "{who}");
-        assert_eq!(shown(&mut h)["editable"], json!([false; 4]), "{who}");
+        assert_eq!(shown(&mut h)["editable"], json!(NO_FIELD), "{who}");
         keys(&mut h, Modifiers::NONE, Key::Enter);
         assert_eq!((is_open(&h), now(&h)), (false, before), "{who}: Enter is Close now");
         assert!(!h.state().app.session.dirty, "{who}");
@@ -380,7 +381,7 @@ fn text_on_the_page_changes_the_numbers_only() {
     assert_eq!(shown(&mut h)["words"], 9);
     run(&mut h, "text.insert", json!({"text": "Two more "}));
     let w = shown(&mut h);
-    assert_eq!((&w["words"], &w["fields"]["title"], &w["overtaken"]), (&json!(11), &json!("Autumn"), &json!([false; 4])));
+    assert_eq!((&w["words"], &w["fields"]["title"], &w["overtaken"]), (&json!(11), &json!("Autumn"), &json!(NO_FIELD)));
     save(&mut h);
     assert_eq!(now(&h).title, "Autumn", "Save didn't have to wait");
 }
