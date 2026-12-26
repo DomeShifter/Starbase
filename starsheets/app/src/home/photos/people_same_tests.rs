@@ -358,6 +358,10 @@ fn a_lost_answer_is_not_called_unchanged() {
     assert_eq!(d.count_text("Nothing was changed"), 0);
     assert!(sheet(&d)["error"].as_str().unwrap().contains("press the button again to see"));
     s.on(Method::Post, "api/photos/people/p1/same", json!({"merge": 7, "added": 5, "not": 0, "left": 0, "remaining": 0}));
+    // Nothing can be unticked now: the first press may have added that face already.
+    press(&mut d, "people:sheet-face:1");
+    press(&mut d, "people:sheet-all");
+    assert_eq!(sheet(&d)["off"], 0);
     press(&mut d, "people:sheet-go");
     assert_eq!((sent(&d).len(), sent(&d)[0] == sent(&d)[1]), (2, true));
     d.expect_text("Added 5 to Sam.");
