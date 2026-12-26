@@ -7,6 +7,7 @@
 - Docs and Slides: a file that comes back from the Bin while it is open says that the page must be loaded again before you can change it. It said only "View only".
 - Docs, Sheets and Slides: when the network comes back, your changes are sent at once and "Offline" goes away by itself. It could stay for up to a minute.
 - Docs and Slides: Retry beside "Can't save" did nothing. Now it tries again at once, and it shows only where trying again can help.
+- Sheets: when the network went just after you typed, it could say "Saved" before your change was in the file. It says "Saving…" until the server has confirmed it.
 
 Can now: see at a glance when a file was really last saved, and by whom
 Area: All

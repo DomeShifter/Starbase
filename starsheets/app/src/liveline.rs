@@ -6,7 +6,7 @@
 use crate::shell::SaveState;
 
 /// A viewer's tab says "View only" (inside a shared drive, with why); only a tab that has joined
-/// AND may edit says "Saving…" or "Saved". `dirty`: something is not on the server yet;
+/// AND may edit says "Saving…" or "Saved". `dirty`: something is not in the file on the server yet;
 /// `unsaved`: this tab holds changes the server has not confirmed. `problem`: why the server
 /// couldn't save the file (until it could): said also while the connection is gone.
 pub(crate) fn save_line(
@@ -22,9 +22,12 @@ pub(crate) fn save_line(
         (SaveState::ViewOnly, reason.unwrap_or_else(|| "View only".to_string()))
     } else if let Some(why) = problem.filter(|_| joined && dirty && (open || !unsaved)) {
         (SaveState::Problem, format!("Not saved: {why}"))
-    } else if !open || !joined {
-        if !unsaved { (SaveState::Connecting, "Connecting…".into()) } else { (SaveState::Offline, "Offline: changes will sync".into()) }
+    } else if unsaved && (!open || !joined) {
+        (SaveState::Offline, "Offline: changes will sync".into())
+    } else if (!open || !joined) && !dirty {
+        (SaveState::Connecting, "Connecting…".into())
     } else if dirty {
+        // Also without a connection: the server had not said that the change is in the file.
         (SaveState::Saving, "Saving…".into())
     } else {
         (SaveState::Saved, "Saved".into())
