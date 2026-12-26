@@ -13,7 +13,7 @@ use super::{
 use crate::photos::mapdraw::{self, SIZES};
 use crate::photos::mapfile::{self, FORMAT, Known, MapFile, number};
 use crate::photos::mappiece::{Kind, Piece};
-use crate::photos::maproute::{Kept, MOST_WAITING, Map};
+use crate::photos::maproute::{Kept, MOST_WAITING, Map, route};
 use crate::{Shared, auth, store::Store};
 use starbase_design::current::photos as ink;
 
@@ -447,6 +447,9 @@ async fn the_map_is_for_signed_in_people_and_says_what_it_is() {
     for uri in ["/api/photos/map".to_string(), at("1/0/0.png"), at("1/0/0.names")] {
         assert_eq!(get(&app, &uri, None, &[]).await.status, 401, "signed out: {uri}");
         assert_eq!(ask(&app, "POST", &uri, ann, &[]).await.status, 405, "{uri}");
+        // The route says no by itself too, not only the gate in front of every route.
+        let parts: Vec<String> = uri.trim_start_matches("/api/").split('/').map(str::to_string).collect();
+        assert_eq!(route(&app, "GET", &parts, &HashMap::new(), None).await.status(), 401, "without the gate: {uri}");
     }
     for _ in 0..2 {
         let g = get(&app, &at("1/0/0.png?px=640"), ann, &[]).await;

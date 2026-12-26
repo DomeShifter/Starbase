@@ -249,7 +249,8 @@ fn an_installers_own_tiles_win() {
 fn names_keep_apart_and_an_unknown_script_is_a_dot() {
     let mut r = Rig::with_map("aa-1", HERE);
     let town = |i: usize, name: &str| json!({"name": name, "x": (i * 397) % 4096, "y": (i * 211) % 4096, "kind": 2, "rank": i % 13, "from": 1});
-    let mut names: Vec<Json> = (0..80).map(|i| town(i, &format!("Town number {i}"))).collect();
+    // Far more than there is room for.
+    let mut names: Vec<Json> = (0..1200).map(|i| town(i, &format!("Town number {i}"))).collect();
     names.push(json!({"name": "\u{10A00}\u{10A01}", "x": 1, "y": 1, "kind": 2, "rank": 17, "from": 0}));
     r.load("aa-1", &json!({"names": names}));
     let rects: Vec<Rect> = r.fine()["names"]
@@ -295,6 +296,8 @@ fn pictures_meet_exactly_and_the_world_goes_round() {
         assert!(all.min.x <= view.min.x && all.max.x >= view.max.x, "zoom {zoom}: the view is covered: {all:?}");
         let side = spots[0].1.width();
         assert!((360.0..=726.0).contains(&side) || z == 0, "zoom {zoom}: a picture is {side} points wide");
+        let right = 256.0 * (zoom - z as f32).exp2();
+        assert!((side - right).abs() <= 1.01 / ppp, "zoom {zoom}: a picture is {side} points wide instead of {right}, off from the pins");
     }
 }
 
