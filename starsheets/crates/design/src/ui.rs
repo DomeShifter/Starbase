@@ -613,8 +613,21 @@ pub fn password_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn e
 
 /// A text box that grows with what is typed (a note, a comment): like [`text_field`], several lines.
 pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    text_area_rows(ui, look, id_salt, value, hint, 1)
+}
+
+/// [`text_area`], at least `rows` lines high from the start.
+pub fn text_area_rows(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str, rows: usize) -> Response {
     let id = ui.scope_id().with(("starbase_area", id_salt));
-    framed_field(ui, look, egui::TextEdit::multiline(value).desired_rows(1), id, text::BODY, hint, radius::PANEL)
+    let edit = egui::TextEdit::multiline(value).desired_rows(rows);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let shown = field_frame(look, focused, radius::PANEL).show(ui, |ui| {
+        ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
+        // The first line stands at the top of a box with room for more.
+        let edit = edit_of(edit, id, text::BODY, ui_font(ui.style(), text::BODY).family, look, hint).align(egui::Align2::LEFT_TOP);
+        named(&ui.ctx().clone(), ui.add(edit), hint)
+    });
+    shown.inner
 }
 
 /// A one-line text field that fills exactly `rect` (a name typed in place on a tile): the house

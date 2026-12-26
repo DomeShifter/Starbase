@@ -19,6 +19,8 @@ use deckcraft_ui_egui::SlideApp;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 
+use crate::comment_window::ForPage;
+
 #[derive(Default)]
 pub struct Fullscreen {
     /// A show was running last frame.
@@ -38,6 +40,8 @@ struct Shared {
     /// The show command that gesture starts, run on the next frame: entering full screen can cost
     /// egui the click or key itself (seen in Firefox), so the page starts the show.
     start: Cell<Option<&'static str>>,
+    /// The comment window: while it is open neither the click nor the keys start a show (card 645).
+    comment: Rc<ForPage>,
 }
 
 /// Whether the page is full screen now.
@@ -62,14 +66,14 @@ fn show_for_key(e: &web_sys::KeyboardEvent) -> Option<&'static str> {
 }
 
 impl Fullscreen {
-    /// Listens (before egui sees them) for the gestures that start a show.
-    pub fn new() -> Self {
-        let me = Self::default();
+    /// Listens (before egui sees them) for the gestures that start a show. `comment`: what the comment window says.
+    pub fn new(comment: Rc<ForPage>) -> Self {
+        let me = Self { shared: Rc::new(Shared { comment, ..Default::default() }), ..Default::default() };
         let Some(window) = web_sys::window() else { return me };
         let shared = me.shared.clone();
         let click = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
             let at = egui::pos2(e.client_x() as f32, e.client_y() as f32);
-            if !shared.showing.get() && shared.button.get().is_some_and(|r| r.contains(at)) {
+            if !shared.showing.get() && !shared.comment.open.get() && shared.button.get().is_some_and(|r| r.contains(at)) {
                 request(&shared);
                 shared.start.set(Some("show.fromCurrent"));
             }
@@ -79,9 +83,20 @@ impl Fullscreen {
             if !shared.showing.get()
                 && let Some(show) = show_for_key(&e)
             {
+                if shared.comment.open.get() || (shared.comment.pause.get() && e.key() == "Enter") {
+                    // F5 would reload the page and the text with it; Ctrl+Enter is the window's.
+                    if e.key() == "F5" {
+                        e.prevent_default();
+                    }
+                    return;
+                }
                 // Ours alone: egui must not start it a second time (and F5 must not reload).
                 e.prevent_default();
                 e.stop_immediate_propagation();
+                // A key held down since something else (Ctrl+Enter that sent a comment) starts nothing.
+                if e.repeat() {
+                    return;
+                }
                 request(&shared);
                 shared.start.set(Some(show));
             }
