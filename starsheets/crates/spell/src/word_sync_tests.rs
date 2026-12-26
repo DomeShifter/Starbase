@@ -779,12 +779,10 @@ fn r634_the_last_wish_wins_whatever_got_lost() {
         let (mut wish, mut removal) = (had, None);
         for step in 0..n {
             wish = !wish;
-            if wish != b.words().contains_key("wrld") {
-                if !wish {
-                    removal = b.remove("wrld", &w.mem);
-                } else if !by_undo || !removal.take().is_some_and(|id| b.undo(id, &w.mem)) {
-                    b.add(&one("Wrld"), &w.mem);
-                }
+            if !wish {
+                removal = b.remove("wrld", &w.mem);
+            } else if !by_undo || !removal.take().is_some_and(|id| b.undo(id, &w.mem)) {
+                b.add(&one("Wrld"), &w.mem);
             }
             assert_eq!(b.words().contains_key("wrld"), wish, "{case}: step {step} shows at once");
             if step + 1 < n

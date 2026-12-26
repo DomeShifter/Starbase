@@ -300,10 +300,13 @@ impl Book {
     /// Adds words; those that are there already stay as they are. Gives what [`undo`](Self::undo) takes.
     pub fn add(&mut self, words: &[Entry], shelf: &dyn Shelf) -> Option<u64> {
         let mut new = Words::new();
+        // A word that shows here, but may be gone from the server by an answer that was lost, is sent.
+        let coming = |k: &String| self.queue.iter().any(|w| w.comes().iter().any(|e| e.key() == *k));
+        let there = |k: &String| self.shown.contains_key(k) && (!self.unsure || coming(k));
         for e in words {
             match e.check() {
                 Err(why) => self.news = Some(why.into()),
-                Ok(()) if self.shown.contains_key(&e.key()) => {}
+                Ok(()) if there(&e.key()) => {}
                 Ok(()) => drop(new.entry(e.key()).or_insert_with(|| e.clone())),
             }
         }
@@ -370,7 +373,7 @@ impl Book {
                 (self.queue[0].undone, self.queue[0].stored) = (true, kept);
             } else if let Some(w) = self.queue.remove(at) {
                 self.unput(w.change.add.iter().map(Entry::key), shelf);
-                if w.tried || self.unsure {
+                if (w.tried || self.unsure) && !w.change.add.is_empty() {
                     self.push(Want { change: Did { added: w.change.add, ..Did::default() }.undo(), ..Want::default() }, shelf);
                 }
                 self.bring_back(w.back, shelf);
