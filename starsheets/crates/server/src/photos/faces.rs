@@ -121,9 +121,10 @@ pub struct Thresholds {
 
 /// SQL: the face of `faces` is with the person somebody confirmed it as (card 255, "Yes, this is
 /// Sam"): never "to check" again, and the grouping leaves it where it is (card 666). A row without
-/// a person is from before card 666 and counts for whoever the face is with.
+/// a person (from before card 666, or back from the decisions file) doesn't say whom it was about:
+/// it counts on a face given by hand, never on a guess, which may be another one by now.
 pub(super) const CONFIRMED_NOW: &str = "EXISTS (SELECT 1 FROM face_confirmed ok WHERE ok.face = faces.id AND faces.person IS NOT NULL
-    AND faces.hidden IN (0, 2) AND (ok.person IS NULL OR ok.person = faces.person))";
+    AND faces.hidden IN (0, 2) AND (ok.person = faces.person OR ok.person IS NULL AND faces.auto = 0))";
 
 /// The confirmed faces' own table, made when first used (no schema step). `person` came with card
 /// 666: an older version of the program ignores it. A row from before whose face was with nobody
@@ -519,8 +520,9 @@ pub fn progress_in(ix: &Index, model: &str, thumbs: &HashSet<String>) -> rusqlit
     Ok((done, thumbs.len() as u64, found, rechecked))
 }
 
-/// A face an older thumbnail key left behind: (id, embedding, person, hidden, stored `fk`).
-type Left = (i64, Vec<f32>, Option<i64>, i64, Option<String>);
+/// A face an older thumbnail key left behind: (id, embedding, person, hidden, stored `fk`,
+/// `auto`).
+type Left = (i64, Vec<f32>, Option<i64>, i64, Option<String>, i64);
 
 /// Keeps the faces found in thumbnail `thumb` (replacing any earlier ones of that model).
 pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::Result<()> {
@@ -546,11 +548,13 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             && let Some(h) = &hash
         {
             let mut st = c.prepare(
-                "SELECT id, emb, person, hidden, fk FROM faces WHERE hash = ?1 AND model = ?2 AND thumb != ?3 AND (person IS NOT NULL OR hidden IN (3, 4))
+                "SELECT id, emb, person, hidden, fk, auto FROM faces WHERE hash = ?1 AND model = ?2 AND thumb != ?3 AND (person IS NOT NULL OR hidden IN (3, 4))
                  AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)",
             )?;
             left = st
-                .query_map(params![h, model, thumb], |r| Ok((r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .query_map(params![h, model, thumb], |r| {
+                    Ok((r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
         }
         let t = thresholds(model);
@@ -572,13 +576,14 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 .filter(|(m, _)| overlap(*m, bx) >= SAME_BOX)
                 .max_by(|a, b| overlap(a.0, bx).total_cmp(&overlap(b.0, bx)))
                 .map_or(0, |m| m.1);
-            let (person, hidden) = match &inherit {
-                Some(l) => (l.2, if hidden == 0 { l.3 } else { hidden }),
-                None => (None, hidden),
+            // A guess stays a guess: only a face given by hand is an example for new ones.
+            let (person, hidden, auto) = match &inherit {
+                Some(l) => (l.2, if hidden == 0 { l.3 } else { hidden }, l.5),
+                None => (None, hidden, 0),
             };
             c.execute(
-                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hidden, person, hash) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![thumb, model, f.x, f.y, f.w, f.h, f.score, f.px, emb_to_blob(&f.emb), hidden, person, hash],
+                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hidden, person, hash, auto) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![thumb, model, f.x, f.y, f.w, f.h, f.score, f.px, emb_to_blob(&f.emb), hidden, person, hash, auto],
             )?;
             if let Some(l) = inherit {
                 let id = c.last_insert_rowid();
@@ -881,6 +886,10 @@ pub struct Kept {
     /// was undone before it arrived is not done at all (card 666).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub send: String,
+    /// Undone: the newest record there was then. A later record that already stood is one this Undo
+    /// had to leave faces to (card 666, people_record.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upto: Option<i64>,
     /// Each moved face's decision before the merge (for its line; not stored in the record).
     #[serde(skip)]
     pub before: Vec<(i64, serde_json::Value)>,
@@ -908,9 +917,11 @@ pub(super) fn move_faces(c: &Connection, k: &mut Kept, ids: &[i64], p: i64, aske
             continue;
         }
         keep_face(c, k, id)?;
-        let was: Option<i64> = c.query_row("SELECT person FROM faces WHERE id = ?1", [id], |r| r.get(0))?;
         // Confirmed as the person who is merged: it is confirmed as the merged one now.
-        c.execute("DELETE FROM face_confirmed WHERE face = ?1 AND person IS NOT ?2", params![id, was])?;
+        c.execute(
+            &format!("DELETE FROM face_confirmed WHERE face = ?1 AND NOT EXISTS (SELECT 1 FROM faces WHERE id = ?1 AND {CONFIRMED_NOW})"),
+            [id],
+        )?;
         c.execute("UPDATE face_confirmed SET person = ?2 WHERE face = ?1", params![id, p])?;
         let hidden = if asked { ", hidden = 0" } else { "" };
         c.execute(&format!("UPDATE faces SET person = ?1, auto = 0, grp = NULL, suggest = NULL{hidden} WHERE id = ?2"), params![p, id])?;
@@ -1190,7 +1201,7 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
             c.execute("UPDATE face_open SET person = ?2 WHERE face = ?1 AND person = ?3", params![face, old, p])?;
         }
         super::same_faces::undo_no(c, user, p, &k)?;
-        c.execute("UPDATE merges SET undone = 1 WHERE id = ?1", [id])?;
+        super::people_record::mark_undone(c, id)?;
         note_kept(c, user, p, &k)?; // s3-undo
         if !k.mid.is_empty() {
             decisions_ix::note(c, &format!("merge:{}", k.mid), json!({"undone": true}), user)?; // s3-undo

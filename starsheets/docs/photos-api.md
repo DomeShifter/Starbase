@@ -326,9 +326,12 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
   sent again it is not done twice and gets the first answer.
 - `POST /api/photos/people/undo {"sends": [..]}`: undoes the caller's actions with those names.
   `{"back", "left", "early"}`: faces put back exactly as they were; faces left alone because
-  somebody or the grouping changed them since; actions that hadn't arrived, which will then not
+  somebody or the grouping changed them since, or because the person they would go back to only had
+  them through a merge, move or answer that was undone meanwhile; actions that hadn't arrived, which will then not
   be done (409 "That was undone already."). Undo of one undone already is fine.
-- A confirmed face stays with its person: grouping leaves it alone. Taking it away or marking it
+- A confirmed face stays with its person: grouping leaves it alone. A confirmation that doesn't say
+  whom it was about (from before card 666, or back from the decisions file) counts on a face given
+  by hand only; on a guess it is asked again. Taking it away or marking it
   ends the confirmation. `/ID/take` and `/ID/unconfirm` (before card 666) answer 409.
 - `POST /api/photos/people/merge {"ids": [ID, ..], "into": ID}`: several people, groups and
   one-face entries into one, as ONE merge (all or nothing; a person among `ids` is kept when

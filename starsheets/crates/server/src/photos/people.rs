@@ -703,6 +703,16 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                     mine.iter().filter(|f| vis.get(&f.thumb).into_iter().flatten().any(|(fid, _, _)| pics.contains(fid.as_str()))).map(|f| f.id),
                 );
             }
+            // Sent again after a lost answer: its faces have left the pictures, so there is nothing to
+            // find any more, but what it did is on record.
+            if let Some((record, undone, k)) = s.with_db(|ix| people_record::sent(ix.conn(), user(&me), &send)).map_err(db_err)? {
+                undone_before(undone)?;
+                let ids: Vec<i64> = k.fix.iter().flat_map(|f| &f.faces).map(|f| f.id).collect();
+                let to = k.fix.iter().flat_map(|f| &f.faces).find_map(|f| f.now.person);
+                let left = face_ids(b, MAX_REMOVE)?.len().saturating_sub(ids.len());
+                return Ok(json!({"id": who.key(), "changed": ids.len(), "faces": ids, "left": left, "record": record,
+                                 "moved_to": to.map(|p| Who::Person(p).key())}));
+            }
             if list.is_empty() {
                 return Err(error(400, "Which face?"));
             }

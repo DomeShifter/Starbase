@@ -269,7 +269,10 @@ fn face(c: &Connection, id: i64, v: &Value) -> rusqlite::Result<()> {
         c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![id, p])?;
     }
     super::faces::confirmed_table(c)?;
-    if f.ok {
+    if f.ok && f.sid.is_some() {
+        c.execute("INSERT OR REPLACE INTO face_confirmed(face, person) SELECT id, person FROM faces WHERE id = ?1", [id])?;
+    } else if f.ok {
+        // The line of a guess doesn't say whom the Yes was about, so neither does the row.
         c.execute("INSERT OR IGNORE INTO face_confirmed(face) VALUES(?1)", [id])?;
     } else {
         c.execute("DELETE FROM face_confirmed WHERE face = ?1", [id])?;

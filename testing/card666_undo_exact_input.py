@@ -242,6 +242,16 @@ def main():
             rec(f"{tag}: Photos tab: exactly as it was", srv.at == was, srv.at)
             s.shot(f"{tag}-photos")
 
+            faces_tab()
+            hide(0)
+            s.wait_for(lambda: len(srv.sams()) == N - 2, 10)
+            agree(N - 2, "the last Hide")
+            srv.done.clear()  # the server's index was made again: it no longer knows the press
+            click_target(s, "message-bar:action")
+            says("Nothing was undone: the server no longer knows that change.", "forgotten")
+            agree(N - 2, "forgotten")
+            s.shot(f"{tag}-forgotten")
+
     for theme in ("dark", "light"):
         run(theme)
     print(f"{sum(res)}/{len(res)} passed", flush=True)
