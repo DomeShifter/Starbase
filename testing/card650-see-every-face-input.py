@@ -6,9 +6,10 @@ each time the index is read: the server keeps it locked). The index is compared 
  2. The main button does nothing before the last row was on screen. Three faces unticked (one beside its whole
     photo), saved, undone: every face row and "not Sam" row is exactly as before.
  3. Again, saved with two quick clicks: 57 faces are Sam's, 3 are not Sam, and no other face changed hands; the
-    second click does not answer the next batch. A lone face that looks like Sam only through the new ones is
+    second click, and a third as soon as the next pictures are there, do not answer the next batch. A lone face that looks like Sam only through the new ones is
     offered, not added (that also proves the faces were compared again).
- 4. The last ten: "None of these is Sam", then Undo at the bottom: those ten are as before.
+ 4. The last ten: No on the card and its Undo; then "Untick all", "None of these is Sam", and Undo at the bottom:
+    those ten are as before.
 Run: SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card650-see-every-face-input.py
 Exit 1 on any FAIL, 3 (INVALID) when the test itself is broken."""
 import io, json, os, sqlite3, struct, subprocess, sys, time
@@ -16,7 +17,7 @@ from starbase_browser import session, _login
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 B = os.environ.get("SBK_BROWSER") or "chromium"
-N = os.environ.get("SBK_TESTN") or os.environ.get("TESTN")
+N = os.environ.get("SBK_TESTN") or os.environ.get("TESTN") or str(int((os.environ.get("SBK_BASE") or ":3100").rstrip("/").rsplit(":", 1)[1]) - 3100)
 KNOWN, ASKED, BATCH = 6, 70, 60
 FAILS = []
 
@@ -142,7 +143,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         v = sheet()
         rec("the button waits for the last row", early < BATCH and v["start"] == 0 and not v["last"] and not v["busy"], (early, v))
         click("people:sheet-face:1"); click("people:sheet-photo:2")
-        rec("the magnifier shows the whole photo", sheet().get("photo") == first[2], sheet().get("photo")); s.shot(f"{B}-photo")
+        rec("the magnifier shows the whole photo, the big face and Sam's faces", sheet().get("photo") == first[2] and all(f"people:sheet-{k}" in tg() for k in ("whole", "big", "known")), sheet().get("photo")); s.shot(f"{B}-photo")
         click("people:sheet-flip"); click("people:sheet-back"); click("people:sheet-face:4")
         rec("three faces unticked", sheet()["off"] == 3, sheet()["off"])
         rec("all sixty seen after scrolling", through(), sheet().get("shown")); s.shot(f"{B}-ready")
@@ -162,9 +163,10 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         no = [first[1], first[2], first[4]]
         if not through(): raise AssertionError("could not scroll through the batch")
         click("people:sheet-go", twice=True)
-        wait(lambda: sheet().get("start") == BATCH); time.sleep(1.5)
+        wait(lambda: sheet().get("start") == BATCH, 20)
+        wait(lambda: sheet().get("here") == 10, 20); g = tg().get("people:sheet-go"); p.mouse.click(g[0], g[1]); time.sleep(1.5)  # still on the button
         v = sheet(); rest = v.get("batch") or []
-        rec("two quick clicks save one batch", v.get("start") == BATCH and len(rest) == 10 and not set(rest) & set(first), v)
+        rec("two quick clicks and one just after save one batch", v.get("start") == BATCH and len(rest) == 10 and not set(rest) & set(first), v)
         time.sleep(5)
         f2, n2 = rows()
         now = {i for i in f2 if f2[i][0] is not None}
@@ -175,10 +177,18 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
 
         up(); wait(lambda: ppl().get("questions"), 40)
         # The ten and the lone face are two questions: open the one with ten.
-        click("people:same-look", 40); wait(lambda: sheet().get("batch"), 20)
+        k = wait(lambda: next((k for k in tg() if k.startswith("people:same-look:")), None), 40)
+        if not k: raise AssertionError("no question with Look at all")
+        no_k = k.replace("look", "no"); click(no_k)
+        rec("No on the card says so", wait(lambda: "10 are not Sam." in str((ppl().get("merge") or {}).get("note"))), ppl().get("merge"))
+        click("message-bar:action"); wait(lambda: (ppl().get("merge") or {}).get("note") == "Undone")
+        k = wait(lambda: next((k for k in tg() if k.startswith("people:same-look:")), None), 20)
+        rec("its Undo brings the question back", k)
+        if "message-bar:close" in tg(): click("message-bar:close")
+        click(k, 20); wait(lambda: sheet().get("batch"), 20)
         rec("the rest is one question of ten", sorted(sheet()["batch"]) == sorted(rest), sheet())
-        for i in range(10): click(f"people:sheet-face:{i}")
-        through(); rec("all ten unticked", sheet()["off"] == 10, sheet()["off"]); s.shot(f"{B}-none")
+        click("people:sheet-all")
+        through(); rec("Untick all", sheet()["off"] == 10, sheet()["off"]); s.shot(f"{B}-none")
         click("people:sheet-go")
         rec("the window closes and says so", wait(lambda: not sheet() and "10 are not Sam." in str((ppl().get("merge") or {}).get("note"))), (sheet(), ppl().get("merge")))
         click("message-bar:action")

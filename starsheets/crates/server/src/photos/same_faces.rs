@@ -290,8 +290,8 @@ pub(super) fn answer(s: &super::Photos, model: &str, me: &Option<auth::User>, vi
             return Err(gone());
         }
         if !yes {
-            let n = s.with_db(|ix| refuse(ix, user(me), p, &mine)).map_err(db_err)?;
-            return Ok(json!({"id": null, "merge": null, "added": 0, "not": n, "left": 0, "remaining": 0}));
+            let (n, m) = s.with_db(|ix| refuse(ix, user(me), p, &mine)).map_err(db_err)?;
+            return Ok(json!({"id": null, "merge": m, "added": 0, "not": n, "left": 0, "remaining": 0}));
         }
         if mine.len() > CARD {
             let m = format!("There are {} faces in this group. Reload the page and look at all of them before you add them.", mine.len());
@@ -308,23 +308,58 @@ pub(super) fn answer(s: &super::Photos, model: &str, me: &Option<auth::User>, vi
         return Err(error(400, "Only faces that were shown can be added."));
     }
     let yes: HashSet<i64> = yes.into_iter().collect();
-    let r = s.with_db(|ix| answer_shown(ix, model, user(me), p, &shown, &yes, &seen)).map_err(db_err)?.ok_or_else(gone)?;
+    let r = s
+        .with_db(|ix| match answer_shown(ix, model, user(me), p, &shown, &yes, &seen)? {
+            Some(b) => Ok::<_, rusqlite::Error>(Some(b)),
+            None => saved_before(ix, user(me), p, &shown),
+        })
+        .map_err(db_err)?
+        .ok_or_else(gone)?;
     Ok(json!({"id": null, "merge": r.merge, "added": r.added, "not": r.not, "left": r.left, "remaining": r.remaining}))
 }
 
-/// "No" to the whole question: none of the faces `list` is `p`. How many are refused now.
-fn refuse(ix: &Index, user: &str, p: i64, list: &[i64]) -> rusqlite::Result<usize> {
+/// The batch about `p` that `user` saved last, when it is about faces of `shown` and still stands:
+/// the page sends a batch again when the answer got lost, and is told what was kept.
+fn saved_before(ix: &Index, user: &str, p: i64, shown: &[i64]) -> rusqlite::Result<Option<Batch>> {
+    let c = ix.conn();
+    let last: Option<(i64, i64, String)> = c
+        .query_row("SELECT id, person, kept FROM merges WHERE user = ?1 AND undone = 0 ORDER BY id DESC LIMIT 1", [user], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?;
+    let Some((id, k)) = last.filter(|l| l.1 == p).and_then(|l| Some((l.0, serde_json::from_str::<Kept>(&l.2).ok()?))) else { return Ok(None) };
+    let (added, not) = (k.faces.len(), k.no.len());
+    if added + not == 0 || !k.faces.iter().map(|f| f.0).chain(k.no.iter().map(|f| f.0)).all(|f| shown.contains(&f)) {
+        return Ok(None);
+    }
+    for f in &k.faces {
+        if c.query_row("SELECT 1 FROM faces WHERE id = ?1 AND person = ?2", [f.0, p], |_| Ok(())).optional()?.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Batch { merge: Some(id), added, not, left: shown.len() - added - not, remaining: 0 }))
+}
+
+/// "No" to the whole question: none of the faces `list` is `p`. How many are refused now, and the
+/// record for undo.
+fn refuse(ix: &Index, user: &str, p: i64, list: &[i64]) -> rusqlite::Result<(usize, Option<i64>)> {
     let c = ix.conn();
     faces::atomic(ix, "refuse", || {
-        let mut n = 0;
+        table(c)?;
+        let mut k = Kept::default();
         for id in list {
-            n +=
+            let was = c.query_row("SELECT grp, suggest, hidden FROM faces WHERE id = ?1", [id], |r| Ok((*id, r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let new =
                 c.execute("INSERT OR IGNORE INTO face_not(face, person) SELECT id, ?2 FROM faces WHERE id = ?1 AND person IS NULL", params![id, p])?;
+            if new > 0 {
+                k.no.push(was);
+            }
             c.execute("UPDATE faces SET suggest = NULL WHERE id = ?1 AND suggest = ?2", params![id, p])?;
         }
         decisions_ix::note_faces(c, list, user)?; // s3-answer
+        let merge = if k.no.is_empty() { None } else { Some(faces::record(c, user, p, &k)?) };
         regather(c)?;
-        Ok(n)
+        Ok((k.no.len(), merge))
     })
 }
 

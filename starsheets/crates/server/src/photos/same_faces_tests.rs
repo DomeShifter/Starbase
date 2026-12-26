@@ -306,8 +306,13 @@ async fn a_yes_without_the_faces_is_refused_for_a_big_group() {
     assert_eq!(r.status, 404, "{}", r.json);
     assert_eq!(persons(&app, &ids), vec![None; 5]);
     // No to the whole card still works.
-    assert_eq!(post(&app, &format!("/api/photos/people/{sam}/same"), "ada", json!({"face": ids[0], "yes": false})).await.status, 200);
+    let no = post(&app, &format!("/api/photos/people/{sam}/same"), "ada", json!({"face": ids[0], "yes": false})).await;
+    assert_eq!((no.status, &no.json["not"]), (200, &json!(5)), "{}", no.json);
     assert_eq!(get(&app, "/api/photos/people", Some("ada"), &[]).await.json["questions"], json!([]));
+    // And it can be undone: the question is back.
+    let m = no.json["merge"].as_i64().expect("a record to undo");
+    assert_eq!(post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await.status, 200);
+    assert_eq!(get(&app, "/api/photos/people", Some("ada"), &[]).await.json["questions"][0]["faces"], 5);
 }
 
 #[tokio::test]
@@ -359,8 +364,12 @@ async fn only_the_faces_shown_are_touched_and_the_answer_says_how_many_were_left
     assert_eq!((r.status, n("added"), n("not"), n("left"), n("remaining")), (200, 2, 1, 3, 2), "{}", r.json);
     assert_eq!(persons(&app, &ids), [Some(p), Some(p), None, None, None, Some(999)]);
     assert_eq!(persons(&app, &[late, hidden]), [None, None]);
-    // Sent again (its reply was lost): nothing changes.
-    assert_eq!(post(&app, &same, "ada", json!({"shown": [ids[0], ids[1], ids[2]], "yes": [ids[0], ids[1]]})).await.status, 404);
+    // Sent again (its reply was lost): nothing changes, and the answer is the same one, for Undo.
+    let again = post(&app, &same, "ada", json!({"shown": shown, "yes": [ids[0], ids[1], ids[5], late, hidden]})).await;
+    assert_eq!((again.status, &again.json["merge"], &again.json["added"], &again.json["not"]), (200, &r.json["merge"], &json!(2), &json!(1)));
+    assert_eq!(persons(&app, &ids), [Some(p), Some(p), None, None, None, Some(999)]);
+    // Other faces than that batch's: it isn't the answer to those.
+    assert_eq!(post(&app, &same, "ada", json!({"shown": [ids[0], ids[1]], "yes": [ids[0]]})).await.status, 404);
     // Undo: the three are asked about again.
     let m = r.json["merge"].as_i64().unwrap();
     assert_eq!(post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await.status, 200);

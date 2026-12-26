@@ -1224,7 +1224,7 @@ impl PhotoMode {
         drawn
     }
 
-    /// Sends a "Same person?" answer. Yes joins (with the Undo bar), No is remembered; a 404
+    /// Sends a "Same person?" answer. Yes joins, No is remembered, both with the Undo bar; a 404
     /// ("already answered") counts as done, quietly; any other refusal brings the question back.
     fn same_send(&mut self, ctx: &egui::Context, store: &Backend, q: &Question, yes: bool) {
         let (inbox, ctx2, face) = (self.library_inbox.clone(), ctx.clone(), q.face);
@@ -1242,6 +1242,10 @@ impl PhotoMode {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         match same_reply(s) {
                             SameReply::Done if yes => Got::Merged(v, words, name),
+                            SameReply::Done if !v["merge"].is_null() => {
+                                let words = same::saved_words(&v, &name);
+                                Got::Merged(v, words, name)
+                            }
                             SameReply::Done | SameReply::AlreadyDone => Got::PersonIs(None),
                             SameReply::Refused => Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string)),
                         }

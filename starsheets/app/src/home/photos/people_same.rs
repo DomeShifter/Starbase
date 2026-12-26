@@ -3,10 +3,13 @@
 //! the person first, in batches of [`BATCH`]. All start ticked; a click takes a face out. Each
 //! batch is saved by itself; closing keeps what was saved, and the rest stays a question.
 //!
-//! A face counts as shown once its picture was drawn on screen. The main button waits for every
-//! face of the batch; a face whose picture can't be had is not sent, so it stays a question.
+//! A face counts as seen after [`LOOK`] on screen with its own picture (not the blurred stand-in
+//! cut from the photo), so a second press right after "Add" can't add faces nobody looked at. The
+//! main button waits for every face of the batch, and always wakes in the end: "Show them" goes to
+//! faces that were scrolled past, and a face whose picture can't be had (or doesn't come for
+//! [`PATIENCE`]) is not sent, so it stays a question.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Rect, Sense, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
@@ -23,6 +26,16 @@ const WIDTH: f32 = 1120.0;
 const FACE: f32 = 88.0;
 const GAP: f32 = 10.0;
 const KNOWN: f32 = 56.0;
+/// Seconds a face must have been on screen, in total, to count as seen.
+const LOOK: f32 = 1.0;
+/// One drawn frame counts for at most this long: a stall isn't looking.
+const FRAME: f32 = 0.1;
+/// Seconds without any new picture before the ones still missing are left out of the batch.
+const PATIENCE: f32 = 10.0;
+/// The face beside its whole photo, at most.
+const BIG: f32 = 256.0;
+/// The line with the last batch's Undo.
+const LINE: f32 = 24.0;
 /// The window's height without the grid: title, known faces, headings, lines, footer, margins.
 const AROUND: f32 = 420.0;
 
@@ -57,9 +70,16 @@ impl Ask {
         }
     }
 
+    /// Over the faces asked about: they are not this person's yet.
+    fn heading(&self) -> String {
+        match self {
+            Ask::Question { name, .. } => format!("Maybe {}", who_label(name)),
+        }
+    }
+
     fn hint(&self) -> String {
         match self {
-            Ask::Question { name, .. } => format!("Click a face that is not {}. The least alike come first.", who_label(name)),
+            Ask::Question { name, .. } => format!("Click a face to untick it: it is kept as not {}. The least alike come first.", who_label(name)),
         }
     }
 
@@ -120,10 +140,20 @@ pub(super) struct Sheet {
     pub(super) faces: Option<Vec<FaceCard>>,
     /// The first face of the batch on screen.
     start: usize,
-    /// Faces of the batch that were unticked, and every face whose picture was on screen in this
+    /// Faces of the batch that were unticked, and every face that was looked at in this
     /// sitting (after an Undo a batch needn't be scrolled through again).
     pub(super) off: HashSet<i64>,
     seen: HashSet<i64>,
+    /// Seconds each face was on screen so far, and the time of the last frame.
+    looked: HashMap<i64, f32>,
+    clock: f64,
+    /// Pictures of the batch that are here, and the seconds since the last one came.
+    here: usize,
+    quiet: f32,
+    /// "Show them" was pressed: scroll to the first face not seen.
+    jump: bool,
+    /// The last save got no clear answer: it may have been kept or not.
+    unsure: bool,
     /// A save or an undo is under way.
     busy: bool,
     error: Option<String>,
@@ -145,7 +175,7 @@ impl Sheets {
     pub fn test_state(&self) -> Json {
         let Some(s) = &self.sheet else { return Json::Null };
         json!({"faces": s.faces.as_ref().map(Vec::len), "start": s.start, "batch": s.batch().iter().map(|f| f.face).collect::<Vec<_>>(),
-            "off": s.off.len(), "shown": s.shown().len(), "busy": s.busy, "error": s.error, "last": s.last.as_ref().map(|l| &l.words), "photo": s.photo.as_ref().map(|f| f.face)})
+            "off": s.off.len(), "shown": s.shown().len(), "here": s.here, "busy": s.busy, "error": s.error, "last": s.last.as_ref().map(|l| &l.words), "photo": s.photo.as_ref().map(|f| f.face)})
     }
 }
 
@@ -187,6 +217,7 @@ impl Sheet {
     pub(super) fn go_to(&mut self, start: usize, off: HashSet<i64>) {
         self.start = start;
         self.off = off;
+        (self.here, self.quiet, self.jump) = (0, 0.0, false);
         self.photo = None;
     }
 }
@@ -199,13 +230,18 @@ impl Sheet {
     }
 }
 
+/// The id of a face's own picture (the face cut out sharp, not the photo it is in).
+fn own_picture(f: &FaceCard) -> String {
+    format!("face/{}/{}", f.face, f.id)
+}
+
 /// The words [`Ask::saved`] put with a batch's answer.
 fn words_of(v: &Json) -> String {
     v["words"].as_str().unwrap_or_default().to_string()
 }
 
 /// What a saved batch did: "Added 57 to Sam. 3 are not Sam."
-fn saved_words(v: &Json, name: &str) -> String {
+pub(super) fn saved_words(v: &Json, name: &str) -> String {
     let n = |k: &str| v[k].as_u64().unwrap_or(0);
     let who = who_label(name);
     let mut out = Vec::new();
@@ -264,6 +300,12 @@ impl PhotoMode {
             start: 0,
             off: HashSet::new(),
             seen: HashSet::new(),
+            looked: HashMap::new(),
+            clock: 0.0,
+            here: 0,
+            quiet: 0.0,
+            jump: false,
+            unsure: false,
             busy: false,
             error: None,
             last: None,
@@ -316,12 +358,25 @@ impl PhotoMode {
         match r {
             Ok(v) => {
                 let gone = v["gone"] == true;
-                let words = if gone { "These faces were answered meanwhile. Nothing was changed.".into() } else { words_of(&v) };
+                let words = match (gone, std::mem::take(&mut s.unsure)) {
+                    (false, _) => words_of(&v),
+                    (true, false) => "These faces were answered meanwhile. Nothing was changed.".into(),
+                    (true, true) => "These faces are answered already.".into(),
+                };
                 s.last = Some(Saved { words, merge: v["merge"].as_i64(), start: s.start, off: std::mem::take(&mut s.off) });
                 s.changed = true;
                 self.sheet_next(ctx, store);
             }
-            Err((_, e)) => s.error = Some(e),
+            // No answer, or the server stumbled: the batch may be saved. Pressing again tells, as
+            // the server then answers with what it kept.
+            Err((code, e)) => {
+                if code == 0 || code >= 500 {
+                    (s.unsure, s.changed) = (true, true);
+                    s.error = Some(format!("{e} It isn't known whether these faces were saved: press the button again to see."));
+                } else {
+                    s.error = Some(e);
+                }
+            }
         }
     }
 
@@ -455,26 +510,26 @@ impl PhotoMode {
     /// The known faces, the batch, and the footer.
     fn sheet_faces(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, s: &mut Sheet, height: f32) -> Option<Do> {
         let mut act = None;
-        if !s.known.is_empty() {
-            house::note(ui, &s.ask.known_heading());
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KNOWN), Sense::hover());
-            house::target(ctx, "people:sheet-known", r);
-            let p = ui.painter_at(r);
-            let fit = ((r.width() + house::S) / (KNOWN + house::S)) as usize;
-            for (i, f) in s.known.iter().take(fit).enumerate() {
-                let c = r.left_center() + vec2(KNOWN / 2.0 + i as f32 * (KNOWN + house::S), 0.0);
-                self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), c, KNOWN / 2.0);
-            }
-            ui.add_space(house::S);
-        }
+        self.sheet_known(ui, ctx, store, s);
+        let batch = s.batch().to_vec();
         ui.horizontal(|ui| {
-            let h = house::group_heading(ui, "To check", &s.place());
+            let h = house::group_heading(ui, &s.ask.heading(), &s.place());
             house::target(ctx, "people:sheet-place", h.rect);
+            let any = batch.iter().any(|f| !s.off.contains(&f.face));
+            let r = ui.add_enabled(!s.busy, house::link(if any { "Untick all" } else { "Tick all" }));
+            house::target(ctx, "people:sheet-all", r.rect);
+            if r.clicked() {
+                s.off = if any { batch.iter().map(|f| f.face).collect() } else { HashSet::new() };
+            }
         });
         house::note(ui, &s.ask.hint());
         ui.add_space(house::S);
-        let batch = s.batch().to_vec();
-        let mut lost = 0;
+        let now = ctx.input(|i| i.time);
+        let dt = ((now - s.clock) as f32).clamp(0.0, FRAME);
+        s.clock = now;
+        s.quiet += dt;
+        // Not seen yet: with a picture (how many of them out of sight), without one, without hope.
+        let (mut unseen, mut away, mut waiting, mut lost, mut here) = (0, 0, 0, 0, 0);
         egui::ScrollArea::vertical().id_salt(("people-sheet", s.opening, s.start)).max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             let width = (ui.available_width() - house::SCROLL_ROOM).max(FACE);
             let per = (((width + GAP) / (FACE + GAP)) as usize).max(1);
@@ -488,18 +543,52 @@ impl PhotoMode {
                 let visible = rect.intersect(ui.clip_rect());
                 if !drawn {
                     p.circle_filled(rect.center(), FACE / 2.0, theme::hover());
-                    lost += usize::from(self.failed.contains(&(f.id.clone(), SMALL)));
-                } else if visible.is_positive() && visible.height() >= FACE * 0.6 {
-                    s.seen.insert(f.face);
+                }
+                let key = (own_picture(f), SMALL);
+                let own = self.tex.has(&key);
+                here += usize::from(own);
+                if !s.seen.contains(&f.face) {
+                    let in_view = visible.is_positive() && visible.height() >= FACE * 0.6;
+                    if own && in_view {
+                        let t = s.looked.entry(f.face).or_default();
+                        *t += dt;
+                        if *t >= LOOK {
+                            s.seen.insert(f.face);
+                        }
+                    }
+                    if own && !s.seen.contains(&f.face) {
+                        unseen += 1;
+                        away += usize::from(!in_view);
+                        if !in_view && std::mem::take(&mut s.jump) {
+                            ui.scroll_to_rect(rect.expand(GAP), Some(egui::Align::Min));
+                        }
+                    } else if !own && (self.failed.contains(&key) || s.quiet >= PATIENCE) {
+                        lost += 1;
+                    } else if !own {
+                        waiting += 1;
+                    }
+                    if !own {
+                        // No picture of its own: it isn't sent, so it has no tick and takes no click.
+                        p.circle_filled(rect.center(), FACE / 2.0, theme::look().card.gamma_multiply(0.7));
+                        continue;
+                    }
                 }
                 if let Some(d) = self.sheet_tile(ui, ctx, &p, s, i, f, rect) {
                     act = Some(d);
                 }
             }
         });
+        if here > s.here {
+            (s.here, s.quiet) = (here, 0.0);
+        }
+        if unseen + waiting > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(FRAME));
+        }
         ui.add_space(house::S);
-        if let Some(l) = &s.last {
-            ui.horizontal(|ui| {
+        // Always there, so that the buttons under it keep their place.
+        ui.horizontal(|ui| {
+            ui.set_min_height(LINE);
+            if let Some(l) = &s.last {
                 house::note(ui, &l.words);
                 if l.merge.is_some() {
                     let r = ui.add_enabled(!s.busy, house::link("Undo"));
@@ -508,14 +597,24 @@ impl PhotoMode {
                         act = Some(Do::Undo);
                     }
                 }
-            });
-        }
+            }
+            if away > 0 && !s.busy {
+                let r = ui.add(house::link("Show the faces you haven't seen"));
+                house::target(ctx, "people:sheet-unseen", r.rect);
+                if r.clicked() {
+                    s.jump = true;
+                    ctx.request_repaint();
+                }
+            }
+        });
         let (shown, ticked) = (s.shown().len(), s.ticked().len());
         let ready = shown + lost >= batch.len();
         let note = if s.busy {
             "Saving…".to_string()
+        } else if unseen > 0 {
+            format!("{} not seen yet", starbase_design::ui::plural(unseen as u64, "face", "faces"))
         } else if !ready {
-            format!("Scroll down to see all {} first", batch.len())
+            format!("Waiting for {}", starbase_design::ui::plural(waiting as u64, "picture", "pictures"))
         } else if lost > 0 {
             format!("{} can't be shown and will be asked again", starbase_design::ui::plural(lost as u64, "face", "faces"))
         } else {
@@ -579,12 +678,38 @@ impl PhotoMode {
         act
     }
 
-    /// The whole photo with a frame around the face, in place of the grid.
+    /// The person's own faces, to compare with.
+    fn sheet_known(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, s: &Sheet) {
+        if s.known.is_empty() {
+            return;
+        }
+        house::note(ui, &s.ask.known_heading());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KNOWN), Sense::hover());
+        house::target(ctx, "people:sheet-known", r);
+        let p = ui.painter_at(r);
+        let fit = ((r.width() + house::S) / (KNOWN + house::S)) as usize;
+        for (i, f) in s.known.iter().take(fit).enumerate() {
+            let c = r.left_center() + vec2(KNOWN / 2.0 + i as f32 * (KNOWN + house::S), 0.0);
+            self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), c, KNOWN / 2.0);
+        }
+        ui.add_space(house::S);
+    }
+
+    /// The face large, and beside it the whole photo with a frame around it, in place of the grid.
     fn sheet_photo(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, s: &Sheet, f: &FaceCard, height: f32) -> Option<Do> {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        house::target(ctx, "people:sheet-whole", r);
+        self.sheet_known(ui, ctx, store, s);
+        let (mut r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         self.want_id(ctx, store, &f.id, Some(&f.v), LARGE);
         let frame = self.frame;
+        if let Some(t) = self.tex.get(&(own_picture(f), SMALL), frame) {
+            let side = BIG.min(r.height()).min(r.width() * 0.34);
+            let t_size = t.size_vec2();
+            let at = Rect::from_center_size(r.left_center() + vec2(side / 2.0, 0.0), t_size * (side / t_size.max_elem()));
+            ui.painter_at(r).image(t.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+            house::target(ctx, "people:sheet-big", at);
+            r.min.x += side + house::L;
+        }
+        house::target(ctx, "people:sheet-whole", r);
         let size = if self.tex.has(&(f.id.clone(), LARGE)) { LARGE } else { SMALL };
         let look = theme::look();
         if let Some(t) = self.tex.get(&(f.id.clone(), size), frame) {

@@ -103,7 +103,8 @@ fn pictures_in(d: &mut Driver) {
         d.frames(2);
         let t = d.home().photos.test_state(true)["textures"].clone();
         if ["asking", "waiting", "queued", "inflight"].iter().all(|k| t[*k] == 0) {
-            d.frames(3);
+            // Long enough to count as looked at (a frame counts for at most a tenth of a second).
+            d.frames(14);
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -274,6 +275,104 @@ fn a_save_under_way_is_sent_once_and_a_refusal_keeps_the_ticks() {
     assert_eq!((v["start"].clone(), v["off"].clone(), v["busy"].clone()), (json!(0), json!(1), json!(false)));
 }
 
+/// The next batch is on screen with all its pictures; the hand is still on the button. Half a
+/// second of looking is not enough, a second is.
+#[test]
+fn a_second_press_soon_after_add_adds_nothing() {
+    let mut d = people(&server(65));
+    press(&mut d, "people:same-look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    assert_eq!((sent(&d).len(), sheet(&d)["start"].clone()), (1, json!(60)));
+    for _ in 0..400 {
+        if d.home().photos.alb.ppl.sheets.sheet.as_ref().unwrap().here == 5 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        d.frames(1);
+    }
+    d.frames(4);
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d).len(), 1, "nobody looked at these five");
+    d.frames(12);
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d).len(), 2);
+}
+
+/// Dragged to the end past the middle rows: the button sleeps, and the link leads to each face
+/// not seen until it wakes.
+#[test]
+fn faces_scrolled_past_are_shown_by_the_link() {
+    let mut d = people(&server(60));
+    d.h.set_size(egui::vec2(700.0, 800.0));
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    let mut pressed = 0;
+    while !enabled(&d, "Add 60 to Sam") {
+        assert!(pressed < 12, "the button never woke: {}", sheet(&d));
+        press(&mut d, "people:sheet-unseen");
+        d.frames(25);
+        pressed += 1;
+    }
+    assert!(pressed > 0, "the batch must be longer than the window for this test");
+    assert_eq!(sheet(&d)["shown"], 60);
+}
+
+/// The server keeps saying "not yet" for one picture: after a while the others can be answered.
+#[test]
+fn a_picture_that_never_comes_does_not_keep_the_button_asleep() {
+    let s = server(5);
+    s.on_fn(Method::Get, "api/photos/people/face/1003/*", |_| Reply::Hold);
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    d.frames(40);
+    d.expect_text("Waiting for 1 picture");
+    d.frames(120);
+    d.expect_text("1 face can't be shown and will be asked again");
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d), [json!({"shown": [1000, 1001, 1002, 1004], "yes": [1000, 1001, 1002, 1004]})]);
+}
+
+#[test]
+fn untick_all_and_tick_all() {
+    let mut d = people(&server(5));
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-all");
+    assert_eq!((sheet(&d)["off"].clone(), d.count_text("None of these is Sam"), d.count_text("Tick all")), (json!(5), 1, 1));
+    press(&mut d, "people:sheet-all");
+    assert_eq!((sheet(&d)["off"].clone(), d.count_text("Add 5 to Sam"), d.count_text("Untick all")), (json!(0), 1, 1));
+}
+
+/// The save's answer got lost: nothing is claimed; the same batch goes again and its result counts.
+#[test]
+fn a_lost_answer_is_not_called_unchanged() {
+    let s = server(5);
+    s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(502, json!({"error": "No answer."})));
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-go");
+    assert_eq!(d.count_text("Nothing was changed"), 0);
+    assert!(sheet(&d)["error"].as_str().unwrap().contains("press the button again to see"));
+    s.on(Method::Post, "api/photos/people/p1/same", json!({"merge": 7, "added": 5, "not": 0, "left": 0, "remaining": 0}));
+    press(&mut d, "people:sheet-go");
+    assert_eq!((sent(&d).len(), sent(&d)[0] == sent(&d)[1]), (2, true));
+    d.expect_text("Added 5 to Sam.");
+    d.expect_text("Undo");
+}
+
+#[test]
+fn a_no_on_the_card_can_be_undone() {
+    let s = server(5);
+    s.on(Method::Post, "api/photos/people/p1/same", json!({"merge": 7, "added": 0, "not": 5, "left": 0, "remaining": 0}));
+    let mut d = people(&s);
+    press(&mut d, "people:same-no");
+    d.expect_text("5 are not Sam.");
+    press(&mut d, "message-bar:action");
+    assert_eq!(d.server.sent(Method::Post, "api/photos/people/merges/7/undo").len(), 1);
+}
+
 /// Closed while the save was out: what it did is said at the bottom, with Undo.
 #[test]
 fn an_answer_after_closing_is_told_and_does_not_touch_the_next_window() {
@@ -320,6 +419,8 @@ fn a_face_without_a_picture_is_not_sent() {
     let mut d = people(&s);
     press(&mut d, "people:same-look");
     pictures_in(&mut d);
+    let on_screen = house::targets(&d.h.ctx);
+    assert!(on_screen.get("people:sheet-face:3").is_none() && on_screen.get("people:sheet-face:4").is_some(), "no tick to click");
     d.expect_text("1 face can't be shown and will be asked again");
     press(&mut d, "people:sheet-go");
     assert_eq!(sent(&d), [json!({"shown": [1000, 1001, 1002, 1004], "yes": [1000, 1001, 1002, 1004]})]);
@@ -330,8 +431,13 @@ fn a_face_without_a_picture_is_not_sent() {
 #[test]
 fn window_pictures_for_the_look() {
     for (w, h) in [(1440.0, 900.0), (640.0, 900.0)] {
-        for (part, n, frames) in [("card", 32, 60), ("faces", 266, 160), ("photo", 32, 160), ("last", 266, 260)] {
+        for (part, n, frames) in [("card", 32, 60), ("faces", 266, 200), ("photo", 32, 200), ("last", 266, 260), ("none", 266, 200), ("gone", 8, 200)]
+        {
             let s = server(n);
+            if part == "gone" {
+                s.on_fn(Method::Get, "api/photos/people/face/1003/*", |_| Reply::Json(404, json!({"error": "gone"})));
+                s.on_fn(Method::Get, &format!("api/photos/thumb/{:016x}/*", 1003), |_| Reply::Json(404, json!({"error": "gone"})));
+            }
             s.with_photos(true);
             let ctx = egui::Context::default();
             real_fonts(&ctx);
@@ -353,6 +459,7 @@ fn window_pictures_for_the_look() {
                     let s = home.photos.alb.ppl.sheets.sheet.as_mut().expect("the window is open");
                     match part {
                         "faces" if k == 60 => s.off.extend([1001, 1004, 1009]),
+                        "none" if k == 60 => s.off.extend(1000..1060),
                         "photo" if k == 60 => s.photo = s.faces.as_ref().map(|f| f[1].clone()),
                         // As after four saved batches.
                         "last" if k == 60 => {
