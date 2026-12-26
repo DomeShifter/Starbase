@@ -154,6 +154,9 @@ pub const STYLE_OPTIONS: &[Item] = &[
     Cmd("Reset styles", "stardocs.resetStyles", NO, ""),
 ];
 
+/// Format › Paragraph styles, and the toolbar's style box, above Options: the panel of `styles_panel.rs`.
+pub const STYLES_ROW: &[Item] = &[Cmd("Styles", crate::styles_panel::COMMAND, NO, "")];
+
 /// Format › Line and paragraph spacing, and the toolbar's line spacing button.
 pub const LINE_SPACING: &[Item] = &[
     Choice("Single", "para.lineSpacing", r#"{"value":1.0}"#),
@@ -470,6 +473,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                         ],
                     ),
                     Sep,
+                    Cmd("Styles", crate::styles_panel::COMMAND, NO, ""),
                     Sub("Options", STYLE_OPTIONS),
                 ],
             ),
@@ -671,7 +675,9 @@ pub struct Shell {
     comments_side: (bool, f32, bool),
     /// Tools › Spelling and grammar's panel (card 621), drawn in the place of Comments while it is open.
     pub(crate) spelling: crate::spelling_panel::SpellingPanel,
-    /// Whether Comments was switched on at the last frame: switching it on shuts the spelling panel.
+    /// Format › Paragraph styles › Styles (card 568), in the same place.
+    pub(crate) styles: crate::styles_panel::StylesPanel,
+    /// Whether Comments was switched on at the last frame: switching it on shuts the panel in its place.
     comments_were_on: bool,
     shortcuts: crate::shortcuts::Shortcuts,
     /// Gives the keyboard back to the text when a window of ours closes.
@@ -1054,6 +1060,18 @@ pub(crate) fn for_editors(id: &str) -> bool {
     matches!(id, "stardocs.rename" | "stardocs.bin" | "stardocs.nameVersion")
 }
 
+/// Why this person can't change the document now: it is open for viewing, or only for comments.
+fn refused(app: &WordApp, link: Option<&Link>) -> Option<&'static str> {
+    let view = &app.session.view;
+    if link.is_some_and(Link::view_only) || view.viewing {
+        Some(crate::spelling_panel::CANT_CHANGE)
+    } else if link.is_some_and(Link::comment_only) || view.commenting {
+        Some(crate::spelling_panel::ONLY_COMMENT)
+    } else {
+        None
+    }
+}
+
 /// [`greyed`], and what the person's own rights to the file leave out.
 fn row_greyed(app: &WordApp, link: Option<&Link>, id: &str) -> bool {
     greyed(app, id) || for_editors(id) && link.is_some_and(|l| l.view_only() || l.comment_only())
@@ -1167,6 +1185,7 @@ fn is_own(id: &str) -> bool {
             | "stardocs.pageSetup"
             | "stardocs.versionHistory"
             | "stardocs.nameVersion"
+            | crate::styles_panel::COMMAND
             | "stardocs.saveMyStyles"
             | "stardocs.useMyStyles"
             | "stardocs.resetStyles"
@@ -1212,8 +1231,9 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.pageSetup", _) => flags.page_setup = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
-        ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
-        ("stardocs.useMyStyles", _) => crate::mystyles::use_saved(app),
+        ("stardocs.saveMyStyles", _) => crate::mystyles::save(app, ctx),
+        (crate::styles_panel::COMMAND, _) => crate::styles_panel::ask(ctx),
+        ("stardocs.useMyStyles", _) => crate::mystyles::use_saved(app, ctx),
         ("stardocs.resetStyles", _) => crate::mystyles::reset(app),
         // Someone who may only view the document stays in Viewing.
         ("stardocs.editing" | "stardocs.suggesting", Some(link)) if link.view_only() => app.status(crate::spelling_panel::CANT_CHANGE),
@@ -1627,6 +1647,7 @@ impl Shell {
             // The shared Version history panel's state (card 151), as in every app.
             "history": self.history.snapshot(),
             "spelling": self.spelling.state(app),
+            "styles": self.styles.state(app),
             "link": self.link_window.state(),
             "commentsPanel": {
                 "open": self.comments_side.0,
@@ -1829,7 +1850,8 @@ impl Shell {
         }
         self.version_history(app, ui, link);
         let spelling_has_it = self.spelling(app, ui, link);
-        if !self.spelling.is_open() {
+        self.styles(app, ui, link);
+        if !self.spelling.is_open() && !self.styles.is_open() {
             self.comments_panel(app, ui);
         }
         self.zoom_on_open(app, ui.available_width());
@@ -1904,6 +1926,7 @@ impl Shell {
         if std::mem::take(&mut self.flags.characters) {
             // One panel at a time. What was typed as a correction and not used goes, as for Comments.
             self.spelling.give_way(app, ui.ctx());
+            self.styles.close();
             self.characters.open_next(app, ui.ctx());
         }
         let panel = self.spelling.has_keyboard() || self.characters.picker.has_keyboard();
@@ -1997,18 +2020,12 @@ impl Shell {
     /// it takes the keyboard back from a window that closed.
     fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) -> bool {
         app.set_proofing_hosted(true);
-        let view = &app.session.view;
-        let refused = if link.is_some_and(Link::view_only) || view.viewing {
-            Some(crate::spelling_panel::CANT_CHANGE)
-        } else if link.is_some_and(Link::comment_only) || view.commenting {
-            Some(crate::spelling_panel::ONLY_COMMENT)
-        } else {
-            None
-        };
-        let comments = view.comments_pane;
+        let refused = refused(app, link);
+        let comments = app.session.view.comments_pane;
         // Comments or Version history in its place: it goes.
         if self.history.open || (comments && !self.comments_were_on) {
             self.spelling.close(app);
+            self.styles.close();
         }
         self.comments_were_on = comments;
         let f7 = std::mem::take(&mut self.flags.spelling);
@@ -2016,6 +2033,7 @@ impl Shell {
             match refused {
                 Some(why) => crate::spelling_panel::say(ui.ctx(), why),
                 None => {
+                    self.styles.close();
                     self.spelling.ask(app);
                     if f7 || self.characters.picker.is_open() {
                         // One panel at a time, and the keyboard goes from the one to the other.
@@ -2030,6 +2048,20 @@ impl Shell {
         let back = self.spelling.back_from_window(app, ui.ctx(), over);
         self.spelling.ui(app, ui, refused);
         back && self.spelling.is_open()
+    }
+
+    /// Format › Paragraph styles › Styles: the panel, opened by its rows and by "Show" on the message after
+    /// Save as my default styles.
+    fn styles(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
+        let asked = crate::styles_panel::take_ask(ui.ctx()) | crate::mystyles::wants_panel(ui.ctx());
+        if asked && !self.history.open {
+            // One panel at a time.
+            self.spelling.give_way(app, ui.ctx());
+            self.characters.give_way(app);
+            self.styles.show();
+            app.canvas.want_focus = true;
+        }
+        self.styles.ui(app, ui, refused(app, link));
     }
 
     /// Opens File › Version history, as the menu does (tests).
@@ -2638,7 +2670,7 @@ impl Tools<'_> {
                 });
             }
             Group::Style => {
-                drop_menu(ui, &cur.style, 116.0, |ui| {
+                let r = drop_menu(ui, &cur.style, 116.0, |ui| {
                     ui.set_min_width(180.0);
                     for (label, name) in STYLES {
                         let size = match *name {
@@ -2654,8 +2686,10 @@ impl Tools<'_> {
                         }
                     }
                     ui.separator();
+                    menu_items(app, ui, &mut Flags::default(), STYLES_ROW, None);
                     ui.menu_button("Options", |ui| menu_items(app, ui, &mut Flags::default(), STYLE_OPTIONS, None));
                 });
+                target(ui.ctx(), "toolbar:style", r.rect);
             }
             Group::Font => {
                 let fonts = self.fonts;
@@ -2956,9 +2990,10 @@ impl Shell {
         }
         self.bar = Some((info.kind.word(), ""));
         self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
-        if out.comments && self.spelling.is_open() {
-            // Comments may be on already, behind the spelling panel: the button shows them.
+        if out.comments && (self.spelling.is_open() || self.styles.is_open()) {
+            // Comments may be on already, behind the other panel: the button shows them.
             self.spelling.close(app);
+            self.styles.close();
             run(app, "view.commentsPane", json!({"value": true}));
         } else if out.comments {
             run(app, "view.commentsPane", json!({}));

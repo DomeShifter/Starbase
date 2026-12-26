@@ -1,0 +1,451 @@
+//! Card 568: what counts as different from a heading's style, and what Make it match may and must not touch.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "tests")]
+
+use egui::{Event, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, Queryable};
+use serde_json::{Value, json};
+use wordcraft_doc::props::{LineSpacing, PropChange, Underline};
+use wordcraft_doc::{Align, Block, CharProps, Document, ParaProps, Paragraph, Path, Rgb, StoryRef, TextColor};
+
+use crate::shell_tests::{Win, body_text, entry, is_greyed, keys, menu, run, steps, type_text, window};
+use crate::style_match::{count_all, make_match, style_called};
+use crate::styles_panel::{SUGGESTING, reasons, saved_words};
+
+type H = Harness<'static, Win>;
+
+const RED: TextColor = TextColor::Rgb(Rgb(0xFF, 0, 0));
+
+fn blank() -> Document {
+    let mut doc = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut doc);
+    doc
+}
+
+fn heading(style: &str, text: &str) -> Paragraph {
+    let mut p = Paragraph::new();
+    p.props.style = Some(style.into());
+    p.insert_text(0, text, &CharProps::default()).unwrap();
+    p
+}
+
+fn with(paras: Vec<Paragraph>) -> Document {
+    let mut doc = blank();
+    *doc.story_mut(StoryRef::Body).unwrap() = paras.into_iter().map(|p| std::sync::Arc::new(Block::Para(p))).collect();
+    doc
+}
+
+fn first(doc: &Document) -> &Paragraph {
+    doc.para(StoryRef::Body, &Path(vec![0])).unwrap()
+}
+
+fn words(doc: &Document) -> Vec<String> {
+    count_all(doc).rows.iter().map(|r| reasons(&r.reasons, &|pt| format!("{pt} pt"))).collect()
+}
+
+fn all(p: &mut Paragraph, f: &dyn Fn(&mut CharProps)) {
+    p.format(0, p.len(), f).unwrap();
+}
+
+/// "Getting started" is 15 long: a few letters, and most of them.
+fn part(p: &mut Paragraph, to: usize, f: &dyn Fn(&mut CharProps)) {
+    p.format(0, to, f).unwrap();
+}
+
+type Change = fn(&mut Paragraph);
+
+/// What is done to a Heading 1 "Getting started", and what the panel says ("" = nothing).
+const KINDS: &[(&str, Change)] = &[
+    ("", |_| {}),
+    ("Size 31", |p| all(p, &|c| c.size = Some(31.0))),
+    ("Mixed sizes: 16 and 31", |p| {
+        all(p, &|c| c.size = Some(16.0));
+        part(p, 1, &|c| c.size = Some(31.0));
+    }),
+    ("Font Courier New", |p| all(p, &|c| c.font = Some("Courier New".into()))),
+    ("Mixed fonts: Courier New and Georgia", |p| {
+        all(p, &|c| c.font = Some("Georgia".into()));
+        part(p, 1, &|c| c.font = Some("Courier New".into()));
+    }),
+    ("Red", |p| all(p, &|c| c.color = Some(RED))),
+    ("Italic", |p| all(p, &|c| c.italic = Some(true))),
+    ("Partly italic", |p| part(p, 12, &|c| c.italic = Some(true))),
+    // One word is somebody's emphasis.
+    ("", |p| part(p, 4, &|c| c.italic = Some(true))),
+    ("", |p| part(p, 4, &|c| c.color = Some(RED))),
+    ("Underlined", |p| all(p, &|c| c.underline = Some(Underline::Single))),
+    ("Struck through", |p| all(p, &|c| c.strike = Some(true))),
+    ("In capitals", |p| all(p, &|c| c.caps = Some(true))),
+    ("Highlighted", |p| all(p, &|c| c.shading = Some(Rgb(0xFF, 0xFF, 0)))),
+    ("Centred", |p| p.props.align = Some(Align::Center)),
+    ("Space before 41 pt", |p| p.props.space_before = Some(41.0)),
+    ("Space after 41 pt", |p| p.props.space_after = Some(41.0)),
+    ("1.7 line spacing", |p| p.props.line_spacing = Some(LineSpacing::Multiple(1.7))),
+    ("Indented 36 pt", |p| p.props.indent_left = Some(36.0)),
+    ("Hanging indent 18 pt", |p| p.props.indent_first = Some(-18.0)),
+    ("On a background", |p| p.props.shading = Some(Rgb(0xFF, 0xFF, 0))),
+    ("Size 31, red, centred", |p| {
+        all(p, &|c| (c.size, c.color) = (Some(31.0), Some(RED)));
+        p.props.align = Some(Align::Center);
+    }),
+    // A link looks like one.
+    ("", |p| {
+        all(p, &|c| {
+            c.link = Some("https://example.org/".into());
+            c.underline = Some(Underline::Single);
+            c.color = Some(TextColor::Rgb(Rgb(0, 0, 0xFF)));
+        })
+    }),
+    // What is about to be deleted, and what can't be seen, isn't judged.
+    ("", |p| part(p, 7, &|c| (c.del, c.size) = (Some(0), Some(31.0)))),
+    ("", |p| part(p, 7, &|c| (c.hidden, c.size) = (Some(true), Some(31.0)))),
+    // A symbol from another font is no mixed font.
+    ("", |p| part(p, 1, &|c| (c.sym_font, c.font) = (Some("Wingdings".into()), Some("Wingdings".into())))),
+    // Neither are these on the list.
+    ("", |p| (p.props.keep_next, p.props.page_break_before) = (Some(false), Some(true))),
+];
+
+#[test]
+fn each_kind_of_difference_is_named_and_made_to_match() {
+    for (i, (want, change)) in KINDS.iter().enumerate() {
+        let mut p = heading("Heading1", "Getting started");
+        change(&mut p);
+        let mut doc = with(vec![p, heading("Heading1", "Next")]);
+        let found = count_all(&doc);
+        assert_eq!(found.used[2], 2, "kind {i}");
+        assert_eq!(words(&doc), if want.is_empty() { vec![] } else { vec![(*want).to_string()] }, "kind {i}");
+        let before = first(&doc).clone();
+        assert_eq!(make_match(&mut doc, &found.rows), !want.is_empty(), "kind {i}");
+        assert_eq!(words(&doc), Vec::<String>::new(), "judged again, kind {i} ({want})");
+        assert_eq!(first(&doc).text, before.text);
+        if want.is_empty() {
+            assert_eq!(*first(&doc), before, "kind {i} stays as it is");
+        }
+    }
+}
+
+/// Only what was named goes: a link, a word in italics, a language and a page break stay.
+#[test]
+fn a_match_touches_only_what_was_named() {
+    let mut p = heading("Heading1", "Getting started today");
+    all(&mut p, &|c| (c.size, c.size_cs, c.lang) = (Some(31.0), Some(31.0), Some("fr-FR".into())));
+    p.format(0, 3, &|c| c.italic = Some(true)).unwrap();
+    p.format(16, 21, &|c| (c.link, c.underline) = (Some("https://example.org/".into()), Some(Underline::Single))).unwrap();
+    p.props.page_break_before = Some(true);
+    p.props.space_before = Some(41.0);
+    p.props.space_before_auto = Some(true);
+    let mut doc = with(vec![p]);
+    let rows = count_all(&doc).rows;
+    assert!(make_match(&mut doc, &rows));
+    let p = first(&doc);
+    let runs: Vec<CharProps> = p.run_ranges().map(|(_, c)| c.clone()).collect();
+    assert_eq!(runs.len(), 3);
+    assert!(runs.iter().all(|c| c.size.is_none() && c.size_cs.is_none() && c.lang.is_some()));
+    assert_eq!((runs[0].italic, runs[2].link.as_deref(), runs[2].underline), (Some(true), Some("https://example.org/"), Some(Underline::Single)));
+    assert_eq!((p.props.page_break_before, p.props.space_before, p.props.space_before_auto), (Some(true), None, None));
+}
+
+/// A character style that makes the difference goes, and the row names it; one that doesn't stays.
+#[test]
+fn a_character_style_goes_only_when_it_makes_the_difference() {
+    let mut doc = with(vec![heading("Heading1", "Getting started")]);
+    let sheet = std::sync::Arc::make_mut(&mut doc.styles);
+    for (id, name, chr) in [
+        ("Code", "Code", CharProps { size: Some(9.0), ..Default::default() }),
+        ("Quiet", "Quiet", CharProps { lang: Some("de-DE".into()), ..Default::default() }),
+    ] {
+        let mut s = sheet.styles.iter().find(|s| s.id == "Heading1").unwrap().clone();
+        (s.id, s.name, s.kind, s.chr) = (id.into(), name.into(), wordcraft_doc::StyleKind::Character, chr);
+        (s.based_on, s.next, s.linked, s.para) = (None, None, None, ParaProps::default());
+        sheet.styles.push(s);
+    }
+    let p = doc.para_mut(StoryRef::Body, &Path(vec![0])).unwrap();
+    p.format(0, 7, &|c| c.style = Some("Code".into())).unwrap();
+    p.format(8, 15, &|c| c.style = Some("Quiet".into())).unwrap();
+    let rows = count_all(&doc).rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text_styles, ["Code"]);
+    assert!(make_match(&mut doc, &rows));
+    let left: Vec<Option<String>> = first(&doc).run_ranges().map(|(_, c)| c.style.clone()).collect();
+    assert_eq!(left, [None, Some("Quiet".into())]);
+    assert!(count_all(&doc).rows.is_empty());
+}
+
+/// The number of a footnote is no text of the heading: it is neither judged nor changed.
+#[test]
+fn a_note_number_in_a_heading_is_left_alone() {
+    use wordcraft_doc::para::{InlineObject, OBJ};
+    let mut p = heading("Heading1", "Getting started");
+    let small = CharProps { size: Some(7.0), ..Default::default() };
+    p.insert_object(15, InlineObject::NoteRef { kind: wordcraft_doc::NoteKind::Footnote, id: 1, custom: String::new() }, &small).unwrap();
+    assert!(p.text.ends_with(OBJ));
+    let mut doc = with(vec![p]);
+    assert!(count_all(&doc).rows.is_empty());
+    let p = doc.para_mut(StoryRef::Body, &Path(vec![0])).unwrap();
+    p.format(0, 15, &|c| c.size = Some(31.0)).unwrap();
+    let rows = count_all(&doc).rows;
+    assert_eq!(words(&doc), ["Size 31"]);
+    assert!(make_match(&mut doc, &rows));
+    let sizes: Vec<Option<f32>> = first(&doc).run_ranges().map(|(_, c)| c.size).collect();
+    assert_eq!(sizes, [None, Some(7.0)]);
+}
+
+/// Somebody's suggestion for the formatting: judged by the look before it, and never decided here.
+#[test]
+fn a_heading_with_a_suggested_format_is_shown_and_never_changed() {
+    let mut p = heading("Heading1", "Getting started");
+    all(&mut p, &|c| {
+        let old = CharProps { size: Some(31.0), ..Default::default() };
+        (c.size, c.fmt_change) = (Some(44.0), Some(Box::new(PropChange { rev: 0, old })));
+    });
+    let mut plain = heading("Heading1", "Fine until somebody suggested red");
+    all(&mut plain, &|c| (c.color, c.fmt_change) = (Some(RED), Some(Box::new(PropChange { rev: 0, old: CharProps::default() }))));
+    let mut doc = with(vec![p, plain]);
+    let rows = count_all(&doc).rows;
+    assert_eq!(words(&doc), ["Size 31"]);
+    assert!(rows[0].waiting);
+    let before = doc.clone();
+    assert!(!make_match(&mut doc, &rows));
+    assert_eq!(first(&doc), first(&before));
+}
+
+/// All or none: one heading that is no longer what the list says, and nothing is changed.
+#[test]
+fn an_old_list_changes_nothing() {
+    let big = |t: &str| {
+        let mut p = heading("Heading1", t);
+        all(&mut p, &|c| c.size = Some(31.0));
+        p
+    };
+    let mut doc = with(vec![big("One"), big("Two")]);
+    let rows = count_all(&doc).rows;
+    doc.para_mut(StoryRef::Body, &Path(vec![1])).unwrap().insert_text(3, "x", &CharProps::default()).unwrap();
+    let before = first(&doc).clone();
+    assert!(!make_match(&mut doc, &rows));
+    assert_eq!(*first(&doc), before);
+}
+
+/// A Word file in another language: the same names, other ids.
+#[test]
+fn a_heading_style_is_known_by_its_name() {
+    let mut p = heading("berschrift1", "Los geht es");
+    all(&mut p, &|c| c.color = Some(RED));
+    let mut doc = with(vec![p]);
+    for s in &mut std::sync::Arc::make_mut(&mut doc.styles).styles {
+        if s.id == "Heading1" {
+            (s.id, s.name) = ("berschrift1".into(), "heading 1".into());
+        }
+    }
+    assert_eq!(style_called(&doc.styles, "Heading1", "Heading 1").unwrap().id, "berschrift1");
+    assert_eq!(count_all(&doc).used[2], 1);
+    assert_eq!(words(&doc), ["Red"]);
+    let saved = crate::mystyles::docs_styles(&doc);
+    let one = saved.iter().find(|s| s.id == "Heading1").expect("saved under our own id");
+    assert_eq!(one.based_on, blank().styles.get("Heading1").unwrap().based_on);
+}
+
+/// The first row of a table with a style is bold by that style, not by hand.
+#[test]
+fn a_heading_in_a_tables_first_row_is_judged_as_the_page_draws_it() {
+    let mut h = window(1400.0);
+    run(&mut h, "table.insert", json!({"rows": 2, "cols": 2}));
+    let mut doc = h.state().app.session.doc.clone();
+    let styled = doc.styles.styles.iter().filter_map(|s| Some((s.id.clone(), doc.styles.table_style(&s.id)?)));
+    let bold = |s: &wordcraft_doc::styles::TableStyleProps| s.part(wordcraft_doc::styles::TablePart::FirstRow).chr.bold == Some(true);
+    let id = styled.into_iter().find(|(_, s)| bold(s)).map(|(id, _)| id).expect("a table style with a bold first row");
+    let paths = doc.para_paths(StoryRef::Body);
+    let at = paths.iter().find(|p| p.0.len() == 4).unwrap().clone();
+    let table = Path(at.0[..1].to_vec());
+    doc.table_mut(StoryRef::Body, &table).unwrap().props.style = Some(id);
+    let p = doc.para_mut(StoryRef::Body, &at).unwrap();
+    *p = heading("Heading1", "Getting started");
+    assert!(count_all(&doc).rows.is_empty(), "{:?}", words(&doc));
+    all(doc.para_mut(StoryRef::Body, &at).unwrap(), &|c| c.color = Some(RED));
+    let rows = count_all(&doc).rows;
+    assert_eq!(words(&doc), ["Red"]);
+    assert!(make_match(&mut doc, &rows));
+    assert!(count_all(&doc).rows.is_empty());
+}
+
+#[test]
+fn the_message_counts_the_headings_left_out() {
+    let mut p = heading("Title", "One");
+    all(&mut p, &|c| c.size = Some(31.0));
+    assert_eq!(saved_words(&count_all(&with(vec![heading("Title", "One")]))), ("Saved as your default styles.".into(), false));
+    assert_eq!(saved_words(&count_all(&with(vec![p.clone()]))).0, "Saved. 1 heading changed by hand was not used.");
+    assert_eq!(saved_words(&count_all(&with(vec![p.clone(), p]))).0, "Saved. 2 headings changed by hand were not used.");
+}
+
+// The window.
+
+fn put(h: &mut H, doc: Document) {
+    let s = &mut h.state_mut().app.session;
+    s.doc = doc;
+    s.touch();
+    steps(h, 3);
+}
+
+fn three() -> Document {
+    let mut a = heading("Heading1", "First");
+    all(&mut a, &|c| c.color = Some(RED));
+    let mut b = heading("Heading1", "Second");
+    b.props.align = Some(Align::Center);
+    let mut c = heading("Heading2", "Third");
+    all(&mut c, &|c| c.size = Some(31.0));
+    with(vec![a, b, c, heading("Heading1", "Fourth"), heading("Normal", "Text")])
+}
+
+fn opened(doc: Document) -> H {
+    let mut h = window(1400.0);
+    put(&mut h, doc);
+    run(&mut h, "stardocs.styles", json!({}));
+    steps(&mut h, 4);
+    h
+}
+
+fn panel(h: &mut H) -> Value {
+    h.state_mut().state()["styles"].clone()
+}
+
+fn summary(h: &mut H) -> String {
+    panel(h)["list"]["summary"].as_str().unwrap_or("-").to_string()
+}
+
+fn undo(h: &mut H) {
+    keys(h, Modifiers::COMMAND, Key::Z);
+    steps(h, 3);
+}
+
+/// The clock of the test window goes on by itself, a sixtieth of a second a frame.
+fn pause(h: &mut H) {
+    steps(h, 60);
+}
+
+fn press(h: &mut H, name: &str, times: usize) {
+    let at = crate::shell::targets(&h.ctx)[name].clone();
+    let pos = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    for _ in 0..times {
+        for pressed in [true, false] {
+            let button = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            h.input_mut().events.extend([Event::PointerMoved(pos), button]);
+            steps(h, 1);
+        }
+    }
+    steps(h, 4);
+}
+
+#[test]
+fn both_menus_open_the_panel_and_its_cross_shuts_it() {
+    let mut h = window(1400.0);
+    put(&mut h, three());
+    menu(&mut h, &["Format", "Paragraph styles", "Styles"]);
+    steps(&mut h, 3);
+    assert_eq!(summary(&mut h), "3 of 4 look different from their style");
+    press(&mut h, "styles:close", 1);
+    assert_eq!(panel(&mut h), json!({"open": false}));
+}
+
+#[test]
+fn make_it_match_changes_one_heading_and_one_undo_puts_it_back() {
+    let mut h = opened(three());
+    let before = h.state().app.session.doc.clone();
+    press(&mut h, "styles:match0", 1);
+    assert_eq!(summary(&mut h), "2 of 4 look different from their style", "counted again at once");
+    let doc = &h.state().app.session.doc;
+    assert_eq!(first(doc).run_ranges().next().unwrap().1.color, None);
+    assert_eq!(doc.para(StoryRef::Body, &Path(vec![1])).unwrap().props.align, Some(Align::Center));
+    undo(&mut h);
+    assert_eq!(first(&h.state().app.session.doc).runs, first(&before).runs);
+    pause(&mut h);
+    assert_eq!(summary(&mut h), "3 of 4 look different from their style");
+}
+
+#[test]
+fn make_all_match_is_one_undo_step() {
+    let mut h = opened(three());
+    h.get(By::new().label("Make all 3 match"));
+    press(&mut h, "styles:all", 1);
+    assert_eq!(summary(&mut h), "All 4 look like their style");
+    undo(&mut h);
+    pause(&mut h);
+    assert_eq!(summary(&mut h), "3 of 4 look different from their style");
+}
+
+/// The next heading moves up under the pointer: the second click isn't for it.
+#[test]
+fn a_double_click_changes_one_heading() {
+    let mut h = opened(three());
+    press(&mut h, "styles:match0", 2);
+    assert_eq!(summary(&mut h), "2 of 4 look different from their style");
+}
+
+#[test]
+fn show_puts_the_cursor_behind_the_heading_and_typing_goes_there() {
+    let mut h = opened(three());
+    press(&mut h, "styles:show1", 1);
+    type_text(&mut h, "!");
+    assert!(body_text(&mut h).contains("Second!"), "{}", body_text(&mut h));
+    assert!(panel(&mut h)["list"]["fresh"] == json!(false), "it counts after a pause");
+    pause(&mut h);
+    assert_eq!(panel(&mut h)["list"]["rows"][1]["text"], "Second!");
+}
+
+/// The text changed between the drawing and the press: nothing is changed, and it counts again.
+#[test]
+fn a_press_on_an_old_list_changes_nothing() {
+    let mut h = opened(three());
+    let s = &mut h.state_mut().app.session;
+    s.doc.para_mut(StoryRef::Body, &Path(vec![4])).unwrap().insert_text(0, "x", &CharProps::default()).unwrap();
+    s.touch();
+    press(&mut h, "styles:match0", 1);
+    assert!(first(&h.state().app.session.doc).runs[0].props.color.is_some());
+    assert_eq!(panel(&mut h)["list"]["fresh"], true);
+}
+
+#[test]
+fn while_suggesting_the_buttons_are_grey_and_say_why() {
+    let mut h = opened(three());
+    h.state_mut().app.session.doc.settings.track_changes = true;
+    h.state_mut().app.session.touch();
+    pause(&mut h);
+    h.get(By::new().label(SUGGESTING));
+    press(&mut h, "styles:match0", 1);
+    press(&mut h, "styles:all", 1);
+    assert_eq!(summary(&mut h), "3 of 4 look different from their style");
+}
+
+#[test]
+fn a_viewer_sees_the_list_and_can_only_go_there() {
+    let mut h = opened(three());
+    h.state_mut().app.session.view.viewing = true;
+    steps(&mut h, 4);
+    h.get(By::new().label(crate::spelling_panel::CANT_CHANGE));
+    assert!(h.query_all(By::new().label("Make it match")).next().is_none());
+    assert!(h.query_all(By::new().label("Make all 3 match")).next().is_none());
+    assert!(h.query_all(By::new().label("Show")).next().is_some());
+}
+
+#[test]
+fn saving_my_styles_says_what_was_left_out_and_show_opens_the_panel() {
+    let mut h = window(1400.0);
+    put(&mut h, three());
+    menu(&mut h, &["Format", "Paragraph styles", "Options"]);
+    assert!(!is_greyed(&h, "Save as my default styles"));
+    entry(&h, "Save as my default styles").click();
+    steps(&mut h, 3);
+    let (said, action) = starbase_design::ui::message_bar::current(&h.ctx).map(|m| (m.text.clone(), m.action.clone())).unwrap();
+    assert_eq!((said.as_str(), action.as_deref()), ("Saved. 3 headings changed by hand were not used.", Some("Show")));
+}
+
+/// One panel at a time in that place.
+#[test]
+fn spelling_and_styles_give_way_to_each_other() {
+    let mut h = opened(three());
+    keys(&mut h, Modifiers::NONE, Key::F7);
+    steps(&mut h, 4);
+    assert_eq!(panel(&mut h), json!({"open": false}));
+    run(&mut h, "stardocs.styles", json!({}));
+    steps(&mut h, 3);
+    assert_eq!(panel(&mut h)["open"], true);
+    assert_eq!(h.state_mut().state()["spelling"]["open"], false);
+}
