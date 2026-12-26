@@ -403,10 +403,11 @@ fn with_files() -> Rc<Fake> {
             file("d1", "Club letter.docx", "ada/Letters", "ada", "owner"),
             file("t1", "Club letter.dotx", "ada/Letters", "ada", "owner"),
             file("x1", "Budget.xlsx", "ada/Letters", "ada", "owner"),
+            file("s1", "Rota.docx", "bob/Private", "bob", "view"),
         ],
         "folders": ["ada", "ada/Letters"],
         "folder_info": {"ada": {"id": "r0", "owner": "ada"}, "ada/Letters": {"id": "r1", "owner": "ada"}},
-        "shared": {"folders": [], "files": [file("s1", "Rota.docx", "bob/Private", "bob", "view"), file("s2", "Rota plan.dotx", "bob/Private", "bob", "view")], "roles": {}},
+        "shared": {"folders": [], "files": ["s1"], "roles": {}},
         "people": [{"username": "ada", "name": "Ada"}, {"username": "bob", "name": "Bob"}],
     }));
     fake
@@ -424,8 +425,11 @@ fn press(h: &mut egui_kittest::Harness<'static, Home>, at: egui::Pos2, button: e
     settle(h);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
-        settle(h);
+        // Not the 8 frames of `settle`: a button held for 2 s is no click.
+        h.step();
+        h.step();
     }
+    settle(h);
 }
 
 /// The rows of the right-click menu of the file shown as `target`.
