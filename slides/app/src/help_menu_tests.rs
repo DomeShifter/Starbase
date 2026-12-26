@@ -366,7 +366,8 @@ const WINDOWS: &[(&str, fn(&mut Deck))] = &[
 /// Two shapes picked, and `name` open over them.
 fn under(name: &str) -> Deck {
     let mut h = ready_for("Group");
-    WINDOWS.iter().find(|(n, _)| *n == name).unwrap().1(&mut h);
+    let (_, open_it) = WINDOWS.iter().find(|(n, _)| *n == name).unwrap();
+    open_it(&mut h);
     steps(&mut h, 4);
     assert!(over(&h), "control: {name} is open");
     h

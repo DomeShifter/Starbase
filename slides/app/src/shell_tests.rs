@@ -609,6 +609,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     picked: Default::default(),
                     created: Default::default(),
                     answer: Default::default(),
+                    window: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),
