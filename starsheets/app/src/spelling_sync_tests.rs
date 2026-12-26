@@ -31,3 +31,29 @@ fn s632_the_message_bar_says_it_once() {
     assert!(said().is_some_and(|m| m.contains("too long")));
     assert!(with(|s| s.book.take_news()).is_none());
 }
+
+/// Another tab may have changed the words: they are read again each time the page gets the focus back.
+#[test]
+fn s634_the_words_are_read_again_when_the_page_gets_the_focus_back() {
+    use starbase_spell::word_sync::{List, Nowhere, Op};
+    let ctx = egui::Context::default();
+    let frame = |focused| {
+        ctx.run_ui(egui::RawInput { focused, ..Default::default() }, |ui| tell(ui.ctx())).textures_delta.clear();
+        let op = with(|s| s.book.next(&Nowhere));
+        if op.is_some() {
+            let list = List { who: Some("ann".into()), words: Default::default(), did: Default::default(), made: false };
+            with(|s| s.book.answered(Ok(list), &Nowhere));
+        }
+        op == Some(Op::Read)
+    };
+    with(|s| {
+        s.book = Book::default();
+        s.book.opened_by("ann", Some("1"), &Nowhere);
+        s.book.ask_read();
+    });
+    assert!(frame(true), "the first time");
+    for round in 0..2 {
+        assert!(!frame(true) && !frame(false) && !frame(false), "{round}: nothing to look at");
+        assert!(frame(true), "{round}: back again");
+    }
+}

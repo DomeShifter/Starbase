@@ -24,8 +24,8 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
           way: it waits in the browser, is there after a reload, closing asks nothing, and it goes up.
           Put back while its removal is on its way: closing asks until that is answered.
  panel    Docs, the Spelling and grammar panel (F7), its button "Add to dictionary": the word goes to the account as typed,
-          its mark is gone and the text is the same; Sheets, open in another tab all the time, has it when somebody goes
-          back to that tab; Slides has it too.
+          its mark is gone and the text is the same; Sheets and Slides, open in other tabs all the time, have it when
+          somebody goes back to those tabs.
  slideadd Slides: a word added from the menu of the text while it can't be sent waits under the account's id, and goes up
           as it was typed when the deck is opened again.
  slides   Slides: a dictionary that can't be read is said to be so, never empty; mended, the words are there.
@@ -350,7 +350,12 @@ def run(case):
             with s.setup():
                 sheets, docs = pg, s.ctx.new_page()
                 s.open("sheets")
+                settings()  # Sheets reads the list when it first needs it
                 assert s.wait_for(lambda: spell("source") == "Server", 30), s.snapshot("spell")
+                s.key("Escape")
+                deck = s.pg = s.ctx.new_page()
+                s.open("slides")
+                assert s.wait_for(lambda: s.snapshot("spelling.dictionary") and s.snapshot("spelling.kept") == "Server", 40), s.snapshot("spelling")
                 s.pg = docs
                 s.open("docs")
                 assert s.wait_for(lambda: spell("dictionary") == "ready" and spell("load") == "ok", 40), s.snapshot("spell")
@@ -373,19 +378,18 @@ def run(case):
             rec("the text is the same", s.snapshot("text") == text, s.snapshot("text"))
             rec("Docs lists it as typed", (spell("myWords") or []) == [typed], spell("myWords"))
             s.shot(f"{BR}-panel-after")
-            with s.setup():
-                s.pg, s.hookname = sheets, "starsheets"
-                # Playwright's pages always believe they have the focus: it is taken away and given back with a real click.
-                sheets.bring_to_front()
-                sheets.evaluate("document.activeElement && document.activeElement.blur()")
-                time.sleep(1)
-                before = spell("words")
-                s.click_xy(*CELL)
-            print(f"Sheets before the click: {before}", flush=True)
-            rec("Sheets in the other tab has it, without a reload", s.wait_for(lambda: spell("words") == [typed], 15), s.snapshot("spell"))
-            with s.setup():
-                s.open("slides")
-            rec("Slides has it", s.wait_for(lambda: s.snapshot("spelling.myWords") == [typed], 40), s.snapshot("spelling"))
+            for tab, hook, mine in ((sheets, "starsheets", "spell.words"), (deck, "starslides", "spelling.myWords")):
+                with s.setup():
+                    s.pg, s.hookname = tab, hook
+                    tab.bring_to_front()
+                    s.need(s.snapshot(mine) == [], "the tab doesn't know the word yet", s.snapshot(mine))
+                    # Playwright's pages always believe they have the focus. It is taken away with the events of leaving
+                    # a tab (an idle page listens to these, not to the element's own blur), and given back with a real click.
+                    tab.evaluate("""() => { document.activeElement && document.activeElement.blur();
+                        window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); }""")
+                    time.sleep(1.5)
+                    s.click_xy(640, 500)
+                rec(f"{hook} in another tab has it, without a reload", s.wait_for(lambda: s.snapshot(mine) == [typed], 15), s.snapshot(mine))
             return
 
         if case == "slideadd":
