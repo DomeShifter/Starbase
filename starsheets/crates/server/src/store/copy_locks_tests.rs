@@ -149,6 +149,19 @@ fn what_a_copy_leaves_out_is_what_is_locked_at_that_moment() {
 
 const WHY: &str = "Starbase couldn't read which ones are locked";
 
+/// The records a copy asks, and the two ways each can't be read: damaged, or the disk gives an error.
+const UNREADABLE: [(&str, bool); 4] = [("locked.json", false), ("locked.json", true), ("index.json", false), ("index.json", true)];
+
+fn spoil(path: &Path, disk_error: bool) {
+    let _ = fs::remove_file(path);
+    if disk_error { fs::create_dir(path).unwrap() } else { fs::write(path, b"{").unwrap() }
+}
+
+fn mend(path: &Path, good: &[u8]) {
+    let _ = fs::remove_dir(path);
+    fs::write(path, good).unwrap();
+}
+
 /// The job failed for that reason, says it as it is, and left nothing at the target.
 fn refused(dir: &Path, v: &Value, what: &str) {
     assert_eq!(v["state"], "failed", "{what}: {v}");
@@ -160,21 +173,21 @@ fn refused(dir: &Path, v: &Value, what: &str) {
 /// Not known at the start or in the middle, known at the end of the copying: it is copied whole.
 #[test]
 fn a_big_copy_goes_on_when_the_list_reads_again_before_its_end() {
-    for file in ["locked.json", "index.json"] {
+    for (file, disk_error) in UNREADABLE {
         let (dir, store, [a, _]) = pictures();
         lock_picture(&store, &a);
-        let path = if file == "locked.json" { store.meta().join(file) } else { store.index_path() };
+        let path = store.meta().join(file);
         let good = fs::read(&path).unwrap();
         let (back, at) = (good.clone(), path.clone());
         let on_round = Box::new(move |round| {
             if round == 1 {
-                fs::write(&at, &back).unwrap();
+                mend(&at, &back);
             }
         });
         set(&store, Knobs { paused: true, on_round: Some(on_round), ..Default::default() });
         let (_, id) = begin(&store, "folders/copy?path=A/Big&to=B");
         wait_copying(&store, &id);
-        fs::write(&path, b"{").unwrap();
+        spoil(&path, disk_error);
         resume(&id);
         let v = wait(&store, &id);
         assert_eq!((v["state"].as_str(), v["files"].as_u64()), (Some("done"), Some(7)), "{file}: {v}");
@@ -187,18 +200,32 @@ fn a_big_copy_goes_on_when_the_list_reads_again_before_its_end() {
 /// Everything was copied, and then it can't be read under the lock what is locked by now.
 #[test]
 fn a_big_copy_is_refused_when_the_records_cannot_be_read_at_its_end() {
-    for file in ["locked.json", "index.json"] {
+    for (file, disk_error) in UNREADABLE {
         let (dir, store, _) = pictures();
-        let path = if file == "locked.json" { store.meta().join(file) } else { store.index_path() };
-        let good = fs::read(&path).ok();
-        let v = copied_and_waiting(&store, "folders/copy?path=A/Big&to=B", || fs::write(&path, b"{").unwrap());
+        let path = store.meta().join(file);
+        lock_picture(&store, "0000");
+        let good = fs::read(&path).unwrap();
+        let v = copied_and_waiting(&store, "folders/copy?path=A/Big&to=B", || spoil(&path, disk_error));
         refused(&dir, &v, file);
-        assert_eq!(fs::read(&path).unwrap(), b"{", "{file}: it is as it was");
-        match good {
-            Some(good) => fs::write(&path, good).unwrap(),
-            None => fs::remove_file(&path).unwrap(),
-        }
+        assert!(disk_error || fs::read(&path).unwrap() == b"{", "{file}: it is as it was");
+        mend(&path, &good);
         assert_eq!(fs::read(dir.join("A/Big/b.jpg")).unwrap(), b"picture b", "the source is untouched");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Not readable from the middle to the end: refused, and the locked picture was never in it.
+#[test]
+fn a_big_copy_is_refused_when_the_records_stay_unreadable() {
+    for (file, disk_error) in UNREADABLE {
+        let (dir, store, [a, _]) = pictures();
+        lock_picture(&store, &a);
+        set(&store, paused());
+        let (_, id) = begin(&store, "folders/copy?path=A/Big&to=B");
+        wait_copying(&store, &id);
+        spoil(&store.meta().join(file), disk_error);
+        resume(&id);
+        refused(&dir, &wait(&store, &id), &format!("{file}, disk error {disk_error}"));
         let _ = fs::remove_dir_all(&dir);
     }
 }
