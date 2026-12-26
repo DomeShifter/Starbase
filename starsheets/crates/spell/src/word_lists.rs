@@ -84,7 +84,7 @@ fn without_flags(field: &str) -> String {
 fn decode(bytes: &[u8]) -> Option<String> {
     let wide = |b: &[u8], of: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|p| of(*p)).collect();
-        (b.len() % 2 == 0).then(|| String::from_utf16(&units).ok()).flatten()
+        b.len().is_multiple_of(2).then(|| String::from_utf16(&units).ok()).flatten()
     };
     let text = match bytes {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).ok(),

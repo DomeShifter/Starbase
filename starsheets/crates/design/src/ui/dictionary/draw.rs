@@ -125,7 +125,7 @@ impl DictionaryWindow {
                 ("Reading your words\u{2026}", String::new(), None)
             }
         };
-        self.page(ui, parts, win, FIELDS + 40.0, heading, &line, button, "dict:retry", acts);
+        self.page(ui, parts, win, FIELDS + 40.0, heading, &line, button, if book.damaged() { "dict:start-new" } else { "dict:retry" }, acts);
     }
 
     fn empty(&self, ui: &mut Ui, parts: &DictionaryParts, win: Rect, below: f32, acts: &mut Vec<Act>) {
