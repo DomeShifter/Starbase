@@ -691,7 +691,6 @@ impl Look<'_> {
         }
         let change = self.change.get_or_init(|| Change::new(&b.text, self.text));
         let was = if let Some(Found::At(own)) = b.found.get(&id) { Some(*own) } else { b.fates.get(&id).map(|f| f.left) };
-        let was = own.and(was); // where they are now isn't known: all are counted, before and now
         let text = |t: &Text, own: Option<Span>| own.map(|o| t.pieces(o)).filter(|p| !p.is_empty());
         let stayed = text(&b.text, was).is_some_and(|w| text(self.text, own).is_some_and(|o| o == w));
         let count = |p: &str| (beside(&b.text.paras, &change.was, was, p), beside(&self.text.paras, &change.is, own, p));
@@ -871,6 +870,10 @@ impl<'a> Change<'a> {
     fn follow(&self, fate: &Fate) -> Option<Fate> {
         let (left, taken) = (fate.left, &fate.taken);
         let part = |paras: &'a [Para], r: &std::ops::Range<usize>| paras.get(r.clone()).unwrap_or_default();
+        // However few letters they are: what is asked in `parts` is longer.
+        if taken.iter().any(|w| count(part(self.new, &self.is), w) > count(part(self.old, &self.was), w)) {
+            return None; // there they are
+        }
         let shift = |para: usize| (para + self.is.end).checked_sub(self.was.end);
         // A line put in right before or after it may be in its place.
         if left.end.para + 1 < self.was.start {
