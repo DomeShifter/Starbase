@@ -5,7 +5,7 @@ use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::kanban_model::{Board, Card, Column, merge::merge};
-use super::kanban_open::{CardAt, ColumnAct, ColumnEditor, Ids, Renaming, drop_card, follow_drag, own_ids, say};
+use super::kanban_open::{CardAt, ColumnAct, ColumnEditor, Ids, Renaming, drop_card, follow_drag, not_listed, own_ids, say};
 use super::kanban_save::{CardUndo, Commit, commit_card, place_open_card, undo_card};
 
 fn card(uid: u64, title: &str) -> Card {
@@ -367,4 +367,16 @@ fn an_open_card_from_before_ids_keeps_the_id_a_save_gave_it() {
     assert_eq!((b.columns[0].cards[0].uid, window.3.uid), (5, 5));
     assert!(undo_card(&mut b, CardUndo { uid: 5, before: Some(before), after: window.3 }));
     assert_eq!((b.columns[0].cards[0].uid, b.columns[0].cards[0].title.as_str()), (5, "old"));
+}
+
+/// Card 647: a list that could not be read says nothing about the board.
+#[test]
+fn only_a_list_that_was_read_says_that_a_board_is_not_there() {
+    use starbase_design::ui::not_open::Why;
+    assert_eq!(not_listed(false, None), Some(Why::NotHere));
+    assert_eq!(not_listed(false, Some("disk full")), Some(Why::Trouble("disk full".into())));
+    assert_eq!(not_listed(false, Some("")), Some(Why::Trouble("you're signed out".into())));
+    for failed in [None, Some("disk full")] {
+        assert_eq!(not_listed(true, failed), None, "the list is being read once more: that answer decides");
+    }
 }

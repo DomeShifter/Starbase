@@ -306,7 +306,8 @@ impl eframe::App for WebShell {
             hook.process(&mut self.app, &mut self.shell, drive, ui.ctx());
         }
         self.shell.ui(&mut self.app, ui, drive);
-        crate::waiting::page(&mut self.app, ui, drive, starbase_design::ui::Look::pick(self.shell.mode.is_dark()));
+        let look = starbase_design::ui::Look::pick(self.shell.mode.is_dark());
+        crate::waiting::page(&mut self.app, &mut self.shell, ui, drive, look);
         self.shell.own_windows(&mut self.app, ui.ctx());
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);

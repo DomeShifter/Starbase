@@ -486,6 +486,7 @@ impl eframe::App for WebShell {
         self.panels.ui(&mut self.app, ui);
         // What was typed in a cell that lost its place (card 528), in our own words.
         crate::opencell::say(&mut self.app);
+        self.files.reword(&mut self.app);
         // Before GridCraft draws: its alerts are shown as house dialogs instead.
         self.messages.ui(&mut self.app, &ctx);
         self.spell.before(&ctx);
@@ -507,7 +508,10 @@ impl eframe::App for WebShell {
         // a dialog is showing (input.rs has the rules).
         self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
-        self.app.ui(ui);
+        // The file of the address isn't open: a page in place of the cells (card 647).
+        if !self.files.absent_ui(&mut self.app, ui) {
+            self.app.ui(ui);
+        }
         crate::shell::own_about(&mut self.app, &ctx);
         self.messages.wake(&self.app, &ctx);
         self.input.after_grid(&ctx);

@@ -99,6 +99,8 @@ mod currency;
 mod customdate;
 mod customnumber;
 mod datepicker;
+#[cfg(any(target_arch = "wasm32", test))]
+mod draft;
 mod dvpanel;
 mod editmenu;
 mod emacs_keys;
@@ -129,6 +131,8 @@ mod icons;
 mod images;
 mod importbar;
 mod input;
+#[cfg(any(target_arch = "wasm32", test))]
+mod notopen;
 // `?test` click-by-label: AccessKit labels as test-hook targets (label_targets.rs).
 #[cfg(test)]
 mod about_tests;

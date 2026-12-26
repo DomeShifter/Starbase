@@ -446,12 +446,16 @@ impl Notes {
             return self.bin_page(ui);
         }
         let opening = self.todo.iter().any(|t| matches!(t, Todo::Open(_)));
-        if self.book.is_none() && (self.finding || self.pending || opening || self.shelf.reach == Reach::Loading) {
+        if self.book.is_none()
+            && ((self.finding && self.shelf.reach != Reach::Unavailable) || self.pending || opening || self.shelf.reach == Reach::Loading)
+        {
             let _ = house::status_line(ui, house::Status::Loading, "Opening your notebook…");
             return None;
         }
         if self.book.is_none() {
-            self.shelf_page(ui);
+            if !self.not_here_page(ui) {
+                self.shelf_page(ui);
+            }
             return None;
         }
         let leave = self.title_row(ui, books, can_create, narrow);
@@ -790,6 +794,27 @@ impl Notes {
 
     /// Nothing is open: the list could not be read ("can't be reached", never "no notebooks"), there
     /// really are no notebooks, or none is chosen yet.
+    /// The notebook the address names can't be opened: said, in place of a notebook (card 647).
+    fn not_here_page(&mut self, ui: &mut Ui) -> bool {
+        use starbase_design::ui::not_open::{Act, NotOpen, Thing, not_open_page};
+        let Some((id, why)) = self.not_here.clone() else { return false };
+        let page = NotOpen { thing: Thing::Notebook, why: &why, keeps_trying: false, kept: &[] };
+        let (pressed, targets) = not_open_page(ui, theme::look(), &page);
+        for (name, rect) in targets {
+            house::target(ui.ctx(), &name, rect);
+        }
+        match pressed {
+            Some(Act::Again) => self.look_for(&id),
+            Some(Act::Home) => {
+                // As "Notes" in the app switcher: the one used last.
+                (self.not_here, self.finding) = (None, true);
+                self.todo.push(Todo::List);
+            }
+            _ => {}
+        }
+        true
+    }
+
     fn shelf_page(&mut self, ui: &mut Ui) {
         if self.shelf.reach == Reach::Unavailable {
             if house::empty_view(
@@ -1698,6 +1723,87 @@ mod tests {
     }
 
     /// Can't be reached: never "no notebooks", nothing made, and "Try again" asks again.
+    /// Notes opened by an address that names `id`, once the list has come.
+    fn named(id: &str, rows: Vec<serde_json::Value>) -> Notes {
+        let mut n = Notes { last_used: Some("nb1".into()), ..Notes::default() };
+        n.look_for(id);
+        assert_eq!(std::mem::take(&mut n.todo), [Todo::List]);
+        n.reply("list", 200, &serde_json::json!({ "state": "ok", "rows": rows }));
+        n
+    }
+
+    #[test]
+    fn card647_an_address_never_opens_another_notebook_in_silence() {
+        let mine = || vec![row("nb1", "Mine", "owner", "me")];
+        let n = named("nb1", mine());
+        assert!(n.todo.contains(&Todo::Open("nb1".into())), "control: the one it names opens");
+        let mut h = body_of(named("gone", mine()));
+        assert!(!h.state().todo.iter().any(|t| matches!(t, Todo::Open(_))), "no other one opens");
+        assert!(h.query_by_label("This notebook isn't open").is_some());
+        assert!(h.query_by_label_contains("may have been deleted").is_some());
+        h.get_by_label("Open Notes").click();
+        h.run_steps(3); // it asks again, and a sign turns meanwhile
+        h.state_mut().reply("list", 200, &serde_json::json!({ "state": "ok", "rows": mine() }));
+        assert!(h.state().todo.contains(&Todo::Open("nb1".into())), "asked for, so the one used last");
+    }
+
+    #[test]
+    fn card647_a_notebook_that_cannot_be_read_now_is_not_called_gone() {
+        let mut r = row("nb2", "Away", "owner", "me");
+        r["state"] = "unavailable".into();
+        let mut h = body_of(named("nb2", vec![row("nb1", "Mine", "owner", "me"), r]));
+        assert!(h.query_by_label_contains("deleted").is_none());
+        h.get_by_label("Try again").click();
+        h.run_steps(3); // it asks again, and a sign turns meanwhile
+        assert_eq!(h.state().want.as_deref(), Some("nb2"), "the same one again");
+        h.state_mut().reply("list", 200, &serde_json::json!({ "state": "ok", "rows": [row("nb2", "Back", "owner", "me")] }));
+        assert!(h.state().todo.contains(&Todo::Open("nb2".into())));
+    }
+
+    #[test]
+    fn card647_a_server_that_is_away_says_nothing_about_the_notebook() {
+        let mut n = Notes::default();
+        n.look_for("nb2");
+        n.reply("list", 0, &serde_json::Value::Null);
+        let mut h = body_of(n);
+        assert!(h.query_by_label("This notebook isn't open").is_none());
+        assert!(h.query_by_label("Notes can't be reached right now").is_some());
+        // Once it answers, the one the address names opens after all.
+        h.state_mut().reply(
+            "list",
+            200,
+            &serde_json::json!({ "state": "ok", "rows": [row("nb1", "Mine", "owner", "me"), row("nb2", "Named", "owner", "me")] }),
+        );
+        assert!(h.state().todo.contains(&Todo::Open("nb2".into())));
+    }
+
+    /// The list still had it, and the server says that it isn't there.
+    #[test]
+    fn card647_a_notebook_deleted_since_the_list_came_says_so() {
+        let mut n = listed(vec![row("nb1", "Mine", "owner", "me"), row("nb2", "Gone", "owner", "me")]);
+        n.id = "nb2".into();
+        n.take_answers(vec![("nb2".into(), Response::NotHere("not yours".into()))]);
+        assert!(body_of(n).query_by_label("This notebook isn't open").is_some());
+        // Deleted while it is open: what is on the page stays, and the refusal is said.
+        let mut n = listed(vec![row("nb1", "Mine", "owner", "me")]);
+        n.id = "nb1".into();
+        n.book = Some(book::Notebook::default());
+        n.take_answers(vec![("nb1".into(), Response::NotHere("not yours".into()))]);
+        assert_eq!((n.not_here.is_none(), n.error.as_deref()), (true, Some("not yours")));
+    }
+
+    /// Back or Forward to a notebook that is gone: the list, the Bin and an Undo stay.
+    #[test]
+    fn card647_looking_for_another_notebook_keeps_what_is_known_of_all() {
+        let mut open = listed(vec![row("nb1", "Mine", "owner", "me")]);
+        open.id = "nb1".into();
+        open.book_undo = Some("key".into());
+        let next = open.find_named("gone");
+        assert!(next.id.is_empty() && next.book.is_none());
+        assert_eq!((next.shelf.rows.len(), next.book_undo.as_deref()), (1, Some("key")));
+        assert_eq!((next.want.as_deref(), next.named), (Some("gone"), true));
+    }
+
     #[test]
     fn card311_an_unreachable_list_says_so_and_never_creates() {
         for (status, v) in [

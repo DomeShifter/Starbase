@@ -6,6 +6,8 @@ use std::{cell::RefCell, rc::Rc};
 #[cfg(target_arch = "wasm32")]
 use crate::home::header::Workspace;
 
+use starbase_design::ui::not_open::Why;
+
 use super::book::{Filter, Item, Note, Notebook, State, View};
 
 /// The refusals a sign-in ends (card 424): signed out, or somebody else is signed in now.
@@ -17,6 +19,8 @@ pub(super) enum Response {
     Opened(Notebook, String),
     Saved(String),
     Failed(String),
+    /// The server has no such notebook for this person (card 647), in its words.
+    NotHere(String),
     /// Refused with [`needs_sign_in`], in the server's words.
     SignIn(String),
     /// An `api/notes` answer to a list, a notebook action or the Share window: the request's
@@ -330,6 +334,9 @@ pub(in crate::home) struct Notes {
     pub(super) todo: Vec<Todo>,
     /// Open this notebook as soon as the list arrives (`?notes=<id>`).
     pub(super) want: Option<String>,
+    /// It is the address that names `want`; when that one can't be opened, which and why (card 647).
+    pub(super) named: bool,
+    pub(super) not_here: Option<(String, Why)>,
     /// The notebook used last in this browser (set by `app.rs`).
     pub(super) last_used: Option<String>,
     /// The Rename dialog's text.
@@ -433,6 +440,26 @@ impl Notes {
         }
     }
 
+    /// Looks for the notebook the address names; what Notes knows of all notebooks stays (card 647).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn find_named(&mut self, id: &str) -> Notes {
+        let mut next = self.next_book(&ShelfRow {
+            id: String::new(),
+            name: String::new(),
+            count: None,
+            role: String::new(),
+            owner: String::new(),
+            state: String::new(),
+        });
+        next.look_for(id);
+        next
+    }
+
+    pub(super) fn look_for(&mut self, id: &str) {
+        (self.want, self.named, self.finding, self.not_here) = (Some(id.to_string()), true, true, None);
+        self.todo.push(Todo::List);
+    }
+
     /// Whether an answer asked for while notebook `from` was open still applies. List and Bin answers
     /// (and made / restored notebooks) belong to Notes as a whole; a notebook's load, save, rename and
     /// Share answers only to that notebook.
@@ -476,6 +503,17 @@ impl Notes {
                 if self.shelf.reach == Reach::Ready && self.finding {
                     // Settle which notebook opens: the one asked for, the one used last, else the first of mine.
                     let ok = |id: &String| self.shelf.row(id).is_some_and(ShelfRow::reachable);
+                    let named = std::mem::take(&mut self.named);
+                    // The one the address names, or none: never another in its place without a word (card 647).
+                    if let Some(id) = self.want.take_if(|id| named && !ok(id)) {
+                        let why = match self.shelf.row(&id) {
+                            Some(_) => Why::Trouble("its file can't be read".into()),
+                            None => Why::NotHere,
+                        };
+                        self.not_here = Some((id, why));
+                        self.finding = false;
+                        return;
+                    }
                     let wanted = self.want.take().filter(ok);
                     let asked = wanted.is_some();
                     let pick = wanted
@@ -666,6 +704,13 @@ impl Notes {
                         self.sent = None;
                     }
                     Response::Failed(error) => {
+                        self.sent = None;
+                        self.error = Some(error);
+                        self.waits_for_sign_in = false;
+                    }
+                    // It never was on the page: said in its place. One that is open stays in sight.
+                    Response::NotHere(_) if self.book.is_none() => self.not_here = Some((self.id.clone(), Why::NotHere)),
+                    Response::NotHere(error) => {
                         self.sent = None;
                         self.error = Some(error);
                         self.waits_for_sign_in = false;
