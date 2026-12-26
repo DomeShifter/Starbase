@@ -1,7 +1,7 @@
 //! The help box under the cell while a formula is typed (card 642). Line 1: the function the caret
 //! is in, with the part being typed in bold. Line 2: the answer so far or, while there is none,
 //! what that part means. The arrow, or F1, opens what the function does, an example and all its
-//! parts. The layer's own hint is off (`UiState::function_hint`, upstream.md row 0157).
+//! parts. The layer's own hint is off (`UiState::function_hint`, upstream.md row 0166).
 
 use std::sync::Arc;
 

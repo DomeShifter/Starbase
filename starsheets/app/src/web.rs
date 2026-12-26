@@ -329,7 +329,7 @@ impl eframe::App for WebShell {
             crate::importbar::note(&mut self.app, file);
         }
         // Live editing: send this tab's changes, apply everyone else's (live.rs).
-        self.live.logic(&mut self.app, ctx, &self.files);
+        self.live.logic(&mut self.app, &mut self.notes, ctx, &self.files);
         self.share.logic(&self.app, ctx, &self.files);
         self.copyto.logic(&self.app, ctx, &self.files);
         take_menu_paste(&mut self.app);
@@ -420,6 +420,7 @@ impl eframe::App for WebShell {
                 menus_folded: self.shell.menus_folded,
                 share: self.share.state(),
                 share_notice: self.share.notice_state(),
+                message: self.messages.shown().map(|(title, text)| serde_json::json!({ "title": title, "text": text })).into(),
             };
             test.process(ui.ctx(), parts);
             // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.
