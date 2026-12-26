@@ -11,6 +11,12 @@ macro_rules! icons {
 static ICONS: &[(&str, &[u8])] = icons!(
     "add",
     "undo",
+    "content_paste_go",
+    "fullscreen",
+    "format_line_spacing",
+    "strikethrough_s",
+    "superscript",
+    "subscript",
     "redo",
     "format_bold",
     "format_italic",

@@ -312,7 +312,11 @@ fn painted(h: &Deck) -> Vec<(Rect, Vec<(String, FontFamily)>)> {
             egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, out)),
             egui::Shape::Text(t) => {
                 let job = &t.galley.job;
-                let runs = job.sections.iter().map(|s| (job.text[s.byte_range.start.0..s.byte_range.end.0].to_string(), s.format.font_id.family.clone())).collect();
+                let runs = job
+                    .sections
+                    .iter()
+                    .map(|s| (job.text[s.byte_range.start.0..s.byte_range.end.0].to_string(), s.format.font_id.family.clone()))
+                    .collect();
                 out.push((t.visual_bounding_rect(), runs));
             }
             _ => {}
@@ -332,7 +336,7 @@ fn row<'h>(h: &'h Deck, name: &'h str) -> egui_kittest::Node<'h> {
     let fits = |label: &str| label.trim_end() == name || label.strip_prefix(name).is_some_and(|k| menus::press(k.trim()).is_some());
     h.query_all_by_label_contains(name)
         .filter(|n| n.rect().width() >= 200.0 && n.accesskit_node().label().is_some_and(|l| fits(&l)))
-        .last()
+        .next_back()
         .unwrap_or_else(|| panic!("no row {name}"))
 }
 

@@ -24,7 +24,7 @@ pub fn start_if_on(app: &mut WordApp) {
 /// Help's two update rows, under About (desktop only).
 pub fn menu(app: &mut WordApp, ui: &mut egui::Ui, width: f32, column: bool) {
     let on = starbase_connect::update_check_on();
-    if ui.add(crate::shell::menu_row(on.then_some("check"), column, "Check for updates", "", width)).clicked() {
+    if ui.add(crate::shell::menu_row(ui, on.then_some("check"), column, "Check for updates", "", width)).clicked() {
         match starbase_connect::set_update_check(!on) {
             // Turned on: look now, as the next start would.
             Ok(()) => app.set_startup_update_check(!on),
@@ -32,7 +32,7 @@ pub fn menu(app: &mut WordApp, ui: &mut egui::Ui, width: f32, column: bool) {
         }
         ui.close();
     }
-    if ui.add(crate::shell::menu_row(None, column, "Check for updates now", "", width)).clicked() {
+    if ui.add(crate::shell::menu_row(ui, None, column, "Check for updates now", "", width)).clicked() {
         crate::shell::run(app, "help.checkForUpdates", json!({}));
         ui.close();
     }
