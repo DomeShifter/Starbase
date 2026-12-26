@@ -97,9 +97,34 @@ impl Characters {
         app.canvas.focused = false;
     }
 
+    /// F7 while the search box has the keyboard, where WordCraft doesn't see it: whether it was pressed. What
+    /// was typed after it in the same frame was not for the search any more, and is nobody's.
+    pub fn takes_f7(&self, ctx: &Context) -> bool {
+        self.picker.has_keyboard()
+            && ctx.input_mut(|i| {
+                let f7 = |e: &Event| matches!(e, Event::Key { key: Key::F7, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none());
+                let Some(at) = i.events.iter().position(f7) else { return false };
+                let mut n = 0;
+                i.events.retain(|e| {
+                    n += 1;
+                    n <= at || !matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_))
+                });
+                true
+            })
+    }
+
+    /// Another panel takes its place, and the keyboard: the page doesn't get it.
+    pub fn give_way(&mut self, app: &mut WordApp) {
+        self.picker.close();
+        self.pressed = false;
+        app.canvas.want_focus = false;
+        app.canvas.focused = false;
+    }
+
     /// At the start of every frame, also while closed: which place has the keyboard. `covered`:
-    /// something over the page has it for now, so what had it before still counts.
-    pub fn follow(&mut self, app: &mut WordApp, ctx: &Context, covered: bool) {
+    /// something over the page has it for now, so what had it before still counts. `proofing`: the Spelling
+    /// panel has it, which works on the page.
+    pub fn follow(&mut self, app: &mut WordApp, ctx: &Context, covered: bool, proofing: bool) {
         if let Some(on) = self.surrender.take() {
             ctx.options_mut(|o| o.input_options.surrender_focus_on = on);
         }
@@ -119,6 +144,8 @@ impl Characters {
             if !held && !self.picker.has_keyboard() {
                 self.give_back(app, ctx);
             }
+        } else if proofing {
+            self.place = Place::Page;
         } else if let Some(id) = ctx.memory(|m| m.focused()) {
             if !ctx.text_edit_focused() {
                 if app.canvas.focused {

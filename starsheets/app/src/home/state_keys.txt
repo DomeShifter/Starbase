@@ -63,6 +63,7 @@
 # not filled: home photos.locked.asking
 # not filled: home photos.locked.error
 # not filled: home photos.map.controls
+# not filled: home photos.map.detail
 # not filled: home photos.map.fine.credit
 # not filled: home photos.map.fine.level
 # not filled: home photos.map.fine.names
@@ -128,6 +129,7 @@
 # not filled: home photos.people.same
 # not filled: home photos.people.scan
 # not filled: home photos.people.selected
+# not filled: home photos.people.sheet
 # not filled: home photos.pick.anchor
 # not filled: home photos.pick.dialog
 # not filled: home photos.pick.note
@@ -223,6 +225,7 @@
 # not filled: photomode locked.asking
 # not filled: photomode locked.error
 # not filled: photomode map.controls
+# not filled: photomode map.detail
 # not filled: photomode map.fine.credit
 # not filled: photomode map.fine.level
 # not filled: photomode map.fine.names
@@ -283,6 +286,7 @@
 # not filled: photomode people.same
 # not filled: photomode people.scan
 # not filled: photomode people.selected
+# not filled: photomode people.sheet
 # not filled: photomode pick.anchor
 # not filled: photomode pick.dialog
 # not filled: photomode pick.note
@@ -579,6 +583,7 @@ home photos.looks
 home photos.map
 home photos.map.centre
 home photos.map.controls
+home photos.map.detail
 home photos.map.fine
 home photos.map.fine.asking
 home photos.map.fine.bytes
@@ -740,6 +745,7 @@ home photos.people.same
 home photos.people.same_all
 home photos.people.scan
 home photos.people.selected
+home photos.people.sheet
 home photos.people.unnamed_all
 home photos.people.view
 home photos.photo_edit
@@ -1146,6 +1152,7 @@ photomode looks
 photomode map
 photomode map.centre
 photomode map.controls
+photomode map.detail
 photomode map.fine
 photomode map.fine.asking
 photomode map.fine.bytes
@@ -1298,6 +1305,7 @@ photomode people.same
 photomode people.same_all
 photomode people.scan
 photomode people.selected
+photomode people.sheet
 photomode people.unnamed_all
 photomode people.view
 photomode photo_edit

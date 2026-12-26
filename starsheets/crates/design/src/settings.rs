@@ -90,6 +90,8 @@ pub const NAMES: &[(&str, Rule)] = &[
     ("sheets.custom_colours", |v| v.as_array().is_some_and(|a| a.len() <= 32 && a.iter().all(hex_colour))),
     ("clipboard.explain_off", Value::is_boolean),
     ("docs.synonyms_off", Value::is_boolean),
+    // Card 638: how Docs' pages look in dark mode (page_dark.rs).
+    ("docs.page_dark", |v| one_of(v, &["dark", "white"]) || hex_colour(v)),
     // Docs (card 142 slice 7b): my default styles for NEW documents (Format › Paragraph styles ›
     // Options), the styles as Docs writes them: Docs' own ids only, each once. And the View
     // switches: details bar, pages side by side (one choice), comments (one choice), as words.

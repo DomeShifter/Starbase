@@ -184,6 +184,7 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
         // The command search ("Search the menus", Alt+/), under the key Sheets and Docs use.
         "cmdsearch": cmdsearch_state(ctx),
         "about": starbase_design::about::is_open(ctx),
+        "shortcuts": shell.shortcuts.open,
         "tool": serde_json::to_value(&app.session.tool.kind).unwrap_or_default(),
         "format": format,
         "showing": app.show.is_some(),

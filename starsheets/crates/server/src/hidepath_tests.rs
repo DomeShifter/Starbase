@@ -16,6 +16,29 @@ fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+/// Whether `text` holds a path that starts in ada's own folder. A stand-in is made of random letters and
+/// digits and may END in "ada" (`~2bdb31658be8aada/Team`), so the letters count only where a
+/// name can start: not right after a letter or digit, unless that belongs to a `%2F`-like code.
+fn in_adas_folder(text: &str) -> bool {
+    ["ada/", "ada%2F"].iter().any(|mark| {
+        text.match_indices(mark).any(|(k, _)| {
+            let before = &text.as_bytes()[..k];
+            let coded = matches!(before, [.., b'%', a, b] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit());
+            coded || !before.last().is_some_and(u8::is_ascii_alphanumeric)
+        })
+    })
+}
+
+#[test]
+fn a_stand_in_that_ends_in_ada_is_not_adas_folder() {
+    for leak in ["ada/Private", r#"{"folder":"ada/Team"}"#, "x-folder: ada%2FTeam", "?path=%22ada%2FTeam", "/srv/ada/Team", "path%2Fada/Team"] {
+        assert!(in_adas_folder(leak), "{leak}");
+    }
+    for fine in [r#"{"folder":"~2bdb31658be8aada/Team/New"}"#, "~2bdb31658be8aada%2FTeam", "ada", r#"{"by":"ada"}"#] {
+        assert!(!in_adas_folder(fine), "{fine}");
+    }
+}
+
 /// The whole answer (body and every header) holds nothing above the shared item.
 fn no_leak(r: &Got, what: &str) {
     let mut all = String::from_utf8_lossy(&r.bytes).to_string();
@@ -23,7 +46,7 @@ fn no_leak(r: &Got, what: &str) {
         all.push_str(&format!("\n{k}: {}", String::from_utf8_lossy(v.as_bytes())));
     }
     assert!(!all.contains("Private"), "{what} shows the owner's folder 'Private': {}", &all[..all.len().min(600)]);
-    assert!(!all.contains("ada/") && !all.contains("ada%2F"), "{what} shows a path in ada's own folder: {}", &all[..all.len().min(600)]);
+    assert!(!in_adas_folder(&all), "{what} shows a path in ada's own folder: {}", &all[..all.len().min(600)]);
 }
 
 #[tokio::test]
@@ -464,7 +487,7 @@ async fn an_editor_bins_and_names_things_without_learning_the_owners_path() {
     let row = mine.json["files"].as_array().unwrap().iter().find(|f| f["id"] == json!(ids[3])).cloned().unwrap();
     let name = row["name"].as_str().unwrap();
     // The stand-in's own hex may contain the letters "ada" by chance (seen 10 Dec: ~…dd0ada954-…): look for ada's PATH, not the letters.
-    assert!(name.starts_with('~') && !name.contains("Private") && !name.contains("ada/"), "the name was stored as typed: {row}");
+    assert!(name.starts_with('~') && !name.contains("Private") && !in_adas_folder(name), "the name was stored as typed: {row}");
     let folders = mine.json.to_string();
     assert!(!folders.contains("ada-Private"), "no folder or file is named after ada's real path: {folders}");
     let act = send(&app, &ip, "GET", &format!("/api/files/{}/activity", ids[3]), &ada, &[], vec![]).await;

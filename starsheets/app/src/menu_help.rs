@@ -10,6 +10,8 @@
 //! path is in the table or in `PENDING`, never both, and a new menu item with neither fails the
 //! coverage test. `menu_claims_tests` runs the rows whose sentence is easy to get wrong.
 
+use starbase_design::menus;
+
 /// Path -> sentence.
 const SENTENCES: &[(&str, &str)] = &[
     ("Edit › Redo", "Brings back the last change you undid."),
@@ -23,7 +25,7 @@ const SENTENCES: &[(&str, &str)] = &[
     ("Data › Refresh pivot tables", "Brings every pivot table up to date with the data it sums up."),
     ("Data › Data clean-up › Remove duplicates", "Deletes repeated rows in the selected cells; in a table or with one cell, the whole block."),
     ("Tools › Calculation controls › Calculate now", "Works out every formula again now, so the totals are up to date."),
-    ("Help › Search the menus", "Finds a menu item by its name or by what it does."),
+    ("Help › Search the menus", menus::SEARCH.tip),
     ("File › New spreadsheet", "Opens the New box to make a spreadsheet in this file's folder."),
     ("File › Open", "Shows your files so you can open another spreadsheet."),
     ("File › Import", "Brings in a spreadsheet file from your computer, such as an Excel or CSV file."),
@@ -179,8 +181,8 @@ const SENTENCES: &[(&str, &str)] = &[
     ("Tools › Suggestion controls › Smart Fill", "Fills the empty cells in this column by following the pattern of the ones you filled."),
     ("Tools › Suggestion controls › Turn off Smart Fill suggestions", "Turns the grey suggestions for filling a column off, or back on."),
     ("Help › Function list", "Opens a box to search the functions, read what each one does and start a formula."),
-    ("Help › Keyboard shortcuts", "Lists the keyboard shortcuts, with a box to search them."),
-    ("Help › About Starbase", "Shows the version of Starbase, its page on GitHub and the open-source licences."),
+    ("Help › Keyboard shortcuts", menus::SHORTCUTS.tip),
+    ("Help › About Starbase", menus::ABOUT.tip),
 ];
 
 /// Menu rows with no sentence, because they do nothing useful in the browser and a true sentence

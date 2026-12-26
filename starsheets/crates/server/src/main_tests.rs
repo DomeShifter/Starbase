@@ -376,7 +376,9 @@ async fn my_dictionary_belongs_to_the_signed_in_account() {
     let (app, ip, boss) = owned().await;
     assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username":"ada", "name":"Ada", "password":"adapassword"})).await.status, 200);
     let ada = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username":"ada", "password":"adapassword"})).await);
-    for (method, uri) in [("GET", "/api/words"), ("POST", "/api/words"), ("DELETE", "/api/words/x"), ("POST", "/api/words/import")] {
+    for (method, uri) in
+        [("GET", "/api/words"), ("POST", "/api/words"), ("DELETE", "/api/words/x"), ("POST", "/api/words/import"), ("POST", "/api/words/change")]
+    {
         assert_eq!(send(&app, &ip, method, uri, "", &[], vec![]).await.status, 401, "{method} {uri}");
     }
     assert_eq!(post(&app, &ip, "/api/words", &ada, json!({"word": "Kanban"})).await.status, 200);
@@ -1471,6 +1473,45 @@ async fn documents_picture_round_trip() {
     assert_eq!(g.status, 200);
     let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
     assert_ne!(g.bytes, pic, "the new picture replaces the old one");
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// Card 638: Drive repaints the light and the dark picture together, so `exact=1` gives only the
+/// asked look of exactly the asked version, never what stands in for it otherwise.
+#[tokio::test]
+async fn an_exact_picture_is_never_another_version_or_look() {
+    let app = app(false);
+    std::fs::write(app.store.root.join("Letter.docx"), b"doc").unwrap();
+    let id = app.store.synced_index().unwrap().keys().next().unwrap().clone();
+    let full = app.store.full("Letter.docx");
+    let ip = address();
+    let url = format!("/api/files/{id}/thumb");
+    let pic = |h: u32| tiny_skia::Pixmap::new(thumbs::WIDTH, h).unwrap().encode_png().unwrap();
+    let get = async |q: String| {
+        let g = send(&app, &ip, "GET", &format!("{url}?{q}"), "", &[], vec![]).await;
+        (g.status == 200).then_some(g.bytes)
+    };
+    let put = async |q: String, png: Vec<u8>| send(&app, &ip, "PUT", &format!("{url}?{q}"), "", &[], png).await.status;
+    let v = app.store.version_of(&full).unwrap();
+    let (light, dark) = (pic(40), pic(41));
+    assert_eq!(put(format!("version={v}"), light.clone()).await, 200);
+    assert_eq!(get(format!("exact=1&version={v}")).await, Some(light.clone()));
+    assert_eq!(get(format!("exact=1&version={v}&dark=1")).await, None, "the light one doesn't stand in for the dark one");
+    assert_eq!(get("dark=1".into()).await, Some(light.clone()), "as it does for everybody else");
+    assert_eq!(put(format!("version={v}&dark=1"), dark.clone()).await, 200);
+    assert_eq!(get(format!("exact=1&version={v}&dark=1")).await, Some(dark.clone()));
+    assert_eq!((get("exact=1".into()).await, get("exact=1&version=0-0".into()).await), (None, None));
+    // Saved: the light picture of the new version is there, the dark one is still the old version's.
+    std::fs::write(&full, b"a longer document").unwrap();
+    let v2 = app.store.version_of(&full).unwrap();
+    let light2 = pic(42);
+    assert_eq!(put(format!("version={v2}"), light2.clone()).await, 200);
+    assert_eq!(get(format!("exact=1&version={v2}")).await, Some(light2.clone()));
+    assert_eq!(get(format!("exact=1&version={v2}&dark=1")).await, None);
+    for look in ["", "&dark=1"] {
+        assert_eq!(get(format!("exact=1&version={v}{look}")).await, None, "a list read before the save: the old version is gone");
+    }
+    assert_eq!(get("dark=1".into()).await, Some(light2), "without exact this version's light one stands in, as before");
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 

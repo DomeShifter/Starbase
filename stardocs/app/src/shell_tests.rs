@@ -17,6 +17,8 @@ pub(crate) struct Win {
     pub(crate) shell: Shell,
     /// Where the buttons are with no menu open: the toolbar's (see [`entry`]).
     toolbar: Vec<egui::Rect>,
+    /// Whether the engine was told to draw dark pages, as it stood when it drew the last frame.
+    pub(crate) drawn_dark: bool,
 }
 
 impl Win {
@@ -37,14 +39,16 @@ pub(crate) fn window(width: f32) -> Harness<'static, Win> {
     app.ui.language = "en".into();
     crate::looks::apply(&mut app);
     app.autosave = false;
-    let win = Win { app, shell: Shell::default(), toolbar: Vec::new() };
+    let win = Win { app, shell: Shell::default(), toolbar: Vec::new(), drawn_dark: false };
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
             starbase_design::header::note_root(ui);
             egui_extras::install_image_loaders(ui.ctx());
             w.shell.before_engine(&mut w.app, ui.ctx(), None);
+            w.shell.before_keys(&w.app, ui.ctx());
             w.app.logic(ui.ctx());
             w.shell.ui(&mut w.app, ui, None);
+            w.drawn_dark = w.app.session.view.dark_mode;
             w.app.ui(ui);
             crate::pasting::end_frame();
         },
@@ -287,7 +291,7 @@ fn toolbar_click_gives_the_keyboard_back_to_the_page() {
 /// The open menu's entry worded `label`. A menu entry is named "wording shortcut", and some
 /// toolbar buttons share Docs' wording ("Increase font size"), so buttons already on screen
 /// before any menu opened don't count.
-fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
+pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
     let toolbar = &h.state().toolbar;
     let named = |n: &egui_kittest::Node<'_>| {
         let l = n.accesskit_node().label().unwrap_or_default();
@@ -1701,17 +1705,7 @@ fn older_version_is_read_only_whatever_the_order() {
     assert_eq!(h.state_mut().state()["mode"], json!("viewing"));
 }
 
-/// Card 107: every button of the Spelling and grammar pane works inside StarDocs.
-fn proofing(word: &str) -> Harness<'static, Win> {
-    let mut h = window(1400.0);
-    type_text(&mut h, &format!("The {word} cat."));
-    run(&mut h, "review.spelling", json!({}));
-    steps(&mut h, 4);
-    assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane opens on the misspelling");
-    h
-}
-
-/// The browser has no voice, so Read aloud is offered nowhere there: not in the pane, the Tools
+/// The browser has no voice, so Read aloud is offered nowhere there: not in the Tools
 /// menu, the command search or by its keys. The desktop keeps it.
 #[test]
 fn read_aloud_is_offered_only_where_it_can_speak() {
@@ -1720,10 +1714,6 @@ fn read_aloud_is_offered_only_where_it_can_speak() {
         assert!(h.state().app.offers_read_aloud, "the desktop offers it");
         h.state_mut().app.offers_read_aloud = offers;
         type_text(&mut h, "The teh cat.");
-        run(&mut h, "review.spelling", json!({}));
-        steps(&mut h, 4);
-        assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane is open");
-        assert_eq!(h.query_by_label("Read Aloud").is_some(), offers, "the pane's button");
         click(&mut h, "Tools");
         assert_eq!(h.query_by_label_contains("Read aloud").is_some(), offers, "Tools");
         close_menus(&mut h);
@@ -1743,26 +1733,6 @@ fn read_alouds_keys_do_nothing_in_the_browser() {
     keys(&mut h, Modifiers::CTRL | Modifiers::ALT, Key::Space);
     assert!(!h.state().app.session.read_aloud.open);
     assert_eq!(body_text(&mut h).trim(), "One. Two.");
-}
-
-#[test]
-fn proofing_pane_change_replaces_the_word() {
-    let mut h = proofing("teh");
-    click(&mut h, "the");
-    steps(&mut h, 4);
-    assert_eq!(body_text(&mut h).trim(), "The the cat.");
-}
-
-#[test]
-fn proofing_pane_ignore_once_ignore_all_and_add_to_dictionary_finish_without_editing() {
-    for button in ["Ignore Once", "Ignore All", "Add to Dictionary"] {
-        let word = format!("zqcardproof{}", "abcdefghijklmnopqrstu".chars().nth(button.len()).unwrap());
-        let mut h = proofing(&word);
-        click(&mut h, button);
-        steps(&mut h, 4);
-        assert_eq!(body_text(&mut h).trim(), format!("The {word} cat."), "{button} keeps the text");
-        assert!(h.query_by_label("Not in Dictionary").is_none(), "{button} moves past the only issue");
-    }
 }
 
 /// A right-click in the middle of a misspelt word opens the spelling menu (suggestions, Add to
@@ -2696,17 +2666,15 @@ fn s574_file_settings_opens_over_the_document() {
 }
 
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
-fn serve(sync: &mut crate::words::Sync, server: &mut Vec<String>) {
+fn serve(server: &mut starbase_spell::own_words::Words) {
+    use starbase_spell::word_sync::{List, Op};
     let mut answer = None;
-    while let Some(op) = crate::words::step(sync, answer.take(), true) {
-        use crate::words::Op;
-        match op {
-            Op::Read => {}
-            Op::Add(w) => server.push(w),
-            Op::Import(l) => server.extend(l),
-            Op::Remove(w) => server.retain(|x| *x != w),
-        }
-        answer = Some(Ok(server.clone()));
+    while let Some(op) = crate::words::step(answer.take(), || "The Qzclick word".into()) {
+        let did = match op {
+            Op::Read | Op::New { .. } => Default::default(),
+            Op::Change { change, .. } => starbase_spell::own_words::apply(server, &change, Some("2026-12-25")),
+        };
+        answer = Some(Ok(List { who: Some("ann".into()), words: server.clone(), did, ..List::default() }));
     }
 }
 
@@ -2736,96 +2704,116 @@ fn open_spelling(h: &mut Harness<'static, Win>) {
 #[test]
 fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
     crate::dict::install_embedded();
-    let (mut sync, mut server) = (crate::words::Sync::default(), vec!["qzaccount".to_string()]);
+    crate::words::start_again();
+    let mut server: starbase_spell::own_words::Words = [("qzaccount".to_string(), starbase_spell::own_words::Entry::new("Qzaccount"))].into();
     let mut h = window(1400.0);
     type_text(&mut h, "qzaccount qznew");
     let before = body_text(&mut h);
     crate::words::ask_read();
-    serve(&mut sync, &mut server);
+    serve(&mut server);
     assert!(!red("qzaccount") && red("qznew"));
     open_spelling(&mut h);
-    serve(&mut sync, &mut server);
+    serve(&mut server);
     steps(&mut h, 2);
 
-    h.get(By::new().label("Remove qzaccount")).click();
+    h.get(By::new().label("Remove Qzaccount")).click();
     steps(&mut h, 3);
     assert!(red("qzaccount"), "red again at once");
-    serve(&mut sync, &mut server);
-    assert!(!server.contains(&"qzaccount".into()) && red("qzaccount"));
+    serve(&mut server);
+    assert!(!server.contains_key("qzaccount") && red("qzaccount"));
     // The page looks at the server again and again: the word stays gone on both sides.
     crate::words::ask_read();
-    serve(&mut sync, &mut server);
-    assert!(!server.contains(&"qzaccount".into()) && red("qzaccount"), "sending back does not revive it");
+    serve(&mut server);
+    assert!(!server.contains_key("qzaccount") && red("qzaccount"), "sending back does not revive it");
     click(&mut h, "Undo");
-    serve(&mut sync, &mut server);
-    assert!(server.contains(&"qzaccount".into()) && !red("qzaccount"));
+    serve(&mut server);
+    assert!(server.contains_key("qzaccount") && !red("qzaccount"));
 
     // Removed in another app while this document is open.
-    server.retain(|w| w != "qzaccount");
+    server.remove("qzaccount");
     crate::words::ask_read();
-    serve(&mut sync, &mut server);
-    assert!(red("qzaccount") && !server.contains(&"qzaccount".into()));
+    serve(&mut server);
+    assert!(red("qzaccount") && !server.contains_key("qzaccount"));
 
     click_target(&mut h, "spell:new");
     type_text(&mut h, "qznew");
     keys(&mut h, Modifiers::NONE, Key::Enter);
     assert!(!red("qznew"), "no red line any more");
-    serve(&mut sync, &mut server);
-    assert!(server.contains(&"qznew".into()));
+    serve(&mut server);
+    assert!(server.contains_key("qznew"));
+    // Right-click, Add to Dictionary: WordCraft's own list. Kept as the document writes it.
+    wordcraft_engine::proof::add_word("Qzclick");
+    serve(&mut server);
+    assert_eq!(server["qzclick"].text, "Qzclick");
+    crate::words::remove("qzclick");
+    serve(&mut server);
+    assert!(!server.contains_key("qzclick") && red("qzclick"));
+    // WordCraft's list has it with both apostrophes; handing it over and back must not lose it.
+    crate::words::add("O\u{2019}Qzbrien", false);
+    for _ in 0..3 {
+        serve(&mut server);
+        crate::words::ask_read();
+    }
+    assert_eq!(server["o'qzbrien"].text, "O\u{2019}Qzbrien");
+    assert!(!red("O'Qzbrien") && !red("O\u{2019}Qzbrien"));
+    wordcraft_engine::proof::add_word("Qzother");
+    serve(&mut server);
+    assert!(server.contains_key("o'qzbrien") && server.contains_key("qzother"), "nor does a change beside it");
+    crate::words::remove("o'qzbrien");
+    crate::words::remove("qzother");
+    serve(&mut server);
     assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
-    crate::words::forget("qznew");
+    crate::words::remove("qznew");
     s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(&mut h);
 }
 
 /// Card 632: called by the test above (WordCraft's word list is one per process).
 fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut Harness<'static, Win>) {
-    use crate::words::{Op, step, take_news};
-    let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: "Your dictionary can't be read".into() }));
+    use starbase_spell::word_sync::{List, Op};
+    const WHY: &str = "Your dictionary can't be read";
+    let step = |a| crate::words::step(a, String::new);
+    let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: WHY.into(), who: Some("ann".into()), damaged: false }));
     let ctx = h.ctx.clone();
     let news = || {
         crate::words::tell(&ctx);
-        starbase_design::ui::message_bar::current(&ctx).filter(|m| m.owner == "words").map(|m| m.text)
+        let said = starbase_design::ui::message_bar::current(&ctx).filter(|m| m.owner == "words").map(|m| m.text);
+        starbase_design::ui::message_bar::clear(&ctx, "words");
+        said
     };
     // Other tests may add words to the one list meanwhile, so nothing here counts on being alone.
-    let mut sync = crate::words::Sync::default();
-    crate::words::update_info(|i| i.load = "pending".into());
+    crate::words::start_again();
     crate::words::ask_read();
-    assert_eq!(step(&mut sync, None, true), Some(Op::Read));
-    assert_eq!(step(&mut sync, unread(), true), None);
-    take_news();
+    assert_eq!(step(None), Some(Op::Read));
+    step(unread());
+    news();
     wordcraft_engine::proof::add_word("qzlater");
-    assert_eq!(step(&mut sync, None, true), None, "nothing is sent over a list nobody could read");
-    assert_eq!(news().as_deref(), Some("Your dictionary can't be read"));
+    assert_eq!(step(None), Some(Op::Read), "looks again, sends nothing over a list nobody could read");
+    assert_eq!(step(unread()), None);
+    assert!(news().is_some_and(|n| n.starts_with(WHY)));
     // Read again, now it works: the word goes up. A change that fails after that is said too.
     crate::words::ask_read();
-    assert_eq!(step(&mut sync, None, true), Some(Op::Read));
-    match step(&mut sync, Some(Ok(vec![])), true) {
-        Some(Op::Add(w)) => assert_eq!(w, "qzlater"),
-        Some(Op::Import(l)) => assert!(l.contains(&"qzlater".to_string()), "{l:?}"),
-        other => panic!("the word goes up: {other:?}"),
+    assert_eq!(step(None), Some(Op::Read));
+    let mut server = starbase_spell::own_words::Words::new();
+    let mut op = step(Some(Ok(List { who: Some("ann".into()), ..List::default() })));
+    loop {
+        match op {
+            Some(Op::Change { who, change }) if change.add.iter().any(|e| e.text == "qzlater") => break assert_eq!(who, "ann"),
+            // A word another test put on the list first.
+            Some(Op::Change { change, .. }) => {
+                let did = starbase_spell::own_words::apply(&mut server, &change, None);
+                op = step(Some(Ok(List { who: Some("ann".into()), words: server.clone(), did, ..List::default() })));
+            }
+            other => panic!("the word goes up: {other:?}"),
+        }
     }
-    step(&mut sync, unread(), true);
-    assert_eq!(take_news().as_deref(), Some("Your dictionary can't be read"));
-    assert!(crate::words::mine().contains("qzlater"), "the word stays in this document's list");
-    // Another account answers a look at the list: said, once, and the words here stay.
-    let other = || Some(Err(starbase_spell::web::WordsError { status: starbase_spell::web::OTHER_PERSON, message: "Not yours".into() }));
-    for said in [Some("Not yours"), None] {
-        crate::words::ask_read();
-        assert_eq!(step(&mut sync, None, true), Some(Op::Read));
-        assert_eq!(step(&mut sync, other(), true), None);
-        assert_eq!(take_news().as_deref(), said);
-        assert!(crate::words::mine().contains("qzlater") && crate::words::info().unsent);
-    }
-    // Nobody signed in: the words belong to no account and stay on the page.
-    let mut sync = crate::words::Sync::default();
-    crate::words::ask_read();
-    step(&mut sync, None, false);
-    let out = || Some(Err(starbase_spell::web::WordsError { status: 401, message: "please sign in".into() }));
-    assert_eq!(step(&mut sync, out(), false), None);
-    assert!(crate::words::info().unsent, "closing the page asks first");
-    crate::words::ask_read();
-    assert_eq!(step(&mut sync, None, true), None);
-    crate::words::forget("qzlater");
+    wordcraft_engine::proof::add_word("qzmore");
+    step(unread());
+    assert!(news().is_some_and(|n| n.starts_with(WHY)));
+    assert!(crate::words::info().words.contains(&"qzlater".to_string()) && !red("qzlater"), "the word stays in this document's list");
+    // The account's id is not known here, so the word is nowhere else: closing the page asks.
+    assert!(crate::words::unsent());
+    crate::words::remove("qzlater");
+    crate::words::remove("qzmore");
 }
 
 /// Keys pressed over the window never reach the document, in the frame it opens and closes too.
@@ -2843,14 +2831,13 @@ fn s574_keys_stay_out_of_the_document_behind_settings() {
     keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     assert_eq!(h.state_mut().state()["compact"], false);
     assert_eq!(body_text(&mut h), before);
-    // Escape and a letter in one frame: the window closes, the letter goes nowhere.
+    // Escape and a letter in one frame: the window closes, and the letter after it is the text's (card 639).
     let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
     h.input_mut().events.extend([esc, Event::Text("q".into())]);
     steps(&mut h, 3);
     assert!(h.query_by_label("Close settings").is_none());
-    assert_eq!(body_text(&mut h), before);
     type_text(&mut h, "!");
-    assert!(body_text(&mut h).contains("The kept words!"));
+    assert!(body_text(&mut h).contains("The kept wordsq!"));
 }
 
 /// Opens on Docs' own section; what only Drive draws opens there in a new tab; Spelling is found

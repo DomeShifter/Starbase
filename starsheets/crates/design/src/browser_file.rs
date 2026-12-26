@@ -118,15 +118,24 @@ mod web {
         Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
     }
 
-    /// A preview picture's PUT: the answer's status. `keepalive` lets the browser finish it while the
-    /// page is being left.
-    pub async fn put_kept(url: &str, png: &[u8]) -> Result<u16, String> {
-        let init = web_sys::RequestInit::new();
-        init.set_method("PUT");
-        init.set_credentials(web_sys::RequestCredentials::SameOrigin);
-        let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &true.into());
-        init.set_body(&js_sys::Uint8Array::from(png).into());
-        Ok(send(url, &init).await?.status())
+    /// A preview picture's PUT: the answer's status. While the page is being left (`leaving`)
+    /// `keepalive` lets the browser finish it, but Chromium then refuses more than 64 KB, and most
+    /// pictures are larger. A refused one goes as an ordinary request: the page may only be hidden.
+    pub async fn put_kept(url: &str, png: &[u8], leaving: bool) -> Result<u16, String> {
+        let put = |keepalive: bool| {
+            let init = web_sys::RequestInit::new();
+            init.set_method("PUT");
+            init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+            if keepalive {
+                let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &true.into());
+            }
+            init.set_body(&js_sys::Uint8Array::from(png).into());
+            init
+        };
+        if leaving && let Ok(answer) = send(url, &put(true)).await {
+            return Ok(answer.status());
+        }
+        Ok(send(url, &put(false)).await?.status())
     }
 
     async fn send(url: &str, init: &web_sys::RequestInit) -> Result<web_sys::Response, String> {

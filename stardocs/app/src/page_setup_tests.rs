@@ -592,3 +592,13 @@ fn in_a_header_there_is_no_selected_text() {
     assert_eq!(choices.as_array().unwrap().len(), 2, "{choices}");
     assert!(h.state().app.session.doc.para(StoryRef::Body, &Path::top(0)).is_some());
 }
+
+/// The ready margins go from small to large, by names of our own.
+#[test]
+fn the_widest_ready_margin_is_called_wide() {
+    let mut h = lines("Text");
+    open(&mut h);
+    pick(&mut h, "margins", "Wide");
+    click_target(&mut h, "page:save");
+    assert!((sections(&h)[0].margin_top - 72.0).abs() < 0.01);
+}

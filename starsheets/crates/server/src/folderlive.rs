@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::{Shared, auth, changesource, mounts, sharing, store};
+use crate::{Shared, auth, changesource, lines, mounts, sharing, store};
 
 /// (store root, folder relative to the store) for every change the change source settles.
 static CHANGES: LazyLock<broadcast::Sender<(String, String)>> = LazyLock::new(|| broadcast::channel(1024).0);
@@ -85,21 +85,29 @@ pub fn matches(app: &crate::App, user: Option<&auth::User>, watches: &[(u64, Str
 
 pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let revoked = crate::devices::REVOKED.subscribe();
+    let line = crate::session_line(&app, &headers);
     // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
     let user = crate::current_user(&app, &headers);
     if app.auth && user.is_none() {
         return crate::please_sign_in(&app, &headers).into_response();
     }
     let device = crate::guard::device_token(&headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
-    upgrade.max_message_size(256 * 1024).on_upgrade(move |socket| connection(app, socket, user, device, revoked))
+    upgrade.max_message_size(256 * 1024).on_upgrade(move |mut socket| async move {
+        tokio::select! {
+            biased;
+            () = lines::over(&app, line.as_ref()) => lines::close(&mut socket).await,
+            () = connection(&app, &mut socket, user, device, revoked, line.as_ref()) => {}
+        }
+    })
 }
 
 async fn connection(
-    app: Shared,
-    mut socket: WebSocket,
+    app: &Shared,
+    socket: &mut WebSocket,
     user: Option<auth::User>,
     device: Option<String>,
     mut revoked: tokio::sync::watch::Receiver<u64>,
+    line: Option<&std::sync::Arc<lines::Line>>,
 ) {
     let mut changes = CHANGES.subscribe();
     let root = app.store.root.display().to_string();
@@ -152,6 +160,10 @@ async fn connection(
                 (!hit.is_empty()).then_some(("changed", hit))
             },
         };
+        // A change made after its sign-in ended is not told (its caller closes the line).
+        if line.is_some_and(|l| l.is_over()) {
+            return std::future::pending().await;
+        }
         if let Some((key, list)) = out
             && socket.send(Message::Text(json!({ key: list }).to_string().into())).await.is_err()
         {

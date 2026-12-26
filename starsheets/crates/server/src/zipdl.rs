@@ -52,6 +52,13 @@ fn unique(taken: &mut HashSet<String>, name: &str) -> String {
 
 fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[String]) -> Result<Plan, Response<Body>> {
     let acc = sharing::Access::new(&app.store, app.auth, me);
+    if acc.locks_unknown && !folders.is_empty() {
+        // Its pictures are left out of `acc`: a copy that lacks them without saying so is no copy.
+        return Err(error(
+            503,
+            "This folder can't be downloaded right now: Starbase couldn't read which pictures are locked. Try again in a moment.",
+        ));
+    }
     let (all_files, all_folders) = app.store.walk();
     let by_path: HashMap<&String, &String> = acc.file_paths.iter().map(|(k, v)| (v, k)).collect();
     let mut taken = HashSet::new();
@@ -149,7 +156,11 @@ fn extra_folder(
     let top = unique(taken, &store::base_of(f));
     let prefix = format!("{f}/");
     for path in &files {
-        // Shared with me (not my own): a file the index knows still needs my role (a locked photo stays out).
+        // A locked picture and its edits stay out, my own too.
+        if acc.locked_at(path, |p| files.iter().any(|f| f == p)) {
+            continue;
+        }
+        // Shared with me (not my own): a file the index knows still needs my role.
         if !own && by_path.get(path).is_some_and(|id| acc.file_role(id) < sharing::Role::View) {
             continue;
         }

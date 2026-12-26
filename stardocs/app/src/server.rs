@@ -52,7 +52,7 @@ const QUIET_MS: f64 = 2000.0;
 use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
-use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
+use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out};
 use starbase_design::browser_file::{
@@ -61,8 +61,9 @@ use starbase_design::browser_file::{
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
+use starbase_design::ui::not_open::{KeptHere, SOMEBODY_ELSE, Why};
 use starbase_design::ui::version_client as vc;
-use starbase_design::unsent::{Browser, GONE, Kept, Whose, person};
+use starbase_design::unsent::{Browser, GONE, Kept, Whose, owner, person};
 
 /// How long after a failed read of the file it is read again (milliseconds).
 const REREAD_MS: f64 = 5_000.0;
@@ -98,7 +99,7 @@ pub fn flush_thumb() {
     if let (Some(id), true) = (link_id, ready)
         && state.borrow_mut().thumb.take(now(), true)
     {
-        send_held_state(&state, &id);
+        send_held_state(&state, &id, true);
     }
 }
 
@@ -187,11 +188,16 @@ struct State {
     author: Option<String>,
     /// Who is signed in, for the avatar button: (name, username, colour).
     me: Option<(String, String, String)>,
+    /// The server said that it has no accounts (sign-in switched off).
+    no_accounts: bool,
     /// When the next preview picture is due (after a save), and when the last one was sent (ms).
     thumb: starbase_design::thumb::ThumbPlan,
     /// The pictures drawn for the saved version (light, dark), kept so leaving the page can send
     /// them without a frame (card 266).
     thumb_hold: Option<(String, Vec<u8>, Vec<u8>)>,
+    /// Someone who may change this document opened it: whether both its pictures are of this version is
+    /// asked once.
+    thumb_check: bool,
     /// The signed-in person may only view this document: nothing is saved, and the editor is put
     /// in read-only mode once (`view_applied`).
     view_only: bool,
@@ -243,6 +249,9 @@ struct State {
     placing: Option<(Arrived, u64)>,
     /// Why the file could not be opened ([`Page::NotOpened`]).
     not_opened: Option<String>,
+    /// The page that says so (card 647), and what this browser kept of the document, read once.
+    absent: Absent,
+    left_here: Option<Vec<Unsent>>,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
     history: Option<(Result<crate::versions::Listing, String>, bool)>,
 }
@@ -287,7 +296,7 @@ impl Link {
         let folder = query_param("folder").unwrap_or_default();
         // Until the file is on the page there is nothing to edit or save.
         let page = if id.is_some() { Page::Returning { restored: false } } else { Page::Live };
-        let state = Rc::new(RefCell::new(State { id, folder, page, ..Default::default() }));
+        let state = Rc::new(RefCell::new(State { absent: Absent::new(id.is_some()), id, folder, page, ..Default::default() }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx };
         link.ask_who();
@@ -301,6 +310,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                link.state.borrow_mut().no_accounts = v["auth"] == false;
                 if let Some(me) = crate::who::from_info(&v) {
                     let mut s = link.state.borrow_mut();
                     s.author = Some(me.author);
@@ -370,14 +380,13 @@ impl Link {
             if !first {
                 return;
             }
-            // A document without a preview picture (made elsewhere, or never pictured) gets one now.
-            let thumb = api(&format!("api/files/{}/thumb", link.id().unwrap_or_default()));
-            if let Ok((404, ..)) = fetch("GET", &thumb, None, None).await {
+            // Its pictures in Drive are looked at once it is quiet ([`Link::check_pictures`]).
+            {
                 let mut s = link.state.borrow_mut();
-                s.thumb.ask_now(now());
-                drop(s);
-                link.ctx.request_repaint();
+                s.thumb_check = true;
+                s.thumb.busy(now());
             }
+            link.ctx.request_repaint();
         });
     }
 
@@ -586,26 +595,83 @@ impl Link {
                         .unwrap_or_else(|| "Document.docx".into());
                     let folder = header(&headers, "X-Folder").map(|n| serde_json::from_str::<String>(&n).unwrap_or(n)).unwrap_or_default();
                     let version = header(&headers, "ETag").unwrap_or_default();
-                    link.state.borrow_mut().arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder } });
+                    let mut s = link.state.borrow_mut();
+                    s.absent.came();
+                    s.arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder } });
                 }
                 Ok((401, ..)) => link.signed_out(cycle),
                 // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
                 Ok((403 | 404, headers, _)) if starbase_design::page_person::answered_other(&headers) => {
-                    link.not_read(
-                        cycle,
-                        "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them",
-                    );
+                    link.absent(cycle, Why::SomebodyElse);
+                    link.not_read(cycle, SOMEBODY_ELSE.trim_end_matches('.'));
                 }
                 // Gone, or taken away: nothing to edit.
                 Ok((code @ (403 | 404), _, body)) => {
                     link.state.borrow_mut().view_only = true;
-                    link.no_document(cycle, format!("Couldn't open the document ({})", reason(code, &body)));
+                    let why = reason(code, &body);
+                    link.absent(cycle, Why::refused(code, &why));
+                    link.no_document(cycle, format!("Couldn't open the document ({why})"));
                 }
-                Ok((code, _, body)) => link.not_read(cycle, &format!("Couldn't open the document ({})", reason(code, &body))),
-                Err(e) => link.not_read(cycle, &format!("Couldn't reach the server: {e}")),
+                Ok((code, _, body)) => {
+                    let why = reason(code, &body);
+                    link.absent(cycle, Why::refused(code, &why));
+                    link.not_read(cycle, &format!("Couldn't open the document ({why})"));
+                }
+                Err(e) => {
+                    link.absent(cycle, Why::Away);
+                    link.not_read(cycle, &format!("Couldn't reach the server: {e}"));
+                }
             }
             link.ctx.request_repaint();
         });
+    }
+
+    /// Why the document isn't there, for the page in its place. Not from a read of an earlier page.
+    fn absent(&self, cycle: u64, why: Why) {
+        let mut s = self.state.borrow_mut();
+        if s.cycle == cycle {
+            s.absent.failed(why);
+        }
+    }
+
+    /// What stands in place of a document that isn't open: why, whether it is asked for again by itself,
+    /// and what this browser kept of it.
+    pub fn stands_there(&self) -> Option<(Why, bool, Vec<KeptHere>)> {
+        let mut s = self.state.borrow_mut();
+        let (why, again) = s.absent.shown(s.page, s.placing.is_some()).map(|(w, a)| (w.clone(), a))?;
+        if s.left_here.is_none()
+            && let Some(whose) = s.whose()
+        {
+            s.left_here = Some(Kept::all(&Browser, &whose));
+        }
+        // Somebody else sits here now: they are not shown the first person's words.
+        let kept = if why == Why::SomebodyElse { &[][..] } else { s.left_here.as_deref().unwrap_or_default() };
+        let t = now();
+        let words = |u: &Unsent| KeptHere::Copy(starbase_design::save::kept_words(&u.name, u.at, t / 1000.0, offset_min(t)));
+        let kept = kept.iter().map(words).collect();
+        Some((why, again, kept))
+    }
+
+    /// "Try again" on that page: the document is read as at the start.
+    pub fn read_again(&self) {
+        {
+            let mut s = self.state.borrow_mut();
+            if s.page != Page::NotOpened || s.saves.unsaved() {
+                return;
+            }
+            s.absent.came();
+            s.view_only = false;
+            s.view_applied = false;
+            s.saved = Saved::Nothing;
+        }
+        self.set_page(Page::Returning { restored: false });
+        self.ctx.request_repaint();
+    }
+
+    /// Copy `i` of [`Self::stands_there`]: its name and bytes. It stays in the browser.
+    pub fn left_here(&self, i: usize) -> Option<(String, Vec<u8>)> {
+        let s = self.state.borrow();
+        s.left_here.as_ref()?.get(i).map(|u| (u.name.clone(), u.bytes.clone()))
     }
 
     /// The file could not be read: said, and read again soon.
@@ -703,8 +769,12 @@ impl Link {
                 }
                 set_title(&self.name(), "Docs");
                 match failed {
-                    None => self.set_page(Page::Live),
+                    None => {
+                        self.set_page(Page::Live);
+                        self.state.borrow_mut().absent.opened();
+                    }
                     Some(why) => {
+                        self.absent(a.cycle, crate::saves::not_opened(why));
                         self.owns(opening::blank(app));
                         self.no_document(a.cycle, format!("Couldn't open the document ({why})"));
                     }
@@ -1222,6 +1292,26 @@ impl Link {
     /// matches the version the server has; unsaved edits wait for their save) and sends it once
     /// it is due. A picture still waiting when the page is left goes at once ([`flush_thumb`]).
     fn maybe_thumb(&self, app: &WordApp, ctx: &egui::Context, t: f64) {
+        if ctx.input(|i| i.pointer.any_down() || i.events.iter().any(is_work)) {
+            self.state.borrow_mut().thumb.busy(t);
+        }
+        let (check, waits, quiet_in) = {
+            let s = self.state.borrow();
+            // A save's own pictures come first, without waiting: whoever leaves at once has them drawn.
+            let saved = s.thumb.pending() && !s.thumb.waits_for_quiet();
+            (s.thumb_check && !saved, s.thumb.waits_for_quiet(), s.thumb.quiet_in(t))
+        };
+        if check || waits {
+            // Not while the document is still being read or its fonts are on their way: the picture
+            // would show another font, and drawing it holds up the page for a moment.
+            if quiet_in > 0.0 || !crate::bundled_fonts::settled() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(quiet_in.max(500.0) as u64));
+                return;
+            }
+            if check {
+                self.check_pictures();
+            }
+        }
         let (id, version) = {
             let s = self.state.borrow();
             if !s.thumb.pending() {
@@ -1244,18 +1334,60 @@ impl Link {
             // light text, the document's own pictures in their real colours: card 258).
             let view = kurbo::Affine::scale(scale);
             let light = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &Default::default()).to_png();
-            let dark_opts = wordcraft_render::RenderOptions { dark: true, ..Default::default() };
-            let dark = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &dark_opts).to_png();
+            // A page colour or picture of its own shows in both.
+            let dark = if wordcraft_render::has_own_page(&app.session.doc) {
+                light.clone()
+            } else {
+                let dark_opts = wordcraft_render::RenderOptions { dark: true, ..Default::default() };
+                wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &dark_opts).to_png()
+            };
             if light.is_empty() {
                 return;
             }
             self.state.borrow_mut().thumb_hold = Some((version.clone(), light, dark));
         }
         if self.state.borrow_mut().thumb.take(t, false) {
-            self.send_held(&id);
+            send_held_state(&self.state, &id, false);
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+    }
+
+    /// Asks the server whether it has both pictures of this version; if not, they are drawn and sent. That
+    /// writes only to the previews: the file, its version and its date stay as they are.
+    fn check_pictures(&self) {
+        let (id, version) = {
+            let mut s = self.state.borrow_mut();
+            match &s.id {
+                Some(id) if !s.version.is_empty() => {
+                    let of = (id.clone(), s.version.clone());
+                    s.thumb_check = false;
+                    of
+                }
+                _ => return,
+            }
+        };
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            for (look, dark) in [("", false), ("?dark=1", true)] {
+                let url = api(&format!("api/files/{id}/thumb{look}"));
+                let tag = starbase_design::thumb::etag(&version, dark);
+                match fetch_with("GET", &url, None, [("If-None-Match", tag.as_str())], None).await {
+                    Ok((304, ..)) => {}
+                    // The picture itself: another version's, or the light one in the place of the dark one.
+                    Ok((200 | 404, ..)) => {
+                        let mut s = link.state.borrow_mut();
+                        if s.version == version {
+                            s.thumb.repair(now());
+                        }
+                        drop(s);
+                        link.ctx.request_repaint();
+                        return;
+                    }
+                    _ => return,
+                }
+            }
+        });
     }
 
     /// A `.doc`/`.rtf` just read: the engine names it after the file (an .rtf would be saved as
@@ -1276,11 +1408,6 @@ impl Link {
         if opened {
             app.session.path = Some(std::path::PathBuf::from(to));
         }
-    }
-
-    /// Sends the kept pictures (the version they were drawn for is in the address).
-    fn send_held(&self, id: &str) {
-        send_held_state(&self.state, id);
     }
 
     /// Renames the file on the server (the title row).
@@ -1846,6 +1973,11 @@ impl Link {
         if s.unsent_send { None } else { s.kept.question(now() / 1000.0, offset_min(now())) }
     }
 
+    /// Which kept changes [`Self::unsent_words`] are about.
+    pub fn unsent_about(&self) -> u64 {
+        self.state.borrow().kept.about()
+    }
+
     /// Discard: the kept changes offered are forgotten.
     pub fn discard_unsent(&self) {
         self.state.borrow_mut().kept.discard(&Browser);
@@ -1908,8 +2040,10 @@ impl Link {
 impl State {
     /// Whose copies in this browser are this page's.
     fn whose(&self) -> Option<Whose> {
-        let user = person(starbase_design::page_person::current(), self.me.as_ref().map(|m| m.1.clone()))?;
-        Some(Whose { app: "docs", user, file: self.id.clone()? })
+        use starbase_design::page_person::{account, current};
+        let owner = owner(account(), current().is_some(), self.no_accounts);
+        let name = person(current(), self.me.as_ref().map(|m| m.1.clone()));
+        (owner.is_some() || name.is_some()).then_some(Whose { app: "docs", owner, name, file: self.id.clone()? })
     }
 
     /// The kept save is to become a copy beside the file.
@@ -1934,6 +2068,12 @@ impl State {
     }
 }
 
+/// Something a person does with the page: a preview of an unchanged document waits for it.
+fn is_work(e: &egui::Event) -> bool {
+    use egui::Event::{Copy, Cut, Ime, Key, MouseWheel, Paste, PointerButton, Text, Touch, Zoom};
+    matches!(e, Key { .. } | Text(_) | Paste(_) | Copy | Cut | Ime(_) | MouseWheel { .. } | PointerButton { .. } | Touch { .. } | Zoom(_))
+}
+
 /// The local time zone's minutes east of UTC at `at` (ms).
 fn offset_min(at: f64) -> i32 {
     -(js_sys::Date::new(&at.into()).get_timezone_offset() as i32)
@@ -1944,22 +2084,40 @@ fn sent_beside(copy: &str) -> String {
     format!("The document has changed since, so these changes are in {copy}.")
 }
 
-/// Sends the kept pictures (the version they were drawn for is in the address).
-fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
+/// Sends the kept pictures (the version they were drawn for is in the address). When the page is
+/// being left nothing runs after this, so both start at once, the one this person sees in Drive first.
+fn send_held_state(state: &Rc<RefCell<State>>, id: &str, leaving: bool) {
     let Some((version, light, dark)) = state.borrow().thumb_hold.clone() else { return };
     let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
-    wasm_bindgen_futures::spawn_local(async move {
-        for (url, png) in [(url.clone(), light), (format!("{url}&dark=1"), dark)] {
-            if png.is_empty() {
-                continue;
-            }
-            // 409: a newer save got there first; its own pictures follow.
-            match put_kept(&url, &png).await {
-                Ok(200) => {}
-                Ok(409) => return,
-                Ok(code) => log::warn!("preview picture not kept: {}", reason(code, &[])),
-                Err(e) => log::warn!("preview picture not sent: {e}"),
-            }
+    let mut both = vec![(url.clone(), light), (format!("{url}&dark=1"), dark)];
+    if starbase_design::page_dark::dark_pages(crate::theme::is_dark()) {
+        both.reverse();
+    }
+    both.retain(|(_, png)| !png.is_empty());
+    if leaving {
+        for (url, png) in both {
+            wasm_bindgen_futures::spawn_local(async move {
+                send_picture(&url, &png, true).await;
+            });
         }
-    });
+    } else {
+        wasm_bindgen_futures::spawn_local(async move {
+            for (url, png) in both {
+                if !send_picture(&url, &png, false).await {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// False: a newer save got there first (409); its own pictures follow.
+async fn send_picture(url: &str, png: &[u8], leaving: bool) -> bool {
+    match put_kept(url, png, leaving).await {
+        Ok(200) => {}
+        Ok(409) => return false,
+        Ok(code) => log::warn!("preview picture not kept: {}", reason(code, &[])),
+        Err(e) => log::warn!("preview picture not sent: {e}"),
+    }
+    true
 }

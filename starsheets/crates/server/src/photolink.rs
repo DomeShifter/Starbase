@@ -33,14 +33,30 @@ pub(crate) fn is_open(user: &str, touch: bool) -> bool {
     photos::locked::is_open(user, touch)
 }
 
-/// The locked ids that stay out of `user`'s view.
-pub(crate) fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> HashSet<String> {
+/// The locked ids that stay out of `user`'s view. None: the list can't be read, so every file that
+/// is [`lockable`] stays out.
+pub(crate) fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> Option<HashSet<String>> {
     photos::locked::hidden_for(store, user, with_mine)
 }
 
-/// Whether the file `id` is in anyone's Locked.
-pub(crate) fn is_locked(store: &Store, id: &str) -> bool {
-    photos::locked::is_locked(store, id)
+/// Whether the file at `path` can be in Locked at all.
+pub(crate) fn lockable(path: &str) -> bool {
+    photos::locked::lockable(path)
+}
+
+/// Locked file id -> its owner. An error: not known now, so everything [`lockable`] counts as locked.
+pub(crate) fn locked_owners(store: &Store) -> std::io::Result<std::collections::HashMap<String, String>> {
+    photos::locked::all(store)
+}
+
+/// Where that list is kept.
+pub(crate) fn locked_file(store: &Store) -> PathBuf {
+    photos::locked::file(store)
+}
+
+/// Whether the file `id`, at `path`, is in anyone's Locked, or may be (the list can't be read).
+pub(crate) fn may_be_locked(store: &Store, id: &str, path: &str) -> bool {
+    photos::locked::may_be_locked(store, id, path)
 }
 
 /// Album files as they are to be saved: (file, its whole content).

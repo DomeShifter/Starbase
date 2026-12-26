@@ -357,7 +357,10 @@ pub fn fetch(app: &Shared, dest: &str, user: Option<&User>, source: &str, range:
         return Err(Fail::NotFound);
     }
     // Review 7 (H1): through the resolver, so a drive file `user` is not in reads as missing.
-    let path = sharing::Access::path_for(&app.store, app.auth, user, &id).ok_or(Fail::NotFound)?.to_ascii_lowercase();
+    let path = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        sharing::Access::path_for(&app.store, app.auth, user, &id).ok_or(Fail::NotFound)?.to_ascii_lowercase()
+    };
     if !TYPES.iter().any(|t| path.ends_with(t)) {
         return Err(Fail::NotFound);
     }
@@ -510,7 +513,11 @@ pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Res
     // Review 7 (H1): the source id comes from formula text, so it goes through the resolver with
     // the allower's view: a drive file they are not in (an allow saved before) reads as gone.
     let user = if app.auth { crate::auth::users(&app.store).into_iter().find(|u| u.username == by) } else { None };
-    if sharing::Access::path_for(&app.store, app.auth, user.as_ref(), &id).is_none() {
+    let there = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        sharing::Access::path_for(&app.store, app.auth, user.as_ref(), &id).is_some()
+    };
+    if !there {
         return Err(Fail::NotFound);
     }
     if app.auth && user.is_none() {

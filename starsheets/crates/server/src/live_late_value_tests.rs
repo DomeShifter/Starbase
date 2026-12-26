@@ -73,7 +73,8 @@ impl Person {
         self.conn = format!("{name}-{}", self.conn.len());
         let (out, rx) = unbounded_channel();
         self.rx = rx;
-        app.rooms.send(app, file, RoomMsg::Join { client: self.conn.clone(), tab: name.into(), user: None, can_edit: true, out, have: None });
+        let client = self.conn.clone();
+        app.rooms.send(app, file, RoomMsg::Join { client, tab: name.into(), user: None, can_edit: true, out, have: None, line: None });
         self.settle(app, file);
         assert!(self.online, "{name} got a Welcome");
     }

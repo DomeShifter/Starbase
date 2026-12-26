@@ -214,7 +214,7 @@ async fn media(app: &Shared, r: Req<'_>) -> Option<Response<Body>> {
     Some(match (word(0), word(2), word(3), r.m) {
         (Some("zip"), None, None, "GET") => zipdl::zip(app, me, r.q).await,
         (Some("zip"), None, None, "POST") => zipdl::zip_post(app, me, r.body).await,
-        (Some("files"), Some("thumb"), None, "GET") => crate::media::thumb(app, me, id, r.headers, r.q.get("dark").is_some_and(|v| v == "1")).await,
+        (Some("files"), Some("thumb"), None, "GET") => crate::media::thumb(app, me, id, r.headers, r.q).await,
         (Some("files"), Some("thumb"), None, "PUT") => crate::media::put_thumb(app, me, id, r.q, r.body.clone()).await,
         (Some("files"), Some("picture"), None, "GET") => {
             let size = if r.q.get("size").is_some_and(|v| v == "256") { 256 } else { 1024 };

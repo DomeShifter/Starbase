@@ -190,37 +190,30 @@ fn list_names(b: &Bytes) -> Vec<String> {
 }
 
 /// Card 273 "twelve at once": twelve list requests through the router, all at once, are answered
-/// from ONE serialized copy (the same bytes in memory), not twelve. Other tests in this binary may
-/// bump the shared change count mid-way (that rightly forces a second build), so a round where
-/// that happened is tried again; one clean round out of five proves the sharing.
+/// from ONE serialized copy (the same bytes in memory), not twelve. Another
+/// test's change mid-way would rightly force a second build, so this runs in a process of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn twelve_list_requests_at_once_share_one_serialized_copy() {
+    if !crate::testapp::alone(module_path!(), "twelve_list_requests_at_once_share_one_serialized_copy") {
+        return;
+    }
     let files: Vec<String> = (0..400).map(|i| format!("ann/F{}/file-{i}.txt", i % 20)).collect();
     let (dir, app, token) = rig("starsheets-listcache12", &files.iter().map(String::as_str).collect::<Vec<_>>());
-    let mut shared = false;
-    let mut seen = Vec::new();
-    for _ in 0..5 {
-        changed(); // start cold: nobody has the answer yet
-        let tasks: Vec<_> = (0..12)
-            .map(|_| {
-                let (app, token) = (app.clone(), token.clone());
-                tokio::spawn(async move { ask(&app, &token, "GET", "/api/files", Vec::new()).await })
-            })
-            .collect();
-        let mut out = Vec::new();
-        for t in tasks {
-            out.push(t.await.unwrap());
-        }
-        assert!(out.iter().all(|(st, b)| *st == 200 && *b == out[0].1), "all twelve get the same list");
-        assert_eq!(list_names(&out[0].1).len(), 400);
-        let copies: std::collections::HashSet<usize> = out.iter().map(|(_, b)| b.as_ptr() as usize).collect();
-        seen.push(copies.len());
-        if copies.len() == 1 {
-            shared = true;
-            break;
-        }
+    changed(); // start cold: nobody has the answer yet
+    let tasks: Vec<_> = (0..12)
+        .map(|_| {
+            let (app, token) = (app.clone(), token.clone());
+            tokio::spawn(async move { ask(&app, &token, "GET", "/api/files", Vec::new()).await })
+        })
+        .collect();
+    let mut out = Vec::new();
+    for t in tasks {
+        out.push(t.await.unwrap());
     }
-    assert!(shared, "twelve at once shared one copy in no round (copies per round: {seen:?})");
+    assert!(out.iter().all(|(st, b)| *st == 200 && *b == out[0].1), "all twelve get the same list");
+    assert_eq!(list_names(&out[0].1).len(), 400);
+    let copies: std::collections::HashSet<usize> = out.iter().map(|(_, b)| b.as_ptr() as usize).collect();
+    assert_eq!(copies.len(), 1, "twelve at once share one copy");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -87,7 +87,7 @@ async fn route_inner(
     }
     if p.len() >= 2 && p[1] == "map" {
         // The detailed world map (card 45, maproute.rs).
-        return Some(super::maproute::route(app, m, p, q, me).await);
+        return Some(super::maproute::route(app, m, p, q, me, body).await);
     }
     if m == "GET" && p.len() == 5 && p[1] == "people" && p[2] == "face" {
         return Some(super::people::face_image(app, me, &p[3], p[4].clone(), q.get("v").map(String::as_str)).await);

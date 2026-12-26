@@ -274,6 +274,15 @@ pub fn get(name: &str) -> Option<Value> {
     }
 }
 
+/// [`get`], and until it is known who is signed in the copy kept in this browser (cleared on signing
+/// out), for a look that must be right in the first frame. Never for anything that is saved.
+pub fn get_or_kept(name: &str) -> Option<Value> {
+    #[cfg(target_arch = "wasm32")]
+    return web::with(|l| l.get(name)).unwrap_or_else(|| web::kept(name));
+    #[cfg(not(target_arch = "wasm32"))]
+    get(name)
+}
+
 /// What the account holds for `name`, a reset (`Null`) included; `None` = never chosen, or not
 /// known yet. See [`Local::raw`].
 pub fn raw(name: &str) -> Option<Value> {
@@ -417,6 +426,17 @@ mod web {
 
     pub fn with<R>(f: impl FnOnce(&mut Local) -> R) -> Option<R> {
         LOCAL.with(|l| l.borrow_mut().as_mut().map(f))
+    }
+
+    pub fn kept(name: &str) -> Option<Value> {
+        thread_local! {
+            /// As the browser had it when this page started: asked for in every frame.
+            static AT_START: Option<Local> = storage().and_then(|s| s.get_item(CACHE_KEY).ok().flatten()).and_then(|text| {
+                let c: Value = serde_json::from_str(&text).ok()?;
+                Some(Local::from_cache(Some(&text), c["owner"].as_str()?))
+            });
+        }
+        AT_START.with(|l| l.as_ref()?.get(name))
     }
 
     /// Drops a copy that is not the known person's, or one the server said is not theirs, and

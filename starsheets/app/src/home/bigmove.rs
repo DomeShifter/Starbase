@@ -412,7 +412,7 @@ mod tests {
         let h = drive_with(three());
         h.get_by_label("Moving 3 items");
         h.get_by_label("2 moves run at a time. The next one starts when one ends.");
-        for l in ["Big to Games", "2.1 of 5.2 GB", "Photos 2024 to Taxes", "0.4 of 1.1 GB", "Trip notes to Games", "Waiting to move"] {
+        for l in ["Big to Games", "2.1 of 5.2 GB", "Photos 2024 to Taxes", "400 MB of 1.1 GB", "Trip notes to Games", "Waiting to move"] {
             h.get_by_label(l);
         }
         assert_eq!(h.query_all_by_label("Cancel").count(), 3, "a Cancel on each line");

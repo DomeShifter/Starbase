@@ -16,6 +16,7 @@
 //! | `swapped`   | ids follow; source renamed aside (Move only)  | redo (both steps are idempotent)            |
 //! | `aside`     | closed; the aside is deleted after the lock   | aside deleted, closed                       |
 
+use super::copy_locks::{CopyLocks, Without};
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -282,25 +283,32 @@ fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
     Ok(())
 }
 
-/// A file or folder (links never followed or copied), counting progress.
-pub(crate) fn copy_run(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
+/// A file or folder (links never followed or copied), counting progress. A copy leaves out what
+/// is locked right now (`without`).
+pub(crate) fn copy_run(src: &Path, dst: &Path, run: &Run, without: Without) -> io::Result<()> {
     let m = fs::symlink_metadata(src)?;
     if m.file_type().is_symlink() {
         return Ok(());
     }
+    if let Some((store, locks)) = without {
+        if locks.leaves(store, src, m.is_dir()) {
+            return Ok(());
+        }
+        locks.note(store, src);
+    }
     if m.is_dir() {
         fs::create_dir(dst)?;
-        copy_into(src, dst, run)
+        copy_into(src, dst, run, without)
     } else {
         copy_file(src, dst, run)
     }
 }
 
 /// What is in the folder `src`, into the folder `dst`.
-pub(crate) fn copy_into(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
+pub(crate) fn copy_into(src: &Path, dst: &Path, run: &Run, without: Without) -> io::Result<()> {
     for e in fs::read_dir(src)? {
         let e = e?;
-        copy_run(&e.path(), &dst.join(e.file_name()), run)?;
+        copy_run(&e.path(), &dst.join(e.file_name()), run, without)?;
     }
     Ok(())
 }
@@ -333,16 +341,20 @@ fn at(base: &Path, rel: &str) -> PathBuf {
     if rel.is_empty() { base.to_path_buf() } else { base.join(rel) }
 }
 
-pub(crate) fn listing(top: &Path) -> io::Result<Listing> {
-    fn walk(dir: &Path, rel: &str, out: &mut Listing, depth: u32) -> io::Result<()> {
+/// `without`: what a copy leaves out now is not listed.
+pub(crate) fn listing(top: &Path, without: Without) -> io::Result<Listing> {
+    fn walk(dir: &Path, rel: &str, out: &mut Listing, depth: u32, without: Without) -> io::Result<()> {
         for e in fs::read_dir(dir)? {
             let e = e?;
             let m = fs::symlink_metadata(e.path())?;
+            if without.is_some_and(|(store, locks)| locks.leaves(store, &e.path(), m.is_dir())) {
+                continue;
+            }
             let name = e.file_name().to_string_lossy().into_owned();
             let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
             if m.is_dir() && depth < 64 {
                 out.insert(r.clone(), (true, 0, 0));
-                walk(&e.path(), &r, out, depth + 1)?;
+                walk(&e.path(), &r, out, depth + 1, without)?;
             } else if m.is_file() {
                 out.insert(r, (false, m.len(), ns(&m)));
             }
@@ -356,8 +368,8 @@ pub(crate) fn listing(top: &Path) -> io::Result<Listing> {
     let mut out = Listing::new();
     if m.is_dir() {
         out.insert(String::new(), (true, 0, 0));
-        walk(top, "", &mut out, 0)?;
-    } else if m.is_file() {
+        walk(top, "", &mut out, 0, without)?;
+    } else if m.is_file() && !without.is_some_and(|(store, locks)| locks.leaves(store, top, false)) {
         out.insert(String::new(), (false, m.len(), ns(&m)));
     }
     Ok(out)
@@ -365,8 +377,11 @@ pub(crate) fn listing(top: &Path) -> io::Result<Listing> {
 
 /// The final pass: makes `stage` match `src` again (changed and new files copied, deleted ones
 /// removed). False = it already matched.
-fn catch_up(src: &Path, stage: &Path, run: &Run) -> io::Result<bool> {
-    let (a, b) = (listing(src)?, listing(stage)?);
+fn catch_up(src: &Path, stage: &Path, run: &Run, without: Without) -> io::Result<bool> {
+    if let Some((_, locks)) = without {
+        locks.again();
+    }
+    let (a, b) = (listing(src, without)?, listing(stage, None)?);
     let mut changed = false;
     for (k, v) in b.iter().rev() {
         if a.get(k).is_none_or(|x| x.0 != v.0) {
@@ -383,9 +398,21 @@ fn catch_up(src: &Path, stage: &Path, run: &Run) -> io::Result<bool> {
         if v.0 {
             fs::create_dir_all(&to)?;
         } else {
+            if let Some((store, locks)) = without {
+                // Locked since the listing: the next round takes it out.
+                if locks.leaves(store, &from, false) {
+                    continue;
+                }
+                locks.note(store, &from);
+            }
             run.total.fetch_add(v.1, Relaxed);
             copy_file(&from, &to, run)?;
         }
+    }
+    if !changed && without.is_some() {
+        // What the job says it copied is what is there, whatever was left out on the way.
+        run.total.store(b.values().map(|v| v.1).sum(), Relaxed);
+        run.files.store(b.values().filter(|v| !v.0).count() as u64, Relaxed);
     }
     Ok(changed)
 }
@@ -405,9 +432,9 @@ fn plain(e: &io::Error, what: &str, name: &str) -> String {
 
 /// The pre-walk and free-space check every copy job shares: needs its size + [`MARGIN`] + what
 /// other running jobs to the same disk still have to write.
-fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: &str) -> Result<(), String> {
+fn count_and_check(run: &Run, src: &Path, dest_dir: &Path, name: &str, without: Without) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
-    let list = listing(src).map_err(|e| plain(&e, "copy", name))?;
+    let list = listing(src, without).map_err(|e| plain(&e, "copy", name))?;
     let total: u64 = list.values().filter(|v| !v.0).map(|v| v.1).sum();
     run.total.store(total, Relaxed);
     run.files.store(list.values().filter(|v| !v.0).count() as u64, Relaxed);
@@ -419,7 +446,6 @@ fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: 
     let free = lock(&run.knobs).free.or_else(|| free_bytes(dest_dir));
     #[cfg(not(test))]
     let free = free_bytes(dest_dir);
-    let _ = store;
     if let Some(free) = free
         && free < total + MARGIN + others
     {
@@ -432,17 +458,17 @@ fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: 
 // ------------------------------------------------------------ Bin put-back (first user)
 
 impl Job for RestoreCopy {
-    fn prepare(&mut self, store: &Store, run: &Run) -> Result<(), String> {
+    fn prepare(&mut self, _: &Store, run: &Run) -> Result<(), String> {
         let dest = self.stage.parent().map(Path::to_path_buf).unwrap_or_default();
-        let r = count_and_check(store, run, &self.src, &dest, &base_of(&self.target));
+        let r = count_and_check(run, &self.src, &dest, &base_of(&self.target), None);
         self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
         r
     }
     fn copy(&mut self, _: &Store, run: &Run) -> Result<(), String> {
-        copy_run(&self.src, &self.stage, run)
+        copy_run(&self.src, &self.stage, run, None)
             .and_then(|()| {
                 if !self.is_dir && fs::symlink_metadata(&self.side).is_ok_and(|m| m.is_file()) {
-                    copy_run(&self.side, &sidecar_of(&self.stage), run)
+                    copy_run(&self.side, &sidecar_of(&self.stage), run, None)
                 } else {
                     Ok(())
                 }
@@ -486,15 +512,23 @@ pub(crate) struct Transfer {
     src: PathBuf,
     stage: PathBuf,
     dest_dir: PathBuf,
+    /// What a Copy leaves out. A Move takes everything.
+    locks: Option<CopyLocks>,
     /// (bytes, files) counted, kept in the record when the job ends.
     sizes: (u64, u64),
 }
 
 impl Transfer {
+    fn without<'a>(&'a self, store: &'a Store) -> Without<'a> {
+        self.locks.as_ref().map(|l| (store, l))
+    }
     fn keep_sizes(&self, store: &Store) {
         if let Some(mut rec) = store.load_transfers().remove(&self.id) {
             rec["bytes"] = json!(self.sizes.0);
             rec["files"] = json!(self.sizes.1);
+            if let Some(n) = self.locks.as_ref().map(CopyLocks::own_left).filter(|n| *n > 0) {
+                rec["locked_left"] = json!(n);
+            }
             let _ = store.save_transfer(&self.id, &rec);
         }
     }
@@ -502,23 +536,24 @@ impl Transfer {
 
 impl Job for Transfer {
     fn prepare(&mut self, store: &Store, run: &Run) -> Result<(), String> {
-        let r = count_and_check(store, run, &self.src, &self.dest_dir, &self.name);
+        let r = count_and_check(run, &self.src, &self.dest_dir, &self.name, self.without(store));
         self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
         r
     }
-    fn copy(&mut self, _: &Store, run: &Run) -> Result<(), String> {
+    fn copy(&mut self, store: &Store, run: &Run) -> Result<(), String> {
+        let without = self.without(store);
         let what = if self.copy { "copy" } else { "move" };
         let fail = |e: io::Error| plain(&e, what, &self.name);
-        copy_run(&self.src, &self.stage, run).map_err(fail)?;
+        copy_run(&self.src, &self.stage, run, without).map_err(fail)?;
         let side = sidecar_of(&self.src);
         if fs::symlink_metadata(&self.src).is_ok_and(|m| m.is_file()) && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
-            copy_run(&side, &sidecar_of(&self.stage), run).map_err(fail)?;
+            copy_run(&side, &sidecar_of(&self.stage), run, without).map_err(fail)?;
         }
         // The final pass: what changed meanwhile is copied again, up to ROUNDS times.
         for round in 1..=ROUNDS + 1 {
             #[cfg(test)]
             tests::on_round(run, round);
-            if !catch_up(&self.src, &self.stage, run).map_err(fail)? {
+            if !catch_up(&self.src, &self.stage, run, without).map_err(fail)? {
                 self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
                 return Ok(());
             }
@@ -530,6 +565,15 @@ impl Job for Transfer {
         Err(format!("{} keeps changing, so it wasn't {verb}. Nothing was changed. Try again when nothing is using it.", quoted(&self.name)))
     }
     fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>> {
+        if let Some(locks) = &self.locks {
+            let (bytes, files) = locks.take_out(store, &self.stage)?;
+            self.sizes = (self.sizes.0.saturating_sub(bytes), self.sizes.1.saturating_sub(files));
+            if files > 0 && fs::symlink_metadata(&self.stage).is_err() {
+                // The one file it was about.
+                self.abort(store, &plain(&io::ErrorKind::NotFound.into(), "copy", &self.name), false);
+                return Ok(None);
+            }
+        }
         self.keep_sizes(store);
         loop {
             match store.transfer_step(&self.id)? {
@@ -670,8 +714,16 @@ impl Store {
             "who": who, "started": now() as i64, "state": "copying", "dir": is_dir,
         });
         self.save_transfer(&id, &rec)?;
-        let job =
-            Transfer { id: id.clone(), copy, name: base_of(src), src: full, stage: self.full(&stage), dest_dir: self.full(&folder), sizes: (0, 0) };
+        let job = Transfer {
+            id: id.clone(),
+            copy,
+            name: base_of(src),
+            src: full,
+            stage: self.full(&stage),
+            dest_dir: self.full(&folder),
+            locks: copy.then(|| CopyLocks::new(src, who)),
+            sizes: (0, 0),
+        };
         start(self, &id, job);
         ok(json!({"path": target, "moving": true, "job": id}))
     }
@@ -930,6 +982,7 @@ impl Store {
                 src: self.full(s(&rec, "src")),
                 stage: self.full(s(&rec, "stage")),
                 dest_dir: self.full(&parent_of(target)),
+                locks: (s(&rec, "kind") == "copy").then(|| CopyLocks::new(s(&rec, "src"), s(&rec, "who"))),
                 sizes: (0, 0),
             };
             start(self, &id, job);
@@ -953,13 +1006,18 @@ impl Store {
         };
         let kept = |k: &str| rec.get(k).and_then(Value::as_u64).unwrap_or(0);
         let n = |f: fn(&Run) -> &AtomicU64, k: &str| run.as_ref().map_or(kept(k), |r| f(r).load(Relaxed));
-        json!({
+        let mut v = json!({
             "job": id, "kind": rec["kind"], "name": base_of(s(rec, "src")), "from": parent_of(s(rec, "src")),
             "path": rec["target"], "to": parent_of(s(rec, "target")), "state": state,
             "bytes": n(|r| &r.total, "bytes"), "done": n(|r| &r.done, "bytes").min(n(|r| &r.total, "bytes")), "files": n(|r| &r.files, "files"),
             "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
             "slot_from": n(|r| &r.slot_from, "slot_from"), "slot_to": n(|r| &r.slot_to, "slot_to"),
-        })
+        });
+        // How many of the person's own locked pictures a Copy left out.
+        if let Some(left) = rec.get("locked_left") {
+            v["locked_left"] = left.clone();
+        }
+        v
     }
 
     /// [`Self::transfer_status`] for the person whose job it is: when either end now lies in a

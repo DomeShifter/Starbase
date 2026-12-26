@@ -87,6 +87,28 @@ thread_local! {
     static FOLDERS: RefCell<Vec<tempfile::TempDir>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Card 335: whether this is the process in which the test `name` of `module` (`module_path!()`)
+/// runs alone. Some of the server's counts are one per process (the kept lists' change count, the
+/// failed reads), and a server is one process; the tests are thousands in one, so a test that
+/// checks something is KEPT sees the others'.
+/// In the shared process this runs the test again on its own, fails if that fails or ran nothing,
+/// and gives false: the caller then returns.
+pub(crate) fn alone(module: &str, name: &str) -> bool {
+    const ALONE: &str = "STARBASE_TEST_ALONE";
+    let full = module.split_once("::").map_or_else(|| name.to_string(), |(_, inner)| format!("{inner}::{name}"));
+    if std::env::var(ALONE).is_ok_and(|v| v == full) {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([full.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(ALONE, &full)
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && said.contains("test result: ok. 1 passed"), "{full}, alone in its process ({}):\n{said}", out.status);
+    false
+}
+
 /// Card 380: a fresh temporary folder (`<prefix>-<random>`) for a test that only needs a path.
 /// It is deleted when the thread that asked for it ends (each test runs on a thread of its own),
 /// so a test needs no clean-up of its own. Errors while deleting are ignored. Ask for it on the

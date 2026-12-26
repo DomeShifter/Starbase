@@ -159,9 +159,18 @@ impl FindReplace {
                             icon: house::ICON,
                             radius: house::BUTTON_RADIUS,
                             text_size: house::BODY,
+                            spread: false,
                         };
                         let icons = [crate::icons::icon("keyboard_arrow_up"), crate::icons::icon("keyboard_arrow_down")];
-                        let out = starbase_design::ui::find_step_row(ui, crate::theme::look(), style, &shown, self.bar_count > 0, icons);
+                        let out = starbase_design::ui::find_step_row(
+                            ui,
+                            crate::theme::look(),
+                            style,
+                            &shown,
+                            self.bar_count > 0,
+                            icons,
+                            starbase_design::ui::MATCH_TIPS,
+                        );
                         house::target(ui.ctx(), "findbar:prev", out.prev.rect);
                         house::target(ui.ctx(), "findbar:next", out.next.rect);
                         go = out.step.map(|d| d as i32).or(go);

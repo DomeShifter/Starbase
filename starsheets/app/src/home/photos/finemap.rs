@@ -37,6 +37,8 @@ const NAMES_KEPT: usize = 256;
 const AGAIN: f64 = 30.0;
 /// The map not drawn for this long: its pictures go.
 const IDLE: f64 = 20.0;
+/// While the map is drawn, which map the server has is asked again this often: it may have changed.
+const LOOK_AGAIN: f64 = 60.0;
 /// Names are placed this far around the view, and again once it moved by half of it.
 const AROUND: f64 = 200.0;
 const MOST_NAMES: usize = 160;
@@ -170,6 +172,13 @@ fn font(kind: u8, rank: u8) -> FontId {
     FontId::proportional(if kind != 1 && rank >= 11 || kind == 0 { house::BODY } else { house::NOTE })
 }
 
+/// The names one view writes, and what they were placed for.
+#[derive(Default)]
+struct Written {
+    placed: Vec<Placed>,
+    placed_for: Option<(f32, [f32; 2], Vec2, u64, usize)>,
+}
+
 #[derive(Default)]
 pub(super) struct FineMap {
     pub info: Option<Info>,
@@ -192,11 +201,17 @@ pub(super) struct FineMap {
     drawn_frame: u64,
     /// Raised when names arrive: they are placed again.
     news: u64,
-    placed: Vec<Placed>,
-    placed_for: Option<(f32, [f32; 2], Vec2, u64, usize)>,
+    /// The names of each view: Places, and the Info panel's small map over it.
+    views: [Written; 2],
+    /// The changes of the map this page has heard of (`mapdetail::changes`).
+    heard: u64,
+    /// The server has a choice of maps ("Map detail").
+    pub choice: bool,
     /// For the tests: pictures wanted and shown last frame, the names' and the credit's places.
     pub seen: (usize, usize),
     shown: Vec<(String, Rect)>,
+    /// How often names were placed anew (for the tests).
+    pub placings: u64,
     pub credit: Option<Rect>,
 }
 
@@ -211,9 +226,18 @@ impl FineMap {
             .clone()
     }
 
-    /// Asks which map the server has, once; again after a failure or when the map was replaced.
+    /// Asks which map the server has: at first, after a failure, when the map was replaced, and now
+    /// and then, so that a view nobody touches follows too.
     pub fn boot(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Arc<Mutex<Vec<Got>>>) {
         let now = ctx.input(|i| i.time);
+        let changes = crate::mapdetail::changes(ctx);
+        if !self.asking_state && changes != self.heard {
+            self.heard = changes;
+            self.ask_state_at = self.ask_state_at.min(now);
+        }
+        if self.settled && self.ask_state_at > now {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.ask_state_at - now));
+        }
         if self.asking_state || (self.settled && self.ask_state_at == 0.0) || now < self.ask_state_at {
             return;
         }
@@ -243,7 +267,9 @@ impl FineMap {
             self.ask_state_at = now + AGAIN;
             return;
         };
-        self.ask_state_at = 0.0;
+        // A server without this map says no to the address itself: it won't change its mind.
+        self.ask_state_at = if v["map"].is_object() || v["detail"].is_object() { now + LOOK_AGAIN } else { 0.0 };
+        self.choice = v["detail"].is_object();
         let m = &v["map"];
         let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
         let info = m["version"].as_str().map(|version| Info {
@@ -268,8 +294,7 @@ impl FineMap {
         self.ready.clear();
         self.tex.clear();
         self.names.clear();
-        self.placed.clear();
-        self.placed_for = None;
+        self.views = Default::default();
         self.bytes = 0;
     }
 
@@ -310,9 +335,7 @@ impl FineMap {
     pub fn replaced(&mut self, ctx: &egui::Context, k: Key, now: f64) {
         if self.asking.remove(&k).is_some() {
             self.retry_at.insert(k, now + RETRY);
-            if self.ask_state_at == 0.0 {
-                self.ask_state_at = now.max(f64::MIN_POSITIVE);
-            }
+            self.ask_state_at = self.ask_state_at.min(now).max(f64::MIN_POSITIVE);
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY));
         }
     }
@@ -464,15 +487,16 @@ impl FineMap {
         let Some(level) = self.info.as_ref().map(|i| i.level) else { return };
         let far = if look.whole_names { 0.0 } else { AROUND / 2.0 };
         let moved = |c: [f32; 2]| (0..2).any(|i| (f64::from(c[i]) - f64::from(look.centre[i])).abs() * look.world() > far);
-        let again = match self.placed_for {
+        let again = match self.views[usize::from(look.whole_names)].placed_for {
             Some((zoom, c, size, news, n)) => zoom != look.zoom || size != look.view.size() || news != self.news || n != stacks.len() || moved(c),
             None => true,
         };
         if again {
-            self.placed_for = Some((look.zoom, look.centre, look.view.size(), self.news, stacks.len()));
-            self.place(painter, look, level, stacks, half);
+            let placed = self.place(painter, look, level, stacks, half);
+            self.views[usize::from(look.whole_names)] =
+                Written { placed, placed_for: Some((look.zoom, look.centre, look.view.size(), self.news, stacks.len())) };
         }
-        for p in &self.placed {
+        for p in &self.views[usize::from(look.whole_names)].placed {
             let n = &p.list[p.i];
             let at = look.at(p.at);
             if !look.view.expand(AROUND as f32).contains(at) {
@@ -495,7 +519,7 @@ impl FineMap {
         }
     }
 
-    fn place(&mut self, painter: &egui::Painter, look: &Look, level: u32, stacks: &[[f32; 2]], half: f32) {
+    fn place(&mut self, painter: &egui::Painter, look: &Look, level: u32, stacks: &[[f32; 2]], half: f32) -> Vec<Placed> {
         let z = look.level().min(level);
         let mut all: Vec<Placed> = Vec::new();
         for (x, y) in look.spots(z, AROUND) {
@@ -550,7 +574,8 @@ impl FineMap {
             i += 1;
             keep.next_if_eq(&(i - 1)).is_some()
         });
-        self.placed = all;
+        self.placings += 1;
+        all
     }
 
     /// Who made the map, always to be seen, and a click leads to their page. `at`: its bottom left.

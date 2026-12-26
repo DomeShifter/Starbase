@@ -265,6 +265,9 @@ pub mod current {
         use super::{DocsPalette, Hex};
         /// The page surround (and the strip behind the rulers).
         pub const SURROUND: Hex = 0xF9FBFD;
+        /// Behind commented text where the usual yellows can't be told from the page (card 638).
+        pub const COMMENT_ORANGE: Hex = 0xF09300;
+        pub const COMMENT_BROWN: Hex = 0xC05A00;
         pub const TIP_BG: Hex = 0x3C4043;
         pub const TIP_PICKED: Hex = 0x0B57D0;
         pub const TIP_HOVER: Hex = 0x5F6368;
@@ -721,6 +724,8 @@ mod copy_out_tests;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+/// What a typed address becomes (Docs' Link window, links in notes), pure.
+pub mod link_address;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.
 pub mod lookalike_arrive;
 /// Card 368 S3b-A2: the three lead decisions of 17 Dec on the giver rule, table tests.
@@ -739,6 +744,8 @@ mod lookalike_lost_ticks_tests;
 pub mod lookalike_rule;
 /// Card 319 v3: Look-alikes versions (stars around each best copy), pure.
 pub mod lookalike_versions;
+#[cfg(feature = "egui")]
+pub mod menus;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;
@@ -781,6 +788,9 @@ mod crash_tests;
 pub mod drive;
 #[cfg(any(feature = "settings", feature = "history-client"))]
 pub mod drive_reason;
+/// The colour of Docs' pages in dark mode (card 638); no egui.
+#[cfg(feature = "settings")]
+pub mod page_dark;
 /// Card 424: every request says whose page it comes from; no egui.
 pub mod page_person;
 /// Card 355 S3c: the public-link viewer's header (View only badge or Download).

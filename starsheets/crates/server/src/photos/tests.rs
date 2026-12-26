@@ -656,6 +656,8 @@ fn inotify_sees_a_new_picture() {
 mod albums_speed_tests;
 #[path = "key_index_tests.rs"]
 mod key_index_tests;
+#[path = "mapget_tests.rs"]
+mod mapget_tests;
 #[path = "maproute_tests.rs"]
 pub(super) mod maproute_tests;
 #[path = "watch_default_tests.rs"]
@@ -747,8 +749,14 @@ mod keep_merge_tests;
 mod library_cache_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
+#[path = "locked_copy_tests.rs"]
+mod locked_copy_tests;
+#[path = "locked_edits_tests.rs"]
+mod locked_edits_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
+#[path = "locked_unread_tests.rs"]
+mod locked_unread_tests;
 #[path = "lookalike_allowed_tests.rs"]
 mod lookalike_allowed_tests;
 #[path = "lookalike_cache_tests.rs"]
@@ -839,6 +847,8 @@ mod progress_route_tests;
 mod rank_speed_tests;
 #[path = "removed_name_tests.rs"]
 mod removed_name_tests;
+#[path = "same_faces_tests.rs"]
+mod same_faces_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "search_months_tests.rs"]
@@ -890,6 +900,18 @@ mod http {
         send(app, method, uri, who, extra, "").await
     }
 
+    /// The address this test asks from: one for each test (each runs on a thread of its own). Tries
+    /// at a password are counted by address in one table for the whole process, right ones too, so
+    /// tests that open Locked would use up each other's.
+    pub(super) fn address() -> std::net::IpAddr {
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+        thread_local! {
+            static MINE: [u8; 2] = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_be_bytes();
+        }
+        let [a, b] = MINE.with(|m| *m);
+        [10, 9, a, b].into()
+    }
+
     pub(super) async fn send(app: &Shared, method: &str, uri: &str, who: Option<&str>, extra: &[(header::HeaderName, &str)], body: &str) -> Got {
         let mut b = axum::http::Request::builder()
             .method(method)
@@ -904,7 +926,7 @@ mod http {
             b = b.header(k, *v);
         }
         let mut req = b.body(Body::from(body.to_string())).unwrap();
-        req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new([10, 9, 8, 6].into(), 50000)));
+        req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(address(), 50000)));
         let resp = crate::router(app.clone()).oneshot(req).await.unwrap();
         let status = resp.status().as_u16();
         let headers = resp.headers().clone();

@@ -97,29 +97,21 @@ pub fn suggest_keys(ui: &Ui, n: usize, highlight: &mut usize, tab: bool) -> bool
     }
     let (down, up, enter) = ui.input_mut(|i| {
         (
-            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
             i.consume_key(Modifiers::NONE, Key::Enter) | (tab && i.consume_key(Modifiers::NONE, Key::Tab)),
         )
     });
     *highlight = (*highlight).min(n - 1);
-    if down {
-        *highlight = (*highlight + 1) % n;
-    }
-    if up {
-        *highlight = (*highlight + n - 1) % n;
-    }
+    // Every press counts: a slow frame can hold several, and Enter would then pick another row.
+    *highlight = (*highlight + down) % n;
+    *highlight = (*highlight + n - up % n) % n;
     enter
 }
 
 /// The id of the layer a list is drawn on (`id` as given to [`suggest_list`]).
 pub fn list_layer(id: &str) -> egui::Id {
     egui::Id::unique(("starbase_suggest_list", id))
-}
-
-/// The list's height for these rows.
-pub fn list_height(rows: &[SuggestRow]) -> f32 {
-    2.0 * PAD_Y + rows.iter().map(row_height).sum::<f32>()
 }
 
 /// The line above the row that stays, with the space around it.
@@ -311,7 +303,7 @@ mod tests {
             SuggestRow { label: "a".into(), ..Default::default() },
             SuggestRow { label: "b".into(), detail: Some("2".into()), ..Default::default() },
         ];
-        assert_eq!(list_height(&rows), 2.0 * PAD_Y + ROW_PLAIN + ROW);
+        assert_eq!((row_height(&rows[0]), row_height(&rows[1])), (ROW_PLAIN, ROW));
     }
 
     type Seen = std::rc::Rc<std::cell::RefCell<(Vec<SuggestRow>, Vec<String>, Option<SuggestOut>)>>;

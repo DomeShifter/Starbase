@@ -46,6 +46,10 @@ pub struct Grammar {
     known: VecDeque<(String, Vec<Finding>)>,
     /// Whether the last frame was allowed to ask (editable, signed in, online), for the test hook.
     allowed: bool,
+    /// Some of `waiting` may be older versions of others.
+    maybe_old: bool,
+    /// The server said this person may not ask.
+    refused: bool,
     /// The newest answers (paragraph, its findings' rules and byte ranges), for the test hook.
     recent: VecDeque<serde_json::Value>,
 }
@@ -77,7 +81,8 @@ impl Grammar {
 
     /// Once a frame: answers in, edited paragraphs queued, a batch out once typing pauses.
     /// `editable`: the document can be changed by this person (signed in, not view-only).
-    pub fn tick(&mut self, ctx: &egui::Context, editable: bool) {
+    /// `texts`: the paragraphs of the document as the checker reads them ([`texts`]).
+    pub fn tick(&mut self, ctx: &egui::Context, editable: bool, texts: &dyn Fn() -> std::collections::HashSet<String>) {
         if !engine::external_grammar_enabled() {
             return;
         }
@@ -90,6 +95,7 @@ impl Grammar {
                 // Signed out (or the session ended): nothing to mark, quietly.
                 Ok((401 | 403, _)) => {
                     self.feeder.set_off();
+                    self.refused = true;
                     Vec::new()
                 }
                 Ok((code, _)) => self.failed(&format!("server answered {code}"), now),
@@ -106,8 +112,8 @@ impl Grammar {
                 engine::put_external_grammar(&text, Vec::new());
                 continue;
             }
-            // An older version of this paragraph still waiting is replaced by the new one.
-            self.waiting.retain(|w| map_findings(w, &text, &[]).is_none());
+            // Maybe an older version of this paragraph still waits, maybe only one that is like it: see `prune`.
+            self.maybe_old |= self.waiting.iter().any(|w| map_findings(w, &text, &[]).is_some());
             if let Some(carried) = self.known.iter().rev().find_map(|(old, f)| map_findings(old, &text, f))
                 && !carried.is_empty()
             {
@@ -126,6 +132,17 @@ impl Grammar {
                 if now < due {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
                 } else if self.feeder.wants_work() {
+                    if std::mem::take(&mut self.maybe_old) {
+                        let now_there = texts();
+                        self.waiting.retain(|w| {
+                            let there = now_there.contains(w);
+                            if !there {
+                                // Asked for again should an undo bring it back.
+                                engine::forget_external_grammar_request(w);
+                            }
+                            there
+                        });
+                    }
                     let n = BATCH.min(self.waiting.len());
                     let batch: Vec<String> = self.waiting.drain(..n).collect();
                     if let Some(body) = self.feeder.send(self.dialect, batch) {
@@ -167,7 +184,16 @@ impl Grammar {
     }
 
     fn note(&self, on: bool) {
+        use crate::spelling_panel::Grammar as Is;
         let f = &self.feeder;
+        crate::spelling_panel::set_grammar(match f.state() {
+            _ if !on => Is::None,
+            // Signed out says "off" as well, but then there is a checker that wasn't asked.
+            State::Off if !self.refused => Is::None,
+            State::Off | State::Failed => Is::Failing,
+            _ if !self.allowed || f.error.is_some() => Is::Failing,
+            _ => Is::Answering,
+        });
         let v = serde_json::json!({
             "on": on, "via": "server", "dialect": self.dialect.code(), "state": f.state().name(), "allowed": self.allowed,
             "sent": f.sent, "answered": f.answered, "findings": f.findings, "waiting": self.waiting.len(), "error": f.error,
@@ -175,6 +201,13 @@ impl Grammar {
         });
         INFO.with(|i| *i.borrow_mut() = v);
     }
+}
+
+/// Every paragraph of `doc` as the checker is asked about it.
+pub fn texts(doc: &wordcraft_doc::Document) -> std::collections::HashSet<String> {
+    use wordcraft_doc::StoryRef;
+    let stories = std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|id| StoryRef::Part(*id)));
+    stories.flat_map(|st| doc.para_paths(st).into_iter().filter_map(move |p| doc.para(st, &p)).map(engine::proof_text).collect::<Vec<_>>()).collect()
 }
 
 fn put(text: &str, found: Vec<Finding>) {

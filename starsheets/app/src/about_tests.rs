@@ -6,12 +6,13 @@ use serde_json::json;
 
 use crate::shell::{self, Shell};
 
-type Sheet = Harness<'static, (SheetApp, Shell, crate::input::Router)>;
+pub(crate) type Sheet = Harness<'static, (SheetApp, Shell, crate::input::Router)>;
 
-fn sheet() -> Sheet {
+pub(crate) fn sheet() -> Sheet {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
-    let app = SheetApp::new(session, Services::default());
+    let mut app = SheetApp::new(session, Services::default());
+    app.ui.sheets_keys = true; // as web.rs
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
         |ui, (app, shell, keys): &mut (SheetApp, Shell, crate::input::Router)| {
             // As web.rs draws it, with the keys sorted before and after the grid.

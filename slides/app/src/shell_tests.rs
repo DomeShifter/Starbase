@@ -14,9 +14,9 @@ use serde_json::json;
 use crate::shell::{Drive, Saved, Shell};
 use crate::theme::Mode;
 
-struct State {
-    app: SlideApp,
-    shell: Shell,
+pub(crate) struct State {
+    pub(crate) app: SlideApp,
+    pub(crate) shell: Shell,
 }
 
 fn app_with(services: Services) -> SlideApp {
@@ -200,8 +200,8 @@ fn download_hands_over_a_pptx() {
 }
 
 /// A pretend server link, to see the title row and what a viewer may do.
-struct FakeDrive {
-    view_only: bool,
+pub(crate) struct FakeDrive {
+    pub(crate) view_only: bool,
     /// Card 303: the drive reason and the not-saved line a demotion brings.
     reason: Option<String>,
     lost: Option<String>,
@@ -213,6 +213,10 @@ struct FakeDrive {
     /// What the New popup asked to make (card 293 S9), and the answer the fake gives back.
     created: RefCell<Vec<starbase_design::ui::new_dialog::NewAsk>>,
     answer: RefCell<Option<Result<(String, String, bool), String>>>,
+    /// A window with one box, as Share and the picture picker are in the browser (theirs is built for it alone).
+    pub(crate) window: RefCell<Option<String>>,
+    /// The presentation is still being fetched: every change is refused.
+    pub(crate) opening: std::cell::Cell<bool>,
 }
 
 impl Drive for FakeDrive {
@@ -234,7 +238,22 @@ impl Drive for FakeDrive {
     fn moving(&self) -> bool {
         self.moving
     }
+    fn no_file(&self) -> Option<crate::waiting::NoFile> {
+        self.opening.get().then_some(crate::waiting::NoFile::Opening { slow: false })
+    }
+    fn say_not_open(&self) {}
     fn home(&self) {}
+    fn dialogs(&self, ctx: &egui::Context) {
+        let mut open = self.window.borrow_mut();
+        let Some(text) = open.as_mut() else { return };
+        let shown = egui::Modal::new(egui::Id::unique("fake_share")).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(text));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Add people"));
+        });
+        if shown.should_close() {
+            *open = None;
+        }
+    }
     fn new_place(&self) -> Option<(String, String)> {
         Some(("ann/Home projects".into(), "ann".into()))
     }
@@ -253,13 +272,14 @@ impl Drive for FakeDrive {
     }
 }
 
-fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
+pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
         |ui, (s, d): &mut (State, FakeDrive)| {
             starbase_design::header::note_root(ui);
             s.app.logic(ui.ctx());
             s.shell.ui(&mut s.app, ui, Some(&*d));
             s.app.ui(ui);
+            s.shell.own_windows(&mut s.app, ui.ctx());
         },
         (
             State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
@@ -272,6 +292,8 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
                 picked: Default::default(),
                 created: Default::default(),
                 answer: Default::default(),
+                window: Default::default(),
+                opening: Default::default(),
             },
         ),
     );
@@ -595,6 +617,8 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     picked: Default::default(),
                     created: Default::default(),
                     answer: Default::default(),
+                    window: Default::default(),
+                    opening: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),

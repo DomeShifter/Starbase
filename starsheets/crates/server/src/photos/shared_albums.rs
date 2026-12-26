@@ -147,14 +147,15 @@ pub(super) fn pass(a: &App, me: &Option<auth::User>, album: &str, file: &str) ->
     Sight::new(a, owner, me.as_ref()).of(&al, file).map(|s| (s.1, al))
 }
 
-/// The albums other people shared with me: a card (no count or cover yet) and the pictures in it.
+/// The albums other people shared with me by name: a card (no count or cover yet) and the pictures in it.
 pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Vec<Seen>)> {
     let Some(me) = me.as_ref().filter(|_| a.auth) else { return Vec::new() };
     let mut out = Vec::new();
     for u in auth::users(&a.store).into_iter().filter(|u| u.username != me.username) {
         let mut sight = Sight::new(a, &u.username, Some(me));
         for al in albums::load_for(a, &u.username) {
-            let Some(role) = role_in(&al, &u.username, &me.username) else { continue };
+            // Only what names me. An album with "anyone with the link" on opens at its address ([`find`]).
+            let Some(role) = members_of(&al).into_iter().find(|(m, _)| *m == me.username).map(|(_, r)| r) else { continue };
             let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).collect();
             let card = json!({"id": al["id"], "name": al["name"], "owner": u.username, "owner_name": u.name, "role": role.name(),
                 // The other people in it, seen from me: the owner plus every member but me (card 111).

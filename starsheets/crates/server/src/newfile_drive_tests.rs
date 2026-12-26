@@ -95,9 +95,13 @@ async fn a_non_member_gets_the_missing_file_answer_for_a_new_drive_file() {
 
 /// The views each person had BEFORE the new files (kept: same build, count unchanged) take the
 /// new ids in exactly as a fresh build would: for the drive's Manager (server owner), an Editor, a
-/// Viewer and someone who is not a member.
+/// Viewer and someone who is not a member. In a process of its own: a view built while ANY read in the
+/// process failed is not kept, and other tests make reads fail on purpose.
 #[tokio::test]
 async fn a_kept_view_takes_in_new_drive_files_like_a_fresh_build() {
+    if !crate::testapp::alone(module_path!(), "a_kept_view_takes_in_new_drive_files_like_a_fresh_build") {
+        return;
+    }
     use crate::sharing::{Access, access_gen};
     let (app, ip, boss, bob, _dee, drive) = setup().await;
     let _vic = account(&app, &ip, &boss, "vic").await;

@@ -133,7 +133,9 @@ pub fn start() {
                     app.autosave = false;
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
                     let stored = stored_prefs();
-                    crate::prefs::restore(&mut app, stored.as_deref());
+                    let moved = stored.as_deref().map(|s| crate::prefs::move_words(s, &starbase_spell::web::Browser));
+                    let (rest, words_left) = moved.unzip();
+                    crate::prefs::restore(&mut app, rest.as_deref());
                     let dark = watch_appearance(&cc.egui_ctx);
                     crate::theme::set_browser_dark(&mut app, dark.get());
                     // Google Docs' look for WordCraft's own dialogs and Comments pane.
@@ -145,7 +147,7 @@ pub fn start() {
                         crate::shell::docs_defaults(&mut doc);
                         app.session.set_document(doc);
                     }
-                    let mut prefs = crate::prefs::PrefsSync::new(stored);
+                    let mut prefs = crate::prefs::PrefsSync::new(stored).without_words(words_left.unwrap_or_default());
                     // No document to show: start on File › Home, as the desktop app does (#766).
                     // StarDocs opens on a blank document, as Google Docs does (no File › Home page).
                     // The host's name for the user signs this visit's work, but isn't stored as the
@@ -174,7 +176,6 @@ pub fn start() {
                     crate::dict::start_loading();
                     // The account's own words, from the server (words.rs).
                     let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
-                    crate::words::update_info(|i| i.load = "pending".into());
                     crate::words::ask_read();
                     Ok(Box::new(WebShell {
                         app,
@@ -186,7 +187,6 @@ pub fn start() {
                         link,
                         test,
                         dark,
-                        words: crate::words::Sync::default(),
                         words_inbox,
                         words_focused: true,
                         grammar,
@@ -234,7 +234,6 @@ struct WebShell {
     test: Option<crate::testhook::TestHook>,
     dark: Rc<Cell<bool>>,
     /// The account's own spelling words (words.rs).
-    words: crate::words::Sync,
     words_inbox: WordsInbox,
     /// The page had the focus last frame (another tab may change the words meanwhile).
     words_focused: bool,
@@ -243,7 +242,7 @@ struct WebShell {
 }
 
 /// The answer of the words request that is out.
-type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
+type WordsInbox = Rc<RefCell<Option<starbase_spell::word_sync::Answer>>>;
 
 thread_local! {
     /// The spelling choice in use on this page (on, language, grammar).
@@ -327,7 +326,8 @@ fn fetch_thesaurus(ctx: &egui::Context) {
 impl WebShell {
     /// Own spelling words: one round of `words.rs` per frame (the answer that came, the next request).
     fn sync_words(&mut self, ctx: &egui::Context) {
-        if self.app.session.view.proofing {
+        // The spelling panel checks also when nothing is marked while typing.
+        if self.app.session.view.proofing || self.shell.spelling.is_open() {
             fetch_dictionaries(ctx, self.app.session.prefs.default_language.as_deref());
         }
         fetch_thesaurus(ctx);
@@ -337,24 +337,57 @@ impl WebShell {
         }
         self.words_focused = focused;
         let answer = self.words_inbox.borrow_mut().take();
+        if let Some(who) = starbase_design::page_person::current() {
+            crate::words::opened_by(&who, starbase_design::page_person::account().as_deref());
+        }
         // What failed is tried again by itself, at once when the connection is back.
         let wake = ctx.clone();
         let back = starbase_spell::web::came_back(move || wake.request_repaint());
-        if let Some(left) = self.words.due(ctx.input(|i| i.time), back).filter(|left| *left > 0.0) {
+        if let Some(left) = crate::words::due(ctx.input(|i| i.time), back).filter(|left| *left > 0.0) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
-        let op = crate::words::step(&mut self.words, answer, starbase_design::page_person::account().is_some());
+        let doc = &self.app.session.doc;
+        let op = crate::words::step(answer, || doc.plain_text(wordcraft_doc::StoryRef::Body));
         crate::words::tell(ctx);
         let Some(op) = op else { return };
         let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let answer = starbase_spell::web::send(&op, starbase_design::page_person::other).await;
             if let Err(e) = &answer {
-                log::warn!("spelling words: {op:?}: {e}");
+                log::warn!("spelling words: {e}");
             }
             *slot.borrow_mut() = Some(answer);
             ctx.request_repaint();
         });
+    }
+}
+
+impl WebShell {
+    /// The document of the address isn't open: a page in place of the paper (card 647). True when drawn.
+    fn not_open(&mut self, ui: &mut egui::Ui) -> bool {
+        use starbase_design::ui::not_open::{Act, NotOpen, Thing, not_open_page};
+        let Some((link, (why, keeps_trying, kept))) = self.link.as_ref().and_then(|l| Some((l, l.stands_there()?))) else { return false };
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let (pressed, targets) = not_open_page(ui, look, &NotOpen { thing: Thing::Document, why: &why, keeps_trying, kept: &kept });
+        for (name, rect) in targets {
+            crate::shell::target(ui.ctx(), &name, rect);
+        }
+        use starbase_design::own_doc::Door;
+        match pressed {
+            Some(Act::Home) => self.shell.door(&mut self.app, ui.ctx(), self.link.as_ref(), Door::Open),
+            Some(Act::New) => self.shell.door(&mut self.app, ui.ctx(), self.link.as_ref(), Door::New),
+            Some(Act::Download(i)) => {
+                if let Some((name, bytes)) = link.left_here(i)
+                    && let Some(window) = web_sys::window()
+                    && let Err(e) = trigger_anchor_download(&window, &name, &bytes)
+                {
+                    link.news(format!("Couldn't download it: {e}"));
+                }
+            }
+            Some(Act::Again) => link.read_again(),
+            None => {}
+        }
+        true
     }
 }
 
@@ -395,8 +428,10 @@ impl eframe::App for WebShell {
         self.sync_words(ctx);
         // Grammar is asked only for a document this person can change (signed in, not view-only).
         let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
-        self.grammar.tick(ctx, editable);
+        let doc = &self.app.session.doc;
+        self.grammar.tick(ctx, editable, &|| crate::grammar::texts(doc));
         self.shell.before_engine(&mut self.app, ctx, self.link.as_ref());
+        self.shell.before_keys(&self.app, ctx);
         // Card 458: the keys by which the engine would put another document on the page do what our
         // own menu does.
         let mac = ctx.os().is_mac();
@@ -477,7 +512,9 @@ impl eframe::App for WebShell {
             }
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
-        self.app.ui(ui);
+        if !self.not_open(ui) {
+            self.app.ui(ui);
+        }
         crate::shell::own_about(&mut self.app, ui.ctx());
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
@@ -714,7 +751,7 @@ fn guard_unload(dirty: Rc<Cell<bool>>, saves: AsyncSaves) -> Result<(), String> 
         // A save still in the browser's picker hasn't written anything yet, nor has one still on
         // its way to the Starbase server (or one that failed there).
         if !starbase_design::crash::reloading()
-            && crate::shell::should_guard_unload(dirty.get() || crate::words::info().unsent, saves.pending() > 0, crate::server::unsaved())
+            && crate::shell::should_guard_unload(dirty.get() || crate::words::unsent(), saves.pending() > 0, crate::server::unsaved())
         {
             e.prevent_default();
             // Older browsers ask only when `returnValue` is set.
@@ -770,10 +807,11 @@ fn keep_app_shortcuts() -> Result<(), String> {
 /// Ctrl+K search box, …). Ctrl+C/V/X stay the browser's: the clipboard events need them, and
 /// Ctrl+Shift+J (browser tools) and Ctrl+N/T/W (which a page can't keep) aren't listed. Letters
 /// are matched by the character typed, digits and brackets by the key's place (`code`), since
-/// Shift changes the character (Ctrl+Shift+7 types "&" on a US keyboard).
+/// Shift changes the character (Ctrl+Shift+7 types "&" on a US keyboard). Plain F7 (Spelling and
+/// grammar) is the browsers' caret browsing: its question box took the next key or click.
 fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> bool {
     if !command {
-        return false;
+        return key == "F7" && !alt && !shift;
     }
     let key = key.to_ascii_lowercase();
     match (alt, shift) {

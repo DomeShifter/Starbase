@@ -408,13 +408,19 @@ pub(super) enum Got {
     PersonIs(Option<String>),
     /// A change shown at once was refused: the screen goes back, with this message (card 257).
     PeopleFailed(String, Option<(String, Json, &'static str)>),
-    /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words.
-    SameRefused(i64, String),
+    /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words,
+    /// and whether the question itself changed (the list is read again).
+    SameRefused(i64, String, bool),
+    /// The window with all faces of a question (people_same.rs), by its opening: the faces, a
+    /// batch saved (and the person's name), a batch undone; or the status and why not.
+    SheetOpened(u64, Result<Json, (u16, String)>),
+    SheetSaved(u64, String, Result<Json, (u16, String)>),
+    SheetUndone(u64, Result<Json, (u16, String)>),
     /// "This is also…" (people_merge.rs): the entries most like one (its id), a merge's answer
     /// (with the Undo bar's words and the kept one's name), an undo done.
     Alike(String, Json),
     Merged(Json, String, String),
-    Unmerged,
+    Unmerged(&'static str),
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
     /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`) and
@@ -1308,13 +1314,19 @@ impl PhotoMode {
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
                 Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
-                Got::SameRefused(face, e) => {
+                Got::SameRefused(face, e, changed) => {
                     self.alb.ppl.answer_refused(face);
+                    if changed {
+                        self.people_changed(ctx, store, None);
+                    }
                     self.error = Some(e);
                 }
+                Got::SheetOpened(n, r) => self.sheet_opened(ctx, store, n, r),
+                Got::SheetSaved(n, name, r) => self.sheet_saved(ctx, store, n, name, r),
+                Got::SheetUndone(n, r) => self.sheet_undone(ctx, store, n, r),
                 Got::Alike(id, v) => self.take_alike(&id, &v),
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
-                Got::Unmerged => self.unmerged(ctx, store),
+                Got::Unmerged(words) => self.unmerged(ctx, store, words),
                 Got::AddEnded(act, gone, inner) => match *inner {
                     Got::Added(c, n, asked, ids) => self.added(ctx, store, act, c, n, asked, ids),
                     other => {

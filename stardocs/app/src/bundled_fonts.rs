@@ -63,6 +63,18 @@ pub fn epoch() -> u64 {
     EPOCH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// Groups of font files on their way ([`fetch_batch`]).
+    static WAITING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// No font file is on its way: the page is in the fonts it keeps.
+#[cfg(target_arch = "wasm32")]
+pub fn settled() -> bool {
+    WAITING.with(std::cell::Cell::get) == 0
+}
+
 /// Adds `files` (bytes, family) to the font database; `what` names them in a warning.
 fn add_files(files: Vec<(Vec<u8>, String)>, what: &str) {
     EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -125,6 +137,9 @@ fn fetch_batch(ctx: egui::Context, files: Vec<(String, &'static str)>, what: &'s
     use std::rc::Rc;
     let got: Rc<RefCell<(usize, Vec<(Vec<u8>, String)>)>> = Rc::default();
     let n = files.len();
+    if n > 0 {
+        WAITING.with(|w| w.set(w.get() + 1));
+    }
     for (url, family) in files {
         let (got, ctx) = (got.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
@@ -135,9 +150,12 @@ fn fetch_batch(ctx: egui::Context, files: Vec<(String, &'static str)>, what: &'s
             }
             let mut g = got.borrow_mut();
             g.0 += 1;
-            if g.0 == n && !g.1.is_empty() {
-                add_files(std::mem::take(&mut g.1), what);
-                ctx.request_repaint();
+            if g.0 == n {
+                WAITING.with(|w| w.set(w.get() - 1));
+                if !g.1.is_empty() {
+                    add_files(std::mem::take(&mut g.1), what);
+                    ctx.request_repaint();
+                }
             }
         });
     }

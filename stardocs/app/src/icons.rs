@@ -179,9 +179,6 @@ static MENU_ICONS: &[(&str, &str)] = &[
     ("Citations", "format_quote"),
     ("Read aloud", "record_voice_over"),
     // Help
-    ("Search the menus", "search"),
-    ("Keyboard shortcuts", "keyboard"),
-    (starbase_design::about::TITLE, "info"),
 ];
 
 /// The page's right-click menus (WordCraft's, StarDocs 0021): WordCraft's Word-style Title Case
@@ -257,9 +254,10 @@ pub fn context_entries() -> &'static [(&'static str, &'static str, &'static str)
     CONTEXT_MENU
 }
 
-/// The Material Symbols name of the menu entry worded `label`, if Docs shows it with an icon.
+/// The Material Symbols name of the menu entry worded `label`, if Docs shows it with an icon: the one
+/// every app has for a shared row, else Docs' own.
 pub fn menu_icon_name(label: &str) -> Option<&'static str> {
-    MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n)
+    starbase_design::menus::icon(label).or_else(|| MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n))
 }
 
 /// The icon called `name` at `px` pixels square, or none for an unknown name.

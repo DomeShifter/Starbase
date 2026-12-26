@@ -9,6 +9,50 @@
 
 use deckcraft_engine::spell::{self, Dictionary};
 use starbase_spell::Language;
+use starbase_spell::own_words::{Entry, both_apostrophes};
+#[cfg(target_arch = "wasm32")]
+use starbase_spell::web::Browser;
+use starbase_spell::word_sync::Book;
+#[cfg(not(target_arch = "wasm32"))]
+use starbase_spell::word_sync::Nowhere as Browser;
+use std::cell::RefCell;
+
+thread_local! {
+    /// The person's own words: the one shared book, as in Sheets, Kanban and Docs.
+    static BOOK: RefCell<Book> = RefCell::new(Book::default());
+}
+
+/// Runs `f` on the person's words and gives the checker what changed. DeckCraft's list compares
+/// letter by letter, so it gets small letters and both kinds of apostrophe.
+fn book<R>(f: impl FnOnce(&mut Book) -> R) -> R {
+    BOOK.with_borrow_mut(|b| {
+        let before = b.version();
+        let r = f(b);
+        if b.version() != before {
+            give(b);
+        }
+        r
+    })
+}
+
+fn give(b: &Book) {
+    spell::set_user_words(b.words().keys().flat_map(|k| both_apostrophes(k)));
+}
+
+/// "Add to Dictionary" in DeckCraft's menu: the word as it is written in the deck.
+fn added(word: &str) {
+    book(|b| b.add(&[Entry::new(word)], &Browser));
+}
+
+/// Why a word didn't reach the account, once.
+pub fn take_news() -> Option<String> {
+    BOOK.with_borrow_mut(|b| b.take_news())
+}
+
+/// A word is nowhere but on this page: closing it would lose the word.
+pub fn unsent() -> bool {
+    BOOK.with_borrow(|b| b.unsent())
+}
 
 /// Card 142 slice 6b: the choice follows the account. A page waits this long (seconds) for the
 /// account to answer before starting from this browser's own choice.
@@ -64,7 +108,7 @@ pub fn state() -> serde_json::Value {
     let started = web::STARTED.get().map(|(on, l)| serde_json::json!({ "on": on, "lang": l.code() }));
     #[cfg(not(target_arch = "wasm32"))]
     let started: Option<serde_json::Value> = None;
-    serde_json::json!({ "on": on, "lang": lang.code(), "started": started, "dictionary": spell::dictionary("en-US").is_some(), "words": spell::user_words() })
+    serde_json::json!({ "on": on, "lang": lang.code(), "started": started, "dictionary": spell::dictionary("en-US").is_some(), "words": spell::user_words(), "myWords": BOOK.with_borrow(|b| b.texts()), "kept": BOOK.with_borrow(|b| format!("{:?}", b.kept())) })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -72,19 +116,41 @@ pub use web::follow;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{Language, WAIT_FOR_ACCOUNT, install_english, spell, to_start};
+    use super::{BOOK, Book, Language, WAIT_FOR_ACCOUNT, added, book, give, install_english, spell, to_start};
     use starbase_design::page_person;
-    use starbase_spell::word_sync::Op;
     use std::cell::Cell;
 
     thread_local! {
         /// What the checker was last started with on this page.
         pub(super) static STARTED: Cell<Option<(bool, Language)>> = const { Cell::new(None) };
+        /// The page had the focus last frame.
+        static FOCUSED: Cell<bool> = const { Cell::new(true) };
+        /// To draw again when an answer comes.
+        static CTX: std::cell::RefCell<Option<egui::Context>> = const { std::cell::RefCell::new(None) };
+    }
+
+    fn pump() {
+        let page = starbase_spell::web::Page { current: page_person::current, account: page_person::account, other: page_person::other };
+        starbase_spell::web::pump(|f| book(f), || CTX.with_borrow(|c| c.iter().for_each(egui::Context::request_repaint)), page);
     }
 
     /// Once a frame (card 142 slice 6b): starts the checker with the account's choice once it
     /// answers (or this browser's after [`WAIT_FOR_ACCOUNT`]), and again when it changes.
     pub fn follow(ctx: &egui::Context) {
+        // Another tab may have changed the words meanwhile.
+        let focused = ctx.input(|i| i.focused);
+        if !FOCUSED.replace(focused) && focused && STARTED.get().is_some_and(|(on, _)| on) {
+            book(Book::ask_read);
+            pump();
+        }
+        // What failed is tried again by itself, at once when the connection is back.
+        let wake = ctx.clone();
+        let back = starbase_spell::web::came_back(move || wake.request_repaint());
+        match book(|b| b.due(ctx.input(|i| i.time), back)) {
+            Some(0.0) => pump(),
+            Some(left) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(left)),
+            None => {}
+        }
         let started = STARTED.get();
         let waited = ctx.input(|i| i.time) >= WAIT_FOR_ACCOUNT;
         let here = || starbase_design::scheme::stored(starbase_design::settings_view::SPELL_KEY);
@@ -102,30 +168,20 @@ mod web {
         if !on {
             return;
         }
-        // Add to Dictionary: the engine keeps the word in memory, this keeps it in the account.
-        // Signed out (401) or offline: it stays in memory for this page only, and nothing is sent
-        // before the page knows whose it is.
+        CTX.set(Some(ctx.clone()));
         spell::set_add_hook(|word| {
-            if page_person::current().is_none() {
-                return;
-            }
-            let op = Op::Add(word.to_string());
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Err(e) = starbase_spell::web::send(&op, page_person::other).await
-                    && !e.signed_out()
-                {
-                    log::warn!("couldn't keep the word in the account: {e}");
-                }
-            });
+            added(word);
+            pump();
         });
+        book(Book::ask_read);
+        pump();
         wasm_bindgen_futures::spawn_local(async move {
             match starbase_spell::web::fetch_dictionary_files(lang).await {
                 Ok((aff, dic)) => install_english(aff.as_bytes(), dic.as_bytes()),
                 Err(e) => log::warn!("no spelling dictionary: {e}"),
             }
-            let words = starbase_spell::web::send(&Op::Read, page_person::other).await;
-            // Also what bumps the engine's generation, so underlines are worked out again.
-            spell::set_user_words(words.unwrap_or_else(|_| spell::user_words()));
+            // This also bumps the engine's generation, so underlines are worked out again.
+            BOOK.with_borrow(give);
             ctx.request_repaint();
         });
     }
@@ -166,6 +222,32 @@ mod tests {
         assert_eq!(read_prefs(None), (true, Language::EnGb));
         assert_eq!(read_prefs(Some("junk")), (true, Language::EnGb));
         assert_eq!(read_prefs(Some(r#"{"on":false,"lang":"en-US"}"#)), (false, Language::EnUs));
+    }
+
+    /// A list that can't be read is not an empty one: the word waits, is said, and goes up later.
+    #[test]
+    fn s634_own_words_go_through_the_shared_book() {
+        use starbase_spell::own_words::Change;
+        use starbase_spell::web::WordsError;
+        use starbase_spell::word_sync::{Kept, List, Op};
+        install_english(GB_AFF, GB_DIC);
+        let right = |w: &str| spell::dictionary("en-US").is_some_and(|d| spell::is_correct(&d, w));
+        let unread = || Err(WordsError { status: 503, message: "can't be read".into(), who: Some("ann".into()), damaged: false });
+        let next = || book(|b| b.next(&Browser));
+        let answered = |a| book(|b| b.answered(a, &Browser));
+        book(Book::ask_read);
+        assert_eq!(next(), Some(Op::Read));
+        answered(unread());
+        added("O’Qzbrien");
+        assert!(right("O’Qzbrien") && right("O'Qzbrien") && right("o'qzbrien"), "not marked, whichever apostrophe");
+        assert_eq!(next(), Some(Op::Read), "nothing is sent over a list nobody could read");
+        answered(unread());
+        assert_eq!((next(), BOOK.with_borrow(|b| b.kept()), take_news().is_some()), (None, Kept::Unread, true));
+        book(Book::ask_read);
+        next();
+        answered(Ok(List { who: Some("ann".into()), ..List::default() }));
+        let change = Change { remove: vec![], add: vec![Entry::new("O’Qzbrien")] };
+        assert_eq!(next(), Some(Op::Change { who: "ann".into(), change }), "the word goes up");
     }
 
     // The engine's Hunspell reader is a subset: do the shared SCOWL files survive it?

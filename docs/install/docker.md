@@ -308,7 +308,7 @@ More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/
 | `STARBASE_OIDC_*` | Single sign-on through your own sign-in service ([details](../../starsheets/docs/oidc.md)) |
 | `STARBASE_PUBLIC_URL` | The address people use from outside, e.g. `https://office.example.com` |
 | `STARBASE_LANGUAGETOOL_URL` | Grammar checking on the server by LanguageTool, e.g. `http://languagetool:8010` (see below). Not set: off |
-| `STARBASE_MAP_DIR` | Another folder for the world map of Photos > Places. Not needed: the map is in the image. Only the map files this version knows are used |
+| `STARBASE_MAP_DIR` | Another folder for the world map of Photos > Places. Not needed: the map is in the image. Only the map files this version knows are used. A larger map the owner downloads (Settings › Photos › **Map detail**) is kept with Photos' previews, in `/cache` when that is mounted |
 | `TZ` | Time zone for the backup hour, e.g. `Europe/London` (default UTC) |
 | `LOCATION` | How the apps tell people where files are kept ("Saved to …"; default "the server") |
 | `KEEP` | The most earlier versions kept per file (default 100). All versions from the last day are kept, then one an hour for a week, then one a day; past the limit the ones closest together go first. Named versions are always kept |

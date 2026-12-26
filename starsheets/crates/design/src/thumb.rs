@@ -14,17 +14,57 @@ pub struct ThumbPlan {
     due: Option<f64>,
     /// When the last one was sent (ms).
     last: f64,
+    /// The waiting one replaces a missing or older picture of a document nobody has changed: it can
+    /// wait until nobody is busy with the page ([`ThumbPlan::waits_for_quiet`]).
+    repair: bool,
+    /// When somebody last typed, clicked or scrolled (ms).
+    busy: f64,
+}
+
+/// The server's mark for how the pictures are drawn, in their address tag; see [`etag`].
+pub const DRAW_TAG: &str = "d2";
+/// How long nobody has typed or scrolled before an unchanged document's picture is drawn.
+pub const QUIET_MS: f64 = 3_000.0;
+
+/// The tag of the preview picture of `version`: the light one, or the one for dark mode. Any other
+/// tag is an older picture, or the light one in the place of a dark one that is missing.
+pub fn etag(version: &str, dark: bool) -> String {
+    format!("\"{DRAW_TAG}/{version}{}\"", if dark { "/dark" } else { "" })
 }
 
 impl ThumbPlan {
     /// A save went through: a new picture is waiting, due [`THUMB_MS`] after the last one.
     pub fn after_save(&mut self, now: f64) {
         self.due = Some((self.last + THUMB_MS).max(now));
+        self.repair = false;
     }
 
     /// The file has no picture at all: one is due now.
     pub fn ask_now(&mut self, now: f64) {
         self.due = Some(now);
+    }
+
+    /// The document was opened and a picture of it is missing or older: drawn once it is quiet. A
+    /// picture already waiting after a save does the same work.
+    pub fn repair(&mut self, now: f64) {
+        if self.due.is_none() {
+            (self.due, self.repair) = (Some(now), true);
+        }
+    }
+
+    /// Somebody typed, clicked or scrolled.
+    pub fn busy(&mut self, now: f64) {
+        self.busy = now;
+    }
+
+    /// Milliseconds until nobody has been busy for [`QUIET_MS`].
+    pub fn quiet_in(&self, now: f64) -> f64 {
+        (self.busy + QUIET_MS - now).max(0.0)
+    }
+
+    /// Whether the waiting picture must wait for a quiet moment.
+    pub fn waits_for_quiet(&self) -> bool {
+        self.repair && self.due.is_some()
     }
 
     /// A picture is waiting to be sent.
@@ -42,6 +82,7 @@ impl ThumbPlan {
     pub fn take(&mut self, now: f64, leaving: bool) -> bool {
         if self.due.is_some() && (leaving || self.is_due(now)) {
             self.due = None;
+            self.repair = false;
             self.last = now;
             true
         } else {
@@ -61,6 +102,27 @@ mod tests {
         assert!(!p.take(6_000.0, false), "typing keeps the throttle");
         assert!(p.take(6_000.0, true), "leaving sends it");
         assert!(!p.take(6_500.0, true), "and only once");
+    }
+
+    #[test]
+    fn a_repair_waits_for_quiet_and_a_save_does_not() {
+        let mut p = ThumbPlan::default();
+        p.busy(10_000.0);
+        p.repair(10_500.0);
+        assert!(p.waits_for_quiet() && p.quiet_in(10_500.0) == 2_500.0 && p.quiet_in(13_000.0) == 0.0);
+        p.after_save(11_000.0);
+        assert!(!p.waits_for_quiet(), "a save's picture goes as before");
+        p.repair(11_500.0);
+        assert!(!p.waits_for_quiet(), "and does the repair's work too");
+        assert!(p.take(11_500.0 + THUMB_MS, false));
+        p.repair(60_000.0);
+        assert!(p.take(60_000.0, false) && !p.waits_for_quiet(), "sent once");
+    }
+
+    #[test]
+    fn only_the_right_look_of_this_version_has_the_tag() {
+        assert_eq!(etag("a-1", false), "\"d2/a-1\"");
+        assert_eq!(etag("a-1", true), "\"d2/a-1/dark\"");
     }
 
     #[test]
