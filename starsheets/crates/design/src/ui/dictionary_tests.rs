@@ -173,6 +173,13 @@ fn click_at(h: &mut H, pos: egui::Pos2, modifiers: Modifiers) {
     h.run_steps(24);
 }
 
+/// Scrolls to a word first: it may be under the bar at the bottom.
+fn reach(h: &mut H, word: &str) {
+    h.state_mut().win.show = Some(key(word));
+    h.run_steps(3);
+    click(h, word);
+}
+
 fn has(h: &H, label: &str) -> bool {
     h.query_by_label(label).is_some()
 }
@@ -572,7 +579,7 @@ fn s634_a_long_afternoon_loses_nothing() {
                 }
                 2 | 3 => {
                     if let Some(w) = there {
-                        click(&mut h, &w);
+                        reach(&mut h, &w);
                         hit(&mut h, Key::Delete);
                         before.push(mine.clone());
                         mine.remove(&w);
@@ -580,7 +587,7 @@ fn s634_a_long_afternoon_loses_nothing() {
                 }
                 4 | 5 => {
                     if let Some(w) = there {
-                        click(&mut h, &w);
+                        reach(&mut h, &w);
                         at_once(
                             &mut h,
                             vec![
