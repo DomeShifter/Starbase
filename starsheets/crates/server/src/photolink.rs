@@ -44,6 +44,16 @@ pub(crate) fn lockable(path: &str) -> bool {
     photos::locked::lockable(path)
 }
 
+/// Locked file id -> its owner. An error: not known now, so everything [`lockable`] counts as locked.
+pub(crate) fn locked_owners(store: &Store) -> std::io::Result<std::collections::HashMap<String, String>> {
+    photos::locked::all(store)
+}
+
+/// Where that list is kept.
+pub(crate) fn locked_file(store: &Store) -> PathBuf {
+    photos::locked::file(store)
+}
+
 /// Whether the file `id`, at `path`, is in anyone's Locked, or may be (the list can't be read).
 pub(crate) fn may_be_locked(store: &Store, id: &str, path: &str) -> bool {
     photos::locked::may_be_locked(store, id, path)
