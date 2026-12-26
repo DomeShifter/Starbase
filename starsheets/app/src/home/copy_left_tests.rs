@@ -194,25 +194,33 @@ fn kittest_card518_a_copy_that_did_not_happen_says_no_count() {
     }
 }
 
-/// Pasted in a Photos folder: said there, and the folder is listed again as before.
+/// Pasted in a Photos folder: said there, and the folder is listed again as before. One home screen
+/// a test: a second one in the same thread starts in the dark look Photos left, before its fonts are there.
+fn pasted_in_photos(big: bool) {
+    let (s, mut d) = drive(move |_| if big { job("A") } else { made(3) });
+    s.on(Method::Get, "api/transfers/A", status("A", "copy", "done", 3));
+    let (it, ctx, store) = (item(&d, "ada/A"), d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().set_clipboard(&ctx, vec![it], false);
+    d.home_mut().photo_paste_from = d.home().clipboard.clone();
+    s.with_photos(true);
+    // As web.rs does.
+    egui_extras::install_image_loaders(&ctx);
+    d.home_mut().photos.set_on(&store, true);
+    d.home_mut().photo_paste_own(&ctx, "ada/Other".into(), "mine");
+    d.frames(14);
+    assert_eq!(s.sent(Method::Post, COPY).len(), 1, "control: the copy was asked for");
+    assert!(d.home().photos.relist_until > 0.0, "big {big}: the folder is listed again");
+    d.expect_text(THREE);
+}
+
 #[test]
 fn kittest_card518_a_folder_pasted_in_photos_says_it() {
-    for big in [false, true] {
-        let (s, mut d) = drive(move |_| if big { job("A") } else { made(3) });
-        s.on(Method::Get, "api/transfers/A", status("A", "copy", "done", 3));
-        let (it, ctx, store) = (item(&d, "ada/A"), d.h.ctx.clone(), d.home().store.clone());
-        d.home_mut().set_clipboard(&ctx, vec![it], false);
-        d.home_mut().photo_paste_from = d.home().clipboard.clone();
-        s.with_photos(true);
-        // As web.rs does; without them egui draws a mark the app's fonts lack.
-        egui_extras::install_image_loaders(&ctx);
-        d.home_mut().photos.set_on(&store, true);
-        d.home_mut().photo_paste_own(&ctx, "ada/Other".into(), "mine");
-        d.frames(14);
-        assert_eq!(s.sent(Method::Post, COPY).len(), 1, "control: the copy was asked for");
-        assert!(d.home().photos.relist_until > 0.0, "big {big}: the folder is listed again");
-        d.expect_text(THREE);
-    }
+    pasted_in_photos(false);
+}
+
+#[test]
+fn kittest_card518_a_big_folder_pasted_in_photos_says_it() {
+    pasted_in_photos(true);
 }
 
 /// A folder's zip is asked about first: the browser saves it from a hidden frame, where a refusal is not seen.
