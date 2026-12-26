@@ -98,7 +98,7 @@ pub fn flush_thumb() {
     if let (Some(id), true) = (link_id, ready)
         && state.borrow_mut().thumb.take(now(), true)
     {
-        send_held_state(&state, &id);
+        send_held_state(&state, &id, true);
     }
 }
 
@@ -192,6 +192,9 @@ struct State {
     /// The pictures drawn for the saved version (light, dark), kept so leaving the page can send
     /// them without a frame (card 266).
     thumb_hold: Option<(String, Vec<u8>, Vec<u8>)>,
+    /// Someone who may change this document opened it: whether both its pictures are of this version is
+    /// asked once.
+    thumb_check: bool,
     /// The signed-in person may only view this document: nothing is saved, and the editor is put
     /// in read-only mode once (`view_applied`).
     view_only: bool,
@@ -370,14 +373,13 @@ impl Link {
             if !first {
                 return;
             }
-            // A document without a preview picture (made elsewhere, or never pictured) gets one now.
-            let thumb = api(&format!("api/files/{}/thumb", link.id().unwrap_or_default()));
-            if let Ok((404, ..)) = fetch("GET", &thumb, None, None).await {
+            // Its pictures in Drive are looked at once it is quiet ([`Link::check_pictures`]).
+            {
                 let mut s = link.state.borrow_mut();
-                s.thumb.ask_now(now());
-                drop(s);
-                link.ctx.request_repaint();
+                s.thumb_check = true;
+                s.thumb.busy(now());
             }
+            link.ctx.request_repaint();
         });
     }
 
@@ -1222,6 +1224,24 @@ impl Link {
     /// matches the version the server has; unsaved edits wait for their save) and sends it once
     /// it is due. A picture still waiting when the page is left goes at once ([`flush_thumb`]).
     fn maybe_thumb(&self, app: &WordApp, ctx: &egui::Context, t: f64) {
+        if ctx.input(|i| i.pointer.any_down() || i.events.iter().any(is_work)) {
+            self.state.borrow_mut().thumb.busy(t);
+        }
+        let (check, waits, quiet_in) = {
+            let s = self.state.borrow();
+            (s.thumb_check, s.thumb.waits_for_quiet(), s.thumb.quiet_in(t))
+        };
+        if check || waits {
+            // Not while the document is still being read or its fonts are on their way: the picture
+            // would show another font, and drawing it holds up the page for a moment.
+            if quiet_in > 0.0 || !crate::bundled_fonts::settled() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(quiet_in.max(500.0) as u64));
+                return;
+            }
+            if check {
+                self.check_pictures();
+            }
+        }
         let (id, version) = {
             let s = self.state.borrow();
             if !s.thumb.pending() {
@@ -1244,18 +1264,60 @@ impl Link {
             // light text, the document's own pictures in their real colours: card 258).
             let view = kurbo::Affine::scale(scale);
             let light = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &Default::default()).to_png();
-            let dark_opts = wordcraft_render::RenderOptions { dark: true, ..Default::default() };
-            let dark = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &dark_opts).to_png();
+            // A page colour or picture of its own shows in both.
+            let dark = if wordcraft_render::has_own_page(&app.session.doc) {
+                light.clone()
+            } else {
+                let dark_opts = wordcraft_render::RenderOptions { dark: true, ..Default::default() };
+                wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &dark_opts).to_png()
+            };
             if light.is_empty() {
                 return;
             }
             self.state.borrow_mut().thumb_hold = Some((version.clone(), light, dark));
         }
         if self.state.borrow_mut().thumb.take(t, false) {
-            self.send_held(&id);
+            send_held_state(&self.state, &id, false);
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+    }
+
+    /// Asks the server whether it has both pictures of this version; if not, they are drawn and sent. That
+    /// writes only to the previews: the file, its version and its date stay as they are.
+    fn check_pictures(&self) {
+        let (id, version) = {
+            let mut s = self.state.borrow_mut();
+            match &s.id {
+                Some(id) if !s.version.is_empty() => {
+                    let of = (id.clone(), s.version.clone());
+                    s.thumb_check = false;
+                    of
+                }
+                _ => return,
+            }
+        };
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            for (look, dark) in [("", false), ("?dark=1", true)] {
+                let url = api(&format!("api/files/{id}/thumb{look}"));
+                let tag = starbase_design::thumb::etag(&version, dark);
+                match fetch_with("GET", &url, None, [("If-None-Match", tag.as_str())], None).await {
+                    Ok((304, ..)) => {}
+                    // The picture itself: another version's, or the light one in the place of the dark one.
+                    Ok((200 | 404, ..)) => {
+                        let mut s = link.state.borrow_mut();
+                        if s.version == version {
+                            s.thumb.repair(now());
+                        }
+                        drop(s);
+                        link.ctx.request_repaint();
+                        return;
+                    }
+                    _ => return,
+                }
+            }
+        });
     }
 
     /// A `.doc`/`.rtf` just read: the engine names it after the file (an .rtf would be saved as
@@ -1276,11 +1338,6 @@ impl Link {
         if opened {
             app.session.path = Some(std::path::PathBuf::from(to));
         }
-    }
-
-    /// Sends the kept pictures (the version they were drawn for is in the address).
-    fn send_held(&self, id: &str) {
-        send_held_state(&self.state, id);
     }
 
     /// Renames the file on the server (the title row).
@@ -1934,6 +1991,12 @@ impl State {
     }
 }
 
+/// Something a person does with the page: a preview of an unchanged document waits for it.
+fn is_work(e: &egui::Event) -> bool {
+    use egui::Event::{Copy, Cut, Ime, Key, MouseWheel, Paste, PointerButton, Text, Touch, Zoom};
+    matches!(e, Key { .. } | Text(_) | Paste(_) | Copy | Cut | Ime(_) | MouseWheel { .. } | PointerButton { .. } | Touch { .. } | Zoom(_))
+}
+
 /// The local time zone's minutes east of UTC at `at` (ms).
 fn offset_min(at: f64) -> i32 {
     -(js_sys::Date::new(&at.into()).get_timezone_offset() as i32)
@@ -1944,22 +2007,40 @@ fn sent_beside(copy: &str) -> String {
     format!("The document has changed since, so these changes are in {copy}.")
 }
 
-/// Sends the kept pictures (the version they were drawn for is in the address).
-fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
+/// Sends the kept pictures (the version they were drawn for is in the address). When the page is
+/// being left nothing runs after this, so both start at once, the one this person sees in Drive first.
+fn send_held_state(state: &Rc<RefCell<State>>, id: &str, leaving: bool) {
     let Some((version, light, dark)) = state.borrow().thumb_hold.clone() else { return };
     let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
-    wasm_bindgen_futures::spawn_local(async move {
-        for (url, png) in [(url.clone(), light), (format!("{url}&dark=1"), dark)] {
-            if png.is_empty() {
-                continue;
-            }
-            // 409: a newer save got there first; its own pictures follow.
-            match put_kept(&url, &png).await {
-                Ok(200) => {}
-                Ok(409) => return,
-                Ok(code) => log::warn!("preview picture not kept: {}", reason(code, &[])),
-                Err(e) => log::warn!("preview picture not sent: {e}"),
-            }
+    let mut both = vec![(url.clone(), light), (format!("{url}&dark=1"), dark)];
+    if starbase_design::page_dark::dark_pages(crate::theme::is_dark()) {
+        both.reverse();
+    }
+    both.retain(|(_, png)| !png.is_empty());
+    if leaving {
+        for (url, png) in both {
+            wasm_bindgen_futures::spawn_local(async move {
+                send_picture(&url, &png, true).await;
+            });
         }
-    });
+    } else {
+        wasm_bindgen_futures::spawn_local(async move {
+            for (url, png) in both {
+                if !send_picture(&url, &png, false).await {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// False: a newer save got there first (409); its own pictures follow.
+async fn send_picture(url: &str, png: &[u8], leaving: bool) -> bool {
+    match put_kept(url, png, leaving).await {
+        Ok(200) => {}
+        Ok(409) => return false,
+        Ok(code) => log::warn!("preview picture not kept: {}", reason(code, &[])),
+        Err(e) => log::warn!("preview picture not sent: {e}"),
+    }
+    true
 }

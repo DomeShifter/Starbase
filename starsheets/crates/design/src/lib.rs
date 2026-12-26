@@ -777,6 +777,9 @@ mod crash_tests;
 pub mod drive;
 #[cfg(any(feature = "settings", feature = "history-client"))]
 pub mod drive_reason;
+/// The colour of Docs' pages in dark mode (card 638); no egui.
+#[cfg(feature = "settings")]
+pub mod page_dark;
 /// Card 424: every request says whose page it comes from; no egui.
 pub mod page_person;
 /// Card 355 S3c: the public-link viewer's header (View only badge or Download).

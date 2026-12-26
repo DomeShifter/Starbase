@@ -568,6 +568,12 @@ fn row_control(ui: &mut egui::Ui, look: &starbase_design::ui::Look, app: &mut Sh
             house::select(ui, "set_separators", ui.available_width(), &mut d.separators, &labels, &[]);
         }
         "sheets.toolbar.colour" => toolbar_colour(ui, d),
+        starbase_design::page_dark::ROW => {
+            let parts = starbase_design::ui::page_dark_choice(ui, look, crate::theme::photo_dark());
+            for (name, r) in ["dark", "white"].into_iter().zip(parts) {
+                house::target(&ctx, &format!("settings:page-{name}"), r);
+            }
+        }
         _ => {}
     }
 }

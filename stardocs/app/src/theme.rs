@@ -71,38 +71,44 @@ static DARK: Palette = Palette {
     notice: rgb(d::DARK.notice),
 };
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 thread_local! {
     static BROWSER_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn browser_dark() -> bool {
     BROWSER_DARK.with(std::cell::Cell::get)
 }
 
 /// Whether the bars draw dark (the browser asked for dark).
 pub(crate) fn is_dark() -> bool {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     return browser_dark();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", test)))]
     false
 }
 
 pub(crate) fn palette() -> &'static Palette {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     if browser_dark() {
         return &DARK;
     }
     &LIGHT
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn set_browser_dark(app: &mut WordApp, dark: bool) {
     app.ui.theme = if dark { Appearance::Dark } else { Appearance::Light };
     if BROWSER_DARK.with(|current| current.replace(dark)) != dark {
         crate::looks::apply(app);
     }
+}
+
+/// Card 638: the pages are drawn dark in dark mode unless this person chose white ones. Set in every
+/// frame before the page is drawn: another file or version on the page brings a view of its own.
+pub(crate) fn page_colour(app: &mut WordApp) {
+    app.session.view.dark_mode = starbase_design::page_dark::dark_pages(is_dark());
 }
 
 /// Tooltips: dark grey with white text, 4 px corners (Google's look, as StarSheets has).
