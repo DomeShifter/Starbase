@@ -57,13 +57,15 @@ with session(browser=a.browser) as s:
         if same: seen_any = True
         if same and all(all(c["drawn"]) for c in same) and all_in is None:
             all_in = ms() - t_open; print(f"{ms():6} ms all {len(same)} cards show both faces", flush=True)
-        if all_in is not None and answered < a.answer and len(same) > 1:
+        if all_in is not None and answered < a.answer and len(same) > 1 and all(all(c.get("awake", [1, 1])[1:]) for c in same):
             # Real click on the first card's Yes, then No (positions from the test hook, never guessed).
             tg = (call("starsheets.state()").get("ok") or {}).get("targets") or {}
-            r = tg.get("people:same-no" if answered % 2 else "people:same-yes")
+            # A question about more than 3 faces has no Yes (card 650): the first card that has one.
+            yes = sorted((k for k in tg if k.startswith("people:same-yes:")), key=lambda k: int(k.rsplit(":", 1)[1]))
+            r = tg.get("people:same-no") if answered % 2 or not yes else tg[yes[0]]
             if r:
                 pg.mouse.click(r[0], r[1])  # targets are centres [x, y]
-                answered += 1; print(f"{ms():6} ms clicked {'No' if answered % 2 == 0 else 'Yes'}", flush=True)
+                answered += 1; print(f"{ms():6} ms clicked {'No' if answered % 2 == 0 or not yes else 'Yes'}", flush=True)
                 time.sleep(0.5)
         time.sleep(0.25)
     s.shot(f"card208-{a.browser}", page=pg)
@@ -74,7 +76,7 @@ with session(browser=a.browser) as s:
     print("REQS " + json.dumps(sorted(v["done"] - v["start"] for v in reqs.values() if "done" in v)))
     # Smoke (card 109): wheel-scroll the People page, then click the search box and type; each must take effect.
     snap = lambda: call("starsheets.state()").get("ok") or {}
-    face = (snap().get("targets") or {}).get("people:same-yes")
+    face = (snap().get("targets") or {}).get("people:same-card:0")
     smoke = face is not None
     if smoke:
         before = pg.screenshot(); pg.mouse.move(face[0], face[1]); pg.mouse.wheel(0, 900); time.sleep(1)

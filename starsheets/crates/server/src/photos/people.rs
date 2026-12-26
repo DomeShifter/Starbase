@@ -9,14 +9,16 @@
 //!   `?groups=N` for N, `groups_total` = how many there are). A face with neither a person nor
 //!   a group is a one-face entry `f<face id>`: it opens, is named, merged or assigned like a group. `questions`:
 //!   "Same person?" ([`MAX_QUESTIONS`]): `{"face", "person", "name", "a": face, "b": face}`
-//!   (`a` the borderline face, `b` the person's cover face).
+//!   (`a` the borderline face, `b` the person's cover face), `"faces"` how many faces it asks
+//!   about: with more than three the card has no Yes.
 //! - `GET /api/photos/people/ID`: `{"id", "name", "faces": [{"face", "id", "v", "box"}], "photos", "waiting"}`.
 //! - `GET /api/photos/people/face/FACE/FILE[?v=]`: face FACE (in picture FILE) as a square
 //!   [`FACE_PX`] JPEG, cut from the big thumbnail so it is sharp (`v` = the cover's content tag).
 //! - `POST /api/photos/people/ID/name` `{"name"}`; `/merge` `{"into": ID}`; `/remove` `{"face"}`
 //!   or `{"faces": [..]}` (out of a person: back to the unnamed groups, never that person again);
-//!   `/same` `{"face", "yes": bool}` (the answer to a question about person ID). A merge and a
-//!   yes answer also return `"merge"`: the merge record, for undo (people_merge.rs).
+//!   `/same` `{"shown", "yes"}` and `/same/open` (the answer to a question about person ID, for
+//!   exactly the faces shown: same_faces.rs). A merge and a yes answer also return `"merge"`: the
+//!   merge record, for undo (people_merge.rs).
 //! - `POST /api/photos/people/merge` `{"ids": [..], "into": ID}`, `POST
 //!   /api/photos/people/merges/ID/undo`, `GET /api/photos/people/ID/alike`: people_merge.rs.
 //! - `POST /api/photos/people/ID/ignore` or `/notface` `{"faces": [..]}` (none: the whole
@@ -65,7 +67,7 @@ const MAX_GROUPS_ASKED: usize = 100_000;
 /// `questions_total` says how many there are.
 const QUESTIONS_PAGE: usize = 20;
 /// The most faces of the asked-about group a question shows.
-const GROUP_FACES: usize = 3;
+const GROUP_FACES: usize = super::same_faces::CARD;
 /// The most faces taken out in one go.
 const MAX_REMOVE: usize = 500;
 /// Most faces `people/faces/ignore|notface` takes at once: today's app hides a whole person
@@ -131,6 +133,10 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
             blocking(app, move |a| open(a, me, &id, lists)).await
         }
         ("people", "POST", 3) if p[2] == "merge" => blocking(app, move |a| super::people_merge::merge(a, me, &b)).await,
+        ("people", "POST", 5) if p[3] == "same" && p[4] == "open" => {
+            let id = p[2].clone();
+            blocking(app, move |a| super::same_faces::open(a, me, &id, &b)).await
+        }
         ("people", "POST", 5) if p[2] == "merges" && p[4] == "undo" => {
             let id = p[3].clone();
             blocking(app, move |a| super::people_merge::undo(a, me, &id)).await
@@ -335,6 +341,8 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
             in_group.entry(g).or_default().push(f);
         }
     }
+    // A face somebody said is not the person is no part of the question about them (card 650).
+    let nots: HashSet<(i64, i64)> = s.with_db(faces::not_pairs).map_err(|_| error(500, "couldn't read the faces"))?;
     let mut cands = Vec::new();
     let mut asked = std::collections::HashSet::new();
     for f in &all {
@@ -350,16 +358,17 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
                 _ => -1.0,
             };
             // Up to three faces of the group: the asked one, then others of it.
-            let more: Vec<Value> = f
+            let rest: Vec<Value> = f
                 .grp
                 .and_then(|g| in_group.get(&g))
                 .into_iter()
                 .flatten()
-                .filter(|o| o.id != f.id)
+                .filter(|o| o.id != f.id && !nots.contains(&(o.id, p)))
                 .filter_map(|o| face_json(o, &vis))
-                .take(GROUP_FACES - 1)
                 .collect();
-            let q = json!({"face": f.id, "person": Who::Person(p).key(), "name": names.get(&p).cloned().unwrap_or_default(), "count": count, "a": a, "more": more, "b": b});
+            let n = 1 + rest.len();
+            let more: Vec<Value> = rest.into_iter().take(GROUP_FACES - 1).collect();
+            let q = json!({"face": f.id, "person": Who::Person(p).key(), "name": names.get(&p).cloned().unwrap_or_default(), "count": count, "faces": n, "a": a, "more": more, "b": b});
             cands.push(Cand { count, sim, face: f.id, q });
         }
     }
@@ -721,18 +730,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
         }
         "same" => {
             let Who::Person(p) = who else { return Err(error(404, "No such person.")) };
-            let face = b["face"].as_i64().ok_or_else(|| error(400, "Which face?"))?;
-            let yes = b["yes"].as_bool().ok_or_else(|| error(400, "Yes or no?"))?;
-            let vis = visible(a, &s, &me);
             let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
-            let f = s.with_db(|ix| faces::face_in_model(ix, face, &model)).map_err(db_err)?;
-            let m = if f.is_some_and(|f| vis.contains_key(&f.thumb)) {
-                s.with_db(|ix| faces::answer_by(ix, user(&me), face, p, yes)).map_err(db_err)?
-            } else {
-                None
-            };
-            let Some(m) = m else { return Err(error(404, "That question was already answered.")) };
-            json!({"id": Value::Null, "merge": if yes { json!(m) } else { Value::Null }})
+            super::same_faces::answer(&s, &model, &me, &vis, p, b)?
         }
         _ => return Err(error(404, "not found")),
     };

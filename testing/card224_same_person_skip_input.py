@@ -3,7 +3,7 @@
 """Real-input check of card 224: Photos > People "Same person?" cards: up to 3 faces, Skip, See all.
 Usage: card224_same_person_skip_input.py URL [--browser chromium|firefox] [--user U --password P]
 Seed exactly as card197_same_person_input.py does (needs 3+ questions for the account).
- 1. Cards show: people:same-skip:K exists next to Yes/No (same top y); people:same-faces:K is wider
+ 1. Cards show: people:same-skip:K exists next to No and Yes, or "Look at all" for more than 3 faces (same top y); people:same-faces:K is wider
     than two faces when the group has 2+ faces (snapshot home.photos.people.same[K].more).
  2. Skip on card 0 (people:same-skip:0): its face (same[0].face) is gone from the shown cards at once,
     no Yes/No sent (home.photos.people.answered unchanged), no red message.
@@ -48,8 +48,9 @@ def main():
             rec("three questions to start", len(first) >= 3, first)
             s.shot(f"{br}-224-before")
             sz = s.snapshot("target_sizes") or {}
-            rec("Skip sits beside Yes and No", all(k in tg() for k in ("people:same-skip:0", "people:same-yes:0", "people:same-no:0"))
-                and abs(tg()["people:same-skip:0"][1] - tg()["people:same-yes:0"][1]) <= 1, sorted(k for k in tg() if k.startswith("people:same-s")))
+            main = "people:same-look:0" if "people:same-look:0" in tg() else "people:same-yes:0"  # card 650: a bigger group has no Yes
+            rec("Skip sits beside Yes and No", all(k in tg() for k in ("people:same-skip:0", main, "people:same-no:0"))
+                and abs(tg()["people:same-skip:0"][1] - tg()[main][1]) <= 1, sorted(k for k in tg() if k.startswith("people:same-s")))
             multi = [c for c in (pp().get("same") or []) if c.get("more")]
             if multi:
                 k = (pp().get("same") or []).index(multi[0])

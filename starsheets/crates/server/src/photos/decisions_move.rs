@@ -167,6 +167,10 @@ pub fn settle_plan(c: &Connection) -> rusqlite::Result<(Vec<Unit>, BTreeSet<Stri
     }
     units.extend(groups.into_iter().map(|(u, a)| Unit::Keepall(u, a)));
     for (id, _, _, k) in merge_records(c)? {
+        // An answer that only said "not Sam" (card 650) merged nobody: its faces' lines say it all.
+        if k.as_ref().is_some_and(|k| k.faces.is_empty() && !k.no.is_empty()) {
+            continue;
+        }
         if k.as_ref().is_none_or(|k| k.mid.is_empty()) {
             skipped.insert(format!("merge #{id}: made before card 332 (no line id); it stays in the index and Undo still works"));
         } else if let Some(k) = k

@@ -171,6 +171,8 @@ async fn decisions_s3_t10_every_people_route_writes_its_line() {
         .to_string();
     step(&ph, &mut n, "remove and move to a new name");
     assert_eq!(value(&hd(&ph), &format!("name:ada:{}", sid(&ph, pid(&theo)))), json!("Theo"));
+    // People asks about z (a yes is only taken for a face that is asked about).
+    ph.with_db(|ix| ix.conn().execute("UPDATE faces SET suggest = ?1 WHERE id = ?2", [pid(&theo), z])).unwrap();
     ok(&app, &format!("/api/photos/people/{theo}/same"), "ada", json!({"face": z, "yes": true})).await;
     step(&ph, &mut n, "same? yes");
     // Every line waits for the NAS file (S5): none is marked as sent.
@@ -345,13 +347,14 @@ async fn decisions_s3_an_edited_picture_keeps_its_decision_through_an_alias() {
 const TABLES: [&str; 8] = ["faces", "face_not", "face_confirmed", "person_names", "people", "merges", "lookalike_dismissed", "settings"];
 
 /// Reviewed writers that write no line themselves: (file, function, why).
-const ALLOWED: [(&str, &str, &str); 8] = [
+const ALLOWED: [(&str, &str, &str); 9] = [
+    ("same_faces.rs", "regather", "keeps an open question one group: grp and suggest are no decisions"),
     ("faces.rs", "new_person", "makes an empty person; its callers note its faces and names"),
     ("faces.rs", "add_new", "the face finder's new faces: nothing decided"),
     ("faces.rs", "apply_chunk", "regroup's automatic auto = 1 writes: not decisions"),
     ("faces.rs", "name_in", "inner of name and the merges, which note the whole change"),
     ("faces.rs", "remove_in", "inner of remove_many and people_page::remove_and_move, which note"),
-    ("faces.rs", "move_faces", "inner of merge_many / answer_by: record_noted notes"),
+    ("faces.rs", "move_faces", "inner of merge_many / same_faces::answer_shown: record_noted notes"),
     ("faces.rs", "merge_step", "inner of merge_many: record_noted notes"),
     ("faces.rs", "record", "inner of record_noted"),
 ];

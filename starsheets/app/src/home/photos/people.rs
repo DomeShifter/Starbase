@@ -41,6 +41,8 @@ pub(in crate::home) struct Question {
     pub b: FaceCard,
     /// Up to two more faces of the asked-about group (the card shows up to three).
     pub more: Vec<FaceCard>,
+    /// How many faces the question is about. Only a card that shows them all has a Yes (card 650).
+    pub faces: usize,
     /// The faces this card showed before a list re-read changed `a` / `b` (card 208: while face
     /// finding runs, the group's first face changes): drawn until the new face's picture is here,
     /// so a loaded face never turns into an empty circle.
@@ -52,6 +54,15 @@ impl Question {
     /// about, as the server's list() keys its questions.
     fn card(&self) -> (String, i64) {
         (self.person.clone(), self.a.grp.unwrap_or(-self.face))
+    }
+
+    /// The faces the card shows.
+    fn on_card(&self) -> Vec<i64> {
+        std::iter::once(&self.a).chain(&self.more).map(|f| f.face).collect()
+    }
+
+    fn shows_all(&self) -> bool {
+        self.faces == 1 + self.more.len()
     }
 }
 
@@ -80,6 +91,11 @@ mod merge;
 mod naming;
 #[path = "people_pictures.rs"]
 mod pictures;
+#[path = "people_same.rs"]
+mod same;
+#[cfg(test)]
+#[path = "people_same_tests.rs"]
+mod same_tests;
 #[path = "people_select.rs"]
 mod select;
 
@@ -106,6 +122,8 @@ pub(in crate::home) struct People {
     pub(super) text: String,
     /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
     pub merge: merge::Merge,
+    /// "Look at all 32": the window with every face of a question (card 650, people_same.rs).
+    pub sheets: same::Sheets,
     /// Changes shown before the server answers (card 257, people_instant.rs).
     pub instant: instant::Instant,
     /// When the list was last asked for again while models download (seconds, egui time).
@@ -142,6 +160,10 @@ pub(in crate::home) struct People {
     /// Test hook (card 208): per shown "Same person?" card last frame, the faces asked for, the
     /// faces held from before a list re-read, and whether each circle had a picture.
     same_seen: Vec<Json>,
+    /// Per place in the row of "Same person?" cards: which card is there, and for how long.
+    same_looks: Vec<CardLook>,
+    /// The time and the number of the frame that last drew those cards.
+    same_clock: (f64, u64),
     /// "See all" on Not named yet (more than two rows), and the folded Hidden people row.
     unnamed_all: bool,
     hidden_open: bool,
@@ -164,7 +186,45 @@ pub(in crate::home) struct People {
     marked_open: Option<Vec<i64>>,
 }
 
+/// A "Same person?" card at its place in the row. An answered card goes at once and the next one
+/// slides under the pointer: Yes and No sleep until a card has been there for [`same::LOOK`], so
+/// the second click of a double click doesn't answer a question nobody read.
+#[derive(Default)]
+struct CardLook {
+    card: (String, i64),
+    faces: Vec<i64>,
+    /// Seconds at this place, and seconds of it with every face's own picture.
+    there: f32,
+    seen: f32,
+}
+
 impl People {
+    /// Seconds since the cards were last drawn; all of them start again when something else was
+    /// on screen meanwhile (another tab, the window with all faces).
+    fn cards_drawn(&mut self, ctx: &egui::Context, n: usize) -> f32 {
+        let (now, frame) = (ctx.input(|i| i.time), ctx.cumulative_frame_nr());
+        let (was, last) = std::mem::replace(&mut self.same_clock, (now, frame));
+        if frame > last + 1 || self.sheets.sheet.is_some() {
+            self.same_looks.clear();
+        }
+        self.same_looks.resize_with(n, CardLook::default);
+        ((now - was) as f32).clamp(0.0, same::FRAME)
+    }
+
+    /// One frame of card `q` at place `k`: whether Yes and No are awake, and whether one of them
+    /// will wake by itself. `drawn`: every face has its own picture.
+    fn card_awake(&mut self, k: usize, q: &Question, drawn: bool, dt: f32) -> (bool, bool, bool) {
+        let l = &mut self.same_looks[k];
+        if l.card != q.card() || l.faces != q.on_card() {
+            *l = CardLook { card: q.card(), faces: q.on_card(), ..Default::default() };
+        } else {
+            l.there += dt;
+            l.seen += if drawn { dt } else { 0.0 };
+        }
+        let (yes, no) = (drawn && l.seen >= same::LOOK, l.there >= same::LOOK);
+        (yes, no, !no || (drawn && !yes))
+    }
+
     pub fn take(&mut self, v: &Json) {
         self.got = true;
         let (was, now) = (scan_count(&self.state).is_some(), scan_count(v).is_some());
@@ -197,6 +257,7 @@ impl People {
                     a: face_card(&q["a"])?,
                     b: face_card(&q["b"])?,
                     more: q["more"].as_array().into_iter().flatten().filter_map(face_card).collect(),
+                    faces: q["faces"].as_u64().unwrap_or(0) as usize,
                     was: [None, None],
                 })
             })
@@ -233,7 +294,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "restoring": self.state["restoring"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "instant": self.instant.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
+        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "restoring": self.state["restoring"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "instant": self.instant.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "sheet": self.sheets.test_state(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -776,6 +837,7 @@ impl PhotoMode {
         self.alb.share.ui(&ctx, store, &self.library_inbox);
         self.merge_ui(&ctx, store);
         self.exists_ui(&ctx, store);
+        self.sheet_ui(&ctx, store);
         if let Some(c) = self.alb.open.clone() {
             self.person_ui(ui, &ctx, store, &c);
             return;
@@ -1049,7 +1111,8 @@ impl PhotoMode {
 
     /// "Same person?" on the People list: cards with the group's face beside the person's,
     /// "Is this Sam?", how many pictures, filled Yes and outlined No. Yes joins them (with Undo
-    /// in the message bar), No is remembered (never asked again). Three cards (one on a narrow
+    /// in the message bar), No is remembered (never asked again). A group of more faces than the
+    /// card shows has "Look at all 32" instead of Yes (card 650, people_same.rs). Three cards (one on a narrow
     /// page), "See all" shows every one.
     fn same_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) {
         let qs = self.alb.ppl.asking();
@@ -1086,21 +1149,29 @@ impl PhotoMode {
         let look = house::house_look();
         let mut answer = None;
         let mut skip = None;
+        let mut look_at = None;
         // Tidy rows of equal cards, tops aligned: as many as fit, each wide enough that its words
         // never wrap a letter at a time (a 3rd card squeezed at the edge did), the rest on the
         // next row; every card as tall as the tallest one last frame.
         let (want, mut tallest) = (self.alb.ppl.same_h, 0.0_f32);
         let shown: Vec<&Question> = qs.iter().take(if all { qs.len() } else { cap }).collect();
         let mut seen = Vec::new();
+        let dt = self.alb.ppl.cards_drawn(ctx, shown.len());
+        let mut wakes = false;
         let cards = starbase_design::ui::question_cards(ui, &look, shown.len(), SAME_CARD_MIN, |ui, k| {
             let q = shown[k];
             ui.set_min_height(want);
             let inner = ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 // Up to three faces of the group (most first), a gap, then the person's face (card 224).
-                let n = 1 + q.more.len();
+                let behind = q.faces.saturating_sub(1 + q.more.len());
+                let n = 1 + q.more.len() + usize::from(behind > 0);
                 let row_w = n as f32 * SAME_FACE + (n - 1) as f32 * house::XS + house::M + SAME_FACE;
-                let (r, _) = ui.allocate_exact_size(vec2(row_w, SAME_FACE), Sense::hover());
+                let sense = if q.shows_all() { Sense::hover() } else { Sense::click() };
+                let (r, faces) = ui.allocate_exact_size(vec2(row_w, SAME_FACE), sense);
+                if faces.clicked() {
+                    look_at = Some(q.clone());
+                }
                 house::target(ctx, &format!("people:same-faces:{k}"), r);
                 let p = ui.painter_at(r);
                 let rad = SAME_FACE / 2.0;
@@ -1112,17 +1183,37 @@ impl PhotoMode {
                         p.circle_filled(at(i + 1), rad, theme::hover());
                     }
                 }
+                if behind > 0 {
+                    // The faces the card has no room for: "+29".
+                    let c = at(n - 1);
+                    p.circle_filled(c, rad, theme::hover());
+                    let font = egui::FontId::proportional(house::NOTE);
+                    p.text(c, egui::Align2::CENTER_CENTER, format!("+{behind}"), font, theme::text());
+                }
+                // Each with its own picture, not the blurred cut-out from the photo.
+                let own = |f: &FaceCard| self.tex.has(&(same::own_picture(f), SMALL));
+                let all_drawn = q.was[0].is_none() && own(&q.a) && q.more.iter().all(own);
+                let (yes, no, soon) = self.alb.ppl.card_awake(k, q, all_drawn, dt);
+                wakes |= soon;
                 let lb = self.same_face(ctx, store, &p, q, 1, r.right_center() - vec2(rad, 0.0), rad);
                 seen.push(json!({"face": q.face, "a": q.a.face, "b": q.b.face, "more": q.more.iter().map(|m| m.face).collect::<Vec<_>>(),
-                    "held": q.was.iter().map(|w| w.as_ref().map(|f| f.face)).collect::<Vec<_>>(), "drawn": [la, lb]}));
+                    "held": q.was.iter().map(|w| w.as_ref().map(|f| f.face)).collect::<Vec<_>>(), "drawn": [la, lb], "awake": [yes, no]}));
                 ui.add_space(house::XS);
                 starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
                 ui.add_space(house::XS);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = house::XS;
-                    for label in ["Yes", "No", "Skip"] {
-                        let b = if label == "Yes" { ui.add(house::primary(label)) } else { ui.add(house::secondary(label)) };
-                        let name = format!("people:same-{}", label.to_lowercase());
+                    let look_all = format!("Look at all {}", q.faces);
+                    for label in [if q.shows_all() { "Yes" } else { look_all.as_str() }, "No", "Skip"] {
+                        let b = match label {
+                            "No" => ui.add_enabled(no, house::secondary(label)),
+                            "Skip" => ui.add(house::secondary(label)),
+                            // No Yes to a face whose picture isn't on the card yet.
+                            "Yes" => ui.add_enabled(yes, house::primary(label)),
+                            _ => ui.add(house::primary(label)),
+                        };
+                        let word = if label == look_all { "look".to_string() } else { label.to_lowercase() };
+                        let name = format!("people:same-{word}");
                         house::target(ctx, &format!("{name}:{k}"), b.rect);
                         if k == 0 {
                             house::target(ctx, &name, b.rect);
@@ -1130,6 +1221,7 @@ impl PhotoMode {
                         if b.clicked() {
                             match label {
                                 "Skip" => skip = Some(q.card()),
+                                l if l == look_all => look_at = Some(q.clone()),
                                 _ => answer = Some((q.clone(), label == "Yes")),
                             }
                         }
@@ -1142,12 +1234,18 @@ impl PhotoMode {
             house::target(ctx, &format!("people:same-card:{k}"), card.rect);
         }
         self.alb.ppl.same_seen = seen;
+        if wakes {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(same::FRAME));
+        }
         if (tallest - want).abs() > 0.5 {
             self.alb.ppl.same_h = tallest;
             ctx.request_repaint();
         }
         if let Some(card) = skip {
             self.alb.ppl.skipped.insert(card);
+        }
+        if let Some(q) = look_at {
+            self.sheet_open(ctx, store, &q);
         }
         if let Some((q, yes)) = answer {
             self.alb.ppl.answer_sent(&q);
@@ -1177,12 +1275,14 @@ impl PhotoMode {
         drawn
     }
 
-    /// Sends a "Same person?" answer. Yes joins (with the Undo bar), No is remembered; a 404
-    /// ("already answered") counts as done, quietly; any other refusal brings the question back.
+    /// Sends a "Same person?" answer. Yes joins, No is remembered, both with the Undo bar; a 404
+    /// ("already answered") counts as done, quietly; any other refusal brings the question back
+    /// (a 409: the group has more faces by now, so the list is read again too).
     fn same_send(&mut self, ctx: &egui::Context, store: &Backend, q: &Question, yes: bool) {
         let (inbox, ctx2, face) = (self.library_inbox.clone(), ctx.clone(), q.face);
         let (words, name) = (format!("Merged {} into {}", pictures(q.count), who_label(&q.name)), q.name.clone());
-        let body = json!({"face": q.face, "yes": yes});
+        // Yes names the faces the card showed: the server adds those and no other.
+        let body = if yes { json!({"shown": q.on_card(), "yes": q.on_card()}) } else { json!({"face": q.face, "yes": false}) };
         store.call(
             ctx,
             Method::Post,
@@ -1193,12 +1293,18 @@ impl PhotoMode {
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         match same_reply(s) {
-                            SameReply::Done if yes => Got::Merged(v, words, name),
+                            SameReply::Done if yes && v["left"].as_u64().unwrap_or(0) == 0 => Got::Merged(v, words, name),
+                            SameReply::Done if !v["merge"].is_null() => {
+                                let words = same::saved_words(&v, &name);
+                                Got::Merged(v, words, name)
+                            }
                             SameReply::Done | SameReply::AlreadyDone => Got::PersonIs(None),
-                            SameReply::Refused => Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string)),
+                            SameReply::Refused => {
+                                Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string), s == 409)
+                            }
                         }
                     }
-                    Err(e) => Got::SameRefused(face, e),
+                    Err(e) => Got::SameRefused(face, e, false),
                 };
                 PhotoMode::push(&inbox, &ctx2, g);
             }),
@@ -1708,7 +1814,7 @@ mod tests {
 
     fn question(face: i64) -> Question {
         let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None, sure: None };
-        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100), was: [None, None], more: vec![] }
+        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, faces: 1, a: fc(face), b: fc(100), was: [None, None], more: vec![] }
     }
 
     fn listed(faces: &[i64]) -> Json {
