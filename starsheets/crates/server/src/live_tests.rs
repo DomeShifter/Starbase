@@ -1340,7 +1340,7 @@ fn a_save_of_a_file_in_the_bin_says_so() {
     }
     let r = save_file(&app, &id, (&Workbook::default(), 0), &Default::default(), None, None, None);
     let Err(SaveError::Failed(why)) = r else { panic!("saved a file that is in the Bin") };
-    assert_eq!(why.to_string(), "the file was moved to the bin");
+    assert_eq!(why.said, "the file was moved to the bin");
     assert!(!dir.join("t.csv").exists(), "nothing is written at its old place");
     let _ = std::fs::remove_dir_all(dir);
 }
