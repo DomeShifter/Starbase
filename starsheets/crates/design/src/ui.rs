@@ -19,11 +19,13 @@ pub use side_panel::*;
 mod access;
 pub use access::*;
 mod big_dialog;
+mod in_order;
 mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
 #[cfg(feature = "settings")]
 mod custom_colour;
+mod details_window;
 mod dialog_scroll;
 mod page_dark;
 mod setting_rows;
@@ -34,6 +36,7 @@ mod spelling_section;
 mod units;
 #[cfg(feature = "settings")]
 pub use custom_colour::*;
+pub use details_window::*;
 pub use dialog_scroll::*;
 pub use page_dark::*;
 pub use setting_rows::*;
