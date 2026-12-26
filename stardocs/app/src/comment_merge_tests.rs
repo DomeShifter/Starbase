@@ -283,7 +283,11 @@ fn comment_merge_edited_text_is_not_deleted() {
         pick(s, line);
         run(s, "edit.paste", json!({"text": "Everybody met. A few of those participating in this group were asleep, some had a book."}));
     };
-    for (what, mine, now) in [("Replace All", all, "two people in the group"), ("Change Case", case, "PARTICIPANTS IN THE GROUP"), ("pasted over", pasted, "in this group")] {
+    for (what, mine, now) in [
+        ("Replace All", all, "two people in the group"),
+        ("Change Case", case, "PARTICIPANTS IN THE GROUP"),
+        ("pasted over", pasted, "in this group"),
+    ] {
         let (mut s, t) = both(&file(PLAN), mine, |s| _ = comment_on(s, "participants in the group", "New"));
         assert!(seen(&s.doc).0.contains(now), "{what}: {}", seen(&s.doc).0);
         assert_eq!(s.undo_depth(), 1, "{what}: one step");
