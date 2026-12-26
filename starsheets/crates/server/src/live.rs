@@ -963,6 +963,10 @@ impl Room {
             let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
             (crate::store::base_of(&path), bytes, written)
         };
+        // Not "now": a file nobody has changed since last week was saved last week (card 640). Whoever
+        // changed it here before that is named only if the file is still as they left it.
+        self.saved_at = written.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(|| now() as i64, |d| d.as_secs() as i64);
+        self.last_edit = None;
         self.read_sha = points::hash(&bytes);
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&bytes);
@@ -1002,9 +1006,12 @@ impl Room {
     }
 
     /// Who changed the file last and when: this room's own last change, else the one noted at
-    /// the last save. Shown as the person's display name.
-    fn last_edit_now(&self) -> Option<sync::LastEdit> {
-        let (username, at) = self.last_edit.clone().or_else(|| crate::spaces::last_change(&self.app.store, &self.file))?;
+    /// the last save. Shown as the person's display name, or "you" to that person (`user`).
+    fn last_edit_now(&self, user: Option<&crate::auth::User>) -> Option<sync::LastEdit> {
+        let (username, at) = self.last_edit.clone().or_else(|| crate::lastsave::made_by(&self.app.store, &self.file, self.saved_at))?;
+        if user.is_some_and(|u| u.username == username) {
+            return Some(sync::LastEdit { by: "you".into(), at });
+        }
         let by = crate::auth::users(&self.app.store).into_iter().find(|u| u.username == username).map(|u| u.name).unwrap_or(username);
         Some(sync::LastEdit { by, at })
     }
@@ -1033,7 +1040,7 @@ impl Room {
     /// and nothing has changed here since (it checks the fingerprint, and asks again if it differs).
     fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str, mark: Option<&str>, user: Option<&crate::auth::User>) -> ToClient {
         let you = you.to_string();
-        let last_edit = self.last_edit_now();
+        let last_edit = self.last_edit_now(user);
         let done = self.marks.done(mark.unwrap_or_default());
         let same = have.is_some() && have == self.disk && self.pristine_seq == Some(self.seq) && self.dirty_since.is_none();
         if same {
@@ -1052,13 +1059,28 @@ impl Room {
                 done,
                 dirty: false,
                 save_problem: None,
+                saved_at: Some(self.saved_at),
+                binned: self.path.is_none(),
             };
         }
         let (workbook, spills) = self.snapshot();
         let dirty = self.dirty_since.is_some();
         let problem = self.told.as_deref().or(self.copy_told.as_deref()).filter(|_| dirty);
         let save_problem = problem.map(|why| self.not_saved_for(user, why));
-        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done, dirty, save_problem }
+        ToClient::Welcome {
+            seq: self.seq,
+            workbook: Some(workbook),
+            spills,
+            hash: None,
+            can_edit,
+            last_edit,
+            you,
+            done,
+            dirty,
+            save_problem,
+            saved_at: Some(self.saved_at),
+            binned: self.path.is_none(),
+        }
     }
 
     fn handle(&mut self, msg: RoomMsg) {

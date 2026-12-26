@@ -5,6 +5,7 @@
 
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
+use starbase_design::saved::{Facts, Info, Kind};
 use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
 use crate::{icons, theme::palette as chrome_palette};
@@ -656,7 +657,7 @@ pub struct Shell {
     /// The top bar's save state and its word, for the test hook (card #51).
     bar: Option<(&'static str, &'static str)>,
     /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
-    header: Option<(String, usize, usize, f32)>,
+    header: Option<(String, Vec<String>, usize, usize, f32)>,
     share: crate::share::Share,
     /// File › New document (card 293 S8): the shared New popup, while it is open.
     new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
@@ -1514,6 +1515,39 @@ pub fn say_copy_failed(ctx: &egui::Context, why: &str) {
     starbase_design::ui::message_bar::say(ctx, "copy-failed", &text, None);
 }
 
+/// What the page is, for [`save_kind`].
+#[derive(Clone, Copy, Default)]
+struct PageIs {
+    view_only: bool,
+    comment_only: bool,
+    /// Changed since the last save was made from it.
+    dirty: bool,
+    /// Never saved.
+    new: bool,
+    opening: bool,
+}
+
+/// Where saving stands, and the server's own words when it couldn't save.
+fn save_kind(saved: &Saved, facts: &Facts, page: PageIs) -> (Kind, String) {
+    let kind = match saved {
+        _ if facts.gone => Kind::Gone,
+        _ if page.view_only => Kind::ViewOnly,
+        Saved::Failed(why) => return facts.failed(why),
+        Saved::Saving => Kind::Saving,
+        Saved::Offline => Kind::Offline,
+        _ if page.dirty => Kind::Unsaved,
+        Saved::Done | Saved::Nothing if page.comment_only => Kind::CommentOnly,
+        Saved::Nothing if page.new => Kind::New,
+        Saved::Nothing if page.opening => Kind::Opening,
+        Saved::Done | Saved::Nothing => Kind::Saved,
+    };
+    (kind, String::new())
+}
+
+#[cfg(test)]
+#[path = "saved_message_tests.rs"]
+mod saved_message_tests;
+
 impl Shell {
     /// Forget the details bar count, so the next frame recounts at once (tests skip the debounce).
     #[cfg(test)]
@@ -1544,28 +1578,29 @@ impl Shell {
         Ok(json!(true))
     }
 
-    /// What the save-state icon shows for this document.
-    fn save_info(&self, app: &WordApp, link: &Link) -> starbase_savestate::SaveInfo {
-        use starbase_savestate::{SaveInfo, SaveKind};
+    /// The facts for the text beside the name.
+    fn save_info(app: &WordApp, link: &Link) -> Info {
         let local = link.saved_text().contains("this computer");
-        let (kind, detail) = match link.saved() {
-            _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
-            Saved::Failed(why) => (SaveKind::Problem, why),
-            Saved::Saving => (SaveKind::Saving, String::new()),
-            Saved::Offline => (
-                SaveKind::Offline,
-                link.offline_words(app.session.dirty).map(|w| starbase_design::save::offline_detail(&w).to_string()).unwrap_or_default(),
-            ),
-            _ if app.session.dirty => (SaveKind::Unsaved, String::new()),
-            Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
+        let facts = link.facts();
+        let page = PageIs {
+            view_only: link.view_only(),
+            comment_only: link.comment_only(),
+            dirty: app.session.dirty,
+            new: !local && link.id().is_none(),
+            opening: !local && link.name().is_empty(),
         };
-        // The latest version from the history list, once it has been loaded.
-        let version = self.history.list.as_ref().and_then(|list| {
-            let last = list.iter().max_by_key(|v| v.saved)?;
-            let by = if last.author.is_empty() { String::new() } else { last.author.clone() };
-            Some((u32::try_from(list.len()).unwrap_or(u32::MAX), by))
-        });
-        SaveInfo { kind, when: None, version, detail, local, history: !local }
+        let (kind, said) = save_kind(&link.saved(), &facts, page);
+        let why = facts.back().map(str::to_string).or_else(|| link.view_reason()).filter(|_| kind == Kind::ViewOnly).unwrap_or_default();
+        Info {
+            kind,
+            said,
+            why,
+            keeping: (kind == Kind::Offline).then(|| link.keeping(app.session.dirty)).flatten(),
+            retry: link.can_retry(),
+            local,
+            history: !local && kind != Kind::New,
+            last: facts.last,
+        }
     }
 
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]
@@ -1598,9 +1633,9 @@ impl Shell {
             // Card 174: the offline bar and the unsent-changes question (targets save:unsent-*).
             "offlineBar": link.and_then(|l| l.offline_words(app.session.dirty)),
             "unsent": link.and_then(Link::unsent_words),
-            "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
+            "saveIcon": link.map(|l| Self::save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
-            "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
+            "header": self.header.as_ref().map(|(chip, more, shown, all, gap)| json!({"chip": chip, "more": more, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
             // The line the save icon's hover card gives for a read-only file in a shared drive.
             "viewReason": link.and_then(Link::view_reason),
@@ -2839,9 +2874,7 @@ impl Shell {
     /// menus, comments, Share, account, always visible.
     fn title_and_menus(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-        let info = link
-            .map(|l| self.save_info(app, l))
-            .unwrap_or_else(|| starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() });
+        let info = link.map_or_else(|| Info::new(Kind::Offline), |l| Self::save_info(app, l));
         let share = match link {
             // Opening failed (or hasn't finished), or a share is being saved: greyed.
             Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
@@ -2936,13 +2969,18 @@ impl Shell {
         let tint = |n: &str, c: egui::Color32| icons::icon(n).map(|i| i.tint(c));
         // Before a `.doc`/`.rtf`'s first save there is nothing to leave behind: a folder can be picked
         // with edits waiting, and again after the server refused the last pick (card 340 S2d).
-        let may_move = info.kind == starbase_savestate::SaveKind::Saved || link.is_some_and(Link::first_pick_open);
+        let may_move = matches!(info.kind, Kind::Saved | Kind::New | Kind::CommentOnly) || link.is_some_and(Link::first_pick_open);
         starbase_design::ui::place_move::ui_with_bar(ui.ctx(), may_move, look, &tint, &target);
         if let Some(l) = link {
             l.take_first_pick();
         }
         self.bar = Some((info.kind.word(), ""));
-        self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        self.header = Some((out.chip.clone(), out.more.clone(), out.menus_shown, MENUS.len(), out.gap));
+        if out.retry
+            && let Some(l) = link
+        {
+            l.retry_save();
+        }
         if out.comments && self.spelling.is_open() {
             // Comments may be on already, behind the spelling panel: the button shows them.
             self.spelling.close(app);

@@ -769,6 +769,8 @@ mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
 mod origin;
+#[cfg(test)]
+mod path_of_tests;
 pub(crate) mod purge;
 #[cfg(test)]
 pub(crate) mod purge_lock_tests;
@@ -3489,6 +3491,8 @@ impl Store {
     /// gives, which costs one file check; only when it isn't (moved or binned outside
     /// StarSheets) is the whole folder tree listed again ([`Self::synced_index`]). Listing a big
     /// tree over a network share every few seconds for each open file held up everyone else.
+    /// Card 640: only for a caller that holds the store lock, as listing may save the index. Without
+    /// it the index is read once more (the file may just have moved in Starbase), and that is all.
     pub fn path_of(&self, id: &str) -> io::Result<Option<String>> {
         // A held id never resolves, and costs no walk (card 177 r3).
         if self.held('f', id) {
@@ -3499,7 +3503,8 @@ impl Store {
         {
             return Ok(Some(path.clone()));
         }
-        let found = self.synced_index()?.get(id).filter(|p| self.safe_file(p).is_some()).cloned();
+        let index = if !failed_reads::lock_held() { self.load_index() } else { self.synced_index()? };
+        let found = index.get(id).filter(|p| self.safe_file(p).is_some()).cloned();
         Ok(found.filter(|_| !self.held('f', id)))
     }
 

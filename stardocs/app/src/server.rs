@@ -61,8 +61,9 @@ use starbase_design::browser_file::{
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
+use starbase_design::saved::{Facts, LastSave};
 use starbase_design::ui::version_client as vc;
-use starbase_design::unsent::{Browser, GONE, Kept, Whose, person};
+use starbase_design::unsent::{Browser, GONE, Keeping, Kept, Whose, person};
 
 /// How long after a failed read of the file it is read again (milliseconds).
 const REREAD_MS: f64 = 5_000.0;
@@ -137,7 +138,7 @@ struct Arrived {
 
 enum What {
     /// The file as it is now.
-    File { version: String, folder: String },
+    File { version: String, folder: String, last: Option<LastSave> },
     /// An earlier version, from version history.
     Version,
     /// This person's own unsaved content, back on its own version.
@@ -175,6 +176,8 @@ struct State {
     /// Send was pressed: they go once nothing else is unsaved ([`send_step`]).
     unsent_send: bool,
     saved: Saved,
+    /// When the file was last saved and by whom, and why a save was not taken.
+    facts: Facts,
     /// Messages for the status line.
     news: Vec<String>,
     /// The newest message, shown in the title row for a while (StarDocs has no status bar).
@@ -328,6 +331,12 @@ impl Link {
             let got =
                 got.and_then(|r| if starbase_design::page_person::answered_other(&r.1) { Err("answered to somebody else".into()) } else { Ok(r) });
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
+            if ok {
+                let mut s = link.state.borrow_mut();
+                let there = matches!(got, Ok((200, ..))) || s.page == Page::NotOpened;
+                let could_change = !s.view_only;
+                s.facts.asked(there, could_change);
+            }
             let first = link.state.borrow_mut().watch.answered(now(), ok);
             // Card 303: taken away from this document while it is open: read-only, and said so.
             if let Ok((code @ (403 | 404), _, body)) = &got
@@ -588,7 +597,8 @@ impl Link {
                         .unwrap_or_else(|| "Document.docx".into());
                     let folder = header(&headers, "X-Folder").map(|n| serde_json::from_str::<String>(&n).unwrap_or(n)).unwrap_or_default();
                     let version = header(&headers, "ETag").unwrap_or_default();
-                    link.state.borrow_mut().arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder } });
+                    let last = LastSave::from_header(header(&headers, starbase_design::saved::HEADER).as_deref());
+                    link.state.borrow_mut().arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder, last } });
                 }
                 Ok((401, ..)) => link.signed_out(cycle),
                 // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
@@ -683,11 +693,16 @@ impl Link {
             self.owns(app.session.document_id());
         }
         match (a.what, failed) {
-            (What::File { version, folder }, failed) => {
+            (What::File { version, folder, last }, failed) => {
                 {
                     let mut s = self.state.borrow_mut();
                     s.version = version;
                     s.folder = folder;
+                    if s.saves.unsaved() {
+                        s.facts.last = last;
+                    } else {
+                        s.facts.opened(last);
+                    }
                     s.first_folder = None;
                     // A `.doc`/`.rtf` is read, never written back: its Save makes a .docx. One that
                     // did not open gets no such save: the page is about the file itself.
@@ -1056,6 +1071,35 @@ impl Link {
         self.state.borrow().saved.clone()
     }
 
+    /// When the file was last saved and by whom, and what stands in the way of saving.
+    pub fn facts(&self) -> Facts {
+        self.state.borrow().facts.clone()
+    }
+
+    /// Offline: what this browser keeps of what is not saved.
+    pub fn keeping(&self, typing: bool) -> Option<Keeping> {
+        let s = self.state.borrow();
+        Some(s.kept.keeping(typing, s.saves.aside_made().is_some()))
+    }
+
+    /// A failed save is kept and can be sent now ([`Self::retry_save`]).
+    pub fn can_retry(&self) -> bool {
+        let s = self.state.borrow();
+        s.saves.kept().is_some() && !s.saves.refused() && !s.view_only && !matches!(s.page, Page::Returning { .. })
+    }
+
+    /// Retry beside "Can't save": the kept save is sent now.
+    pub fn retry_save(&self) {
+        let save = {
+            let mut s = self.state.borrow_mut();
+            let blocked = s.view_only || matches!(s.page, Page::Returning { .. });
+            s.saves.due(f64::INFINITY, blocked)
+        };
+        if let Some(save) = save {
+            self.run(save);
+        }
+    }
+
     /// File › Download › Word: save, and download what was saved.
     pub fn download_next(&self) {
         self.state.borrow_mut().download_next = true;
@@ -1087,7 +1131,10 @@ impl Link {
             let mut s = self.state.borrow_mut();
             // A kept save waits for the way back to the file.
             let blocked = s.view_only || matches!(s.page, Page::Returning { .. });
-            let again = s.saves.due(t / 1000.0, blocked);
+            // The network is back: a kept save doesn't wait out its pause.
+            let woken = ctx.clone();
+            let back = s.facts.back_online(starbase_design::saved::times_back_online(move || woken.request_repaint()));
+            let again = s.saves.due(if back { f64::INFINITY } else { t / 1000.0 }, blocked);
             let aside = s.saves.take_aside(t / 1000.0);
             if s.saves.retrying() {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -1759,7 +1806,8 @@ impl Link {
         let step = {
             let mut s = self.state.borrow_mut();
             let who = Who { first_save: importing.is_some(), commenter: mode == Mode::Comment, restoring: restoring(s.restoring, s.restored) };
-            let step = next(answer, &said, who);
+            let step = next(answer.clone(), &said, who);
+            s.facts.answered(&answer, &step, &said, who.first_save);
             s.kept.answered(matches!(step, Next::Offline(_)));
             if step.says_place() {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -1935,6 +1983,7 @@ impl Link {
         if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
             s.version = ver.to_string();
         }
+        s.facts.last = LastSave::from_answer(&v);
         if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
             s.name = name.to_string();
         }

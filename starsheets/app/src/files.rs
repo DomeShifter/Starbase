@@ -10,11 +10,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::filename::{copy_name, display_name, rename_to, stem};
+use crate::shell::{SaveState, SaveStatus};
 use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starbase_design::saved::{By, LastSave};
 use starbase_design::ui::version_client::{self as vc, Listing};
 use wasm_bindgen::JsCast as _;
 
@@ -23,9 +25,7 @@ pub(crate) use crate::store::{has_data, xlsx};
 /// Asks for the Open dialog, the version list, or another file action (menus set it in egui memory).
 pub const REQUEST: &str = "starsheets_files_request";
 /// The hover text for the status line: where and when the file was saved.
-pub const STATUS_TIP: &str = "starsheets_save_status_tip";
 /// "Last edit was 5 minutes ago (14:05) by Ada", for the save symbol's hover text (to-do 3 row 8).
-pub const LAST_EDIT: &str = "starsheets_last_edit";
 const API: &str = "api/files";
 /// Quiet time after the last change before saving (ms).
 const SAVE_AFTER: f64 = starbase_savestate::SAVE_QUIET_MS;
@@ -39,6 +39,8 @@ struct Link {
     /// Its folder on the server ("" = the top) and when it was last saved (Unix seconds).
     folder: String,
     saved: i64,
+    /// Who made that change.
+    by: By,
 }
 
 enum Reply {
@@ -81,7 +83,7 @@ enum Reply {
         version: String,
         bytes: Vec<u8>,
         folder: String,
-        modified: i64,
+        last: Option<LastSave>,
     },
     /// How the server describes where files are kept, whether sign-in is needed, and who is
     /// signed in ("" with sign-in off).
@@ -251,16 +253,20 @@ impl Files {
             && let Some(at) = l.saved_at
         {
             link.saved = at;
+            link.by = match l.saved_by.as_ref().map(|e| e.by.as_str()) {
+                Some("you") => By::You,
+                None | Some("" | "someone") => By::Unknown,
+                Some(name) => By::Name(name.into()),
+            };
         }
-        let last_edit = live.as_ref().and_then(|l| l.last_edit.clone()).map(|e| format!("Last edit by {}", e.by)).unwrap_or_default();
-        let when = self
-            .link
-            .as_ref()
-            .filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc) && l.saved > 0)
-            .map(|l| ago(l.saved))
-            .unwrap_or_default();
+        let last =
+            self.link.as_ref().filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc)).and_then(|l| LastSave::new(l.saved, l.by.clone()));
         let status = match live {
             Some(l) => Some(l.status),
+            None if unsaved && crate::account::signed_out() => Some(SaveStatus::new(SaveState::SignedOut, "Not saved: signed out")),
+            None if unsaved && self.error.as_deref().is_some_and(|e| e == NO_SERVER || e == TIMED_OUT) => {
+                Some(SaveStatus::new(SaveState::Offline, "Not saved: offline"))
+            }
             None => crate::shell::file_status(
                 !self.status.is_empty(),
                 self.error.as_deref(),
@@ -268,12 +274,9 @@ impl Files {
                 self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)),
             ),
         };
-        let tip = self.status_tip(app, unsaved);
         crate::shell::set_save_status(ctx, status);
         ctx.data_mut(|m| {
-            m.insert_temp(egui::Id::unique(STATUS_TIP), tip);
-            m.insert_temp(egui::Id::unique(LAST_EDIT), last_edit);
-            m.insert_temp(egui::Id::unique(crate::shell::SAVE_WHEN), when);
+            m.insert_temp(egui::Id::unique(crate::shell::LAST_SAVE), last);
         });
     }
 
@@ -497,7 +500,7 @@ impl Files {
                     }
                 }
             }
-            Reply::Opened { id, name, version, bytes, folder, modified } => {
+            Reply::Opened { id, name, version, bytes, folder, last } => {
                 self.busy = false;
                 self.status.clear();
                 let old = app.session.active().filter(|d| !d.is_dirty()).map(|d| d.uid);
@@ -517,7 +520,8 @@ impl Files {
                             d.path = None;
                             d.saved = d.wb.clone();
                         }
-                        self.link = Some(Link { doc, id, name, version, folder, saved: modified });
+                        let (saved, by) = last_save(last);
+                        self.link = Some(Link { doc, id, name, version, folder, saved, by });
                         self.restore = Some(doc);
                         app.after_engine();
                     }
@@ -642,10 +646,11 @@ impl Files {
                     let v: Json = serde_json::from_slice(&body).unwrap_or_default();
                     let name = v["name"].as_str().map_or(l.name.clone(), str::to_string);
                     let folder = v["folder"].as_str().map_or(l.folder.clone(), str::to_string);
+                    let (saved, by) = last_save(LastSave::from_answer(&v));
                     Reply::Saved {
                         doc,
                         sent: sent2,
-                        link: Link { version: v["version"].as_str().unwrap_or("").to_string(), name, folder, saved: now_unix(), ..l },
+                        link: Link { version: v["version"].as_str().unwrap_or("").to_string(), name, folder, saved, by, ..l },
                     }
                 });
             }
@@ -976,7 +981,7 @@ impl Files {
             Some(l) => {
                 let mut parts = vec![place];
                 parts.extend(l.folder.split('/').filter(|p| !p.is_empty()).map(str::to_string));
-                (parts.join(" › "), format!("{} ({})", date_text(l.saved), ago(l.saved)))
+                (parts.join(" › "), saved_text(l.saved))
             }
             None => ("Not saved yet".to_string(), "Not saved yet".to_string()),
         };
@@ -1020,27 +1025,6 @@ impl Files {
         });
         if close || done {
             self.details = false;
-        }
-    }
-
-    /// "Saved to the NAS › Work › Budget.xlsx · 2 minutes ago (14:05)".
-    fn status_tip(&self, app: &SheetApp, unsaved: bool) -> String {
-        let place = if self.location.is_empty() { "the server" } else { &self.location };
-        let linked = self.link.as_ref().filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc));
-        let path = |l: &Link| {
-            let mut parts = vec![place.to_string()];
-            parts.extend(l.folder.split('/').filter(|p| !p.is_empty()).map(str::to_string));
-            parts.push(l.name.clone());
-            parts.join(" › ")
-        };
-        if let Some(e) = &self.error {
-            return format!("Not saved: {e}\nIt will try again with your next change.");
-        }
-        match (linked, unsaved) {
-            (Some(l), true) => format!("Saving your latest changes to {}…\nLast saved {}.", path(l), ago(l.saved)),
-            (Some(l), false) => format!("All changes saved to {}\nLast saved {}.\nClick for version history.", path(l), ago(l.saved)),
-            (None, true) => format!("Saving to {place}…"),
-            (None, false) => "Not saved yet: a new spreadsheet saves itself as soon as you type in it.".to_string(),
         }
     }
 
@@ -1151,23 +1135,14 @@ fn now_unix() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
 }
 
-/// "just now", "5 minutes ago", "3 hours ago", then the date, with the time in brackets.
-fn ago(unix: i64) -> String {
+/// For File › Details: "12 Dec 2026, 14:05 (5 min ago)", without the brackets from a day on.
+fn saved_text(unix: i64) -> String {
     if unix <= 0 {
         return "at an unknown time".into();
     }
-    let s = (now_unix() - unix).max(0);
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(unix as f64 * 1000.0));
-    let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
-    let when = match s {
-        0..=44 => "just now".to_string(),
-        45..=89 => "a minute ago".to_string(),
-        90..=3599 => format!("{} minutes ago", (s + 30) / 60),
-        3600..=5399 => "an hour ago".to_string(),
-        5400..=86_399 => format!("{} hours ago", (s + 1800) / 3600),
-        _ => return format!("on {}", date_text(unix)),
-    };
-    format!("{when} ({time})")
+    let now = now_unix();
+    let text = date_text(unix);
+    if now - unix < 86_400 { format!("{text} ({})", starbase_design::saved::ago(unix, now, 0)) } else { text }
 }
 
 pub(crate) fn date_text(unix: i64) -> String {
@@ -1340,6 +1315,8 @@ pub(crate) async fn fetch(
 }
 
 /// What a request that ran out of time fails with (see [`fetch_with_timeout`]).
+/// What [`fetch`] says when nothing answers.
+const NO_SERVER: &str = "the file server can't be reached";
 pub(crate) const TIMED_OUT: &str = "the file server did not answer in time";
 
 /// [`fetch`] that gives up after `timeout_ms` (the request is aborted and fails with [`TIMED_OUT`]),
@@ -1445,11 +1422,8 @@ async fn fetch_send(
     }
     init.set_headers(&headers);
     let req = web_sys::Request::new_with_str_and_init(url, init).map_err(js)?;
-    let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
-        .await
-        .map_err(|_| "the file server can't be reached".to_string())?
-        .dyn_into()
-        .map_err(js)?;
+    let resp: web_sys::Response =
+        wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req)).await.map_err(|_| NO_SERVER.to_string())?.dyn_into().map_err(js)?;
     let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer().map_err(js)?).await.map_err(js)?;
     Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
 }
@@ -1458,8 +1432,14 @@ fn post_new(doc: u64, sent: Arc<Workbook>, bytes: Vec<u8>, name: String, folder:
     send(Method::Post, format!("{API}?name={}&folder={}", enc(&name), enc(folder)), Some(bytes), None, inbox, ctx, move |_, _, body| {
         let v: Json = serde_json::from_slice(&body).unwrap_or_default();
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        Reply::Saved { doc, sent, link: Link { doc, id: s("id"), name: s("name"), version: s("version"), folder: s("folder"), saved: now_unix() } }
+        let (saved, by) = last_save(LastSave::from_answer(&v));
+        Reply::Saved { doc, sent, link: Link { doc, id: s("id"), name: s("name"), version: s("version"), folder: s("folder"), saved, by } }
     });
+}
+
+/// A [`Link`]'s two fields (0: the server didn't say).
+fn last_save(last: Option<LastSave>) -> (i64, By) {
+    last.map_or((0, By::Unknown), |l| (l.at, l.by))
 }
 
 fn get_file(id: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
@@ -1471,8 +1451,8 @@ fn get_file(id: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
             headers.get("X-File-Name").ok().flatten().and_then(|n| serde_json::from_str::<String>(&n).ok()).unwrap_or_else(|| "file.xlsx".into());
         let version = headers.get("ETag").ok().flatten().unwrap_or_default();
         let folder = headers.get("X-Folder").ok().flatten().and_then(|n| serde_json::from_str::<String>(&n).ok()).unwrap_or_default();
-        let modified = headers.get("X-Modified").ok().flatten().and_then(|n| n.parse().ok()).unwrap_or(0);
-        Reply::Opened { id, name, version, bytes, folder, modified }
+        let last = LastSave::from_header(headers.get(starbase_design::saved::HEADER).ok().flatten().as_deref());
+        Reply::Opened { id, name, version, bytes, folder, last }
     });
 }
 

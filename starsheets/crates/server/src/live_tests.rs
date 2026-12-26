@@ -1332,6 +1332,20 @@ fn a_partial_walk_in_a_recheck_is_unreadable_and_drops_no_id() {
 }
 
 #[test]
+fn a_save_of_a_file_in_the_bin_says_so() {
+    let (app, id, dir) = app();
+    {
+        let _g = app.lock.lock().unwrap();
+        app.store.route_said("DELETE", &["files".to_string(), id.clone()], &HashMap::new(), None, b"").unwrap();
+    }
+    let r = save_file(&app, &id, (&Workbook::default(), 0), &Default::default(), None, None, None);
+    let Err(SaveError::Failed(why)) = r else { panic!("saved a file that is in the Bin") };
+    assert_eq!(why.said, "the file was moved to the bin");
+    assert!(!dir.join("t.csv").exists(), "nothing is written at its old place");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let (app, m, o, moved, dir) = hand_moved_with_a_partial_walk();
     let wb = Workbook::default();
@@ -1346,4 +1360,76 @@ fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let copies = ix.values().filter(|p| p.ends_with("m.csv") && **p != "Old/m.csv").count();
     assert!(copies <= 1, "at most the one new id for the moved file: {ix:?}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Card 640: a tab that was away while the file went to the Bin, or came back, hears on joining where it is.
+#[test]
+fn joining_says_whether_the_file_is_in_the_bin() {
+    let (app, file, dir) = app();
+    let mut a = join(&app, &file, "a");
+    let route = |method: &str, path: &[&str], q: &[(&str, String)]| {
+        let _g = app.lock.lock().unwrap();
+        crate::listcache::changed();
+        let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
+        let q: HashMap<String, String> = q.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        app.store.route_said(method, &path, &q, None, b"").unwrap()
+    };
+    let told = |a: &mut Tab, want: bool| while !matches!(next(a), ToClient::Moved { binned, .. } if binned == want) {};
+    let welcome = |name: &str| {
+        let (out, rx) = unbounded_channel();
+        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None });
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
+        match next(&mut t) {
+            ToClient::Welcome { binned, .. } => binned,
+            m => panic!("expected welcome, got {m:?}"),
+        }
+    };
+    assert!(!welcome("b"));
+    let crate::store::Reply::Json(gone, _) = route("DELETE", &["files", &file], &[]) else { panic!("binned") };
+    told(&mut a, true);
+    assert!(welcome("c"), "in the Bin");
+    route("POST", &["bin", "restore"], &[("name", gone["bin"].as_str().unwrap().to_string())]);
+    told(&mut a, false);
+    assert!(!welcome("d"), "restored");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Card 640: whoever opens a spreadsheet hears when the FILE was last saved, not when its room was
+/// opened, and nobody's name for a change made outside Starbase.
+#[test]
+fn joining_gives_the_files_own_time() {
+    let (app, file, dir) = app();
+    let old = std::time::SystemTime::now() - Duration::from_secs(9 * 86_400);
+    std::fs::File::options().write(true).open(dir.join("t.csv")).unwrap().set_modified(old).unwrap();
+    let day = 86_400;
+    crate::spaces::note_changed(&app.store, &file, "ada").unwrap();
+    let welcome = |name: &str| {
+        let (out, rx) = unbounded_channel();
+        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None });
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
+        match next(&mut t) {
+            ToClient::Welcome { saved_at, last_edit, .. } => (saved_at.unwrap(), last_edit.map(|e| e.by)),
+            m => panic!("expected welcome, got {m:?}"),
+        }
+    };
+    let at = old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    assert_eq!(welcome("a"), (at, Some("ada".to_string())), "noted since: that change is the newest known");
+    leave(&app, &file, "a");
+    // Written again later by something else: a day after the change that was noted.
+    let outside = std::time::SystemTime::now() + Duration::from_secs(day);
+    std::fs::File::options().write(true).open(dir.join("t.csv")).unwrap().set_modified(outside).unwrap();
+    let changed = crate::store::now() as i64 + 3600;
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (at, by) = welcome("b");
+        leave(&app, &file, "b");
+        if at > changed {
+            assert_eq!(by, None);
+            break;
+        }
+        assert!(Instant::now() < end, "the room never noticed the newer file");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

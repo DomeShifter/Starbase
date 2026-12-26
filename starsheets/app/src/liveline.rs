@@ -3,10 +3,12 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use starbase_design::saved::Facts;
+
 use crate::shell::SaveState;
 
 /// A viewer's tab says "View only" (inside a shared drive, with why); only a tab that has joined
-/// AND may edit says "Saving…" or "Saved". `dirty`: something is not on the server yet;
+/// AND may edit says "Saving…" or "Saved". `dirty`: something is not in the file on the server yet;
 /// `unsaved`: this tab holds changes the server has not confirmed. `problem`: why the server
 /// couldn't save the file (until it could): said also while the connection is gone.
 pub(crate) fn save_line(
@@ -22,12 +24,63 @@ pub(crate) fn save_line(
         (SaveState::ViewOnly, reason.unwrap_or_else(|| "View only".to_string()))
     } else if let Some(why) = problem.filter(|_| joined && dirty && (open || !unsaved)) {
         (SaveState::Problem, format!("Not saved: {why}"))
-    } else if !open || !joined {
-        if !unsaved { (SaveState::Connecting, "Connecting…".into()) } else { (SaveState::Offline, "Offline: changes will sync".into()) }
+    } else if unsaved && (!open || !joined) {
+        (SaveState::Offline, "Offline: changes will sync".into())
+    } else if (!open || !joined) && !dirty {
+        (SaveState::Connecting, "Connecting…".into())
     } else if dirty {
+        // Also without a connection: the server had not said that the change is in the file.
         (SaveState::Saving, "Saving…".into())
     } else {
         (SaveState::Saved, "Saved".into())
+    }
+}
+
+/// Where the server last said the file is: beside what is saved, it decides what the title row says.
+#[derive(Default)]
+pub(crate) struct Place {
+    facts: Facts,
+    /// The server said this person may not open the file (any more): the page stopped connecting.
+    refused: bool,
+}
+
+impl Place {
+    /// The server says whether the file is in the Bin (`Moved`). Whether it just came back.
+    pub fn told(&mut self, binned: bool) -> bool {
+        let was = self.facts.gone;
+        self.facts.asked(!binned, false);
+        was && !binned
+    }
+
+    /// The server let the page in again (`Welcome`).
+    pub fn joined(&mut self, binned: bool) {
+        self.told(binned);
+    }
+
+    /// No access (any more); `could_change`: this page could change the file until now.
+    pub fn refuse(&mut self, could_change: bool) {
+        self.refused = true;
+        self.facts.asked(false, could_change);
+    }
+
+    pub fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// A refused page asked after its file.
+    pub fn asked(&mut self, there: bool) {
+        self.facts.asked(there, false);
+    }
+
+    /// The state and words for the title row; `line`: what [`save_line`] says of the saving.
+    pub fn line(&self, line: (SaveState, String)) -> (SaveState, String) {
+        match line.0 {
+            _ if self.refused && self.facts.gone => (SaveState::Gone, "No access".into()),
+            // Back, or shared again: this page stays closed until it is loaded again.
+            _ if self.refused => (SaveState::ViewOnly, self.facts.back().map_or("View only".into(), |why| format!("View only: {why}"))),
+            SaveState::Saving | SaveState::Saved | SaveState::Problem if self.facts.gone => (SaveState::Gone, line.1),
+            _ => line,
+        }
     }
 }
 
@@ -100,13 +153,70 @@ mod tests {
         assert_eq!(save_line(false, true, false, false, true, None, None).0, SaveState::Offline);
     }
 
+    /// Card 640: the server has the change but has not written the file yet, and the network goes.
+    /// It said "Saved" with the time of the save before it.
+    #[test]
+    fn a_change_not_yet_in_the_file_is_not_called_saved_when_the_network_goes() {
+        assert_eq!(save_line(true, true, true, true, false, None, None).0, SaveState::Saving, "online");
+        assert_eq!(save_line(true, true, false, true, false, None, None).0, SaveState::Saving, "offline");
+        assert_eq!(save_line(true, true, false, true, true, None, None).0, SaveState::Offline, "not sent either");
+        assert_eq!(save_line(true, true, false, false, false, None, None).0, SaveState::Connecting, "all in the file");
+    }
+
+    fn saved() -> (SaveState, String) {
+        save_line(true, true, true, false, false, None, None)
+    }
+
+    /// Card 640: the line dropped while the file was in the Bin, and it was restored meanwhile: no `Moved`
+    /// comes, only the next Welcome. The page went on saying "Can't save".
+    #[test]
+    fn joining_again_settles_whether_the_file_is_in_the_bin() {
+        let mut p = Place::default();
+        assert_eq!(p.line(saved()).0, SaveState::Saved);
+        assert!(!p.told(true));
+        assert_eq!(p.line(saved()).0, SaveState::Gone);
+        p.joined(false);
+        assert_eq!(p.line(saved()), saved(), "restored while the line was down");
+        p.joined(true);
+        assert_eq!(p.line(saved()).0, SaveState::Gone, "binned while the line was down");
+        assert!(p.told(false), "back, and said once");
+        assert!(!p.told(false));
+        assert_eq!(p.line(saved()).0, SaveState::Saved);
+    }
+
+    /// Card 640: a page whose access went (its file was binned) still said "Restore it from the Bin" after that.
+    #[test]
+    fn a_refused_page_says_when_its_file_is_back() {
+        let hover = |p: &Place| {
+            let ctx = egui::Context::default();
+            let (state, text) = p.line(saved());
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::shell::SAVE_STATUS), crate::shell::SaveStatus::new(state, text)));
+            starbase_design::saved::hover(&crate::shell::save_info(&ctx, false), 0, 0).join(" ")
+        };
+        let mut p = Place::default();
+        p.told(true);
+        p.refuse(true);
+        assert!(p.refused() && hover(&p).contains("Restore it from the Bin"), "{}", hover(&p));
+        p.asked(false);
+        assert_eq!(p.line(saved()).0, SaveState::Gone, "still gone");
+        p.asked(true);
+        assert_eq!(p.line(saved()).0, SaveState::ViewOnly);
+        assert!(hover(&p).starts_with("This file is back. Load this page again"), "{}", hover(&p));
+        assert!(p.refused(), "it still sends nothing");
+        // Somebody who could only read it is not told to load it to change it.
+        let mut p = Place::default();
+        p.refuse(false);
+        p.asked(true);
+        assert!(hover(&p).starts_with("You can read this file but not change it"), "{}", hover(&p));
+    }
+
     #[test]
     fn the_hover_second_line_gives_the_reason() {
         let ctx = egui::Context::default();
         let (state, text) = line(VIEWER, false);
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::shell::SAVE_STATUS), crate::shell::SaveStatus::new(state, text)));
         let info = crate::shell::save_info(&ctx, false);
-        assert_eq!((info.kind, info.detail.as_str()), (starbase_savestate::SaveKind::ViewOnly, "You are a Viewer in Team b303s8c"));
+        assert_eq!((info.kind, info.why.as_str()), (starbase_design::saved::Kind::ViewOnly, "You are a Viewer in Team b303s8c"));
     }
 
     /// Board card: after "Couldn't save", opening or reloading the sheet said "Saved".

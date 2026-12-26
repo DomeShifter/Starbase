@@ -26,8 +26,8 @@ pub struct LiveStatus {
     pub status: SaveStatus,
     pub unsaved: bool,
     pub saved_at: Option<i64>,
-    /// Who changed the file last and when (to-do 3 row 8: the save symbol's hover text).
-    pub last_edit: Option<sync::LastEdit>,
+    /// Who made the change that was saved then (the save symbol's hover text).
+    pub saved_by: Option<sync::LastEdit>,
 }
 
 thread_local! {
@@ -89,8 +89,9 @@ pub struct Live {
     new_file: bool,
     /// Too much was done to a spreadsheet that isn't on the server yet to keep it as steps.
     new_file_full: bool,
-    /// The file is in the bin (saving waits until it is restored).
-    binned: bool,
+    /// Whether the file is there, in the Bin (saving waits until it is restored) or taken away from this
+    /// person: then the page stops connecting, keeps showing what's here and changes nothing.
+    place: crate::liveline::Place,
     /// The open file: (document uid, file id on the server).
     file: Option<(u64, String)>,
     /// The version of the file this tab opened, offered in the first Hello so the server needn't
@@ -121,14 +122,18 @@ pub struct Live {
     you: String,
     /// The file's last change: from the server on joining, then every change seen here.
     last_edit: Option<sync::LastEdit>,
+    /// `last_edit` as it was at `saved_at`: what is typed since then is not saved yet.
+    saved_by: Option<sync::LastEdit>,
+    /// How often the browser said the network is back (`starbase_design::saved`).
+    back: u32,
     places: std::collections::HashMap<String, (usize, gridcraft_engine::selection::Selection, f64)>,
     sent_place: Option<(usize, gridcraft_engine::selection::Selection)>,
     sent_place_at: f64,
     /// False for someone who may only view this file.
     can_edit: bool,
-    /// The server said this person may not open the file (any more): stop connecting, keep
-    /// showing what's here, change nothing.
-    denied: bool,
+    /// When a refused page asks next whether its file is back, and the answer (`None`: not known).
+    watch: starbase_design::role_watch::RoleWatch,
+    there: Rc<RefCell<Option<Option<bool>>>>,
     /// Card 424: the server's words when somebody else is signed in now, said once until it lets us in.
     said_other: Option<String>,
     /// Card 177 B4: the file's folder is being moved (band, read-only).
@@ -140,7 +145,7 @@ impl Default for Live {
         Live {
             new_file: false,
             new_file_full: false,
-            binned: false,
+            place: Default::default(),
             file: None,
             have: None,
             ws: None,
@@ -159,11 +164,14 @@ impl Default for Live {
             people: Vec::new(),
             you: String::new(),
             last_edit: None,
+            saved_by: None,
+            back: 0,
             places: std::collections::HashMap::new(),
             sent_place: None,
             sent_place_at: 0.0,
             can_edit: true,
-            denied: false,
+            watch: Default::default(),
+            there: Rc::default(),
             said_other: None,
             moving: Default::default(),
         }
@@ -213,19 +221,22 @@ impl Live {
             return;
         }
         HANDLED.with(|h| *h.borrow_mut() = Some(doc));
-        if self.denied {
+        if self.place.refused() {
             // No access (any more): nothing is sent or saved; the file stays on screen to read.
             app.session.sync_log = None;
             app.session.read_only = true;
-            let status = LiveStatus {
-                doc,
-                status: SaveStatus::new(SaveState::Problem, "No access"),
-                unsaved: false,
-                saved_at: self.saved_at,
-                last_edit: self.last_edit.clone(),
-            };
+            self.ask_whether_back(ctx);
+            let (state, text) = self.place.line((SaveState::Gone, String::new()));
+            let status =
+                LiveStatus { doc, status: SaveStatus::new(state, text), unsaved: false, saved_at: self.saved_at, saved_by: self.saved_by.clone() };
             STATUS.with(|s| *s.borrow_mut() = Some(status));
             return;
+        }
+        // The network is back: no waiting out the pause.
+        let woken = ctx.clone();
+        let back = starbase_design::saved::times_back_online(move || woken.request_repaint());
+        if std::mem::replace(&mut self.back, back) != back {
+            self.retry_at = 0.0;
         }
         if self.ws.is_none() && now_ms() >= self.retry_at {
             self.connect(ctx);
@@ -293,21 +304,25 @@ impl Live {
             .collect();
         OTHERS.with(|o| *o.borrow_mut() = others);
         let unsaved = self.queue.unsaved();
-        let (state, text) = crate::liveline::save_line(
+        // A connection can look open long after the network went: the browser knows sooner.
+        let open = self.open && web_sys::window().is_none_or(|w| w.navigator().on_line());
+        let line = crate::liveline::save_line(
             self.joined,
             self.can_edit,
-            self.open,
+            open,
             unsaved || self.server_dirty,
             unsaved,
             self.moving.reason(),
             self.save_problem.as_deref(),
         );
-        let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, last_edit: self.last_edit.clone() };
+        let (state, text) = self.place.line(line);
+        let state = if state == SaveState::Offline && crate::account::signed_out() { SaveState::SignedOut } else { state };
+        let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, saved_by: self.saved_by.clone() };
         STATUS.with(|s| *s.borrow_mut() = Some(status));
         // Once connected the edits have been sent (Welcome sends everything pending).
         self.new_file &= !self.joined && !self.queue.is_empty();
         NEW_UNSENT.with(|n| *n.borrow_mut() = self.new_file.then_some(doc));
-        if !self.open {
+        if !open || unsaved {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
@@ -363,7 +378,8 @@ impl Live {
 
     fn message(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, m: ToClient) -> bool {
         match m {
-            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem } => {
+            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem, saved_at, binned } => {
+                self.place.joined(binned);
                 self.have = None;
                 self.said_other = None;
                 // The server's name for this connection: Applied with it is our own change.
@@ -389,6 +405,9 @@ impl Live {
                         }
                     }
                 };
+                // With something unsaved the last edit is newer than the last save.
+                self.saved_by = last_edit.clone().filter(|_| !dirty);
+                self.saved_at = saved_at.or(self.saved_at);
                 self.last_edit = last_edit;
                 // A viewer's tab can't change the file (GridCraft refuses edits, patch 0042).
                 self.can_edit = can_edit;
@@ -464,6 +483,8 @@ impl Live {
                 let current = app.session.active().map(|d| d.wb.clone());
                 if let Ok(wb) = sync::workbook_from_parts(&workbook, &spills, current.as_deref()) {
                     self.server_dirty = true;
+                    // Perhaps changed outside Starbase, by nobody we know.
+                    self.last_edit = None;
                     let typing_on = typing_sheet(app);
                     let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
                     self.act(app, typing_on, &heard);
@@ -483,6 +504,7 @@ impl Live {
                 self.server_dirty = false;
                 self.save_problem = None;
                 self.saved_at = Some(at);
+                self.saved_by = self.last_edit.clone();
                 arrived::save_works(app);
                 false
             }
@@ -519,10 +541,10 @@ impl Live {
                     d.title = name.rsplit_once('.').map_or(name.clone(), |(s, _)| s.to_string());
                 }
                 ctx_moved(&name, &folder);
+                let back = self.place.told(binned);
                 if binned {
                     app.message = Some(("Moved to the bin".into(), "This spreadsheet was moved to the bin. What you change now isn't saved. To keep working on it, restore it from the Bin on your home screen (the Files button); saving then carries on by itself.".into()));
-                    self.binned = true;
-                } else if std::mem::take(&mut self.binned) {
+                } else if back {
                     let text = "This spreadsheet was restored from the bin, so your changes are being saved again.";
                     arrived::say(app, "Back from the bin", text.into(), None);
                 }
@@ -541,7 +563,9 @@ impl Live {
             // Not shared with this person (any more): say so once and stop connecting; what's
             // on screen stays, read only.
             ToClient::NoAccess { text } => {
-                self.denied = true;
+                self.place.refuse(self.joined && self.can_edit);
+                // The first question goes out in ten seconds.
+                self.watch.answered(now_ms(), true);
                 self.disconnect();
                 // What was typed and may never have arrived (card 580).
                 let typed = self.queue.typed_waiting();
@@ -670,6 +694,26 @@ impl Live {
             };
         }
         true
+    }
+
+    /// A page that lost its file asks every ten seconds (while it is shown) whether it is back, as Docs and
+    /// Slides do: only for the words in the title row.
+    fn ask_whether_back(&mut self, ctx: &egui::Context) {
+        if let Some(answer) = self.there.borrow_mut().take() {
+            self.watch.answered(now_ms(), answer.is_some());
+            if let Some(there) = answer {
+                self.place.asked(there);
+            }
+        }
+        let hidden = web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden());
+        if let Some((_, id)) = &self.file
+            && self.watch.due(now_ms(), hidden)
+        {
+            crate::moving::ask_whether_there(ctx, id, self.there.clone());
+        }
+        if let Some(ms) = self.watch.wait(now_ms()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(500.0) as u64));
+        }
     }
 
     fn disconnect(&mut self) {
