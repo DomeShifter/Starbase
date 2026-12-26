@@ -15,7 +15,7 @@ Every case runs in each app. WANTED:
              Docs and Slides say to load the page again.
   readers  : a viewer sees "View only", a commenter "Comment only" (Sheets, Slides: "View only"), with the last save's time and person.
   behind   : this computer's clock is an hour behind the server's: "Saved just now".
-Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case] [apps=docs,sheets] [old=..] [w=700] [dark]."""
+Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case] [apps=docs,sheets] [old=..] [w=1200] [dark]."""
 import datetime, json, os, secrets, sys, time, traceback, urllib.parse
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
@@ -59,6 +59,8 @@ class File:
         s.sign_in(who)
         s.pg.close()
         s.pg = s.ctx.new_page()
+        if s.width:
+            s.pg.set_viewport_size({"width": s.width, "height": 800})
         s.pg.on("dialog", lambda d: d.accept())
         s.pg.add_init_script(LINES)
         if clock_ms:
@@ -313,8 +315,7 @@ def main():
             res = {}
             try:
                 with Session(br, base=os.environ.get("SBK_BASE"), outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark" if "dark" in pos else "light") as s:
-                    if opt.get("w"):
-                        s.pg.set_viewport_size({"width": int(opt["w"]), "height": 800})
+                    s.width = int(opt.get("w", 0))
                     globals()[case](s, app, res, ids)
             except Exception as e:
                 traceback.print_exc()

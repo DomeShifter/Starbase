@@ -518,7 +518,10 @@ fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, words: &str, more: &[String], 
     out.at("bar:history", rect);
     if bar.save.can_retry() {
         ui.add_space(8.0);
-        let retry = ui.add(egui::Button::new(RichText::new("Retry").font(font(ui.ctx(), 13.0)).color(pal.red)).min_size(vec2(32.0, 24.0)));
+        // Its own edge: the apps' button styles differ (Docs drew one, Slides none).
+        let retry = egui::Button::new(RichText::new("Retry").font(font(ui.ctx(), 13.0)).color(pal.red));
+        let retry = retry.fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, pal.red)).corner_radius(4.0).min_size(vec2(32.0, 24.0));
+        let retry = ui.add(retry).on_hover_cursor(egui::CursorIcon::PointingHand);
         out.retry = retry.clicked();
         out.at("bar:retry", retry.rect);
     }
