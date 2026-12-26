@@ -39,6 +39,8 @@ const MARKER_GREY: Color32 = crate::theme::rgb(starbase_design::current::photos:
 const SWITCH_W: f32 = 64.0;
 /// Gap between the map edge and the controls on it.
 const EDGE: f32 = 12.0;
+/// How wide "Map detail" is over the map, when there is room.
+const DETAIL_W: f32 = 400.0;
 const MIN_ZOOM: f32 = 0.0;
 const MAX_ZOOM: f32 = 18.0;
 /// The offline preview needs a wide enough view for the bundled map's regional detail.
@@ -312,6 +314,9 @@ pub(in crate::home) struct PlacesMap {
     pub(super) fine: super::finemap::FineMap,
     /// The person moved the map: it isn't fitted again by itself.
     moved: bool,
+    /// "Map detail" (card 45): open over the map, and what it shows.
+    detail_open: bool,
+    detail: crate::mapdetail::MapDetail,
 }
 
 /// The open strip as drawn last frame: its picture area, the rows, and how far it is scrolled.
@@ -400,6 +405,7 @@ impl PlacesMap {
     fn open_stack(&mut self, mut ix: Vec<usize>) {
         newest_first(&self.pics, &mut ix);
         self.open = Some(ix);
+        self.detail_open = false;
         self.strip_to = Some(0.0);
     }
 
@@ -478,7 +484,7 @@ impl PlacesMap {
         let r = |r: &Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         json!({
             "list": self.list, "loaded": self.loaded, "zoom": self.zoom, "centre": self.centre, "pictures": self.pics.len(),
-            "tiles": self.tiles.as_ref().map(|t| &t.1), "fine": self.fine.test_state(), "view": self.view.as_ref().map(r),
+            "tiles": self.tiles.as_ref().map(|t| &t.1), "fine": self.fine.test_state(), "detail": self.detail_open.then(|| self.detail.test_state()), "view": self.view.as_ref().map(r),
             "stacks": self.drawn.iter().map(|(rc, ix, ok)| json!({"rect": r(rc), "count": ix.len(), "loaded": *ok, "badge": ix.len() > 1})).collect::<Vec<_>>(),
             "title": self.title.as_ref().map(r), "switch": self.switch.as_ref().map(r),
             "controls": self.ctl.iter().map(|(n, rc)| json!({"name": n, "rect": r(rc)})).collect::<Vec<_>>(),
@@ -566,6 +572,7 @@ impl PhotoMode {
             }
         });
         if self.map.list {
+            self.map.detail_open = false;
             return;
         }
         ui.add_space(house::S);
@@ -578,6 +585,10 @@ impl PhotoMode {
         }
         let strip_h = if self.map.open.is_some() { view.height() / 2.0 } else { 0.0 };
         let strip = Rect::from_min_max(pos2(view.min.x, view.max.y - strip_h), view.max);
+        // Escape closes what lies on top, and nothing else with the same press.
+        if self.map.detail_open && !self.map.detail.asks() && self.viewer.is_none() && starbase_design::typing::consume_escape(&ctx) {
+            self.map.detail_open = false;
+        }
         self.map_input(ui, view, strip, &resp);
         let painter = ui.painter_at(view);
         painter.rect_filled(view, house::PANEL_RADIUS, SEA);
@@ -599,6 +610,7 @@ impl PhotoMode {
             );
         }
         self.map_controls(ui, view, strip_h);
+        self.map_detail_ui(ui, store, view);
         self.map.strip.clear();
         if self.map.open.is_none() {
             self.map.seen = StripSeen::default();
@@ -625,7 +637,40 @@ impl PhotoMode {
         }
     }
 
-    /// The round +, −, fit-all buttons (bottom right). The List | Map switch sits on the title row
+    /// "Map detail" beside the round buttons, over the map: what Settings → Photos shows too.
+    fn map_detail_ui(&mut self, ui: &Ui, store: &Backend, view: Rect) {
+        if !self.map.detail_open {
+            return;
+        }
+        let right = view.max.x - 2.0 * EDGE - house::BUTTON_HEIGHT;
+        let pad = house::L;
+        let width = (right - view.min.x - house::S).min(DETAIL_W);
+        let detail = &mut self.map.detail;
+        let shown = egui::Area::new(egui::Id::unique("places_map_detail"))
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(pos2(right, view.max.y - EDGE))
+            .show(ui.ctx(), |ui| {
+                let frame = egui::Frame::NONE
+                    .fill(theme::card())
+                    .stroke(Stroke::new(1.0, theme::divider()))
+                    .corner_radius(house::PANEL_RADIUS)
+                    .inner_margin(egui::Margin::same(pad as i8));
+                frame.show(ui, |ui| {
+                    let inner = width - 2.0 * pad - 2.0;
+                    ui.set_width(inner);
+                    house::form_style(ui);
+                    let most = view.height() - 2.0 * EDGE - 2.0 * pad - 2.0;
+                    egui::ScrollArea::vertical().id_salt("places-map-detail").max_height(most).show(ui, |ui| {
+                        ui.set_width(inner);
+                        detail.ui(ui, store, "places:map-detail");
+                    });
+                });
+            });
+        self.map.ctl.push(("map-detail-panel", shown.response.rect));
+    }
+
+    /// The round Map detail, +, −, fit-all buttons (bottom right). The List | Map switch sits on the title row
     /// ([`Self::places_title`]); it is listed here too for the test hook.
     fn map_controls(&mut self, ui: &mut Ui, view: Rect, strip_h: f32) {
         self.map.ctl.clear();
@@ -635,18 +680,29 @@ impl PhotoMode {
         let side = house::BUTTON_HEIGHT;
         let gap = 6.0;
         let x = view.max.x - EDGE - side;
-        let mut y = view.max.y - strip_h - EDGE - 3.0 * side - 2.0 * gap;
-        for (name, icon, tip) in [("zoom-in", "add", "Zoom in"), ("zoom-out", "remove", "Zoom out"), ("fit-all", "fit_screen", "Show all pictures")] {
+        let mut all =
+            vec![("map-detail-button", "layers", "Map detail"), ("zoom-in", "add", "Zoom in"), ("zoom-out", "remove", "Zoom out"), ("fit-all", "fit_screen", "Show all pictures")];
+        if !self.map.fine.choice {
+            all.remove(0);
+        }
+        let n = all.len() as f32;
+        let mut y = view.max.y - strip_h - EDGE - n * side - (n - 1.0) * gap;
+        for (name, icon, tip) in all {
+            let on = name == "map-detail-button" && self.map.detail_open;
             let r = Rect::from_min_size(pos2(x, y), Vec2::splat(side));
             y += side + gap;
             ui.painter().circle_filled(r.center(), side / 2.0, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
-            let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| house::icon_button(ui, icon, tip, false)).inner;
+            let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| house::icon_button(ui, icon, tip, on)).inner;
             house::target(ui.ctx(), &format!("places:{name}"), r);
             self.map.ctl.push((name, r));
             if resp.clicked() {
                 match name {
                     "zoom-in" => self.map.zoom_at(view, view.center(), 1.0),
                     "zoom-out" => self.map.zoom_at(view, view.center(), -1.0),
+                    "map-detail-button" => {
+                        self.map.detail_open = !self.map.detail_open;
+                        self.map.open = None;
+                    }
                     _ => self.map.fitted = false,
                 }
             }

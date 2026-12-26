@@ -395,3 +395,109 @@ fn pictures_left_behind_are_freed() {
     r.draw(|_, _, _| {});
     assert_eq!(r.pm.map.fine.bytes, 0);
 }
+
+fn asked(r: &Rig) -> usize {
+    r.held.calls.borrow().iter().filter(|c| c.0 == "api/photos/map").count()
+}
+
+/// The Info panel open over Places: both views write names, and a still picture places them once.
+#[test]
+fn two_views_at_once_place_their_names_once() {
+    let mut r = Rig::with_map("aa-1", HERE);
+    r.load("aa-1", &json!({"names": []}));
+    let both = |pm: &mut PhotoMode, ui: &mut egui::Ui, store: &Backend| {
+        pm.map_ui(ui, store);
+        let at = Rect::from_min_size(pos2(10.0, 10.0), vec2(280.0, 160.0));
+        pm.mini_map(ui, store, at, at, 52.0, 0.4);
+    };
+    for _ in 0..3 {
+        r.draw(both);
+    }
+    let before = r.pm.map.fine.placings;
+    for _ in 0..10 {
+        r.draw(both);
+    }
+    assert_eq!(r.pm.map.fine.placings, before);
+}
+
+/// A view nobody touches: which map the server has is asked again after a minute, and at once when
+/// "Map detail" on this page saw it change.
+#[test]
+fn a_still_view_hears_of_another_map() {
+    let mut r = Rig::with_map("aa-1", HERE);
+    r.load("aa-1", &json!({"names": []}));
+    assert_eq!(asked(&r), 1);
+    r.t += 61.0;
+    r.frame();
+    assert_eq!(asked(&r), 2);
+    r.answer("api/photos/map", 200, &state("bb-1"));
+    r.frame();
+    assert_eq!(r.fine()["version"], "bb-1");
+    assert_eq!(asked(&r), 2);
+    r.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("map-changes"), 1u64));
+    r.frame();
+    assert_eq!(asked(&r), 3);
+    r.frame();
+    assert_eq!(asked(&r), 3, "once");
+}
+
+fn with_choice() -> Rig {
+    let mut r = Rig::with_map("aa-1", HERE);
+    r.t += 61.0;
+    r.frame();
+    let mut s = state("aa-1");
+    s["detail"] = json!({"owner": false, "outside": false});
+    r.answer("api/photos/map", 200, &s);
+    r.frame();
+    r.frame();
+    r
+}
+fn click(r: &mut Rig, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for e in [egui::Event::PointerMoved(at), button(true), button(false)] {
+        r.events.push(e);
+        r.frame();
+    }
+    r.frame();
+}
+fn control(r: &Rig, name: &str) -> Option<Rect> {
+    let s = r.pm.map.test_state();
+    let c = s["controls"].as_array()?.iter().find(|c| c["name"] == name)?["rect"].clone();
+    let n = |i: usize| c[i].as_f64().unwrap() as f32;
+    Some(Rect::from_min_size(pos2(n(0), n(1)), vec2(n(2), n(3))))
+}
+
+/// The round button opens and closes "Map detail"; Escape closes it; a click or a turn of the wheel
+/// on it doesn't reach the map; the open strip goes when it opens.
+#[test]
+fn map_detail_lies_over_the_map() {
+    let plain = Rig::with_map("aa-1", HERE);
+    assert!(control(&plain, "map-detail-button").is_none(), "a server from before it has no such button");
+    let mut r = with_choice();
+    let button = control(&r, "map-detail-button").expect("the button").center();
+    let stack = r.pm.map.drawn_rects()[0].center();
+    click(&mut r, stack);
+    assert_eq!(r.pm.map.test_state()["open"], 1);
+    let up = control(&r, "map-detail-button").unwrap().center();
+    click(&mut r, up);
+    assert!(r.pm.map.test_state()["open"].is_null() && r.pm.map.test_state()["detail"].is_object());
+    let panel = control(&r, "map-detail-panel").expect("the panel");
+    assert!(!panel.intersects(control(&r, "zoom-in").unwrap()), "beside the buttons");
+    let (centre, zoom) = (r.pm.map.test_state()["centre"].clone(), r.pm.map.zoom);
+    r.events.push(egui::Event::PointerMoved(panel.center()));
+    r.frame();
+    r.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 90.0), modifiers: Default::default(), phase: egui::TouchPhase::Move });
+    r.frame();
+    click(&mut r, panel.center());
+    click(&mut r, panel.center());
+    assert_eq!((r.pm.map.test_state()["centre"].clone(), r.pm.map.zoom), (centre, zoom));
+    let esc = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    r.events.push(esc(true));
+    r.frame();
+    assert!(r.pm.map.test_state()["detail"].is_null(), "Escape closes it");
+    r.events.push(esc(false));
+    click(&mut r, button);
+    assert!(r.pm.map.test_state()["detail"].is_object());
+    click(&mut r, button);
+    assert!(r.pm.map.test_state()["detail"].is_null());
+}
