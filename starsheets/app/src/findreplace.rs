@@ -662,7 +662,8 @@ impl FindReplace {
     }
 
     fn replaced(&self, m: &Matcher, t: &str) -> String {
-        if self.regex { m.re.replace_all(t, self.strip.with.as_str()).into_owned() } else { m.re.replace_all(t, regex::NoExpand(&self.strip.with)).into_owned() }
+        let with = self.strip.with.as_str();
+        if self.regex { m.re.replace_all(t, with).into_owned() } else { m.re.replace_all(t, regex::NoExpand(with)).into_owned() }
     }
 
     /// Replaces every match in the search area. All cells are judged before the first is written.
