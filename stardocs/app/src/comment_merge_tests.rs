@@ -1468,7 +1468,18 @@ fn take_all(
         let read = |w: &str| now.get(w).map_or(w.to_string(), |w| w.now.clone());
         let left = words().any(|w| !read(w).is_empty() && text.contains(&read(w)));
         let keep = left || words().any(|w| more_than_deleted(then, now, w));
-        let over: Vec<String> = words().filter_map(|w| now.get(w)).flat_map(|w| w.over.clone()).collect();
+        let mut over: Vec<String> = words().filter_map(|w| now.get(w)).flat_map(|w| w.over.clone()).collect();
+        // And what he typed over that in turn.
+        let mut i = 0;
+        while let Some(w) = over.get(i).cloned() {
+            let more = now.get(&w).map(|w| w.over.clone()).unwrap_or_default();
+            more.into_iter().for_each(|m| {
+                if !over.contains(&m) {
+                    over.push(m)
+                }
+            });
+            i += 1;
+        }
         let is = lines.iter().find(|l| l.split('|').next() == Some(&says)).map(|l| l.split('|').nth(1).unwrap());
         match (is, taken.no_place.contains(id)) {
             (Some("no place"), true) => {
