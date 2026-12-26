@@ -49,6 +49,9 @@ impl Inbox {
     pub fn put(&self, name: &str, bytes: Vec<u8>) {
         self.0.borrow_mut().push((name.to_string(), bytes));
     }
+
+    /// The picked file could not be taken: `why`, as a sentence.
+    pub fn failed(&self, _why: &'static str) {}
 }
 
 /// How the window gets at files.

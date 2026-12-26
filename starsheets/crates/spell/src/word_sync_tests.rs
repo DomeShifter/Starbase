@@ -6,6 +6,11 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+thread_local! {
+    /// How often a list in the browser's storage was read out.
+    pub(super) static PARSED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// The browser's storage. `.1` = it is full: what is written now isn't kept, and only sometimes said so.
 #[derive(Default)]
 pub(super) struct Mem(RefCell<BTreeMap<String, String>>, Cell<Option<bool>>);
@@ -1240,4 +1245,30 @@ fn s634_without_an_account_undo_says_what_no_longer_fits() {
     b.undo(id, &Nowhere);
     assert_eq!(b.words().len(), MAX_WORDS);
     assert!(b.take_news().unwrap().contains("One word was left out"));
+}
+
+/// Signed out with many words waiting: [`Book::next`] is asked in every frame.
+#[test]
+fn s634_what_waits_is_read_again_only_when_it_changed() {
+    let mut w = World::new(&[]);
+    let mut b = w.page();
+    b.add(&one("first"), &w.mem);
+    w.fail(&mut b, 401, false);
+    b.next(&w.mem);
+    PARSED.set(0);
+    for _ in 0..50 {
+        assert_eq!(b.next(&w.mem), None);
+    }
+    assert_eq!(PARSED.get(), 0);
+    // Another tab takes words off, each time back to what was there before: they are put there again.
+    let shelf = shelf_name(&id("ann"));
+    let before = w.mem.get(&shelf);
+    b.add(&one("second"), &w.mem);
+    let both = w.mem.get(&shelf);
+    for there in [before, None, None] {
+        w.mem.set(&shelf, there.as_deref());
+        b.next(&w.mem);
+        assert_eq!(w.mem.get(&shelf), both);
+        b.next(&w.mem);
+    }
 }

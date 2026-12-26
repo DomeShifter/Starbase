@@ -232,6 +232,8 @@ fn shelf_name(account: &str) -> String {
 /// left alone, never taken for an empty one.
 fn waiting(shelf: &dyn Shelf, account: &str) -> Option<Words> {
     let Some(text) = shelf.get(&shelf_name(account)) else { return Some(Words::new()) };
+    #[cfg(test)]
+    tests::PARSED.set(tests::PARSED.get() + 1);
     let list: Value = serde_json::from_str(&text).ok()?;
     let list: Option<Vec<Entry>> = list.as_array()?.iter().map(Entry::from_json).collect();
     Some(list?.into_iter().map(|e| (e.key(), e)).collect())

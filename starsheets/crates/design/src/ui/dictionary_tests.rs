@@ -173,6 +173,18 @@ fn click_at(h: &mut H, pos: egui::Pos2, modifiers: Modifiers) {
     h.run_steps(24);
 }
 
+/// A click there, for [`at_once`].
+fn mouse(h: &H, label: &str) -> Vec<Event> {
+    let pos = h.get_by_label(label).rect().center();
+    let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    vec![Event::PointerMoved(pos), button(true), button(false)]
+}
+
+/// Longer than a double-click.
+fn pause(h: &mut H) {
+    h.run_steps(24);
+}
+
 /// Scrolls to a word first: it may be under the bar at the bottom.
 fn reach(h: &mut H, word: &str) {
     h.state_mut().win.show = Some(key(word));
@@ -255,6 +267,7 @@ fn s634_a_word_is_changed_in_its_line() {
     click(&mut h, "Save");
     serve(&mut h);
     assert_eq!(h.state().texts(), ["Fenwick", "kita"]);
+    assert_eq!(bar(&h), "\u{201c}Fenwick\u{201d} was in your dictionary already, so \u{201c}Fenwik\u{201d} was removed");
     click(&mut h, "Undo");
     serve(&mut h);
     assert_eq!(h.state().server.values().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["Fenwick", "Fenwik", "kita"]);
@@ -350,6 +363,13 @@ fn s634_words_out_of_sight_are_not_removed_without_asking() {
     // Meanwhile another device removes some: the question goes on about those that are left.
     elsewhere(&mut h, |s| s.retain(|k, _| k.as_str() < "word50"));
     assert!(has(&h, "Remove 50 words?"));
+    // What was pressed before the question could be read is no answer to it, nor kept for later.
+    click(&mut h, "Cancel");
+    at_once(&mut h, vec![press(Key::Delete, Modifiers::NONE), press(Key::Delete, Modifiers::NONE)]);
+    assert!(has(&h, "Remove 50 words?"));
+    click(&mut h, "Cancel");
+    assert!(h.state().win.ask.is_none() && h.state().texts().len() == 50);
+    hit(&mut h, Key::Delete);
     // Escape belongs to the question alone.
     hit(&mut h, Key::Escape);
     assert!(h.state().win.ask.is_none() && h.state().win.is_open() && h.state().win.choosing);
@@ -384,6 +404,16 @@ fn s634_a_list_that_is_not_known_is_never_an_empty_one() {
     let mut h = unread(Words::new());
     h.state_mut().fail(true);
     h.run_steps(3);
+    click(&mut h, "Start a new dictionary");
+    h.state_mut().send();
+    assert!(matches!(h.state().out, Some(Op::New { .. })), "{:?}", h.state().out);
+
+    // The same when it is found damaged later, while the words are shown.
+    let mut h = open(&["alpha"]);
+    h.state_mut().book.ask_read();
+    h.state_mut().fail(true);
+    h.run_steps(3);
+    assert!(has(&h, "alpha") && h.query_by_label_contains("Export your words before").is_some());
     click(&mut h, "Start a new dictionary");
     h.state_mut().send();
     assert!(matches!(h.state().out, Some(Op::New { .. })), "{:?}", h.state().out);
@@ -467,6 +497,120 @@ fn s634_a_key_belongs_to_one_thing() {
     assert!(!h.state().win.is_open());
     assert_eq!(h.state().texts(), ["alpha", "beta"]);
     assert_eq!(h.state().leaked, []);
+
+    // A key and a click in one frame: what came first is done first.
+    let key = |k| vec![press(k, Modifiers::NONE)];
+    let four = ["alpha", "beta", "delta", "gamma"];
+    let marked = || {
+        let mut h = open(&four);
+        click(&mut h, "alpha");
+        h
+    };
+    let mut h = marked();
+    let gamma = mouse(&h, "gamma");
+    at_once(&mut h, [key(Key::Delete), gamma.clone()].concat());
+    assert_eq!((h.state().texts(), h.state().win.mark.as_deref()), (vec!["beta".into(), "delta".into(), "gamma".into()], Some("gamma")));
+    let mut h = marked();
+    at_once(&mut h, [gamma.clone(), key(Key::Delete)].concat());
+    assert_eq!(h.state().texts(), ["alpha", "beta", "delta"]);
+    let mut h = marked();
+    at_once(&mut h, [key(Key::Delete), key(Key::Delete), gamma.clone()].concat());
+    assert_eq!(h.state().texts(), ["delta", "gamma"], "both keys were before the click");
+    let mut h = marked();
+    at_once(&mut h, [key(Key::Delete), gamma.clone(), key(Key::Delete)].concat());
+    assert_eq!(h.state().texts(), ["beta", "delta"]);
+    // Of two clicks in one frame egui tells only the last: the key between them is for a word nobody knows.
+    let mut h = marked();
+    let beta = mouse(&h, "beta");
+    at_once(&mut h, [beta, key(Key::Delete), gamma.clone()].concat());
+    assert_eq!(h.state().texts(), four);
+    // After a click into a box the key is the text's.
+    let mut h = marked();
+    let find = h.ctx.read_response(h.state().win.find_id.unwrap()).unwrap().rect.center();
+    let mut into = mouse(&h, "alpha");
+    for e in &mut into {
+        if let Event::PointerMoved(pos) | Event::PointerButton { pos, .. } = e {
+            *pos = find;
+        }
+    }
+    at_once(&mut h, [into, key(Key::Delete)].concat());
+    assert_eq!(h.state().texts(), four);
+
+    let chosen = || {
+        let mut h = marked();
+        click_with(&mut h, "beta", Modifiers::COMMAND);
+        h
+    };
+    let mut h = chosen();
+    let gamma = mouse(&h, "gamma");
+    at_once(&mut h, [key(Key::Delete), gamma.clone()].concat());
+    assert_eq!(h.state().texts(), ["delta", "gamma"], "gamma was not chosen yet");
+    let mut h = chosen();
+    at_once(&mut h, [gamma, key(Key::Delete)].concat());
+    assert_eq!(h.state().texts(), ["delta"]);
+
+    let typing = || {
+        let mut h = marked();
+        click(&mut h, "Add a word");
+        typed(&mut h, "omega");
+        h
+    };
+    let mut h = typing();
+    let cancel = mouse(&h, "Cancel");
+    at_once(&mut h, [key(Key::Enter), cancel.clone()].concat());
+    assert!(h.state().texts().contains(&"omega".to_string()) && h.state().win.line.is_none());
+    let mut h = typing();
+    at_once(&mut h, [cancel.clone(), key(Key::Enter)].concat());
+    assert_eq!(h.state().texts(), four);
+    let mut h = typing();
+    at_once(&mut h, [key(Key::Escape), cancel.clone()].concat());
+    assert!(h.state().win.is_open() && h.state().win.line.is_none(), "Escape was for the line");
+    let mut h = typing();
+    at_once(&mut h, [cancel, key(Key::Escape)].concat());
+    assert!(!h.state().win.is_open(), "and here for the window");
+    assert_eq!(h.state().leaked, []);
+    // A click that opens a menu, then Escape: it closes the menu alone.
+    let mut h = marked();
+    let more = mouse(&h, "More");
+    at_once(&mut h, [more, key(Key::Escape)].concat());
+    assert!(!has(&h, "Export\u{2026}") && h.state().win.is_open());
+}
+
+#[test]
+fn s634_a_double_click_on_a_bin_removes_one_word() {
+    let mut h = open(&["alpha", "beta", "delta", "gamma"]);
+    let at = h.get_by_label("beta").rect().center();
+    h.hover_at(at);
+    h.run_steps(3);
+    let bin = mouse(&h, "Remove beta");
+    at_once(&mut h, bin.clone());
+    at_once(&mut h, bin.clone());
+    at_once(&mut h, bin.clone());
+    assert_eq!(h.state().texts(), ["alpha", "delta", "gamma"]);
+    pause(&mut h);
+    at_once(&mut h, bin);
+    assert_eq!(h.state().texts(), ["alpha", "gamma"], "a click later on is one of its own");
+}
+
+/// What didn't fit is still there to be read, in the line and in Find.
+#[test]
+fn s634_words_that_do_not_fit_stay_where_they_were_typed() {
+    let many: Vec<String> = (0..MAX_WORDS - 3).map(|i| format!("word{i:04}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let mut h = open(&many);
+    click(&mut h, "Add a word");
+    typed(&mut h, "zz yy xx ww vv uu tt ss rr qq");
+    hit(&mut h, Key::Enter);
+    assert_eq!(h.state().texts().len(), MAX_WORDS);
+    assert!(["zz", "yy", "xx"].iter().all(|w| h.state().book.words().contains_key(*w)), "the first ones fit");
+    assert_eq!(h.state().win.line.as_ref().unwrap().text, "ww vv uu tt ss rr qq");
+    assert_eq!(why(&h), "Your dictionary is full (5,000 words). These 7 words were not added.");
+
+    let mut h = open(&many);
+    typed(&mut h, "zz yy xx ww vv");
+    click(&mut h, "Add 5 words");
+    assert_eq!((h.state().texts().len(), h.state().win.find.as_str()), (MAX_WORDS, "ww vv"));
+    assert_eq!(bar(&h), "Added 3 words. 2 were left out. Your dictionary is full (5,000 words).");
 }
 
 #[test]
@@ -488,6 +632,9 @@ fn s634_import_and_export() {
     click(&mut h, "Undo");
     serve(&mut h);
     assert_eq!(h.state().server.len(), 2);
+    inbox.failed("The file could not be read.");
+    h.run_steps(4);
+    assert_eq!(bar(&h), "Nothing was imported. The file could not be read.");
     // A file that comes after the window was closed is for nobody.
     h.state_mut().win.open = false;
     h.run_steps(2);
@@ -571,7 +718,7 @@ fn s634_a_long_afternoon_loses_nothing() {
             let (n, m) = (rnd(9), rnd(9));
             let word = if rnd(2) == 0 { format!("p{n}") } else { format!("P{n}") };
             let there = mine.iter().find(|w| key(w) == format!("p{m}")).cloned();
-            let step = rnd(10);
+            let step = rnd(14);
             log.push(format!("{step} {word} {}", there.as_deref().unwrap_or("-")));
             match step {
                 0 | 1 => {
@@ -639,6 +786,34 @@ fn s634_a_long_afternoon_loses_nothing() {
                     h.state_mut().book.ask_read();
                 }
                 8 => h.state_mut().send(),
+                // A key and a click in one frame, in both orders: only the word that was meant goes.
+                10 | 11 => {
+                    let Some(w) = there else { continue };
+                    reach(&mut h, &w);
+                    let seen: Vec<String> = mine.iter().filter(|o| **o != w && h.state().win.seen.contains(&key(o))).cloned().collect();
+                    let Some(other) = seen.get(rnd(seen.len().max(1) as u64) as usize) else { continue };
+                    let (click, delete) = (mouse(&h, other), vec![press(Key::Delete, Modifiers::NONE)]);
+                    let (events, gone) = if step == 10 { ([delete, click], &w) } else { ([click, delete], other) };
+                    at_once(&mut h, events.concat());
+                    pause(&mut h);
+                    before.push(mine.clone());
+                    mine.remove(gone);
+                }
+                12 | 13 => {
+                    click(&mut h, "Add a word");
+                    typed(&mut h, &word);
+                    let (cancel, enter) = (mouse(&h, "Cancel"), vec![press(Key::Enter, Modifiers::NONE)]);
+                    at_once(&mut h, if step == 12 { [enter, cancel] } else { [cancel, enter] }.concat());
+                    pause(&mut h);
+                    // After Cancel the Enter is the list's: it opens the marked word.
+                    if h.state().win.line.is_some() {
+                        hit(&mut h, Key::Escape);
+                    }
+                    if step == 12 && !mine.iter().any(|w| key(w) == key(&word)) {
+                        before.push(mine.clone());
+                        mine.insert(word);
+                    }
+                }
                 _ if rnd(4) == 0 => h.state_mut().fail(false),
                 _ => h.state_mut().answer(),
             }
