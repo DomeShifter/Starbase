@@ -51,7 +51,7 @@ fn unread(server: Words) -> H {
     let mut book = Book::default();
     book.ask_read();
     let t = T { win, book, server, out: None, leaked: vec![], rows: 0 };
-    Harness::builder().with_size(Vec2::new(1200.0, 800.0)).build_ui_state(
+    Harness::builder().with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 800.0)).build_ui_state(
         |ui, t: &mut T| {
             ROWS.set(0);
             let target = |_: &Context, name: &str, _: Rect| ROWS.set(ROWS.get() + usize::from(name.starts_with("dict:row:")));
@@ -125,7 +125,15 @@ fn press(key: Key, modifiers: Modifiers) -> Event {
 
 /// All of it in one frame, as after a hiccup.
 fn at_once(h: &mut H, events: Vec<Event>) {
-    h.input_mut().events.extend(events);
+    for e in events {
+        // A key goes up again before the next one comes down; one that is held goes on.
+        let up = match e {
+            Event::Key { key, repeat: false, modifiers, .. } => Some(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }),
+            _ => None,
+        };
+        h.input_mut().events.push(e);
+        h.input_mut().events.extend(up);
+    }
     h.run_steps(6);
 }
 
@@ -295,7 +303,8 @@ fn s634_delete_removes_one_word_and_undo_brings_back_all_of_it() {
     click(&mut h, "Beta");
     // Held down, a key does its work once.
     let again = Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE };
-    at_once(&mut h, vec![press(Key::Delete, Modifiers::NONE), again.clone(), again]);
+    h.input_mut().events.extend([press(Key::Delete, Modifiers::NONE), again.clone(), again]);
+    h.run_steps(6);
     serve(&mut h);
     assert_eq!(h.state().texts(), ["alpha", "gamma"]);
     assert_eq!(h.state().win.mark.as_deref(), Some("gamma"), "the next one is marked");
