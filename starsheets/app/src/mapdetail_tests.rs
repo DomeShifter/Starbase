@@ -160,10 +160,12 @@ struct Page {
     d: MapDetail,
     t: f64,
     width: f32,
+    /// Where the last frame drew each control. Only the frame itself knows.
+    seen: std::collections::BTreeMap<String, egui::Rect>,
 }
 impl Page {
     fn new(width: f32, state: &Json) -> Page {
-        let mut p = Page { ctx: egui::Context::default(), net: Rc::default(), d: MapDetail::default(), t: 10.0, width };
+        let mut p = Page { ctx: egui::Context::default(), net: Rc::default(), d: MapDetail::default(), t: 10.0, width, seen: Default::default() };
         p.frame(vec![]);
         p.reply(200, state);
         p.frame(vec![]);
@@ -175,7 +177,18 @@ impl Page {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.width, 900.0));
         let input = egui::RawInput { time: Some(self.t), screen_rect: Some(screen), events, ..Default::default() };
         let (d, store) = (&mut self.d, Backend(self.net.clone()));
-        let mut out = self.ctx.run_ui(input, |ui| d.ui(ui, &store, "m"));
+        let seen = &mut self.seen;
+        let mut out = self.ctx.run_ui(input, |ui| {
+            d.ui(ui, &store, "m");
+            let maps = ["towns", "villages", "cities"];
+            let parts = ["download", "stop", "continue", "discard", "remove", "update", "in-use", "progress", "problem"];
+            let names = maps.iter().flat_map(|m| parts.iter().map(move |p| format!("m:{m}:{p}"))).chain([
+                "m".to_string(),
+                "m:remove-map:ok".into(),
+                "m:remove-map:cancel".into(),
+            ]);
+            *seen = names.filter_map(|n| house::target_rect(ui.ctx(), &n).map(|r| (n, r))).collect();
+        });
         out.textures_delta.clear();
     }
     /// Answers every open request.
@@ -186,7 +199,7 @@ impl Page {
         n
     }
     fn press(&mut self, target: &str) {
-        let at = house::target_rect(&self.ctx, target).unwrap_or_else(|| panic!("no {target}")).center();
+        let at = self.seen.get(target).unwrap_or_else(|| panic!("no {target}")).center();
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(vec![egui::Event::PointerMoved(at)]);
         self.frame(vec![button(true)]);
@@ -216,7 +229,7 @@ fn a_press_sends_the_files_own_id_once() {
     assert_eq!(p.gets(), before + 1);
     p.reply(200, &answer(json!([cities(true), towns(), villages()]), job(10, true, Json::Null), 212 * GB));
     p.frame(vec![]);
-    assert!(house::target_rect(&p.ctx, "m:villages:progress").is_some());
+    assert!(p.seen.contains_key("m:villages:progress"));
     p.t += RUNNING;
     p.frame(vec![]);
     assert_eq!(p.gets(), before + 2, "followed");
@@ -266,7 +279,7 @@ fn every_button_has_room_also_on_a_phone() {
     for width in [260.0, 366.0, 640.0] {
         for (s, names) in [(&installed, ["in-use", "update", "remove"].as_slice()), (&failed, ["continue", "discard"].as_slice())] {
             let p = Page::new(width, s);
-            let all: Vec<egui::Rect> = names.iter().map(|n| house::target_rect(&p.ctx, &format!("m:villages:{n}")).unwrap()).collect();
+            let all: Vec<egui::Rect> = names.iter().map(|n| p.seen[&format!("m:villages:{n}")]).collect();
             for (i, r) in all.iter().enumerate() {
                 assert!(r.left() >= 0.0 && r.right() <= width, "{width}: {} at {r:?}", names[i]);
                 assert!(!all[..i].iter().any(|o| o.intersects(*r)), "{width}: {} lies over another", names[i]);
@@ -280,8 +293,8 @@ fn every_button_has_room_also_on_a_phone() {
 fn others_see_what_is_in_use_and_nothing_to_press() {
     let s = json!({"map": {"version": "aa-1", "level": 6}, "detail": {"owner": false, "outside": false}});
     let p = Page::new(640.0, &s);
-    assert!(house::target_rect(&p.ctx, "m").is_some());
-    assert!(house::target_rect(&p.ctx, "m:towns:download").is_none());
+    assert!(p.seen.contains_key("m"));
+    assert!(!p.seen.contains_key("m:towns:download"));
     assert!(for_others(Some(6)).contains("can add towns and villages"));
     assert!(!for_others(Some(10)).contains("add"));
 }
