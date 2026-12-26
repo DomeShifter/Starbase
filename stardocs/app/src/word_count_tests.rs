@@ -371,6 +371,7 @@ fn page_box_odd_numbers() {
         assert_eq!(typed(&h), box_says);
         keys(&mut h, Modifiers::NONE, Key::Enter);
         assert_eq!(caret_page(&mut h), page, "{typing}");
+        h.get_by_label(&format!("Page {page} of 5"));
     }
     // A letter in the middle doesn't move the caret in the box.
     let mut h = five_pages();
