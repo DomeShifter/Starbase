@@ -74,6 +74,7 @@ pub use pages::*;
 pub mod chip;
 mod grip;
 pub mod new_button;
+pub mod not_open;
 pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;

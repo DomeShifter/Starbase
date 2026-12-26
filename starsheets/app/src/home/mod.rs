@@ -2341,8 +2341,12 @@ impl Home {
                 Reply::ListFailed(seq, e) => {
                     // Only the read that is out can end it; an answer to one given up on is dropped.
                     if seq == self.list_flight.seq && self.list_flight.out {
+                        #[cfg(target_arch = "wasm32")]
+                        let why = e.clone();
                         self.take_error(e);
                         self.list_flight_done(ctx);
+                        #[cfg(target_arch = "wasm32")]
+                        self.open_pending_board(ctx, Some(&why));
                     }
                 }
                 Reply::Listed(seq, _) if seq < self.list_flight.applied => {}
@@ -2362,7 +2366,7 @@ impl Home {
                     }
                     self.apply_start_app(ctx);
                     #[cfg(target_arch = "wasm32")]
-                    self.open_pending_board(ctx);
+                    self.open_pending_board(ctx, None);
                     #[cfg(target_arch = "wasm32")]
                     self.notes_listed(ctx);
                 }
