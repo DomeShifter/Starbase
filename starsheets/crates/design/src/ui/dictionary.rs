@@ -37,9 +37,12 @@ const TICKED: f32 = 28.0;
 const BAR: f32 = 48.0 + 2.0 * space::L;
 const FULL: &str = "Your dictionary is full (5,000 words). Remove some first.";
 
+/// A file: its name and what is in it.
+type Picked = (String, Vec<u8>);
+
 /// Files somebody picked, for the window that asked for them.
 #[derive(Clone, Default)]
-pub struct Inbox(Rc<RefCell<Vec<(String, Vec<u8>)>>>);
+pub struct Inbox(Rc<RefCell<Vec<Picked>>>);
 
 impl Inbox {
     /// Hands over a file: its name and what is in it.
