@@ -19,15 +19,15 @@ use crate::photos::people_record::{Action, Recorded, State, recorded, undo_sent}
 use crate::photos::same_faces::answer_shown;
 use crate::photos::service;
 
-const M: &str = "auraface";
+pub(super) const M: &str = "auraface";
 
 /// One index on disk, so that a test can close it and open it again.
-struct Ix {
+pub(super) struct Ix {
     path: PathBuf,
     lock: Mutex<Index>,
 }
 
-fn open() -> Ix {
+pub(super) fn open() -> Ix {
     let dir = crate::testapp::temp_folder("starbase-people-undo");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("index.sqlite");
@@ -35,11 +35,11 @@ fn open() -> Ix {
 }
 
 impl Ix {
-    fn with<T>(&self, f: impl FnOnce(&Index) -> rusqlite::Result<T>) -> T {
+    pub(super) fn with<T>(&self, f: impl FnOnce(&Index) -> rusqlite::Result<T>) -> T {
         f(&self.lock.lock().unwrap()).unwrap()
     }
     /// A face of its own picture; `x` tells faces of one picture apart.
-    fn face(&self, thumb: &str, x: f32, e: [f32; 4]) -> i64 {
+    pub(super) fn face(&self, thumb: &str, x: f32, e: [f32; 4]) -> i64 {
         self.with(|ix| {
             ix.conn().execute(
                 "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb) VALUES(?1, ?2, ?3, 0.1, 0.2, 0.2, 0.95, 80.0, ?4)",
@@ -48,7 +48,7 @@ impl Ix {
             Ok(ix.conn().last_insert_rowid())
         })
     }
-    fn person(&self, name: &str, given: &[i64], guessed: &[i64]) -> i64 {
+    pub(super) fn person(&self, name: &str, given: &[i64], guessed: &[i64]) -> i64 {
         self.with(|ix| {
             let c = ix.conn();
             let p = faces::new_person(c)?;
@@ -61,7 +61,7 @@ impl Ix {
             Ok(p)
         })
     }
-    fn state(&self, id: i64) -> State {
+    pub(super) fn state(&self, id: i64) -> State {
         self.with(|ix| {
             faces::confirmed_table(ix.conn())?;
             let mut s = ix.conn().query_row(
@@ -84,7 +84,7 @@ impl Ix {
             Ok(s)
         })
     }
-    fn act(&self, user: &str, p: i64, act: &str, send: &str, ids: &[i64]) -> Recorded {
+    pub(super) fn act(&self, user: &str, p: i64, act: &str, send: &str, ids: &[i64]) -> Recorded {
         self.with(|ix| match act {
             "remove" => remove_and_move(ix, Who::Person(p), ids, None, user, send).map(|r| r.0),
             _ => recorded(ix, &Action { user, person: p, act, send }, ids, |_| match act {
@@ -94,31 +94,31 @@ impl Ix {
             }),
         })
     }
-    fn undo(&self, user: &str, send: &str) -> (usize, usize, usize) {
+    pub(super) fn undo(&self, user: &str, send: &str) -> (usize, usize, usize) {
         let u = self.with(|ix| undo_sent(ix, user, &[send.to_string()]));
         (u.back, u.left, u.early)
     }
-    fn merge(&self, user: &str, from: i64, into: i64) -> i64 {
+    pub(super) fn merge(&self, user: &str, from: i64, into: i64) -> i64 {
         self.with(|ix| faces::merge_many(ix, user, &[Who::Person(from)], Who::Person(into))).1
     }
-    fn move_to(&self, user: &str, p: i64, to: &MoveTo, send: &str, ids: &[i64]) -> Recorded {
+    pub(super) fn move_to(&self, user: &str, p: i64, to: &MoveTo, send: &str, ids: &[i64]) -> Recorded {
         self.with(|ix| remove_and_move(ix, Who::Person(p), ids, Some(to), user, send)).0
     }
     /// "Is this …?" about faces `shown`, one card each: `yes` of them are, the others are not.
-    fn batch(&self, user: &str, p: i64, shown: &[i64], yes: &[i64]) -> Option<i64> {
+    pub(super) fn batch(&self, user: &str, p: i64, shown: &[i64], yes: &[i64]) -> Option<i64> {
         for id in shown {
             self.with(|ix| ix.conn().execute("UPDATE faces SET suggest = ?1, grp = NULL WHERE id = ?2 AND person IS NULL", [p, *id]));
         }
         self.with(|ix| answer_shown(ix, M, user, p, shown, &yes.iter().copied().collect(), &|_| true)).and_then(|b| b.merge)
     }
-    fn undo_record(&self, user: &str, m: i64) -> (Undo, usize, usize) {
+    pub(super) fn undo_record(&self, user: &str, m: i64) -> (Undo, usize, usize) {
         let u = self.with(|ix| faces::undo_told(ix, user, m));
         (u.0, u.1.back, u.1.left)
     }
-    fn exists(&self, p: i64) -> bool {
+    pub(super) fn exists(&self, p: i64) -> bool {
         self.with(|ix| ix.conn().query_row("SELECT EXISTS(SELECT 1 FROM people WHERE id = ?1)", [p], |r| r.get(0)))
     }
-    fn regroup(&self) {
+    pub(super) fn regroup(&self) {
         faces::regroup(&self.lock, M).unwrap();
     }
 }
@@ -535,21 +535,26 @@ fn a_merge_can_be_undone_after_a_fix() {
 /// must leave `c` out. Bob's Undo then can't put `c` with Bo: only Ada's undone change ever did.
 #[test]
 fn undo_gives_no_face_to_a_person_an_undone_change_put_it_with() {
-    for how in ["merge", "batch", "move"] {
+    for (how, alone) in [("merge", false), ("batch", false), ("move", false), ("merge", true), ("batch", true), ("move", true)] {
         let t = open();
         let (s, a, c, b) = (t.face("s", 0.1, SAM), t.face("a", 0.1, SAM), t.face("c", 0.1, SAM), t.face("b", 0.1, ADA));
         let bo = t.person("Bo", &[b], &[]);
-        let given = [s, a, c];
+        // With one face the first Undo puts nothing back at all.
+        let given = if alone { vec![s, c] } else { vec![s, a, c] };
         let sam = t.person("Sam", if how == "batch" { &given[..1] } else { &given }, &[]);
         let m = match how {
+            // Sam's own face goes along with a merge: hidden too, to leave nothing to put back.
             "merge" => t.merge("ada", sam, bo),
-            "batch" => t.batch("ada", bo, &[a, c], &[a, c]).unwrap(),
-            _ => t.move_to("ada", sam, &MoveTo::Person(bo), "", &[a, c]).record.unwrap(),
+            "batch" => t.batch("ada", bo, &given[1..], &given[1..]).unwrap(),
+            _ => t.move_to("ada", sam, &MoveTo::Person(bo), "", &given[1..]).record.unwrap(),
         };
         assert_eq!(t.state(c).person, Some(bo), "{how}");
         t.act("bob", bo, "ignore", "x", &[c]);
+        if alone && how == "merge" {
+            t.act("bob", bo, "ignore", "", &[s]);
+        }
         let (done, _, left) = t.undo_record("ada", m);
-        assert_eq!((matches!(done, Undo::Done(_)), left), (true, 1), "{how}: c is Bob's to undo");
+        assert_eq!((matches!(done, Undo::Done(_)), left), if alone { (false, left) } else { (true, 1) }, "{how}: c is Bob's to undo");
         let hid = t.state(c);
         assert_eq!(t.undo("bob", "x"), (0, 1, 0), "{how}");
         assert_eq!(t.state(c), hid, "{how}: it stays hidden, with nobody");
@@ -637,7 +642,7 @@ fn a_yes_and_a_guess_follow_the_face_to_an_edited_photo() {
     assert_eq!(rows, 0);
 }
 
-fn rng(s: &mut u64) -> usize {
+pub(super) fn rng(s: &mut u64) -> usize {
     *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     (*s >> 33) as usize
 }
