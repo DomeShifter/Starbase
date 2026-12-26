@@ -169,10 +169,12 @@ impl PhotoMode {
     pub(super) fn faces_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let n = self.alb.ppl.selected.len();
         let (not, yes) = (face_menu::words(FaceAct::Not, &c.name, n), face_menu::words(FaceAct::Confirm, &c.name, n));
+        // White: the button tints it in the colour of its words (a grey icon would look switched off).
+        let dots = crate::icons::icon_in("more_vert", egui::Color32::WHITE);
         let acts = [
             SelectionAction::main(&not.label, n >= 1).tip(&not.tip),
             SelectionAction::plain(&yes.label, n >= 1).short("Yes").tip(&yes.tip),
-            SelectionAction::plain(face_menu::MORE, true).icon(crate::icons::icon("more_vert")).tip(face_menu::MORE_TIP),
+            SelectionAction::plain(face_menu::MORE, true).icon(dots).tip(face_menu::MORE_TIP),
             SelectionAction::plain("Cancel", true).tip(face_menu::cancel_tip(n)),
         ];
         let (bar, b) = selection_bar(ui, theme::look(), &faces_words(n), &acts);
