@@ -78,6 +78,32 @@ pub fn choice_row(ui: &mut Ui, look: &Look, on: bool, main: &str, note: &str, ri
     resp
 }
 
+/// One of a few choices side by side, `width` wide: a radio, `main` in bold, a dim `note` under it and
+/// example tags. The chosen one has the accent frame.
+pub fn choice_card(ui: &mut Ui, look: &Look, width: f32, on: bool, main: &str, note: &str, tags: &[&str]) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 102.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, main));
+    let p = ui.painter_at(rect);
+    let fill = if resp.hovered() && !on { look.hover } else { Color32::TRANSPARENT };
+    let frame = if on { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
+    p.rect(rect, CornerRadius::same(8), fill, frame, egui::StrokeKind::Inside);
+    let c = rect.min + vec2(23.0, 22.0);
+    p.circle_stroke(c, 9.0, Stroke::new(2.0, if on { look.accent } else { look.dim }));
+    if on {
+        p.circle_filled(c, 5.0, look.accent);
+    }
+    let x = rect.left() + 43.0;
+    p.text(egui::pos2(x, c.y), egui::Align2::LEFT_CENTER, main, crate::header::bold(ui.ctx(), text::BODY), look.text);
+    p.text(egui::pos2(x, rect.top() + 47.0), egui::Align2::LEFT_CENTER, note, egui::FontId::proportional(text::NOTE), look.dim);
+    let mut at = egui::pos2(x, rect.top() + 77.0);
+    for name in tags {
+        let tag = Tag { name: (*name).into(), ..Tag::default() };
+        super::chip::paint_tag(ui, look, at, &tag, rect.right() - space::S - at.x);
+        at.x += tag_width(ui, look, &tag, false) + space::S;
+    }
+    resp
+}
+
 /// A plain line for a detail that has one value only (nothing to choose): the value, a quieter
 /// note after it, and where it came from at the right. `colour` (green for an added value, with
 /// the "+" the caller put in front) replaces the text colour.
