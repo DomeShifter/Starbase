@@ -117,7 +117,7 @@ class Doc:
     def saved(self, untouched=False):
         """The file on the server once this page has nothing left to save. `untouched`: nothing was ever changed, so
         the page has no save to tell of, and any other state is a change that shouldn't be there."""
-        want = None if untouched else "saved"
+        want = "nothing" if untouched else "saved"
         self.s.need(self.s.wait_for(lambda: self.shell().get("saved") == want and not self.s.snapshot("dirty"), 40), "saved", self.shell().get("saved"))
         r = self.api.get(f"{base}/api/files/{self.fid}")
         self.s.need(r.status == 200, "the file", r.status)
