@@ -3,7 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
 use super::*;
 use egui::{Modifiers, Vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use starbase_spell::own_words::{Did, Words, apply};
 use starbase_spell::web::WordsError;
 use starbase_spell::word_sync::{Answer, Nowhere, Op};
