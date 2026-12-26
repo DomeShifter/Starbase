@@ -385,6 +385,12 @@ fn clicks_and_letters_of_one_frame_keep_their_order() {
     steps(&mut h, 8);
     assert_eq!((has(&h), ends(&h)), (is("a", "b", "c"), &[FormEnd::Main][..]), "both boxes, Insert, and on");
 
+    // The letter still waits when the other box is clicked, which is drawn before the one it is for.
+    let (mut h, first, word, ..) = open();
+    at_once(&mut h, [&clicks(word)[..], &[text("a")], &clicks(first), &[text("b")]].concat());
+    steps(&mut h, 8);
+    assert_eq!((has(&h), ends(&h)), (is("b", "a", ""), &[][..]), "the lower box, then the upper one");
+
     let (mut h, first, ..) = open();
     at_once(&mut h, [&[text("a")][..], &clicks(first), &[text("b")]].concat());
     steps(&mut h, 6);

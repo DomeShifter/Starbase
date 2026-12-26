@@ -37,21 +37,28 @@ fn one_frame(h: &mut H, events: &[Event]) {
     steps(h, 1);
 }
 
-/// `link`: the Link window, else Document details; something is typed in it that can be saved.
-fn with_window(link: bool) -> (H, Pos2) {
+/// Two on the common window form, with something typed that can be saved, and one that reads its keys itself.
+const WINDOWS: [&str; 3] = ["Document details", "Link", "Page setup"];
+
+/// With the window open: also where its button is.
+fn with_window(name: &str) -> (H, Pos2) {
     let mut h = window(1200.0);
     h.state_mut().app.session.set_document(Document::from_text("The shared garden shed has a key."));
     steps(&mut h, 4);
-    if link {
+    if name == "Link" {
         run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 4}, "focus": {"block": 0, "off": 10}}));
         keys(&mut h, Modifiers::COMMAND, Key::K);
     } else {
-        menu(&mut h, &["File", "Document details"]);
+        menu(&mut h, &["File", name]);
     }
     steps(&mut h, 3);
+    let save = match name {
+        "Link" => "link:save",
+        "Page setup" => return (h, BESIDE),
+        _ => "details:save",
+    };
     type_text(&mut h, "example.com");
-    assert!(h.state().shell.over());
-    let save = place(&h, if link { "link:save" } else { "details:save" });
+    let save = place(&h, save);
     (h, save)
 }
 
@@ -71,8 +78,8 @@ fn at(h: &H) -> String {
 
 #[test]
 fn nothing_of_the_frame_in_which_another_document_comes_reaches_it() {
-    for link in [false, true] {
-        let save = with_window(link).1;
+    for name in WINDOWS {
+        let save = with_window(name).1;
         let frames: Vec<(&str, Vec<Event>)> = vec![
             ("letters", vec![text("lost")]),
             ("Enter, letters", vec![key(Key::Enter, Modifiers::NONE), text("lost")]),
@@ -86,15 +93,16 @@ fn nothing_of_the_frame_in_which_another_document_comes_reaches_it() {
             ("a click, letters, a click, letters", [&click(save)[..], &[text("lost")], &click(BESIDE), &[text("more")]].concat()),
         ];
         for (what, events) in frames {
-            let (mut h, _) = with_window(link);
+            let (mut h, _) = with_window(name);
+            assert!(h.state().shell.over(), "{name}");
             let before = arrives(&mut h);
             one_frame(&mut h, &events);
             steps(&mut h, 10);
-            assert!(!h.state().shell.over(), "link {link}, {what}");
-            assert_eq!(at(&h), before, "link {link}, {what}");
+            assert!(!h.state().shell.over(), "{name}, {what}");
+            assert_eq!(at(&h), before, "{name}, {what}");
             // It would have been seen: what is typed from now on arrives.
             type_text(&mut h, "ok");
-            assert_eq!(body_text(&mut h).matches("ok").count(), 1, "link {link}, {what}");
+            assert_eq!(body_text(&mut h).matches("ok").count(), 1, "{name}, {what}");
         }
     }
 }
@@ -102,25 +110,25 @@ fn nothing_of_the_frame_in_which_another_document_comes_reaches_it() {
 /// Typed right after the window closed, while the page hadn't the keyboard yet: for the document of that moment.
 #[test]
 fn what_still_waits_for_the_page_does_not_go_into_another_document() {
-    for link in [false, true] {
-        let (mut h, _) = with_window(link);
+    for name in WINDOWS {
+        let (mut h, _) = with_window(name);
         one_frame(&mut h, &[key(Key::Escape, Modifiers::NONE), text("lost")]);
         assert!(!h.state().shell.over());
         let before = arrives(&mut h);
         steps(&mut h, 10);
-        assert_eq!(at(&h), before, "link {link}");
+        assert_eq!(at(&h), before, "{name}");
     }
 }
 
 /// The clicks and letters that a window's own order made wait for the next frame go with it.
 #[test]
 fn what_waits_for_its_turn_does_not_go_into_another_document() {
-    for link in [false, true] {
-        let (mut h, _) = with_window(link);
+    for name in WINDOWS {
+        let (mut h, _) = with_window(name);
         one_frame(&mut h, &[&[text("a")][..], &click(BESIDE), &[text("lost")], &click(BESIDE), &[text("lost")]].concat());
         assert!(h.state().shell.over());
         let before = arrives(&mut h);
         steps(&mut h, 10);
-        assert_eq!(at(&h), before, "link {link}");
+        assert_eq!(at(&h), before, "{name}");
     }
 }
