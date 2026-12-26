@@ -278,34 +278,100 @@ async fn what_is_not_read_yet_says_so() {
     assert_eq!(names(&quiet(&w.app, WITH_ME, "sbob").await).len(), 4);
 }
 
-/// A read that fails for a moment, whichever one it is: 503, or the whole list; never a short one.
+/// The overview's question: only the files shared on their own, in the same shape.
+#[tokio::test]
+async fn single_ones_alone_when_asked() {
+    let w = world("single").await;
+    let g = quiet(&w.app, &format!("{WITH_ME}&single=1"), "sbob").await;
+    assert_eq!(names(&g), ["single.jpg"], "{}", g.json);
+    assert_eq!((&pic(&g, "single.jpg")["role"], &g.json["incomplete"]), (&json!("view"), &json!(false)));
+    keeps(&g, SECRET);
+}
+
+/// The words AI found are for who reaches the picture itself, not for an album's guests.
+#[tokio::test]
+async fn an_album_only_picture_has_no_ai_words() {
+    let w = world("words").await;
+    let svc = service(&w.app.store).unwrap();
+    svc.with_db(|ix| tags::set_on(ix, true)).unwrap();
+    let g = quiet(&w.app, WITH_ME, "sbob").await;
+    let v = |n: &str| pic(&g, n)["v"].as_str().unwrap().to_string();
+    let model = svc.tags_model();
+    svc.with_db(|ix| {
+        for n in ["a.jpg", "in_album.jpg"] {
+            tags::retag(ix, &v(n), model, &[("boat".to_string(), 0.3)]).unwrap();
+        }
+    });
+    let g = quiet(&w.app, WITH_ME, "sbob").await;
+    assert_eq!((&pic(&g, "a.jpg")["ai"], &pic(&g, "in_album.jpg")["ai"]), (&json!(["boat"]), &Value::Null), "{}", g.json);
+}
+
+/// A read that fails for a moment, whichever one it is: the whole list, 503, or (a drive, someone's albums)
+/// the rest with `incomplete`; never a short list that doesn't say so, and never more than the whole.
 #[tokio::test]
 async fn a_failed_read_is_never_a_short_list() {
     let w = world("failed").await;
     let id = drive(&w.app, "sbob", &format!("{DRIVE}mine")).await;
     let svc = service(&w.app.store).unwrap();
     for (url, n) in [(WITH_ME, 4), (DRIVES, 2)] {
-        assert_eq!(names(&quiet(&w.app, url, "sbob").await).len(), n, "control");
+        let g = quiet(&w.app, url, "sbob").await;
+        assert_eq!((names(&g).len(), &g.json["incomplete"]), (n, &json!(false)), "control");
         library::fail_next_rows(&svc);
         assert_eq!(get(&w.app, url, Some("sbob"), &[]).await.status, 503, "{url}: the index");
         assert_eq!(names(&get(&w.app, url, Some("sbob"), &[]).await).len(), n, "{url}: the next look");
     }
-    let albums = super::albums::path_for(&w.app.store, "sann");
-    let records =
-        [(WITH_ME, 4, w.app.store.meta().join("sharing.json")), (WITH_ME, 4, albums), (DRIVES, 2, w.app.store.full(&format!("+{id}/.drive.json")))];
-    for (url, n, file) in records {
-        let mut refused = 0;
+    let meta = w.app.store.meta();
+    // (question, file, how many come when the answer may be incomplete)
+    let records = [
+        (WITH_ME, 4, meta.join("sharing.json"), None),
+        (WITH_ME, 4, super::albums::path_for(&w.app.store, "sann"), Some(3)),
+        (DRIVES, 2, w.app.store.full(&format!("+{id}/.drive.json")), Some(0)),
+    ];
+    for (url, n, file, rest) in records {
+        let (mut refused, mut short) = (0, 0);
         for ok in 0..20 {
             crate::store::fail_read_anywhere(&file, ok);
             let g = get(&w.app, url, Some("sbob"), &[]).await;
             let failed = crate::store::end_fail_anywhere(&file);
-            assert!(g.status == 503 || (g.status == 200 && names(&g).len() == n), "{}, read {ok}: {} {}", file.display(), g.status, g.json);
-            refused += usize::from(g.status == 503);
+            let some = g.json["incomplete"] == json!(true);
+            let what = format!("{}, read {ok}: {} {}", file.display(), g.status, g.json);
+            match g.status {
+                503 => refused += 1,
+                _ if some => {
+                    assert_eq!((g.status, Some(names(&g).len()), &g.json["waiting"]), (200, rest, &json!(0)), "{what}");
+                    keeps(&g, SECRET);
+                    keeps(&g, DRIVE);
+                    short += 1;
+                }
+                _ => assert_eq!((g.status, names(&g).len()), (200, n), "{what}"),
+            }
             if !failed {
                 break;
             }
             assert_eq!(names(&quiet(&w.app, url, "sbob").await).len(), n, "{}: the next look", file.display());
         }
-        assert!(refused > 0, "{}: no read of it was made to fail", file.display());
+        assert!(if rest.is_some() { short > 0 } else { refused > 0 }, "{}: no read of it was made to fail", file.display());
+    }
+}
+
+/// A damaged record or albums file: the rest comes, marked, the same for somebody it doesn't concern.
+#[tokio::test]
+async fn a_damaged_drive_or_albums_file_leaves_the_rest_and_says_so() {
+    let w = world("damaged").await;
+    drive(&w.app, "sbob", &format!("{DRIVE}kept")).await;
+    let gone = drive(&w.app, "sbob", &format!("{DRIVE}gone")).await;
+    quiet(&w.app, DRIVES, "sbob").await;
+    std::fs::write(w.app.store.full(&format!("+{gone}/.drive.json")), b"{\"format\": 1,").unwrap();
+    std::fs::write(super::albums::path_for(&w.app.store, "sann"), b"{\"albums\": [").unwrap();
+    let g = quiet(&w.app, &format!("{DRIVES}&sort=name"), "sbob").await;
+    assert_eq!((names(&g), &g.json["incomplete"]), (vec!["ZZDRIVEkept-deep.jpg", "ZZDRIVEkept.jpg"], &json!(true)), "{}", g.json);
+    keeps(&g, &format!("{DRIVE}gone"));
+    keeps(&g, &gone);
+    let g = quiet(&w.app, &format!("{WITH_ME}&sort=name"), "sbob").await;
+    assert_eq!((names(&g), &g.json["incomplete"]), (vec!["a.jpg", "b.jpg", "single.jpg"], &json!(true)), "{}", g.json);
+    keeps(&g, SECRET);
+    for url in [DRIVES, WITH_ME] {
+        let g = quiet(&w.app, url, "scem").await;
+        assert_eq!((names(&g).len(), &g.json["incomplete"]), (0, &json!(true)), "nobody can say whether it is theirs: {}", g.json);
     }
 }

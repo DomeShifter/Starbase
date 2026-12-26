@@ -1,4 +1,4 @@
-//! Card 586: `GET /api/photos?shared=with_me|drives[&sort=&desc=1]`, every picture shared with me
+//! Card 586: `GET /api/photos?shared=with_me|drives[&sort=&desc=1][&single=1]`, every picture shared with me
 //! by name, or every picture in the shared drives I'm in, in one list, each once.
 //!
 //! - The same pictures as the "Shared with me" page and the drives' own folders show, no others:
@@ -8,8 +8,11 @@
 //!   ([`super::index::SHARE_ON`]), which changes nobody's settings and nobody's library.
 //! - A picture I reach only through a shared album comes with `album` (`OWNER/ID`, its pass) and
 //!   role `view`, without its folder, and with its place only when the album shows places.
-//! - Whatever can't be read for a moment (the records, a drive, the index) is 503, never a list
-//!   that is short without saying so.
+//! - Never a list that is short without saying so. One drive's record or one person's albums that can't be
+//!   read are left out and the answer says `incomplete`, the same to everyone: it can't be known whether
+//!   something of mine is in there. Whatever else can't be read (who may see what, what is locked, the
+//!   index) is 503, for without it the list could hold too much.
+//! - `single=1` (with_me): only the files shared on their own, for the page's overview.
 
 use std::collections::{HashMap, HashSet};
 
@@ -49,6 +52,8 @@ struct Gathered {
     items: Vec<Item>,
     /// One of the roots was still being looked through for the first time when the list of files was read.
     busy: bool,
+    /// A drive or someone's albums couldn't be read and are left out.
+    incomplete: bool,
 }
 
 pub(super) async fn route(app: &Shared, q: &HashMap<String, String>, sort: &str, desc: bool, me: Option<auth::User>) -> Response<Body> {
@@ -57,13 +62,14 @@ pub(super) async fn route(app: &Shared, q: &HashMap<String, String>, sort: &str,
         Some("drives") => Which::Drives,
         _ => return error(400, "shared is with_me or drives"),
     };
+    let single = q.get("single").is_some_and(|v| v == "1");
     let stars = stars_of(app, me.as_ref()).await;
-    let g = match blocking(app, move |a| gather(a, me, which)).await {
+    let g = match blocking(app, move |a| gather(a, me, which, single)).await {
         Some(Ok(g)) => g,
         Some(Err(Unreadable)) => return error(503, "Starbase couldn't read what is shared just now. Try again shortly."),
         None => return error(500, "server error"),
     };
-    let (a, sort) = (app.clone(), sort.to_string());
+    let (a, sort, incomplete) = (app.clone(), sort.to_string(), g.incomplete);
     let (mut photos, waiting, reading) = match crate::lockstat::spawn_blocking(move || build(&a, g, &sort, desc)).await {
         Ok(Some(Ok(got))) => got,
         Ok(Some(Err(Unreadable))) => return unreadable(),
@@ -71,19 +77,24 @@ pub(super) async fn route(app: &Shared, q: &HashMap<String, String>, sort: &str,
         Err(_) => return error(500, "server error"),
     };
     mark_stars(&mut photos, &stars);
-    let photos = stack_raw_pairs(super::tags_api::attach(app, photos).await);
+    let mut photos = super::tags_api::attach(app, photos).await;
+    // An album shows its guests no AI words (shared_albums.rs `open`).
+    for p in photos.iter_mut().filter(|p| p["album"].is_string()) {
+        p.as_object_mut().map(|p| p.remove("ai"));
+    }
+    let photos = stack_raw_pairs(photos);
     let shared = if which == Which::Drives { "drives" } else { "with_me" };
     send_json(
         &json!({
             "shared": shared, "enabled": true, "can_enable": false, "can_disable": false,
-            "photos": photos, "waiting": waiting, "reading": reading, "repaired": super::repair_note(&app.store),
+            "photos": photos, "waiting": waiting, "reading": reading, "incomplete": incomplete, "repaired": super::repair_note(&app.store),
         }),
         200,
     )
 }
 
-/// What I may see, from the access view alone (under the store lock).
-fn gather(a: &crate::App, me: Option<auth::User>, which: Which) -> Result<Gathered, Unreadable> {
+/// What I may see, from the access view alone (under the store lock); `single`: only what is shared on its own.
+fn gather(a: &crate::App, me: Option<auth::User>, which: Which, single: bool) -> Result<Gathered, Unreadable> {
     let Some(me) = me.filter(|_| a.auth) else { return Ok(Gathered::default()) };
     let failed = store::failed_reads::count_here();
     super::give_mount_ids(&a.store);
@@ -94,19 +105,22 @@ fn gather(a: &crate::App, me: Option<auth::User>, which: Which) -> Result<Gather
     let person = |u: &str| json!({"owner": u, "owner_name": names.get(u).map_or(u, String::as_str)});
     let mut files = Vec::new();
     if which == Which::Drives {
-        for (id, rec, _) in crate::drives::try_mine(&a.store, &me.username).map_err(|_| Unreadable)? {
+        let (mine, lost) = crate::drives::try_mine(&a.store, &me.username).map_err(|_| Unreadable)?;
+        g.incomplete = lost;
+        for (id, rec, _) in mine {
             let top = format!("+{id}");
             // The view was made without this drive: its record couldn't be read then.
             if acc.folder_role(&top) < sharing::Role::View {
-                return Err(Unreadable);
+                g.incomplete = true;
+                continue;
             }
             g.roots.push((top, g.from.len()));
             g.from.push(json!({"drive": id, "drive_name": rec["name"]}));
         }
     } else {
-        let (folders, single) = acc.shared_roots();
-        files = single;
-        for f in folders.into_iter().filter(|f| acc.given_folder_role(f) >= sharing::Role::View) {
+        let (folders, on_their_own) = acc.shared_roots();
+        files = on_their_own;
+        for f in folders.into_iter().filter(|f| !single && acc.given_folder_role(f) >= sharing::Role::View) {
             let from = person(store::space_of(&f));
             g.roots.push((f, g.from.len()));
             g.from.push(from);
@@ -146,8 +160,14 @@ fn gather(a: &crate::App, me: Option<auth::User>, which: Which) -> Result<Gather
         g.items.push(Item { seen: (id, path.clone(), false), role, from: g.from.len(), single: true });
         g.from.push(person(store::space_of(&path)));
     }
-    if which == Which::WithMe {
-        for (card, seen) in super::shared_albums::shared_with_me(a, &Some(me.clone())) {
+    // Before the albums: those may be left out for a failed read, what is above may not.
+    if store::failed_reads::count_here() != failed {
+        return Err(Unreadable);
+    }
+    if which == Which::WithMe && !single {
+        let (albums, lost) = super::shared_albums::try_shared_with_me(a, &me)?;
+        g.incomplete = lost;
+        for (card, seen) in albums {
             let text = |k: &str| card[k].as_str().unwrap_or_default().to_string();
             let from = g.from.len();
             // Folder left out: the owner's folders mean nothing to a guest (shared_albums.rs).
@@ -162,7 +182,7 @@ fn gather(a: &crate::App, me: Option<auth::User>, which: Which) -> Result<Gather
             }
         }
     }
-    if store::failed_reads::count_here() != failed { Err(Unreadable) } else { Ok(g) }
+    Ok(g)
 }
 
 /// A picture shared on its own in a folder Photos doesn't read: what the file itself says.

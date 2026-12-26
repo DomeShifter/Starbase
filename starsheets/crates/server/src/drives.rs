@@ -248,23 +248,30 @@ pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
         .collect()
 }
 
-/// [`mine`], in the order of their ids, or the error when it can't be told which drives those are:
-/// for an answer that must not leave a drive out without saying so (card 586).
-pub(crate) fn try_mine(store: &Store, me: &str) -> io::Result<Vec<(String, Value, Role)>> {
+/// [`mine`], in the order of their ids, and whether a drive's record (of any drive, mine or not) couldn't
+/// be read or is damaged, so that it isn't among them: for an answer that must not leave a drive out
+/// without saying so (card 586). The error when nothing can be told at all.
+pub(crate) fn try_mine(store: &Store, me: &str) -> io::Result<(Vec<(String, Value, Role)>, bool)> {
     let retired = retired(store).ok_or_else(|| io::Error::other("the list of removed accounts can't be read"))?;
     let owner = crate::sharing::server_owner(store);
-    let mut out = Vec::new();
+    let (mut out, mut lost) = (Vec::new(), false);
     for e in fs::read_dir(&store.root)? {
         let name = e?.file_name();
         let Some(id) = name.to_str().and_then(|n| n.strip_prefix('+')) else { continue };
-        if let Some(rec) = try_load(store, id)?
+        let rec = try_load(store, id).unwrap_or_else(|_| {
+            lost = true;
+            None
+        });
+        // [`try_load`] says "no such drive" of a damaged record too.
+        lost |= rec.is_none() && id_ok(id) && store.plain_space(&format!("+{id}")) && fs::symlink_metadata(record_path(store, id)).is_ok();
+        if let Some(rec) = rec
             && let Some(role) = role_in(&rec, &retired, &owner, me)
         {
             out.push((id.to_string(), rec, role));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    Ok((out, lost))
 }
 
 /// Space (`+<id>`) → my access there, for `sharing::Access` (D11).

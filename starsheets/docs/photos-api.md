@@ -69,8 +69,12 @@ minute), so new pictures show up without waiting for the regular rescan.
 Every picture in one list, each once: what other people shared with me by name (folders, single
 files, albums), or what is in the shared drives I am a member of. The answer is the folder listing's,
 with `shared` in place of `folder`, `sub` and `role`. While something is being looked through for the
-first time `reading` is true and `waiting` at least 1. When the shares, a drive or the index can't be
-read the answer is 503, never a short list. Each picture also carries:
+first time `reading` is true and `waiting` at least 1. `single=1` (`with_me`) gives only the files shared
+on their own.
+
+`incomplete` is true when a drive's record or one person's albums couldn't be read just now and are left
+out. It says so to everyone: nobody can tell whether something of theirs is among them. When anything else
+can't be read the answer is 503, never a short list. Each picture also carries:
 
 | Field | Meaning |
 |---|---|

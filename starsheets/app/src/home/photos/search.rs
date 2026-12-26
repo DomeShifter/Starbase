@@ -236,7 +236,7 @@ impl super::PhotoMode {
     /// remove), then quick filters for the years and places the results hold. Targets:
     /// `photos:chip:<key>` (chosen) and `photos:chip-add:<key>` (offered).
     pub(in crate::home) fn search_chips_ui(&mut self, ui: &mut Ui, store: &Backend) {
-        if !(self.shell.searching() && self.alb.tab.folder_grid()) {
+        if !(self.shell.searching() && self.lists_pictures()) {
             return;
         }
         let ctx = ui.ctx().clone();
