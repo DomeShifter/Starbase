@@ -106,6 +106,8 @@ pub mod new_dialog;
 #[cfg(test)]
 mod new_dialog_tests;
 pub mod people_picker;
+#[cfg(test)]
+mod people_picker_tests;
 pub mod person_name;
 #[cfg(test)]
 mod window_still_tests;

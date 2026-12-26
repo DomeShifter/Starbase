@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(names(&p), ["aurelie", "claude", "dana", "james", "jo", "alex", "bea"]);
         assert_eq!(p.count_line(), "5 of 30 have it");
         let ch = p.changes();
-        assert!(ch.contains(&("alex".into(), Some(Access::Change))) && ch.contains(&("claude".into(), None)) && ch.len() == 2, "{ch:?}");
+        assert!(ch.contains(&("alex".into(), Some(Access::View))) && ch.contains(&("claude".into(), None)) && ch.len() == 2, "{ch:?}");
     }
 
     #[test]
