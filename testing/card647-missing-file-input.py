@@ -147,7 +147,7 @@ def gone(r):
     r.s.pg.wait_for_timeout(3000)
     r.res["Try again: the same is said"] = r.has(PAGE, 10) and r.has(AGAIN, 3)
     if r.app == "sheets":
-        r.res["not called unsaved"] = "save-icon" not in r.targets()
+        r.res["not called saved or unsaved"] = r.s.snapshot("saveIcon") == "viewonly"
     r.nothing_goes()
     r.res["still said"] = r.has(PAGE, 3)
     r.press(HOME)

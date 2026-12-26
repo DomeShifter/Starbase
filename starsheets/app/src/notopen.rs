@@ -7,6 +7,8 @@ use gridcraft_ui_egui::SheetApp;
 use starbase_design::ui::not_open::{Act, KeptHere, NotOpen, Thing, Why, not_open_page};
 use starbase_design::ui::pages;
 
+use crate::shell::{SaveState, SaveStatus};
+
 /// A file that comes sooner than this shows no loading sign, which would only flash (seconds).
 const SIGN_AFTER: f64 = 0.4;
 /// Said when something is asked of the file then.
@@ -70,8 +72,10 @@ impl Absent {
         self.since = None;
     }
 
-    pub fn has_failed(&self) -> bool {
-        matches!(self.state, State::Failed(_))
+    /// What the title bar says once the file could not be opened, as in Docs and Slides: nothing here
+    /// was saved, waits to be, or can be tried again. None while it is being read.
+    pub fn status(&self) -> Option<SaveStatus> {
+        matches!(self.state, State::Failed(_)).then(|| SaveStatus::new(SaveState::ViewOnly, "View only"))
     }
 
     /// Whether the page still stands for the file: false once another spreadsheet is on it (one

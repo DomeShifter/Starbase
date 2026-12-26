@@ -189,3 +189,14 @@ fn a_file_waits_for_the_sign_in_and_is_then_read_once() {
     assert!(a.signed_in(2));
     assert!(!a.signed_in(2) && !a.signed_in(3), "once");
 }
+
+/// The title bar never says "Saved" (nor "Can't save") of a file that isn't open.
+#[test]
+fn the_title_bar_does_not_call_a_file_that_is_not_open_saved() {
+    let ctx = egui::Context::default();
+    let mut a = failed(Why::NotHere);
+    crate::shell::set_save_status(&ctx, a.status());
+    assert_eq!(crate::shell::save_info(&ctx, false).kind, starbase_savestate::SaveKind::ViewOnly);
+    a.again();
+    assert_eq!(a.status(), None, "being read: the bar says that it opens");
+}
