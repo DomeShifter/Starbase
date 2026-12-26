@@ -1464,7 +1464,7 @@ pub(super) const TEMPLATE_MARK: &str = "Template";
 const MARK_PAD: f32 = 7.0;
 
 fn mark_text(p: &egui::Painter, colour: Color32) -> std::sync::Arc<egui::Galley> {
-    p.layout_no_wrap(TEMPLATE_MARK.to_string(), FontId::proportional(12.0), colour)
+    p.layout_no_wrap(TEMPLATE_MARK.to_string(), FontId::proportional(starbase_design::current::text::LIST_META), colour)
 }
 
 /// The room the mark needs after the name `name`, with the gap before it: none for other files.
