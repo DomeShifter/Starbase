@@ -1446,6 +1446,8 @@ mod kanbanfields_route_tests;
 #[cfg(test)]
 mod notes_bin_items_tests;
 #[cfg(test)]
+mod notes_gap_tests;
+#[cfg(test)]
 mod notes_purge_tests;
 #[cfg(test)]
 mod notes_tests;
@@ -1456,3 +1458,5 @@ mod page_account_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;
+#[cfg(test)]
+mod words_kept_tests;

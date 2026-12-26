@@ -70,12 +70,14 @@ fn dated_years(segs: &[Seg]) -> Vec<i32> {
     ys
 }
 
+type Pattern = (&'static str, Box<dyn Fn(i32) -> f32>);
+
 #[test]
 fn labels_never_overlap_and_the_ends_stay() {
     for h in [120.0, 300.0, 500.0, 700.0, 1000.0, 1400.0] {
         for n in [1, 2, 5, 15, 40, 60] {
             let years: Vec<i32> = (0..n).map(|i| 2026 - i).collect();
-            let patterns: [(&str, Box<dyn Fn(i32) -> f32>); 3] = [
+            let patterns: [Pattern; 3] = [
                 ("even", Box::new(|_| 100.0)),
                 ("one huge", Box::new(|y| if y == 2020 { 50_000.0 } else { 50.0 })),
                 ("James-like", Box::new(|y| if (2012..=2018).contains(&y) { 4000.0 } else { 30.0 })),

@@ -130,6 +130,26 @@ pub fn formula_off() -> bool {
     starbase_design::settings_view::is_off(starbase_design::settings_view::FORMULA_OFF_KEY)
 }
 
+/// Whether the answer so far under a formula being typed is off (card 642), as [`value_off`].
+pub fn answer_off() -> bool {
+    starbase_design::settings_view::is_off(starbase_design::settings_view::ANSWER_OFF_KEY)
+}
+
+/// Turns the answer so far on or off: kept as [`set_off`].
+pub fn set_answer_off(off: bool) {
+    starbase_design::settings_view::off_save(starbase_design::settings_view::ANSWER_OFF_KEY, off);
+}
+
+/// Whether the formula help box is opened to its details: as the person left it.
+pub fn help_open() -> bool {
+    starbase_design::settings_view::is_off(starbase_design::settings_view::HELP_OPEN_KEY)
+}
+
+/// Keeps the formula help box opened or folded, as [`set_off`].
+pub fn set_help_open(open: bool) {
+    starbase_design::settings_view::off_save(starbase_design::settings_view::HELP_OPEN_KEY, open);
+}
+
 /// Turns completing values from the column on or off: kept as [`set_off`], and the engine's
 /// switch follows at once.
 pub fn set_value_off(app: &mut SheetApp, off: bool) {
@@ -148,6 +168,8 @@ pub fn set_formula_off(app: &mut SheetApp, off: bool) {
 pub fn apply(app: &mut SheetApp) {
     app.ui.autocomplete = !value_off();
     app.ui.formula_suggest = !formula_off();
+    // Our own box shows the function's parts (formulabox.rs, card 642).
+    app.ui.function_hint = false;
 }
 
 /// The card's state between frames.

@@ -798,7 +798,7 @@ struct NativeShell {
     settings: crate::settings::SettingsWindow,
     input: crate::input::Router,
     notes: crate::notes::Notes,
-    calc: crate::calcpreview::CalcPreview,
+    calc: crate::formulabox::FormulaBox,
     merge: crate::merge::MergeGuard,
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
@@ -956,6 +956,7 @@ impl eframe::App for NativeShell {
         self.edit_menu.before(&mut self.app, &ctx);
         self.find.keys(&self.app, &ctx);
         crate::dvpanel::delete_key(&mut self.app);
+        self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
         self.app.ui(ui);
         crate::shell::own_about(&mut self.app, &ctx);
@@ -975,7 +976,7 @@ impl eframe::App for NativeShell {
         self.find.intercept(&mut self.app);
         self.find.ui(&mut self.app, &ctx);
         self.find.bar_ui(&mut self.app, &ctx);
-        self.calc.ui(&self.app, ui);
+        self.calc.ui(&self.app, &ctx);
         self.merge.ui(&mut self.app, &ctx);
         self.panels.protect.warning_ui(&mut self.app, &ctx);
         self.spell.ui(&mut self.app, &ctx);

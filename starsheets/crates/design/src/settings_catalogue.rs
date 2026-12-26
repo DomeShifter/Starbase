@@ -355,6 +355,18 @@ pub const SECTIONS: &[Section] = &[
                 on: Where::Both,
                 row: None,
             },
+            Setting {
+                id: "sheets.suggest.answer",
+                label: "Show the answer while typing",
+                sentence: "Shows what a formula gives so far, under the cell, while you type it.",
+                control: Control::TickOff,
+                key: Key::Account("sheets.answer_preview_off"),
+                kept: Kept::Account,
+                words: &["answer", "result", "preview", "formula"],
+                owner_only: false,
+                on: Where::Both,
+                row: None,
+            },
         ],
     },
     Section {

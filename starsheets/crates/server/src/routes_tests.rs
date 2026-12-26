@@ -66,6 +66,7 @@ const LEGACY_PHOTOS_ROUTES: &[&str] = &[
     "have",
     "info",
     "lookalikes",
+    "map",
     "people",
     "places",
     "rotate",

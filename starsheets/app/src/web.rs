@@ -162,7 +162,7 @@ struct WebShell {
     /// Who gets the keyboard each frame: the grid or a dialog (input.rs).
     input: crate::input::Router,
     notes: crate::notes::Notes,
-    calc: crate::calcpreview::CalcPreview,
+    calc: crate::formulabox::FormulaBox,
     merge: crate::merge::MergeGuard,
     files: crate::files::Files,
     copyto: crate::copyto::CopyTo,
@@ -267,6 +267,8 @@ impl eframe::App for WebShell {
         crate::settings::follow_account(&mut self.app, self.home.active);
         // Spelling follows the account once it answers (card 142 slice 6b).
         crate::spelling::follow_account(starbase_design::settings_view::spell_read());
+        crate::spelling::tell(ctx);
+        crate::spelling::try_again(ctx);
         // The colour scheme follows the account (card 142 slice 3a), never before the one-time
         // question about this computer's own choices is settled (slice 4).
         if !starbase_design::settings_ask::hold()
@@ -304,7 +306,7 @@ impl eframe::App for WebShell {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.
             self.home.logic(ctx);
             crate::account::set_typing(false);
-            crate::unload_guard::set(self.home.unsaved_work());
+            crate::spelling::guard_unload(self.home.unsaved_work());
             self.share.logic(&self.app, ctx, &self.files);
             let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             for (name, bytes) in dropped {
@@ -356,7 +358,7 @@ impl eframe::App for WebShell {
                 doc.is_dirty()
             }
         });
-        crate::unload_guard::set(crate::unload_guard::should_guard(
+        crate::spelling::guard_unload(crate::unload_guard::should_guard(
             self.app.editor.is_some() || self.notes.typed(),
             dirty || crate::arrived::unread_changes(),
         ));
@@ -504,6 +506,7 @@ impl eframe::App for WebShell {
         crate::dvpanel::delete_key(&mut self.app);
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).
+        self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
         // The file of the address isn't open: a page in place of the cells (card 647).
         if !self.files.absent_ui(&mut self.app, ui) {
@@ -539,7 +542,7 @@ impl eframe::App for WebShell {
         self.find.intercept(&mut self.app);
         self.find.ui(&mut self.app, &ctx);
         self.find.bar_ui(&mut self.app, &ctx);
-        self.calc.ui(&self.app, ui);
+        self.calc.ui(&self.app, &ctx);
         self.merge.ui(&mut self.app, &ctx);
         self.files.ui(&mut self.app, ui);
         self.copyto.ui(&self.app, &ctx);

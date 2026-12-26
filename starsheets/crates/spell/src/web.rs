@@ -13,6 +13,9 @@ pub const DICT_BASE: &str = "/spell";
 /// The account's words API.
 pub const WORDS_API: &str = "/api/words";
 
+/// The status of an answer about somebody else than the page's person (`starbase_design::page_person::STATUS`).
+pub const OTHER_PERSON: u16 = 422;
+
 /// Why a words call failed. `status` 0 = the server couldn't be reached; 401 = not signed in
 /// (the caller keeps its words in memory/localStorage instead).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +27,22 @@ pub struct WordsError {
 impl WordsError {
     pub fn signed_out(&self) -> bool {
         self.status == 401
+    }
+
+    /// Another account is signed in on this browser than the one the page was loaded for.
+    pub fn other_person(&self) -> bool {
+        self.status == OTHER_PERSON
+    }
+
+    /// No for good: the same request would be refused again. Not signed out, too slow, too early or too
+    /// often: those pass.
+    pub fn refused(&self) -> bool {
+        (400..500).contains(&self.status) && !matches!(self.status, 401 | 408 | 425 | 429) && !self.other_person()
+    }
+
+    /// What the person is told when a change of their words failed.
+    pub fn said(&self) -> String {
+        if self.status == 0 { format!("Your dictionary couldn't be changed: {}.", self.message) } else { self.message.clone() }
     }
 }
 
@@ -46,21 +65,9 @@ pub fn dict_url(lang: Language, ext: &str) -> String {
     format!("{DICT_BASE}/{DICT_HASH}/{}/spelling.{ext}", lang.dir())
 }
 
-/// URL that removes `word` (percent-encoded: words may hold `'`, `/`, `?`, non-ASCII).
-pub fn remove_url(word: &str) -> String {
-    let mut out = format!("{WORDS_API}/");
-    for b in word.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// Request body of "add one word".
-pub fn add_body(word: &str) -> String {
+/// Request body of "add one word" and "remove one word": a word is never part of an address, where some
+/// (`import`, `..`) mean something else.
+pub fn word_body(word: &str) -> String {
     serde_json::json!({ "word": word }).to_string()
 }
 
@@ -77,7 +84,7 @@ pub fn parse_words(status: u16, body: &str) -> Result<Vec<String>, WordsError> {
         return Err(WordsError { status, message });
     }
     let list = json["words"].as_array().ok_or_else(|| WordsError { status, message: "the words list answer had no words".into() })?;
-    Ok(list.iter().filter_map(|w| w.as_str().map(str::to_string)).collect())
+    Ok(list.iter().filter_map(|w| w.as_str().map(str::to_lowercase)).collect())
 }
 
 /// Builds a [`Speller`] from the fetched file texts.
@@ -91,6 +98,10 @@ mod net {
     use wasm_bindgen::JsCast;
 
     async fn request(method: &str, url: &str, body: Option<String>) -> Result<(u16, String), String> {
+        ask(method, url, body).await.map(|(status, text, _)| (status, text))
+    }
+
+    async fn ask(method: &str, url: &str, body: Option<String>) -> Result<(u16, String, web_sys::Headers), String> {
         let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let init = web_sys::RequestInit::new();
         init.set_method(method);
@@ -108,32 +119,47 @@ mod net {
             .dyn_into()
             .map_err(js)?;
         let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(js)?).await.map_err(js)?;
-        Ok((resp.status(), text.as_string().unwrap_or_default()))
+        Ok((resp.status(), text.as_string().unwrap_or_default(), resp.headers()))
     }
 
-    async fn words_call(method: &str, url: &str, body: Option<String>) -> Result<Vec<String>, WordsError> {
-        let (status, text) = request(method, url, body).await.map_err(|message| WordsError { status: 0, message })?;
-        parse_words(status, &text)
+    /// Sends one request of [`crate::word_sync`]. `other` = `starbase_design::page_person::other`: what is
+    /// said when the answer is about somebody else than the page's person; nothing of it is used then.
+    pub async fn send(op: &crate::word_sync::Op, other: fn(&web_sys::Headers) -> Option<String>) -> Result<Vec<String>, WordsError> {
+        use crate::word_sync::Op;
+        let (method, url, body) = match op {
+            Op::Read => ("GET", WORDS_API.to_string(), None),
+            Op::Add(w) => ("POST", WORDS_API.to_string(), Some(word_body(w))),
+            Op::Import(l) => ("POST", format!("{WORDS_API}/import"), Some(import_body(l))),
+            Op::Remove(w) => ("POST", format!("{WORDS_API}/remove"), Some(word_body(w))),
+        };
+        let (status, text, headers) = ask(method, &url, body).await.map_err(|message| WordsError { status: 0, message })?;
+        match other(&headers).filter(|_| status != OTHER_PERSON) {
+            Some(message) => Err(WordsError { status: OTHER_PERSON, message }),
+            None => parse_words(status, &text),
+        }
     }
 
-    /// The signed-in account's own words (lower case, sorted).
-    pub async fn list() -> Result<Vec<String>, WordsError> {
-        words_call("GET", WORDS_API, None).await
+    thread_local! {
+        static BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    /// "Add to dictionary": returns the new list.
-    pub async fn add(word: &str) -> Result<Vec<String>, WordsError> {
-        words_call("POST", WORDS_API, Some(add_body(word))).await
-    }
-
-    /// Removes one word: returns the new list.
-    pub async fn remove(word: &str) -> Result<Vec<String>, WordsError> {
-        words_call("DELETE", &remove_url(word), None).await
-    }
-
-    /// One-time upload of a browser's old words: returns the new list.
-    pub async fn import(words: &[String]) -> Result<Vec<String>, WordsError> {
-        words_call("POST", &format!("{WORDS_API}/import"), Some(import_body(words))).await
+    /// Whether the connection came back since this was last asked. The first call starts listening;
+    /// `wake` is called when it comes back.
+    pub fn came_back(wake: impl Fn() + 'static) -> bool {
+        thread_local! {
+            static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !LISTENING.replace(true)
+            && let Some(w) = web_sys::window()
+        {
+            let f = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+                BACK.set(true);
+                wake();
+            });
+            let _ = w.add_event_listener_with_callback("online", f.as_ref().unchecked_ref());
+            f.forget();
+        }
+        BACK.take()
     }
 
     /// Fetches a language's Hunspell files as text: (`.aff`, `.dic`). For an engine that has its
@@ -160,7 +186,7 @@ mod net {
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{add, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, import, list, remove};
+pub use net::{came_back, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, send};
 
 #[cfg(test)]
 mod tests {
@@ -172,8 +198,6 @@ mod tests {
         assert_eq!(dict_url(Language::EnUs, "aff"), format!("/spell/{DICT_HASH}/en-us/spelling.aff"));
         assert_eq!(DICT_HASH.len(), 16);
         assert_eq!(thesaurus_url(), format!("/spell/{DICT_HASH}/thesaurus/en.tsv"));
-        assert_eq!(remove_url("kanban"), "/api/words/kanban");
-        assert_eq!(remove_url("o'neil/é?"), "/api/words/o%27neil%2F%C3%A9%3F");
     }
 
     #[test]
@@ -183,7 +207,10 @@ mod tests {
         assert_eq!((e.status, e.message.as_str()), (400, "Your dictionary is full"));
         assert!(parse_words(401, "").unwrap_err().signed_out());
         assert!(parse_words(200, "nope").is_err());
-        assert_eq!(add_body("x"), r#"{"word":"x"}"#);
+        let no = |status| WordsError { status, message: String::new() }.refused();
+        assert!([400, 403, 404, 405, 409, 413].into_iter().all(no), "asking again changes nothing");
+        assert!(![0, 401, 408, 422, 425, 429, 500, 503].into_iter().any(no), "these pass, or nobody knows");
+        assert_eq!(word_body("x"), r#"{"word":"x"}"#);
         assert_eq!(import_body(&["a".into()]), r#"{"words":["a"]}"#);
     }
 

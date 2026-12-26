@@ -66,12 +66,15 @@ pub use folder_picker::*;
 pub mod pages;
 pub use pages::*;
 pub mod chip;
+mod grip;
 pub mod new_button;
 pub mod not_open;
 pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
 pub mod inline_message;
+mod keyboard;
+pub use keyboard::keep_keys;
 mod marked_words;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
 pub mod job_bar;
@@ -140,13 +143,17 @@ pub mod comment_thread;
 #[cfg(test)]
 mod comment_thread_tests;
 pub mod version_history;
-pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub use chip::{
+    ChipIcon, ChipTone, LABEL_COLOURS, Tag, TagColour, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours,
+    tag_chip, tag_colour_button, tag_look, tag_width,
+};
+pub use grip::grip_dots;
 pub use info_card::{NoteCardOut, info_card, note_card};
 pub use marked_words::words_selected;
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
 pub mod suggest_list;
-pub use suggest_list::{SuggestOut, SuggestRow, match_order, suggest_keys, suggest_list};
+pub use suggest_list::{SuggestOut, SuggestRow, match_order, suggest_keys, suggest_list, suggest_list_with};
 
 pub(crate) const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
@@ -631,6 +638,22 @@ pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<
 /// the caller hands over the text, the house builds the box.
 pub fn line_field_at(ui: &mut Ui, look: &Look, rect: Rect, value: &mut dyn egui::TextBuffer, id: egui::Id, font: f32, hint: &str) -> Response {
     text_field_at(ui, look, rect, egui::TextEdit::singleline(value), id, font, hint)
+}
+
+/// True while another window lies over this one (a question, the sign-in box). A box that asks for the
+/// keyboard by itself must not do so then: it would take the letters typed above it ([`keep_keys`] sees to it).
+pub fn is_covered(ui: &Ui) -> bool {
+    let layer = ui.layer_id();
+    let page = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(PAGE_COVERED))).unwrap_or(false);
+    page || !ui.ctx().memory(|m| m.allows_interaction(layer))
+}
+
+/// Set while something outside egui lies over the whole page.
+const PAGE_COVERED: &str = "starbase_page_covered";
+
+/// Says whether something egui knows nothing of (a form in the web page) lies over everything; see [`is_covered`].
+pub fn cover_page(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAGE_COVERED), on));
 }
 
 /// A search bar: a fully rounded field with [`text::SEARCH`] text.
@@ -1801,6 +1824,17 @@ pub fn dialog_footer_left(ui: &mut Ui, look: &Look, left: &str, labels: &[&str],
 
 /// [`dialog_footer_left`] with a ready-made left button (e.g. Copy link with its link icon).
 pub fn dialog_footer_left_with(ui: &mut Ui, look: &Look, left: Pill, labels: &[&str], main_enabled: bool) -> (Response, Vec<Response>) {
+    dialog_footer_left_ui(ui, look, labels, main_enabled, |ui| ui.add(left))
+}
+
+/// [`dialog_footer_left`] with anything at the left edge ("+ New field" and a quiet "Deleted (2)").
+pub fn dialog_footer_left_ui<R>(
+    ui: &mut Ui,
+    look: &Look,
+    labels: &[&str],
+    main_enabled: bool,
+    left: impl FnOnce(&mut Ui) -> R,
+) -> (R, Vec<Response>) {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());
     let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1810,7 +1844,7 @@ pub fn dialog_footer_left_with(ui: &mut Ui, look: &Look, left: Pill, labels: &[&
             let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
             out.push(ui.add_enabled(!main || main_enabled, b));
         }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(left)).inner
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left).inner
     });
     out.reverse();
     (row.inner, out)
@@ -2082,7 +2116,7 @@ mod tests {
                                 tiles.push(r);
                                 if edit_on == Some(i) {
                                     let at = Rect::from_min_size(r.min + vec2(0.0, 132.0), vec2(144.0, 26.0));
-                                    let id = egui::Id::new("name");
+                                    let id = egui::Id::unique("name");
                                     let f = text_field_at(ui, &Look::DARK, at, egui::TextEdit::singleline(text), id, 14.0, "Name");
                                     field = Some(f.rect);
                                 }

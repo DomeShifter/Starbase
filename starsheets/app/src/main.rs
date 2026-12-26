@@ -44,6 +44,7 @@ mod busyrule;
 mod calcpreview;
 #[cfg(test)]
 mod cell_loss_tests;
+mod formulabox;
 // The shared pointer check, by path: it is its crate's test code.
 mod cfpanel;
 mod chartpanel;
