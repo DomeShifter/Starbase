@@ -1,9 +1,8 @@
-//! Edit › Find and replace (Ctrl+H), after Google Sheets: Find, Replace with, Search (all sheets,
-//! this sheet or a range), Match case, Match entire cell contents, Search using regular
-//! expressions, Also search within formulas; Find, Replace, Replace all and Done. Takes over
-//! GridCraft's Find dialog. Ctrl+F opens Sheets' small find bar instead (top right): this sheet
-//! only, "n of N", ↑ ↓ (or Enter / Shift+Enter) through the matches, ⋮ for the full Find and
-//! replace, ✕ (or Esc) to close.
+//! The Find bar of Sheets (card 645): the shared strip under the toolbar (`starbase_design::ui::FindBar`),
+//! opened by Ctrl+F, F3, and with its Replace part by Ctrl+H and Edit › Find and replace. This file
+//! says what is found, how many there are and what Replace does; the strip knows the keys and the looks.
+//! A cell is found when `decide` has an answer for it, so the count and Replace all speak of the
+//! same cells.
 //!
 //! Replace works on what a cell shows, which can be less than what it holds (card 645). So one
 //! function, `decide`, judges every cell: it is changed only when nothing is lost that the person
@@ -11,29 +10,29 @@
 
 use std::collections::BTreeMap;
 
-use egui::{RichText, vec2};
+use egui::{Id, Key, Ui};
 use gridcraft_engine::core::{CellRef, RangeRef, Value, split_sheet};
 use gridcraft_engine::model::{Cell, Visibility, Workbook};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::ui::{FindBar, FindBarIcons, FindBarParts, FindKeys, find_bar};
 
 use crate::house;
 use crate::workbookmark::WorkbookMark;
 
-const SCOPES: &[&str] = &["All sheets", "This sheet", "Specific range"];
+const SCOPES: &[&str] = &["This sheet", "All sheets", "Range"];
 
 #[derive(Default)]
 pub struct FindReplace {
-    open: bool,
-    find: String,
-    with: String,
+    /// The strip: the words, and which parts are open.
+    strip: FindBar,
     scope: usize,
     range: String,
     match_case: bool,
     whole: bool,
     regex: bool,
     formulas: bool,
-    /// What happened last ("Result 2 of 5", "No results for …"), when it wasn't Replace all.
+    /// What the last Replace did, when it wasn't Replace all.
     status: String,
     /// What the last Replace all did, while it is still so.
     done: Option<Done>,
@@ -42,13 +41,39 @@ pub struct FindReplace {
     /// Somebody else has the file open (`others_here`; only a browser knows, so tests say it here).
     #[cfg(not(target_arch = "wasm32"))]
     others: bool,
-    focus: bool,
-    /// The Ctrl+F bar: open, its text, focus wanted, the match shown and how many there are.
-    bar: bool,
-    bar_text: String,
-    bar_focus: bool,
-    bar_at: Option<usize>,
-    bar_count: usize,
+    /// What there is to step through; none until the first count.
+    found: Option<Found>,
+    /// The match the strip showed, with what it held then. Replace changes that one and no other.
+    shown: Option<(usize, CellRef, Option<Cell>)>,
+    /// The file the strip was opened in.
+    doc: Option<u64>,
+}
+
+/// The cells that have the words, counted once for each wish and workbook.
+struct Found {
+    /// The words and the options.
+    wish: String,
+    /// The sheet they are for; none when it is all of them.
+    sheet: Option<usize>,
+    of: WorkbookMark,
+    /// When the workbook was first seen changed since.
+    stale: Option<f64>,
+    /// In the order of the sheets, row by row; without those on hidden sheets.
+    cells: Vec<(usize, CellRef)>,
+    hidden: usize,
+    /// The words or the range can't be read.
+    error: Option<String>,
+}
+
+/// Where to go from the selected cell.
+#[derive(Clone, Copy)]
+enum Go {
+    /// The first match there is.
+    First,
+    /// The selected cell when it is a match, else the next.
+    Here,
+    /// So many matches on (minus: back).
+    Step(i32),
 }
 
 /// How many changed cells Undo brings back for certain: each is one step, and a file that isn't
@@ -153,9 +178,8 @@ struct Done {
 }
 
 impl Done {
-    /// The sentence, with the first `named` reasons by name and the others as a number; with what
-    /// to do `instead`, or without.
-    fn says(&self, named: usize, instead: bool) -> String {
+    /// The sentence, every reason named.
+    fn says(&self) -> String {
         let mut out = match self.changed {
             0 => "Nothing changed.".to_string(),
             1 => "1 cell changed.".to_string(),
@@ -168,29 +192,10 @@ impl Done {
         // The one that can say what to do is always named, at the end.
         let (last, mut rest): (Vec<_>, Vec<_>) = self.left.iter().map(|(w, n)| (*w, *n)).partition(|(w, _)| *w == Why::Mark);
         rest.sort_by_key(|(w, n)| (std::cmp::Reverse(*n), *w));
-        let others: usize = rest.iter().skip(named).map(|(_, n)| n).sum();
-        let mut parts: Vec<String> = rest.iter().take(named).map(|(w, n)| w.counted(*n)).collect();
-        if others > 0 {
-            parts.push(format!("{others} for {}", if parts.is_empty() && last.is_empty() { "several reasons" } else { "other reasons" }));
-        }
-        parts.extend(last.iter().map(|(w, n)| w.counted(*n) + if instead { w.instead(*n) } else { "" }));
+        let mut parts: Vec<String> = rest.iter().map(|(w, n)| w.counted(*n)).collect();
+        parts.extend(last.iter().map(|(w, n)| w.counted(*n) + w.instead(*n)));
         out += &format!(" {total} left alone: {}.", parts.join(", "));
         out
-    }
-
-    /// Shows the sentence that names most in no more than two lines; the whole of it on hover.
-    fn show(&self, ui: &mut egui::Ui) {
-        let font = egui::FontId::proportional(house::BODY);
-        let width = ui.available_width();
-        let fits = |text: &String| ui.painter().layout(text.clone(), font.clone(), egui::Color32::PLACEHOLDER, width).rows.len() <= 2;
-        let whole = self.says(self.left.len(), true);
-        let shorter = (0..=self.left.len()).rev().flat_map(|n| [(n, true), (n, false)]).map(|(n, instead)| self.says(n, instead));
-        let text = shorter.into_iter().find(fits).unwrap_or_else(|| self.says(0, false));
-        let folded = text != whole;
-        let r = ui.label(RichText::new(text).size(house::BODY));
-        if folded {
-            r.on_hover_text(whole);
-        }
     }
 
     /// Whether every cell it wrote still holds that. Not when the server refused the change (it is
@@ -252,276 +257,286 @@ struct Matcher {
 
 impl Matcher {
     fn new(f: &FindReplace) -> Result<Matcher, String> {
-        let body = if f.regex { f.find.clone() } else { regex::escape(&f.find) };
+        let body = if f.regex { f.strip.find.clone() } else { regex::escape(&f.strip.find) };
         let body = if f.whole { format!("^(?:{body})$") } else { body };
         regex::RegexBuilder::new(&body)
             .case_insensitive(!f.match_case)
             .build()
             .map(|re| Matcher { re })
-            .map_err(|_| "That isn't a valid regular expression.".to_string())
+            .map_err(|_| "Not a valid pattern".to_string())
     }
 }
 
 impl FindReplace {
-    /// Opens on Ctrl+H, Edit › Find and replace, and GridCraft's own Find dialog.
+    /// Edit › Find and replace, and GridCraft's own Find dialog.
     pub fn intercept(&mut self, app: &mut SheetApp) {
         if app.dialog.as_ref().is_some_and(|d| matches!(d.name.as_str(), "find" | "replace")) {
             app.dialog = None;
-            self.open_window();
+            self.strip.open(!app.session.read_only);
+            self.opened(app, true);
         }
     }
 
-    fn open_window(&mut self) {
-        self.open = true;
-        self.focus = true;
+    /// Closes the strip (another file, version history); the words stay for the next time.
+    pub fn close(&mut self, ctx: &egui::Context) {
+        if self.strip.open {
+            self.strip.close(ctx);
+        }
+        self.forget();
+    }
+
+    fn forget(&mut self) {
+        self.found = None;
+        self.say_nothing();
+    }
+
+    fn say_nothing(&mut self) {
         self.status.clear();
         self.done = None;
     }
 
-    /// Ctrl+F and Ctrl+H (before the grid or the cell editor sees them, editing or not): the find
-    /// bar and Find and replace. egui's text box would read Ctrl+H as Backspace, so the app takes it.
-    /// Ctrl+W (delete the word before) is dropped too: no app uses it and a browser closes the tab.
-    pub fn keys(&mut self, app: &SheetApp, ctx: &egui::Context) {
-        let was = self.bar;
-        self.take_keys(ctx);
-        if self.bar && !was {
-            // A bar opened on its old text counts again, so the arrows are not greyed by a stale 0.
-            self.bar_count = self.bar_matches(app).len();
+    /// The strip just opened: `words` = start with the selected words. Those of the last search stay
+    /// when the match it showed is still the selected cell.
+    fn opened(&mut self, app: &SheetApp, words: bool) {
+        self.forget();
+        let last = self.shown.as_ref().is_some_and(|(s, c, _)| Some((*s, *c)) == here(app)) && !self.strip.find.is_empty();
+        if words
+            && !(last && app.editor.is_none())
+            && let Some(t) = selected_words(app)
+        {
+            self.strip.find = t;
         }
     }
 
-    fn take_keys(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers};
-        let take = |ctx: &egui::Context, key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key) | i.consume_key(Modifiers::CTRL, key));
-        if take(ctx, Key::F) {
-            self.bar = true;
-            self.bar_focus = true;
+    /// The keys of the frame and the strip, right under the toolbar: before anything else reads the
+    /// keys. `focus` is which widget had the keyboard as the frame began; the answer is that for the
+    /// grid's rules (`input.rs`).
+    pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui, focus: Option<Id>) -> Option<Id> {
+        let ctx = ui.ctx().clone();
+        let doc = app.session.active().map(|d| d.uid);
+        if self.doc != doc {
+            self.close(&ctx);
+            (self.doc, self.shown) = (doc, None);
         }
-        // While a cell is edited the shared filter (emacs_keys) has already taken Ctrl+H out of the input.
-        if take(ctx, Key::H) | crate::emacs_keys::take(ctx, Key::H) {
-            self.open_window();
+        // Delete the word before: no app uses it, and a browser closes the tab.
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W) | i.consume_key(egui::Modifiers::CTRL, Key::W));
+        let can_replace = !app.session.read_only;
+        let asked = self.strip.keys(
+            ui,
+            FindKeys {
+                covered: crate::input::modal_showing(&ctx),
+                can_replace,
+                page_f3: app.editor.as_ref().is_some_and(|e| e.python || e.text.trim_start().starts_with('=')),
+                ctrl_h: crate::emacs_keys::take_at(&ctx, Key::H),
+            },
+        );
+        if let Some(words) = asked.opened {
+            self.opened(app, words);
         }
-        take(ctx, Key::W);
-        // Ctrl+K (link) and Ctrl+U (underline) while typing in a cell have no app feature there: they do nothing.
-    }
-
-    /// This sheet's cells that show `bar_text` (any case), row by row.
-    fn bar_matches(&self, app: &SheetApp) -> Vec<CellRef> {
-        let Some(d) = app.session.active() else { return vec![] };
-        let needle = self.bar_text.trim().to_lowercase();
-        if needle.is_empty() {
-            return vec![];
-        }
-        let sheet = d.wb.active_sheet();
-        let Some(sh) = d.wb.sheets.get(sheet) else { return vec![] };
-        let mut cells: Vec<CellRef> = sh
-            .cells
-            .iter()
-            .filter(|(_, c)| !matches!(c.value, Value::Empty))
-            .map(|(at, c)| (at, gridcraft_engine::display::format(&c.value, d.wb.styles.get(c.style).num_fmt.as_str(), &d.wb).text))
-            .filter(|(_, t)| t.to_lowercase().contains(&needle))
-            .map(|(at, _)| at)
-            .collect();
-        cells.sort_by_key(|c| (c.row, c.col));
-        cells
-    }
-
-    /// The Ctrl+F bar, top right of the sheet.
-    pub fn bar_ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        if !self.bar {
-            return;
-        }
-        let (mut go, mut close, mut full) = (None::<i32>, false, false);
-        egui::Area::new(egui::Id::unique("starsheets_find_bar"))
-            .anchor(egui::Align2::RIGHT_TOP, vec2(-24.0, 136.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let card = house::card_frame().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let r = ui
-                            .allocate_ui(vec2(200.0, house::FIELD_HEIGHT), |ui| {
-                                house::text_box(ui, "findbar:text", &mut self.bar_text, "Find in sheet")
-                            })
-                            .inner;
-                        if self.bar_focus {
-                            r.request_focus();
-                            self.bar_focus = false;
-                        }
-                        if r.changed() {
-                            self.bar_at = None;
-                            go = Some(0);
-                        }
-                        let (enter, shift, esc) =
-                            ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::Escape)));
-                        if r.lost_focus() && enter {
-                            go = Some(if shift { -1 } else { 1 });
-                            self.bar_focus = true;
-                        }
-                        if esc && (r.has_focus() || r.lost_focus()) {
-                            close = true;
-                        }
-                        let shown = match (self.bar_at, self.bar_count) {
-                            (_, 0) => "0 of 0".to_string(),
-                            (Some(i), n) => format!("{} of {n}", i + 1),
-                            (None, n) => format!("{n} found"),
-                        };
-                        // The count and the arrows are the shared find row (also Docs' Find pane).
-                        let style = starbase_design::ui::FindStepLook {
-                            button: vec2(house::BUTTON_HEIGHT, house::BUTTON_HEIGHT),
-                            icon: house::ICON,
-                            radius: house::BUTTON_RADIUS,
-                            text_size: house::BODY,
-                            spread: false,
-                        };
-                        let icons = [crate::icons::icon("keyboard_arrow_up"), crate::icons::icon("keyboard_arrow_down")];
-                        let out = starbase_design::ui::find_step_row(
-                            ui,
-                            crate::theme::look(),
-                            style,
-                            &shown,
-                            self.bar_count > 0,
-                            icons,
-                            starbase_design::ui::MATCH_TIPS,
-                        );
-                        house::target(ui.ctx(), "findbar:prev", out.prev.rect);
-                        house::target(ui.ctx(), "findbar:next", out.next.rect);
-                        go = out.step.map(|d| d as i32).or(go);
-                        let icon = |ui: &mut egui::Ui, name: &str, tag: &str, tip: &str| {
-                            let r = house::icon_button(ui, name, tip, false);
-                            house::target(ui.ctx(), tag, r.rect);
-                            r.clicked()
-                        };
-                        if icon(ui, "more_vert", "findbar:more", "Find and replace (Ctrl+H)") {
-                            full = true;
-                        }
-                        if icon(ui, "close", "findbar:close", "Close (Esc)") {
-                            close = true;
-                        }
-                    });
-                });
-                // A click on the arrows or the count is not a click away from the box: the keyboard
-                // stays in it, so Enter and Shift+Enter keep stepping (card 353 D; in Docs the page
-                // got the keyboard and the next Enter replaced the match).
-                if ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| card.response.rect.contains(p))) {
-                    self.bar_focus = true;
-                }
-            });
-        if let Some(step) = go {
-            let all = self.bar_matches(app);
-            self.bar_count = all.len();
-            if all.is_empty() {
-                self.bar_at = None;
-            } else {
-                let n = all.len();
-                let i = match (self.bar_at, step) {
-                    (Some(i), 1) => (i + 1) % n,
-                    (Some(i), -1) => (i + n - 1) % n,
-                    (Some(i), _) => i.min(n - 1),
-                    (None, -1) => n - 1,
-                    (None, _) => 0,
-                };
-                self.bar_at = Some(i);
-                let sheet = app.session.active().map_or(0, |d| d.wb.active_sheet());
-                Self::select(app, sheet, all[i]);
+        if can_replace {
+            for _ in 0..asked.undo {
+                app.run_or_alert("edit.undo", json!({}));
             }
         }
-        if full {
-            self.find = self.bar_text.clone();
-            self.open_window();
-            close = true;
+        if !self.strip.open {
+            self.forget();
+            return if asked.handed_over { None } else { focus };
         }
-        if close {
-            self.bar = false;
-            self.bar_at = None;
+        if self.shown.as_ref().is_some_and(|(s, c, _)| Some((*s, *c)) != here(app)) {
+            self.shown = None;
         }
-    }
-
-    pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        if !self.open {
-            return;
-        }
-        let mut closed = false;
-        let mut action = None;
+        self.count(app, &ctx, asked.step != 0);
         if self.done.as_mut().is_some_and(|d| !d.stands(app)) {
             self.done = None;
         }
-        let quiet = self.quiet_line(app, ctx);
-        house::dialog(ctx, "starsheets_find_replace", 460.0, "Find and replace", Some(&mut closed), |ui| {
-            let field = |ui: &mut egui::Ui, label: &str, salt: &str, text: &mut String, hint: &str| {
-                ui.horizontal(|ui| {
-                    label_cell(ui, label);
-                    house::text_box(ui, salt, text, hint)
-                })
-                .inner
-            };
-            let r = field(ui, "Find", "find:find", &mut self.find, "");
-            if self.focus {
-                r.request_focus();
-                self.focus = false;
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                action = Some("find");
-            }
-            field(ui, "Replace with", "find:with", &mut self.with, "");
+        let count = self.count_words();
+        let said = self.done.as_ref().map_or_else(|| self.status.clone(), Done::says);
+        let note = self.quiet_line(app, &ctx, can_replace && self.strip.replace);
+        let icon = crate::icons::icon;
+        let parts = FindBarParts {
+            look: crate::theme::look(),
+            icons: FindBarIcons {
+                up: icon("keyboard_arrow_up"),
+                down: icon("keyboard_arrow_down"),
+                replace: icon("find_replace"),
+                options: icon("tune"),
+                close: icon("close"),
+            },
+            count: &count,
+            can_step: self.found.as_ref().is_some_and(|f| !f.cells.is_empty()),
+            can_replace,
+            option_on: self.scope != 0 || self.match_case || self.whole || self.regex || self.formulas,
+            said: &said,
+            note: &note,
+        };
+        let mut strip = std::mem::take(&mut self.strip);
+        let out = strip.show(ui, parts, |ui, boxes| {
+            house::form_style(ui);
             ui.horizontal(|ui| {
-                label_cell(ui, "Search");
-                house::select(ui, "find_scope", 460.0 - 110.0 - house::S, &mut self.scope, SCOPES, &[]);
-            });
-            if self.scope == 2 {
-                field(ui, "", "find:range", &mut self.range, "e.g. Sheet1!A1:D20");
-            }
-            ui.add_space(house::XS);
-            ui.checkbox(&mut self.match_case, "Match case");
-            ui.checkbox(&mut self.whole, "Match entire cell contents");
-            ui.checkbox(&mut self.regex, "Search using regular expressions");
-            ui.checkbox(&mut self.formulas, "Also search within formulas");
-            if let Some(done) = &self.done {
-                done.show(ui);
-            } else if !self.status.is_empty() {
-                ui.label(RichText::new(&self.status).size(house::BODY));
-            }
-            if !quiet.is_empty() {
-                house::note(ui, &quiet);
-            }
-            ui.add_space(house::XL - house::S);
-            ui.horizontal(|ui| {
-                for (label, what) in [("Find", "find"), ("Replace", "replace"), ("Replace all", "all")] {
-                    let b = ui.add(house::secondary(label).min_size(vec2(0.0, house::BUTTON_HEIGHT)));
-                    house::target(ui.ctx(), &format!("find:{what}"), b.rect);
-                    if b.clicked() {
-                        action = Some(what);
-                    }
+                ui.spacing_mut().item_spacing.x = house::S;
+                ui.label(egui::RichText::new("Search in").size(house::BODY));
+                house::select(ui, "find_scope", 140.0, &mut self.scope, SCOPES, &[]);
+                if self.scope == 2 {
+                    let r = boxes.text(ui, crate::theme::look(), find_bar::OWN, 180.0, &mut self.range, "e.g. Sheet1!A1:D20");
+                    house::target(ui.ctx(), "find:range", r.rect);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let b = ui.add(house::primary("Done"));
-                    house::target(ui.ctx(), "find:done", b.rect);
-                    if b.clicked() {
-                        action = Some("done");
-                    }
-                });
             });
-            if starbase_design::typing::escape_pressed(ui.ctx()) {
-                action = Some("done");
-            }
+            ui.checkbox(&mut self.match_case, "Match case");
+            ui.checkbox(&mut self.whole, "Whole cell");
+            ui.checkbox(&mut self.regex, "Regular expressions");
+            ui.checkbox(&mut self.formulas, "Search in formulas");
         });
-        if closed {
-            action = Some("done");
+        self.strip = strip;
+        for (name, rect) in &out.parts {
+            house::target(&ctx, name, *rect);
         }
-        if action.is_some() {
-            self.done = None;
-            self.status.clear();
+        if !self.strip.open {
+            self.forget();
+            return focus;
         }
-        match action {
-            Some("done") => self.open = false,
-            Some(a) if self.find.is_empty() => {
-                let _ = a;
+        if out.words {
+            self.say_nothing();
+            self.go(app, &ctx, Go::First);
+        }
+        let step = asked.step + out.step;
+        if step != 0 {
+            self.say_nothing();
+            self.go(app, &ctx, Go::Step(step));
+        }
+        // The rights can go while the strip is open.
+        if (out.replace || out.replace_all) && !app.session.read_only {
+            self.say_nothing();
+            if self.strip.find.is_empty() {
                 self.status = "Type something to find.".into();
+            } else if out.replace_all {
+                self.replace_all(app);
+                self.count(app, &ctx, true);
+            } else {
+                self.replace_one(app, &ctx);
             }
-            Some("find") => self.find_next(app),
-            Some("replace") => self.replace_one(app),
-            Some("all") => self.replace_all(app),
-            _ => {}
         }
+        if out.words || step != 0 || out.replace || out.replace_all {
+            // The count was drawn before.
+            ctx.request_repaint();
+        }
+        focus
+    }
+
+    /// After the grid had its keys.
+    pub fn after_page(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        self.strip.after_page(ctx);
+        if self.strip.has_keyboard()
+            && let Some(ed) = &mut app.editor
+        {
+            // An open cell waits; it doesn't take the keyboard back.
+            ed.request_focus = false;
+        }
+    }
+
+    /// "2 of 6, all sheets"; what can't be read, in its place.
+    fn count_words(&self) -> String {
+        let Some(f) = &self.found else { return "0 of 0".into() };
+        if let Some(e) = &f.error {
+            return e.clone();
+        }
+        let at = self.shown.as_ref().and_then(|(s, c, _)| f.cells.iter().position(|m| *m == (*s, *c)));
+        let n = f.cells.len();
+        let within = ["", ", all sheets", ", range"][self.scope.min(2)];
+        match at {
+            Some(i) => format!("{} of {n}{within}", i + 1),
+            None if n == 0 => format!("0 of 0{within}"),
+            None => format!("{n} found{within}"),
+        }
+    }
+
+    /// Counts the matches, when the wish or the workbook is another one: at once for another wish,
+    /// after a pause for an edit, or `now`.
+    fn count(&mut self, app: &SheetApp, ctx: &egui::Context, now: bool) {
+        let Some(d) = app.session.active() else { return };
+        let active = d.wb.active_sheet();
+        let wish = format!("{:?}", (&self.strip.find, self.scope, &self.range, self.match_case, self.whole, self.regex, self.formulas));
+        let sheet = (self.scope != 1).then_some(active);
+        let before = self.found.as_ref().map(|f| (f.wish == wish, f.sheet == sheet));
+        if before == Some((true, true))
+            && let Some(f) = &mut self.found
+        {
+            if f.of.matches(d) {
+                return;
+            }
+            let time = ctx.input(|i| i.time);
+            let since = *f.stale.get_or_insert(time);
+            if !now && time - since < PAUSE {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE - (time - since)));
+                return;
+            }
+        }
+        let (mut cells, mut hidden, mut error) = (vec![], 0, None);
+        match Matcher::new(self).and_then(|m| Ok((m, self.cells(app)?))) {
+            Ok((m, all)) if !self.strip.find.is_empty() => {
+                for (s, c) in all {
+                    if self.decide(&d.wb, s, c, &m) == Judged::Nothing {
+                        continue;
+                    }
+                    if d.wb.sheets[s].visibility == Visibility::Visible { cells.push((s, c)) } else { hidden += 1 }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => error = Some(e),
+        }
+        cells.sort_by_key(|(s, c)| (*s, c.row, c.col));
+        self.found = Some(Found { wish, sheet, of: WorkbookMark::of(d), stale: None, cells, hidden, error });
+        match before {
+            // An edit: the match is still shown while it holds the same.
+            Some((true, true)) => {
+                if !self.still_shown(app) {
+                    self.shown = None;
+                }
+            }
+            // Another sheet.
+            Some((true, false)) => self.shown = None,
+            // Just opened, or other options: the selected cell when it is a match.
+            _ => {
+                self.shown = None;
+                if let Some(at) = here(app).filter(|at| self.found.as_ref().is_some_and(|f| f.cells.contains(at))) {
+                    self.show(app, at);
+                }
+            }
+        }
+    }
+
+    fn show(&mut self, app: &SheetApp, (s, c): (usize, CellRef)) {
+        self.shown = Some((s, c, cell_at(app, s, c)));
+    }
+
+    /// The match the strip shows is the selected cell and holds what it held.
+    fn still_shown(&self, app: &SheetApp) -> bool {
+        self.shown.as_ref().is_some_and(|(s, c, was)| {
+            let now = cell_at(app, *s, *c);
+            here(app) == Some((*s, *c)) && holds_same(was.as_ref(), now.as_ref())
+        })
+    }
+
+    /// Selects a match and shows it. Not while the open cell can't be entered.
+    fn go(&mut self, app: &mut SheetApp, ctx: &egui::Context, to: Go) {
+        // Typing words that aren't there closes no open cell.
+        self.count(app, ctx, true);
+        if self.found.as_ref().is_none_or(|f| f.cells.is_empty()) || !enter_open_cell(app) {
+            return;
+        }
+        self.count(app, ctx, true);
+        let (Some(f), Some((sheet, at))) = (&self.found, here(app)) else { return };
+        let before = |m: &(usize, CellRef)| (m.0, m.1.row, m.1.col) < (sheet, at.row, at.col);
+        let from = f.cells.iter().take_while(|m| before(m)).count() as i64;
+        let on_one = f.cells.get(from as usize) == Some(&(sheet, at));
+        let i = match to {
+            Go::First => 0,
+            Go::Here => from,
+            Go::Step(by) if by > 0 => from + i64::from(on_one) + i64::from(by) - 1,
+            Go::Step(by) => from + i64::from(by),
+        };
+        let Some(&(s, c)) = f.cells.get(i.rem_euclid(f.cells.len().max(1) as i64) as usize) else { return };
+        Self::select(app, s, c);
+        self.show(app, (s, c));
     }
 
     /// The (sheet, range) pairs to search, in order, starting with the active sheet; what to say
@@ -530,7 +545,7 @@ impl FindReplace {
         let Some(d) = app.session.active() else { return Ok(vec![]) };
         let active = d.wb.active_sheet();
         Ok(match self.scope {
-            1 => vec![(active, None)],
+            0 => vec![(active, None)],
             2 => {
                 let (name, body) = split_sheet(self.range.trim());
                 let sheet = name.map_or(Some(active), |n| d.wb.sheet_index(&n));
@@ -539,21 +554,6 @@ impl FindReplace {
             }
             _ => (0..d.wb.sheets.len()).map(|i| ((active + i) % d.wb.sheets.len(), None)).collect(),
         })
-    }
-
-    /// The text a cell is searched in: what it shows, or its formula when that's asked for.
-    fn text_of(&self, app: &SheetApp, sheet: usize, c: CellRef) -> Option<(String, bool)> {
-        let d = app.session.active()?;
-        let sh = d.wb.sheets.get(sheet)?;
-        let cell = sh.cell(c)?;
-        if cell.formula.is_some() {
-            return self.formulas.then(|| (sh.input_text(c), true));
-        }
-        if matches!(cell.value, Value::Empty) {
-            return None;
-        }
-        let code = d.wb.styles.get(cell.style).num_fmt.as_str().to_string();
-        Some((gridcraft_engine::display::format(&cell.value, &code, &d.wb).text, false))
     }
 
     /// Every cell of the search area, in search order (row by row).
@@ -569,14 +569,6 @@ impl FindReplace {
         Ok(out)
     }
 
-    /// Every matching cell, in search order; what to say when the words or the range can't be read.
-    fn matches(&self, app: &SheetApp) -> Result<Vec<(usize, CellRef)>, String> {
-        let m = Matcher::new(self)?;
-        let mut all = self.cells(app)?;
-        all.retain(|(sheet, c)| self.text_of(app, *sheet, *c).is_some_and(|(t, _)| m.re.is_match(&t)));
-        Ok(all)
-    }
-
     fn select(app: &mut SheetApp, sheet: usize, c: CellRef) {
         let name = app.session.active().and_then(|d| d.wb.sheets.get(sheet).map(|s| s.name.clone())).unwrap_or_default();
         if app.session.active().is_some_and(|d| d.wb.active_sheet() != sheet) {
@@ -588,53 +580,30 @@ impl FindReplace {
         }
     }
 
-    /// Moves to the next match after the active cell (wrapping round).
-    fn find_next(&mut self, app: &mut SheetApp) {
-        let all = match self.matches(app) {
-            Ok(all) if all.is_empty() => {
-                self.status = format!("No results for \"{}\".", self.find);
-                return;
-            }
-            Ok(all) => all,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
-        };
-        let here = app.session.active().map(|d| (d.wb.active_sheet(), d.selection.active));
-        // The next match below/right of the active cell on this sheet, else the first on the
-        // following sheets, else back to the first.
-        let next = here
-            .and_then(|(s, c)| all.iter().position(|(ms, mc)| *ms == s && (mc.row, mc.col) > (c.row, c.col)))
-            .or_else(|| here.and_then(|(s, _)| all.iter().position(|(ms, _)| *ms != s)))
-            .unwrap_or(0);
-        let (s, c) = all[next];
-        self.status = format!("Result {} of {}", next + 1, all.len());
-        Self::select(app, s, c);
-    }
-
-    /// Replaces in the active cell when it matches, then moves to the next match.
-    fn replace_one(&mut self, app: &mut SheetApp) {
-        let m = match self.places(app).and_then(|_| Matcher::new(self)) {
-            Ok(m) => m,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
-        };
-        let mut left = None;
-        if let Some((s, c)) = app.session.active().map(|d| (d.wb.active_sheet(), d.selection.active)) {
-            left = match app.session.active().map(|d| self.decide(&d.wb, s, c, &m)) {
-                Some(Judged::Leave(why)) => Some(why),
-                Some(Judged::Write(new)) => write(app, s, c, &new).err(),
-                _ => None,
-            };
+    /// Replaces in the match that is shown and shows the next. When it isn't shown any more (somebody
+    /// changed it, or another cell was clicked) this only shows one.
+    fn replace_one(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        if !enter_open_cell(app) {
+            return;
         }
-        self.find_next(app);
+        self.count(app, ctx, true);
+        let Some((s, c)) = here(app).filter(|_| self.still_shown(app)) else {
+            self.go(app, ctx, Go::Here);
+            return;
+        };
+        let Ok(m) = self.places(app).and_then(|_| Matcher::new(self)) else { return };
+        let left = match app.session.active().map(|d| self.decide(&d.wb, s, c, &m)) {
+            Some(Judged::Leave(why)) => Some(why),
+            Some(Judged::Write(new)) => {
+                let refused = write(app, s, c, &new).err();
+                self.strip.page_undo = refused.is_none();
+                refused
+            }
+            _ => None,
+        };
+        self.go(app, ctx, Go::Step(1));
         if let Some(why) = left {
-            // "No results" would deny the one just named.
-            let next = if self.status.starts_with("Result") { format!(" {}.", self.status) } else { String::new() };
-            self.status = format!("Left alone: {}{}.{next}", why.words().0, why.instead(1));
+            self.status = format!("Left alone: {}{}.", why.words().0, why.instead(1));
         }
     }
 
@@ -693,23 +662,21 @@ impl FindReplace {
     }
 
     fn replaced(&self, m: &Matcher, t: &str) -> String {
-        if self.regex { m.re.replace_all(t, self.with.as_str()).into_owned() } else { m.re.replace_all(t, regex::NoExpand(&self.with)).into_owned() }
+        if self.regex { m.re.replace_all(t, self.strip.with.as_str()).into_owned() } else { m.re.replace_all(t, regex::NoExpand(&self.strip.with)).into_owned() }
     }
 
     /// Replaces every match in the search area. All cells are judged before the first is written.
     fn replace_all(&mut self, app: &mut SheetApp) {
-        let (m, cells) = match Matcher::new(self).and_then(|m| Ok((m, self.cells(app)?))) {
-            Ok(found) => found,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
-        };
+        if !enter_open_cell(app) {
+            return;
+        }
+        // What can't be read stands in the count's place.
+        let Ok((m, cells)) = Matcher::new(self).and_then(|m| Ok((m, self.cells(app)?))) else { return };
         let Some(wb) = app.session.active().map(|d| d.wb.clone()) else { return };
         let judged: Vec<_> = cells.into_iter().map(|(s, c)| (s, c, self.decide(&wb, s, c, &m))).filter(|j| j.2 != Judged::Nothing).collect();
         drop(wb);
         if judged.is_empty() {
-            self.status = format!("No results for \"{}\".", self.find);
+            self.status = format!("No results for \"{}\".", self.strip.find);
             return;
         }
         let back = app.session.active().map(|d| d.wb.active_sheet());
@@ -733,12 +700,20 @@ impl FindReplace {
         {
             app.run_or_alert("sheet.activate", json!({ "sheet": b }));
         }
+        self.strip.page_undo = done.changed > 0;
         self.done = Some(done);
     }
 
-    /// The quiet line under the options: what Undo can't do here, and who else would see it.
-    fn quiet_line(&mut self, app: &SheetApp, ctx: &egui::Context) -> String {
+    /// The quiet sentences: what isn't stepped to; and for Replace what Undo can't do here, and who
+    /// else would see it.
+    fn quiet_line(&mut self, app: &SheetApp, ctx: &egui::Context, replaces: bool) -> String {
         let mut out = vec![];
+        if let Some(n) = self.found.as_ref().map(|f| f.hidden).filter(|n| *n > 0) {
+            out.push(format!("{n} more on hidden sheets."));
+        }
+        if !replaces {
+            return out.join(" ");
+        }
         if self.done.as_ref().is_some_and(|d| d.changed > UNDO_KEPT) || self.would_be_many(app, ctx) {
             out.push(format!("Undo brings back the last {UNDO_KEPT} cells."));
         }
@@ -763,11 +738,11 @@ impl FindReplace {
     fn would_be_many(&mut self, app: &SheetApp, ctx: &egui::Context) -> bool {
         let Some(d) = app.session.active() else { return false };
         // Fewer cells than that can't be too many. This also spares most files the reading.
-        if self.find.is_empty() || d.wb.sheets.iter().map(|s| s.cells.iter().take(UNDO_KEPT + 1).count()).sum::<usize>() <= UNDO_KEPT {
+        if self.strip.find.is_empty() || d.wb.sheets.iter().map(|s| s.cells.iter().take(UNDO_KEPT + 1).count()).sum::<usize>() <= UNDO_KEPT {
             return false;
         }
         let options = (self.scope, &self.range, self.match_case, self.whole, self.regex, self.formulas);
-        let wish = format!("{:?}", (&self.find, &self.with, options, d.wb.active_sheet()));
+        let wish = format!("{:?}", (&self.strip.find, &self.strip.with, options, d.wb.active_sheet()));
         let now = ctx.input(|i| i.time);
         if !self.many.as_ref().is_some_and(|m| m.wish == wish && m.of.matches(d)) {
             let more = self.many.as_ref().is_some_and(|m| m.wish == wish && m.more);
@@ -833,12 +808,41 @@ fn write(app: &mut SheetApp, sheet: usize, c: CellRef, new: &New) -> Result<(), 
     app.run(id, params).map(|_| ()).map_err(|_| why)
 }
 
-/// A field's label, left-aligned in a fixed 110 px column.
-fn label_cell(ui: &mut egui::Ui, label: &str) {
-    ui.allocate_ui_with_layout(vec2(110.0, house::FIELD_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_min_width(110.0);
-        ui.label(RichText::new(label).size(house::BODY));
-    });
+/// The selected cell and its sheet.
+fn here(app: &SheetApp) -> Option<(usize, CellRef)> {
+    app.session.active().map(|d| (d.wb.active_sheet(), d.selection.active))
+}
+
+fn cell_at(app: &SheetApp, sheet: usize, c: CellRef) -> Option<Cell> {
+    app.session.active()?.wb.sheets.get(sheet)?.cell(c).cloned()
+}
+
+/// Enters the cell that is being typed in, as Enter would. False: it was refused (GridCraft says why)
+/// or it stands on another sheet, which is on screen now.
+fn enter_open_cell(app: &mut SheetApp) -> bool {
+    if app.editor.is_none() {
+        return true;
+    }
+    let sheet = here(app).map(|h| h.0);
+    let said = app.message.is_some();
+    app.commit_edit(0, 0, false, false) && (said || app.message.is_none()) && here(app).map(|h| h.0) == sheet
+}
+
+/// What a search starts with: the words selected in the open cell, or what the one selected cell
+/// shows. One line, not a formula, not longer than anybody searches for.
+fn selected_words(app: &SheetApp) -> Option<String> {
+    let words: String = if let Some(ed) = &app.editor {
+        let (a, b) = (ed.anchor.min(ed.caret), ed.anchor.max(ed.caret));
+        ed.text.chars().skip(a).take(b - a).collect()
+    } else {
+        let d = app.session.active()?;
+        if !d.selection.is_single_cell() {
+            return None;
+        }
+        let cell = d.wb.active()?.cell(d.selection.active).filter(|c| c.formula.is_none() && c.py.is_none())?;
+        gridcraft_engine::display::format(&cell.value, d.wb.styles.get(cell.style).num_fmt.as_str(), &d.wb).text
+    };
+    (!words.trim().is_empty() && !words.contains(['\n', '\r']) && words.chars().count() <= 255).then_some(words)
 }
 
 #[cfg(test)]
@@ -849,121 +853,27 @@ mod replace_tests;
 mod tests {
     use super::*;
 
-    /// Ctrl+H/Ctrl+F/Ctrl+W are taken by the app, whether or not a cell is being edited; the text
-    /// box never sees them (it would delete a character or a word).
-    #[test]
-    fn find_keys_are_consumed_before_the_text_box() {
-        use egui::{Event, Key, Modifiers};
-        let press = |key| {
-            let ctx = egui::Context::default();
-            let mut f = FindReplace::default();
-            let mut left = true;
-            let mut raw = egui::RawInput::default();
-            raw.events.push(Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::CTRL });
-            ctx.begin_pass(raw);
-            f.take_keys(&ctx);
-            left = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { key: k, .. } if *k == key)));
-            (f.open, f.bar, left)
-        };
-        assert_eq!(press(Key::H), (true, false, false));
-        assert_eq!(press(Key::F), (false, true, false));
-        assert_eq!(press(Key::W), (false, false, false));
-        assert_eq!(press(Key::K), (false, false, true), "Ctrl+K is left alone");
-    }
-
     #[test]
     fn matching_follows_the_options() {
-        let mut f = FindReplace { find: "cat".into(), ..Default::default() };
+        let with = |find: &str| {
+            let mut f = FindReplace::default();
+            f.strip.find = find.into();
+            f
+        };
+        let mut f = with("cat");
         assert!(Matcher::new(&f).unwrap().re.is_match("Concatenate"));
         f.match_case = true;
         assert!(!Matcher::new(&f).unwrap().re.is_match("CAT"));
         f.whole = true;
         assert!(!Matcher::new(&f).unwrap().re.is_match("cats"));
-        f = FindReplace { find: "a.c".into(), ..Default::default() };
+        f = with("a.c");
         assert!(!Matcher::new(&f).unwrap().re.is_match("abc"), "without regex a dot is a dot");
         f.regex = true;
         assert!(Matcher::new(&f).unwrap().re.is_match("abc"));
-        f.with = "[$0]".into();
+        f.strip.with = "[$0]".into();
         assert_eq!(f.replaced(&Matcher::new(&f).unwrap(), "xabcx"), "x[abc]x");
         f.regex = false;
-        f.find = "x".into();
+        f.strip.find = "x".into();
         assert_eq!(f.replaced(&Matcher::new(&f).unwrap(), "xx"), "[$0][$0]", "without regex $ is literal");
-    }
-
-    /// A Ctrl+F bar over a sheet whose A1 says "cat", with `text` typed and `count` already counted.
-    fn bar(text: &str, count: usize) -> egui_kittest::Harness<'static, (SheetApp, FindReplace)> {
-        use gridcraft_engine::Session;
-        use gridcraft_ui_egui::Services;
-        let mut app = SheetApp::new(Session::new(), Services::default());
-        app.session.execute("file.new", serde_json::json!({})).unwrap();
-        app.session.execute("range.setValues", serde_json::json!({"range": "A1", "values": [["cat"]]})).unwrap();
-        let f = FindReplace { bar: true, bar_text: text.into(), bar_count: count, ..Default::default() };
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(900.0, 500.0))
-            .allow_missing_glyphs()
-            .build_ui_state(|ui, (app, f): &mut (SheetApp, FindReplace)| f.bar_ui(app, ui.ctx()), (app, f));
-        h.run();
-        h
-    }
-
-    /// Card 353 C: with no match both arrows are greyed and do nothing; with a match they step.
-    #[test]
-    fn the_find_bar_arrows_are_disabled_with_no_matches() {
-        use egui_kittest::kittest::{NodeT, Queryable};
-        let mut h = bar("zzz", 0);
-        assert!(h.get_by_label("Previous match").accesskit_node().is_disabled() && h.get_by_label("Next match").accesskit_node().is_disabled());
-        assert!(h.query_by_label("0 of 0").is_some());
-        h.get_by_label("Next match").click();
-        h.run();
-        assert_eq!(h.state().1.bar_at, None, "a greyed arrow steps nothing");
-        let mut h = bar("cat", 1);
-        assert!(!h.get_by_label("Next match").accesskit_node().is_disabled());
-        h.get_by_label("Next match").click();
-        h.run_steps(3);
-        assert_eq!(h.state().1.bar_at, Some(0));
-        assert!(h.query_by_label("1 of 1").is_some());
-    }
-
-    /// Card 353 D: after a click on an arrow the keyboard is still in the find box (the same
-    /// shared row as Docs, where a click on an arrow gave the page the keyboard and the next Enter
-    /// replaced the match): Enter steps again, and a greyed arrow moves nothing and takes nothing.
-    #[test]
-    fn an_arrow_click_keeps_the_keyboard_in_the_find_box() {
-        use egui_kittest::kittest::{NodeT, Queryable};
-        let box_has_keyboard = |h: &egui_kittest::Harness<'static, (SheetApp, FindReplace)>| {
-            h.get_by_role(egui::accesskit::Role::TextInput).accesskit_node().is_focused()
-        };
-        let mut h = bar("cat", 2);
-        h.state_mut().0.session.execute("range.setValues", serde_json::json!({"range": "A2", "values": [["cat"]]})).unwrap();
-        h.get_by_role(egui::accesskit::Role::TextInput).click();
-        h.run_steps(3);
-        assert!(box_has_keyboard(&h), "the box starts with the keyboard");
-        h.get_by_label("Next match").click();
-        h.run_steps(4);
-        assert_eq!(h.state().1.bar_at, Some(0));
-        assert!(box_has_keyboard(&h), "after the arrow the box still has the keyboard");
-        h.key_press(egui::Key::Enter);
-        h.run_steps(4);
-        assert_eq!(h.state().1.bar_at, Some(1), "Enter steps on from the arrow");
-        h.get_by_label("Previous match").click();
-        h.run_steps(4);
-        assert_eq!(h.state().1.bar_at, Some(0));
-        assert!(box_has_keyboard(&h));
-        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
-        h.run_steps(4);
-        assert_eq!(h.state().1.bar_at, Some(1), "Shift+Enter steps back (wraps) from the arrow");
-    }
-
-    /// Card 353 D: a click on a greyed arrow moves nothing: the cell chosen stays as it was.
-    #[test]
-    fn a_greyed_arrow_click_changes_nothing() {
-        use egui_kittest::kittest::Queryable;
-        let mut h = bar("zzz", 0);
-        let before = h.state().0.session.active().map(|d| d.selection.active);
-        h.get_by_label("Previous match").click();
-        h.get_by_label("Next match").click();
-        h.run_steps(4);
-        assert_eq!(h.state().1.bar_at, None);
-        assert_eq!(h.state().0.session.active().map(|d| d.selection.active), before, "the selected cell did not move");
     }
 }

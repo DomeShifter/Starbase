@@ -66,6 +66,8 @@ pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, list_below
 pub use page_picture::{PageShape, page_picture};
 mod scroll_bars;
 pub use scroll_bars::*;
+pub mod find_bar;
+pub use find_bar::{FindAsked, FindBar, FindBarIcons, FindBarOut, FindBarParts, FindBoxes, FindKeys, find_box_id};
 pub mod size_box;
 pub mod step_box;
 #[cfg(test)]

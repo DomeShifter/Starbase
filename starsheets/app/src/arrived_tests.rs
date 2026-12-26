@@ -69,6 +69,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.app.logic(&ctx);
                 let focus = ctx.memory(|m| m.focused());
                 p.shell.ui(&mut p.app, ui);
+                let focus = p.find.ui(&mut p.app, ui, focus);
                 p.bottom.ui(&mut p.app, ui);
                 if let Some(text) = p.field.as_mut() {
                     egui::Panel::right("test_field").exact_size(200.0).show(ui, |ui| ui.add(egui::TextEdit::singleline(text).hint_text("Field")));
@@ -77,17 +78,17 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.messages.ui(&mut p.app, &ctx);
                 p.spell.before(&ctx);
                 p.edit_menu.before(&mut p.app, &ctx);
-                p.find.keys(&p.app, &ctx);
                 p.input.before_grid(&ctx, focus);
                 p.app.ui(ui);
                 p.messages.wake(&p.app, &ctx);
                 p.input.after_grid(&ctx);
+                p.find.after_page(&mut p.app, &ctx);
                 if let Some(at) = p.marker {
                     ctx.layer_painter(crate::linkcard::over_cells()).rect_filled(at, 0.0, MARKER);
                 }
                 p.notes.intercept(&mut p.app, &ctx);
                 p.notes.ui(&mut p.app, ui);
-                p.find.ui(&mut p.app, &ctx);
+                p.find.intercept(&mut p.app);
                 p.spell.ui(&mut p.app, &ctx);
                 p.edit_menu.ui(&mut p.app, &ctx);
                 p.arrived.ui(&mut p.app, &ctx, None);
@@ -990,3 +991,7 @@ fn a_refused_value_not_read_yet_holds_the_page() {
     arrived::refused(app, "Rows moved.", "Rows moved.\nNot put in: B1 (\u{201c}v\u{201d})".into(), None);
     assert!(arrived::unread_changes());
 }
+
+/// The Find bar on the same page (card 645).
+#[path = "findstrip_tests.rs"]
+mod find_strip;
