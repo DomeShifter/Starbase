@@ -676,7 +676,8 @@ fn comment_merge_a_copy_that_is_in_the_file() {
 /// makes no copy of them. A comment whose text is purely deleted goes with it.
 #[test]
 fn comment_merge_the_same_words_changed_elsewhere() {
-    let start = file("People forget less when they sleep.\nThis is what people forget.\nThis is when they sleep more.\nPeople read when they are awake.");
+    let start =
+        file("People forget less when they sleep.\nThis is what people forget.\nThis is when they sleep more.\nPeople read when they are awake.");
     for on in ["People forget less when they sleep.", "This is what people forget.", "sleep"] {
         let mine = |s: &mut Session| {
             replace(s, "when they are", "while");
@@ -1907,7 +1908,13 @@ fn comment_merge_how_long_it_takes() {
         });
         let began = std::time::Instant::now();
         let taken = take_in(&mut s, &start, &newer).unwrap();
-        println!("test SPEED {what}: {:?} for {} steps, {} without a place, {} in it", began.elapsed(), s.undo_depth(), taken.no_place.len(), s.doc.comments.len());
+        println!(
+            "test SPEED {what}: {:?} for {} steps, {} without a place, {} in it",
+            began.elapsed(),
+            s.undo_depth(),
+            taken.no_place.len(),
+            s.doc.comments.len()
+        );
         assert_eq!(s.doc.comments.len(), on * 50, "purely deleted: gone; else there");
     }
 }

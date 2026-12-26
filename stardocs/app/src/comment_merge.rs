@@ -269,7 +269,7 @@ struct Step {
 }
 
 /// What became of a comment's words since they were last whole: some were taken away, nothing was
-/// typed or put where they were, and none of them turned up elsewhere. As soon as a step does
+/// typed or put where they were (whether any were put elsewhere: [`Step::elsewhere`]). As soon as a step does
 /// anything else to them there is no fate any more, and the comment is never taken for deleted.
 #[derive(Clone)]
 struct Fate {
@@ -667,7 +667,7 @@ impl Look<'_> {
             return (self.place(id), None, false); // on no words: there is nothing that can be deleted
         }
         let none_left = |f: &Fate| self.text.pieces(f.left).iter().all(|w| w.trim().is_empty());
-        let fate = self.fate(id, &words);
+        let fate = self.fate(id);
         if let Some(gone) = fate.as_ref().filter(|f| none_left(f))
             && !self.elsewhere(id, &words, Some(gone.left))
         {
@@ -682,25 +682,30 @@ impl Look<'_> {
     }
 
     /// Whether some of the words of comment `id` were put elsewhere since the file, in this step or
-    /// before it; or stood elsewhere, and were changed there while its own (at `own` now) stayed.
+    /// before it; or whether all of them stood elsewhere too, a copy, and were changed there while
+    /// its own (at `own` now) stayed. Single words changed elsewhere say nothing: text is full of them.
     fn elsewhere(&self, id: u32, words: &[String], own: Option<Span>) -> bool {
         let Some(b) = self.before else { return false };
         if b.elsewhere.contains(&id) {
             return true;
         }
         let change = self.change.get_or_init(|| Change::new(&b.text, self.text));
-        let [gone, came] = change.words();
-        if gone.is_empty() && came.is_empty() {
-            return false;
-        }
         let was = if let Some(Found::At(own)) = b.found.get(&id) { Some(*own) } else { b.fates.get(&id).map(|f| f.left) };
         let was = own.and(was); // where they are now isn't known: all are counted, before and now
         let text = |t: &Text, own: Option<Span>| own.map(|o| t.pieces(o)).filter(|p| !p.is_empty());
         let stayed = text(&b.text, was).is_some_and(|w| text(self.text, own).is_some_and(|o| o == w));
-        parts(words).into_iter().filter(|p| came.contains(p) || (stayed && gone.contains(p))).any(|p| {
-            let (before, now) = (beside(&b.text.paras, &change.was, was, p), beside(&self.text.paras, &change.is, own, p));
-            now > before || (stayed && now < before)
-        })
+        let count = |p: &str| (beside(&b.text.paras, &change.was, was, p), beside(&self.text.paras, &change.is, own, p));
+        let more = |p: &str| {
+            let (before, now) = count(p);
+            now > before
+        };
+        let less = |p: &str| {
+            let (before, now) = count(p);
+            now < before
+        };
+        let copies = words.iter().map(|w| w.trim()).filter(|w| w.split_whitespace().nth(1).is_some());
+        let came = change.came();
+        parts(words).into_iter().any(|p| came.contains(p) && more(p)) || (stayed && copies.into_iter().any(less))
     }
 
     /// Where the words at `span` of the step beside it are, if they are whole and there as often.
@@ -713,7 +718,7 @@ impl Look<'_> {
         same.then_some(to.left)
     }
 
-    fn fate(&self, id: u32, words: &[String]) -> Option<Fate> {
+    fn fate(&self, id: u32) -> Option<Fate> {
         let b = self.before?;
         let old = b.fates.get(&id)?;
         let untouched = if old.taken.is_empty() { self.untouched(&b.text, old.left) } else { None };
@@ -721,11 +726,8 @@ impl Look<'_> {
             Some(left) => Fate { left, taken: Vec::new() },
             _ => self.change.get_or_init(|| Change::new(&b.text, self.text)).follow(old)?,
         };
-        // Not from the text into a header. And not deleted if as many stand here as in the file:
-        // they were copied to elsewhere first.
-        let stays = matches!(self.checked(&b.text, old.left, Found::At(fate.left)), Found::At(_));
-        let copied = || words.iter().any(|w| !w.trim().is_empty() && count(&self.text.paras, w.trim()) >= count(&self.newer.paras, w.trim()));
-        (stays && !(old.taken.is_empty() && !fate.taken.is_empty() && copied())).then_some(fate)
+        // Not from the text into a header.
+        matches!(self.checked(&b.text, old.left, Found::At(fate.left)), Found::At(_)).then_some(fate)
     }
 
     /// Where it is, if that is certain.
@@ -836,7 +838,7 @@ struct Change<'a> {
     /// Those paragraphs, before and after.
     was: std::ops::Range<usize>,
     is: std::ops::Range<usize>,
-    words: std::cell::OnceCell<[String; 2]>,
+    came: std::cell::OnceCell<String>,
 }
 
 impl<'a> Change<'a> {
@@ -846,13 +848,12 @@ impl<'a> Change<'a> {
         let most = old.len().min(new.len());
         let begin = old.iter().zip(new).take_while(same).count();
         let end = old.iter().rev().zip(new.iter().rev()).take_while(same).count().min(most - begin);
-        Change { old, new, was: begin..old.len() - end, is: begin..new.len() - end, words: Default::default() }
+        Change { old, new, was: begin..old.len() - end, is: begin..new.len() - end, came: Default::default() }
     }
 
-    /// The text that went and the text that came, with some of what stands beside it: a word may
-    /// have been written on.
-    fn words(&self) -> &[String; 2] {
-        self.words.get_or_init(|| {
+    /// The text that came, with some of what stands beside it: a word may have been written on.
+    fn came(&self) -> &str {
+        self.came.get_or_init(|| {
             let read = |paras: &[Para], r: &std::ops::Range<usize>| -> Vec<char> {
                 let lines: Vec<&str> = paras.get(r.clone()).unwrap_or_default().iter().map(|p| p.seen.text.as_str()).collect();
                 lines.join("\u{2029}").chars().collect()
@@ -861,10 +862,8 @@ impl<'a> Change<'a> {
             let begin = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
             let end = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
             const BESIDE: usize = 60;
-            [&a, &b].map(|t| {
-                let (from, to) = (begin.min(t.len() - end), begin.max(t.len() - end));
-                t.iter().skip(from.saturating_sub(BESIDE)).take(to + BESIDE - from.saturating_sub(BESIDE)).collect()
-            })
+            let (from, to) = (begin.min(b.len() - end).saturating_sub(BESIDE), begin.max(b.len() - end) + BESIDE);
+            b.iter().skip(from).take(to - from).collect()
         })
     }
 
@@ -872,9 +871,6 @@ impl<'a> Change<'a> {
     fn follow(&self, fate: &Fate) -> Option<Fate> {
         let (left, taken) = (fate.left, &fate.taken);
         let part = |paras: &'a [Para], r: &std::ops::Range<usize>| paras.get(r.clone()).unwrap_or_default();
-        if taken.iter().any(|w| count(part(self.new, &self.is), w) > count(part(self.old, &self.was), w)) {
-            return None; // there they are
-        }
         let shift = |para: usize| (para + self.is.end).checked_sub(self.was.end);
         // A line put in right before or after it may be in its place.
         if left.end.para + 1 < self.was.start {
