@@ -364,10 +364,15 @@ fn s634_words_out_of_sight_are_not_removed_without_asking() {
     elsewhere(&mut h, |s| s.retain(|k, _| k.as_str() < "word50"));
     assert!(has(&h, "Remove 50 words?"));
     // What was pressed before the question could be read is no answer to it, nor kept for later.
-    click(&mut h, "Cancel");
+    let cancel = |h: &mut H| {
+        // The bar over the list has a Cancel too, higher up.
+        let at = h.get_all_by_label("Cancel").map(|n| n.rect().center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        click_at(h, at, Modifiers::NONE);
+    };
+    cancel(&mut h);
     at_once(&mut h, vec![press(Key::Delete, Modifiers::NONE), press(Key::Delete, Modifiers::NONE)]);
     assert!(has(&h, "Remove 50 words?"));
-    click(&mut h, "Cancel");
+    cancel(&mut h);
     assert!(h.state().win.ask.is_none() && h.state().texts().len() == 50);
     hit(&mut h, Key::Delete);
     // Escape belongs to the question alone.
@@ -533,7 +538,7 @@ fn s634_a_key_belongs_to_one_thing() {
             *pos = find;
         }
     }
-    at_once(&mut h, [into, key(Key::Delete)].concat());
+    at_once(&mut h, [into.clone(), key(Key::Delete)].concat());
     assert_eq!(h.state().texts(), four);
 
     let chosen = || {
@@ -565,6 +570,9 @@ fn s634_a_key_belongs_to_one_thing() {
     let mut h = typing();
     at_once(&mut h, [key(Key::Escape), cancel.clone()].concat());
     assert!(h.state().win.is_open() && h.state().win.line.is_none(), "Escape was for the line");
+    let mut h = typing();
+    at_once(&mut h, [key(Key::Escape), into].concat());
+    assert!(h.state().win.is_open() && h.state().win.line.is_none(), "also when the click is into Find");
     let mut h = typing();
     at_once(&mut h, [cancel, key(Key::Escape)].concat());
     assert!(!h.state().win.is_open(), "and here for the window");
