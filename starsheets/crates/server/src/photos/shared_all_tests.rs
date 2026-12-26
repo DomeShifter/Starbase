@@ -321,13 +321,15 @@ async fn a_failed_read_is_never_a_short_list() {
         assert_eq!(names(&get(&w.app, url, Some("sbob"), &[]).await).len(), n, "{url}: the next look");
     }
     let meta = w.app.store.meta();
-    // (question, file, how many come when the answer may be incomplete)
+    // (question, file, how many come when the answer is incomplete, whether some read of it must refuse).
+    // The shares are read for my own view (503) and again for the view of each album's owner, whose
+    // pictures alone are then left out.
     let records = [
-        (WITH_ME, 4, meta.join("sharing.json"), None),
-        (WITH_ME, 4, super::albums::path_for(&w.app.store, "sann"), Some(3)),
-        (DRIVES, 2, w.app.store.full(&format!("+{id}/.drive.json")), Some(0)),
+        (WITH_ME, 4, meta.join("sharing.json"), 3, true),
+        (WITH_ME, 4, super::albums::path_for(&w.app.store, "sann"), 3, false),
+        (DRIVES, 2, w.app.store.full(&format!("+{id}/.drive.json")), 0, false),
     ];
-    for (url, n, file, rest) in records {
+    for (url, n, file, rest, refuses) in records {
         let (mut refused, mut short) = (0, 0);
         for ok in 0..20 {
             crate::store::fail_read_anywhere(&file, ok);
@@ -338,7 +340,7 @@ async fn a_failed_read_is_never_a_short_list() {
             match g.status {
                 503 => refused += 1,
                 _ if some => {
-                    assert_eq!((g.status, Some(names(&g).len()), &g.json["waiting"]), (200, rest, &json!(0)), "{what}");
+                    assert_eq!((g.status, names(&g).len(), &g.json["waiting"]), (200, rest, &json!(0)), "{what}");
                     keeps(&g, SECRET);
                     keeps(&g, DRIVE);
                     short += 1;
@@ -350,7 +352,7 @@ async fn a_failed_read_is_never_a_short_list() {
             }
             assert_eq!(names(&quiet(&w.app, url, "sbob").await).len(), n, "{}: the next look", file.display());
         }
-        assert!(if rest.is_some() { short > 0 } else { refused > 0 }, "{}: no read of it was made to fail", file.display());
+        assert!(short > 0 && (refused > 0 || !refuses), "{}: {refused} refused, {short} incomplete", file.display());
     }
 }
 

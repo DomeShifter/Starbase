@@ -95,9 +95,22 @@ fn asked(s: &FakeServer) -> Vec<String> {
     all.iter().filter(|r| is_page(r)).map(|r| r.url.replace("&sort=taken", "").replace("&desc=1", "")).collect()
 }
 
-fn answer(s: &FakeServer, d: &mut Driver, v: Value) {
-    assert!(s.answer_held("api/photos?shared", |_| Reply::Json(200, v.clone())) > 0, "a list was waiting");
+/// Answers the page's lists that wait (thumbnails go on waiting).
+fn answer_with(s: &FakeServer, d: &mut Driver, reply: impl Fn(&Req) -> Reply) {
+    let n = std::cell::Cell::new(0);
+    s.answer_held("api/photos", |r| {
+        if !is_page(r) {
+            return Reply::Hold;
+        }
+        n.set(n.get() + 1);
+        reply(r)
+    });
+    assert!(n.get() > 0, "a list was waiting");
     d.frames(4);
+}
+
+fn answer(s: &FakeServer, d: &mut Driver, v: Value) {
+    answer_with(s, d, |_| Reply::Json(200, v.clone()));
 }
 
 fn shown(d: &Driver) -> Vec<String> {
@@ -150,7 +163,7 @@ fn kittest_card586_each_page_remembers_its_own_switch() {
     hit(&mut d, DRIVES);
     assert_eq!(d.home().head_shown["switch"]["on"], json!(false), "Shared drives has its own");
     assert_eq!(asked(&s).len(), 2, "its overview needs no pictures: {:?}", asked(&s));
-    d.expect_text("Team");
+    assert!(has(&d, "shared:folder:Team"));
     let store = d.home().store.clone();
     assert_eq!(store.setting("tree_scope_photos"), None, "My files' choice is not touched");
     hit(&mut d, WITH_ME);
@@ -164,9 +177,8 @@ fn kittest_card586_each_page_remembers_its_own_switch() {
 fn kittest_card586_shared_drives_shows_the_drives_and_then_their_pictures() {
     let (s, mut d) = photos();
     hit(&mut d, DRIVES);
-    for t in ["DRIVES", "Team", "1 drive"] {
-        assert!(d.count_text(t) > 0, "{t}");
-    }
+    d.expect_text("DRIVES");
+    d.expect_text("1 drive");
     assert!(has(&d, "shared:folder:Team"));
     hit(&mut d, "photos:head:switch");
     assert_eq!(asked(&s), ["api/photos?shared=drives"]);
@@ -277,9 +289,9 @@ fn kittest_card586_a_late_answer_of_the_other_page_changes_nothing() {
     hit(&mut d, DRIVES);
     hit(&mut d, "photos:head:switch");
     let of = |r: &Req| Reply::Json(200, listing(if r.query("shared").as_deref() == Some("drives") { &["drive"] } else { &["late"] }, false));
-    s.answer_held("api/photos?shared=drives", of);
-    s.answer_held("api/photos?shared=with_me", of);
-    d.frames(4);
+    let asks = |r: &Req, page: &str| if r.query("shared").as_deref() == Some(page) { of(r) } else { Reply::Hold };
+    answer_with(&s, &mut d, |r| asks(r, "drives"));
+    answer_with(&s, &mut d, |r| asks(r, "with_me"));
     assert_eq!(shown(&d), ["drive"]);
 }
 
@@ -322,8 +334,7 @@ fn kittest_card586_a_failed_list_is_said() {
     hit(&mut d, WITH_ME);
     hit(&mut d, "photos:head:switch");
     d.expect_no_text("No pictures are shared with you yet");
-    s.answer_held("api/photos?shared", |_| Reply::Json(500, json!({"error": "server error"})));
-    d.frames(4);
+    answer_with(&s, &mut d, |_| Reply::Json(500, json!({"error": "server error"})));
     d.expect_text("Couldn\u{2019}t load what\u{2019}s shared with you");
     hit(&mut d, "page:error:retry");
     answer(&s, &mut d, listing(&["a"], false));
