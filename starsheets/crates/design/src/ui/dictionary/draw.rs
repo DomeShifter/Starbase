@@ -54,12 +54,9 @@ impl DictionaryWindow {
 
         let free = !locked(book);
         let full = book.words().len() >= MAX_WORDS;
-        let button = Rect::from_min_max(at(0.0, FIELDS), at(WIDTH - PAD, FIELDS + size::BUTTON_HEIGHT));
-        let mut bui = part(ui, "add", button, Layout::right_to_left(Align::Center));
-        // Drawn after the field, so that Tab goes from the field to it.
         let width = {
-            let font = ui_font(bui.style(), text::BODY);
-            bui.painter().layout_no_wrap("Add a word".into(), font, look.text).size().x + 2.0 * space::XL
+            let font = ui_font(ui.style(), text::BODY);
+            ui.painter().layout_no_wrap("Add a word".into(), font, look.text).size().x + 2.0 * space::XL
         };
         let field = Rect::from_min_max(at(PAD, FIELDS), at(WIDTH - PAD - width - space::S, FIELDS + size::FIELD_HEIGHT));
         let mut fui = part(ui, "find", field, Layout::top_down(Align::Min));
@@ -80,7 +77,11 @@ impl DictionaryWindow {
             self.show = None;
             ctx.request_repaint();
         }
-        let add = bui.add_enabled(free && !full, secondary_button(look, "Add a word").min_size(vec2(width, size::BUTTON_HEIGHT)));
+        // After the field, so that Tab goes from the field to it; and exactly as high as its frame.
+        let high = fui.min_rect().height();
+        let button = Rect::from_min_size(at(WIDTH - PAD - width, FIELDS), vec2(width, high));
+        let mut bui = part(ui, "add", button, Layout::right_to_left(Align::Center));
+        let add = bui.add_enabled(free && !full, secondary_button(look, "Add a word").exact_height(high).min_size(vec2(width, high)));
         let add = if full { add.on_disabled_hover_text(FULL) } else { add };
         (parts.target)(&ctx, "dict:add", add.rect);
         if add.clicked() {
@@ -329,8 +330,11 @@ impl DictionaryWindow {
         let why = self.line.as_ref().filter(|_| on.is_some()).is_some_and(|l| l.why.is_some());
         // Below the line somebody types in there may be a reason.
         let y_of = |i: usize| (i + usize::from(why && on.is_some_and(|o| i > o))) as f32 * ROW;
-        let covered = if self.bar.is_some() { BAR } else { 0.0 };
+        let bar = ui.ctx().data(|d| d.get_temp::<Rect>(bar_id())).map_or(BAR, |r| r.height());
+        let covered = if self.bar.is_some() { bar + space::L + space::S } else { 0.0 };
         let tall = y_of(self.list.items.len()) + space::S + covered;
+        // egui's fade at the lower edge would paint over the window's round corners.
+        lui.spacing_mut().scroll.fade.strength = 0.0;
         let scroll = egui::ScrollArea::vertical().id_salt("dictionary").auto_shrink([false, false]).animated(false);
         crate::ui::dialog_scroll(&mut lui, scroll, |ui| {
             let top = ui.max_rect().top();
@@ -391,7 +395,7 @@ impl DictionaryWindow {
         let picked = self.picked.contains(&k);
         let on = if self.choosing { picked } else { self.mark.as_ref() == Some(&k) };
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, on, &says));
-        let over = ui.rect_contains_pointer(fill) && !self.covers(ui, fill);
+        let over = ui.rect_contains_pointer(fill) && !self.covers(ui);
         let colour = if on { look.selected } else { look.hover };
         if on || over {
             ui.painter().rect_filled(fill, CornerRadius::same(radius::FIELD), colour);
@@ -441,10 +445,10 @@ impl DictionaryWindow {
         }
     }
 
-    /// The bar at the bottom lies over this row where the pointer is.
-    fn covers(&self, ui: &Ui, row: Rect) -> bool {
+    /// The bar at the bottom, or the space round it, lies over the list where the pointer is.
+    fn covers(&self, ui: &Ui) -> bool {
         let bar = ui.ctx().data(|d| d.get_temp::<Rect>(bar_id()));
-        self.bar.is_some() && bar.is_some_and(|b| b.intersects(row) && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| b.contains(p)))
+        self.bar.is_some() && bar.is_some_and(|b| ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y >= b.top() - space::S))
     }
 
     /// "Removed 3 words · Undo", inside the window.
@@ -457,10 +461,13 @@ impl DictionaryWindow {
         };
         let width = WIDTH - 2.0 * PAD;
         // As high as it was: long words take two lines.
-        let last = ctx.data(|d| d.get_temp::<Rect>(bar_id())).map_or(48.0, |r| r.height());
+        let last = ctx.data(|d| d.get_temp::<Rect>(bar_id())).map_or(BAR, |r| r.height());
         let at = Rect::from_min_size(pos2(win.left() + PAD, win.bottom() - space::L - last), vec2(width, last));
-        // What lies under it can't be clicked through it.
-        let under = ui.interact(at, bar_id(), Sense::click());
+        // The list ends above it: no half words below it, and nothing there can be clicked.
+        let strip = Rect::from_min_max(pos2(win.left(), at.top() - space::S), win.max);
+        let round = CornerRadius { sw: DIALOG_RADIUS, se: DIALOG_RADIUS, ..CornerRadius::ZERO };
+        ui.painter().rect_filled(strip, round, parts.look.dialog);
+        let under = ui.interact(strip, bar_id(), Sense::click());
         let mut bui = part(ui, "bar", at, Layout::top_down(Align::Min));
         let out = crate::ui::message_bar::message_bar_in(&mut bui, parts.look, width, &bar.text, bar.action.as_deref());
         if let Some(r) = out.bar {

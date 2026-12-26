@@ -523,6 +523,8 @@ fn s634_nothing_is_clicked_through_the_bar_at_the_bottom() {
     hit(&mut h, Key::Delete);
     let undo = h.get_by_label("Undo").rect();
     click_at(&mut h, undo.center() - vec2(160.0, 0.0), Modifiers::NONE);
+    // Nor in the space under it, where no word can be seen.
+    click_at(&mut h, undo.center() + vec2(-160.0, 32.0), Modifiers::NONE);
     assert_eq!(h.state().win.mark.as_deref(), Some("word04"), "the mark did not move");
     hit(&mut h, Key::End);
     assert!(h.get_by_label("word39").rect().bottom() <= undo.top(), "the last word is above it");

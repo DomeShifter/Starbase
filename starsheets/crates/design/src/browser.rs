@@ -409,8 +409,9 @@ mod files {
         let (chosen, mut got) = (input.clone(), Some(got));
         let done = Closure::<dyn FnMut()>::new(move || {
             chosen.remove();
-            let file = chosen.files().and_then(|f| f.get(0));
-            let (Some(file), Some(got)) = (file, got.take()) else { return };
+            // Firefox may say "cancel" before it hands over the file: only a file ends the waiting.
+            let Some(file) = chosen.files().and_then(|f| f.get(0)) else { return };
+            let Some(got) = got.take() else { return };
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok(bytes) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
                     got(file.name(), js_sys::Uint8Array::new(&bytes).to_vec());

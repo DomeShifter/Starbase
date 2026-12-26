@@ -33,8 +33,8 @@ const COUNT: f32 = 124.0;
 const LIST: f32 = 177.0;
 /// The box of the tick, and the words after it.
 const TICKED: f32 = 28.0;
-/// The bar at the bottom, with the space round it.
-const BAR: f32 = 48.0 + 2.0 * space::L;
+/// The bar at the bottom with one line of words.
+const BAR: f32 = 48.0;
 const FULL: &str = "Your dictionary is full (5,000 words). Remove some first.";
 
 /// A file: its name and what is in it.

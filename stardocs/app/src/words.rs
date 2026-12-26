@@ -106,7 +106,7 @@ pub fn dictionary(ctx: &egui::Context) {
         return;
     }
     let look = Look::pick(crate::theme::is_dark());
-    let parts = DictionaryParts { look: &look, icon: &|name, colour| crate::icons::icon(name).map(|i| i.tint(colour)), target: crate::shell::target };
+    let parts = DictionaryParts { look, icon: &|name, colour| crate::icons::icon(name).map(|i| i.tint(colour)), target: crate::shell::target };
     DESK.with_borrow_mut(|d| {
         DICTIONARY.with_borrow_mut(|w| w.ui(ctx, &parts, &mut d.book, &Browser));
         d.give();

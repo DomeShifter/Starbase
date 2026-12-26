@@ -154,6 +154,8 @@ def run(case, app):
             s.click_text("dict:row:egui")
             for k in ("Delete", "ctrl+z", "Down", "Home", "End", "Page_Up", "F2", "x", "Return", "ctrl+a", "Delete", "space", "Escape"):
                 s.key(k, settle=0.3)
+            if state("choosing"):
+                s.key("Escape")
             s.click_text("dict:more")
             s.key("Escape")
             rec("Escape closes the menu alone", state("open") and "dict:export" not in s.snapshot("targets"), state())
@@ -191,7 +193,7 @@ def run(case, app):
             second.keyboard.type("Alpine", delay=40)
             s.key("Return")
             s.need(is_kept(["Alpine", "Delta", "beta", "gamma"]), "the second page's changes are kept", kept())
-            first.unroute(re.compile("/api/words/change"))
+            first.route(re.compile("/api/words/change"), lambda x: x.continue_())
             held[0].continue_()
             rec("both pages keep what they did", is_kept(["Alpine", "Delta", "gamma"]), kept())
             s.pg = first
@@ -244,6 +246,7 @@ def run(case, app):
         def three_changes():
             """Adds Žofie, spells egui as Éowyn, removes node."""
             D.add(s, "Žofie")
+            s.key("Home")
             s.click_text("dict:row:egui")
             s.key("F2")
             s.key("ctrl+a")
@@ -368,7 +371,7 @@ def run(case, app):
                 look = "dark" if dark else "light"
                 with s.setup():
                     set_theme(s.ctx, dark)
-                    s.ensure_theme(dark)
+                    s.theme = look
                     js(rq.post(s.base + "/api/words/change", data=json.dumps({"for": u, "remove": TWELVE, "add": []}), headers=H))
                 for width in (1200, 1440):
                     pic = lambda name: (time.sleep(0.6), s.shot(f"{BR}-{app}-{look}-{width}-{name}"))
