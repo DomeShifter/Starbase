@@ -586,7 +586,7 @@ fn another_drawing_needs_another_style() {
         }
     }
     let now: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    assert_eq!((mapdraw::STYLE, now.as_str()), (1, "0000000000000000"));
+    assert_eq!((mapdraw::STYLE, now.as_str()), (1, "00336154d7b3e05f"));
 }
 
 /// One damaged piece is refused; the rest of the map goes on.
