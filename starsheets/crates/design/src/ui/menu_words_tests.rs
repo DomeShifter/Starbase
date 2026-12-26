@@ -5,13 +5,13 @@ use super::*;
 fn within(test: impl Fn(&mut Ui)) {
     let ctx = egui::Context::default();
     for pass in 0..4 {
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             crate::header::font(ui.ctx(), text::BODY);
             if pass == 3 {
                 test(ui);
             }
         });
-        drop(out);
+        out.textures_delta.clear();
     }
 }
 
