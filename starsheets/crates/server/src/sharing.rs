@@ -507,6 +507,51 @@ pub fn owner_of(store: &Store, relpath: &str) -> String {
     if store.spaces { crate::store::space_of(relpath).to_string() } else { server_owner(store) }
 }
 
+/// The picture whose edits are in the file at `path` (`photo.jpg.xmp`: `photo.jpg`), the one form
+/// Starbase writes and reads (photos/sidecar.rs). Upper or lower case: a network share may give
+/// either. None: `path` is no such file.
+pub(crate) fn picture_of_edits(path: &str) -> Option<&str> {
+    let (picture, end) = path.split_at_checked(path.len().checked_sub(4)?)?;
+    (end.eq_ignore_ascii_case(".xmp") && crate::photolink::lockable(picture)).then_some(picture)
+}
+
+/// Where the locked pictures are that stay out of a view, so that the edits beside them stay out
+/// too: the one rule for `photo.jpg.xmp`. It goes by the picture's place now, so it holds for edits
+/// made, renamed or moved later. A file costs a look at its name, never one at the disk.
+#[derive(Clone, Default, PartialEq)]
+struct LockedPlaces {
+    /// The list couldn't be read: any picture may be one.
+    unknown: bool,
+    exact: std::collections::HashSet<String>,
+    /// The same in lower case.
+    lower: std::collections::HashSet<String>,
+}
+
+impl LockedPlaces {
+    /// `ids`: the locked pictures (None: not known). One that is away for a moment counts too.
+    fn of(store: &Store, ids: Option<&std::collections::HashSet<String>>) -> LockedPlaces {
+        let exact = ids.map(|ids| store.places_of(ids)).unwrap_or_default();
+        LockedPlaces { unknown: ids.is_none(), lower: exact.iter().map(|p| p.to_lowercase()).collect(), exact }
+    }
+
+    /// Whether `path` holds the edits of a locked picture. `is_there`: whether there is a file of
+    /// exactly this name; edits whose own picture is there belong to no other one.
+    fn edits(&self, path: &str, is_there: impl FnOnce(&str) -> bool) -> bool {
+        let Some(picture) = picture_of_edits(path) else { return false };
+        self.unknown || self.exact.contains(picture) || (!self.lower.is_empty() && self.lower.contains(&picture.to_lowercase()) && !is_there(picture))
+    }
+}
+
+/// Whether the file `id`, at `path`, is in anyone's Locked or belongs to a picture that is, or may
+/// be (the list can't be read): for what is judged without a person, a public link.
+pub(crate) fn may_be_locked(store: &Store, id: &str, path: &str) -> bool {
+    crate::photolink::may_be_locked(store, id, path)
+        || (picture_of_edits(path).is_some() && {
+            let ids = crate::photolink::hidden_for(store, None, false);
+            LockedPlaces::of(store, ids.as_ref()).edits(path, |p| store.index().values().any(|q| q == p))
+        })
+}
+
 /// What one person may do, worked out once per request: their own folder, the server owner's
 /// rights, and every share that names them or has a link.
 #[derive(Clone)]
@@ -523,6 +568,8 @@ pub struct Access {
     /// The list of locked pictures couldn't be read: every picture and video is left out, and no id
     /// without a file here has a role. (A failed read, so this view is used once: [`Access::cached`].)
     pub locks_unknown: bool,
+    /// Where the pictures are that are left out as locked.
+    locked: LockedPlaces,
     private_roots: Vec<String>,
     /// Server folders given to me as "Can view" (card 116): I may look, never change.
     view_roots: Vec<String>,
@@ -688,6 +735,10 @@ impl Access {
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
         let locked = crate::photolink::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
         let locks_unknown = locked.is_none();
+        let locked_places = LockedPlaces::of(store, locked.as_ref());
+        // Every name there is, made only when edits are named like a locked picture but for the case.
+        let every = std::cell::OnceCell::new();
+        let is_there = |p: &str| every.get_or_init(|| index.values().map(String::as_str).collect::<std::collections::HashSet<_>>()).contains(p);
         let mut hidden = locked.unwrap_or_default();
         let drives: HashMap<String, Role> = if auth && store.spaces { crate::drives::access_roles(store, me) } else { Default::default() };
         // Card 303, THE id rule (review 5): a file in a shared drive I'm not in is left out of this
@@ -701,7 +752,8 @@ impl Access {
             .filter(|(_, p)| !(auth && store.spaces && unseen_drive(&drives, &homes, p).is_some()))
             .map(|(id, p)| (id.clone(), p.clone()))
             .filter(|(id, p)| {
-                if (!allowed(p) && !shared_files.contains(id)) || (locks_unknown && crate::photolink::lockable(p)) {
+                if (!allowed(p) && !shared_files.contains(id)) || (locks_unknown && crate::photolink::lockable(p)) || locked_places.edits(p, is_there)
+                {
                     hidden.insert(id.clone());
                 }
                 !hidden.contains(id)
@@ -716,6 +768,7 @@ impl Access {
             file_paths,
             hidden,
             locks_unknown,
+            locked: locked_places,
             private_roots,
             view_roots,
             photo_root: std::sync::OnceLock::new(),
@@ -737,7 +790,7 @@ impl Access {
 
     /// Card 303: adds the file `id` at `path` (one new id-list line since this view was built)
     /// exactly as [`Access::build`] would have: left out inside a drive I'm not in, hidden
-    /// outside what I may see unless shared with me, else listed. Never more than a fresh build.
+    /// outside what I may see unless shared with me and as the edits of a locked picture, else listed. Never more than a fresh build.
     pub(crate) fn admit_new(&mut self, store: &Store, id: &str, path: &str) {
         if self.auth && self.unseen_drive(path).is_some() {
             return;
@@ -752,7 +805,7 @@ impl Access {
             && private
             && self.files.get(id).is_some_and(gives_me)
             && crate::mounts::owner_roots(store, path).iter().any(|root| crate::mounts::within(path, root));
-        if !allowed && !shared {
+        if (!allowed && !shared) || self.locked.edits(path, |p| self.file_paths.values().any(|q| q == p)) {
             self.hidden.insert(id.to_string());
         }
         if !self.hidden.contains(id) {
@@ -765,7 +818,7 @@ impl Access {
     #[cfg(test)]
     pub(crate) fn same_view(&self, other: &Access) -> Result<(), String> {
         let who = |a: &Access| a.user.as_ref().map(|u| (u.username.clone(), u.owner));
-        let checks: [(&str, bool); 15] = [
+        let checks: [(&str, bool); 16] = [
             ("auth", self.auth == other.auth),
             ("user", who(self) == who(other)),
             ("files", self.files == other.files),
@@ -773,6 +826,7 @@ impl Access {
             ("folder_ids", self.folder_ids == other.folder_ids),
             ("file_paths", self.file_paths == other.file_paths),
             ("hidden", self.hidden == other.hidden),
+            ("locked", self.locked == other.locked),
             ("private_roots", self.private_roots == other.private_roots),
             ("view_roots", self.view_roots == other.view_roots),
             ("others", self.others == other.others),
@@ -1091,6 +1145,12 @@ impl Access {
             return Some(DRIVE_IN_ONLY_OWNER);
         }
         None
+    }
+
+    /// Whether the file at `path` is a picture left out as locked, or its edits: for files listed
+    /// from the disk, which may have no id. `is_there` as in [`LockedPlaces::edits`].
+    pub(crate) fn locked_at(&self, path: &str, is_there: impl FnOnce(&str) -> bool) -> bool {
+        self.locked.exact.contains(path) || self.locked.edits(path, is_there)
     }
 
     /// The list of locked pictures couldn't be read, and this view has no such file: it may be one
