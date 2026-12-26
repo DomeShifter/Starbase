@@ -69,11 +69,24 @@ fn one_drawing<T>(root: &Path, id: &str, version: &str, f: impl FnOnce() -> T) -
 #[cfg(test)]
 pub(crate) static TILE_DRAWS: LazyLock<std::sync::Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 
+/// Which preview picture was asked for.
+#[derive(Clone)]
+struct Want {
+    dark: bool,
+    /// Only the picture of this version.
+    exact: Option<String>,
+}
+
 /// GET /api/files/ID/thumb: the file's preview picture (thumbs.rs), drawn if there isn't one for
 /// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
 /// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
 /// pictures untouched: card 258), else the light one.
-pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, dark: bool) -> Response<Body> {
+/// `?exact=1&version=V`: only the kept picture of that look and of version V, while V is the current
+/// one; 404 otherwise. Drive repaints the light and the dark one together (card 638), so neither may
+/// be another version's or the other look's.
+pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, q: &HashMap<String, String>) -> Response<Body> {
+    let on = |name: &str| q.get(name).is_some_and(|v| v == "1");
+    let want = Want { dark: on("dark"), exact: on("exact").then(|| q.get("version").cloned().unwrap_or_default()) };
     /// Draws one picture (run on a blocking thread).
     type DrawJob = Box<dyn FnOnce(&App) -> Result<Vec<u8>, String> + Send>;
     enum Got {
@@ -87,7 +100,7 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
     // moment a share, account, mount or settings file changes) and the file is read WITHOUT the
     // store lock, so Drive tiles never wait behind a walk or a save. `None`: the view doesn't
     // have the file where it is now (moved by hand a moment ago): the old way, under the lock.
-    let (a, me2, f2) = (app.clone(), me.clone(), file.clone());
+    let (a, me2, f2, want2) = (app.clone(), me.clone(), file.clone(), want.clone());
     let quick = crate::lockstat::spawn_blocking(move || -> Option<Result<Got, Response<Body>>> {
         let acc = sharing::Access::cached(&a.store, a.auth, me2.as_ref(), false);
         if acc.file_role(&f2) < sharing::Role::View {
@@ -98,7 +111,7 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             return Some(Err(error(404, "no such file")));
         }
         a.store.safe_file(&path)?;
-        Some(look(&a, &f2, path, dark))
+        Some(look(&a, &f2, path, &want2))
     })
     .await;
     let got = match quick {
@@ -110,7 +123,7 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
                     return Err(error(403, "You don't have access to that."));
                 }
                 let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &f2).ok_or_else(|| error(404, "no such file"))?;
-                look(app, &f2, path, dark)
+                look(app, &f2, path, &want)
             })
             .await
             .unwrap_or_else(|| Err(error(500, "server error")))
@@ -118,9 +131,17 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
         Err(_) => Err(error(500, "server error")),
     };
     /// What there is to show for `path` (id `f2`): a kept picture, or what to draw it from.
-    fn look(app: &App, f2: &str, path: String, dark: bool) -> Result<Got, Response<Body>> {
+    fn look(app: &App, f2: &str, path: String, want: &Want) -> Result<Got, Response<Body>> {
+        let dark = want.dark;
         let full = app.store.full(&path);
         let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
+        if let Some(only) = &want.exact {
+            let png = (*only == version).then(|| thumbs::cached_look(&app.store, f2, &version, dark)).flatten();
+            // Read without the store's lock: still this version afterwards, so no newer picture was let in.
+            let still = png.filter(|_| app.store.version_of(&full).is_ok_and(|v| v == version));
+            let tag = if dark { format!("{version}/dark") } else { version };
+            return still.map(|png| Got::Have(png, tag)).ok_or_else(|| error(404, "no picture of this version"));
+        }
         let media = photos::media_of(&path);
         if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
             return Ok(Got::Video(path, version));

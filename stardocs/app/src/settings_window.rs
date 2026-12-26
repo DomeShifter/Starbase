@@ -118,8 +118,7 @@ fn row_control(ui: &mut egui::Ui, look: &Look, id: &str, label: &str) {
             crate::synonyms::set_on(on);
         }
     } else if id == starbase_design::page_dark::ROW {
-        let parts = ui::page_dark_choice(ui, look, crate::theme::is_dark());
-        for (name, r) in ["dark", "white"].into_iter().zip(parts) {
+        for (name, r) in ui::page_dark_choice(ui, look, crate::theme::is_dark()) {
             target(ui.ctx(), &format!("settings:page-{name}"), r);
         }
     }

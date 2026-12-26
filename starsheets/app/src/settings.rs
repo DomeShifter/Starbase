@@ -569,8 +569,7 @@ fn row_control(ui: &mut egui::Ui, look: &starbase_design::ui::Look, app: &mut Sh
         }
         "sheets.toolbar.colour" => toolbar_colour(ui, d),
         starbase_design::page_dark::ROW => {
-            let parts = starbase_design::ui::page_dark_choice(ui, look, crate::theme::photo_dark());
-            for (name, r) in ["dark", "white"].into_iter().zip(parts) {
+            for (name, r) in starbase_design::ui::page_dark_choice(ui, look, crate::theme::photo_dark()) {
                 house::target(&ctx, &format!("settings:page-{name}"), r);
             }
         }

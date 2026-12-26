@@ -20,6 +20,7 @@ use serde_json::Value as Json;
 use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
+use starbase_design::page_dark;
 use starbase_design::ui::new_dialog::NewKind;
 
 mod actions;
@@ -314,6 +315,8 @@ enum Reply {
     /// was cancelled, or to an older ask, is ignored).
     Made(String, Result<(String, String), String>),
     Thumb(String, String, Option<egui::ColorImage>),
+    /// The two pictures of this version aren't both there to repaint one: the nearest as it is (id, key, dark).
+    ThumbAsIs(String, String, bool),
     Download(String, Vec<u8>),
     /// Who has access to the item in Details.
     /// Who has the item: the question's number, the item, the answer.
@@ -856,6 +859,9 @@ enum PreviewLook {
     /// pictures untouched) and the server sends that one (`?dark=1`). An older document without
     /// one shows its light page until it is next saved, never a recoloured one.
     DarkCopy,
+    /// A document whose pages this person has in a colour of their own (card 638): the light and the
+    /// dark picture of this version, repainted as Docs draws the page. Without both, the nearer one.
+    Paper(page_dark::Rgb),
     /// A spreadsheet or board in dark: the server draws only cells, text and column colours on
     /// white (never a picture), so the picture is recoloured here.
     Recolour,
@@ -865,13 +871,26 @@ fn preview_look(name: &str, dark: bool) -> PreviewLook {
     match items::file_kind(name) {
         _ if !dark => PreviewLook::AsIs,
         "doc" if crate::store::is_slides(name) => PreviewLook::AsIs,
-        // This person's documents have white pages (card 638): so have their previews.
-        "doc" if !starbase_design::page_dark::dark_pages(dark) => PreviewLook::AsIs,
-        "doc" => PreviewLook::DarkCopy,
+        // This person's documents have pages of this colour, or white ones (card 638): so have their previews.
+        "doc" => match page_dark::paper(dark) {
+            Some(c) => PreviewLook::Paper(c),
+            None if page_dark::dark_pages(dark) => PreviewLook::DarkCopy,
+            None => PreviewLook::AsIs,
+        },
         "sheet" => PreviewLook::Recolour,
         _ if items::is_board(name) => PreviewLook::Recolour,
         _ => PreviewLook::AsIs,
     }
+}
+
+/// The light and the dark picture of one version of a document, repainted for the paper `to`.
+/// `None`: they aren't two pictures of the same page.
+fn on_paper(light: &egui::ColorImage, dark: &egui::ColorImage, to: page_dark::Rgb) -> Option<egui::ColorImage> {
+    let rgb = |c: &egui::Color32| [c.r(), c.g(), c.b()];
+    let repaint = page_dark::repainter(to);
+    let one = |(l, d): (&egui::Color32, &egui::Color32)| repaint(rgb(l), rgb(d));
+    (light.size == dark.size)
+        .then(|| egui::ColorImage::from_rgb(light.size, &light.pixels.iter().zip(&dark.pixels).flat_map(one).collect::<Vec<u8>>()))
 }
 
 fn shown_picture(look: PreviewLook, img: egui::ColorImage) -> egui::ColorImage {
@@ -2424,11 +2443,20 @@ impl Home {
                     if self.thumbs.get(&id).is_none_or(|(wanted, _)| *wanted != version) {
                         continue;
                     }
+                    #[cfg(test)]
+                    page_dark_tests::note(img.as_ref());
                     let t = match img {
                         Some(img) => Thumb::Ready(ctx.load_texture(format!("thumb-{id}"), img, egui::TextureOptions::LINEAR)),
                         None => Thumb::None,
                     };
                     self.thumbs.insert(id, (version, t));
+                }
+                Reply::ThumbAsIs(id, version, dark) => {
+                    if self.thumbs.get(&id).is_none_or(|(wanted, _)| *wanted != version) {
+                        self.fetching = self.fetching.saturating_sub(1);
+                        continue;
+                    }
+                    self.ask_thumb(ctx, id, version, if dark { PreviewLook::DarkCopy } else { PreviewLook::AsIs });
                 }
                 Reply::Activity(id, v) => {
                     if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
@@ -2588,7 +2616,11 @@ impl Home {
         }
         // In dark the light and dark pictures are kept apart, so a theme switch fetches again.
         let look = preview_look(&f.name, theme::photo_dark());
-        let key = if look == PreviewLook::AsIs { f.version.clone() } else { format!("{}#dark", f.version) };
+        let key = match look {
+            PreviewLook::AsIs => f.version.clone(),
+            PreviewLook::Paper([r, g, b]) => format!("{}#{r:02X}{g:02X}{b:02X}", f.version),
+            PreviewLook::DarkCopy | PreviewLook::Recolour => format!("{}#dark", f.version),
+        };
         if self.thumbs.get(&f.id).is_some_and(|(v, _)| *v == key) || self.fetching >= THUMBS_AT_ONCE {
             return;
         }
@@ -2599,7 +2631,49 @@ impl Home {
             self.thumbs.insert(f.id.clone(), (key.clone(), Thumb::Loading));
         }
         self.fetching += 1;
-        let (id, version) = (f.id.clone(), key);
+        match look {
+            PreviewLook::Paper(to) => self.ask_both_thumbs(ctx, f, key, to),
+            _ => self.ask_thumb(ctx, f.id.clone(), key, look),
+        }
+    }
+
+    /// Asks for the light and the dark picture of exactly this version of a document, and repaints them
+    /// for the paper `to` when both are there. Two versions are never mixed: each answer is for this one.
+    fn ask_both_thumbs(&mut self, ctx: &egui::Context, f: &FileRow, key: String, to: page_dark::Rgb) {
+        /// Each picture's answer: `None` = still on its way.
+        type Both = [Option<Option<egui::ColorImage>>; 2];
+        let both: std::rc::Rc<std::cell::RefCell<Both>> = Default::default();
+        for dark in [false, true] {
+            let (id, key, both) = (f.id.clone(), key.clone(), both.clone());
+            let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+            let url = format!("api/files/{id}/thumb?exact=1&version={}{}", enc(&f.version), if dark { "&dark=1" } else { "" });
+            self.store.call(
+                ctx,
+                Method::Get,
+                &url,
+                None,
+                Box::new(move |answer| {
+                    let img = match answer {
+                        Ok((200, bytes)) => decode_png(&bytes),
+                        _ => None,
+                    };
+                    let mut b = both.borrow_mut();
+                    b[usize::from(dark)] = Some(img);
+                    let [Some(light), Some(dark)] = &mut *b else { return };
+                    let painted = light.as_ref().zip(dark.as_ref()).and_then(|(l, d)| on_paper(l, d, to));
+                    let turned = page_dark::is_dark(to);
+                    let near = if turned { dark.take() } else { light.take() };
+                    inbox.borrow_mut().push(match painted.or(near) {
+                        Some(img) => Reply::Thumb(id, key, Some(img)),
+                        None => Reply::ThumbAsIs(id, key, turned),
+                    });
+                    ctx2.request_repaint();
+                }),
+            );
+        }
+    }
+
+    fn ask_thumb(&mut self, ctx: &egui::Context, id: String, version: String, look: PreviewLook) {
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
         let url = if look == PreviewLook::DarkCopy { format!("api/files/{id}/thumb?dark=1") } else { format!("api/files/{id}/thumb") };
         self.store.call(
