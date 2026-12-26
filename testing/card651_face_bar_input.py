@@ -116,7 +116,7 @@ def main():
                 time.sleep(1)
                 s.shot(f"{tag}-dots")
                 s.pg.touchscreen.tap(*tg()["people:hide-selected"])
-                rec(f"{tag}: a tap on Hide hides the ticked face", s.wait_for(lambda: ("ignore", {"faces": [1000]}) in sent, 5), sent)
+                rec(f"{tag}: a tap on Hide hides the ticked face", s.wait_for(lambda: any(act == "ignore" and b["faces"] == [1000] for act, b in sent), 5), sent)
                 sent.clear()
                 return
             bar = ["people:remove-selected", "people:confirm-selected", "people:select-more", "people:select-cancel"]

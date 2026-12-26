@@ -12,9 +12,9 @@ person: needs a person with faces. With --seed-db CONTAINER (run on the build bo
         pictures straight into the Photos index (faces setting on), and starts it again. Seed pictures first:
         testing/seed.py --set shapes. Then: open the person; the title row has people:face, people:title,
         people:count on the left, people:slideshow and people:more on the right; the menu has exactly
-        Merge with… / Hide / Not this person (people:menu-*); "Not this person" turns on picking (hook
+        Rename and Hide (people:menu-*); Select on the Faces tab turns on picking (hook
         people.picking) and a face click selects it (people.selected) instead of opening it; Cancel ends
-        it; Slideshow opens the viewer.
+        it; Hide and Undo of a face change the server and put it back; Slideshow opens the viewer.
 Checks print PASS/FAIL; a check with nothing to compare FAILs. Shots in ./shots."""
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools")); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -123,6 +123,16 @@ def main():
         rec("face click selects (not opens)", len(pe().get("selected") or []) == 1, str(pe().get("selected"))); S.shot(f"{br}-6-picking")
         click(S, "people:select-cancel") or click(S, "people:pick-cancel"); time.sleep(1)
         rec("Cancel ends picking", pe().get("picking") is False and not pe().get("selected"))
+        # Card 666, on the real server: Hide a face and Undo, by what the server itself says.
+        faces_of = lambda: S.ctx.request.get(S.base + f"/api/photos/people/{((pe().get('named') or []) + (pe().get('groups') or []))[n]['id']}/faces?limit=500").json()
+        have = lambda: sorted(f["face"] for f in faces_of().get("faces") or [])
+        f0 = have()
+        click(S, "people:select-faces"); time.sleep(1); click(S, "people:face-select:0"); time.sleep(1)
+        click(S, "people:select-more"); time.sleep(1); click(S, "people:hide-selected")
+        rec("Hide: the server has one face fewer", S.wait_for(lambda: len(have()) == len(f0) - 1, 10), f"{len(f0)} -> {len(have())}")
+        click(S, "message-bar:action")
+        rec("Undo: the server has every face again", S.wait_for(lambda: have() == f0, 10), f"{len(have())} of {len(f0)}")
+        rec("Undo says so", S.wait_for(lambda: (pe().get("fix") or {}).get("note") == "Undone.", 5), str((pe().get("fix") or {}).get("note")))
         click(S, "people:slideshow"); time.sleep(2)
         rec("Slideshow opens the viewer", S.snapshot("home.photos.viewer") not in (None, {}, False), str(S.snapshot("home.photos.viewer"))[:120])
         S.shot(f"{br}-7-slideshow")
@@ -141,15 +151,13 @@ def main():
         rec("smoke type: the typed name is kept", any(c.get("name") == "Pp Twelve" for c in (pe().get("named") or [])), str([c.get("name") for c in (pe().get("named") or [])]))
         n = next((i for i, c in enumerate((pe().get("named") or []) + (pe().get("groups") or [])) if c.get("name") == "Pp Twelve"), 0)
         click(S, f"person:{n}"); time.sleep(3)
-        S.pg.set_viewport_size({"width": 1100, "height": 330}); time.sleep(2)  # shorter window: the page is now taller than it
-        t = S.snapshot("targets") or {}; k = "people:title" if "people:title" in t else None
-        y0 = t[k][1] if k else None; y0b = (t.get("photos:tile:0") or [0, 0])[1]
-        if k:
-            S._at(600, 250); subprocess.run(["xdotool", "click", "--repeat", "6", "--delay", "80", "5"], check=True); time.sleep(1.5)
-        t1 = S.snapshot("targets") or {}
-        moved = {h: (t.get(h, [0, None])[1], t1.get(h, [0, None])[1]) for h in ("people:title", "people:faces-heading")}
-        # At 1100x330 the page (name, faces, Photos grid) is taller than the window: the wheel must move it. No target = FAIL.
-        rec("smoke wheel: the person page scrolls", any(a is not None and b is not None and b < a for a, b in moved.values()), str(moved))
+        # The page opens again on the Faces tab, whose grid scrolls by itself.
+        S.pg.set_viewport_size({"width": 1100, "height": 500}); time.sleep(2)
+        at = lambda: (pe().get("page") or {}).get("offset")
+        g, y0 = (S.snapshot("targets") or {}).get("people:faces-grid"), at()
+        if g:
+            S._at(*centre(g)); subprocess.run(["xdotool", "click", "--repeat", "6", "--delay", "80", "5"], check=True); time.sleep(1.5)
+        rec("smoke wheel: the faces scroll", g and y0 is not None and (at() or 0) > y0, f"{y0} -> {at()}")
         S.shot(f"{br}-9-scrolled")
     print(f"{sum(res)}/{len(res)} PASS", flush=True)
     sys.exit(0 if res and all(res) else 1)
