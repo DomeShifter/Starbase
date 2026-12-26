@@ -146,6 +146,7 @@ fn back_to_automatic_is_what_it_was() {
             tick(&mut h, Units::Auto);
             let before = (h.state().app.session.region(), seen(&h));
             tick(&mut h, own);
+            assert_eq!(seen(&h).1 == Unit::Inches, own == Units::In, "control: it was in use");
             tick(&mut h, Units::Auto);
             assert_eq!((h.state().app.session.region(), seen(&h)), before, "{browser} {own:?}");
         }

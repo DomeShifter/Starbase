@@ -36,12 +36,19 @@ impl Waiting {
         if let Some(lang) = self.0.take() {
             set(&mut app.session.system_region, &lang);
         }
-        let _ = chosen(); // not in use yet
+        app.session.prefs.units = match chosen() {
+            Units::Auto => None,
+            Units::Cm => Some(Unit::Centimeters),
+            Units::In => Some(Unit::Inches),
+        };
     }
 
     /// What Automatic gives this person now, a choice of English that still waits included.
     pub fn automatic(&self, app: &WordApp) -> Option<Units> {
-        let region = app.session.region();
+        let mut region = app.session.region();
+        if let Some(lang) = self.0.as_deref().filter(|_| app.session.prefs.region.is_none()) {
+            set(&mut region, lang);
+        }
         match region.units() {
             Unit::Centimeters => Some(Units::Cm),
             Unit::Inches => Some(Units::In),

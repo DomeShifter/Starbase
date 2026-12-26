@@ -55,13 +55,15 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
         u.ctx, u.pg = ctx, ctx.new_page(); starbase_ui.set_theme(ctx, u.theme == "dark")
         docs(); setup(u.pg.evaluate("navigator.language") == language, "the browser's language", u.pg.evaluate("navigator.language"))
 
-    u.sign_in("ada"); give("units", None); give("spell", {"on": True, "lang": "en-GB", "grammar": True})
+    u.sign_in("ada"); give("spell", {"on": True, "lang": "en-GB", "grammar": True})
     docs(); u.shot("docs-automatic")
     u.click_xy(640, 420); u.pg.keyboard.type("The garden survey"); time.sleep(.5); u.pg.keyboard.press("Control+s")
     setup(u.wait_for(lambda: u.snapshot("dirty") is False, 20), "saved")
     settings()
     if not u.wait_for(lambda: has("settings:units-in"), 5):
         u.shot("no-row"); check(False, "Settings has the row Measurements"); sys.exit(1)
+    # As if never chosen (the other browser's run used this account too). Only now: a version without the row refuses the name.
+    close(); give("units", None); docs(here()); settings()
     check(unit() == CM, "British English: centimetres by itself", unit()); u.shot("settings-docs")
     choose(IN); check(unit() == CM, "nothing changes behind the open Settings", unit()); u.shot("settings-docs-inches"); close()
     # The ruler shows it (picture); Page setup reads and writes it.

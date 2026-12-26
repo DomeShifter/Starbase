@@ -35,6 +35,8 @@ fn without_a_switch(app: &mut WordApp) {
     kept.insert_key_overtype = usual.insert_key_overtype;
     kept.typing_replaces_selection = usual.typing_replaces_selection;
     kept.paper_color = usual.paper_color;
+    // Card 627: the unit is on the account; one kept here would win over it without a word.
+    kept.units = usual.units;
     app.ui.interface_size = theme::InterfaceSize::AUTO;
     app.ui.language = i18n::AUTO.into();
 }
@@ -68,6 +70,8 @@ impl PrefsSync {
         let mut prefs = app.prefs();
         // The colour of the pages is on the account (card 638): no second copy here.
         prefs.dark_page = false;
+        // So is the unit (card 627).
+        prefs.editing.units = None;
         if let Some((host, own)) = &self.host_author
             && prefs.author.as_deref() == Some(host.as_str())
         {
