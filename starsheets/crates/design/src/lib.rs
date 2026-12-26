@@ -735,6 +735,8 @@ mod lookalike_lost_ticks_tests;
 pub mod lookalike_rule;
 /// Card 319 v3: Look-alikes versions (stars around each best copy), pure.
 pub mod lookalike_versions;
+#[cfg(feature = "egui")]
+pub mod menus;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;
@@ -777,6 +779,9 @@ mod crash_tests;
 pub mod drive;
 #[cfg(any(feature = "settings", feature = "history-client"))]
 pub mod drive_reason;
+/// The colour of Docs' pages in dark mode (card 638); no egui.
+#[cfg(feature = "settings")]
+pub mod page_dark;
 /// Card 424: every request says whose page it comes from; no egui.
 pub mod page_person;
 /// Card 355 S3c: the public-link viewer's header (View only badge or Download).

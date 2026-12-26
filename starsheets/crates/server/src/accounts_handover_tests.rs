@@ -89,6 +89,30 @@ async fn statuses(app: &crate::Shared, uri: &str, cookie: &mut String) -> String
     out
 }
 
+/// The table is the pinned one; if not, only the rows that differ are shown (a whole table is cut
+/// off in the logs before the row that matters).
+pub(crate) fn same_table(got: &str, pinned: &str) {
+    let (got, pinned): (Vec<&str>, Vec<&str>) = (got.lines().collect(), pinned.lines().collect());
+    let mut differ = String::new();
+    for i in 0..got.len().max(pinned.len()) {
+        let (now, before) = (got.get(i).unwrap_or(&"(no row)"), pinned.get(i).unwrap_or(&"(no row)"));
+        if now != before {
+            writeln!(differ, "pinned {before}\n   now {now}").unwrap();
+        }
+    }
+    assert!(differ.is_empty(), "rows that differ from the pinned table:\n{differ}");
+}
+
+#[test]
+fn a_table_that_differs_shows_only_the_rows_that_do() {
+    same_table("a 1\nb 2\n", "a 1\nb 2\n");
+    for (got, row) in [("a 1\nb 3\nc 4\n", "   now b 3"), ("a 1\nb 2\n", "   now (no row)"), ("a 1\nb 2\nc 4\nd 5\n", "pinned (no row)")] {
+        let said = std::panic::catch_unwind(|| same_table(got, "a 1\nb 2\nc 4\n")).unwrap_err();
+        let said = said.downcast_ref::<String>().unwrap();
+        assert!(said.contains(row) && !said.contains("a 1"), "{said}");
+    }
+}
+
 /// The whole table: one line per path word and shape (bare / longer), each condition's
 /// statuses in METHODS order.
 async fn table() -> String {
@@ -192,7 +216,7 @@ async fn account_family_status_table_is_unchanged() {
     // the server info, signed out).
     assert_eq!(got.lines().count(), WORDS.len() * 2, "{got}");
     assert!(got.lines().any(|l| l.starts_with("info ") && l.contains("bare") && l.contains("out 200")), "{got}");
-    assert_eq!(got, PINNED, "\n--- the table now (paste into PINNED if main answered so before) ---\n{got}");
+    same_table(&got, PINNED);
 }
 
 /// Trap 2: the account family's own catch-all rows (info, setup, signup, login, logout, me,

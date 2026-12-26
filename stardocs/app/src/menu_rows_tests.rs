@@ -15,7 +15,8 @@ fn all(h: &Harness<'static, Win>) -> Vec<(String, &'static str, &'static str)> {
 }
 
 /// Rows that may open a window for somebody who can't change the document: it changes nothing there.
-const READING: &[&str] = &["ui.dialog:wordCount", "tools.search"];
+/// AutoCorrect's window sets the person's own choices, which are not in the document.
+const READING: &[&str] = &["ui.dialog:wordCount", "tools.search", "tools.autocorrect"];
 /// The modes themselves: a mode is not a change to the text.
 const MODES: &[&str] = &["stardocs.editing", "stardocs.suggesting", "stardocs.viewing"];
 

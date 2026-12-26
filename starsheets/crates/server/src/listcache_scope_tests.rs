@@ -4,8 +4,9 @@
 //! move between folders drop the lists on both sides. Through the real router.
 //!
 //! Other tests in this binary make changes that drop every kept list (that is the rule for most
-//! requests), so a check that a list was KEPT tries a few times; a check that one was DROPPED never
-//! needs to.
+//! requests), so a test that checks a list was KEPT runs in a process of its own
+//! (`testapp::alone`) and tries again only because a list is kept for no more than a few seconds;
+//! a check that one was DROPPED needs neither.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -138,6 +139,9 @@ fn row<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
 /// her list; bob's own is dropped (the same read sees a drop when there is one).
 #[tokio::test]
 async fn bobs_change_to_his_own_file_keeps_adas_unrelated_list() {
+    if !crate::testapp::alone(module_path!(), "bobs_change_to_his_own_file_keeps_adas_unrelated_list") {
+        return;
+    }
     let w = W::new("s346d-a", &["ada/Mine.csv", "bob/Own.csv"]);
     let own = w.id("bob", "Own.csv").await;
     let mut kept = Vec::new();
@@ -219,6 +223,9 @@ async fn a_move_between_two_folders_drops_both_sides() {
 /// A save changes the storage total: every kept total goes, even with the file's lists kept.
 #[tokio::test]
 async fn a_save_drops_the_kept_storage_total() {
+    if !crate::testapp::alone(module_path!(), "a_save_drops_the_kept_storage_total") {
+        return;
+    }
     let w = W::new("s346d-e", &["bob/Own.csv"]);
     let own = w.id("bob", "Own.csv").await;
     for n in 0..400 {
@@ -253,6 +260,9 @@ async fn a_list_already_stale_is_not_brought_back() {
 /// A change to a file no kept list holds (nobody can tell who sees it) drops every list.
 #[tokio::test]
 async fn a_change_to_a_file_no_kept_list_holds_drops_every_list() {
+    if !crate::testapp::alone(module_path!(), "a_change_to_a_file_no_kept_list_holds_drops_every_list") {
+        return;
+    }
     let w = W::new("s346d-g", &["bob/Own.csv", "bob/Two.csv"]);
     let own = w.id("bob", "Own.csv").await;
     let two = w.id("bob", "Two.csv").await;
