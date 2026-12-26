@@ -69,3 +69,26 @@ async fn a_file_says_when_it_was_last_saved_and_by_whom() {
         assert_eq!(got["at"], json!(old.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()));
     }
 }
+
+/// Opening a file does not read the whole list of changes again: that list has a line for every file.
+#[test]
+fn who_changed_a_file_is_read_once_until_something_changes() {
+    let dir = std::env::temp_dir().join(format!("s640kept{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = crate::store::Store { root: dir.clone(), keep: 2, spaces: true };
+    let list = store.meta().join("changed.json");
+    store.save_json(&list, &json!({"f1": {"by": "ada", "at": 5}})).unwrap();
+    let who = |file: &str| lastsave::made_by(&store, file, 5).map(|(by, _)| by);
+    assert_eq!(who("f1").as_deref(), Some("ada"));
+    // The same size and time, other words: only a copy in memory still says "ada".
+    let time = std::fs::metadata(&list).unwrap().modified().unwrap();
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, text.replace("ada", "bob")).unwrap();
+    std::fs::File::options().write(true).open(&list).unwrap().set_modified(time).unwrap();
+    assert_eq!(who("f1").as_deref(), Some("ada"), "read again although nothing changed");
+    // A change noted by Starbase is seen on the next call.
+    crate::spaces::note_changed(&store, "f2", "eve").unwrap();
+    assert_eq!((who("f2").as_deref(), who("f1").as_deref()), (Some("eve"), Some("bob")));
+    let _ = std::fs::remove_dir_all(&dir);
+}

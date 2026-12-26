@@ -332,6 +332,7 @@ fn whole_workbooks_and_patches_round_trip_as_raw_text() {
         dirty: false,
         save_problem: None,
         saved_at: None,
+        binned: false,
     };
     let t = serde_json::to_string(&m).unwrap();
     let ToClient::Welcome { workbook, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
@@ -411,6 +412,7 @@ fn welcome_carries_the_last_edit_and_old_welcomes_still_read() {
         dirty: true,
         save_problem: Some("disk full".into()),
         saved_at: Some(5),
+        binned: false,
     })
     .unwrap();
     let ToClient::Welcome { last_edit, dirty, save_problem, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };

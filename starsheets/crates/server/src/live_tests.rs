@@ -1348,6 +1348,39 @@ fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Card 640: a tab that was away while the file went to the Bin, or came back, hears on joining where it is.
+#[test]
+fn joining_says_whether_the_file_is_in_the_bin() {
+    let (app, file, dir) = app();
+    let mut a = join(&app, &file, "a");
+    let route = |method: &str, path: &[&str], q: &[(&str, String)]| {
+        let _g = app.lock.lock().unwrap();
+        crate::listcache::changed();
+        let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
+        let q: HashMap<String, String> = q.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        app.store.route_said(method, &path, &q, None, b"").unwrap()
+    };
+    let told = |a: &mut Tab, want: bool| while !matches!(next(a), ToClient::Moved { binned, .. } if binned == want) {};
+    let welcome = |name: &str| {
+        let (out, rx) = unbounded_channel();
+        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None });
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
+        match next(&mut t) {
+            ToClient::Welcome { binned, .. } => binned,
+            m => panic!("expected welcome, got {m:?}"),
+        }
+    };
+    assert!(!welcome("b"));
+    let crate::store::Reply::Json(gone, _) = route("DELETE", &["files", &file], &[]) else { panic!("binned") };
+    told(&mut a, true);
+    assert!(welcome("c"), "in the Bin");
+    route("POST", &["bin", "restore"], &[("name", gone["bin"].as_str().unwrap().to_string())]);
+    told(&mut a, false);
+    assert!(!welcome("d"), "restored");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Card 640: whoever opens a spreadsheet hears when the FILE was last saved, not when its room was
 /// opened, and nobody's name for a change made outside Starbase.
 #[test]

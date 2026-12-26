@@ -167,6 +167,9 @@ pub enum ToClient {
         /// When the file was last saved (Unix seconds), by the server's clock (card 640).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved_at: Option<i64>,
+        /// The file is in the Bin now, as `Moved` says: a tab that was away heard nothing of it (card 640).
+        #[serde(default)]
+        binned: bool,
     },
     /// A change everyone applies (also the sender's acknowledgement).
     Applied { seq: u64, client: String, cseq: u64, change: Change },
