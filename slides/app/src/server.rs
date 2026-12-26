@@ -714,7 +714,9 @@ impl Link {
         if let Some(author) = author {
             crate::host::Bridge::set_author(app, &author);
         }
-        let news = std::mem::take(&mut self.state.borrow_mut().news);
+        let mut news = std::mem::take(&mut self.state.borrow_mut().news);
+        // A word that didn't reach the person's dictionary.
+        news.extend(crate::spelling::take_news());
         for msg in news {
             let mut s = self.state.borrow_mut();
             if s.saved != Saved::Failed(msg.clone()) {

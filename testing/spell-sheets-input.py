@@ -26,6 +26,13 @@ def type_in_cell(s, text):
     time.sleep(0.6)
 
 
+def click_word(s, word):
+    """Clicks the word at the start of the cell being edited, wherever the app says that cell is."""
+    x, y = s.snapshot("activeXY")  # the middle of the active cell
+    s.click_xy(x - 18, y)
+    assert marked(s) == [word], (s.snapshot("cell"), marked(s))
+
+
 def marked(s):
     return s.snapshot("spell.marked")
 
@@ -42,8 +49,14 @@ def settings(s, tab="Spelling"):
     s.click_xy(71, 44)  # File menu (DOM menu bar)
     time.sleep(0.5)
     s.click_text("Settings")
-    s.click_text(f"tab:{tab}")
+    s.click_text(f"settings:section:{tab.lower()}")
     waitfor(s, lambda: s.snapshot("targets.spell:on") is not None, "Spelling tab shown")
+
+
+def press(s, name):
+    """Clicks something of the Spelling section, turned into view inside the pane of the window first."""
+    x, y = s.snapshot("targets")["settings:scroll"]  # the middle of the pane; it is 440 high in this window
+    s.click_text(name, clip=(x - 330, y - 215, x + 330, y + 215))
 
 
 def close_settings(s):
@@ -74,7 +87,7 @@ def check(browser, testn):
         s.key("Escape")
         # Pick a suggestion: the cell text must change to the chosen word.
         type_in_cell(s, "wrld")
-        s.click_xy(CELL[0] - 40, CELL[1] - 6)
+        click_word(s, "wrld")
         time.sleep(0.5)
         s.shot("underline-menu")
         s.click_text("world")
@@ -84,7 +97,7 @@ def check(browser, testn):
         s.key("Escape")
         # Add to dictionary through the menu (click on the word in the cell being edited).
         type_in_cell(s, "wrld")
-        s.click_xy(CELL[0] - 40, CELL[1] - 6)  # inside the cell text; the grid moves the caret to the click
+        click_word(s, "wrld")
         time.sleep(0.5)
         s.click_text("Add “wrld” to dictionary")
         waitfor(s, lambda: "wrld" in (s.snapshot("spell.words") or []), "wrld added to the account")
@@ -102,7 +115,7 @@ def check(browser, testn):
         # 3. Settings: US switch marks "colour"; UK back; add/remove/import; off = no underlines.
         settings(s)
         s.shot("spelling-tab")
-        s.click_text("select:spell_lang")
+        press(s, "select:spell_lang")
         s.click_text("select:spell_lang:American English (US)")
         waitfor(s, lambda: s.snapshot("spell.lang") == "en-US", "US chosen")
         close_settings(s)
@@ -111,26 +124,26 @@ def check(browser, testn):
         stop_edit(s)
 
         settings(s)
-        s.click_text("select:spell_lang")
+        press(s, "select:spell_lang")
         s.click_text("select:spell_lang:British English (UK)")
-        s.click_text("spell:new")
+        press(s, "spell:new")
         subprocess.run(["xdotool", "type", "--delay", "40", "flibbertyx"], check=True)
-        s.click_text("spell:add")
+        press(s, "spell:add")
         waitfor(s, lambda: "flibbertyx" in s.snapshot("spell.words"), "word added in Settings")
-        s.click_text("spell:remove:flibbertyx")
+        press(s, "spell:remove:flibbertyx")
         waitfor(s, lambda: "flibbertyx" not in s.snapshot("spell.words"), "word removed in Settings")
-        s.click_text("spell:import-text")
+        press(s, "spell:import-text")
         subprocess.run(["xdotool", "type", "--delay", "40", "quuxa quuxb"], check=True)
-        s.click_text("spell:import")
+        press(s, "spell:import")
         waitfor(s, lambda: {"quuxa", "quuxb"} <= set(s.snapshot("spell.words")), "words imported")
-        s.click_text("spell:on")  # off
+        press(s, "spell:on")  # off
         waitfor(s, lambda: s.snapshot("spell.on") is False, "spelling off")
         close_settings(s)
         type_in_cell(s, "wrldx colour")
         assert marked(s) == [], "off = no underlines"
         stop_edit(s)
         settings(s)
-        s.click_text("spell:on")  # on again
+        press(s, "spell:on")  # on again
         waitfor(s, lambda: s.snapshot("spell.on") is True, "spelling on")
         close_settings(s)
 
