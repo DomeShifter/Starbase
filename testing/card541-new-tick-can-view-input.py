@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
 # Last updated: 2026-12-26
 """Real input for card 541: a newly ticked person gets a server folder as "Can view"; the others keep their access.
-Run:  python3 testing/card541-new-tick-can-view-input.py --testn N
-Test server: SSTEST_BINDS="ada/starbase-mounts/Work" (one server folder; ada is the owner, bob a member).
+Run once per browser with the shared browser kit (--browser chromium|firefox, on the server the kit started).
+One server folder (NEEDS); ada is the owner, bob a member.
 Every step is a click in Settings > Folders > Share, and the outcome is read back from the server."""
 import argparse
+import os
+from pathlib import Path
 import sys
 import time
-from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session, ship_and_run  # noqa: E402
+from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": ["ada/starbase-mounts/Work"], "seed": None, "features": [], "users": ["ada", "bob"]}
 PATH = "ada/starbase-mounts/Work"
 FETCH = """async ([m, b]) => { const r = await fetch('api/server-folders', {method: m, headers: {'Content-Type': 'application/json'}, body: b === null ? undefined : JSON.stringify(b)}); return [r.status, await r.json().catch(() => null)]; }"""
 
 
-def check(browser, testn):
+def check(browser):
     fails = []
 
     def ok(name, cond, d=""):
@@ -25,7 +26,7 @@ def check(browser, testn):
         if not cond:
             fails.append(name)
 
-    with Session(browser, testn=testn) as s:
+    with Session(browser, base=os.environ.get("SBK_BASE"), outdir=os.environ.get("SBK_SHOTS", "shots")) as s:
         s.sign_in("ada"); s.open("drive"); time.sleep(1.5)
         call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
         tg = lambda: s.snapshot("targets") or {}  # noqa: E731
@@ -82,11 +83,7 @@ def check(browser, testn):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--testn", type=int, required=True); ap.add_argument("--remote", action="store_true")
-    a = ap.parse_args()
-    if not a.remote:
-        shots = str(Path.home() / ".cache/starbase-shots/f541")
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-f541", env="set -o pipefail &&", shots_to=shots))
-    res = [check(b, a.testn) for b in ("chromium", "firefox")]
-    print("ALL PASS" if all(res) else "SOME FAILED", flush=True)
-    sys.exit(0 if all(res) else 1)
+    ap = argparse.ArgumentParser(); ap.add_argument("--browser", choices=["chromium", "firefox"], default=os.environ.get("SBK_BROWSER", "chromium"))
+    passed = check(ap.parse_args().browser)
+    print("ALL PASS" if passed else "SOME FAILED", flush=True)
+    sys.exit(0 if passed else 1)
