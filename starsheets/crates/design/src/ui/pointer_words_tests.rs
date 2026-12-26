@@ -58,7 +58,9 @@ fn s578_what_went_wrong_and_a_warning_can_be_copied() {
 fn s578_a_message_that_stays_can_be_copied() {
     for (until, icon) in [(f64::INFINITY, CursorIcon::Text), (1e9, CursorIcon::Default)] {
         let mut msg = Some(Message { until, ..Message::new(0.0, "t", "Couldn't save the file", Some("Undo")) });
-        let mut h = show(move |ui| drop(message_bar(ui.ctx(), &Look::LIGHT, &mut msg)));
+        let mut h = show(move |ui| {
+            let _ = message_bar(ui.ctx(), &Look::LIGHT, &mut msg);
+        });
         assert_eq!(over(&mut h, "Couldn't save the file"), icon, "until {until}");
         assert!(pointer_check(&mut h, Rect::EVERYTHING, &["Couldn't save the file"]).contains(&"Undo".to_string()));
     }

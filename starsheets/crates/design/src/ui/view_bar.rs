@@ -220,55 +220,6 @@ pub fn link_hover(ui: &Ui, r: Response, name: &str) -> Response {
     r
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, f: &mut dyn FnMut(&mut Ui)) {
-        let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| f(ui));
-        out.textures_delta.clear();
-    }
-
-    #[test]
-    fn bar_buttons_are_40_px_and_click() {
-        let ctx = egui::Context::default();
-        let mut rects = Vec::new();
-        let mut clicks = 0;
-        let mut run = |events: Vec<egui::Event>, rects: &mut Vec<Rect>, clicks: &mut i32| {
-            frame(&ctx, events, &mut |ui| {
-                ui.horizontal(|h| {
-                    let a = view_bar_round(h, &share_icon, "Info", true);
-                    let b = view_bar_pill(h, &share_icon, "Share", 100.0, "Share", false, true);
-                    let c = view_bar_pill(h, &share_icon, "Edit", 100.0, "Edit", true, false);
-                    *clicks += i32::from(a.clicked());
-                    *rects = vec![a.rect, b.rect, c.rect];
-                });
-            });
-        };
-        run(vec![], &mut rects, &mut clicks);
-        assert_eq!(rects[0].size(), vec2(40.0, 40.0));
-        assert_eq!(rects[1].size(), vec2(100.0, 40.0));
-        assert_eq!(rects[2].size(), vec2(40.0, 40.0), "narrow pill = icon only");
-        let at = rects[0].center();
-        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        run(vec![egui::Event::PointerMoved(at), press(true)], &mut rects, &mut clicks);
-        run(vec![press(false)], &mut rects, &mut clicks);
-        assert_eq!(clicks, 1, "the round toggle clicks");
-    }
-
-    #[test]
-    fn info_row_puts_value_after_label_column() {
-        let ctx = egui::Context::default();
-        let mut got = Rect::NOTHING;
-        frame(&ctx, vec![], &mut |ui| {
-            info_heading(ui, "Details", &share_icon);
-            got = info_row(ui, "Size", |v| info_text(v, "3 MB").rect);
-        });
-        assert!(got.left() >= size::INFO_LABEL_W, "value starts after the 88 px label column: {got:?}");
-    }
-}
-
 /// A tag chip on the dark Info panel (card-info option A): the word in a round outline and, when
 /// `removable`, a small × inside it. Returns the chip and the × (None when not removable).
 pub fn info_chip(ui: &mut Ui, label: &str, removable: bool) -> (Response, Option<Response>) {
@@ -321,3 +272,52 @@ pub fn info_add_pill(ui: &mut Ui, paint: PaintIcon<'_>, label: &str) -> Response
 
 /// The height of a tag chip and the Add tag pill.
 pub const CHIP_H: f32 = 28.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, f: &mut dyn FnMut(&mut Ui)) {
+        let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| f(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn bar_buttons_are_40_px_and_click() {
+        let ctx = egui::Context::default();
+        let mut rects = Vec::new();
+        let mut clicks = 0;
+        let run = |events: Vec<egui::Event>, rects: &mut Vec<Rect>, clicks: &mut i32| {
+            frame(&ctx, events, &mut |ui| {
+                ui.horizontal(|h| {
+                    let a = view_bar_round(h, &share_icon, "Info", true);
+                    let b = view_bar_pill(h, &share_icon, "Share", 100.0, "Share", false, true);
+                    let c = view_bar_pill(h, &share_icon, "Edit", 100.0, "Edit", true, false);
+                    *clicks += i32::from(a.clicked());
+                    *rects = vec![a.rect, b.rect, c.rect];
+                });
+            });
+        };
+        run(vec![], &mut rects, &mut clicks);
+        assert_eq!(rects[0].size(), vec2(40.0, 40.0));
+        assert_eq!(rects[1].size(), vec2(100.0, 40.0));
+        assert_eq!(rects[2].size(), vec2(40.0, 40.0), "narrow pill = icon only");
+        let at = rects[0].center();
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        run(vec![egui::Event::PointerMoved(at), press(true)], &mut rects, &mut clicks);
+        run(vec![press(false)], &mut rects, &mut clicks);
+        assert_eq!(clicks, 1, "the round toggle clicks");
+    }
+
+    #[test]
+    fn info_row_puts_value_after_label_column() {
+        let ctx = egui::Context::default();
+        let mut got = Rect::NOTHING;
+        frame(&ctx, vec![], &mut |ui| {
+            info_heading(ui, "Details", &share_icon);
+            got = info_row(ui, "Size", |v| info_text(v, "3 MB").rect);
+        });
+        assert!(got.left() >= size::INFO_LABEL_W, "value starts after the 88 px label column: {got:?}");
+    }
+}

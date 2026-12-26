@@ -269,6 +269,75 @@ pub fn reserve_side_room(ui: &mut Ui, id: &str, open: bool) -> f32 {
     room
 }
 
+/// How much of the page a [`bottom_sheet`] may take, at most.
+pub const SHEET_MAX: f32 = 0.45;
+
+/// The side panel on a narrow window (card 236): a sheet across the bottom of `area`, no taller
+/// than [`SHEET_MAX`] of it, on its own layer over the content, with the same header (title and
+/// close ×) as [`side_panel`]. Same arguments and result; it never pushes and has no grip.
+pub fn bottom_sheet<R>(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    area: Rect,
+    open: &mut bool,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> SideOut<R> {
+    let mut out = SideOut { inner: None, rect: Rect::NOTHING, close: None, grip: None, pushed: false, width: area.width(), changed: false };
+    if !*open {
+        return out;
+    }
+    let h = (area.height() * SHEET_MAX).floor();
+    let rect = Rect::from_min_max(pos2(area.left(), area.bottom() - h), area.max);
+    let corners = CornerRadius { nw: 16, ne: 16, ..Default::default() };
+    let (inner, close) = egui::Area::new(key(id).with("sheet"))
+        .order(egui::Order::Middle)
+        .fixed_pos(rect.min)
+        .constrain(false)
+        .movable(false)
+        .show(ctx, |ui| {
+            ui.set_min_size(rect.size());
+            ui.interact(rect, key(id).with("sheet_bg"), Sense::click_and_drag());
+            let shadow = egui::epaint::Shadow { offset: [0, -2], blur: 16, spread: 0, color: Color32::from_black_alpha(80) };
+            ui.painter().add(shadow.as_shape(rect, corners));
+            ui.painter().rect_filled(rect, corners, look.card);
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(space::L)).layout(egui::Layout::top_down(egui::Align::Min)));
+            c.set_clip_rect(rect);
+            let close = panel_header(&mut c, look, title);
+            (body(&mut c), close)
+        })
+        .inner;
+    if close.as_ref().is_some_and(Response::clicked) {
+        *open = false;
+        out.changed = true;
+    }
+    out.inner = Some(inner);
+    out.close = close;
+    out.rect = rect;
+    out
+}
+
+/// A panel's header row: the title and a close × (nothing when `title` is empty).
+fn panel_header(c: &mut Ui, look: &Look, title: &str) -> Option<Response> {
+    if title.is_empty() {
+        return None;
+    }
+    let mut close = None;
+    c.horizontal(|ui| {
+        // The title is cut with an ellipsis before the close button, never runs under it.
+        let room = (ui.available_width() - super::big_dialog::ROUND_BUTTON - ui.spacing().item_spacing.x).max(0.0);
+        ui.allocate_ui_with_layout(vec2(room, super::big_dialog::ROUND_BUTTON), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(title).size(text::PANEL_TITLE).color(look.text)).truncate());
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = Some(super::close_button(ui, look, &format!("Close {title}")));
+        });
+    });
+    c.add_space(space::S);
+    close
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,73 +458,4 @@ mod tests {
             assert_eq!(on_panel == Some(egui::Order::Middle), open, "open={open}: the panel's own layer is under the pointer only while it is open");
         }
     }
-}
-
-/// How much of the page a [`bottom_sheet`] may take, at most.
-pub const SHEET_MAX: f32 = 0.45;
-
-/// The side panel on a narrow window (card 236): a sheet across the bottom of `area`, no taller
-/// than [`SHEET_MAX`] of it, on its own layer over the content, with the same header (title and
-/// close ×) as [`side_panel`]. Same arguments and result; it never pushes and has no grip.
-pub fn bottom_sheet<R>(
-    ctx: &egui::Context,
-    look: &Look,
-    id: &str,
-    title: &str,
-    area: Rect,
-    open: &mut bool,
-    body: impl FnOnce(&mut Ui) -> R,
-) -> SideOut<R> {
-    let mut out = SideOut { inner: None, rect: Rect::NOTHING, close: None, grip: None, pushed: false, width: area.width(), changed: false };
-    if !*open {
-        return out;
-    }
-    let h = (area.height() * SHEET_MAX).floor();
-    let rect = Rect::from_min_max(pos2(area.left(), area.bottom() - h), area.max);
-    let corners = CornerRadius { nw: 16, ne: 16, ..Default::default() };
-    let (inner, close) = egui::Area::new(key(id).with("sheet"))
-        .order(egui::Order::Middle)
-        .fixed_pos(rect.min)
-        .constrain(false)
-        .movable(false)
-        .show(ctx, |ui| {
-            ui.set_min_size(rect.size());
-            ui.interact(rect, key(id).with("sheet_bg"), Sense::click_and_drag());
-            let shadow = egui::epaint::Shadow { offset: [0, -2], blur: 16, spread: 0, color: Color32::from_black_alpha(80) };
-            ui.painter().add(shadow.as_shape(rect, corners));
-            ui.painter().rect_filled(rect, corners, look.card);
-            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(space::L)).layout(egui::Layout::top_down(egui::Align::Min)));
-            c.set_clip_rect(rect);
-            let close = panel_header(&mut c, look, title);
-            (body(&mut c), close)
-        })
-        .inner;
-    if close.as_ref().is_some_and(Response::clicked) {
-        *open = false;
-        out.changed = true;
-    }
-    out.inner = Some(inner);
-    out.close = close;
-    out.rect = rect;
-    out
-}
-
-/// A panel's header row: the title and a close × (nothing when `title` is empty).
-fn panel_header(c: &mut Ui, look: &Look, title: &str) -> Option<Response> {
-    if title.is_empty() {
-        return None;
-    }
-    let mut close = None;
-    c.horizontal(|ui| {
-        // The title is cut with an ellipsis before the close button, never runs under it.
-        let room = (ui.available_width() - super::big_dialog::ROUND_BUTTON - ui.spacing().item_spacing.x).max(0.0);
-        ui.allocate_ui_with_layout(vec2(room, super::big_dialog::ROUND_BUTTON), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(title).size(text::PANEL_TITLE).color(look.text)).truncate());
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = Some(super::close_button(ui, look, &format!("Close {title}")));
-        });
-    });
-    c.add_space(space::S);
-    close
 }
