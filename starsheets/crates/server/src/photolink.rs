@@ -49,6 +49,9 @@ pub(crate) fn locked_owners(store: &Store) -> std::io::Result<std::collections::
     photos::locked::all(store)
 }
 
+/// What the person is told then.
+pub(crate) const LOCKED_UNKNOWN: &str = photos::locked::UNKNOWN_NOW;
+
 /// Where that list is kept.
 pub(crate) fn locked_file(store: &Store) -> PathBuf {
     photos::locked::file(store)

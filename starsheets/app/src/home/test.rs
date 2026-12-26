@@ -136,6 +136,7 @@ impl Home {
             "undo": self.undo.done.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
             "note": self.note_text(),
             "batch": self.batch.job.as_ref().map(|j| j.snapshot()),
+            "bigMessage": self.big.message.as_ref().map(|(m, _)| m.text.clone()),
             "bigMove": self.big.jobs.first().map(|j| j.snapshot()),
             // Card 181 row 12: deletes still waiting for their answer, and an undo running (Ctrl+Z
             // or Undo is queued, "Undo follows as soon as…", while either is non-zero).
