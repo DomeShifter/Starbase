@@ -29,6 +29,9 @@ mod dups;
 mod empty;
 #[cfg(test)]
 mod fetch_tests;
+mod finemap;
+#[cfg(test)]
+mod finemap_tests;
 mod grid_keys;
 mod hashtile;
 #[cfg(test)]
@@ -359,6 +362,11 @@ pub(super) enum Got {
     PersonAgain(String, bool, Result<Json, String>),
     /// Every picture with a position, for the Places map (map.rs).
     Map(Json),
+    /// The detailed world map (finemap.rs): which one the server has (None: no answer), the names on
+    /// a piece of it, and that a piece was asked of a map that is no longer there.
+    MapState(Option<Json>),
+    MapNames(Key, Vec<u8>),
+    MapOld(Key),
     /// A person's pictures, for their search chip (search.rs).
     PersonPics(String, Json),
     /// A page of a person's faces (person, generation, page, answer; None = failed).
@@ -496,9 +504,9 @@ impl Textures {
         self.total += bytes;
     }
     /// Frees textures, least recently drawn first, until within the budget; never one drawn in
-    /// `frame` or later (it is on screen).
-    pub fn evict(&mut self, frame: u64) {
-        while self.total > self.budget {
+    /// `frame` or later (it is on screen). `others`: bytes the world map holds of the same budget.
+    pub fn evict(&mut self, frame: u64, others: usize) {
+        while self.total + others > self.budget {
             let Some(k) = self.map.iter().filter(|(_, v)| v.2 < frame).min_by_key(|(_, v)| v.2).map(|(k, _)| k.clone()) else { return };
             if let Some(v) = self.map.remove(&k) {
                 self.total -= v.1;
@@ -1236,6 +1244,7 @@ impl PhotoMode {
         for k in self.disp.clear() {
             self.asking.remove(&k);
         }
+        self.map.fine.begin(now);
         self.drawn_prev = std::mem::take(&mut self.drawn_now);
         self.hashtiles.begin();
         self.looks_shown = std::mem::take(&mut self.looks);
@@ -1258,6 +1267,11 @@ impl PhotoMode {
                 }
                 Got::Shared(r) => self.take_shared(r),
                 Got::Map(v) => self.map.take(&v),
+                Got::MapState(v) => self.map.take_fine(v, now),
+                Got::MapNames(k, b) => self.map.fine.take_names(ctx, &k, &b, now),
+                Got::MapOld(k) => self.map.fine.replaced(ctx, k, now),
+                Got::Image(k, img) if k.0.starts_with("map/") => self.map.fine.image(&k, img, now),
+                Got::NotYet(k) if k.0.starts_with("map/") => self.map.fine.not_yet(ctx, k, now),
                 Got::FacePage(p, g, n, v) => self.take_face_page(&p, g, n, v.as_ref()),
                 Got::PersonPics(id, v) => {
                     let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();
@@ -1527,7 +1541,7 @@ impl PhotoMode {
         self.locked_logic(ctx, store);
         // Drawing comes after this, so what was drawn last frame is still on screen: keep it
         // (else a picture bigger than the budget is freed and asked for again every frame).
-        self.tex.evict(self.frame.saturating_sub(1));
+        self.tex.evict(self.frame.saturating_sub(1), self.map.fine.bytes);
     }
 
     /// Asks for picture `i` at `size` if it isn't here or on its way (in the order called: the
@@ -2463,7 +2477,8 @@ fn star_paint(ui: &Ui, painter: &egui::Painter, rect: Rect, on: bool, hot: bool)
 fn decode(bytes: Vec<u8>, max: u32, k: Key, inbox: Arc<Mutex<Vec<Got>>>, ctx: egui::Context) {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move {
-        let img = decode_web(bytes, max).await;
+        let map = k.0.starts_with("map/");
+        let img = decode_web_as(bytes, max, map).await;
         PhotoMode::push(&inbox, &ctx, Got::Image(k, img));
     });
     #[cfg(not(target_arch = "wasm32"))]
@@ -2521,6 +2536,13 @@ pub(super) fn best_format() -> Option<bool> {
 /// the pixels come back through a canvas.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
+    decode_web_as(bytes, max, false).await
+}
+
+/// `in_memory`: the canvas is not on the graphics card. Reading pixels back from there makes the page
+/// wait for everything being drawn: 28 ms for each picture of the world map while zooming, against 2.
+#[cfg(target_arch = "wasm32")]
+async fn decode_web_as(bytes: Vec<u8>, max: u32, in_memory: bool) -> Option<egui::ColorImage> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     let w = web_sys::window()?;
@@ -2543,7 +2565,9 @@ pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
         (bw, bh) = (nw, nh);
     }
     let canvas = web_sys::OffscreenCanvas::new(bw, bh).ok()?;
-    let cx: web_sys::OffscreenCanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+    let how = js_sys::Object::new();
+    js_sys::Reflect::set(&how, &"willReadFrequently".into(), &in_memory.into()).ok()?;
+    let cx: web_sys::OffscreenCanvasRenderingContext2d = canvas.get_context_with_context_options("2d", &how).ok()??.dyn_into().ok()?;
     cx.draw_image_with_image_bitmap(&bmp, 0.0, 0.0).ok()?;
     bmp.close();
     let data = cx.get_image_data(0.0, 0.0, bw as f64, bh as f64).ok()?;
@@ -2904,7 +2928,7 @@ mod tests {
             t.insert((n.to_string(), SMALL), tex(n), i as u64);
         }
         t.get(&("a".into(), SMALL), 10);
-        t.evict(10);
+        t.evict(10, 0);
         assert_eq!(t.len(), 3);
         assert!(t.has(&("a".into(), SMALL)), "drawn lately: kept");
         assert!(!t.has(&("b".into(), SMALL)), "the least recently drawn goes");
@@ -2914,7 +2938,7 @@ mod tests {
         }
         t.get(&("a".into(), SMALL), 11);
         t.budget = 0;
-        t.evict(11);
+        t.evict(11, 0);
         assert_eq!(t.len(), 3);
     }
 
@@ -2935,13 +2959,13 @@ mod tests {
         pm.tex.insert(k.clone(), big, pm.frame);
         for _ in 0..5 {
             pm.frame += 1;
-            pm.tex.evict(pm.frame.saturating_sub(1));
+            pm.tex.evict(pm.frame.saturating_sub(1), 0);
             assert!(pm.best_id("p", ORIGINAL).is_some(), "freed while on screen: it would be asked for again");
         }
         assert!(!pm.tex.has(&("q".into(), SMALL)), "what isn't shown still goes");
         // Closed: not drawn any more, so it goes too.
         pm.frame += 2;
-        pm.tex.evict(pm.frame.saturating_sub(1));
+        pm.tex.evict(pm.frame.saturating_sub(1), 0);
         assert_eq!(pm.tex.len(), 0);
     }
 

@@ -363,6 +363,7 @@ pub static ROUTES: &[Route] = &[
     photos(&[Lit("photos"), Lit("have"), Rest]),
     photos(&[Lit("photos"), Lit("info"), Rest]),
     photos(&[Lit("photos"), Lit("lookalikes"), Rest]),
+    photos(&[Lit("photos"), Lit("map"), Rest]),
     photos(&[Lit("photos"), Lit("people"), Rest]),
     photos(&[Lit("photos"), Lit("places"), Rest]),
     photos(&[Lit("photos"), Lit("rotate"), Rest]),

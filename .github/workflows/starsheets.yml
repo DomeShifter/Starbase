@@ -169,6 +169,10 @@ jobs:
         run: sudo apt-get install -y -qq libimage-exiftool-perl ffmpeg
       - name: Design words (guide section 6 "Not this" list)
         run: python3 ../testing/design_words.py
+      - name: The world map's scripts (card 45)
+        run: |
+          python3 scripts/worldmap-tiles.py self-test
+          scripts/fetch-map.sh --self-test
       - name: Every crate is in the package list (card 352)
         run: |
           python3 scripts/check-ci-packages.py --self-test
@@ -350,6 +354,8 @@ jobs:
         run: |
           (cd site && zip -qr "../starsheets-web-$VERSION.zip" .)
           ../scripts/precompress.sh site
+      - name: The world map for Photos > Places (stops here when it can't be had or is another file)
+        run: scripts/fetch-map.sh --image map-image
       - uses: docker/setup-qemu-action@v4
         with:
           image: mirror.gcr.io/tonistiigi/binfmt:latest

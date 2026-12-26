@@ -74,7 +74,7 @@ pub async fn tile(z: &str, x: &str, y: &str) -> Response<Body> {
             return Ok(b);
         }
         let url = src.replace("{z}", &z.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string());
-        let b = fetch(&url)?;
+        let b = fetch(&url).map_err(|e| e.replace(&url, "the tile address"))?;
         if let Some(d) = path.parent()
             && std::fs::create_dir_all(d).is_ok()
         {
@@ -107,7 +107,8 @@ pub async fn tile(z: &str, x: &str, y: &str) -> Response<Body> {
                 .unwrap()
         }
         Err(e) => {
-            eprintln!("map tile {z}/{x}/{y}: {e}");
+            // Never which one: it shows where somebody's pictures are.
+            eprintln!("map tiles: {e}");
             error(502, "the map tile host didn't answer")
         }
     }
