@@ -234,6 +234,7 @@ async fn s634_a_new_dictionary_keeps_the_damaged_file_aside() {
     let whole = std::fs::read(d.file()).unwrap();
     let got = start("boss").await;
     assert_eq!((got.status, &got.json["words"], &got.json["for"]), (200, &json!(["kept"]), &json!("boss")), "{:?}", got.json);
+    assert_eq!(got.json["made"], json!(false));
     assert_eq!((std::fs::read(d.file()).unwrap(), aside()), (whole.clone(), vec![]));
     // Damaged: the answer says so, and only the person's own page can start again.
     let broken = [&whole[..whole.len() - 4], b"other"];
@@ -242,7 +243,7 @@ async fn s634_a_new_dictionary_keeps_the_damaged_file_aside() {
     assert_eq!(start("ann").await.status, 409);
     assert_eq!((std::fs::read(d.file()).unwrap(), aside()), (broken[0].to_vec(), vec![]));
     let got = start("boss").await;
-    assert_eq!((got.status, &got.json["words"]), (200, &json!([])), "{:?}", got.json);
+    assert_eq!((got.status, &got.json["words"], &got.json["made"]), (200, &json!([]), &json!(true)), "{:?}", got.json);
     assert_eq!(d.add("newword").await.json["words"], json!(["newword"]));
     // Again on the same day: both are kept.
     std::fs::write(d.file(), broken[1]).unwrap();

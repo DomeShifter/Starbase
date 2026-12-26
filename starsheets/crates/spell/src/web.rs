@@ -41,9 +41,10 @@ impl WordsError {
     }
 
     /// No for good: the same request would be refused again. Not signed out, too slow, too early or too
-    /// often: those pass.
+    /// often: those pass. Nor 404 and 405: a server that was put back to an older version doesn't know the
+    /// call, and that says nothing about the word.
     pub fn refused(&self) -> bool {
-        (400..500).contains(&self.status) && !matches!(self.status, 401 | 408 | 425 | 429) && !self.other_person()
+        (400..500).contains(&self.status) && !matches!(self.status, 401 | 404 | 405 | 408 | 425 | 429) && !self.other_person()
     }
 
     /// What the person is told when a change of their words failed.
@@ -76,11 +77,14 @@ pub fn parse_answer(status: u16, body: &str) -> Answer {
     let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let who = json["for"].as_str().map(str::to_string);
     let error = |message: String| Err(WordsError { status, message, who: who.clone(), damaged: json["damaged"] == true });
+    if matches!(status, 404 | 405) {
+        return error("The server can't change your dictionary right now.".into());
+    }
     if status != 200 {
         return error(json["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("the words list answered {status}")));
     }
     match from_parts(&json["words"], json.get("more")) {
-        Some(words) => Ok(List { who, words, did: Did::from_json(&json["did"]) }),
+        Some(words) => Ok(List { who, words, did: Did::from_json(&json["did"]), made: json["made"] == true }),
         None => error("the words list answer had no words".into()),
     }
 }
@@ -268,6 +272,9 @@ mod tests {
         let no = |status| WordsError { status, message: String::new(), who: None, damaged: false }.refused();
         assert!([400, 403, 409, 413].into_iter().all(no), "asking again changes nothing");
         assert!(![0, 401, 404, 405, 408, 422, 425, 429, 500, 503].into_iter().any(no), "these pass, or nobody knows");
+        assert!([404, 405].into_iter().all(|s| parse_answer(s, "").unwrap_err().message.starts_with("The server can't")));
+        let made = |body| parse_answer(200, body).unwrap().made;
+        assert!(made(r#"{"words":[],"made":true}"#) && !made(r#"{"words":["a"]}"#));
         assert!(parse_answer(200, "nope").is_err() && parse_answer(200, r#"{"words":[7]}"#).is_err());
     }
 

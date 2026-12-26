@@ -130,11 +130,8 @@ pub fn start() {
                     app.autosave = false;
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
                     let stored = stored_prefs();
-                    let rest = stored.as_deref().map(|s| {
-                        let (words, rest) = crate::prefs::take_words(s);
-                        starbase_spell::word_sync::set_aside(&words, &starbase_spell::web::Browser);
-                        rest
-                    });
+                    let moved = stored.as_deref().map(|s| crate::prefs::move_words(s, &starbase_spell::web::Browser));
+                    let (rest, words_left) = moved.unzip();
                     crate::prefs::restore(&mut app, rest.as_deref());
                     let dark = watch_appearance(&cc.egui_ctx);
                     crate::theme::set_browser_dark(&mut app, dark.get());
@@ -147,7 +144,7 @@ pub fn start() {
                         crate::shell::docs_defaults(&mut doc);
                         app.session.set_document(doc);
                     }
-                    let mut prefs = crate::prefs::PrefsSync::new(stored).without_words();
+                    let mut prefs = crate::prefs::PrefsSync::new(stored).without_words(words_left.unwrap_or_default());
                     // No document to show: start on File › Home, as the desktop app does (#766).
                     // StarDocs opens on a blank document, as Google Docs does (no File › Home page).
                     // The host's name for the user signs this visit's work, but isn't stored as the

@@ -45,8 +45,8 @@ pub struct SpellingView<'a> {
     pub can_retry: bool,
     /// The account's file is damaged: trying again can't help, a new dictionary can.
     pub damaged: bool,
-    /// Words an older version kept in this browser without saying whose they are. Shown to pick
-    /// from while the account's own list is there; nothing happens to them by itself.
+    /// Words an older version kept in this browser without saying whose they are. To pick from while
+    /// the account's own list is there: first only how many. Nothing happens to them by itself.
     pub old: &'a [String],
     /// A change is still on its way to the server: Undo waits, so the two can't arrive swapped.
     pub busy: bool,
@@ -88,6 +88,8 @@ pub struct SpellingForm {
     pub undo: Option<u64>,
     /// The old words just forgotten: "Undo" puts them back.
     forgotten: Vec<String>,
+    /// Somebody asked to see the old words: they may be another person's.
+    show_old: bool,
 }
 
 /// The controls each app has its own look for.
@@ -274,6 +276,7 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
 /// the person to say.
 fn old_words(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingForm, old: &[String], acts: &mut Vec<SpellingAct>) {
     if old.is_empty() && form.forgotten.is_empty() {
+        form.show_old = false;
         return;
     }
     let (look, ctx) = (&parts.look, ui.ctx().clone());
@@ -285,7 +288,14 @@ fn old_words(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingForm, old: &
     };
     ui.add_space(space::L);
     ui.label(RichText::new("Words found in this browser").size(text::LABEL).strong().color(look.text));
-    let why = "An older version kept these words here without noting whose they are. They are in nobody's dictionary until you add them to yours.";
+    if !form.show_old {
+        let what = if old.len() == 1 { "1 word was".to_string() } else { format!("{} words were", old.len()) };
+        let why = format!("{what} kept here by an older version, without a note of whose they are. They may be another person's words.");
+        ui.label(RichText::new(why).size(text::NOTE).color(look.dim));
+        form.show_old = button(ui, "Show words", "spell:old-show", "Show words");
+        return;
+    }
+    let why = "They may be another person's words. Add the ones that are yours to your dictionary, and forget the rest. None is added by itself.";
     ui.label(RichText::new(why).size(text::NOTE).color(look.dim));
     let (mut add, mut forget) = (Vec::new(), Vec::new());
     let area =

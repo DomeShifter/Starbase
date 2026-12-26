@@ -376,7 +376,11 @@ fn words_call(store: &store::Store, user: &str, m: &str, rest: &str, body: &Valu
     };
     match (rest, m) {
         ("", "GET") => words::list(store, user).map(parts),
-        ("new", "POST") => mine().and_then(|()| words::start_again(store, user)).map(parts),
+        ("new", "POST") => mine().and_then(|()| words::start_again(store, user)).map(|(w, made)| {
+            let mut v = parts(w);
+            v["made"] = json!(made);
+            v
+        }),
         ("change", "POST") => {
             mine()?;
             let wrong = || (400, "Send {\"for\": …, \"remove\": [...], \"add\": [...]}.".to_string());

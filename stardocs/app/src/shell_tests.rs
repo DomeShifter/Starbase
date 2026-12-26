@@ -2692,7 +2692,7 @@ fn serve(server: &mut starbase_spell::own_words::Words) {
             Op::Read | Op::New { .. } => Default::default(),
             Op::Change { change, .. } => starbase_spell::own_words::apply(server, &change, Some("2026-12-25")),
         };
-        answer = Some(Ok(List { who: Some("ann".into()), words: server.clone(), did }));
+        answer = Some(Ok(List { who: Some("ann".into()), words: server.clone(), did, ..List::default() }));
     }
 }
 
@@ -2819,7 +2819,7 @@ fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut
             // A word another test put on the list first.
             Some(Op::Change { change, .. }) => {
                 let did = starbase_spell::own_words::apply(&mut server, &change, None);
-                op = step(Some(Ok(List { who: Some("ann".into()), words: server.clone(), did })));
+                op = step(Some(Ok(List { who: Some("ann".into()), words: server.clone(), did, ..List::default() })));
             }
             other => panic!("the word goes up: {other:?}"),
         }

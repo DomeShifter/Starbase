@@ -25,10 +25,17 @@ pub fn restore(app: &mut WordApp, stored: Option<&str>) {
 }
 
 /// In the browser the own words carry the account they belong to (`words.rs`), and these preferences
-/// carry none. An earlier version kept a copy of the words in them: takes it out of `stored`,
-/// and gives the words with what is left to [`restore`].
+/// carry none. An earlier version kept a copy of the words in them: they go to
+/// `word_sync::set_aside`. Gives what is left to [`restore`], and the words that could not be kept
+/// there: those stay in the preferences ([`PrefsSync::without_words`]) until the next visit.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub fn take_words(stored: &str) -> (Vec<String>, String) {
+pub fn move_words(stored: &str, shelf: &dyn starbase_spell::word_sync::Shelf) -> (String, Vec<String>) {
+    let (words, rest) = take_words(stored);
+    let kept = starbase_spell::word_sync::set_aside(&words, shelf);
+    (rest, if kept { Vec::new() } else { words })
+}
+
+fn take_words(stored: &str) -> (Vec<String>, String) {
     let Ok(mut all) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(stored) else {
         return (Vec::new(), stored.to_string());
     };
@@ -56,8 +63,8 @@ pub struct PrefsSync {
     /// A host page's name for the user (`?author=`) and the user's own, which is stored in its
     /// place while the user keeps the host's.
     host_author: Option<(String, String)>,
-    /// The own words are kept elsewhere: never in here.
-    no_words: bool,
+    /// The own words are kept elsewhere. Only the ones in here could not be moved there, and stay.
+    words_left: Option<Vec<String>>,
 }
 
 impl PrefsSync {
@@ -66,10 +73,10 @@ impl PrefsSync {
         Self { last: stored, ..Self::default() }
     }
 
-    /// For the browser, where the own words are the account's ([`take_words`]).
+    /// For the browser, where the own words are the account's. `left` = what [`move_words`] could not move.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub fn without_words(self) -> Self {
-        Self { no_words: true, ..self }
+    pub fn without_words(self, left: Vec<String>) -> Self {
+        Self { words_left: Some(left), ..self }
     }
 
     /// The session signs with `host`, a host page's name for the user, but `own` stays the
@@ -84,8 +91,8 @@ impl PrefsSync {
     /// The JSON to store when the app's preferences differ from what was last written.
     pub fn changed(&mut self, app: &WordApp) -> Option<String> {
         let mut prefs = app.prefs();
-        if self.no_words {
-            prefs.dictionary.clear();
+        if let Some(left) = &self.words_left {
+            prefs.dictionary = left.clone();
         }
         if let Some((host, own)) = &self.host_author
             && prefs.author.as_deref() == Some(host.as_str())
@@ -194,7 +201,7 @@ mod tests {
         wordcraft_engine::proof::add_word("qzprefsword");
         let with = PrefsSync::new(None).changed(&a).unwrap();
         assert!(with.contains("qzprefsword"), "the desktop program keeps them here");
-        let mut sync = PrefsSync::new(Some(with.clone())).without_words();
+        let mut sync = PrefsSync::new(Some(with.clone())).without_words(vec![]);
         let without = sync.changed(&a).expect("the copy in the browser is written over");
         assert!(!without.contains("qzprefsword"));
         a.run("ui.theme", json!({"value": "dark"})).unwrap();
@@ -207,6 +214,11 @@ mod tests {
         for junk in ["", "not json", "[1,2]", r#"{"dictionary":"x"}"#, r#"{"theme":"dark"}"#] {
             assert!(take_words(junk).0.is_empty(), "{junk}");
         }
+        // This browser keeps nothing (its storage is full): the words stay in the preferences.
+        let (rest, left) = move_words(&with, &starbase_spell::word_sync::Nowhere);
+        assert!(left.contains(&"qzprefsword".to_string()) && !rest.contains("qzprefsword"));
+        let again = PrefsSync::new(None).without_words(left.clone()).changed(&a).unwrap();
+        assert_eq!(take_words(&again).0, left, "they are not lost");
         wordcraft_engine::proof::remove_word("qzprefsword");
     }
 

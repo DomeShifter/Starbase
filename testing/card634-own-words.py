@@ -17,8 +17,11 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
           empty, and what waits for the first one stays as it is.
  noid     Docs, then Sheets: the server doesn't say the account's id. A word that can't be sent is kept nowhere, so
           closing the page asks first.
- old      Sheets, then Docs: words an older version left in the browser without an owner are listed in Settings, and none
-          is added by itself. One is added, one forgotten and put back, the rest forgotten.
+ old      Sheets, then Docs: words an older version left in the browser without an owner are counted in Settings, and shown
+          only after "Show words"; none is added by itself. One is added, one forgotten and put back, the rest forgotten.
+          Docs' ones are never where an older Sheets page would add them to an account. Pictures light and dark.
+ back     Sheets: a word that can't be sent is removed and put back with Undo, also while the word itself is still on its
+          way: it waits in the browser, is there after a reload, closing asks nothing, and it goes up.
  slideadd Slides: a word added from the menu of the text while it can't be sent waits under the account's id, and goes up
           as it was typed when the deck is opened again.
  slides   Slides: a dictionary that can't be read is said to be so, never empty; mended, the words are there.
@@ -34,7 +37,7 @@ from starbase_ui import Session, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,anew,noid,old,lost,damaged,slides,slideadd").split(",")
+CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,anew,noid,old,back,lost,damaged,slides,slideadd").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
@@ -222,7 +225,8 @@ def run(case):
             return
 
         if case == "old":
-            old = lambda: (pg.evaluate("localStorage.getItem('starsheets_words')") or "").split()
+            old = lambda: [x for k in ("starsheets_words", "starbase.words.unowned") for x in (pg.evaluate("k => localStorage.getItem(k)", k) or "").split()]
+            listed = lambda: sorted(k for k in s.snapshot("targets") if k.startswith("spell:old-") and k != "spell:old-show")
 
             def press(name):
                 """Clicks a button of the section, turned into view inside the pane of the window."""
@@ -243,19 +247,83 @@ def run(case):
                     settings()
                     time.sleep(3)
                 rec("nothing is added by itself", words()["words"] == ["keptword"] and len(old()) == 3, (words(), old()))
+                for dark in (True, False):
+                    with s.setup():
+                        s.ensure_theme(dark)
+                        s.open(app)
+                        settings()
+                        time.sleep(3)
+                        x, y = s.snapshot("targets")["settings:scroll"]
+                        pg.mouse.move(x, y + 150)
+                        pg.mouse.wheel(0, 3000)
+                        time.sleep(1)
+                    look = "dark" if dark else "light"
+                    s.shot(f"{BR}-old-{app}-hidden-{look}")
+                    rec(f"{look}: only how many, no word to be seen", "spell:old-show" in s.snapshot("targets") and listed() == [], listed())
+                    press("spell:old-show")
+                    rec(f"{look}: Show words lists them", s.wait_for(lambda: "spell:old-add:Alphaq" in listed(), 10), listed())
+                    pg.mouse.wheel(0, 3000)
+                    time.sleep(1)
+                    s.shot(f"{BR}-old-{app}-shown-{look}")
                 press("spell:old-add:Alphaq")
                 kept = lambda: ((words().get("more") or {}).get("alphaq") or {}).get("as")
                 rec("a word that is added goes to the account as it was", s.wait_for(lambda: kept() == "Alphaq", 15), words())
                 rec("and leaves the old list", s.wait_for(lambda: old() == ["betaq", "gammaq"], 10), old())
-                s.shot(f"{BR}-old-{app}")
+                nameless_seen = [pg.evaluate("localStorage.getItem('starsheets_words')")]
                 press("spell:old-forget:betaq")
                 rec("a forgotten word is gone from the browser", s.wait_for(lambda: old() == ["gammaq"], 10), old())
                 press("spell:old-undo")
                 rec("Undo puts it back", s.wait_for(lambda: sorted(old()) == ["betaq", "gammaq"], 10), old())
+                nameless_seen.append(pg.evaluate("localStorage.getItem('starsheets_words')"))
                 press("spell:old-forget-all")
                 rec("all are forgotten, and none reached the account", s.wait_for(lambda: old() == [], 10) and words()["words"] == ["alphaq", "keptword"], (old(), words()))
+                if app == "docs":
+                    rec("they never stood where an older Sheets page takes them from", nameless_seen == [None] * 2, nameless_seen)
                 with s.setup():
                     js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": "alphaq"}), headers=H))
+            return
+
+        if case == "back":
+            up = lambda word: ((words().get("more") or {}).get(word) or {}).get("as")
+            waits = lambda word: word in json.dumps(waiting())
+            with s.setup():
+                s.open("sheets")
+                settings()
+                no_sending()
+                add(typed)
+                assert s.wait_for(lambda: waits(typed) and spell("error"), 15), s.snapshot("spell")
+            s.click_text(f"spell:remove:{typed}")
+            s.need(s.wait_for(lambda: here() == [] and not waits(typed), 10), "removed: it is not on the page and doesn't wait", (here(), waiting()))
+            pg.wait_for_timeout(700)
+            s.click_text("spell:undo")
+            rec("Undo: the word is on the page and waits in the browser", s.wait_for(lambda: here() == [typed] and waits(typed), 10), (here(), waiting()))
+            rec("closing asks nothing", not asks())
+            with s.setup():
+                s.open("sheets")
+                settings()
+            rec("it is there after a reload, not yet on the account", s.wait_for(lambda: here() == [typed], 15) and words()["words"] == [], (here(), words()))
+            with s.setup():
+                pg.unroute(re.compile("/api/words/change"))
+            rec("it goes up by itself, as typed", s.wait_for(lambda: up(w) == typed, 40), words())
+            # Removed and put back while the word itself is still on its way; its answer never comes.
+            held, second = [], "Zz" + w[2:]
+            with s.setup():
+                pg.route(re.compile("/api/words/change"), lambda x: held.append(x))
+                add(second)
+                assert s.wait_for(lambda: held, 15), "nothing was sent"
+            s.click_text(f"spell:remove:{second}")
+            s.need(s.wait_for(lambda: here() == [typed], 10), "the second word is removed", here())
+            pg.wait_for_timeout(700)
+            s.click_text("spell:undo")
+            s.need(s.wait_for(lambda: second in here(), 10), "and put back", here())
+            held[0].abort()
+            pg.wait_for_timeout(1000)
+            rec("on its way when it was removed and put back: it still waits", second in here() and waits(second) and not asks(), (here(), waiting()))
+            with s.setup():
+                pg.unroute(re.compile("/api/words/change"))
+                for x in held[1:]:
+                    x.abort()
+            rec("and goes up by itself", s.wait_for(lambda: up(second.lower()) == second, 40), words())
             return
 
         if case == "slideadd":

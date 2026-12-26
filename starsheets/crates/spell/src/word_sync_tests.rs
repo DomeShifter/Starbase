@@ -36,23 +36,29 @@ struct World {
     /// The account's id as the server says it; `None` = an older server, which doesn't.
     id: Option<String>,
     server: Words,
+    /// The file is damaged: [`Op::New`] begins an empty one.
+    damaged: bool,
     mem: Mem,
 }
 impl World {
     fn new(words: &[&str]) -> World {
-        World { who: "ann", id: Some(id("ann")), server: words.iter().map(|w| (key(w), Entry::new(w))).collect(), mem: Mem::default() }
+        World { who: "ann", id: Some(id("ann")), server: words.iter().map(|w| (key(w), Entry::new(w))).collect(), damaged: true, mem: Mem::default() }
     }
     fn answer(&mut self, op: &Op) -> Answer {
+        let mut made = false;
         let did = match op {
             Op::Read => Did::default(),
             Op::Change { who, .. } if who != self.who => return self.no(409),
             Op::New { .. } => {
-                self.server.clear();
+                made = self.damaged;
+                if made {
+                    self.server.clear();
+                }
                 Did::default()
             }
             Op::Change { change, .. } => apply(&mut self.server, change, Some("2026-12-25")),
         };
-        Ok(List { who: Some(self.who.into()), words: self.server.clone(), did })
+        Ok(List { who: Some(self.who.into()), words: self.server.clone(), did, made })
     }
     fn no(&self, status: u16) -> Answer {
         Err(WordsError { status, message: format!("no {status}"), who: (status > 401).then(|| self.who.to_string()), damaged: false })
@@ -440,6 +446,15 @@ fn s634_a_new_dictionary_only_when_asked_for() {
     w.run(&mut b);
     assert_eq!((w.texts(), b.kept(), b.damaged(), w.waits("ann")), (vec!["Wrld"], Kept::Server, false, 0));
     assert_eq!(b.take_news().as_deref(), Some(STARTED), "the person is told where the damaged one is");
+    // It could be read again meanwhile: nothing was made, so nothing is said about a new one.
+    b.ask_read();
+    b.next(&w.mem);
+    b.answered(damaged(), &w.mem);
+    b.take_news();
+    b.start_new();
+    w.damaged = false;
+    w.run(&mut b);
+    assert_eq!((b.texts(), b.take_news()), (vec!["Wrld".to_string()], None));
 }
 
 /// Nobody signed in: there is no account to keep words for, so they are only on this page and are never
@@ -637,7 +652,7 @@ fn s634_a_removal_without_effect_is_said_and_holds_nothing_up() {
     b.remove("kept", &w.mem);
     b.add(&one("Next"), &w.mem);
     assert!(matches!(b.next(&w.mem), Some(Op::Change { .. })));
-    b.answered(Ok(List { who: Some("ann".into()), words: w.server.clone(), did: Did::default() }), &w.mem);
+    b.answered(Ok(List { who: Some("ann".into()), words: w.server.clone(), ..List::default() }), &w.mem);
     assert_eq!(b.take_news().as_deref(), Some("\u{201c}Kept\u{201d} was not removed from your dictionary: it is still in the list on the server."));
     assert_eq!((w.run(&mut b), w.texts(), b.texts().len(), b.take_news()), (1, vec!["Kept", "Next"], 2, None));
     // An edit of capitals only also takes out and puts in: nothing went wrong there.

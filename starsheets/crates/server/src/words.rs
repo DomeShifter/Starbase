@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
@@ -129,21 +129,27 @@ pub fn remove(store: &Store, username: &str, word: &str) -> Result<Words, Refuse
 
 /// The way out of a damaged file: it is kept aside under a name of its own, never over an earlier
 /// one, and an empty dictionary takes its place. A dictionary that can be read is left as it is, so
-/// asking twice does no harm; one the storage can't give now is not damaged, and is refused.
-pub fn start_again(store: &Store, username: &str) -> Result<Words, Refused> {
+/// asking twice does no harm; one the storage can't give now is not damaged, and is refused. Gives
+/// the words, and whether a new dictionary was made.
+pub fn start_again(store: &Store, username: &str) -> Result<(Words, bool), Refused> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     still_there(store, username)?;
     match read(store, username) {
         Err((_, why)) if why == DAMAGED => {}
-        r => return r.map(|(words, _)| words),
+        r => return r.map(|(words, _)| (words, false)),
     }
-    keep_aside(&path(store, username)).and_then(|()| write(store, username, &Words::new(), Map::new())).map_err(not_saved)?;
-    Ok(Words::new())
+    keep_aside(store, username).and_then(|()| write(store, username, &Words::new(), Map::new())).map_err(not_saved)?;
+    Ok((Words::new(), true))
 }
 
-/// Copies the file to `<name>.damaged-<day>`, or `-2`, `-3`… behind it: only ever to a new name.
-fn keep_aside(file: &Path) -> io::Result<()> {
-    let bytes = fs::read(file)?;
+/// Copies the file to `<name>.damaged-<day>`, or `-2`, `-3`… behind it: only ever to a new name. A
+/// whole copy that is there already (a try that failed later on) is enough.
+fn keep_aside(store: &Store, username: &str) -> io::Result<()> {
+    let file = path(store, username);
+    let bytes = fs::read(&file)?;
+    if aside(store, username)?.iter().any(|p| fs::read(p).is_ok_and(|b| b == bytes)) {
+        return Ok(());
+    }
     let first = format!("{}{ASIDE}{}", file.display(), chrono::Utc::now().format("%Y-%m-%d"));
     let mut name = first.clone();
     for n in 2.. {
