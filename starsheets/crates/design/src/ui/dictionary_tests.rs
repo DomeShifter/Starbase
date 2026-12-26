@@ -4,7 +4,8 @@
 use super::*;
 use egui::{Modifiers, Vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use starbase_spell::own_words::{Did, Words, WordsError, apply};
+use starbase_spell::own_words::{Did, Words, apply};
+use starbase_spell::web::WordsError;
 use starbase_spell::word_sync::{Answer, Nowhere, Op};
 
 struct T {
@@ -147,15 +148,14 @@ fn click_with(h: &mut H, label: &str, modifiers: Modifiers) {
 }
 
 fn click_at(h: &mut H, pos: egui::Pos2, modifiers: Modifiers) {
-    h.input_mut().modifiers = modifiers;
+    h.input_mut().events.push(Event::ModifiersChanged(modifiers));
     h.input_mut().events.push(Event::PointerMoved(pos));
     h.step();
     for pressed in [true, false] {
-        h.input_mut().modifiers = modifiers;
         h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
         h.step();
     }
-    h.input_mut().modifiers = Modifiers::NONE;
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     // Longer than a double-click.
     h.run_steps(24);
 }
