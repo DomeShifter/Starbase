@@ -5,7 +5,7 @@
 use serde_json::Value;
 use std::cell::RefCell;
 
-use crate::{settings_sync, settings_view};
+use crate::settings_sync;
 
 /// The account setting: `"auto"`, `"cm"` or `"in"`. Never chosen = automatic.
 pub const NAME: &str = "units";
@@ -86,21 +86,6 @@ pub fn follows_english(language: &str) -> bool {
     first.is_empty() || first.eq_ignore_ascii_case("en")
 }
 
-/// What [`Units::Auto`] gives in a browser in `language`, with this `english` (`en-GB`, `en-US`) on
-/// the account. `None` = only Docs, which reads the browser's region, can say.
-pub fn automatic(language: &str, english: &str) -> Option<Units> {
-    follows_english(language).then(|| if english.eq_ignore_ascii_case("en-US") { Units::In } else { Units::Cm })
-}
-
-/// [`automatic`] in this browser, for the person signed in.
-pub fn automatic_here() -> Option<Units> {
-    #[cfg(target_arch = "wasm32")]
-    let language = web_sys::window().and_then(|w| w.navigator().language());
-    #[cfg(not(target_arch = "wasm32"))]
-    let language = Some(String::new());
-    automatic(&language?, &settings_view::spell_parts(settings_view::spell_text().as_deref()).1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,12 +147,12 @@ mod tests {
     }
 
     #[test]
-    fn automatic_is_known_in_an_english_browser_only() {
+    fn only_an_english_browser_follows_the_accounts_english() {
         for tag in ["en", "en-GB", "en-US", "en_ZA", "EN-us", ""] {
-            assert_eq!((automatic(tag, "en-GB"), automatic(tag, "en-US")), (Some(Units::Cm), Some(Units::In)), "{tag:?}");
+            assert!(follows_english(tag), "{tag:?}");
         }
         for tag in ["de-DE", "es-MX", "fr", "enm"] {
-            assert_eq!((automatic(tag, "en-GB"), automatic(tag, "en-US")), (None, None), "{tag}");
+            assert!(!follows_english(tag), "{tag}");
         }
     }
 }

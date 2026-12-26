@@ -1,4 +1,4 @@
-//! Card 627: the control of "Measurements", one for every app that shows Docs' settings.
+//! Card 627: the control of "Measurements", for any app that draws Docs' settings.
 
 use super::Look;
 use crate::units::{Units, choose, chosen};
