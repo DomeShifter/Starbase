@@ -76,17 +76,17 @@ pub fn flush_thumb() {
     if let Some(id) = id
         && state.borrow_mut().thumb.take(now(), true)
     {
-        send_held_state(&state, &id);
+        send_held_state(&state, &id, true);
     }
 }
 
 /// Sends the kept picture (the version it was drawn for is in the address).
-fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
+fn send_held_state(state: &Rc<RefCell<State>>, id: &str, leaving: bool) {
     let Some((version, png)) = state.borrow().thumb_hold.clone() else { return };
     let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
     wasm_bindgen_futures::spawn_local(async move {
         // 409: a newer save got there first; its own picture follows.
-        match put_kept(&url, &png).await {
+        match put_kept(&url, &png, leaving).await {
             Ok(200 | 409) => {}
             Ok(code) => log::warn!("preview picture not kept: status {code}"),
             Err(e) => log::warn!("preview picture not sent: {e}"),
@@ -338,7 +338,7 @@ impl Link {
             self.state.borrow_mut().thumb_hold = Some((version, png));
         }
         if self.state.borrow_mut().thumb.take(t, false) {
-            send_held_state(&self.state, &id);
+            send_held_state(&self.state, &id, false);
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }

@@ -21,6 +21,7 @@ Format: PMTiles v3 (https://github.com/protomaps/PMTiles), pieces are gzipped Ma
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import struct
@@ -144,8 +145,9 @@ def value(raw):
     return None
 
 
-def cut_piece(b):
-    """One unpacked piece with only what `keep` names. Empty when nothing is left."""
+def cut_piece(b, ours=False):
+    """One unpacked piece with only what `keep` names. Empty when nothing is left.
+    ours: the piece was cut before. Its rivers and canals are lines without a kind, and stay."""
     out = b""
     for f, layer in fields(b):
         if f != 3:
@@ -173,7 +175,10 @@ def cut_piece(b):
                 elif g == 4:
                     geometry = x
             raw = {keys[k]: vals[v] for k, v in zip(tags[::2], tags[1::2])}
-            want = keep(name, shape, {k: value(v) for k, v in raw.items() if k in ("kind", "name", "name:en")})
+            about = {k: value(v) for k, v in raw.items() if k in ("kind", "name", "name:en")}
+            if ours and name == "water" and shape == 2 and not raw:
+                about["kind"] = "river"
+            want = keep(name, shape, about)
             if want is None:
                 continue
             t = b"".join(vi(ks.setdefault(k, len(ks))) + vi(vs.setdefault(raw[k], len(vs))) for k in want if k in raw)
@@ -233,9 +238,12 @@ class Source:
                     if r.status != 206 or not r.headers.get("Content-Range", "").startswith(f"bytes {at}-"):
                         raise OSError(f"asked for a range, got {r.status} {r.headers.get('Content-Range')}")
                     b = r.read(size)
+                    # A connection that ends early gives a short answer without an error.
+                    if len(b) != int(r.headers.get("Content-Length", len(b))):
+                        raise OSError(f"the connection ended after {len(b)} bytes")
                 self.asked += len(b)
                 return b
-            except OSError as e:
+            except (OSError, http.client.HTTPException) as e:
                 if attempt == 4:
                     raise
                 print(f"again in {2 ** attempt} s: {e}", file=sys.stderr)
@@ -408,7 +416,7 @@ def check(paths):
             if off not in seen:
                 b = unpack(q.piece(off, size, q.data_len))
                 # Cutting twice changes nothing: everything in here is what `keep` keeps.
-                if not b or cut_piece(b) != b:
+                if not b or cut_piece(b, ours=True) != b:
                     sys.exit(f"{path}: piece {i} holds something it shouldn't")
                 seen[off] = len(b)
             n += run
@@ -464,11 +472,13 @@ def self_test():
 
     line = [9, 2, 2, 10, 20, 20]
     town = layer("places", ["kind", "name", "name:en", "name:de"], ["locality", "Köln", "Cologne", "neighbourhood"], [feature(1, [0, 0, 1, 1, 2, 2, 3, 1], [9, 2, 2]), feature(1, [0, 3, 1, 1], [9, 2, 2])])
-    piece = town + layer("roads", ["kind"], ["highway", "path"], [feature(2, [0, 0], line), feature(2, [0, 1], line)]) + layer("buildings", ["kind"], ["building"], [feature(3, [0, 0], line)])
+    piece = town + layer("roads", ["kind"], ["highway", "path"], [feature(2, [0, 0], line), feature(2, [0, 1], line)]) + layer("buildings", ["kind"], ["building"], [feature(3, [0, 0], line)]) + layer("water", ["kind"], ["river", "stream"], [feature(2, [0, 0], line), feature(2, [0, 1], line)])
     got = cut_piece(piece)
     assert b"Cologne" in got and "Köln".encode() in got and b"highway" in got
     assert b"name:de" not in got and b"path" not in got and b"building" not in got and b"neighbourhood" not in got
-    assert cut_piece(got) == got, "cutting twice changes nothing"
+    assert got.count(b"water") == 1 and b"river" not in got and b"stream" not in got, "a river is a line in the water, no more"
+    assert cut_piece(got, ours=True) == got, "cutting twice changes nothing"
+    assert cut_piece(piece + piece, ours=True) != piece, "a source is no cut map"
     only_buildings = layer("buildings", ["kind"], ["building"], [feature(3, [0, 0], line)])
     with tempfile.TemporaryDirectory() as d:
         a, b = pack(piece), pack(only_buildings)

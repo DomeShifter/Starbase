@@ -3,6 +3,11 @@
 //!   `{"map": null}` when this server has no map file (the app then shows its built-in map).
 //! - `GET /api/photos/map/{version}/{z}/{x}/{y}.png?px=640`: a picture, 512 points wide.
 //! - `GET /api/photos/map/{version}/{z}/{x}/{y}.names`: the places on one piece (up to `level`).
+//! - `POST /api/photos/map/download|stop|discard|remove` `{"id": "<first eight of the checksum>"}`:
+//!   the server's owner adds or takes away a larger map (mapget.rs). Answered with the new state.
+//!
+//! The state holds `detail` too. For the owner: every map with its size, the download, the free
+//! space. For everybody else only `{"owner": false}`: how full the server is is not theirs to see.
 //!
 //! The version names the file and the way it is drawn, so browsers may keep what they got for good.
 //! Another version than the one in use is answered with 409: ask for the state again. When too many
@@ -13,22 +18,27 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Response, header};
 use serde_json::{Value, json};
 
 use super::mapdraw::{self, SIZES, STYLE};
-use super::mapfile::{self, Bad, MapFile};
+use super::mapfile::{Bad, MapFile};
+use super::mapget::Maps;
 use super::mappiece::Piece;
+use crate::store::Store;
 use crate::{Shared, auth, error, send_json};
 
 /// The closest level a picture is drawn for: the app's closest zoom (18) in 512-point pictures.
 const MAX_Z: u8 = 17;
 /// Requests that may wait for a free drawing place; the next one is told to come back.
 pub(super) const MOST_WAITING: usize = 48;
+/// Of those, one person's: the app itself asks for four at a time in each tab.
+pub(super) const MOST_WAITING_EACH: usize = MOST_WAITING / 2;
 /// Memory for unpacked pieces and for finished pictures (bytes).
 const PIECES_KEPT: usize = 24 << 20;
 const REPLIES_KEPT: usize = 16 << 20;
@@ -97,6 +107,8 @@ pub(super) struct Map {
     told: AtomicBool,
     /// Requests waiting for their turn, or being drawn.
     pub(super) waiting: AtomicUsize,
+    /// The same for each person, so that one can't fill every place.
+    waiting_by: Mutex<HashMap<String, usize>>,
 }
 
 impl Map {
@@ -109,6 +121,7 @@ impl Map {
             replies: Mutex::new(Kept::new(REPLIES_KEPT)),
             told: AtomicBool::new(false),
             waiting: AtomicUsize::new(0),
+            waiting_by: Mutex::default(),
         }
     }
 
@@ -151,15 +164,18 @@ impl Map {
     }
 }
 
-/// The map this server uses: found (and its checksum checked) at the first question.
-fn in_use(root: &std::path::Path) -> Option<Arc<Map>> {
-    static MAP: LazyLock<Option<Arc<Map>>> = LazyLock::new(|| mapfile::best(&mapfile::folder(), &mapfile::known()).map(|f| Arc::new(Map::new(f))));
+/// The maps of this server: looked for (and the checksum of the one that came with it checked) at
+/// the first question.
+fn maps(store: &Store) -> Arc<Maps> {
     #[cfg(test)]
-    if let Some(m) = super::tests::maproute_tests::map_of(root) {
-        return Some(m);
+    if let Some(m) = super::tests::maproute_tests::maps_of(&store.root) {
+        return m;
     }
-    let _ = root;
-    MAP.clone()
+    // A program is one server; the tests run many side by side.
+    type Found = Arc<OnceLock<Arc<Maps>>>;
+    static ALL: LazyLock<Mutex<HashMap<PathBuf, Found>>> = LazyLock::new(Mutex::default);
+    let one = ALL.lock().unwrap_or_else(|e| e.into_inner()).entry(store.root.clone()).or_default().clone();
+    one.get_or_init(|| Maps::open(&super::cache_root(store))).clone()
 }
 
 /// Pictures drawn at the same time: at most half the processor, so other pages keep their share.
@@ -169,16 +185,32 @@ static DRAWING: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
 });
 
 /// A place in the queue, given back when dropped (also when the person went away).
-struct Waiting<'a>(&'a AtomicUsize);
+pub(super) struct Waiting<'a>(&'a Map, String);
 impl Waiting<'_> {
-    fn new(n: &AtomicUsize) -> Option<Waiting<'_>> {
-        let w = Waiting(n);
-        (n.fetch_add(1, Ordering::SeqCst) < MOST_WAITING).then_some(w)
+    pub(super) fn new<'a>(map: &'a Map, who: &str) -> Option<Waiting<'a>> {
+        let all = map.waiting.fetch_add(1, Ordering::SeqCst);
+        let own = {
+            let mut by = map.waiting_by.lock().unwrap_or_else(|e| e.into_inner());
+            let n = by.entry(who.to_string()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        let w = Waiting(map, who.to_string());
+        // Without accounts everybody is the same person.
+        let each = if who.is_empty() { MOST_WAITING } else { MOST_WAITING_EACH };
+        (all < MOST_WAITING && own <= each).then_some(w)
     }
 }
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+        let mut by = self.0.waiting_by.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = by.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                by.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -195,30 +227,56 @@ fn spot(z: &str, x: &str, y: &str, px: Option<&str>, level: u8) -> Option<Spot> 
     (z <= deepest && x >> z == 0 && y >> z == 0).then_some((what, z, x, y))
 }
 
-fn state(map: Option<&Map>) -> Value {
-    json!({"map": map.map(|m| json!({
+fn state(map: Option<&Map>, detail: Value) -> Value {
+    json!({"detail": detail, "map": map.map(|m| json!({
         "version": m.version, "level": m.file.level, "name": m.file.name, "credit": CREDIT, "link": CREDIT_LINK, "sizes": SIZES,
     }))})
 }
 
-pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
+pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, String>, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
     if app.auth && me.is_none() {
         return error(401, "Sign in first.");
     }
-    if m != "GET" {
+    let change = m == "POST" && p.len() == 3 && ["download", "stop", "discard", "remove"].contains(&p[2].as_str());
+    if m != "GET" && !change {
         return error(405, "use GET");
     }
-    let root = app.store.root.clone();
-    // The first question reads the whole file once, for its checksum.
-    let map = match crate::lockstat::spawn_blocking(move || in_use(&root)).await {
+    let owner = super::is_owner(app.auth, me.as_ref());
+    // STARBASE_MAP_TILES wins: whoever set it keeps the map they chose.
+    let outside = super::tiles::source().is_some();
+    if change {
+        if !owner {
+            return error(403, "Only the owner of this server can change its map.");
+        }
+        let Some(id) = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["id"].as_str().map(str::to_string)) else {
+            return error(400, "Say which map.");
+        };
+        let (app, what) = (app.clone(), p[2].clone());
+        return blocking(move || {
+            let maps = maps(&app.store);
+            let r = match what.as_str() {
+                "download" if outside => Err((409, "This server shows a map from another place (STARBASE_MAP_TILES).".to_string())),
+                "download" => maps.start(&id),
+                "stop" => maps.stop(&id),
+                "discard" => maps.discard(&id),
+                _ => maps.remove(&id),
+            };
+            match r {
+                Ok(()) => send_json(&whole(&maps, owner, outside), 200),
+                Err((code, why)) => error(code, &why),
+            }
+        })
+        .await;
+    }
+    let app = app.clone();
+    if p.len() == 2 {
+        // The first question reads the file that came with Starbase once, for its checksum.
+        return blocking(move || send_json(&whole(&maps(&app.store), owner, outside), 200)).await;
+    }
+    let map = match crate::lockstat::spawn_blocking(move || maps(&app.store).in_use()).await {
         Ok(m) => m,
         Err(_) => return error(500, "server error"),
     };
-    if p.len() == 2 {
-        // STARBASE_MAP_TILES wins: whoever set it keeps the map they chose.
-        let map = if super::tiles::source().is_some() { None } else { map };
-        return send_json(&state(map.as_deref()), 200);
-    }
     let Some(map) = map else { return error(404, "no detailed map on this server") };
     let [_, _, version, z, x, y] = p else { return error(404, "not found") };
     if *version != map.version {
@@ -229,7 +287,7 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
         return found(s, b);
     }
     let made = {
-        let Some(_place) = Waiting::new(&map.waiting) else { return busy() };
+        let Some(_place) = Waiting::new(&map, me.as_ref().map_or("", |u| u.username.as_str())) else { return busy() };
         let Ok(turn) = DRAWING.clone().acquire_owned().await else { return error(500, "server error") };
         let map = map.clone();
         crate::lockstat::spawn_blocking(move || {
@@ -249,6 +307,19 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
             error(500, "this part of the map is damaged")
         }
     }
+}
+
+/// The state of the map as this person may see it.
+fn whole(maps: &Maps, owner: bool, outside: bool) -> Value {
+    let map = if outside { None } else { maps.in_use() };
+    let mut detail = if owner { maps.state(outside) } else { json!({"outside": outside}) };
+    detail["owner"] = json!(owner);
+    state(map.as_deref(), detail)
+}
+
+/// Work that reads or changes the disk, away from the threads that answer everybody.
+async fn blocking(f: impl FnOnce() -> Response<Body> + Send + 'static) -> Response<Body> {
+    crate::lockstat::spawn_blocking(f).await.unwrap_or_else(|_| error(500, "server error"))
 }
 
 fn found(s: Spot, b: Bytes) -> Response<Body> {

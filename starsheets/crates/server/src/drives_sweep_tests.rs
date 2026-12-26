@@ -395,6 +395,9 @@ fn every_body_id_read_is_counted() {
         // (card 319 S8, #1030: lookalike_keep.rs no longer reads a body id: its `verify_keep`, the only reader
         // of `keep`/`others`, went with the old Look-alikes Keep. verify_v3 reads `bin`/`chosen`, not counted here.)
         ("photos/lookalike_route.rs", 1),
+        // 1: card 45, the id of a world map to download or remove: the start of its checksum, looked up in
+        // the list built into the server, for the owner only. It never names a file of a person.
+        ("photos/maproute.rs", 1),
         ("photos/people.rs", 3),
         ("photos/people_merge.rs", 3),
         ("photos/routes.rs", 2),

@@ -255,6 +255,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Toggle("Show details bar", "stardocs.words", "stardocs.words", ""),
             Toggle("Show non-printing characters", "view.marks", "marks", "Ctrl+8"),
             Toggle("Show the menus", "stardocs.compact", "stardocs.menus", "Ctrl+Shift+F"),
+            Cmd("Page colour in dark mode...", "stardocs.pageColour", NO, ""),
             Sep,
             Cmd("Zoom in", "view.zoomIn", NO, ""),
             Cmd("Zoom out", "view.zoomOut", NO, ""),
@@ -735,6 +736,8 @@ struct Flags {
     restart: bool,
     /// Asks for the Settings window.
     settings: bool,
+    /// Asks for it at the colour of the pages.
+    page_colour: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
     /// Asks for Insert › Special characters.
@@ -1239,6 +1242,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.bin", None) => app.status("Move to bin needs a Starbase server"),
         ("stardocs.settings", _) if cfg!(any(target_arch = "wasm32", test)) => flags.settings = true,
         ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
+        ("stardocs.pageColour", _) if cfg!(any(target_arch = "wasm32", test)) => flags.page_colour = true,
+        ("stardocs.pageColour", _) => app.status("Settings are in Starbase Drive"),
         // File › New document: the shared New popup in the browser (card 293 S8); the desktop
         // program keeps its own New.
         ("file.new", Some(_)) => flags.new_here = true,
@@ -1774,6 +1779,7 @@ impl Shell {
     }
 
     pub fn ui(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
+        crate::theme::page_colour(app);
         self.ctx = Some(ui.ctx().clone());
         #[cfg(not(target_arch = "wasm32"))]
         crate::theme::keep_light(app);
@@ -1898,7 +1904,12 @@ impl Shell {
         if std::mem::take(&mut self.flags.settings) {
             self.settings.open(ui.ctx());
         }
+        if std::mem::take(&mut self.flags.page_colour) {
+            self.settings.open_at(ui.ctx(), "docs.page", starbase_design::page_dark::ROW);
+        }
         self.settings.ui(app, ui.ctx());
+        // Chosen this very frame.
+        crate::theme::page_colour(app);
         let (text, page) = (std::mem::take(&mut self.flags.borders), std::mem::take(&mut self.flags.page_border));
         if text || page {
             self.borders.open(app, page);
@@ -2734,6 +2745,7 @@ impl Tools<'_> {
                             ui.close();
                         }
                     });
+                    wordcraft_ui_egui::mini_toolbar::for_everyone_else(ui, app);
                 });
                 icon_menu(ui, "ink_highlighter", "Highlight colour", |ui| {
                     palette(ui, HIGHLIGHTS.iter().copied(), |c| run(app, "format.highlight", json!({ "color": c })));
@@ -2741,6 +2753,7 @@ impl Tools<'_> {
                         run(app, "format.highlight", json!({ "color": "none" }));
                         ui.close();
                     }
+                    wordcraft_ui_egui::mini_toolbar::for_everyone_else(ui, app);
                 });
             }
             Group::Insert => {
