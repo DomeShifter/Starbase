@@ -26,6 +26,7 @@
 
 // The window and what it needs: both the browser and the desktop.
 mod account_region;
+mod after_window;
 mod borders;
 mod borders_window;
 mod bundled_fonts;

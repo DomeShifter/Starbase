@@ -245,6 +245,68 @@ SLIDE_KEYS = [
 ]
 
 
+def behind(a):
+    """8. No key reaches the slides behind the Print page or Share; the keys work again when it has gone."""
+    s = a.s
+    ids = []
+    for x in (40, 90):
+        s.hook("shape.insert", preset="rect", rect=[x, 40, 200, 120])
+        ids.append(int(re.findall(r"ShapeId\((\d+)\)", s.snapshot("shapeDump"))[-1]))
+    for way in ("Print", "Share"):
+        s.hook("edit.select", ids=ids)
+        time.sleep(0.4)
+        before = a.content()
+        if way == "Print":
+            s.key("ctrl+p")
+        else:
+            s.click_text("bar:share", settle=2.5)
+            if not check(f"{a.name}: Share is open", "share:close" in a.targets() or any(n.startswith("share:") for n in a.targets()), sorted(a.targets())[:40]):
+                continue
+        time.sleep(1.5)
+        s.shot(f"card639-{a.name}-behind-{way}")
+        for k in ("ctrl+m", "ctrl+g", "ctrl+shift+l", "ctrl+d", "Delete"):
+            s.key(k, settle=0.4)
+        a.type("z")
+        check(f"{a.name}: no key reaches the slides behind {way}", a.content() == before)
+        for _ in range(3):  # a box in the window may take the first one
+            s.key("Escape", settle=0.5)
+        s.hook("edit.select", ids=ids)
+        time.sleep(0.4)
+        before = a.content()
+        s.key("ctrl+m")
+        time.sleep(0.6)
+        check(f"{a.name}: Ctrl+M works after {way}", a.content() != before)
+        s.hook("edit.undo")
+        time.sleep(0.6)
+
+
+def docs_windows(a):
+    """9. What is typed at once after a window of Docs closes is all in the text, and nothing typed for the window is."""
+    s = a.s
+    with s.setup("begin"):
+        begin(a)
+    want = a.content()
+    for menu, row in (("File", "Settings"), ("File", "Page setup"), ("Insert", "Emoji"), ("Help", "About Starbase")):
+        s.click_text(f"menu:{menu}")
+        s.wait_for(lambda: a.row_spot(row), 6)
+        spot = a.row_spot(row)
+        if not check(f"{a.name}: {menu} has {row}", spot):
+            s.key("Escape")
+            continue
+        s.click_xy(*spot)
+        time.sleep(1.2)
+        s.shot(f"card639-{a.name}-{row.replace(' ', '-')}")
+        s.key("ctrl+b", settle=0.2)
+        check(f"{a.name}: {row}: the text is as it was", a.content() == want, a.content())
+        s.key("Escape", settle=0)
+        subprocess.run(["xdotool", "type", "--delay", "0", "atonce"], check=True)
+        time.sleep(1)
+        want += "atonce"
+        now = a.content()
+        check(f"{a.name}: typed at once after {row}: in the text", now == want, now)
+        want = now
+
+
 def slide_keys(a):
     """The keys the window names for Slides reach the slides, and the browser doesn't take them."""
     s = a.s
@@ -327,7 +389,7 @@ def main():
                 s.sign_in("ada", "adapassword")
             for app in ("slides",) if o.keys else ("docs", "sheets", "slides"):
                 a = App(s, app, f"{app}-{theme}")
-                parts = [slide_keys] if o.keys else [pictures] if o.pictures else [rows, window] + ([over] + ([slide_keys, show] if app == "slides" else []) if theme == "light" else [])
+                parts = [slide_keys] if o.keys else [pictures] if o.pictures else [rows, window] + ([over] + ([behind, slide_keys, show] if app == "slides" else [docs_windows] if app == "docs" else []) if theme == "light" else [])
                 for part in parts:
                     s.open(app)
                     time.sleep(2)

@@ -666,6 +666,8 @@ pub struct Shell {
     /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
     comments_side: (bool, f32, bool),
     shortcuts: crate::shortcuts::Shortcuts,
+    /// Gives the keyboard back to the text when a window of ours closes.
+    after_window: crate::after_window::AfterWindow,
     pub(crate) settings: crate::settings_window::SettingsWindow,
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
@@ -1767,8 +1769,10 @@ impl Shell {
             drop(take_drops(app, ui.ctx()));
             self.share.logic(link, ui.ctx());
             self.share.ui(ui.ctx());
+            self.after_window.forget();
             return;
         }
+        self.after_window.begin(ui.ctx());
         // Before everything that reads keys: what was typed around a click on a character belongs
         // to the box or the page it goes into.
         self.characters.ui(app, ui.ctx(), busy);
@@ -1838,7 +1842,7 @@ impl Shell {
             }
         }
         self.emoji.ui(app, ui.ctx());
-        self.shortcuts.ui(app, ui.ctx(), MENUS);
+        self.shortcuts.ui(ui.ctx(), MENUS);
         if std::mem::take(&mut self.flags.search) {
             self.palette.open(starbase_cmdsearch::Mode::Search);
         }
@@ -1868,6 +1872,8 @@ impl Shell {
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
             target(ui.ctx(), &name, rect);
         }
+        let over = self.window_over(ui.ctx());
+        self.after_window.end(app, ui.ctx(), over);
         self.flags.sync(before);
     }
 
@@ -2148,6 +2154,7 @@ impl Shell {
         self.covered(ctx)
             || self.word_count.is_open()
             || self.history.open
+            || self.history.naming()
             || self.emoji.open
             || self.new_popup.is_some()
             || self.share.is_open()

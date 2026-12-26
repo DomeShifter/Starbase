@@ -464,6 +464,8 @@ pub struct Shell {
     shortcuts_esc: bool,
     /// What was typed after one of these keys in the same frame: it comes in the next one.
     typed_after: Vec<egui::Event>,
+    /// Keeps the keys from the slides while a window of ours lies over them.
+    under: crate::under_window::UnderWindow,
     /// Nothing may be changed now (a viewer, a file that is moving): the keys of `menu_keys` rest.
     keys_rest: bool,
     /// The menu search itself, the box every app shares.
@@ -565,8 +567,10 @@ impl Shell {
             self.search_key = false;
             self.shortcuts_key = false;
             self.shortcuts.open = false;
+            self.under = crate::under_window::UnderWindow::default();
             return;
         }
+        self.under.begin(app, &ctx, self.keys_rest);
         if !self.compact_loaded {
             self.compact_loaded = true;
             self.compact = starbase_design::browser::load_compact(COMPACT_APP).unwrap_or(false);
@@ -631,6 +635,7 @@ impl Shell {
         for (name, rect) in starbase_design::about::ui(&ctx, starbase_design::ui::Look::pick(pal.dark), "../") {
             target(&ctx, &name, rect);
         }
+        self.under.end(app, &ctx);
     }
 
     /// DeckCraft's own About (a box, and a page of its File view) and its own command list, which names

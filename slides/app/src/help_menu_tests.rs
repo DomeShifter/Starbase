@@ -392,11 +392,11 @@ fn the_slides_get_no_keys_under_any_window_of_ours() {
         for keys in STRAY {
             no_box(&h);
             press(&mut h, keys);
-            assert_eq!(slides(&h), before, "{keys} under {name}");
+            assert!(slides(&h) == before, "{keys} under {name}");
         }
         no_box(&h);
         type_text(&mut h, "z");
-        assert_eq!(slides(&h), before, "a letter under {name}");
+        assert!(slides(&h) == before, "a letter under {name}");
         assert!(over(&h), "{name} is still there");
         for _ in 0..3 {
             if over(&h) {
@@ -404,9 +404,9 @@ fn the_slides_get_no_keys_under_any_window_of_ours() {
             }
         }
         assert!(!over(&h), "Escape closes {name}");
-        assert_eq!(slides(&h), before, "closing {name}");
+        assert!(slides(&h) == before, "closing {name}");
         press(&mut h, "Ctrl+M");
-        assert_ne!(slides(&h), before, "control: the keys work again after {name}");
+        assert!(slides(&h) != before, "control: the keys work again after {name}");
     }
 }
 
@@ -449,9 +449,8 @@ fn a_box_in_a_window_gets_what_is_typed_and_the_slides_do_not() {
     events.extend(menus::press("Escape").unwrap());
     h.input_mut().events.extend(events);
     steps(&mut h, 6);
-    press(&mut h, "Escape");
     assert!(!over(&h));
-    assert_eq!(slides(&h), before);
+    assert!(slides(&h) == before);
 }
 
 /// The Print page hides the slides, so no key may change them there.
@@ -464,13 +463,13 @@ fn the_print_page_gets_no_keys_that_change_the_slides() {
     for keys in STRAY {
         no_box(&h);
         press(&mut h, keys);
-        assert_eq!(slides(&h), before, "{keys}");
+        assert!(slides(&h) == before, "{keys}");
     }
     type_text(&mut h, "z");
-    assert_eq!(slides(&h), before, "a letter");
+    assert!(slides(&h) == before, "a letter");
     assert!(h.state().0.app.backstage_open(), "the page is still there");
     press(&mut h, "Escape");
     assert!(!h.state().0.app.backstage_open(), "Escape goes back");
     press(&mut h, "Ctrl+M");
-    assert_ne!(slides(&h), before, "control: the key works again");
+    assert!(slides(&h) != before, "control: the key works again");
 }

@@ -1,9 +1,7 @@
 //! Help › Keyboard shortcuts (Ctrl+/): the rows Docs puts in the window every app shares (card 639): every
 //! menu command that has a shortcut, grouped by its menu, plus the usual text-editing keys that no menu lists.
 
-use starbase_design::ui::{Look, Shortcut, ShortcutGroup, ShortcutsWindow, is_typing};
-
-use wordcraft_ui_egui::WordApp;
+use starbase_design::ui::{Look, Shortcut, ShortcutGroup, ShortcutsWindow};
 
 use crate::shell::Item;
 
@@ -65,60 +63,17 @@ pub fn groups(menus: &[(&str, &[Item])]) -> Vec<ShortcutGroup> {
 pub struct Shortcuts {
     pub open: bool,
     window: ShortcutsWindow,
-    /// Frames in which the page may still take the keyboard back.
-    give_back: u8,
-    /// What was typed before the page had it: it comes as soon as the page reads keys again.
-    late: Vec<egui::Event>,
 }
 
 impl Shortcuts {
     /// Draws the window when open. `menus` is shell::MENUS.
-    pub fn ui(&mut self, app: &mut WordApp, ctx: &egui::Context, menus: &[(&str, &[Item])]) {
-        let was = self.window.open;
+    pub fn ui(&mut self, ctx: &egui::Context, menus: &[(&str, &[Item])]) {
         self.window.open = self.open;
         let look = Look::pick(crate::theme::is_dark());
         let shown = self.window.ui(ctx, look, || groups(menus), &|name, _| crate::icons::icon(name));
         self.open = self.window.open;
-        self.give_back(app, ctx, was);
         for (name, rect) in &shown.targets {
             crate::shell::target(ctx, name, *rect);
         }
-    }
-
-    /// After the window closed. Not in that same frame: egui still lets nothing under it have the keyboard,
-    /// and the page's wish would be used up. The page reads keys from the frame after it got the keyboard;
-    /// what is typed until then waits here, or somebody who types on at once would lose it.
-    fn give_back(&mut self, app: &mut WordApp, ctx: &egui::Context, was: bool) {
-        if self.open {
-            self.give_back = 0;
-        } else if was {
-            self.give_back = 5;
-        } else if self.give_back == 0 {
-            return;
-        } else {
-            self.give_back -= 1;
-            if ctx.memory(|m| m.focused()).is_none() {
-                app.canvas.want_focus = true;
-            }
-        }
-        let page = app.canvas.focused || ctx.text_edit_focused();
-        // The page, or a box that had the keyboard before, reads them now. A window that is opened again too.
-        if self.open || self.give_back == 0 || (page && !was) {
-            self.give_back = 0;
-            let mut late = std::mem::take(&mut self.late);
-            if !late.is_empty() {
-                ctx.input_mut(|i| {
-                    late.append(&mut i.events);
-                    i.events = late;
-                });
-            }
-            return;
-        }
-        ctx.input_mut(|i| {
-            let (typed, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(is_typing);
-            i.events = rest;
-            self.late.extend(typed);
-        });
-        ctx.request_repaint();
     }
 }

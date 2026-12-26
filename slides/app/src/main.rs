@@ -27,6 +27,7 @@ mod menu_keys;
 mod pasteprompt;
 mod shell;
 mod theme;
+mod under_window;
 mod waiting;
 
 #[cfg(any(target_arch = "wasm32", test))]
