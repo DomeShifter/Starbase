@@ -273,9 +273,8 @@ impl Files {
             .unwrap_or_default();
         let status = match live {
             Some(l) => Some(l.status),
-            None if self.absent.as_ref().is_some_and(Absent::has_failed) => {
-                Some(crate::shell::SaveStatus::new(crate::shell::SaveState::Problem, "This spreadsheet isn't open"))
-            }
+            // The page says why; there is nothing to save, nor to try saving again.
+            None if self.absent.as_ref().is_some_and(Absent::has_failed) => None,
             None => crate::shell::file_status(
                 !self.status.is_empty(),
                 self.error.as_deref(),

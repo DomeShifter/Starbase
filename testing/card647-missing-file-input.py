@@ -15,7 +15,7 @@
   notes:back  Back to a notebook deleted meanwhile. WANTED: said.
   pictures   every page, light and dark (only when asked for).
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [app:case,...]."""
-import io, json, os, re, secrets, sys, time, traceback, zipfile
+import base64, io, json, os, re, secrets, sys, time, traceback, zipfile
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session  # noqa: E402
@@ -26,6 +26,11 @@ CASES = [f"{a}:{c}" for a in EDITORS for c in ("whole", "gone", "new", "hidden",
 CASES += ["docs:kept", "sheets:typed", "kanban:gone", "kanban:away", "notes:gone", "notes:away", "notes:back"]
 PAGE, AGAIN, HOME, NEW, KEPT = "page:not-open", "page:not-open:again", "page:not-open:home", "page:not-open:new", "page:not-open:kept:0"
 J = {"content-type": "application/json"}
+# The most that any colour of any point differs (0-255): the browser's own drawing gives 1 now and then.
+APART = """async two => { const px = await Promise.all(two.map(async b => { const i = new Image(); i.src = 'data:image/png;base64,' + b; await i.decode();
+  const c = new OffscreenCanvas(i.width, i.height).getContext('2d'); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data; }));
+  if (px[0].length !== px[1].length || !px[0].some(v => v < 100)) return 999;
+  return px[0].reduce((m, v, i) => Math.max(m, Math.abs(v - px[1][i])), 0); }"""
 COPIES = "Object.keys(localStorage).filter(k=>k.startsWith('starbase.unsent.')).length"
 
 
@@ -134,6 +139,8 @@ def gone(r):
     r.res["it is said"] = r.has(PAGE)
     r.s.shot(f"{r.app}-gone")
     r.res["no Try again"] = r.lacks(AGAIN)
+    if r.app == "sheets":
+        r.res["not called unsaved"] = "save-icon" not in r.targets()
     r.nothing_goes()
     r.res["still said"] = r.has(PAGE, 3)
     r.press(HOME)
@@ -168,7 +175,7 @@ def hidden(r):
         s.pg.mouse.move(5, 790)
         s.pg.wait_for_timeout(2500)
         t = r.targets()[PAGE]
-        shots.append((t, s.pg.screenshot(clip={"x": 200, "y": 200, "width": 880, "height": 500})))
+        shots.append((t, s.pg.screenshot(clip={"x": 200, "y": 122, "width": 880, "height": 560})))
     print("  the server:", said, flush=True)
     if shots[0] != shots[1]:
         print("  places:", shots[0][0], shots[1][0], flush=True)
@@ -176,7 +183,7 @@ def hidden(r):
             with open(f"shots/{r.app}-hidden-{i}.png", "wb") as f:
                 f.write(png)
     r.res["the server says the same"] = said[0] == said[1]
-    r.res["the page is the same"] = shots[0] == shots[1]
+    r.res["the page is the same"] = shots[0][0] == shots[1][0] and s.pg.evaluate(APART, [base64.b64encode(x[1]).decode() for x in shots]) <= 2
 
 
 def away(r):
@@ -296,11 +303,11 @@ def kanban(r):
         return
     s.pg.route(re.compile(r"/api/files(\?.*)?$"), lambda route: route.fulfill(status=500, body='{"error":"disk full"}', headers=J))
     s.open(path=f"/?test&board={fid}")
-    r.res["it is said"] = r.has(PAGE)
+    r.res["it is said that the list failed"] = r.has("page:error:retry")
     s.shot("kanban-away")
-    r.res["not called gone"] = (k("notHere") or "").startswith("Trouble")
+    r.res["not called gone"] = r.lacks(PAGE)
     s.pg.unroute_all()
-    r.press(AGAIN)
+    r.press("page:error:retry")
     r.res["then it opens"] = bool(s.wait_for(lambda: k("open") and k("id") == fid, 20))
 
 
