@@ -73,6 +73,8 @@ pub use web::follow;
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::{Language, WAIT_FOR_ACCOUNT, install_english, spell, to_start};
+    use starbase_design::page_person;
+    use starbase_spell::word_sync::Op;
     use std::cell::Cell;
 
     thread_local! {
@@ -101,11 +103,15 @@ mod web {
             return;
         }
         // Add to Dictionary: the engine keeps the word in memory, this keeps it in the account.
-        // Signed out (401) or offline: it stays in memory for this page only.
+        // Signed out (401) or offline: it stays in memory for this page only, and nothing is sent
+        // before the page knows whose it is.
         spell::set_add_hook(|word| {
-            let word = word.to_string();
+            if page_person::current().is_none() {
+                return;
+            }
+            let op = Op::Add(word.to_string());
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(e) = starbase_spell::web::add(&word).await
+                if let Err(e) = starbase_spell::web::send(&op, page_person::other).await
                     && !e.signed_out()
                 {
                     log::warn!("couldn't keep the word in the account: {e}");
@@ -117,9 +123,9 @@ mod web {
                 Ok((aff, dic)) => install_english(aff.as_bytes(), dic.as_bytes()),
                 Err(e) => log::warn!("no spelling dictionary: {e}"),
             }
-            let words = starbase_spell::web::list().await.unwrap_or_default();
+            let words = starbase_spell::web::send(&Op::Read, page_person::other).await;
             // Also what bumps the engine's generation, so underlines are worked out again.
-            spell::set_user_words(words);
+            spell::set_user_words(words.unwrap_or_else(|_| spell::user_words()));
             ctx.request_repaint();
         });
     }

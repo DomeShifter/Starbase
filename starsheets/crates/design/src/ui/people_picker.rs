@@ -213,7 +213,7 @@ impl PeoplePicker {
             let mut toggle = None;
             let mut options = Vec::new();
             let mut set = None;
-            egui::ScrollArea::vertical().id_salt((id, "people")).max_height(ROW * ROWS_SEEN).auto_shrink([false, true]).show(ui, |ui| {
+            super::window_scroll((id, "people"), ROW * ROWS_SEEN).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if order.is_empty() {
                     ui.label(RichText::new("No one matches").size(text::BODY).color(look.dim));
@@ -223,6 +223,8 @@ impl PeoplePicker {
                     let mut on = self.chosen.contains_key(&p.username);
                     let access = self.access_of(&p.username);
                     let r = ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        // Also in the unseen first frame, that only measures: else the window is seen to move.
+                        ui.set_min_height(ROW);
                         ui.spacing_mut().item_spacing.x = space::M;
                         let tick = ui.checkbox(&mut on, "");
                         let named = format!("Give {}", p.shown());

@@ -127,7 +127,7 @@ pub fn folder_picker(
         ui.add_space(space::XS);
         let height = (ctx.content_rect().height() - 360.0).clamp(96.0, ROW * 6.0);
         let list_top = ui.cursor().min;
-        egui::ScrollArea::vertical().id_salt("picker_list").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+        super::window_scroll("picker_list", height).auto_shrink([false, false]).show(ui, |ui| {
             if let Some(err) = view.error {
                 ui.add_space(space::L);
                 ui.vertical_centered(|ui| {

@@ -35,7 +35,7 @@ pub(crate) const KINDS: &[Kind] = &[
     Kind { name: "albums", left: |s, u| Ok(at(s, &photolink::albums_file(s, u))), forget: photolink::forget_person },
     Kind { name: "others' albums", left: others_albums, forget: |_, _| Ok(()) }, // photolink::forget_person, above
     Kind { name: "settings", left: |s, u| Ok(if shared_settings(s, u)? { None } else { spaces::settings_left(s, u) }), forget: forget_settings },
-    Kind { name: "own words", left: |s, u| Ok(if shared_words(s, u)? { None } else { at(s, &words::path(s, u)) }), forget: forget_words },
+    Kind { name: "own words", left: |s, u| Ok(if shared_words(s, u)? { None } else { words::left(s, u)? }), forget: forget_words },
     Kind { name: "picture", left: |s, u| Ok(at(s, &avatar::path(s, u))), forget: |s, u| gone(&avatar::path(s, u)) },
     Kind { name: "names in Photos", left: photolink::names_left, forget: photolink::forget_names },
     Kind { name: "Locked", left: |s, u| entries(s, "locked.json", u, |all| in_map(all, "files", |v| *v == *u)), forget: photolink::release_locked },
@@ -100,13 +100,17 @@ pub(crate) fn new_name(store: &Store, username: &str) -> Result<(), String> {
     if let Some(part) = PARTS.iter().find(|p| username.ends_with(**p)) {
         return Err(format!("A username can't end in \"{part}\". Choose another one."));
     }
+    // A damaged dictionary is kept as `ann.words.json.damaged-<day>` (words.rs).
+    if username.contains(".words.json") {
+        return Err("A username can't have \".words.json\" in it. Choose another one.".into());
+    }
     if has_account(store, |u| PARTS.iter().any(|p| u.strip_suffix(p) == Some(username))).map_err(|e| e.to_string())? {
         return Err(format!("The username {username} can't be used on this server. Choose another one."));
     }
     Ok(())
 }
 
-fn has_account(store: &Store, is: impl Fn(&str) -> bool) -> io::Result<bool> {
+pub(crate) fn has_account(store: &Store, is: impl Fn(&str) -> bool) -> io::Result<bool> {
     let all = store.try_load_json(&store.meta().join("users.json"))?;
     Ok(auth::accounts(&all).iter().any(|u| u.get("username").and_then(Value::as_str).is_some_and(&is)))
 }
@@ -127,7 +131,7 @@ fn forget_settings(store: &Store, username: &str) -> io::Result<()> {
 }
 
 fn forget_words(store: &Store, username: &str) -> io::Result<()> {
-    if shared_words(store, username)? { Ok(()) } else { gone(&words::path(store, username)) }
+    if shared_words(store, username)? { Ok(()) } else { words::forget(store, username) }
 }
 
 // ---------------------------------------------------------------- how each kind is looked at

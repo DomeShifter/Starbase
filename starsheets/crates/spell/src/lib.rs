@@ -14,6 +14,7 @@
 pub mod own_words;
 pub mod thesaurus;
 pub mod web;
+pub mod word_sync;
 
 use std::collections::HashSet;
 use std::ops::Range;

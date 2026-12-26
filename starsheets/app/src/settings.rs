@@ -476,7 +476,8 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, WordsKept, spelling_section};
     use starbase_spell::Language;
     spelling::request_words();
-    let (p, words, source, error, busy) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone(), s.sending > 0));
+    let (p, words, source, error, unread, unkept) =
+        spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone(), s.unread.is_some(), s.unkept));
     let parts = SpellingParts {
         look: house::house_look(),
         tick: house::checkbox,
@@ -488,6 +489,8 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     let kept = match source {
         Source::Unasked | Source::Loading => WordsKept::Loading,
         Source::Server => WordsKept::Account,
+        Source::Local if unkept => WordsKept::ThisVisit,
+        Source::Local if unread => WordsKept::BrowserMeanwhile,
         Source::Local => WordsKept::ThisBrowser,
     };
     let view = SpellingView {
@@ -498,7 +501,8 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
         kept,
         error: error.as_deref(),
         can_retry: false,
-        busy,
+        // spelling.rs sends one change at a time, in order.
+        busy: false,
     };
     for act in spelling_section(ui, &parts, form, &view) {
         match act {

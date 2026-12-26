@@ -57,16 +57,24 @@ BRITISH = '<w:lang w:val="en-GB"'
 assert STYLES.count(BRITISH) == 1
 
 
-def docx(name, paras):
-    """`<name>.docx` for British English and `<name>-us.docx` for American: same page, another language."""
-    docx_in(f"{name}.docx", paras, STYLES)
-    docx_in(f"{name}-us.docx", paras, STYLES.replace(BRITISH, '<w:lang w:val="en-US"'))
+def page(width, height, margin, header):
+    """The paper, in twentieths of a point."""
+    return (f'<w:sectPr><w:pgSz w:w="{width}" w:h="{height}"/><w:pgMar w:top="{margin}" w:right="{margin}" w:bottom="{margin}" '
+            f'w:left="{margin}" w:header="{header}" w:footer="{header}" w:gutter="0"/></w:sectPr>')
 
 
-def docx_in(name, paras, styles):
+A4 = page(11906, 16838, 1134, 567)  # 2 cm margins
+LETTER = page(12240, 15840, 1440, 720)  # 1 inch margins
+
+
+def docx(name, paras, us_page=A4):
+    """`<name>.docx` for British English and `<name>-us.docx` for American: same words, another language."""
+    docx_in(f"{name}.docx", paras, STYLES, A4)
+    docx_in(f"{name}-us.docx", paras, STYLES.replace(BRITISH, '<w:lang w:val="en-US"'), us_page)
+
+
+def docx_in(name, paras, styles, sect):
     body = "".join(paras)
-    sect = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" '
-            'w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>')
     write(name, [
         ("[Content_Types].xml", f'<Types xmlns="{CT}">{RELS_CT}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'),
         ("_rels/.rels", rels([(f"{REL}/officeDocument", "word/document.xml")])),
@@ -128,8 +136,9 @@ docx("meeting-notes", [
     para("Date and time"),
 ])
 
-# The blank document behind "New › Document" (card 293): one empty paragraph.
-docx("blank-document", [para("")])
+# The blank document behind "New › Document" (card 293): one empty paragraph. The American one is US
+# Letter, as Docs' own new page (card 631).
+docx("blank-document", [para("")], us_page=LETTER)
 
 # ------------------------------------------------------------------ spreadsheets
 
