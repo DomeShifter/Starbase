@@ -22,6 +22,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
           A list belongs to the account that made it. Pictures light and dark.
  back     Sheets: a word that can't be sent is removed and put back with Undo, also while the word itself is still on its
           way: it waits in the browser, is there after a reload, closing asks nothing, and it goes up.
+          Put back while its removal is on its way: closing asks until that is answered.
  slideadd Slides: a word added from the menu of the text while it can't be sent waits under the account's id, and goes up
           as it was typed when the deck is opened again.
  slides   Slides: a dictionary that can't be read is said to be so, never empty; mended, the words are there.
@@ -325,6 +326,21 @@ def run(case):
                 for x in held[1:]:
                     x.abort()
             rec("and goes up by itself", s.wait_for(lambda: up(second.lower()) == second, 40), words())
+            # The removal itself is still on its way when the word is put back: it may arrive last, so closing asks.
+            late = []
+            with s.setup():
+                s.need(s.wait_for(lambda: not asks(), 20), "all is sent")
+                pg.route(re.compile("/api/words/change"), lambda x: late.append(x))
+            s.click_text(f"spell:remove:{second}")
+            s.need(s.wait_for(lambda: late and second not in here(), 15), "its removal is on its way", here())
+            pg.wait_for_timeout(700)
+            s.click_text("spell:undo")
+            rec("put back while its removal is on its way: closing asks", s.wait_for(lambda: second in here(), 10) and asks(), here())
+            with s.setup():
+                pg.unroute(re.compile("/api/words/change"))
+                late[0].continue_()
+            rec("then it is on the account again, and closing asks nothing",
+                s.wait_for(lambda: not asks() and up(second.lower()) == second, 40) and second in here(), words())
             return
 
         if case == "slideadd":

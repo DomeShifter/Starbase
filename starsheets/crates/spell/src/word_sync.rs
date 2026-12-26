@@ -115,6 +115,9 @@ struct Wish {
     stored: bool,
     /// The person was told that it waits.
     said: bool,
+    /// The list here is no reason to leave it unsent: another device may have removed the word since (a newer
+    /// list tells), or another tab may be sending it (only the answer to this tells).
+    ask: bool,
 }
 
 impl Wish {
@@ -297,7 +300,10 @@ impl Book {
 
     /// Something here is nowhere else, or wasn't said yet: closing the page would lose it.
     pub fn unsent(&self) -> bool {
-        !self.refused.is_empty() || self.wishes.values().any(|w| !w.safe()) || (self.nobody && !self.base.is_empty())
+        // On its way is a removal of a word that is wished again: it may arrive after the page that adds it.
+        let wished = |t: &Take| self.wishes.get(&t.key()).is_some_and(|w| w.want.is_some());
+        let crossing = matches!(&self.out, Some(Op::Change { change, .. }) if change.remove.iter().any(wished));
+        crossing || !self.refused.is_empty() || self.wishes.values().any(|w| !w.safe()) || (self.nobody && !self.base.is_empty())
     }
 
     /// Call often: seconds until what failed is tried again; 0 = now, ask [`next`](Self::next).
@@ -425,13 +431,12 @@ impl Book {
             }
             for e in &change.add {
                 let k = e.key();
-                // It shows already: then it stays as it is, and is asked for only when nobody knows if it is there.
-                let there = self.shown.get(&k).filter(|_| !added.contains_key(&k));
-                if there.is_some() && self.known {
-                    continue;
+                // It shows already: then it stays as it is, but is asked for: another device may have removed it.
+                let there = self.shown.get(&k).filter(|_| !added.contains_key(&k)).cloned();
+                if there.is_some() && self.known && self.wishes.get(&k).is_some_and(|w| !w.tried) {
+                    continue; // on its way already, and not given up when another tab takes it back
                 }
-                let e = there.unwrap_or(e).clone();
-                self.set(k.clone(), Some(e), change.remove.iter().find(|t| t.key() == k), id);
+                self.set(k.clone(), Some(there.unwrap_or_else(|| e.clone())), change.remove.iter().find(|t| t.key() == k), id);
             }
             let new: Vec<String> = self.wishes.iter().filter(|(_, w)| w.by == id).map(|(k, _)| k.clone()).collect();
             self.shelve(&new, shelf);
@@ -449,6 +454,9 @@ impl Book {
     /// The last wish for one word, in place of the one before.
     fn set(&mut self, k: String, want: Option<Entry>, take: Option<&Take>, by: u64) {
         let old = self.wishes.remove(&k).unwrap_or_default();
+        // Seen on the account, but another device may have removed it since.
+        let there = |w: &Entry| self.base.get(&k).is_some_and(|b| b.text == w.text);
+        let ask = want.as_ref().map_or(old.ask, there);
         let mut takes = old.takes;
         // Any spelling only when that is asked for now, or as long as nobody knows which one is there.
         takes.retain(|t| !self.known || matches!(t, Take::Like(_)));
@@ -458,17 +466,20 @@ impl Book {
                 takes.push(t);
             }
         }
-        self.wishes.insert(k, Wish { want, takes, by, sent: old.sent, ..Wish::default() });
+        self.wishes.insert(k, Wish { want, takes, by, ask, sent: old.sent, ..Wish::default() });
     }
 
     /// Keeps these wishes in this browser too. Only what is just to be added can be kept there.
     fn shelve(&mut self, keys: &[String], shelf: &dyn Shelf) {
         let add: Vec<Entry> = keys.iter().filter_map(|k| self.wishes.get(k)?.want.clone()).collect();
         let put = self.put(&add, shelf);
+        let waited = self.waits_here(shelf);
         self.unput(keys.iter().filter(|k| self.wishes.get(*k).is_some_and(|w| w.want.is_none())).cloned(), shelf);
         for k in keys {
             if let Some(w) = self.wishes.get_mut(k) {
                 w.stored = put && w.want.is_some();
+                // Taken off the shelf, where another tab may have found it: it may be sending it.
+                w.ask |= w.want.is_none() && !w.takes.is_empty() && waited.contains_key(k);
             }
         }
     }
@@ -482,7 +493,7 @@ impl Book {
 
     /// Wishes the account fulfils already are over.
     fn tidy(&mut self, shelf: &dyn Shelf) {
-        let over = |(k, w): &(&String, &Wish)| !w.sent && !w.matters(self.base.get(*k), self.known);
+        let over = |(k, w): &(&String, &Wish)| !w.sent && !w.ask && !w.matters(self.base.get(*k), self.known);
         let over: Vec<String> = self.wishes.iter().filter(over).map(|(k, _)| k.clone()).collect();
         // Nothing was to be taken out for it: it was there all along, and Undo leaves it.
         let theirs = |k: &String| self.wishes.get(k).filter(|w| w.want.is_some() && w.takes.is_empty()).map(|w| (w.by, k.clone()));
@@ -521,7 +532,7 @@ impl Book {
         let one = self.wishes.iter().find(|(_, w)| w.by == by && w.alone).map(|(k, _)| k.clone());
         let mut sending = Vec::new();
         for (k, w) in self.wishes.iter_mut().filter(|(k, w)| w.by == by && one.as_ref().is_none_or(|o| o == *k)) {
-            sending.push((k.clone(), std::mem::replace(&mut w.sent, true)));
+            sending.push((k.clone(), std::mem::replace(&mut w.sent, true) || w.ask));
             w.own();
         }
         let change = together(sending.iter().filter_map(|(k, _)| self.wishes.get(k)));
@@ -634,7 +645,10 @@ impl Book {
     fn have_list(&mut self, words: Words) {
         (self.base, self.known, self.error) = (words, true, None);
         // Not what another tab may be sending just now.
-        self.wishes.iter_mut().for_each(|(k, w)| w.sent = w.tried && !self.base.contains_key(k));
+        for (k, w) in &mut self.wishes {
+            w.sent = w.tried && !self.base.contains_key(k);
+            w.ask &= w.want.is_none();
+        }
     }
 
     /// Words of [`COPY`] that are this account's are no news; the others can be picked from.
@@ -657,7 +671,7 @@ impl Book {
         for (k, e) in self.waits_here(shelf) {
             if !self.base.contains_key(&k) && !self.wishes.contains_key(&k) && e.check().is_ok() {
                 let takes = vec![Take::Like(e.clone())];
-                let w = Wish { want: Some(e), takes, by: self.ids, sent: true, tried: true, stored: true, said: true, alone: false };
+                let w = Wish { want: Some(e), takes, by: self.ids, sent: true, tried: true, stored: true, said: true, alone: false, ask: false };
                 self.wishes.insert(k, w);
             }
         }

@@ -107,6 +107,16 @@ impl World {
         self.run(&mut b);
         b
     }
+    /// A page that has read the list, and sent nothing yet.
+    fn just_read(&mut self) -> Book {
+        let mut b = Book::default();
+        self.tell(&mut b);
+        b.ask_read();
+        let read = b.next(&self.mem).unwrap();
+        let a = self.answer(&read);
+        b.answered(a, &self.mem);
+        b
+    }
     fn texts(&self) -> Vec<&str> {
         self.server.values().map(|e| e.text.as_str()).collect()
     }
@@ -733,7 +743,8 @@ fn r634_a_waiting_word_taken_out_and_put_back_is_not_lost() {
             assert!(undone || status == 403 || (had && earlier && status == 401), "{case}: Undo did nothing");
             assert_eq!(b.texts(), ["Kept", "Wrld"], "{case}: at once");
             if closes {
-                assert!(!b.unsent(), "{case}: closing would have to ask");
+                // Only while the removal itself is on its way: it may arrive after the next page added the word.
+                assert_eq!(b.unsent(), when == "out", "{case}: closing asks");
                 b = w.page();
             }
             b.ask_read();
@@ -1052,7 +1063,7 @@ fn m634_another_tab_reads_while_a_word_is_put_back() {
     w.run(&mut other);
     assert_eq!(w.waits("ann"), 0);
     b.next(&w.mem);
-    assert_eq!((w.waits("ann"), b.unsent()), (1, false));
+    assert_eq!((w.waits("ann"), b.unsent()), (1, true), "it waits, and closing asks while the removal is on its way");
     w.answer(&op).unwrap();
     drop(b);
     let b = w.page();
@@ -1142,4 +1153,47 @@ fn m634_undo_leaves_what_another_device_added_first() {
     b.undo(id, &w.mem);
     w.run(&mut b);
     same(&w, &b, &["Kept", "Zed"], "undone");
+}
+
+/// Another device took a word out that still shows here. An edit into it asks for it too.
+#[test]
+fn m634_an_edit_into_a_word_that_another_device_removed() {
+    let mut w = World::new(&["Fen", "Kita"]);
+    let mut b = w.page();
+    w.server.remove("kita");
+    b.edit("fen", "Kita", &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Kita"], "edited");
+}
+
+/// Another tab has a word on its way that this one removes: it is taken out on the account too.
+#[test]
+fn m634_a_word_removed_while_another_tab_sends_it() {
+    let mut w = World::new(&["Kept"]);
+    let mut b = w.page();
+    b.add(&one("Wrld"), &w.mem);
+    let mut other = w.just_read();
+    let op = other.next(&w.mem).unwrap();
+    assert!(matches!(op, Op::Change { .. }), "{op:?}");
+    b.remove("wrld", &w.mem);
+    assert!(b.unsent());
+    let a = w.answer(&op);
+    other.answered(a, &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Kept"], "removed");
+}
+
+/// The word an edit makes waits here from another tab, which has taken it back meanwhile: the edit still counts.
+#[test]
+fn m634_an_edit_into_a_word_that_another_tab_took_back() {
+    let mut w = World::new(&["Wrld"]);
+    let mut other = w.page();
+    other.add(&one("Fen"), &w.mem);
+    let mut b = w.just_read();
+    assert_eq!(b.texts(), ["Fen", "Wrld"], "taken over");
+    other.remove("fen", &w.mem);
+    w.run(&mut other);
+    b.edit("wrld", "Fen", &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Fen"], "edited");
 }
