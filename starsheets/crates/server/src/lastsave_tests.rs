@@ -101,7 +101,7 @@ async fn the_look_up_after_a_save_waits_for_the_store_lock() {
     let made = send(&app, &ip, "POST", "/api/files?name=Moved.docx", &boss, &[SAME], b"one".to_vec()).await;
     assert!(made.status < 300, "{:?}", made.json);
     let id = made.json["id"].as_str().unwrap().to_string();
-    let index = || std::fs::read(app.store.index_path()).unwrap_or_default();
+    let index = || app.store.load_index();
     let (said, answer) = std::sync::mpsc::channel();
     let before = {
         let _g = app.lock.lock().unwrap();
