@@ -12,6 +12,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, in
  offline  Without a connection a word is added, changed and removed: that is said, closing asks, and all of it arrives by itself.
  signed   Signed out while the window is open: what is changed is kept and said, and arrives after signing in again.
           Nobody signed in from the start: words are only on the page, that is said, and closing asks.
+ homes    The same window from Kanban and Notes: find, add, Undo, a word as long as allowed, Escape; also in a low window.
  big      5,000 words: how long a frame takes while scrolling, typing in Find and choosing all, next to 12 words; how long
           opening the window and removing 1,111 words take.
  pictures Light and dark, 1200 and 1440 wide: the list, chosen words, a word being changed, nothing found, empty.
@@ -27,7 +28,7 @@ import my_dictionary as D
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "find,change,several,keys,two,files,unread,offline,signed,big,pictures").split(",")
+CASES = (ARGS[0] if ARGS else "find,change,several,keys,two,files,unread,offline,signed,homes,big,pictures").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 TWELVE = ["Ambleside", "egui", "Fenwick", "kanban", "NHS", "node", "Okonkwo", "Penrith", "psychoeducation", "starbase", "Szymborska", "Zotero"]
 res = []
@@ -65,12 +66,16 @@ def run(case, app):
             return st.get(k) if k else st
 
         def settings():
-            if app == "docs":
+            if app in ("kanban", "notes"):
+                s.click_text("account:avatar")
+                s.click_text("account:row:settings")
+            elif app == "docs":
                 s.click_text("menu:File")
             else:
                 s.click_xy(71, 44)
             time.sleep(0.5)
-            s.click_text("Settings")
+            if app in ("sheets", "docs"):
+                s.click_text("Settings")
             s.click_text("settings:section:spelling")
 
         def window(words, ready="dict:row:"):
@@ -303,6 +308,39 @@ def run(case, app):
             print("INFO", state(), "asks:", asks(), flush=True)
             rec("nobody is signed in: closing the page asks first", asks())
 
+        if case == "homes":
+            long = "pneumono" * 8
+            with s.setup():
+                seed(TWELVE + [long])
+                s.open("drive")
+                s.click_text("workspace:switch")
+                s.click_text(f"apps:{app}")
+                time.sleep(3)
+                settings()
+                D.open_window(s)
+                assert s.wait_for(lambda: state("shown") == 13, 20), state()
+            typed("pneu")
+            rec("Find finds the long word", state("first") == [long], state())
+            D.over(s, long)
+            s.shot(f"{BR}-{app}-long")
+            s.click_text(f"dict:row:{long}")
+            s.key("F2")
+            s.shot(f"{BR}-{app}-long-changing")
+            s.key("Escape")
+            s.key("Delete")
+            rec("the long word is removed", is_kept(TWELVE), kept())
+            s.shot(f"{BR}-{app}-long-removed")
+            D.undo(s)
+            rec("Undo brings it back", is_kept(TWELVE + [long]), kept())
+            s.key("Escape")
+            s.need(s.wait_for(lambda: not state("find"), 5), "Find is empty", state())
+            pg.set_viewport_size({"width": 1000, "height": 480})
+            D.add(s, "Žofie")
+            rec("in a low window a word is added", is_kept(TWELVE + [long, "Žofie"]), kept())
+            s.shot(f"{BR}-{app}-low")
+            s.key("Escape")
+            rec("Escape closes the window, and Settings stays", not state("open") and "settings:close" in s.snapshot("targets"), state())
+
         if case == "big":
             many = [f"{a}{b}{c}word{i}" for i, (a, b, c) in enumerate((chr(97 + n % 26), chr(97 + n // 26 % 26), chr(97 + n * 7 % 26)) for n in range(5000))]
             pg.add_init_script("""window.__gaps = []; (() => { let last = 0; const f = t => { if (last) window.__gaps.push(t - last); last = t; requestAnimationFrame(f); };
@@ -422,7 +460,7 @@ def run(case, app):
 broken = None
 for c in CASES:
     c, _, only = c.partition(":")
-    for app in [only] if only else ["sheets"] if c == "big" else ["sheets", "docs"]:
+    for app in [only] if only else ["sheets"] if c == "big" else ["kanban", "notes"] if c == "homes" else ["sheets", "docs"]:
         try:
             run(c, app)
         except Exception as e:  # the other cases still run; the first one's fault ends the script

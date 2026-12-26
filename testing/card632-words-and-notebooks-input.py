@@ -132,8 +132,8 @@ def run(case):
                 s.open("sheets")
                 pg.evaluate("w => localStorage.setItem('starsheets_words', w)", NAMELESS)
                 settings()
-                rq.post(s.base + "/api/logout", data="{}", headers=H)
-            add(w)
+            # Signed out elsewhere: Sheets shows its sign-in page about a second later, so the word is typed already.
+            D.add(s, w, lambda: rq.post(s.base + "/api/logout", data="{}", headers=H))
             time.sleep(3)
             s.shot(f"{BR}-persons-first")
             with s.setup():
@@ -155,8 +155,8 @@ def run(case):
             waiting = lambda: pg.evaluate("w => Object.entries(localStorage).filter(([k, v]) => v.includes(w))", w)
             with s.setup():
                 settings()
-                rq.post(s.base + "/api/logout", data="{}", headers=H)
-            add(w)
+            # Signed out elsewhere: Sheets shows its sign-in page about a second later, so the word is typed already.
+            D.add(s, w, lambda: rq.post(s.base + "/api/logout", data="{}", headers=H))
             s.need(s.wait_for(waiting, 10), "the word waits in the browser", s.snapshot("spell"))
             before = waiting()
             with s.setup():

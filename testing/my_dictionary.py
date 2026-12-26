@@ -14,11 +14,14 @@ def open_window(s, ready="dict:add"):
     time.sleep(0.5)
 
 
-def add(s, word):
-    """"Add a word", the word, Enter; the line is closed again."""
+def add(s, word, before_enter=None):
+    """"Add a word", the word, Enter; the line is closed again. `before_enter` is called when the word is typed."""
     s.click_text("dict:add")
     s.need_text("dict:line")
     s.pg.keyboard.type(word, delay=40)
+    if before_enter:
+        time.sleep(0.3)
+        before_enter()
     s.pg.keyboard.press("Enter")
     time.sleep(0.4)
     s.pg.keyboard.press("Escape")
