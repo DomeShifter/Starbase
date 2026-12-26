@@ -75,6 +75,9 @@ def main():
                 big = r.json().get("person") or big if r.ok else big
             if person_id() is None and big:
                 s.ctx.request.post(s.base + f"/api/photos/people/{big}/name", data=json.dumps({"name": WHO}), headers=J)
+            gone = [x["face"] for k in ("notfaces", "ignored") for x in (lst.get(k) or [])]
+            if gone:  # what an earlier run marked "not a face" or hid comes back
+                s.ctx.request.post(s.base + f"/api/photos/people/{person_id()}/take", data=json.dumps({"faces": gone}), headers=J)
             rec("seed: a person with many faces", (faces_total() or 0) >= 18, (faces_total(), [g.get("count") for g in all_]))
 
         def open_faces():
