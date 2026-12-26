@@ -22,7 +22,7 @@ for theme in ("dark", "light"):
         files = {}  # new files for each look: a switch stays on
         for ext in WANT:
             if ext not in files:
-                files[ext] = unique_name("pubwarn") + "." + ext
+                files[ext] = unique_name("pubwarn-" + theme) + "." + ext
                 r = u.ctx.request.post(u.base + f"/api/files?name={files[ext]}&as_is=1&folder=ada", data=b"test " + ext.encode())
                 setup(r.status < 300, "upload " + ext, r.status)
         # A small window first: the link part is below the edge, so scroll the list as a person does.
