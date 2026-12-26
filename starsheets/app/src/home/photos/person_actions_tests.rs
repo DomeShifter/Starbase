@@ -1264,6 +1264,19 @@ fn undo_that_is_refused_says_so_and_can_be_pressed_again() {
     assert!(!on_screen(&d, "message-bar:action"), "and nothing is left to undo");
 }
 
+/// The server did it, and no longer knows about it (its index was made again): nothing is put back,
+/// so the bar may not say "Undone.".
+#[test]
+fn undo_of_a_change_the_server_no_longer_knows_says_that_nothing_was_undone() {
+    let (w, mut d) = page_of("p1");
+    take_out(&mut d, &w, 0);
+    answer(&mut d, &w, TAKEN, 200, json!({"id": "p1", "changed": 1, "left": 0, "record": 4}));
+    press(&mut d, "message-bar:action");
+    answer(&mut d, &w, UNDO, 200, json!({"back": 0, "left": 0, "early": 1}));
+    assert!(painted(&d, "Nothing was undone: the server no longer knows that change."));
+    assert!(!painted(&d, "Undone") && !on_screen(&d, "message-bar:action"));
+}
+
 /// Undo before the first answer: the late answer (and the refusal of a press that came after its
 /// own Undo) doesn't put the old words back.
 fn undo_before_the_answer(code: u16, late: Value) {
