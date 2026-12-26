@@ -656,10 +656,10 @@ fn inotify_sees_a_new_picture() {
 mod albums_speed_tests;
 #[path = "key_index_tests.rs"]
 mod key_index_tests;
-#[path = "maproute_tests.rs"]
-pub(super) mod maproute_tests;
 #[path = "mapget_tests.rs"]
 mod mapget_tests;
+#[path = "maproute_tests.rs"]
+pub(super) mod maproute_tests;
 #[path = "watch_default_tests.rs"]
 mod watch_default_tests;
 

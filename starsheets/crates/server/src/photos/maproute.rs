@@ -18,8 +18,8 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use axum::body::{Body, Bytes};
@@ -251,9 +251,9 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
         let Some(id) = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["id"].as_str().map(str::to_string)) else {
             return error(400, "Say which map.");
         };
-        let (store, what) = (app.store.clone(), p[2].clone());
+        let (app, what) = (app.clone(), p[2].clone());
         return blocking(move || {
-            let maps = maps(&store);
+            let maps = maps(&app.store);
             let r = match what.as_str() {
                 "download" if outside => Err((409, "This server shows a map from another place (STARBASE_MAP_TILES).".to_string())),
                 "download" => maps.start(&id),
@@ -268,12 +268,12 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
         })
         .await;
     }
-    let store = app.store.clone();
+    let app = app.clone();
     if p.len() == 2 {
         // The first question reads the file that came with Starbase once, for its checksum.
-        return blocking(move || send_json(&whole(&maps(&store), owner, outside), 200)).await;
+        return blocking(move || send_json(&whole(&maps(&app.store), owner, outside), 200)).await;
     }
-    let map = match crate::lockstat::spawn_blocking(move || maps(&store).in_use()).await {
+    let map = match crate::lockstat::spawn_blocking(move || maps(&app.store).in_use()).await {
         Ok(m) => m,
         Err(_) => return error(500, "server error"),
     };

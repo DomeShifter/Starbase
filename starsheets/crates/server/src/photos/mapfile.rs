@@ -230,11 +230,8 @@ impl MapFile {
     /// 1.3 GB again at every start would only find a disk that went bad since, and that shows by
     /// itself: every piece and every index carries a checksum of its own (gzip). A link is not followed.
     pub fn open_installed(path: &Path, k: &Known) -> Result<MapFile, Bad> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|_| "it can't be opened")?;
+        let file =
+            std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(|_| "it can't be opened")?;
         let m = file.metadata().map_err(|_| "it can't be read")?;
         if !m.is_file() || m.len() != k.bytes {
             return Err("it has the wrong size");

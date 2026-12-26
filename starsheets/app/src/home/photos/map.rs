@@ -680,8 +680,12 @@ impl PhotoMode {
         let side = house::BUTTON_HEIGHT;
         let gap = 6.0;
         let x = view.max.x - EDGE - side;
-        let mut all =
-            vec![("map-detail-button", "layers", "Map detail"), ("zoom-in", "add", "Zoom in"), ("zoom-out", "remove", "Zoom out"), ("fit-all", "fit_screen", "Show all pictures")];
+        let mut all = vec![
+            ("map-detail-button", "layers", "Map detail"),
+            ("zoom-in", "add", "Zoom in"),
+            ("zoom-out", "remove", "Zoom out"),
+            ("fit-all", "fit_screen", "Show all pictures"),
+        ];
         if !self.map.fine.choice {
             all.remove(0);
         }

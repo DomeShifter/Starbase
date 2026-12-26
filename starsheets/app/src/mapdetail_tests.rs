@@ -32,7 +32,14 @@ fn one(state: &Json, i: usize) -> Row {
 
 #[test]
 fn sizes_are_short_and_free_space_is_never_rounded_up() {
-    for (b, w) in [(412_000_000, "412 MB"), (170_509_880, "171 MB"), (999_700_000, "1 GB"), (GB, "1 GB"), (1_300_000_000, "1.3 GB"), (212_900_000_000, "212 GB")] {
+    for (b, w) in [
+        (412_000_000, "412 MB"),
+        (170_509_880, "171 MB"),
+        (999_700_000, "1 GB"),
+        (GB, "1 GB"),
+        (1_300_000_000, "1.3 GB"),
+        (212_900_000_000, "212 GB"),
+    ] {
         assert_eq!(size_words(b), w);
     }
     assert_eq!(free_words(1_990_000_000), "1.9 GB");
@@ -67,7 +74,10 @@ fn a_failed_download_says_why_and_offers_continue_and_discard() {
     let s = answer(json!([cities(true), towns(), villages()]), job(10, false, json!("github.com can't be reached.")), 212 * GB);
     let v = one(&s, 2);
     assert_eq!(buttons(&v), [("Continue", true), ("Discard", true)]);
-    assert_eq!(v.problem.unwrap(), (MessageTone::Problem, "The download stopped: github.com can't be reached. The 412 MB already here is kept.".to_string()));
+    assert_eq!(
+        v.problem.unwrap(),
+        (MessageTone::Problem, "The download stopped: github.com can't be reached. The 412 MB already here is kept.".to_string())
+    );
     let s = answer(json!([cities(true), towns(), villages()]), job(10, false, Json::Null), 212 * GB);
     assert_eq!(one(&s, 2).problem.unwrap().1, "The download was stopped. The 412 MB already here is kept.");
     let s = answer(json!([cities(true), towns(), villages()]), with(job(10, false, Json::Null), json!({"old": true})), 212 * GB);
@@ -80,7 +90,10 @@ fn too_little_space_turns_the_button_off_and_says_how_much() {
     assert_eq!(buttons(&one(&s, 1)), [("Download", true)], "Towns fits");
     let v = one(&s, 2);
     assert_eq!(buttons(&v), [("Download", false)]);
-    assert_eq!(v.problem.unwrap(), (MessageTone::Warning, "Not enough space. It needs 1.3 GB and 1 GB must stay free; this server has 1.9 GB free.".to_string()));
+    assert_eq!(
+        v.problem.unwrap(),
+        (MessageTone::Warning, "Not enough space. It needs 1.3 GB and 1 GB must stay free; this server has 1.9 GB free.".to_string())
+    );
     // What is here already doesn't have to fit again.
     let s = answer(json!([cities(true), towns(), villages()]), job(10, false, Json::Null), 1_900_000_000);
     assert_eq!(buttons(&one(&s, 2)), [("Continue", true), ("Discard", true)]);

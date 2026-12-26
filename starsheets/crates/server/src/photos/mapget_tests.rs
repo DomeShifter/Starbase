@@ -194,7 +194,8 @@ impl Set {
     }
     /// What lies in the maps folder.
     fn files(&self) -> Vec<String> {
-        let mut f: Vec<String> = std::fs::read_dir(self.dir()).map(|r| r.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default();
+        let mut f: Vec<String> =
+            std::fs::read_dir(self.dir()).map(|r| r.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default();
         f.sort();
         f
     }
@@ -321,7 +322,11 @@ fn a_broken_connection_goes_on_where_it_stopped() {
     m.start(id(&set.towns.0)).unwrap();
     m.settle();
     let s = m.state(false);
-    assert_eq!((s["job"]["running"].as_bool(), s["job"]["kept"].as_u64(), s["job"]["got"].as_u64()), (Some(false), Some(2 * PART), Some(2 * PART)), "{s}");
+    assert_eq!(
+        (s["job"]["running"].as_bool(), s["job"]["kept"].as_u64(), s["job"]["got"].as_u64()),
+        (Some(false), Some(2 * PART), Some(2 * PART)),
+        "{s}"
+    );
     assert!(why(&m).contains("can't be reached"), "{s}");
     assert_eq!(set.release.places(), [0, 0, 512, 512, 1024, 1024, 1024, 1024, 1024], "five tries, then it stops");
     assert_eq!(using(&m), "Cities");
@@ -376,7 +381,11 @@ fn a_restart_stands_still_until_continue() {
     std::fs::write(set.part_of(&set.towns.0), &b).unwrap();
     let m = set.maps();
     let j = m.state(false)["job"].clone();
-    assert_eq!((j["name"].as_str(), j["running"].as_bool(), j["kept"].as_u64(), j["old"].as_bool()), (Some("Towns"), Some(false), Some(3 * PART), Some(false)), "{j}");
+    assert_eq!(
+        (j["name"].as_str(), j["running"].as_bool(), j["kept"].as_u64(), j["old"].as_bool()),
+        (Some("Towns"), Some(false), Some(3 * PART), Some(false)),
+        "{j}"
+    );
     std::thread::sleep(Duration::from_millis(100));
     assert!(set.release.places().is_empty(), "no connection without a click");
     assert_eq!(m.start(id(&set.villages.0)).unwrap_err().0, 409, "one unfinished download at a time");
@@ -398,7 +407,13 @@ fn a_stopped_download_touches_nothing_any_more() {
     let t = id(&set.towns.0);
     m.start(t).unwrap();
     let waits = || m.state(false)["job"]["got"].as_u64().unwrap() > PART;
-    assert!((0..1000).any(|_| waits() || { std::thread::sleep(Duration::from_millis(5)); false }), "half of the second part is here");
+    assert!(
+        (0..1000).any(|_| waits() || {
+            std::thread::sleep(Duration::from_millis(5));
+            false
+        }),
+        "half of the second part is here"
+    );
     assert_eq!(m.discard(t).unwrap_err().0, 409, "not while it runs");
     assert_eq!(m.stop(id(&set.villages.0)).unwrap_err().0, 409, "another one");
     m.stop(t).unwrap();
@@ -414,11 +429,17 @@ fn a_stopped_download_touches_nothing_any_more() {
     set.release.asked.lock().unwrap().clear();
     set.release.acts(move |n, at| if at == PART && n == 0 { Act::Wait(g.clone()) } else { Act::Good });
     m.start(t).unwrap();
-    assert!((0..1000).any(|_| waits() || { std::thread::sleep(Duration::from_millis(5)); false }));
+    assert!((0..1000).any(|_| waits() || {
+        std::thread::sleep(Duration::from_millis(5));
+        false
+    }));
     m.stop(t).unwrap();
     m.start(t).unwrap();
     m.start(t).unwrap();
-    assert!((0..1000).any(|_| using(&m) == "Towns" || { std::thread::sleep(Duration::from_millis(5)); false }));
+    assert!((0..1000).any(|_| using(&m) == "Towns" || {
+        std::thread::sleep(Duration::from_millis(5));
+        false
+    }));
     gate2.store(true, SeqCst);
     m.settle();
     assert_eq!((set.files(), std::fs::read(set.dir().join(&set.towns.0.file)).unwrap() == set.towns.1), (vec![set.towns.0.file.clone()], true));
@@ -456,7 +477,8 @@ fn stop_and_finish_at_the_same_moment() {
 #[test]
 fn a_full_disk_gives_the_room_back_and_says_so() {
     let set = Set::new("mapget-full");
-    let full = |f: &File, b: &[u8], at: u64| if at >= 3 * PART { Err(std::io::Error::from_raw_os_error(libc::ENOSPC)) } else { f.write_all_at(b, at) };
+    let full =
+        |f: &File, b: &[u8], at: u64| if at >= 3 * PART { Err(std::io::Error::from_raw_os_error(libc::ENOSPC)) } else { f.write_all_at(b, at) };
     let m = set.maps_with(set.list(), Ways { write: full, ..set.ways() });
     m.start(id(&set.towns.0)).unwrap();
     m.settle();

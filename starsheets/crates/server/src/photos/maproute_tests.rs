@@ -12,8 +12,8 @@ use super::{
 };
 use crate::photos::mapdraw::{self, SIZES};
 use crate::photos::mapfile::{self, FORMAT, Known, MapFile, number};
-use crate::photos::mappiece::{Kind, Piece};
 use crate::photos::mapget::Maps;
+use crate::photos::mappiece::{Kind, Piece};
 use crate::photos::maproute::{Kept, MOST_WAITING, MOST_WAITING_EACH, Map, Waiting, route};
 use crate::{Shared, auth, store::Store};
 use starbase_design::current::photos as ink;
@@ -131,7 +131,18 @@ pub(super) fn map(level: u8, pieces: &[(u8, u32, u32, Vec<u8>)]) -> Vec<u8> {
 pub(super) fn listed(bytes: &[u8], level: u8) -> Known {
     use sha2::Digest;
     let sha256: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-    Known { file: "m.pmtiles".into(), format: FORMAT, level, name: "Cities".into(), current: true, bytes: bytes.len() as u64, sha256: sha256.clone(), release: "map-2026-12".into(), part_bytes: 16 << 20, parts: vec![sha256] }
+    Known {
+        file: "m.pmtiles".into(),
+        format: FORMAT,
+        level,
+        name: "Cities".into(),
+        current: true,
+        bytes: bytes.len() as u64,
+        sha256: sha256.clone(),
+        release: "map-2026-12".into(),
+        part_bytes: 16 << 20,
+        parts: vec![sha256],
+    }
 }
 
 /// Reads made bytes without the checksum, as when a disk goes bad after the check.
@@ -539,8 +550,15 @@ fn another_drawing_needs_another_style() {
     let dir = tmp("map-style");
     let f = opened(&dir, &small()).unwrap();
     let kinds: &[(&str, &str, u64)] = &[
-        ("water", "lake", 3), ("water", "river", 2), ("landuse", "park", 3), ("landuse", "glacier", 3), ("boundaries", "country", 2),
-        ("boundaries", "region", 2), ("roads", "highway", 2), ("roads", "major_road", 2), ("roads", "minor_road", 2),
+        ("water", "lake", 3),
+        ("water", "river", 2),
+        ("landuse", "park", 3),
+        ("landuse", "glacier", 3),
+        ("boundaries", "country", 2),
+        ("boundaries", "region", 2),
+        ("roads", "highway", 2),
+        ("roads", "major_road", 2),
+        ("roads", "minor_road", 2),
     ];
     let every: Vec<u8> = std::iter::once(layer("earth", 4096, &[(3, &[("kind", "earth")], &[ALL])]))
         .chain(kinds.iter().zip(1i64..).map(|((l, k, shape), i)| {
@@ -554,7 +572,15 @@ fn another_drawing_needs_another_style() {
     let west = Piece::read(&f.piece(1, 0, 0).unwrap().unwrap()).unwrap();
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
-    for (p, level, z, x, y) in [(None, 1, 1, 0, 0), (Some(&west), 1, 1, 0, 0), (Some(&every), 1, 1, 0, 0), (Some(&every), 4, 4, 0, 0), (Some(&every), 6, 6, 0, 0), (Some(&every), 6, 8, 1, 1), (Some(&every), 10, 13, 2, 2)] {
+    for (p, level, z, x, y) in [
+        (None, 1, 1, 0, 0),
+        (Some(&west), 1, 1, 0, 0),
+        (Some(&every), 1, 1, 0, 0),
+        (Some(&every), 4, 4, 0, 0),
+        (Some(&every), 6, 6, 0, 0),
+        (Some(&every), 6, 8, 1, 1),
+        (Some(&every), 10, 13, 2, 2),
+    ] {
         for px in SIZES {
             h.update(pixels(&mapdraw::draw(p, level, z, x, y, px).unwrap()).as_raw());
         }
@@ -579,8 +605,14 @@ async fn a_damaged_piece_costs_only_itself() {
 #[test]
 fn nothing_writes_down_which_piece_was_asked_for() {
     let said = |src: &str| src.split("eprintln!(").skip(1).map(|s| s.split(");").next().unwrap().to_string()).collect::<Vec<_>>();
-    let all =
-        [include_str!("mapget.rs"), include_str!("maproute.rs"), include_str!("mapfile.rs"), include_str!("mapdraw.rs"), include_str!("mappiece.rs"), include_str!("tiles.rs")];
+    let all = [
+        include_str!("mapget.rs"),
+        include_str!("maproute.rs"),
+        include_str!("mapfile.rs"),
+        include_str!("mapdraw.rs"),
+        include_str!("mappiece.rs"),
+        include_str!("tiles.rs"),
+    ];
     let lines: Vec<String> = all.iter().flat_map(|s| said(s)).collect();
     assert!(lines.len() >= 4, "the reader is blind: {lines:?}");
     for l in lines {

@@ -486,7 +486,12 @@ fn map_detail_lies_over_the_map() {
     let (centre, zoom) = (r.pm.map.test_state()["centre"].clone(), r.pm.map.zoom);
     r.events.push(egui::Event::PointerMoved(panel.center()));
     r.frame();
-    r.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 90.0), modifiers: Default::default(), phase: egui::TouchPhase::Move });
+    r.events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 90.0),
+        modifiers: Default::default(),
+        phase: egui::TouchPhase::Move,
+    });
     r.frame();
     click(&mut r, panel.center());
     click(&mut r, panel.center());
