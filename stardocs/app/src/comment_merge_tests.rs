@@ -1835,7 +1835,10 @@ fn comment_merge_random_writer_and_reader() {
                 r
             };
             // All of them: what is half moved and half deleted the editor itself takes for deleted.
-            let words_left = !meant[&root].on.is_empty() && meant[&root].on.iter().all(|w| text.contains(w.as_str()));
+            // A part of a word that was copied is left only as a word of its own, not in the one it is from.
+            let stands =
+                |w: &String| if w.len() < 8 { text.split(|c: char| !c.is_alphanumeric()).any(|t| t == w) } else { text.contains(w.as_str()) };
+            let words_left = !meant[&root].on.is_empty() && meant[&root].on.iter().all(stands);
             let Some(c) = end.comments.get(id) else {
                 assert!(!words_left, "seed {seed}: lost: {m:?}, {:?}", comments(&end));
                 with_text += 1;
