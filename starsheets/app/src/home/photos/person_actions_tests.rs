@@ -1264,6 +1264,19 @@ fn undo_that_is_refused_says_so_and_can_be_pressed_again() {
     assert!(!on_screen(&d, "message-bar:action"), "and nothing is left to undo");
 }
 
+/// Undo of a Yes when the change that had put the face there was undone meanwhile: the face stays, and
+/// the bar says why and what takes it out.
+#[test]
+fn undo_that_leaves_a_yes_says_what_takes_the_face_out() {
+    let (w, mut d) = page_of("p1");
+    take_out(&mut d, &w, 0);
+    answer(&mut d, &w, TAKEN, 200, json!({"id": "p1", "changed": 1, "left": 0, "record": 4}));
+    press(&mut d, "message-bar:action");
+    answer(&mut d, &w, UNDO, 200, json!({"back": 0, "left": 1, "yes": 1, "early": 0}));
+    assert!(painted(&d, "Nothing was undone: only this Yes still says that it is Ann. \"Not Ann…\" takes the face out."));
+    assert!(!on_screen(&d, "message-bar:action"));
+}
+
 /// The server did it, and no longer knows about it (its index was made again): nothing is put back,
 /// so the bar may not say "Undone.".
 #[test]

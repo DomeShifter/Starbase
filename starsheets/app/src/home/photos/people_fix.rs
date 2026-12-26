@@ -165,26 +165,65 @@ fn pics_words(n: usize, who: &str, to: &str) -> String {
     if to.trim().is_empty() { format!("Took {who} out of {pics}.") } else { format!("Moved {who}'s face in {pics} to {}.", to.trim()) }
 }
 
-/// What the bar says after Undo's answer: (faces put back, faces left alone, faces it can't put back
-/// because the server lost its note of the change).
-pub fn undone_words(r: &Result<(usize, usize, usize), String>) -> String {
-    match r {
-        Err(e) => format!("Couldn't undo: {}.", e.trim().trim_end_matches('.')),
-        Ok((_, 0, 0)) => "Undone.".into(),
-        Ok((0, 0, _)) => "Nothing was undone: the server no longer knows that change.".into(),
-        Ok((0, _, _)) => "Nothing was undone: those faces have changed since.".into(),
-        Ok((back, left, lost)) => {
-            let mut words = format!("Undone for {}.", plural(*back as u64, "face", "faces"));
-            if *left > 0 {
-                let were = if *left == 1 { "was" } else { "were" };
-                words += &format!(" {left} had changed since and {were} left alone.");
-            }
-            if *lost > 0 {
-                words += &format!(" {lost} couldn't be undone: the server no longer knows that change.");
-            }
-            words
-        }
+/// The server's answer to Undo, in faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Undone {
+    /// Put back.
+    pub back: usize,
+    /// Left alone.
+    pub left: usize,
+    /// Of `left`: a "Yes, this is Sam" that stays, as nothing else says any more that it is Sam.
+    pub yes: usize,
+    /// Not put back because the server lost its note of the change.
+    pub lost: usize,
+}
+
+/// What is said of `n` faces an Undo left alone, after what it did.
+pub(super) fn left_words(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => " 1 face had changed since and was left alone.".into(),
+        n => format!(" {n} faces had changed since and were left alone."),
     }
+}
+
+/// `done` ("Merge undone") for the server's answer `v` to an Undo, with the faces it left alone.
+pub(super) fn done_and_left(done: &str, v: &Json) -> String {
+    match v["left"].as_u64() {
+        None | Some(0) => done.into(),
+        Some(n) => format!("{done}.{}", left_words(n as usize)),
+    }
+}
+
+/// What the bar says after Undo's answer about `who`'s faces.
+pub fn undone_words(r: &Result<Undone, String>, who: &str) -> String {
+    let u = match r {
+        Err(e) => return format!("Couldn't undo: {}.", e.trim().trim_end_matches('.')),
+        Ok(u) => *u,
+    };
+    // The change that put the face with Sam was undone meanwhile: without the Yes nobody says it.
+    let yes = |start: &str| {
+        let (they, faces) = if u.yes == 1 { ("it is", "the face") } else { ("they are", "the faces") };
+        format!("{start}only this Yes still says that {they} {who}. \"Not {who}…\" takes {faces} out.")
+    };
+    if u.left + u.lost == 0 {
+        return "Undone.".into();
+    }
+    if u.back == 0 {
+        return match (u.yes, u.left) {
+            (0, 0) => "Nothing was undone: the server no longer knows that change.".into(),
+            (0, _) => "Nothing was undone: those faces have changed since.".into(),
+            _ => yes("Nothing was undone: "),
+        };
+    }
+    let mut words = format!("Undone for {}.", plural(u.back as u64, "face", "faces")) + &left_words(u.left - u.yes.min(u.left));
+    if u.yes > 0 {
+        words += &yes(&format!(" {} left as {}: ", plural(u.yes as u64, "face", "faces"), if u.yes == 1 { "it was" } else { "they were" }));
+    }
+    if u.lost > 0 {
+        words += &format!(" {} couldn't be undone: the server no longer knows that change.", plural(u.lost as u64, "face", "faces"));
+    }
+    words
 }
 
 /// The Undo bar's words.
@@ -402,7 +441,7 @@ impl PhotoMode {
                         let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
                         // Fewer than the server said it changed: it lost its note of the rest.
                         let (back, left) = (n("back"), n("left"));
-                        Ok((back, left, changed.saturating_sub(back + left)))
+                        Ok(Undone { back, left, yes: n("yes"), lost: changed.saturating_sub(back + left) })
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -416,9 +455,10 @@ impl PhotoMode {
     }
 
     /// The answer to Undo of press `no`: only now does the bar say how it went.
-    pub(in crate::home::photos) fn fix_undone(&mut self, ctx: &egui::Context, store: &Backend, no: u64, r: Result<(usize, usize, usize), String>) {
-        let words = undone_words(&r);
-        let plain = matches!(r, Ok((_, 0, 0)));
+    pub(in crate::home::photos) fn fix_undone(&mut self, ctx: &egui::Context, store: &Backend, no: u64, r: Result<Undone, String>) {
+        let press = self.alb.ppl.fix.press.as_ref().filter(|p| p.no == no);
+        let words = undone_words(&r, press.map_or("this person", |p| &p.who));
+        let plain = r.as_ref().is_ok_and(|u| u.left + u.lost == 0);
         match self.alb.ppl.fix.press.as_mut().filter(|p| p.no == no) {
             Some(p) => {
                 // Not undone: Undo is offered again.
@@ -567,13 +607,20 @@ mod tests {
 
     #[test]
     fn undo_says_how_many_it_put_back_and_how_many_it_left() {
-        assert_eq!(undone_words(&Ok((3, 0, 0))), "Undone.");
-        assert_eq!(undone_words(&Ok((2, 1, 0))), "Undone for 2 faces. 1 had changed since and was left alone.");
-        assert_eq!(undone_words(&Ok((1, 4, 0))), "Undone for 1 face. 4 had changed since and were left alone.");
-        assert_eq!(undone_words(&Ok((0, 0, 0))), "Undone.", "undone before it was done");
-        assert_eq!(undone_words(&Ok((0, 0, 3))), "Nothing was undone: the server no longer knows that change.");
-        assert_eq!(undone_words(&Ok((2, 0, 3))), "Undone for 2 faces. 3 couldn't be undone: the server no longer knows that change.");
-        assert_eq!(undone_words(&Ok((0, 2, 0))), "Nothing was undone: those faces have changed since.");
-        assert_eq!(undone_words(&Err("no connection".into())), "Couldn't undo: no connection.");
+        let say = |back, left, yes, lost| undone_words(&Ok(Undone { back, left, yes, lost }), "Sam");
+        assert_eq!(say(3, 0, 0, 0), "Undone.");
+        assert_eq!(say(2, 1, 0, 0), "Undone for 2 faces. 1 face had changed since and was left alone.");
+        assert_eq!(say(1, 4, 0, 0), "Undone for 1 face. 4 faces had changed since and were left alone.");
+        assert_eq!(say(0, 0, 0, 0), "Undone.", "undone before it was done");
+        assert_eq!(say(0, 0, 0, 3), "Nothing was undone: the server no longer knows that change.");
+        assert_eq!(say(2, 0, 0, 3), "Undone for 2 faces. 3 faces couldn't be undone: the server no longer knows that change.");
+        assert_eq!(say(0, 2, 0, 0), "Nothing was undone: those faces have changed since.");
+        assert_eq!(say(0, 1, 1, 0), "Nothing was undone: only this Yes still says that it is Sam. \"Not Sam…\" takes the face out.");
+        assert_eq!(
+            say(1, 3, 2, 0),
+            "Undone for 1 face. 1 face had changed since and was left alone. \
+             2 faces left as they were: only this Yes still says that they are Sam. \"Not Sam…\" takes the faces out."
+        );
+        assert_eq!(undone_words(&Err("no connection".into()), "Sam"), "Couldn't undo: no connection.");
     }
 }

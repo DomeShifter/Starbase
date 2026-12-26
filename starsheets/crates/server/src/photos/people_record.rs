@@ -9,8 +9,8 @@
 //! them: a face that somebody changed since, that the grouping gave to somebody else, or whose
 //! person is gone is left alone and counted. A face is known by its picture and box as well as its
 //! number, because the index can give the number of a deleted face to a new one. And a face whose
-//! earlier person came only from a change that was taken back meanwhile is left alone too
-//! ([`taken_back`]): "as it was before" would put it with somebody nobody says it is.
+//! earlier person came only from a change that somebody asked to undo is left alone too
+//! ([`unfounded`]): "as it was before" would put it with somebody nobody says it is.
 //!
 //! **Sent twice, or late.** The page gives every action a name of its own (`"send"`), kept in the
 //! record. The same name again gets the first answer. [`undo_sent`] undoes by that name; when the
@@ -22,7 +22,7 @@
 //!
 //! An older version of the program ignores the `fix` field: it keeps the row and refuses its Undo.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -177,6 +177,8 @@ pub struct UndoneSent {
     pub left: usize,
     /// It hadn't arrived: it won't be done when it does.
     pub early: usize,
+    /// Of `left`: a "Yes" that stays ([`Undone::yes`]).
+    pub yes: usize,
 }
 
 /// Undoes the actions `user`'s page named `sends` (the parts of one press), last part first. One
@@ -201,6 +203,7 @@ pub fn undo_sent(ix: &Index, user: &str, sends: &[String]) -> rusqlite::Result<U
                     let n = faces::undo_told(ix, user, id)?.1;
                     out.back += n.back;
                     out.left += n.left;
+                    out.yes += n.yes;
                 }
             }
         }
@@ -222,28 +225,99 @@ pub(super) fn changed_since(c: &Connection, id: i64) -> rusqlite::Result<HashSet
     Ok(out)
 }
 
-/// The faces that earlier records put with somebody and that were undone while record `id` stood, as
-/// (face, that person). Sam's face goes to Bo with a merge, somebody hides it, the merge is undone:
-/// that leaves the hidden face out, and to put it with Bo again would be wrong ever after. A record
-/// undone by a version that didn't note when ([`Kept::upto`]) counts too.
-fn taken_back(c: &Connection, id: i64) -> rusqlite::Result<HashSet<(i64, i64)>> {
-    let mut out = HashSet::new();
-    let mut st = c.prepare(
-        "SELECT person, kept FROM merges WHERE id < ?1 AND undone = 1 AND json_valid(kept) AND COALESCE(json_extract(kept, '$.upto'), ?1) >= ?1",
-    )?;
-    for r in st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-        let (p, k) = r?;
-        let k = faces::kept(&k)?;
-        out.extend(k.faces.iter().filter(|f| f.1 != Some(p)).map(|f| (f.0, p)));
-        let fixed = k.fix.iter().flat_map(|f| &f.faces).filter(|f| f.now.person != f.was.person);
-        out.extend(fixed.filter_map(|f| Some((f.id, f.now.person?))));
+/// Of the faces `want` (number, person), which record `id` found given by hand to that person: those
+/// nobody's word stands for any more. Sam's face goes to Bo with a merge, somebody hides it, the
+/// merge is undone (or somebody asked for that and was refused): to put the face with Bo again would
+/// make it an example of Bo for ever, and nobody says that it is Bo.
+///
+/// Goes back through the records about each face, newest first, to the newest word: a record that
+/// nobody asked to undo. One that somebody did is no word; the face was where it put it all the same
+/// if it was left there ([`Kept::stayed`]). When a record left the face with somebody else than the
+/// next one found it with, it was given by hand in between without a record (a name for a group).
+pub(super) fn unfounded(c: &Connection, id: i64, want: &[(i64, i64)]) -> rusqlite::Result<HashSet<i64>> {
+    struct Back {
+        key: String,
+        person: i64,
+        /// Who it was with by hand, as the record after the ones still to read found it.
+        found: Option<i64>,
     }
+    let mut open: HashMap<i64, Back> = HashMap::new();
+    for &(face, person) in want {
+        if let Some((key, _)) = state(c, face)? {
+            open.insert(face, Back { key, person, found: Some(person) });
+        }
+    }
+    let mut out = HashSet::new();
+    let mut st = c.prepare("SELECT person, undone, kept FROM merges WHERE id < ?1 AND json_valid(kept) ORDER BY id DESC")?;
+    let mut rows = st.query([id])?;
+    while !open.is_empty()
+        && let Some(r) = rows.next()?
+    {
+        let (into, undone, k) = (r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, faces::kept(&r.get::<_, String>(2)?)?);
+        // Of each face: number, key, with whom by hand before and after, and who the record says it is.
+        let hand = |p: Option<i64>, auto: i64| p.filter(|_| auto == 0);
+        let merged = k.faces.iter().map(|f| (f.0, None, hand(f.1, f.2), Some(into), Some(into)));
+        let no = k.no.iter().map(|f| (f.0, None, None, None, None));
+        let fixed = k.fix.iter().flat_map(|f| &f.faces).map(|f| {
+            let now = hand(f.now.person, f.now.auto);
+            (f.id, Some(&f.key), hand(f.was.person, f.was.auto), now, now.or(f.now.person.filter(|_| f.now.ok)))
+        });
+        for (n, key, was, now, says) in merged.chain(no).chain(fixed) {
+            let Some(b) = open.get_mut(&n).filter(|b| key.is_none_or(|k| *k == b.key)) else { continue };
+            // An older version didn't note what its Undo left.
+            let there = k.stayed.as_ref().map_or(!undone || b.found == now, |s| s.contains(&n));
+            if !there {
+                continue;
+            }
+            let word = if now != b.found {
+                b.found
+            } else if undone || k.stayed.is_some() {
+                b.found = was;
+                continue;
+            } else {
+                says
+            };
+            if word != Some(b.person) {
+                out.insert(n);
+            }
+            open.remove(&n);
+        }
+    }
+    // Before all records: by hand, or it was the computer's guess.
+    out.extend(open.iter().filter(|(_, b)| b.found != Some(b.person)).map(|(n, _)| *n));
     Ok(out)
 }
 
-/// Marks record `id` as undone, with the newest record there is now ([`Kept::upto`]).
-pub(super) fn mark_undone(c: &Connection, id: i64) -> rusqlite::Result<()> {
-    c.execute("UPDATE merges SET undone = 1, kept = json_set(kept, '$.upto', (SELECT MAX(id) FROM merges)) WHERE id = ?1", [id]).map(|_| ())
+/// Face `old` goes on as face `new`: its photo was edited. The records about it are about the new
+/// one from now on, for Undo and for [`unfounded`]. Called while `old` is still there.
+pub(super) fn keep_up(c: &Connection, old: i64, new: i64) -> rusqlite::Result<()> {
+    let (Some((was, _)), Some((key, _))) = (state(c, old)?, state(c, new)?) else { return Ok(()) };
+    let mut st = c.prepare_cached("SELECT id, kept FROM merges WHERE instr(kept, ?1) > 0 AND json_valid(kept)")?;
+    let rows: Vec<(i64, String)> = st.query_map([old.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (id, json) in rows {
+        let Ok(mut k) = faces::kept(&json) else { continue };
+        let before = k.clone();
+        let numbers = k.faces.iter_mut().map(|f| &mut f.0).chain(k.no.iter_mut().map(|f| &mut f.0));
+        let numbers = numbers.chain(k.face_not.iter_mut().map(|f| &mut f.0)).chain(k.open.iter_mut().map(|f| &mut f.0));
+        numbers.chain(k.stayed.iter_mut().flatten()).filter(|n| **n == old).for_each(|n| *n = new);
+        for f in k.fix.iter_mut().flat_map(|f| &mut f.faces).filter(|f| f.id == old && f.key == was) {
+            (f.id, f.key) = (new, key.clone());
+        }
+        if k != before {
+            c.execute("UPDATE merges SET kept = ?2 WHERE id = ?1", params![id, faces::kept_json(&k)?])?;
+        }
+    }
+    Ok(())
+}
+
+/// Notes that somebody asked to undo record `id`, whether that did anything, and the faces it left
+/// where they are.
+pub(super) fn mark_asked(c: &Connection, id: i64, undone: bool, stayed: &[i64]) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE merges SET undone = MAX(undone, ?2), kept = json_set(kept, '$.stayed', json(?3)) WHERE id = ?1",
+        params![id, undone, serde_json::json!(stayed).to_string()],
+    )
+    .map(|_| ())
 }
 
 /// Whether the face is still as the action left it. Its group and who it is offered to are the
@@ -301,29 +375,38 @@ fn drop_made(c: &Connection, p: i64) -> rusqlite::Result<()> {
 pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix) -> rusqlite::Result<Undone> {
     faces::confirmed_table(c)?;
     let since = changed_since(c, id)?;
-    let taken = taken_back(c, id)?;
-    let mut back = Vec::new();
+    let hand: Vec<(i64, i64)> = fix.faces.iter().filter(|f| f.was.auto == 0).filter_map(|f| Some((f.id, f.was.person?))).collect();
+    let nobodys = unfounded(c, id, &hand)?;
+    let (mut back, mut stayed, mut yes) = (Vec::new(), Vec::new(), 0);
     let mut to = HashSet::new();
     for f in &fix.faces {
+        stayed.push(f.id);
         let Some((key, cur)) = state(c, f.id)? else { continue };
         if since.contains(&f.id) || !untouched(&key, &cur, f) {
             continue;
         }
-        if let Some(p) = f.was.person
-            && (!person_exists(c, p)? || f.now.person != f.was.person && taken.contains(&(f.id, p)))
-        {
-            continue;
+        if let Some(p) = f.was.person {
+            // Gone, or "not Sam" since, when Sam was merged into them.
+            if !person_exists(c, p)? || cur.not.contains(&p) && !f.now.not.contains(&p) {
+                continue;
+            }
+            if nobodys.contains(&f.id) {
+                yes += usize::from(f.now.person == f.was.person);
+                continue;
+            }
         }
         put_back(c, f)?;
+        stayed.pop();
         back.push(f.id);
         to.extend(f.now.person);
     }
     let left = fix.faces.len() - back.len();
     if back.is_empty() {
-        return Ok(Undone { back: 0, left });
+        mark_asked(c, id, false, &stayed)?;
+        return Ok(Undone { back: 0, left, yes });
     }
     c.execute("UPDATE merges SET kept = json_set(kept, '$.fix.left', ?2) WHERE id = ?1", params![id, left as i64])?;
-    mark_undone(c, id)?;
+    mark_asked(c, id, true, &stayed)?;
     for &p in &to {
         drop_made(c, p)?;
     }
@@ -332,5 +415,5 @@ pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix) -> rusqlite::
     for p in to {
         decisions_ix::note_names(c, p, user)?;
     }
-    Ok(Undone { back: back.len(), left })
+    Ok(Undone { back: back.len(), left, yes })
 }

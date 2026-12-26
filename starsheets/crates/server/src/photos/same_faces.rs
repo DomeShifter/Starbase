@@ -230,9 +230,10 @@ pub(super) fn answer_shown(
 
 /// Puts back what a batch's refusals changed ([`faces::undo`]): only its own "not this person"
 /// rows, and the group only of a face that is still nobody's. How many refusals it took back.
-pub(super) fn undo_no(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<usize> {
+pub(super) fn undo_no(c: &Connection, user: &str, p: i64, k: &Kept, since: &HashSet<i64>) -> rusqlite::Result<usize> {
     let mut back = 0;
-    for (id, grp, suggest, hidden) in &k.no {
+    // A face decided about since keeps its "not Sam": it may be that later word's.
+    for (id, grp, suggest, hidden) in k.no.iter().filter(|n| !since.contains(&n.0)) {
         if c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![id, p])? > 0 {
             back += 1;
             c.execute(

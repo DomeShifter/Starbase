@@ -571,16 +571,20 @@ fn a_chain_of_changes_undone_in_any_order_gives_nobody_a_wrong_face() {
     t.move_to("ada", sam, &MoveTo::Person(bo), "x", &ids[1..3]);
     let m = t.merge("bob", bo, theo);
     assert_eq!(t.undo("ada", "x"), (0, 2, 0));
-    assert_eq!(t.undo_record("bob", m), (Undo::Done(theo), 3, 0), "Ada's still stands: her faces are Bo's again");
-    assert_eq!(t.undo("ada", "x"), (2, 0, 0));
+    assert_eq!(t.undo_record("bob", m), (Undo::Done(theo), 1, 2), "Bo's own face; Ada asked hers back from him");
+    assert_eq!((t.state(ids[1]).person, t.state(ids[2]).person), (Some(theo), Some(theo)), "they stay where Bob put them");
+    assert_eq!(t.undo("ada", "x"), (0, 2, 0));
+    let t = open();
+    let ids: Vec<i64> = (0..5).map(|k| t.face(&format!("t{k}"), 0.1, SAM)).collect();
+    let (sam, bo, theo) = (t.person("Sam", &ids[..3], &[]), t.person("Bo", &ids[3..4], &[]), t.person("Theo", &ids[4..], &[]));
     t.move_to("ada", sam, &MoveTo::Person(bo), "y", &ids[1..3]);
     t.move_to("bob", bo, &MoveTo::Person(theo), "z", &ids[1..2]);
     let m = t.merge("cy", theo, sam);
     assert_eq!(t.undo("ada", "y"), (1, 1, 0));
     assert_eq!(t.undo("bob", "z"), (0, 1, 0), "merged since");
-    assert_eq!(t.undo_record("cy", m), (Undo::Done(sam), 2, 0));
-    assert_eq!(t.undo("bob", "z"), (0, 1, 0), "Bo had it from Ada's change, which is undone");
-    assert_eq!(t.state(ids[1]).person, Some(theo));
+    assert_eq!(t.undo_record("cy", m), (Undo::Done(sam), 1, 1), "Bob asked his back from Theo");
+    assert_eq!(t.undo("bob", "z"), (0, 1, 0), "nobody says Bo any more");
+    assert_eq!(t.state(ids[1]).person, Some(sam), "whose it was before all of this");
 }
 
 /// A change undone before the next one began is over: that next one is undone exactly.
@@ -597,11 +601,17 @@ fn an_earlier_undone_change_does_not_stop_a_later_undo() {
     t.act("bob", bo, "ignore", "x", &[a]);
     assert_eq!(t.undo("bob", "x"), (1, 0, 0));
     assert_eq!(t.state(a), was);
-    // A Yes is taken back also when the change that put the face there is gone: nobody moves.
+    // Once Ada asked hers back, only the Yes says that the face is Bo: it stays, and that is told.
     t.act("bob", bo, "confirm", "yes", &[a]);
     assert_eq!(t.undo("ada", "two"), (0, 1, 0));
-    assert_eq!(t.undo("bob", "yes"), (1, 0, 0));
-    assert_eq!((t.state(a).person, t.state(a).ok), (Some(bo), false));
+    let u = t.with(|ix| undo_sent(ix, "bob", &["yes".to_string()]));
+    assert_eq!((u.back, u.left, u.yes), (0, 1, 1));
+    assert_eq!((t.state(a).person, t.state(a).ok), (Some(bo), true));
+    // Of a guess the Yes is all that was said: taken back, it is a guess again.
+    t.with(|ix| ix.conn().execute("UPDATE faces SET person = ?1, auto = 1 WHERE id = ?2", [bo, s]));
+    t.act("bob", bo, "confirm", "guess", &[s]);
+    assert_eq!(t.undo("bob", "guess"), (1, 0, 0));
+    assert_eq!((t.state(s).person, t.state(s).auto, t.state(s).ok), (Some(bo), 1, false));
 }
 
 /// A photo whose edits changed gets its faces again under new numbers: the "Yes" goes with them,
@@ -642,6 +652,67 @@ fn a_yes_and_a_guess_follow_the_face_to_an_edited_photo() {
     assert_eq!(rows, 0);
 }
 
+/// The photo is edited after somebody said "not Ann" and somebody else hid another face of it: Ann
+/// doesn't get the first one back from the grouping, and Undo still finds the second.
+#[test]
+fn a_not_and_an_undo_follow_the_face_to_an_edited_photo() {
+    let t = open();
+    let edit = |key: &str| {
+        let found = |x: f32, e: [f32; 4]| Found { x, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: e.to_vec() };
+        t.with(|ix| ix.conn().execute("UPDATE photos SET thumb = ?1", [key]));
+        t.with(|ix| faces::keep(ix, key, M, &[found(0.1, SAM), found(0.5, ADA)]));
+        t.with(|ix| {
+            let mut st = ix.conn().prepare("SELECT id FROM faces WHERE thumb = ?1 ORDER BY x")?;
+            st.query_map([key], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()
+        })
+    };
+    t.with(|ix| {
+        ix.conn().execute(
+            "INSERT INTO photos(path, folder, name, size, mtime_ns, media, state, hash, thumb) VALUES ('f/a.jpg', 'f', 'a.jpg', 1, 1, 'image', 1, 'h', 'k1')",
+            [],
+        )
+    });
+    let old = edit("k1");
+    let (s, b) = (t.face("s", 0.1, SAM), t.face("b", 0.1, ADA));
+    let (ann, bo) = (t.person("Ann", &[s, old[0]], &[]), t.person("Bo", &[b, old[1]], &[]));
+    t.act("ada", ann, "remove", "not", &[old[0]]);
+    t.act("bob", bo, "ignore", "hide", &[old[1]]);
+    let new = edit("k2");
+    assert!(new[0] != old[0] && new[1] != old[1]);
+    t.regroup();
+    assert_eq!((t.state(new[0]).person, t.state(new[0]).not), (None, vec![ann]), "still not Ann");
+    assert_eq!(t.undo("bob", "hide"), (1, 0, 0));
+    assert_eq!((t.state(new[1]).person, t.state(new[1]).auto, t.state(new[1]).hidden), (Some(bo), 0, 0));
+    assert_eq!(t.undo("ada", "not"), (1, 0, 0));
+    assert_eq!((t.state(new[0]).person, t.state(new[0]).not), (Some(ann), vec![]));
+}
+
+/// "Not Bo" said about a face after a merge into Bo stays when the merge is undone.
+#[test]
+fn undo_of_a_merge_keeps_a_not_said_since() {
+    let t = open();
+    let (a, b, c) = (t.face("a", 0.1, SAM), t.face("b", 0.1, SAM), t.face("c", 0.1, ADA));
+    let (sam, bo) = (t.person("Sam", &[a, b], &[]), t.person("Bo", &[c], &[]));
+    let m = t.merge("ada", sam, bo);
+    t.act("bob", bo, "remove", "x", &[a]);
+    assert_eq!(t.undo_record("ada", m), (Undo::Done(bo), 1, 1));
+    assert_eq!((t.state(a).person, t.state(a).not), (None, vec![bo]));
+    assert_eq!(t.state(b).person, Some(sam));
+}
+
+/// The same for a "None of these is Bo": Undo leaves a later "not Bo" about one of them alone.
+#[test]
+fn undo_of_a_batch_keeps_a_not_said_since() {
+    let t = open();
+    let (x, y, b) = (t.face("x", 0.1, SAM), t.face("y", 0.1, SAM), t.face("b", 0.1, ADA));
+    let bo = t.person("Bo", &[b], &[]);
+    let m = t.batch("ada", bo, &[x, y], &[]).unwrap();
+    t.with(|ix| faces::merge_many(ix, "bob", &[Who::Loose(x)], Who::Person(bo)));
+    t.act("bob", bo, "remove", "x", &[x]);
+    assert_eq!(t.undo_record("ada", m), (Undo::Done(bo), 1, 1));
+    assert_eq!((t.state(x).not, t.state(y).not), (vec![bo], vec![]));
+}
+
 pub(super) fn rng(s: &mut u64) -> usize {
     *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     (*s >> 33) as usize
@@ -658,8 +729,9 @@ struct Press {
     faces: HashMap<i64, (State, State)>,
     /// Every face it decided about, also "not Sam".
     about: HashSet<i64>,
-    /// Undone when this many presses had been made.
-    undone: Option<usize>,
+    undone: bool,
+    /// Somebody pressed its Undo, whether that did anything.
+    asked: bool,
 }
 
 fn same(a: &State, b: &State) -> bool {
@@ -667,15 +739,13 @@ fn same(a: &State, b: &State) -> bool {
 }
 
 /// Whether Undo of press `k` may put face `id` (now `now`) back.
-fn may_go_back(t: &Ix, all: &[Press], k: usize, id: i64, now: &State) -> bool {
+fn may_go_back(t: &Ix, first: &State, all: &[Press], k: usize, id: i64, now: &State) -> bool {
     let Some((was, after)) = all[k].faces.get(&id) else { return false };
-    let decided_since = all[k + 1..].iter().any(|q| q.undone.is_none() && q.about.contains(&id));
-    // An earlier press put it with that person and was taken back while this one stood.
-    let taken_back = was.person.is_some()
-        && was.person != after.person
-        && all[..k]
-            .iter()
-            .any(|q| q.undone.is_some_and(|n| n > k) && q.faces.get(&id).is_some_and(|(w, a)| a.person == was.person && w.person != was.person));
+    let decided_since = all[k + 1..].iter().any(|q| !q.undone && q.about.contains(&id));
+    // Given by hand: by the newest earlier press about it that nobody asked to undo (or before all).
+    let word = all[..k].iter().rev().find(|q| !q.asked && q.about.contains(&id)).map(|q| q.faces.get(&id).and_then(|f| f.1.person));
+    let word = word.unwrap_or(first.person.filter(|_| first.auto == 0));
+    let taken_back = was.person.is_some() && was.auto == 0 && word != was.person;
     let there = all[k].send.is_none() || was.person.is_none_or(|p| t.exists(p));
     !decided_since && !taken_back && there && same(now, after)
 }
@@ -697,10 +767,11 @@ fn any_order_of_presses_undoes_exactly_its_own() {
         // A merge moves "not Sam" rows to the merged person: they are compared only without one.
         let mut merged = false;
         let states = || -> HashMap<i64, State> { ids.iter().map(|i| (*i, t.state(*i))).collect() };
+        let first = states();
         for n in 0..18 {
             let user = ["ada", "bob"][rng(&mut r) % 2];
             let at = format!("seed {seed} step {n}");
-            let open: Vec<usize> = (0..all.len()).filter(|k| all[*k].undone.is_none()).collect();
+            let open: Vec<usize> = (0..all.len()).filter(|k| !all[*k].undone).collect();
             let alive: Vec<i64> = ps.iter().copied().filter(|p| t.exists(*p)).collect();
             let p = alive[rng(&mut r) % alive.len()];
             let other = alive.iter().copied().find(|q| *q != p);
@@ -712,7 +783,8 @@ fn any_order_of_presses_undoes_exactly_its_own() {
             }
             if what < 4 && !open.is_empty() {
                 let k = open[rng(&mut r) % open.len()];
-                let back: HashSet<i64> = ids.iter().copied().filter(|i| may_go_back(&t, &all, k, *i, &before[i])).collect();
+                let back: HashSet<i64> = ids.iter().copied().filter(|i| may_go_back(&t, &first[i], &all, k, *i, &before[i])).collect();
+                all[k].asked = true;
                 let press = &all[k];
                 let done = match &press.send {
                     Some(send) => {
@@ -744,8 +816,7 @@ fn any_order_of_presses_undoes_exactly_its_own() {
                     }
                 }
                 if done {
-                    let made = all.len();
-                    all[k].undone = Some(made);
+                    all[k].undone = true;
                 }
                 continue;
             }
@@ -794,7 +865,7 @@ fn any_order_of_presses_undoes_exactly_its_own() {
                 .filter(|i| send.is_some() || after[i].person == Some(into))
                 .map(|i| (*i, (before[i].clone(), after[i].clone())))
                 .collect();
-            all.push(Press { user, send, record, into, faces, about, undone: None });
+            all.push(Press { user, send, record, into, faces, about, undone: false, asked: false });
         }
     }
     for act in ["merge", "batch", "move", "remove", "ignore", "notface", "confirm", "undone", "nothing to undo"] {
@@ -832,7 +903,7 @@ async fn two_tabs_and_pictures_through_the_router() {
     let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": f, "send": "tab1"})).await;
     assert_eq!((r.status, r.json["changed"].clone(), r.json["left"].clone()), (200, json!(3), json!(1)), "{}", r.json);
     let r = post(&app, "/api/photos/people/undo", "ada", json!({"sends": ["tab2"]})).await;
-    assert_eq!(r.json, json!({"back": 1, "left": 0, "early": 0}));
+    assert_eq!(r.json, json!({"back": 1, "left": 0, "yes": 0, "early": 0}));
     assert_eq!(autos(&ph), 4, "a guess again");
     // By picture: the answer says how many faces, and the Undo by name puts them all back.
     let pic = get(&app, "/api/photos/people/p1/photos", Some("ada"), &[]).await.json["photos"][0]["id"].as_str().unwrap().to_string();

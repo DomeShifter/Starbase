@@ -347,7 +347,7 @@ async fn decisions_s3_an_edited_picture_keeps_its_decision_through_an_alias() {
 const TABLES: [&str; 8] = ["faces", "face_not", "face_confirmed", "person_names", "people", "merges", "lookalike_dismissed", "settings"];
 
 /// Reviewed writers that write no line themselves: (file, function, why).
-const ALLOWED: [(&str, &str, &str); 15] = [
+const ALLOWED: [(&str, &str, &str); 16] = [
     ("same_faces.rs", "regather", "keeps an open question one group: grp and suggest are no decisions"),
     ("faces.rs", "new_person", "makes an empty person; its callers note its faces and names"),
     ("faces.rs", "add_new", "the face finder's new faces: nothing decided"),
@@ -361,7 +361,8 @@ const ALLOWED: [(&str, &str, &str); 15] = [
     ("faces.rs", "unconfirm", "inner of mark and remove_in, whose callers note"),
     ("people_record.rs", "undo_sent", "an undone record without faces, or people_record::undo, which notes"),
     ("people_record.rs", "put_back", "inner of people_record::undo, which notes"),
-    ("people_record.rs", "mark_undone", "marks the record itself: people_record::undo and faces::undo_told note the faces"),
+    ("people_record.rs", "mark_asked", "marks the record itself: people_record::undo and faces::undo_told note the faces"),
+    ("people_record.rs", "keep_up", "the records follow a face whose photo was edited: no decision changes"),
     ("people_record.rs", "drop_made", "inner of people_record::undo, which notes the person's names"),
 ];
 

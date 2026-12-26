@@ -531,8 +531,8 @@ fn undone_before(undone: bool) -> Result<(), Response<Body>> {
 }
 
 /// `POST people/undo {"sends": [..]}`: undoes what this account's page did under those names (the
-/// parts of one press). `{"back", "left", "early"}`: faces put back, faces left alone because they
-/// changed since, and parts that hadn't arrived (they won't be done when they do).
+/// parts of one press). `{"back", "left", "yes", "early"}`: faces put back, faces left alone because they
+/// changed since (`"yes"` of them a Yes that stays), and parts that hadn't arrived (they won't be done when they do).
 fn undo_sent(a: &App, me: Option<auth::User>, b: &Value) -> Answer {
     let s = svc(a)?;
     let sends: Vec<String> = b["sends"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -542,7 +542,7 @@ fn undo_sent(a: &App, me: Option<auth::User>, b: &Value) -> Answer {
     let r = s.with_db(|ix| people_record::undo_sent(ix, user(&me), &sends)).map_err(|_| error(500, "couldn't save"))?;
     s.ml.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     s.ml.poke();
-    Ok(json!({"back": r.back, "left": r.left, "early": r.early}))
+    Ok(json!({"back": r.back, "left": r.left, "yes": r.yes, "early": r.early}))
 }
 
 /// `POST people/faces/ignore|notface {"faces"}`: marks faces by id, wherever they are now (a

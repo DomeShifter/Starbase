@@ -280,7 +280,7 @@ async fn undo_gives_faces_back_and_a_picture_takes_only_this_persons_faces() {
     let t = post(&app, "/api/photos/people/undo", "bob", json!({"sends": ["a", "b", "c"]})).await;
     assert_eq!((t.json["back"].clone(), total(app.clone()).await), (json!(0), json!(4)), "not Bob's: {}", t.json);
     let t = post(&app, "/api/photos/people/undo", "ada", json!({"sends": ["a", "b", "c"]})).await;
-    assert_eq!((t.status, t.json), (200, json!({"back": 4, "left": 0, "early": 0})));
+    assert_eq!((t.status, t.json), (200, json!({"back": 4, "left": 0, "yes": 0, "early": 0})));
     assert_eq!(total(app.clone()).await, json!(8));
     // A page from before card 666 sent the faces themselves: refused, whatever they are now.
     let t = post(&app, "/api/photos/people/p1/take", "ada", json!({"faces": [f[0]]})).await;

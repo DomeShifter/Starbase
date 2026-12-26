@@ -548,7 +548,7 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             && let Some(h) = &hash
         {
             let mut st = c.prepare(
-                "SELECT id, emb, person, hidden, fk, auto FROM faces WHERE hash = ?1 AND model = ?2 AND thumb != ?3 AND (person IS NOT NULL OR hidden IN (3, 4))
+                "SELECT id, emb, person, hidden, fk, auto FROM faces WHERE hash = ?1 AND model = ?2 AND thumb != ?3 AND (person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not))
                  AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)",
             )?;
             left = st
@@ -594,6 +594,9 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                     decisions_ix::note_alias(c, old, &new, "")?; // s3-alias
                 }
                 c.execute("UPDATE OR REPLACE face_confirmed SET face = ?1 WHERE face = ?2", params![id, l.0])?;
+                // And "not Ann", also of a face that is with nobody.
+                c.execute("UPDATE OR IGNORE face_not SET face = ?1 WHERE face = ?2", params![id, l.0])?;
+                super::people_record::keep_up(c, l.0, id)?;
                 c.execute("DELETE FROM faces WHERE id = ?1", [l.0])?;
             }
         }
@@ -886,10 +889,10 @@ pub struct Kept {
     /// was undone before it arrived is not done at all (card 666).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub send: String,
-    /// Undone: the newest record there was then. A later record that already stood is one this Undo
-    /// had to leave faces to (card 666, people_record.rs).
+    /// Somebody asked to undo it: the faces that left where they are (all of them when it was
+    /// refused). None: nobody asked, or a version before card 666 undid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upto: Option<i64>,
+    pub stayed: Option<Vec<i64>>,
     /// Each moved face's decision before the merge (for its line; not stored in the record).
     #[serde(skip)]
     pub before: Vec<(i64, serde_json::Value)>,
@@ -998,8 +1001,7 @@ pub(super) fn atomic<T>(ix: &Index, name: &str, f: impl FnOnce() -> rusqlite::Re
 
 /// Writes the merge record (in the merge's savepoint). Returns its id.
 pub(super) fn record(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<i64> {
-    let kept = serde_json::to_string(k).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    c.execute("INSERT INTO merges(at, user, person, kept) VALUES(?1, ?2, ?3, ?4)", params![now(), user, p, kept])?;
+    c.execute("INSERT INTO merges(at, user, person, kept) VALUES(?1, ?2, ?3, ?4)", params![now(), user, p, kept_json(k)?])?;
     Ok(c.last_insert_rowid())
 }
 
@@ -1102,11 +1104,17 @@ pub enum Undo {
 pub struct Undone {
     pub back: usize,
     pub left: usize,
+    /// Of `left`: a "Yes" that stays, as nothing else says any more why the face is with that person.
+    pub yes: usize,
 }
 
 /// A `merges` row's `kept`.
 pub(super) fn kept(json: &str) -> rusqlite::Result<Kept> {
     serde_json::from_str(json).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+}
+
+pub(super) fn kept_json(k: &Kept) -> rusqlite::Result<String> {
+    serde_json::to_string(k).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
 /// SQL: this `merges` row is a merge or an "Is this Sam?" answer, not a [`Kept::fix`].
@@ -1145,24 +1153,30 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
         });
     }
     let last: Option<i64> = c.query_row(&format!("SELECT MAX(id) FROM merges WHERE user = ?1 AND undone = 0 AND {A_MERGE}"), [user], |r| r.get(0))?;
+    let mut stayed: Vec<i64> = k.faces.iter().map(|f| f.0).collect();
     if last != Some(id) {
+        super::people_record::mark_asked(c, id, false, &stayed)?;
         return none(Undo::Newer);
     }
     atomic(ix, "undo", || {
         // Refused plainly, before any change, rather than restored under a new id: the record's
         // faces, names and "not this person" rows all name the old id.
         if id_taken(c, &k)? {
+            super::people_record::mark_asked(c, id, false, &stayed)?;
             return none(Undo::Changed);
         }
         confirmed_table(c)?;
         let since = super::people_record::changed_since(c, id)?;
+        let hand: Vec<(i64, i64)> = k.faces.iter().filter(|f| f.2 == 0).filter_map(|f| Some((f.0, f.1?))).collect();
+        let nobodys = super::people_record::unfounded(c, id, &hand)?;
         let mut back = 0;
-        for (fid, person, auto, grp, suggest, hidden) in k.faces.iter().filter(|f| !since.contains(&f.0)) {
+        for (fid, person, auto, grp, suggest, hidden) in k.faces.iter().filter(|f| !since.contains(&f.0) && !nobodys.contains(&f.0)) {
             let n = c.execute(
                 "UPDATE faces SET person = ?2, auto = ?3, grp = ?4, suggest = ?5, hidden = ?6 WHERE id = ?1 AND person = ?7 AND auto = 0 AND hidden IN (0, 2)",
                 params![fid, person, auto, grp, suggest, hidden, p],
             )?;
             if n > 0 {
+                stayed.retain(|f| f != fid);
                 c.execute("UPDATE face_confirmed SET person = ?2 WHERE face = ?1 AND person = ?3", params![fid, person, p])?;
             }
             back += n;
@@ -1170,9 +1184,10 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
         super::same_faces::table(c)?;
         // A batch of "not Sam" only (card 650) moved no face: what counts is its refusals.
         if k.faces.is_empty() && !k.no.is_empty() {
-            back = super::same_faces::undo_no(c, user, p, &k)?;
+            back = super::same_faces::undo_no(c, user, p, &k, &since)?;
         }
         if back == 0 {
+            super::people_record::mark_asked(c, id, false, &stayed)?;
             return none(Undo::Changed);
         }
         for (pid, n, created) in &k.people {
@@ -1186,7 +1201,8 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
         }
         for (face, old, moved) in &k.face_not {
             c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, old])?;
-            if *moved {
+            // "Not Bo" said since is somebody's own word: it stays.
+            if *moved && !since.contains(face) {
                 c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![face, p])?;
             }
         }
@@ -1200,14 +1216,14 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
         for (face, old) in &k.open {
             c.execute("UPDATE face_open SET person = ?2 WHERE face = ?1 AND person = ?3", params![face, old, p])?;
         }
-        super::same_faces::undo_no(c, user, p, &k)?;
-        super::people_record::mark_undone(c, id)?;
+        super::same_faces::undo_no(c, user, p, &k, &since)?;
+        super::people_record::mark_asked(c, id, true, &stayed)?;
         note_kept(c, user, p, &k)?; // s3-undo
         if !k.mid.is_empty() {
             decisions_ix::note(c, &format!("merge:{}", k.mid), json!({"undone": true}), user)?; // s3-undo
         }
         let all = if k.faces.is_empty() { k.no.len() } else { k.faces.len() };
-        Ok((Undo::Done(p), Undone { back, left: all.saturating_sub(back) }))
+        Ok((Undo::Done(p), Undone { back, left: all.saturating_sub(back), yes: 0 }))
     })
 }
 

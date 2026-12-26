@@ -410,7 +410,7 @@ pub(super) enum Got {
     PeopleFailed(String, Option<(String, Json, &'static str)>),
     /// A fix of faces on a person's page answered, or its Undo did (people_fix.rs): which press.
     Fixed(u64, people::fix::Answer),
-    FixUndone(u64, Result<(usize, usize, usize), String>),
+    FixUndone(u64, Result<people::fix::Undone, String>),
     /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words,
     /// and whether the question itself changed (the list is read again).
     SameRefused(i64, String, bool),
@@ -423,7 +423,7 @@ pub(super) enum Got {
     /// (with the Undo bar's words and the kept one's name), an undo done.
     Alike(String, Json),
     Merged(Json, String, String),
-    Unmerged(&'static str),
+    Unmerged(String),
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
     /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`) and
@@ -1331,7 +1331,7 @@ impl PhotoMode {
                 Got::SheetUndone(n, r) => self.sheet_undone(ctx, store, n, r),
                 Got::Alike(id, v) => self.take_alike(&id, &v),
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
-                Got::Unmerged(words) => self.unmerged(ctx, store, words),
+                Got::Unmerged(words) => self.unmerged(ctx, store, &words),
                 Got::AddEnded(act, gone, inner) => match *inner {
                     Got::Added(c, n, asked, ids) => self.added(ctx, store, act, c, n, asked, ids),
                     other => {

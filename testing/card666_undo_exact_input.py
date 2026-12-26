@@ -4,7 +4,7 @@ card666_undo_exact_input.py [URL] [--browser chromium|firefox]   (through starba
 The people are made up: the page's People calls are answered here by a small pretend server that keeps who has which face
 (drawn faces, "Sam", 24 of them, 24 pictures). The real server's side is people_undo_tests.rs.
 With the mouse and the keyboard, dark and light: Hide two faces, Undo, they are back; Undo pressed before Hide was answered; Undo while
-one face went to somebody else (it stays there and the bar says so); Undo that is refused, then pressed again; Yes, and Undo;
+one face went to somebody else (it stays there and the bar says so); Undo that is refused, then pressed again; Yes, and Undo, also one that leaves the Yes;
 "Sam isn't in these…" on the Photos tab with a name typed, and Undo. Every time the bar and the pretend server
 must agree. Exit 0 pass, 1 FAIL, 3 INVALID."""
 import json, os, sys, time
@@ -41,7 +41,7 @@ class Pretend:
 
     def __init__(self):
         self.at = {1000 + i: ("Sam", i >= CHECK) for i in range(N)}  # face -> (person or what it is, confirmed)
-        self.done, self.refuse, self.undone = {}, 0, []
+        self.done, self.refuse, self.keep_yes = {}, 0, False
 
     def sams(self):
         return [f for f, (p, _) in self.at.items() if p == "Sam"]
@@ -60,6 +60,9 @@ class Pretend:
         if self.refuse:
             self.refuse -= 1
             return 500, {"error": "couldn't save"}
+        if self.keep_yes:  # the change that had put the face with Sam was undone meanwhile: only the Yes says it is Sam
+            self.keep_yes = False
+            return 200, {"back": 0, "left": 1, "yes": 1, "early": 0}
         back = left = early = 0
         for s in b["sends"]:
             if s not in self.done:
@@ -69,7 +72,7 @@ class Pretend:
                 if self.at[f] == now: self.at[f], back = was, back + 1
                 else: left += 1
             self.done[s] = None
-        return 200, {"back": back, "left": left, "early": early}
+        return 200, {"back": back, "left": left, "yes": 0, "early": early}
 
 
 def main():
@@ -189,7 +192,7 @@ def main():
             moved = next(f for f in srv.at if srv.at[f][0] == "ignore")
             srv.at[moved] = ("Bo", True)  # somebody else says who it is
             click_target(s, "message-bar:action")
-            says("Undone for 1 face. 1 had changed since and was left alone.", "one moved on")
+            says("Undone for 1 face. 1 face had changed since and was left alone.", "one moved on")
             s.shot(f"{tag}-left-alone")
             agree(N - 1, "one moved on")
             rec(f"{tag}: it stays with Bo", srv.at[moved] == ("Bo", True), srv.at[moved])
@@ -220,6 +223,20 @@ def main():
             click_target(s, "message-bar:action")
             says("Undone.", "Undo of Yes")
             rec(f"{tag}: to check again", srv.at == was, srv.at)
+
+            time.sleep(1)
+            wait_target(s, "people:select-faces", 10)
+            click_target(s, "people:select-faces")
+            wait_target(s, "people:face-select:0", 10)
+            click_target(s, "people:face-select:0")
+            click_target(s, "people:confirm-selected")
+            says("Confirmed 1 face as Sam.", "Yes again")
+            s.wait_for(lambda: srv.at != was, 10)
+            srv.keep_yes, was = True, dict(srv.at)
+            click_target(s, "message-bar:action")
+            says('Nothing was undone: only this Yes still says that it is Sam. "Not Sam…" takes the face out.', "a Yes that stays")
+            s.shot(f"{tag}-yes-stays")
+            rec(f"{tag}: the Yes stays", srv.at == was and not srv.keep_yes, srv.at)
 
             time.sleep(1)
             click_target(s, f"tab:Photos {(pp().get('page') or {}).get('photos_total'):,}")

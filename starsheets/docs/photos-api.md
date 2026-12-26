@@ -325,9 +325,11 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
   left alone) and `"record"`. `"send"` (1 to 64 letters and digits) is the page's own name for the action:
   sent again it is not done twice and gets the first answer.
 - `POST /api/photos/people/undo {"sends": [..]}`: undoes the caller's actions with those names.
-  `{"back", "left", "early"}`: faces put back exactly as they were; faces left alone because
+  `{"back", "left", "yes", "early"}`: faces put back exactly as they were; faces left alone because
   somebody or the grouping changed them since, or because the person they would go back to only had
-  them through a merge, move or answer that was undone meanwhile; actions that hadn't arrived, which will then not
+  them through a merge, move or answer that somebody asked to undo meanwhile (also when that Undo was
+  refused); how many of `left` are a "Yes, this is Sam" that stays because nothing else says any more
+  that it is Sam; actions that hadn't arrived, which will then not
   be done (409 "That was undone already."). Undo of one undone already is fine.
 - A confirmed face stays with its person: grouping leaves it alone. A confirmation that doesn't say
   whom it was about (from before card 666, or back from the decisions file) counts on a face given

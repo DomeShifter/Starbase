@@ -33,6 +33,8 @@ enum Says {
 #[derive(Clone, Debug)]
 struct Word {
     press: Option<usize>,
+    /// "Not Sam" that a merge made "not Bo": the press that said "not Sam". Without it there is none.
+    of: Option<usize>,
     says: Says,
     asked: bool,
 }
@@ -87,7 +89,7 @@ impl World<'_> {
         self.ids.iter().map(|i| self.t.state(*i)).collect()
     }
     fn say(&mut self, f: usize, press: Option<usize>, says: Says) {
-        self.words[f].push(Word { press, says, asked: false });
+        self.words[f].push(Word { press, of: None, says, asked: false });
     }
     /// Everything as the decisions file knows it, in an index made anew.
     fn rebuild(&mut self) {
@@ -112,7 +114,7 @@ impl World<'_> {
         for (f, w) in self.words.iter_mut().enumerate() {
             w.retain(|w| !w.asked);
             for w in w.iter_mut() {
-                w.press = None;
+                (w.press, w.of) = (None, None);
                 w.says = match w.says {
                     Says::Is(p) => Says::Is(new(p)),
                     Says::Not(p) => Says::Not(new(p)),
@@ -121,7 +123,7 @@ impl World<'_> {
             }
             // What was given by hand (whoever may have asked since) is all the file knows.
             if let Some(p) = hand[f] {
-                w.push(Word { press: None, says: Says::Is(new(p)), asked: false });
+                w.push(Word { press: None, of: None, says: Says::Is(new(p)), asked: false });
             }
         }
         self.people = self.people.iter().map(|p| new(*p)).filter(|p| *p > 0).collect();
@@ -233,7 +235,7 @@ fn story(t: &Ix, seed: u64, faults: &mut BTreeMap<String, String>, seen: &mut BT
                     },
                 };
                 *seen.entry(how.to_string()).or_default() += 1;
-                w.words.iter_mut().flatten().filter(|x| x.press == Some(k)).for_each(|x| x.asked = true);
+                w.words.iter_mut().flatten().filter(|x| x.press == Some(k) || x.of == Some(k)).for_each(|x| x.asked = true);
                 format!("undo of press {k} ({how})")
             }
             9 => {
@@ -244,9 +246,11 @@ fn story(t: &Ix, seed: u64, faults: &mut BTreeMap<String, String>, seen: &mut BT
                     if was.person == Some(from) {
                         w.say(f, Some(no), Says::Is(into));
                     } else if was.person != Some(into) {
-                        let mut about = w.words[f].iter().rev().filter(|w| !w.asked && matches!(w.says, Says::Is(q) | Says::Not(q) if q == from));
-                        if about.next().is_some_and(|w| w.says == Says::Not(from)) {
-                            w.say(f, Some(no), Says::Not(into));
+                        // "Not Sam" is "not Bo" now, as old as it was: a "this is Bo" said after it stays newer.
+                        let about = w.words[f].iter().rposition(|w| !w.asked && matches!(w.says, Says::Is(q) | Says::Not(q) if q == from));
+                        if let Some(at) = about.filter(|at| w.words[f][*at].says == Says::Not(from)) {
+                            let of = w.words[f][at].press;
+                            w.words[f].insert(at + 1, Word { press: Some(no), of, says: Says::Not(into), asked: false });
                         }
                     }
                 }
@@ -293,7 +297,7 @@ fn story(t: &Ix, seed: u64, faults: &mut BTreeMap<String, String>, seen: &mut BT
             if let Some(why) = w.wrong(f, &before[f], &now[f]) {
                 let undone = done.strip_prefix("undo of press ").and_then(|s| s.split(' ').next()).and_then(|k| k.parse::<usize>().ok());
                 // Which kind of press it was, so that each kind of fault is told once.
-                let of = undone.map_or(String::new(), |k| format!(" of {}", w.presses[k].act));
+                let of = undone.map_or(String::new(), |k| format!(" {}", w.presses[k].act));
                 let how = format!("seed {seed} face {f}: {:?}\n  {:?}\n  to {:?}\n  words {:?}", w.story, before[f], now[f], w.words[f]);
                 faults.entry(format!("{why}: {kind}{of}")).or_insert(how);
                 return; // What follows from a fault is no news.
@@ -328,8 +332,7 @@ fn nobody_gets_a_face_without_a_standing_word() {
     let kinds: BTreeSet<&String> = faults.keys().collect();
     let told = faults.values().map(String::as_str).collect::<Vec<_>>().join("\n\n");
     assert!(faults.is_empty(), "{told}\n\n{} kinds of fault: {kinds:#?}", faults.len());
-    for what in ["grouping", "photo edit", "rebuild", "undone", "refused", "merge", "batch", "remove", "move", "ignore", "notface", "confirm"]
-    {
+    for what in ["grouping", "photo edit", "rebuild", "undone", "refused", "merge", "batch", "remove", "move", "ignore", "notface", "confirm"] {
         assert!(seen.get(what).is_some_and(|n| *n > 300), "{what} happened too seldom to prove anything: {seen:?}");
     }
 }
