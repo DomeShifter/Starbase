@@ -318,6 +318,28 @@ fn comment_merge_saved_in_the_middle_of_typing() {
     assert_eq!((taken.no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]));
 }
 
+/// Moved in one step and edited in another: from the file straight to now it looks deleted.
+#[test]
+fn comment_merge_moved_and_then_edited() {
+    let before = file(
+        "The first line stands here alone.\nAll of us met, two participants in the group slept, others read.\nA line between.\nThe last line of all.",
+    );
+    let mine = |s: &mut Session| {
+        pick(s, "two participants in the group slept, ");
+        run(s, "edit.cut", json!({}));
+        run(s, "caret.docEnd", json!({}));
+        run(s, "edit.paste", json!({}));
+        pick(s, "first");
+        run(s, "edit.copy", json!({}));
+        replace(s, "participants", "participant");
+    };
+    let (mut s, t) = both(&before, mine, |s| _ = comment_on(s, "participants in the group", "New"));
+    assert!(seen(&s.doc).0.contains("two participant in the group slept"), "{}", seen(&s.doc).0);
+    assert_eq!((t.unwrap().no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]));
+    while s.undo() {}
+    assert_eq!(comments(&s.doc), ["New|participants in the group"]);
+}
+
 /// On the end of a line and nothing else: there are no words that can be deleted.
 #[test]
 fn comment_merge_on_the_end_of_a_line() {
@@ -730,6 +752,27 @@ fn comment_merge_a_list_or_a_table_in_a_comment() {
     assert_eq!(comments(&s.doc), ["Look|site"]);
 }
 
+/// Whatever goes wrong on the way: a comment that came in is never missing unsaid.
+#[test]
+fn comment_merge_every_comment_is_accounted_for() {
+    let start = file(TEXT);
+    let newer = bob(&start, |s| _ = comment_on(s, "memory", "New"));
+    let mut s = ada(&start);
+    replace(&mut s, "alone", "x");
+    SPOIL.set(Some(|d| *d = bare(d)));
+    let left_out = take(&mut s, &start, &newer);
+    // The comment without its marks.
+    SPOIL.set(Some(|d| {
+        let (comments, parts) = (d.comments.clone(), d.parts.clone());
+        *d = bare(d);
+        (d.comments, d.parts) = (comments, parts);
+    }));
+    let no_marks = take(&mut s, &start, &newer);
+    SPOIL.set(None);
+    assert_eq!(left_out, Err("a comment would be left out".into()));
+    assert_eq!((no_marks.unwrap().no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]));
+}
+
 thread_local!(static SPOIL: std::cell::Cell<Option<fn(&mut Document)>> = const { std::cell::Cell::new(None) });
 
 /// A mistake of the program, for the test of the check that comes after it.
@@ -888,6 +931,17 @@ impl Dice {
     }
 }
 
+/// Copies the first word: what was cut before is no longer in the clipboard.
+fn copy_one(s: &mut Session) {
+    let sel = s.sel.clone();
+    let all = tokens(&seen(&s.doc).0);
+    if let Some(w) = all.first() {
+        pick(s, w);
+        run(s, "edit.copy", json!({}));
+        s.sel = sel;
+    }
+}
+
 /// Word `n`: "w" and letters that have little to do with those of the word before it.
 fn token(n: usize) -> String {
     let mut d = Dice(n as u64 * 104_729 + 5);
@@ -898,6 +952,11 @@ fn token(n: usize) -> String {
 /// The words of a document that begin with `w` (each is used once), in order.
 fn tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|t| t.starts_with('w')).map(str::to_string).collect()
+}
+
+/// The text without what the random writer put inside words: a word that was edited reads as before.
+fn unedited(text: &str) -> String {
+    text.replace('X', "")
 }
 
 /// What the reader did to one comment, as he meant it.
@@ -917,6 +976,7 @@ struct Meant {
 fn comment_merge_random_writer_and_reader() {
     let rounds = std::env::var("COMMENT_MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
     let (mut placed, mut unplaced, mut with_text, mut merges) = (0, 0, 0, 0);
+    let (mut came, mut at_words, mut no_place, mut deleted_text) = (0, 0, 0, 0);
     for seed in 0..rounds {
         let mut d = Dice(seed * 7919 + 1);
         let mut word = 0;
@@ -931,10 +991,12 @@ fn comment_merge_random_writer_and_reader() {
         let mut s = ada(&start);
         let mut meant: std::collections::BTreeMap<u32, Meant> = Default::default();
         let mut deleted: Vec<String> = Vec::new();
+        // What each comment was put on, also of those deleted since.
+        let mut said_on: std::collections::BTreeMap<u32, String> = Default::default();
         let mut fetched: Option<Vec<u8>> = None;
         for step in 0..40 {
             let ctx = format!("seed {seed}, step {step}");
-            match d.roll(12) {
+            match d.roll(15) {
                 // The writer: types, deletes, splits a line, undoes, redoes.
                 0..=2 => {
                     let paths = s.doc.para_paths(StoryRef::Body);
@@ -990,7 +1052,8 @@ fn comment_merge_random_writer_and_reader() {
                             let w = all[d.roll(all.len())].clone();
                             pick(&mut b, &w);
                             let new = run(&mut b, "review.newComment", json!({ "text": says }))["id"].as_u64().unwrap();
-                            meant.insert(new as u32, Meant { says, on: vec![w], parent: None, resolved: false });
+                            said_on.insert(new as u32, unedited(&w));
+                            meant.insert(new as u32, Meant { says, on: vec![unedited(&w)], parent: None, resolved: false });
                         }
                     }
                     server = saved(&mut b);
@@ -1004,11 +1067,70 @@ fn comment_merge_random_writer_and_reader() {
                         fetched = Some(server.clone());
                     }
                 }
+                // The writer edits a word inside, often in the step of what was typed before.
+                12 => {
+                    let all = tokens(&seen(&s.doc).0);
+                    if let Some(w) = (!all.is_empty()).then(|| &all[d.roll(all.len())]) {
+                        let cut = 1 + d.roll(w.len() - 1);
+                        let new = format!("{}X{}", &w[..cut], &w[cut..]);
+                        if d.roll(2) == 0 { replace(&mut s, w, &new) } else { go_on(&mut s, w, &new) }
+                    }
+                }
+                // He moves a word to the end of another line, and may copy another one after that.
+                13 => {
+                    let all = tokens(&seen(&s.doc).0);
+                    if all.len() > 3 {
+                        pick(&mut s, &all[d.roll(all.len())]);
+                        run(&mut s, "edit.cut", json!({}));
+                        let paths = s.doc.para_paths(StoryRef::Body);
+                        let path = paths[d.roll(paths.len())].clone();
+                        let off = s.doc.para(StoryRef::Body, &path).unwrap().len();
+                        s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off });
+                        run(&mut s, "text.insert", json!({"text": " "}));
+                        run(&mut s, "edit.paste", json!({}));
+                        if d.roll(2) == 0 {
+                            copy_one(&mut s);
+                        }
+                    }
+                }
                 // The answer is there, perhaps twice.
                 _ => {
                     if let Some(newer) = fetched.take() {
                         for _ in 0..=d.roll(2) {
-                            take(&mut s, &start, &newer).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                            if !s.cut_comments().is_empty() {
+                                copy_one(&mut s); // else it may be refused: a copy, nothing lost
+                            }
+                            let old = s.doc.comments.clone();
+                            let taken = take(&mut s, &start, &newer).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                            // Every comment that came in: at its words, named as without a place, or
+                            // its text is really deleted. Nothing else.
+                            let (from, to) = (open_bytes("t.docx", &start).unwrap(), open_bytes("t.docx", &newer).unwrap());
+                            let now = unedited(&seen(&s.doc).0);
+                            let marked: Vec<u32> = s
+                                .doc
+                                .para_paths(StoryRef::Body)
+                                .iter()
+                                .flat_map(|p| {
+                                    let p = s.doc.para(StoryRef::Body, p).unwrap();
+                                    p.objects.iter().filter_map(mark).filter(|m| m.1).map(|m| m.0).collect::<Vec<_>>()
+                                })
+                                .collect();
+                            for (id, c) in
+                                to.comments.iter().filter(|(id, c)| c.parent.is_none() && !from.comments.contains_key(id) && !old.contains_key(id))
+                            {
+                                came += 1;
+                                let says = to.plain_text(StoryRef::Part(c.part));
+                                match (s.doc.comments.contains_key(id), marked.contains(id), taken.no_place.contains(id)) {
+                                    (true, true, false) => at_words += 1,
+                                    (true, false, true) => no_place += 1,
+                                    (false, false, false) => {
+                                        let on = &said_on[id];
+                                        assert!(!tokens(&now).contains(on), "{ctx}: {says} vanished unsaid, {on} is still there: {now}");
+                                        deleted_text += 1;
+                                    }
+                                    other => panic!("{ctx}: {says}: {other:?}"),
+                                }
+                            }
                             start = newer.clone();
                             merges += 1;
                         }
@@ -1026,12 +1148,16 @@ fn comment_merge_random_writer_and_reader() {
         // It settles: refused, fetched, taken in, saved.
         let text = seen(&s.doc).0;
         if server != start {
+            if !s.cut_comments().is_empty() {
+                copy_one(&mut s);
+            }
             take(&mut s, &start, &server).unwrap();
             merges += 1;
         }
         let last = saved(&mut s);
         let end = open_bytes("t.docx", &last).unwrap();
         assert_eq!(seen(&end).0, text, "seed {seed}: the text is the writer's");
+        let text = unedited(&text);
         for (id, m) in &meant {
             let root = {
                 let mut r = *id;
@@ -1049,12 +1175,14 @@ fn comment_merge_random_writer_and_reader() {
             let part = StoryRef::Part(c.part);
             assert_eq!((end.plain_text(part), c.resolved, c.parent, c.author.as_str()), (m.says.clone(), m.resolved, m.parent, "Bob"), "seed {seed}");
             let line = comments(&end).into_iter().find(|l| l.split('|').next() == Some(&m.says)).unwrap();
-            let on = line.split('|').nth(1).unwrap();
+            let on = unedited(line.split('|').nth(1).unwrap());
+            let on = on.as_str();
             if on == "no place" {
                 unplaced += 1;
             } else if m.parent.is_none() {
+                // On its word, or on what stayed of it where a line was edited in two places at once.
                 // A word put in place of another can have letters of it, never all.
-                assert!(on == m.on[0] || (!words_left && !tokens(&text).iter().any(|t| on.contains(t.as_str()))), "seed {seed}: {m:?} is on {on}");
+                assert!((!on.is_empty() && m.on[0].contains(on)) || (!words_left && !tokens(&text).iter().any(|t| on.contains(t.as_str()))), "seed {seed}: {m:?} is on {on}");
                 placed += 1;
             }
         }
@@ -1066,6 +1194,9 @@ fn comment_merge_random_writer_and_reader() {
         while s.undo_depth() < depth && s.redo() {}
         assert!(s.doc == now, "seed {seed}: undo and redo");
     }
+    println!("{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted");
+    assert_eq!(came, at_words + no_place + deleted_text);
+    assert!(at_words > 0 && no_place > 0 && deleted_text > 0, "the test looks at too little");
     println!("{merges} times taken in: {placed} at their words, {unplaced} without a place, {with_text} gone with their text");
     assert!(placed > rounds as i32 && merges > rounds as i32, "the test looks at too little");
 }
