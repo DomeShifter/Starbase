@@ -10,6 +10,7 @@
 ### Fixed
 - Your own dictionary: Undo after removing a word puts it back exactly as it was, and never touches a word that another device added in the meantime.
 - Your own dictionary: a word that still waits in your browser is not lost when you remove it and press Undo.
+- Your own dictionary: a word you remove or change while the server can't be reached is removed or changed as soon as it can, as long as the page is open; closing the page asks first.
 - Your own dictionary: when several words can't be added, you are told how many.
 - Your own dictionary: when a removed word is still in the list on the server, you are told.
 - Docs: your own words are kept with your account, no longer with the settings of the browser.
