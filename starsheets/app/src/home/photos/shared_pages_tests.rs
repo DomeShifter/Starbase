@@ -451,6 +451,7 @@ fn kittest_card586_a_drive_that_cant_be_read_is_said_on_the_overview() {
     hit(&mut d, DRIVES);
     d.expect_no_text("No shared drives yet");
     d.expect_text("Nothing to show right now");
+    d.expect_no_text("0 drives");
     d.expect_text(MISSING);
     s.on(Method::Get, "api/drives", json!({"drives": [team], "notices": [], "incomplete": true}));
     hit(&mut d, "empty:Retry");
