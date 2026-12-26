@@ -1806,18 +1806,24 @@ pub fn dialog_footer_each(ui: &mut Ui, look: &Look, labels: &[&str], enabled: &[
 }
 
 fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool)) -> Vec<Response> {
+    footer_left(ui, labels, pick, |_| ()).1
+}
+
+/// [`footer`] with something at the left edge of the same row.
+fn footer_left<R>(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool), left: impl FnOnce(&mut Ui) -> R) -> (R, Vec<Response>) {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = space::S;
         // Right to left: the last (main) button first, so it ends up at the right edge.
         for (i, l) in labels.iter().enumerate().rev() {
             let (b, enabled) = pick(i, l);
             out.push(ui.add_enabled(enabled, b));
         }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left).inner
     });
     out.reverse();
-    out
+    (row.inner, out)
 }
 
 /// [`dialog_footer`] with one more (secondary) button at the LEFT edge of the same row, e.g. the
@@ -1840,19 +1846,8 @@ pub fn dialog_footer_left_ui<R>(
     main_enabled: bool,
     left: impl FnOnce(&mut Ui) -> R,
 ) -> (R, Vec<Response>) {
-    ui.add_space(space::XL - space::S);
-    let mut out = Vec::with_capacity(labels.len());
-    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = space::S;
-        for (i, l) in labels.iter().enumerate().rev() {
-            let main = i + 1 == labels.len();
-            let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
-            out.push(ui.add_enabled(!main || main_enabled, b));
-        }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left).inner
-    });
-    out.reverse();
-    (row.inner, out)
+    let main = labels.len();
+    footer_left(ui, labels, |i, l| if i + 1 == main { (primary_button(look, l), main_enabled) } else { (secondary_button(look, l), true) }, left)
 }
 
 /// [`dialog_footer_left`] with a dim note on the left instead of a button ("They'll see it under

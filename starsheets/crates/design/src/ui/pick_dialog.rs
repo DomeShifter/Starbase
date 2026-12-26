@@ -1,14 +1,70 @@
-//! A medium dialog with a title, a close X, a dim line and any body (card 260 Compare details),
-//! and the choice row it lists: a radio, the value, a dim note and a dim right-hand label in a
-//! rounded box, filled when chosen. Shared so any app's "pick one value per field" uses the same.
+//! The common window (cards 260, 645): a title with a close X, a dim line, any body, and buttons.
+//!
+//! [`pick_dialog`] is the plain one: the body draws its own buttons and the caller reads the keys.
+//! [`PickForm`] is the whole form: it draws the buttons, keeps them in view, reads Enter and Escape and
+//! hands the keyboard back. New windows use that one.
+//!
+//! The choice row and card in this file are for "pick one value per field" in any app.
 
 use super::*;
+use egui::{Context, Event, Id, Key, Modifiers, PointerButton};
 
 /// What [`pick_dialog`] drew and whether it should close (X, Escape, a click on the dim page).
 pub struct PickDialogOut<R> {
     pub inner: R,
     pub rect: Rect,
     pub dismiss: bool,
+}
+
+/// What stands above the body, and the card itself.
+struct Card<'a> {
+    id: Id,
+    width: f32,
+    title: &'a str,
+    line: &'a str,
+    cross: bool,
+    fill: Color32,
+}
+
+/// The card with its title row over the dimmed page: egui's answer, and the cross.
+fn card<R>(ctx: &Context, look: &Look, c: &Card<'_>, body: impl FnOnce(&mut Ui) -> R) -> (egui::ModalResponse<R>, Option<Response>) {
+    let frame = Frame::new()
+        .fill(c.fill)
+        .inner_margin(Margin::same(space::XL as i8))
+        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    let w = c.width.min(ctx.content_rect().width() - 2.0 * space::XL);
+    let mut cross = None;
+    let shown = egui::Modal::new(c.id).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
+        ui.set_width(w);
+        ui.horizontal(|ui| {
+            let room = if c.cross { w - ROUND_BUTTON - space::S } else { w };
+            title_line(ui, look, c.title, room);
+            if c.cross {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    cross = Some(close_button(ui, look, "dialog"));
+                });
+            }
+        });
+        if !c.line.is_empty() {
+            super::dim_sentence(ui, look, c.line);
+        }
+        ui.add_space(space::M);
+        body(ui)
+    });
+    (shown, cross)
+}
+
+/// The title on one line, cut with "…" at `room`; the whole of it on hover then.
+fn title_line(ui: &mut Ui, look: &Look, title: &str, room: f32) {
+    let words = || RichText::new(title).size(text::TITLE).color(look.text);
+    let whole = egui::WidgetText::from(words()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+    if whole.size().x <= room {
+        ui.label(words());
+        return;
+    }
+    let cut = egui::WidgetText::from(words()).into_galley(ui, Some(egui::TextWrapMode::Truncate), room, egui::TextStyle::Body);
+    ui.label(cut).on_hover_text(title);
 }
 
 /// The dialog, `width` wide: title + close X on the top row, `line` under it (dim), then `body`.
@@ -21,28 +77,251 @@ pub fn pick_dialog<R>(
     line: &str,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> PickDialogOut<R> {
-    let frame = Frame::new()
-        .fill(look.dialog)
-        .inner_margin(Margin::same(space::XL as i8))
-        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
-        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
-    let w = width.min(ctx.content_rect().width() - 2.0 * space::XL);
-    let mut closed = false;
-    let shown = egui::Modal::new(egui::Id::unique(("starbase_pick_dialog", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
-        ui.set_width(w);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(text::TITLE).color(look.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                closed = close_button(ui, look, "dialog").clicked();
-            });
-        });
-        if !line.is_empty() {
-            super::dim_sentence(ui, look, line);
-        }
-        ui.add_space(space::M);
-        body(ui)
-    });
+    let (shown, cross) = card(ctx, look, &Card { id: window_id(id), width, title, line, cross: true, fill: look.dialog }, body);
+    let closed = cross.is_some_and(|r| r.clicked());
     PickDialogOut { rect: shown.response.rect, dismiss: closed || shown.should_close(), inner: shown.inner }
+}
+
+fn window_id(id: &str) -> Id {
+    Id::unique(("starbase_pick_dialog", id))
+}
+
+/// How a [`PickForm`] behaves.
+///
+/// `enter`: Enter presses the main button. Off unless the window asks for it, and only for what the person
+/// came for and can see: Insert, Save, Create, Find next. **Never** to delete, leave, overwrite, replace all,
+/// share, "Edit anyway", or open an outside address.
+pub struct FormOptions<'a> {
+    pub id: &'a str,
+    pub width: f32,
+    pub title: &'a str,
+    /// A dim sentence under the title; empty = none.
+    pub line: &'a str,
+    pub cross: bool,
+    pub outside_closes: bool,
+    pub enter: bool,
+    /// The card's own colour (a note's); none = the look's dialog colour.
+    pub fill: Option<Color32>,
+}
+
+/// The buttons, each with whether it can be pressed. `others` stand left of the main one, `left` at the far
+/// left as quiet text.
+#[derive(Default)]
+pub struct FormButtons<'a> {
+    pub main: Option<(&'a str, bool)>,
+    pub others: Vec<(&'a str, bool)>,
+    pub left: Option<(&'a str, bool)>,
+}
+
+/// What the person did to end the window. The caller decides what comes of it, also to stay open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormEnd {
+    Main,
+    /// Which of [`FormButtons::others`].
+    Other(usize),
+    Left,
+    Cross,
+    Esc,
+    Outside,
+}
+
+pub struct FormOut<R> {
+    pub inner: R,
+    pub rect: Rect,
+    /// At most one a frame: the first of what came.
+    pub end: Option<FormEnd>,
+    /// Where the cross and the buttons are.
+    pub places: Vec<(FormEnd, Rect)>,
+}
+
+/// Frames in which the keyboard is offered to what had it before: egui drops a wish made while the window
+/// still lies over the widget.
+const GIVE_BACK_FRAMES: u8 = 3;
+
+/// The common window with its buttons, kept by the caller. Call [`Self::show`] every frame while it is open,
+/// [`Self::close`] in the frame it closes and [`Self::settle`] every frame while it is shut. While it is open
+/// no key reaches anything drawn after it, so draw it before the page.
+///
+/// What is typed after the key or click that ended the window belongs to what comes next: it waits, and goes
+/// to the page when the window closes, else to the window in the next frame.
+#[derive(Default)]
+pub struct PickForm {
+    drawn: bool,
+    /// Typed after a key or click that may end the window.
+    later: Vec<Event>,
+    /// What had the keyboard when the window opened, and in the window's last frame.
+    before: Option<Id>,
+    focus: Option<Id>,
+    give_back: Option<(Id, u8)>,
+}
+
+fn is_enter(e: &Event) -> bool {
+    matches!(e, Event::Key { key: Key::Enter, pressed: true, modifiers: Modifiers::NONE, .. })
+}
+
+fn is_esc(e: &Event) -> bool {
+    matches!(e, Event::Key { key: Key::Escape, pressed: true, modifiers: Modifiers::NONE, .. })
+}
+
+/// Takes the typing after `at` out of `events`; the pointer isn't cut off by a key.
+pub fn split_typing(events: &mut Vec<Event>, at: usize) -> Vec<Event> {
+    let (typed, mut kept): (Vec<Event>, Vec<Event>) = events.split_off(at.min(events.len())).into_iter().partition(is_typing);
+    events.append(&mut kept);
+    typed
+}
+
+impl PickForm {
+    /// Nothing was drawn yet: the body asks for the keyboard where typing should go. What is typed in this
+    /// frame waits for it.
+    pub fn is_opening(&self) -> bool {
+        !self.drawn
+    }
+
+    /// Hands over what was typed before the window could be drawn.
+    pub fn typed_before(&mut self, events: Vec<Event>) {
+        self.later.extend(events);
+    }
+
+    /// The keys of this frame that are the window's: where the first Enter or Escape and the first click stand.
+    fn take_keys(&mut self, ctx: &Context, enter: bool) -> (Option<usize>, Option<usize>) {
+        let opening = !self.drawn;
+        // A held Enter types lines, and does nothing else.
+        let in_text = ctx.text_edit_focused();
+        let waited = std::mem::take(&mut self.later);
+        ctx.input_mut(|i| {
+            i.events.splice(0..0, waited);
+            i.events.retain(|e| !(is_enter(e) && (opening || (!in_text && matches!(e, Event::Key { repeat: true, .. })))));
+            if opening {
+                self.later = split_typing(&mut i.events, 0);
+                return (None, None);
+            }
+            let click = |e: &Event| matches!(e, Event::PointerButton { button: PointerButton::Primary, pressed: false, .. });
+            let first = i.events.iter().position(|e| is_esc(e) || (enter && is_enter(e)) || click(e));
+            if let Some(at) = first {
+                self.later = split_typing(&mut i.events, at + 1);
+            }
+            (i.events.iter().position(|e| is_esc(e) || is_enter(e)), i.events.iter().position(click))
+        })
+    }
+
+    /// Draws the window. `buttons` is asked after `body`, so it knows what was typed in this frame.
+    pub fn show<'b, S, R>(
+        &mut self,
+        ctx: &Context,
+        look: &Look,
+        o: &FormOptions<'_>,
+        state: &mut S,
+        body: impl FnOnce(&mut Ui, &mut S) -> R,
+        buttons: impl FnOnce(&S) -> FormButtons<'b>,
+    ) -> FormOut<R> {
+        let id = window_id(o.id);
+        if !self.drawn {
+            // Opened again before the keyboard was back: then it goes where it was going.
+            self.before = self.give_back.take().map(|(id, _)| id).or_else(|| ctx.memory(|m| m.focused()));
+        }
+        // Another window above this one has the keys.
+        let on_top = !self.drawn || ctx.memory(|m| m.top_modal_layer()).is_none_or(|l| l.id == id);
+        // Before the body: a list that this frame's key closes is still open here.
+        let list_open = egui::Popup::is_any_open(ctx);
+        let (key, click) = if on_top { self.take_keys(ctx, o.enter) } else { (None, None) };
+        let esc = key.is_some_and(|at| ctx.input(|i| i.events.get(at).is_some_and(is_esc)));
+        // A held key's repeats are no presses.
+        let pressed = o.enter && !esc && key.is_some_and(|at| ctx.input(|i| matches!(i.events.get(at), Some(Event::Key { repeat: false, .. }))));
+
+        let head = Card { id, width: o.width, title: o.title, line: o.line, cross: o.cross, fill: o.fill.unwrap_or(look.dialog) };
+        let (shown, cross) = card(ctx, look, &head, |ui| {
+            let above = ui.min_rect().height();
+            let room = ui.ctx().content_rect().height() - 4.0 * space::XL - above - (space::XL - space::S) - size::BUTTON_HEIGHT;
+            let inner = dialog_scroll(ui, window_scroll(o.id, room.max(LEAST_BODY)), |ui| body(ui, state)).inner;
+            let (main_on, drawn) = form_buttons(ui, look, &buttons(state));
+            (inner, main_on, drawn)
+        });
+        let (inner, main_on, drawn) = shown.inner;
+        let mut places: Vec<(FormEnd, Response)> = cross.map(|r| (FormEnd::Cross, r)).into_iter().chain(drawn).collect();
+
+        let focused = ctx.memory(|m| m.focused());
+        let by_key = if list_open || !shown.is_top_modal {
+            None
+        } else if esc {
+            Some(FormEnd::Esc)
+        } else {
+            // A one-line box lets go of the keyboard at Enter. A button, a row or a box of several lines that
+            // still has it answers Enter itself.
+            (pressed && main_on && focused.is_none()).then_some(FormEnd::Main)
+        };
+        let outside = o.outside_closes && !list_open && shown.backdrop_response.clicked();
+        let by_click = places.iter().find(|(_, r)| r.clicked()).map(|(end, _)| *end).or(outside.then_some(FormEnd::Outside));
+        // The first of the two, when both came in one frame.
+        let end = match (by_key, by_click) {
+            (Some(k), Some(c)) => Some(if key < click { k } else { c }),
+            (k, c) => k.or(c),
+        };
+
+        if on_top {
+            ctx.input_mut(|i| i.events.retain(|e| !is_typing(e)));
+        }
+        // Escape, Enter and a click beside a box take the keyboard out of it; while the window is open it stays.
+        if focused.is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && let Some(last) = self.focus.filter(|id| ctx.read_response(*id).is_some())
+        {
+            ctx.memory_mut(|m| m.request_focus(last));
+        }
+        self.focus = ctx.memory(|m| m.focused()).or(self.focus);
+        self.drawn = true;
+        if !self.later.is_empty() {
+            ctx.request_repaint();
+        }
+        let places = places.drain(..).map(|(end, r)| (end, r.rect)).collect();
+        FormOut { inner, rect: shown.response.rect, end, places }
+    }
+
+    /// In the frame in which the window closes: what was typed after that goes to the page, and the keyboard
+    /// back to where it was.
+    pub fn close(&mut self, ctx: &Context) {
+        let after = std::mem::take(&mut self.later);
+        ctx.input_mut(|i| i.events.extend(after));
+        // A widget that is gone (a menu's row) can't take it.
+        match self.before.take().filter(|id| ctx.read_response(*id).is_some()) {
+            Some(id) => self.give_back = Some((id, GIVE_BACK_FRAMES)),
+            None => ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            }),
+        }
+        (self.drawn, self.focus) = (false, None);
+        self.settle(ctx);
+        ctx.request_repaint();
+    }
+
+    /// While the window is shut: the keyboard is offered again until it has arrived.
+    pub fn settle(&mut self, ctx: &Context) {
+        if let Some((id, left)) = self.give_back.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+            if left > 0 {
+                self.give_back = Some((id, left - 1));
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+/// The least height a body keeps in a very low window.
+const LEAST_BODY: f32 = 80.0;
+
+/// Draws the buttons: whether the main one can be pressed, and all of them.
+fn form_buttons(ui: &mut Ui, look: &Look, b: &FormButtons<'_>) -> (bool, Vec<(FormEnd, Response)>) {
+    let all: Vec<(&str, bool)> = b.others.iter().chain(&b.main).copied().collect();
+    let labels: Vec<&str> = all.iter().map(|(l, _)| *l).collect();
+    let main = if b.main.is_some() { all.len() - 1 } else { usize::MAX };
+    if all.is_empty() && b.left.is_none() {
+        return (false, Vec::new());
+    }
+    let pick = |i: usize, l: &str| (if i == main { primary_button(look, l) } else { secondary_button(look, l) }, all.get(i).is_some_and(|x| x.1));
+    let (left, drawn) = super::footer_left(ui, &labels, pick, |ui| b.left.map(|(l, on)| ui.add_enabled(on, text_button(look, l))));
+    let ends = drawn.into_iter().enumerate().map(|(i, r)| (if i == main { FormEnd::Main } else { FormEnd::Other(i) }, r));
+    (b.main.is_some_and(|(_, on)| on), ends.chain(left.map(|r| (FormEnd::Left, r))).collect())
 }
 
 /// One choice: a radio, `main` (strong when chosen), a dim `note` after it and a dim `right` label
@@ -124,3 +403,7 @@ pub fn detail_line(ui: &mut Ui, look: &Look, main: &str, note: &str, right: &str
     }
     resp
 }
+
+#[cfg(test)]
+#[path = "pick_dialog_tests.rs"]
+mod tests;
