@@ -651,7 +651,11 @@ fn commands(d: &Draft) -> Result<Vec<(&'static str, Json)>, String> {
             // The colours also go in the rule itself, for chips (and multiple selections, which an
             // "is equal to" rule can't colour); the conditional formats carry them to Excel.
             let colours: Vec<Json> = items.iter().filter_map(|i| i.colour.map(|c| json!({ "item": i.text.trim(), "color": hex(c) }))).collect();
-            let formula1 = items.iter().map(|i| i.text.trim()).collect::<Vec<_>>().join(",");
+            let formula1 = match &items[..] {
+                // One word without quotes is a name or a cell to GridCraft, not a list.
+                [one] => quoted(one.text.trim()),
+                items => items.iter().map(|i| i.text.trim()).collect::<Vec<_>>().join(","),
+            };
             json!({ "type": "list", "formula1": formula1, "multiple": d.multiple, "display": DISPLAY[d.display].1, "itemColors": colours })
         }
         Crit::DropdownRange => {
@@ -872,7 +876,8 @@ fn draft_from(
     match dv.kind {
         ValidationKind::List if f1.starts_with('"') => {
             d.crit = pos(Crit::Dropdown);
-            let body = f1.trim_matches('"').replace("\"\"", "\"");
+            // Only the list's own quotes come off: an item may begin or end with one.
+            let body = f1[1..].strip_suffix('"').unwrap_or(&f1[1..]).replace("\"\"", "\"");
             d.items = body.split(',').map(|t| Item { text: t.trim().to_string(), colour: None }).collect();
             // With StarSheets' section only the items it lists have a colour rule; without it
             // (an older file) any "is equal to" rule on the same cells counts.
@@ -1200,6 +1205,26 @@ mod tests {
             let sh = doc.wb.active().unwrap().clone();
             let got = draft_from(&sh.validations[0], &sh.cond_formats, &doc.wb.theme, None);
             assert_eq!(got.display, style, "{}", DISPLAY[style].0);
+        }
+    }
+
+    /// Card 580: a list of one word was read as a name and stayed empty.
+    #[test]
+    fn note_and_comment_a_list_of_one_item() {
+        for item in ["Yes", "A1", "Say \"hi\"", "5"] {
+            let mut d = draft(Crit::Dropdown, "", "");
+            d.items = vec![Item { text: item.into(), colour: None }];
+            let mut s = Session::new();
+            s.execute("file.new", json!({})).unwrap();
+            for (cmd, p) in commands(&d).unwrap() {
+                s.execute(cmd, p).unwrap();
+            }
+            let doc = s.active().unwrap();
+            let sh = doc.wb.active().unwrap();
+            let at = gridcraft_engine::core::CellRef::parse("B3").unwrap();
+            assert_eq!(gridcraft_engine::cmd::data::list_items(&doc.wb, 0, at, &sh.validations[0]), [item]);
+            let got = draft_from(&sh.validations[0], &sh.cond_formats, &doc.wb.theme, None);
+            assert_eq!(got.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), [item]);
         }
     }
 

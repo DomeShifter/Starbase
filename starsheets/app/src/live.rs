@@ -175,7 +175,7 @@ fn now_ms() -> f64 {
 }
 
 impl Live {
-    pub fn logic(&mut self, app: &mut SheetApp, ctx: &egui::Context, files: &crate::files::Files) {
+    pub fn logic(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, ctx: &egui::Context, files: &crate::files::Files) {
         let target = files.linked().filter(|(doc, _)| app.session.document_index(*doc).is_some());
         if target != self.file {
             self.disconnect();
@@ -244,7 +244,7 @@ impl Live {
         }
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
         for ev in events {
-            changed |= self.handle(app, ev);
+            changed |= self.handle(app, notes, ev);
         }
         if self.queue.any_too_big()
             && let (typing_on, shown) = (typing_sheet(app), on_screen(app))
@@ -312,7 +312,7 @@ impl Live {
         }
     }
 
-    fn handle(&mut self, app: &mut SheetApp, ev: Event) -> bool {
+    fn handle(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, ev: Event) -> bool {
         match ev {
             Event::Open => {
                 self.open = true;
@@ -352,7 +352,7 @@ impl Live {
                 self.retry_at = now_ms() + (500.0 * f64::from(self.failures.min(20))).min(10_000.0);
                 false
             }
-            Event::Msg(m) => self.message(app, m),
+            Event::Msg(m) => self.message(app, notes, m),
         }
     }
 
@@ -361,7 +361,7 @@ impl Live {
         self.moving.on()
     }
 
-    fn message(&mut self, app: &mut SheetApp, m: ToClient) -> bool {
+    fn message(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, m: ToClient) -> bool {
         match m {
             ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem } => {
                 self.have = None;
@@ -410,6 +410,10 @@ impl Live {
                         let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
                         self.act(app, typing_on, &heard);
                         crate::opencell::arrived(app, shown.as_deref(), None, &heard);
+                        notes.arrived(app, shown.as_deref(), None, &heard);
+                        if heard.draft == Some(true) {
+                            notes.cells_moved();
+                        }
                         let closed = heard.draft.and_then(|moved| close_draft(app, shown, moved));
                         if let Some((title, text)) = heard.says(closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
                             arrived::say(app, title, text, None);
@@ -433,12 +437,16 @@ impl Live {
                 let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
                 let changed = self.act(app, typing_on, &heard);
                 crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard);
+                notes.arrived(app, shown.as_deref(), Some(&change), &heard);
                 changed
             }
             ToClient::Rejected { cseq, why } => {
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                 let Some((heard, undone)) = self.queue.rejected(&mut app.session, cseq) else { return false };
                 let changed = self.act(app, typing_on, &heard);
+                if undone.draft == Some(true) {
+                    notes.cells_moved(); // back, and nobody says how
+                }
                 say_undone(app, shown, &undone, &why);
                 changed
             }
@@ -460,6 +468,7 @@ impl Live {
                     let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
                     self.act(app, typing_on, &heard);
                     crate::opencell::arrived(app, current.as_deref(), None, &heard);
+                    notes.arrived(app, current.as_deref(), None, &heard);
                 }
                 true
             }
@@ -534,10 +543,18 @@ impl Live {
             ToClient::NoAccess { text } => {
                 self.denied = true;
                 self.disconnect();
+                // What was typed and may never have arrived (card 580).
+                let typed = self.queue.typed_waiting();
                 self.queue.clear();
                 self.people.clear();
                 app.session.read_only = true;
-                app.message = Some(("No access".into(), text));
+                // No longer "being moved": a comment being written would wait for that for ever.
+                self.moving = Default::default();
+                app.message = Some(("No access".into(), text.clone()));
+                if !typed.is_empty() {
+                    let not = "What you typed last may not be in the file";
+                    app.message = Some((crate::messages::NOT_ENTERED.into(), format!("{text}\n\n{not}: {typed}")));
+                }
                 true
             }
             ToClient::Reload => {
