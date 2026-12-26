@@ -64,6 +64,8 @@ class Page:
         self.s.click_text(f"places:map-detail:{name.lower()}:{what.lower()}")
 
     def open(self):
+        if not self.s.wait_for(lambda: any(c["name"] == "map-detail-button" for c in self.map()["controls"]), 10):
+            return False
         if not self.detail():
             self.s.click_text("places:map-detail-button")
         return self.s.wait_for(lambda: self.detail().get("loaded"), 10)
@@ -71,9 +73,12 @@ class Page:
 
 def clean(s):
     """Whatever an earlier run left: stopped, discarded, removed."""
-    st = lambda: s.pg.evaluate("async () => (await fetch('api/photos/map')).json()")["detail"]
+    st = lambda: s.pg.evaluate("async () => (await fetch('api/photos/map')).json()").get("detail")
     for _ in range(20):
-        d = st(); j = d.get("job")
+        d = st()
+        if not d:
+            return  # a version without Map detail
+        j = d.get("job")
         here = [r for r in d["rows"] if r.get("here")]
         if j:
             s.pg.evaluate(POST, ["stop" if j["running"] else "discard", j["id"]])
