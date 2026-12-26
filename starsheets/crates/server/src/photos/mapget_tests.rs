@@ -67,7 +67,7 @@ impl Release {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let asked: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
-        let act: Arc<Mutex<Box<dyn Fn(usize, u64) -> Act + Send>>> = Arc::new(Mutex::new(Box::new(|_, _| Act::Good)));
+        let act: Arc<Acts> = Arc::new(Mutex::new(Box::new(|_, _| Act::Good)));
         let (a, c) = (asked.clone(), act.clone());
         std::thread::spawn(move || {
             for s in l.incoming() {
