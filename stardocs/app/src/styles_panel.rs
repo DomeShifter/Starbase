@@ -172,14 +172,7 @@ impl StylesPanel {
             egui::Panel::right("stardocs_styles_room").exact_size(room).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |_| ());
         }
         let (look, mut open, mut act) = (Look::pick(crate::theme::is_dark()), true, None);
-        let settings = &app.session.doc.settings;
-        let why = if refused.is_some() {
-            None
-        } else if settings.protection.is_some() || settings.protect_formatting {
-            Some(PROTECTED)
-        } else {
-            settings.track_changes.then_some(SUGGESTING)
-        };
+        let why = why_grey(app).filter(|_| refused.is_none());
         let (units, decimal) = (app.session.units(), app.session.region().decimal());
         let length = |pt: f32| units.format_with(pt, decimal);
         let names = |id: &str| app.session.doc.styles.get(id).map_or_else(|| id.to_string(), |s| s.name.clone());
@@ -236,8 +229,22 @@ fn show(app: &mut WordApp, row: &Judged) -> bool {
     shown
 }
 
+/// Why the headings can't be changed by somebody who may edit.
+fn why_grey(app: &WordApp) -> Option<&'static str> {
+    let settings = &app.session.doc.settings;
+    if settings.protection.is_some() || settings.protect_formatting { Some(PROTECTED) } else { settings.track_changes.then_some(SUGGESTING) }
+}
+
+/// This goes past the engine's commands, and so past their own refusals.
+fn locked(app: &WordApp) -> bool {
+    app.session.view.viewing || app.session.view.commenting || why_grey(app).is_some()
+}
+
 /// All of `rows`, as one undo step, or nothing.
-fn change(app: &mut WordApp, rows: &[Judged]) -> bool {
+pub fn change(app: &mut WordApp, rows: &[Judged]) -> bool {
+    if locked(app) {
+        return false;
+    }
     let s = &mut app.session;
     let mut doc = s.doc.clone();
     if !make_match(&mut doc, rows) {

@@ -415,6 +415,28 @@ fn while_suggesting_the_buttons_are_grey_and_say_why() {
     assert_eq!(summary(&mut h), "3 of 4 look different from their style");
 }
 
+/// Not only the grey button: the change itself.
+#[test]
+fn the_change_itself_refuses_where_the_text_is_not_to_be_changed() {
+    let mut h = window(1400.0);
+    put(&mut h, three());
+    let app = &mut h.state_mut().app;
+    let rows = count_all(&app.session.doc).rows;
+    let locks: [fn(&mut wordcraft_ui_egui::WordApp, bool); 4] = [
+        |a, on| a.session.doc.settings.track_changes = on,
+        |a, on| a.session.doc.settings.protect_formatting = on,
+        |a, on| a.session.view.viewing = on,
+        |a, on| a.session.view.commenting = on,
+    ];
+    for lock in locks {
+        lock(app, true);
+        assert!(!crate::styles_panel::change(app, &rows));
+        lock(app, false);
+    }
+    assert_eq!(count_all(&app.session.doc).rows, rows);
+    assert!(crate::styles_panel::change(app, &rows));
+}
+
 #[test]
 fn a_viewer_sees_the_list_and_can_only_go_there() {
     let mut h = opened(three());
