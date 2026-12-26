@@ -28,7 +28,7 @@ PW = {"ada": "adapassword", "bob": "bobspassword"}
 KIND = {"docs": "doc", "sheets": "sheet", "slides": "slides"}
 PATH = {"docs": "/docs/", "sheets": "/", "slides": "/slides/"}
 CLOCK = "(()=>{const D=Date,by=%d;class M extends D{constructor(...a){a.length?super(...a):super(D.now()+by)}static now(){return D.now()+by}};window.Date=M})()"
-LINES = "(()=>{const W=WebSocket;window.__lines=[];window.WebSocket=class extends W{constructor(...a){super(...a);__lines.push(this)}}})()"
+LINES = "(()=>{const W=WebSocket;window.__lines=[];window.WebSocket=class extends W{constructor(...a){super(...a);this.__at=performance.now();__lines.push(this)}}})()"
 
 
 class File:
@@ -180,6 +180,11 @@ def network(s, app, res, _):
     f = File(s, app).open()
     f.saved_first()
     s.ctx.set_offline(True)
+    if app == "sheets":
+        # Playwright's offline leaves an open line working in Firefox (measured: the word typed "offline"
+        # reached the server, so "Saved" was true). A network that is gone takes the line with it.
+        s.pg.evaluate("__lines.forEach(l => l.close())")
+        s.pg.wait_for_timeout(500)
     w = word()
     f.type(w)
     res["offline"] = bool(f.gets("Offline", 60))
@@ -188,10 +193,17 @@ def network(s, app, res, _):
     print("    offline:", f.more(), flush=True)
     s.shot(f"{s.br}-offline-{app}")
     s.pg.wait_for_timeout(20000)  # the pauses between tries have grown by now
+    s.pg.evaluate("addEventListener('online', () => window.__back = performance.now())")
     s.ctx.set_offline(False)
     took = f.gets("Saved just now", 60)
     print(f"    back after {took} s", flush=True)
-    res["clears by itself, soon"] = bool(took) and took < 8
+    if app == "sheets" and s.br == "firefox":
+        # Firefox itself holds a new line back for some seconds after failed ones: what counts is when the page asked.
+        asked = s.pg.evaluate("Math.min(...__lines.map(l => l.__at - window.__back).filter(t => t >= 0)) / 1000")
+        print(f"    the page asked for a new line after {asked} s", flush=True)
+        res["clears by itself, soon"] = bool(took) and asked is not None and asked < 2
+    else:
+        res["clears by itself, soon"] = bool(took) and took < 8
     res["saved"] = bool(s.wait_for(lambda: f.on_server(w), 20, 1))
 
 

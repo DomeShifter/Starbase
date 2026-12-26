@@ -100,6 +100,16 @@ mod tests {
         assert_eq!(save_line(false, true, false, false, true, None, None).0, SaveState::Offline);
     }
 
+    /// Card 640: the server has the change but has not written the file yet, and the network goes.
+    /// It said "Saved" with the time of the save before it.
+    #[test]
+    fn a_change_not_yet_in_the_file_is_not_called_saved_when_the_network_goes() {
+        assert_eq!(save_line(true, true, true, true, false, None, None).0, SaveState::Saving, "online");
+        assert_eq!(save_line(true, true, false, true, false, None, None).0, SaveState::Saving, "offline");
+        assert_eq!(save_line(true, true, false, true, true, None, None).0, SaveState::Offline, "not sent either");
+        assert_eq!(save_line(true, true, false, false, false, None, None).0, SaveState::Connecting, "all in the file");
+    }
+
     #[test]
     fn the_hover_second_line_gives_the_reason() {
         let ctx = egui::Context::default();
