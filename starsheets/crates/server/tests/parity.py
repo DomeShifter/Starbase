@@ -219,9 +219,15 @@ ALLOWED_EXTRA = [
     ("DELETE", "/api/files/", "original", "Photos' Undo: where the file was, to put it back from the bin"),
     ("DELETE", "/api/folders", "original", "Photos' Undo: where the folder was, to put it back from the bin"),
     ("PUT", "/api/files/", "folder", "card 349: where the file is now, for the conflicted copy"),
-    ("POST", "/api/files", "last_save", "card 640: when the file was last saved and by whom"),
-    ("PUT", "/api/files/", "last_save", "card 640: when the file was last saved and by whom"),
 ]
+
+# Card 640: when the file was last saved and by whom, only in the answers to a first save and a save
+# (method and whole path). On a rename, a copy, a move or sharing it is a difference.
+LAST_SAVE = [("POST", "/api/files"), ("PUT", "/api/files/ID")]
+
+
+def last_save_allowed(method, path):
+    return (method, path.split("?")[0]) in LAST_SAVE
 
 # Card 148 step 1: each Bin row also says which space it is in, a paging cursor, who deleted
 # it, its days left and its size. The old fields must still match.
@@ -267,6 +273,8 @@ def compare(label, steps, auth):
             b = (*b[:3], {k: v for k, v in b[3].items() if k in a[3] or k not in ("id", "bin", "space")}, b[4])
         if isinstance(a[3], dict) and isinstance(b[3], dict):
             extra = {k for m, p, k, _ in ALLOWED_EXTRA if a[0] == m and a[1].startswith(p)}
+            if last_save_allowed(a[0], a[1]):
+                extra.add("last_save")
             b = (*b[:3], {k: v for k, v in b[3].items() if k in a[3] or k not in extra}, b[4])
         if a[0] == "GET" and a[1] == "/api/bin" and isinstance(a[3], list) and isinstance(b[3], list):
             b = (*b[:3], [{k: v for k, v in r.items() if k not in BIN_ROW_EXTRA} if isinstance(r, dict) else r for r in b[3]], b[4])
@@ -295,6 +303,16 @@ def compare(label, steps, auth):
         print(f"DIFF {label}: files on disk\n  python: {trees[0]}\n  rust:   {trees[1]}")
     print(f"{label}: {len(steps)} requests, {'all the same' if not bad else f'{bad} differences'}")
     return bad
+
+
+def last_save_places():
+    """`last_save` is let through for the two kinds of save, and nowhere else."""
+    saves = [("POST", "/api/files?name=Budget&folder="), ("PUT", "/api/files/ID")]
+    others = [("POST", "/api/files/ID/" + w) for w in ("rename?name=x", "copy", "move?folder=x", "sharing", "docx")]
+    others += [("PUT", "/api/files/ID/sharing"), ("GET", "/api/files"), ("POST", "/api/folders?path=x")]
+    bad = [s for s in saves if not last_save_allowed(*s)] + [o for o in others if last_save_allowed(*o)]
+    print(f"last_save: {'only where a file is saved' if not bad else f'WRONG: {bad}'}")
+    return 1 if bad else 0
 
 
 def version_order():
@@ -421,5 +439,5 @@ def accounts():
 
 
 if __name__ == "__main__":
-    fails = compare("files", STEPS, auth=False) + version_order() + accounts()
+    fails = compare("files", STEPS, auth=False) + last_save_places() + version_order() + accounts()
     sys.exit(1 if fails else 0)

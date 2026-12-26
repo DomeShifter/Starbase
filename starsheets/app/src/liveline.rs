@@ -53,7 +53,9 @@ impl Place {
     }
 
     /// The server let the page in again (`Welcome`).
-    pub fn joined(&mut self, _binned: bool) {}
+    pub fn joined(&mut self, binned: bool) {
+        self.told(binned);
+    }
 
     /// No access (any more); `could_change`: this page could change the file until now.
     pub fn refuse(&mut self, could_change: bool) {
@@ -66,12 +68,16 @@ impl Place {
     }
 
     /// A refused page asked after its file.
-    pub fn asked(&mut self, _there: bool) {}
+    pub fn asked(&mut self, there: bool) {
+        self.facts.asked(there, false);
+    }
 
     /// The state and words for the title row; `line`: what [`save_line`] says of the saving.
     pub fn line(&self, line: (SaveState, String)) -> (SaveState, String) {
         match line.0 {
-            _ if self.refused => (SaveState::Gone, "No access".into()),
+            _ if self.refused && self.facts.gone => (SaveState::Gone, "No access".into()),
+            // Back, or shared again: this page stays closed until it is loaded again.
+            _ if self.refused => (SaveState::ViewOnly, self.facts.back().map_or("View only".into(), |why| format!("View only: {why}"))),
             SaveState::Saving | SaveState::Saved | SaveState::Problem if self.facts.gone => (SaveState::Gone, line.1),
             _ => line,
         }

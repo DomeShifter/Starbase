@@ -1053,7 +1053,7 @@ impl Room {
                 dirty: false,
                 save_problem: None,
                 saved_at: Some(self.saved_at),
-                binned: false,
+                binned: self.path.is_none(),
             };
         }
         let (workbook, spills) = self.snapshot();
@@ -1072,7 +1072,7 @@ impl Room {
             dirty,
             save_problem,
             saved_at: Some(self.saved_at),
-            binned: false,
+            binned: self.path.is_none(),
         }
     }
 

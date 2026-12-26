@@ -8,11 +8,13 @@ Every case runs in each app. WANTED:
              "by you" for him. Two hours on (his clock), opening it says "2 h ago".
   network  : the network goes and something is typed: "Offline" with advice and no Retry. It comes back: gone by
              itself within seconds, and the words are on the server.
+  lineopen : only the browser says that the network is gone, the open line still looks open (Sheets, Chromium): "Offline".
   idle     : the network goes and comes back with nothing typed: nothing stays behind.
   failed   : the server answers saves with an error: "Can't save" and why; Retry (Docs, Slides) saves at once.
   signedout: signed out, then typing: "Signed out" and what to do; signed in again it saves by itself.
   bin      : the file goes to the Bin while it is open, then typing: "Can't save", and that it is in the Bin. Restored:
-             Docs and Slides say to load the page again.
+             Docs and Slides say to load the page again. Sheets: its owner's page goes on by itself, also when the file
+             came back while the line was down; bob's page, which lost the file, says to load the page again.
   readers  : a viewer sees "View only", a commenter "Comment only" (Sheets, Slides: "View only"), with the last save's time and person.
   behind   : this computer's clock is an hour behind the server's: "Saved just now".
 Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case] [apps=docs,sheets] [old=..] [w=1200] [dark]."""
@@ -22,13 +24,17 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["old", "people", "network", "idle", "failed", "signedout", "bin", "readers", "behind"]
+CASES = ["old", "people", "network", "lineopen", "idle", "failed", "signedout", "bin", "readers", "behind"]
 J = {"content-type": "application/json"}
 PW = {"ada": "adapassword", "bob": "bobspassword"}
 KIND = {"docs": "doc", "sheets": "sheet", "slides": "slides"}
 PATH = {"docs": "/docs/", "sheets": "/", "slides": "/slides/"}
 CLOCK = "(()=>{const D=Date,by=%d;class M extends D{constructor(...a){a.length?super(...a):super(D.now()+by)}static now(){return D.now()+by}};window.Date=M})()"
 LINES = "(()=>{const W=WebSocket;window.__lines=[];window.WebSocket=class extends W{constructor(...a){super(...a);this.__at=performance.now();__lines.push(this)}}})()"
+
+
+class Skip(Exception):
+    """This case has nothing to compare here, and why."""
 
 
 class File:
@@ -132,6 +138,10 @@ class File:
         self.s.need(self.s.wait_for(lambda: self.on_server(w), 60, 1), "a first save")
         self.s.pg.wait_for_timeout(1500)
 
+    def restore(self, binned):
+        r = self.ada.post(f"{self.s.base}/api/bin/restore?{urllib.parse.urlencode({'name': binned.json()['bin']})}")
+        self.s.need(r.status < 300, "restored", (r.status, r.text()[:200]))
+
     def fails(self, status, body='{"error": "The disk is full"}'):
         """Only saving fails, as this tab sees it."""
         self.s.pg.route(f"**/api/files/{self.fid}*", lambda r: r.fulfill(status=status, body=body, content_type="application/json") if r.request.method == "PUT" else r.continue_())
@@ -209,6 +219,25 @@ def network(s, app, res, _):
     res["saved"] = bool(s.wait_for(lambda: f.on_server(w), 20, 1))
 
 
+def lineopen(s, app, res, _):
+    if app != "sheets":
+        raise Skip("no live line")
+    if s.br == "firefox":
+        raise Skip("Playwright's offline leaves the line working in Firefox: the change does reach the server")
+    f = File(s, app).open()
+    f.saved_first()
+    s.ctx.set_offline(True)
+    w = word()
+    f.type(w)
+    took = f.gets("Offline", 6)
+    lines = s.pg.evaluate("__lines.map(l => l.readyState)")
+    print(f"    after {took} s; lines {lines}; on the server: {f.on_server(w)}", flush=True)
+    s.need(1 in lines, "the line still looks open: only the browser knows", lines)
+    res["offline at once"] = bool(took)
+    s.ctx.set_offline(False)
+    res["saved after"] = bool(s.wait_for(lambda: f.on_server(w), 60, 1)) and bool(f.gets("Saved just now", 20))
+
+
 def idle(s, app, res, _):
     f = File(s, app).open()
     f.saved_first()
@@ -221,11 +250,10 @@ def idle(s, app, res, _):
 
 
 def failed(s, app, res, _):
+    if app == "sheets":
+        raise Skip("its changes go over the live line, there is no save request to fail; liveline.rs and live_tests.rs try it")
     f = File(s, app).open()
     f.saved_first()
-    if app == "sheets":  # a spreadsheet's changes go over its live line: no save of its own to fail here
-        res["no save of its own"] = True
-        return
     f.fails(507)
     w = word()
     f.type(w)
@@ -271,11 +299,31 @@ def bin(s, app, res, _):
     res["the Bin"] = f.says("in the Bin", "Restore it")
     res["no Retry"] = not f.retry()
     s.shot(f"{s.br}-bin-{app}")
-    if app != "sheets":  # a spreadsheet's page stays closed
+    if app != "sheets":
         s.pg.wait_for_timeout(13000)  # the page asks every 10 s what it may do: read-only from then on
-        r = f.ada.post(f"{s.base}/api/bin/restore?{urllib.parse.urlencode({'name': r.json()['bin']})}")
-        s.need(r.status < 300, "restored", (r.status, r.text()[:200]))
+        f.restore(r)
         res["restored"] = bool(f.gets("View only", 30)) and f.says("This file is back. Load this page again")
+        return
+    # The owner's page keeps its line. It drops, and the file comes back meanwhile: only the next joining can say so.
+    s.ctx.set_offline(True)
+    s.pg.evaluate("__lines.forEach(l => l.close())")
+    s.pg.wait_for_timeout(500)
+    f.restore(r)
+    s.pg.wait_for_timeout(5000)  # the server notices where the file is every 3 s
+    s.ctx.set_offline(False)
+    s.need(s.wait_for(lambda: s.pg.evaluate("__lines.at(-1).readyState") == 1, 60), "joined again")
+    s.pg.wait_for_timeout(1500)
+    res["restored while away"] = bool(f.gets("Saved just now", 30))
+    # Bob's page loses the file.
+    f.share("edit")
+    f.open("bob")
+    res["bob"] = f.chip().startswith("Saved ")
+    r = f.ada.delete(f"{s.base}/api/files/{f.fid}")
+    s.need(r.status < 300, "in the Bin again", (r.status, r.text()[:200]))
+    res["bob: gone"] = bool(f.gets("Can't save", 60)) and f.says("in the Bin", "Restore it")
+    f.restore(r)
+    res["bob: back"] = bool(f.gets("View only", 30)) and f.says("This file is back. Load this page again")
+    s.shot(f"{s.br}-back-{app}")
 
 
 def readers(s, app, res, _):
@@ -306,7 +354,7 @@ def main():
     br = plain.pop(0) if plain and plain[0] in ("chromium", "firefox") else os.environ.get("SBK_BROWSER", "chromium")
     apps = opt.get("apps", "docs,sheets,slides").split(",")
     ids = dict(zip(("docs", "sheets", "slides"), opt.get("old", "").split(","))) if opt.get("old") else None
-    fails = blind = 0
+    fails = blind = compared = 0
     for case in plain[0].split(",") if plain else CASES:
         if case == "old" and not ids:
             print("NOT RUN: old (no old=DOC,SHEET,SLIDES)", flush=True)
@@ -317,6 +365,9 @@ def main():
                 with Session(br, base=os.environ.get("SBK_BASE"), outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark" if "dark" in pos else "light") as s:
                     s.width = int(opt.get("w", 0))
                     globals()[case](s, app, res, ids)
+            except Skip as e:
+                print(f"SKIPPED: [{br}] {case} {app}: {e}", flush=True)
+                continue
             except Exception as e:
                 traceback.print_exc()
                 res["error"] = False
@@ -327,9 +378,10 @@ def main():
                 Session._open = False
                 continue
             ok = bool(res) and all(res.values())
+            compared += 1
             print(f"{'PASS' if ok else 'FAIL'} [{br}] {case} {app} {res}", flush=True)
             fails += not ok
-    sys.exit(1 if fails else 3 if blind else 0)
+    sys.exit(1 if fails else 3 if blind or not compared else 0)
 
 
 if __name__ == "__main__":

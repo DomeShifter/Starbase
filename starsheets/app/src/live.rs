@@ -227,13 +227,8 @@ impl Live {
             app.session.read_only = true;
             self.ask_whether_back(ctx);
             let (state, text) = self.place.line((SaveState::Gone, String::new()));
-            let status = LiveStatus {
-                doc,
-                status: SaveStatus::new(state, text),
-                unsaved: false,
-                saved_at: self.saved_at,
-                saved_by: self.saved_by.clone(),
-            };
+            let status =
+                LiveStatus { doc, status: SaveStatus::new(state, text), unsaved: false, saved_at: self.saved_at, saved_by: self.saved_by.clone() };
             STATUS.with(|s| *s.borrow_mut() = Some(status));
             return;
         }

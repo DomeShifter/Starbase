@@ -1376,8 +1376,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             };
             if let (Some(id), Ok(Reply::Json(v, _))) = (saved_file, &mut r) {
                 // The save is done: its answer goes out whatever becomes of the facts.
-                let u = me.clone();
-                if let Some(facts) = blocking(&app, move |a| lastsave::after_save(a, u.as_ref(), &id)).await.flatten() {
+                let (a2, u) = (app.clone(), me.clone());
+                if let Ok(Some(facts)) = crate::lockstat::spawn_blocking(move || lastsave::after_save(&a2, u.as_ref(), &id)).await {
                     v["last_save"] = facts;
                 }
             }

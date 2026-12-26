@@ -8,6 +8,7 @@
 - Docs, Sheets and Slides: when the network comes back, your changes are sent at once and "Offline" goes away by itself. It could stay for up to a minute.
 - Docs and Slides: Retry beside "Can't save" did nothing. Now it tries again at once, and it shows only where trying again can help.
 - Sheets: when the network went just after you typed, it could say "Saved" before your change was in the file. It says "Saving…" until the server has confirmed it.
+- Sheets: a spreadsheet that was restored from the Bin while your connection was down no longer goes on saying "Can't save". If you had lost access to it, the page says that the file is back and must be loaded again.
 
 Can now: see at a glance when a file was really last saved, and by whom
 Area: All

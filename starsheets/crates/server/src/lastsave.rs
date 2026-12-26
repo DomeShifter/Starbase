@@ -15,7 +15,7 @@ const SAME_SAVE: i64 = 2;
 /// Who made the change that gave `file` its time `at` (username). `None` when something outside Starbase
 /// wrote it later than the last change noted here.
 pub(crate) fn made_by(store: &Store, file: &str, at: i64) -> Option<(String, i64)> {
-    spaces::last_change(store, file).filter(|(_, noted)| noted + SAME_SAVE >= at)
+    spaces::last_change_kept(store, file).filter(|(_, noted)| noted + SAME_SAVE >= at)
 }
 
 /// The facts of `file`, last written at `at`, for `me`: `{"at", "by", "you"}`. Without accounts, or for a
@@ -27,7 +27,8 @@ pub(crate) fn facts(app: &App, me: Option<&User>, file: &str, at: i64) -> Value 
     json!({ "at": at, "by": name, "you": you })
 }
 
-/// The facts of `file` right after a save, for its answer (`last_save`).
+/// The facts of `file` right after a save, for its answer (`last_save`). Not under the store lock: the list
+/// of changes may have to be read again.
 pub(crate) fn after_save(app: &App, me: Option<&User>, file: &str) -> Option<Value> {
     let path = Access::path_for(&app.store, app.auth, me, file)?;
     let at = written(&app.store.full(&path))?;
