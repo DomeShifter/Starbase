@@ -161,15 +161,17 @@ async fn a_document_made_here_gets_no_such_version() {
     assert_eq!(d.names(&id).await, [CAME]);
 }
 
-/// A blank document or template handed out before card 499, and not saved since, is ours as well.
+/// A blank document or template handed out before card 499 (the American blank one: before card 631),
+/// and not saved since, is ours as well.
 #[tokio::test]
 async fn an_untouched_document_made_before_is_ours() {
     let d = Desk::new().await;
-    let before: [&[u8]; 4] = [
+    let before: [&[u8]; 5] = [
         include_bytes!("testdata/before-499-blank-document.docx"),
         include_bytes!("testdata/before-499-letter.docx"),
         include_bytes!("testdata/before-499-cv.docx"),
         include_bytes!("testdata/before-499-meeting-notes.docx"),
+        include_bytes!("testdata/before-631-blank-document-us.docx"),
     ];
     for (i, file) in before.into_iter().enumerate() {
         let id = d.upload(&format!("Old{i}.docx"), file).await;

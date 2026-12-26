@@ -81,3 +81,30 @@ async fn unreadable_settings_make_a_british_document() {
     assert_eq!(send(&app, &ip, "GET", "/api/me/settings", &boss, &[], vec![]).await.status / 100, 5, "the settings are really unreadable");
     all_start_in(&app, &ip, &boss, "en-GB", "unreadable").await;
 }
+
+/// Width, height and the four margins in twentieths of a point, from inside the `.docx`.
+fn paper(docx: &[u8]) -> [u32; 6] {
+    use std::io::Read;
+    let mut s = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap().by_name("word/document.xml").unwrap().read_to_string(&mut s).unwrap();
+    let of = |tag: &str, name: &str| {
+        let t = s.split_once(tag).unwrap().1.split_once("/>").unwrap().0;
+        t.split_once(&format!("{name}=\"")).unwrap().1.split_once('"').unwrap().0.parse().unwrap()
+    };
+    let (size, margins) = ("<w:pgSz", "<w:pgMar");
+    [of(size, "w:w"), of(size, "w:h"), of(margins, "w:top"), of(margins, "w:right"), of(margins, "w:bottom"), of(margins, "w:left")]
+}
+
+/// Card 631: an empty document made in Drive has the paper of the account's English, as one made in Docs.
+#[tokio::test]
+async fn a_new_empty_document_has_the_paper_of_the_accounts_english() {
+    let (app, ip, boss) = owned().await;
+    let (a4, letter) = ([11906, 16838, 1134, 1134, 1134, 1134], [12240, 15840, 1440, 1440, 1440, 1440]);
+    let new = |n: &str| format!("/api/new?kind=doc&name=Plan&token=paper{n}");
+    assert_eq!(paper(&made(&app, &ip, &boss, &new("0")).await), a4, "nothing chosen");
+    for (lang, want) in [("en-US", letter), ("en-GB", a4)] {
+        let r = post(&app, &ip, "/api/me/settings", &boss, json!({"changes": {"spell": {"v": {"on": true, "lang": lang, "grammar": true}}}})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        assert_eq!(paper(&made(&app, &ip, &boss, &new(lang)).await), want, "{lang}");
+    }
+}

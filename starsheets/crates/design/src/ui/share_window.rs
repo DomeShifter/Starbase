@@ -95,7 +95,7 @@ impl ShareDialog {
             // Only the middle scrolls; the title, status line, search and bottom bar stay put.
             let list_h = (screen.height() - 2.0 * top - CHROME).clamp(ROW * 3.0, ROW * 11.0);
             let mut acts = Acts::default();
-            egui::ScrollArea::vertical().id_salt((id, "share_people")).max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+            crate::ui::window_scroll((id, "share_people"), list_h).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.draw_list(ui, look, id, &mut acts, &mut out);
                 ui.add_space(space::S);

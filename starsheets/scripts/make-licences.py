@@ -25,6 +25,7 @@ SECTIONS = [
     ("DeckCraft (Slides)", [f"{DECK}/{f}" for f in ("NOTICE", "ATTRIBUTION.md", "LICENSE-MIT", "licenses/pdf-writer/LICENSE-ICC.txt")]),
     ("Apache License 2.0", ["LICENSE-APACHE"]),
     ("Word lists", ["starsheets/crates/spell/data/en-gb/LICENCE-SCOWL.txt", "starsheets/crates/spell/data/en-us/LICENCE-SCOWL.txt"]),
+    ("Names of characters", ["starsheets/crates/design/src/ui/character_picker/LICENSE-UNICODE.txt"]),
     (
         "Fonts",
         ["starsheets/crates/design/roboto/OFL.txt"]
