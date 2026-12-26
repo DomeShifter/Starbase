@@ -48,6 +48,29 @@ fn sort_words(v: &Value) -> String {
     format!("{by}, {order}{folders}")
 }
 
+/// "Folders by type, Starred by owner".
+fn group_words(v: &Value) -> String {
+    let place = |p: &str| match p {
+        "folders" => "Folders",
+        "sheet" => "Sheets",
+        "doc" => "Docs",
+        "slides" => "Slides",
+        "board" => "Kanban",
+        "starred" => "Starred",
+        "search" => "Search",
+        "shared" => "Shared with me",
+        "recent" => "Recent",
+        "bin" => "Bin",
+        _ => "",
+    };
+    let part = |part: &str| {
+        let (p, by) = part.split_once('=')?;
+        Some(format!("{} by {}", place(p), crate::group::GroupBy::from_word(by)?.label().to_lowercase()))
+    };
+    let parts: Vec<String> = v.as_str().unwrap_or("").split(',').filter_map(part).collect();
+    if parts.is_empty() { "None".into() } else { parts.join(", ") }
+}
+
 fn columns_words(v: &Value) -> String {
     let hidden: Vec<&str> =
         COL_WORDS.iter().filter(|(k, _)| v.as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(k)))).map(|(_, w)| *w).collect();
@@ -77,6 +100,7 @@ pub const ROWS: &[Row] = &[
     Row { name: "scheme", label: "Colour scheme", default: || Value::from("system"), words: scheme_words },
     Row { name: "drive.view", label: "Drive: list or grid", default: || Value::from("grid"), words: view_words },
     Row { name: "drive.sort", label: "Drive: sort", default: || Value::from("000"), words: sort_words },
+    Row { name: "drive.group", label: "Drive: groups", default: || Value::from(""), words: group_words },
     Row { name: "drive.hidden_columns", label: "Drive: list columns", default: || Value::Array(Vec::new()), words: columns_words },
     Row { name: "drive.grid", label: "Drive: grid cards", default: || Value::from("111"), words: cards_words },
     Row { name: "drive.tree_scope", label: "Drive: folder tree", default: || Value::from("this"), words: tree_words },

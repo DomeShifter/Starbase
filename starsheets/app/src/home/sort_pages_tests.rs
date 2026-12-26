@@ -1,5 +1,6 @@
 //! Card 616: the Sort button and its Alt+/ commands are only on the pages whose order they change.
 
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::View;
@@ -46,9 +47,10 @@ fn no_sort_where_it_does_nothing() {
         d.home_mut().navigate(v.clone());
         assert_eq!(sort_shown(&mut d), (false, 0), "{v:?}");
     }
-    for v in [View::Mine("ada".into()), View::Kind("sheet"), View::Starred, View::Shared(None), View::Sharing] {
+    // An app's home has no folders, so it has no command for where they stand.
+    for (v, n) in [(View::Mine("ada".into()), 5), (View::Kind("sheet"), 4), (View::Starred, 5), (View::Shared(None), 5), (View::Sharing, 5)] {
         d.home_mut().navigate(v.clone());
-        assert_eq!(sort_shown(&mut d), (true, 5), "{v:?}");
+        assert_eq!(sort_shown(&mut d), (true, n), "{v:?}");
     }
 }
 
@@ -77,5 +79,5 @@ fn the_folders_sort_is_kept_while_away() {
     d.home_mut().navigate(View::Mine("ada".into()));
     d.frames(4);
     assert_eq!(d.count_text("Sort: Size"), 1, "still by size");
-    assert_eq!(d.server.setting("starsheets_home_sort").as_deref(), Some("210"), "and saved so");
+    assert_eq!(d.home().store.setting("starsheets_home_sort").as_deref(), Some("210"), "and saved so");
 }

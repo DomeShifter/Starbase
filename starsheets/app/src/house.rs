@@ -134,6 +134,15 @@ pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enable
 
 /// [`menu_row`] with a tooltip that says what will happen (also on a greyed row; "": none).
 pub fn menu_row_tip(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, tip: &str, enabled: bool) -> bool {
+    named_row(ui, icon, label, keys, tip, enabled, label)
+}
+
+/// [`menu_row`] in a menu that has two rows with the same words: `name` is this one's name for tests.
+pub fn menu_row_as(ui: &mut Ui, icon: Option<&str>, label: &str, name: &str) -> bool {
+    named_row(ui, icon, label, "", "", true, name)
+}
+
+fn named_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, tip: &str, enabled: bool, name: &str) -> bool {
     let look = look();
     let nav = nav_before(ui, enabled);
     let r = nav_scope(ui, nav.lit, |ui| match icon.map(crate::icons::icon) {
@@ -143,7 +152,7 @@ pub fn menu_row_tip(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, ti
         None => ui::menu_row(ui, &look, None, label, keys, enabled),
     });
     let r = if tip.is_empty() { r } else { r.on_hover_text(tip).on_disabled_hover_text(tip) };
-    target(ui.ctx(), label, r.rect);
+    target(ui.ctx(), name, r.rect);
     nav_after(ui, &r, nav) || r.clicked()
 }
 
@@ -387,6 +396,13 @@ pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
 pub fn target_rect(ctx: &egui::Context, label: &str) -> Option<egui::Rect> {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).and_then(|t| t.0.get(label).filter(|(p, _)| *p == pass).map(|(_, r)| *r))
+}
+
+/// For tests, between two frames: where `label` was drawn in the last one, if it was.
+#[cfg(test)]
+pub fn target_drawn(ctx: &egui::Context, label: &str) -> Option<egui::Rect> {
+    let t = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL))?;
+    t.0.get(label).filter(|(p, _)| *p == t.1).map(|(_, r)| *r)
 }
 
 /// The controls drawn in the latest pass: label → centre `[x, y]` in points (CSS pixels at 100%).
