@@ -534,5 +534,9 @@ async fn decisions_s3_ids_undo_never_lands_on_a_person_who_reused_the_id() {
     let before = dump(&ph);
     let r = post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await;
     assert_ne!(r.status, 200, "Undo went through onto a different person: {}", r.json);
+    // The merge's own record says that its Undo was asked for (card 666), and nothing else changed.
+    let noted =
+        ph.with_db(|ix| ix.conn().execute("UPDATE merges SET kept = json_remove(kept, '$.stayed') WHERE id = ?1 AND kept LIKE '%stayed%'", [m]));
+    assert_eq!(noted.unwrap(), 1);
     assert_eq!(dump(&ph), before, "a refused Undo changed the index");
 }
