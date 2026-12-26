@@ -360,7 +360,7 @@ fn whole(runs: &[(String, FontFamily)]) -> String {
 }
 
 /// The open menu's row called `name`: as wide as a menu, unlike the toolbar's buttons.
-fn row<'h>(h: &'h Deck, name: &'h str) -> egui_kittest::Node<'h> {
+pub(crate) fn row<'h>(h: &'h Deck, name: &'h str) -> egui_kittest::Node<'h> {
     let fits = |label: &str| label.trim_end() == name || label.strip_prefix(name).is_some_and(|k| menus::press(k.trim()).is_some());
     h.query_all_by_label_contains(name)
         .rfind(|n| n.rect().width() >= 200.0 && n.accesskit_node().label().is_some_and(|l| fits(&l)))
