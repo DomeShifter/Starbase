@@ -390,6 +390,22 @@ fn a_letter_right_after_esc_or_sending_is_the_slides_once() {
     }
 }
 
+/// A click, with DeckCraft's own box looked for in every frame of it.
+#[track_caller]
+fn pick(h: &mut Deck, pos: Pos2, button: PointerButton) {
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    steps(h, 1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        steps(h, 1);
+        assert!(h.query_by_label("Post").is_none(), "DeckCraft's box was drawn");
+    }
+    for _ in 0..3 {
+        steps(h, 1);
+        assert!(h.query_by_label("Post").is_none(), "DeckCraft's box was drawn");
+    }
+}
+
 #[test]
 fn every_way_in_opens_our_window_and_never_deckcrafts() {
     #[track_caller]
@@ -418,14 +434,22 @@ fn every_way_in_opens_our_window_and_never_deckcrafts() {
     h.state_mut().0.app.ui.pane = Some("comments".into());
     steps(&mut h, 3);
     let at = h.get_by_label("+ New Comment").rect().center();
-    click_at(&mut h, at);
+    pick(&mut h, at, PointerButton::Primary);
     ours(&mut h, "comments panel");
+
+    let mut h = deck();
+    // An empty slide: a placeholder has a menu of its own, without a comment in it.
+    let all: Vec<u32> = h.state().0.app.session.active().unwrap().doc.slides[1].shapes.iter().map(|s| s.id.0).collect();
+    run(&mut h, "edit.delete", json!({"ids": all}));
+    pick(&mut h, pos2(700.0, 480.0), PointerButton::Secondary);
+    let at = h.get_by_label_contains("New Comment").rect().center();
+    pick(&mut h, at, PointerButton::Primary);
+    ours(&mut h, "right-click");
 
     let mut h = deck();
     send(&mut h, [tap(Key::M, CTRL_ALT)]);
     ours(&mut h, "key");
 
-    // The slide's right-click menu asks for DeckCraft's own box by name, as this does.
     let mut h = deck();
     h.state_mut().0.app.run("app.dialog", json!({"id": "comment"})).unwrap();
     ours(&mut h, "by name");
