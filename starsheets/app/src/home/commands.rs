@@ -145,7 +145,7 @@ impl Home {
         serde_json::json!({ "sortBy": self.sort.sort_by, "descending": self.sort.descending, "mixed": self.sort.mixed,
             "group": self.grouped_by().map(|by| by.word()),
             "groups": self.shown_groups().iter().map(|g| serde_json::json!({ "words": g.words, "n": g.n })).collect::<Vec<_>>(),
-            // The names in the order shown, folders included.
-            "order": self.shown_order().iter().map(|i| self.label_of(i)).collect::<Vec<_>>() })
+            // The first names in the order shown, folders included.
+            "order": self.shown_order().iter().take(200).map(|i| self.label_of(i)).collect::<Vec<_>>() })
     }
 }

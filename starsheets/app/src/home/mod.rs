@@ -2192,7 +2192,7 @@ impl Home {
             self.sort_items(&mut items);
         }
         match self.group_key() {
-            Some(group) => self.group_items(&group, items, self.sort.mixed),
+            Some(group) => self.group_items(&group, (folders, files), items, self.sort.mixed),
             None => (items, Vec::new()),
         }
     }

@@ -266,19 +266,23 @@ impl Home {
 
     /// Everything shown in its groups, and the headings. `items` comes sorted, `mixed` says whether the
     /// folders stand among the files; else they come first and are a group of their own.
-    pub(super) fn group_items(&self, key: &GroupKey, mut items: Vec<Item>, mixed: bool) -> (Vec<Item>, Vec<Group>) {
+    /// `rows`: the folders and files that `items` are.
+    pub(super) fn group_items(&self, key: &GroupKey, rows: (&[FolderRow], &[FileRow]), mut items: Vec<Item>, mixed: bool) -> (Vec<Item>, Vec<Group>) {
+        let files: HashMap<&str, &FileRow> = rows.1.iter().map(|f| (f.id.as_str(), f)).collect();
+        let owners: HashMap<&str, &str> = rows.0.iter().map(|f| (f.path.as_str(), f.owner.as_str())).collect();
+        let stats = self.all_folder_stats();
         let nobody = FileRow::default();
         let (by, today) = (key.by, key.today);
         let of = |item: &Item| match item {
-            Item::File(id) => Home::file_heading(by, today, self.file(id).unwrap_or(&nobody)),
+            Item::File(id) => Home::file_heading(by, today, files.get(id.as_str()).copied().unwrap_or(&nobody)),
             Item::Folder(p) => match by {
                 GroupBy::Type => Heading::Type(TypeGroup::Folders),
-                GroupBy::Owner => Home::owner_heading(self.folder(p).map_or("", |f| f.owner.as_str())),
-                _ => Heading::Date(DateGroup::of(local_day(self.folder_stats(p).0), today)),
+                GroupBy::Owner => Home::owner_heading(owners.get(p.as_str()).copied().unwrap_or("")),
+                _ => Heading::Date(DateGroup::of(stats.get(p.as_str()).and_then(|s| local_day(s.0)), today)),
             },
         };
-        let folders = if mixed { 0 } else { items.iter().take_while(|i| matches!(i, Item::Folder(_))).count() };
-        let rest = items.split_off(folders);
+        let top = if mixed { 0 } else { items.iter().take_while(|i| matches!(i, Item::Folder(_))).count() };
+        let rest = items.split_off(top);
         let mut heads = Vec::new();
         if !items.is_empty() {
             heads.push(Group { words: TypeGroup::Folders.words().into(), n: items.len() });
