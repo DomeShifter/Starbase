@@ -1914,6 +1914,11 @@ impl Link {
         if s.unsent_send { None } else { s.kept.question(now() / 1000.0, offset_min(now())) }
     }
 
+    /// Which kept changes [`Self::unsent_words`] are about.
+    pub fn unsent_about(&self) -> u64 {
+        self.state.borrow().kept.about()
+    }
+
     /// Discard: the kept changes offered are forgotten.
     pub fn discard_unsent(&self) {
         self.state.borrow_mut().kept.discard(&Browser);

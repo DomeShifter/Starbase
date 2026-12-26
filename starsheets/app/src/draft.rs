@@ -3,7 +3,9 @@
 //! account by its id. Only that person's page reads, writes or removes it. No browser here, so that tests
 //! reach it.
 
-use serde_json::Value as Json;
+use gridcraft_engine::core::CellRef;
+use gridcraft_ui_egui::SheetApp;
+use serde_json::{Value as Json, json};
 pub use starbase_design::unsent::{Owner, Store, owner};
 
 /// An account's id and a file's id have no slash.
@@ -31,6 +33,36 @@ pub fn give_back(store: &dyn Store, owner: &Owner, file: &str, open: impl FnOnce
     if read(store, owner, file).is_some_and(|v| open(&v)) {
         store.remove(&key(owner, file));
     }
+}
+
+/// Keeps the cell being typed in (sheet, cell, text) across a reload (the page reloads when Sheets itself
+/// was updated). False: it could not be kept, or it isn't known whose it is.
+pub fn keep_cell(store: &dyn Store, owner: Option<&Owner>, file: &str, app: &SheetApp) -> bool {
+    let Some(e) = app.editor.as_ref() else { return true };
+    let Some(owner) = owner else { return false };
+    let v = json!({ "sheet": e.sheet, "row": e.cell.row, "col": e.cell.col, "text": e.text, "lost": crate::opencell::lost(app) });
+    keep(store, owner, file, &v)
+}
+
+/// The file is on the page: opens the kept cell again with its text. What comes back is for a box: words
+/// that could not be entered anywhere.
+pub fn restore(store: &dyn Store, owner: &Owner, file: &str, app: &mut SheetApp) -> Option<String> {
+    let mut lost = None;
+    give_back(store, owner, file, |v| {
+        lost = v["lost"].as_str().map(str::to_string);
+        lost.is_some() || open(app, v)
+    });
+    lost
+}
+
+/// False: the cell did not open.
+fn open(app: &mut SheetApp, v: &Json) -> bool {
+    let (sheet, row, col) = (v["sheet"].as_u64().unwrap_or(0), v["row"].as_u64().unwrap_or(0), v["col"].as_u64().unwrap_or(0));
+    let cell = CellRef { row: row as u32, col: col as u32 };
+    let _ = app.run("sheet.activate", json!({ "sheet": sheet }));
+    let _ = app.run("selection.set", json!({ "range": cell.to_string() }));
+    app.begin_edit(Some(v["text"].as_str().unwrap_or("").to_string()), false);
+    app.editor.is_some()
 }
 
 fn read(store: &dyn Store, owner: &Owner, file: &str) -> Option<Json> {

@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::*;
-use serde_json::json;
+use gridcraft_engine::Session;
+use gridcraft_ui_egui::Services;
 
 #[derive(Default)]
 struct Tab(RefCell<BTreeMap<String, String>>);
@@ -106,4 +107,266 @@ fn a_draft_goes_only_after_its_cell_is_open() {
     assert_eq!(kept().as_deref(), Some("half a word"), "it did not open");
     give_back(&tab, &ann, "f1", |_| true);
     assert_eq!(kept(), None);
+}
+
+// ---- the kept cell and a real spreadsheet: it is given back when the page joins the file (again) ----
+
+const BOX: &str = "Not entered";
+
+/// A spreadsheet with the sheets 0 and 1, the first in view.
+fn book() -> SheetApp {
+    let mut app = SheetApp::new(Session::new(), Services::default());
+    app.ui.autocomplete = false;
+    for (command, args) in [("file.new", json!({})), ("home.insertSheet", json!({"name": "Two"})), ("sheet.activate", json!({"sheet": 0}))] {
+        app.session.execute(command, args).unwrap();
+    }
+    app
+}
+
+fn types(app: &mut SheetApp, sheet: usize, at: &str, text: &str) {
+    app.session.execute("sheet.activate", json!({ "sheet": sheet })).unwrap();
+    app.session.execute("selection.set", json!({ "range": at })).unwrap();
+    app.begin_edit(Some(text.into()), false);
+}
+
+/// Somebody protects sheet `sheet`, or takes that away. What is in view stays.
+fn lock(app: &mut SheetApp, sheet: usize, on: bool) {
+    let shown = app.session.active().unwrap().wb.active_sheet();
+    app.session.execute("sheet.activate", json!({ "sheet": sheet })).unwrap();
+    app.session.execute(if on { "review.protectSheet" } else { "review.unprotectSheet" }, json!({})).unwrap();
+    app.session.execute("sheet.activate", json!({ "sheet": shown })).unwrap();
+}
+
+/// The open cell: its sheet, its place and its text.
+fn being_typed(app: &SheetApp) -> Option<(usize, String, String)> {
+    app.editor.as_ref().map(|e| (e.sheet, e.cell.to_string(), e.text.clone()))
+}
+
+fn joins(tab: &Tab, app: &mut SheetApp) {
+    if let Some(text) = restore(tab, &account("a1"), "f1", app) {
+        app.message = Some((BOX.into(), text));
+    }
+}
+
+fn kept(tab: &Tab) -> Option<String> {
+    words(tab, &account("a1"), "f1")
+}
+
+/// "half" was typed in B2, the page loaded again, and B2 is locked meanwhile.
+fn locked_meanwhile() -> (Tab, SheetApp) {
+    let (tab, mut app) = (Tab::default(), book());
+    types(&mut app, 0, "B2", "half");
+    assert!(keep_cell(&tab, Some(&account("a1")), "f1", &app));
+    app.cancel_edit();
+    lock(&mut app, 0, true);
+    joins(&tab, &mut app);
+    assert_eq!((being_typed(&app), kept(&tab).as_deref()), (None, Some("half")), "it can't open now");
+    app.message = None;
+    (tab, app)
+}
+
+#[test]
+fn a_locked_draft_waits_while_another_cell_is_typed_in() {
+    let (tab, mut app) = locked_meanwhile();
+    types(&mut app, 1, "D4", "other");
+    joins(&tab, &mut app);
+    assert_eq!(being_typed(&app), Some((1, "D4".into(), "other".into())));
+    assert_eq!(kept(&tab).as_deref(), Some("half"), "still locked");
+    assert!(app.message.is_none(), "and nobody is interrupted: {:?}", app.message);
+    lock(&mut app, 0, false);
+    joins(&tab, &mut app);
+    assert_eq!(being_typed(&app), Some((1, "D4".into(), "other".into())));
+    assert_eq!(kept(&tab).as_deref(), Some("half"), "unlocked");
+    assert!(app.commit_edit(0, 0, false, false));
+    joins(&tab, &mut app);
+    assert_eq!(being_typed(&app), Some((0, "B2".into(), "half".into())), "its own cell, when nothing is open");
+    assert_eq!(kept(&tab), None);
+}
+
+#[test]
+fn a_draft_waits_while_its_own_cell_is_typed_in() {
+    let (tab, mut app) = locked_meanwhile();
+    lock(&mut app, 0, false);
+    types(&mut app, 0, "B2", "new");
+    joins(&tab, &mut app);
+    assert_eq!(being_typed(&app), Some((0, "B2".into(), "new".into())));
+    assert_eq!(kept(&tab).as_deref(), Some("half"));
+}
+
+/// The page is to load again while an earlier draft still waits: that is one place, for one draft.
+#[test]
+fn a_draft_that_waits_is_not_replaced_by_the_next() {
+    let (tab, mut app) = locked_meanwhile();
+    types(&mut app, 1, "D4", "other");
+    assert!(!keep_cell(&tab, Some(&account("a1")), "f1", &app), "the page stays as it is");
+    assert_eq!(kept(&tab).as_deref(), Some("half"));
+    app.cancel_edit();
+    assert!(keep_cell(&tab, Some(&account("a1")), "f1", &app), "nothing is being typed");
+    assert!(
+        !keep_cell(&tab, None, "f1", &{
+            types(&mut app, 1, "D4", "other");
+            app
+        }),
+        "whose it is isn't known"
+    );
+}
+
+/// The place it was typed in is no cell of its own any more, or not there at all.
+#[test]
+fn a_draft_opens_in_no_cell_but_its_own() {
+    let (tab, mut app) = locked_meanwhile();
+    lock(&mut app, 0, false);
+    app.session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    app.session.execute("home.mergeCells", json!({"range": "A1:B2"})).unwrap();
+    joins(&tab, &mut app);
+    assert_eq!((being_typed(&app), kept(&tab).as_deref()), (None, Some("half")), "merged away");
+    let mut gone = cell("far");
+    gone["sheet"] = 7.into();
+    let (tab, mut app) = (Tab::default(), book());
+    keep(&tab, &account("a1"), "f1", &gone);
+    joins(&tab, &mut app);
+    assert_eq!((being_typed(&app), kept(&tab).as_deref()), (None, Some("far")), "no such sheet");
+}
+
+/// The box holds what was typed and could not be entered: neither a draft nor GridCraft's own words
+/// take its place.
+#[test]
+fn a_box_with_words_is_not_replaced() {
+    let (tab, mut app) = locked_meanwhile();
+    let mut lost = cell("=A1+");
+    lost["lost"] = "This was not entered: =A1+".into();
+    for draft in [None, Some(lost)] {
+        if let Some(d) = draft {
+            tab.remove(&key(&account("a1"), "f1"));
+            keep(&tab, &account("a1"), "f1", &d);
+        }
+        let was = kept(&tab);
+        app.message = Some((BOX.into(), "typed before".into()));
+        joins(&tab, &mut app);
+        assert_eq!(app.message.as_ref().map(|m| m.1.as_str()), Some("typed before"));
+        assert_eq!(kept(&tab), was);
+    }
+    app.message = None;
+    joins(&tab, &mut app);
+    assert_eq!(app.message.as_ref().map(|m| m.1.as_str()), Some("This was not entered: =A1+"));
+    assert_eq!(kept(&tab), None, "the box has it");
+}
+
+/// Fixed-seed random numbers (xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % n as u64) as usize
+    }
+}
+
+const CELLS: [&str; 3] = ["A1", "B2", "C3"];
+
+fn in_cell(app: &SheetApp, sheet: usize, at: CellRef) -> String {
+    let wb = &app.session.active().unwrap().wb;
+    gridcraft_engine::display::edit_text(wb, wb.sheet(sheet).unwrap(), at)
+}
+
+fn is_locked(app: &SheetApp, sheet: usize, at: CellRef) -> bool {
+    app.session.locked_cell_message(sheet, at).is_some()
+}
+
+/// Card 647: cells opened, typed in, closed, locked and unlocked, the connection lost and the page loaded
+/// again, in a random order (fixed seeds). After every step each typed word is in a cell, in the open one,
+/// in a box or still kept, unless the person themselves typed over it or pressed Escape.
+#[test]
+fn typed_words_are_never_lost_in_any_order() {
+    // How often a draft waited for an open cell, opened, was locked out; a page stayed as it was.
+    let mut met = [0; 4];
+    for seed in 1..=400u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (tab, mut app, me) = (Tab::default(), book(), account("a1"));
+        let (mut typed, mut n, mut did): (Vec<String>, usize, Vec<&str>) = (Vec::new(), 0, Vec::new());
+        let mut word = |typed: &mut Vec<String>| {
+            n += 1;
+            typed.push(format!("w{n:03}x"));
+            typed.last().cloned().unwrap()
+        };
+        for _ in 0..60 {
+            let step = ["open", "type", "type", "enter", "escape", "lock", "unlock", "reconnect", "reload", "rows moved", "box read"][r.below(11)];
+            did.push(step);
+            let waits = tab.get(&key(&me, "f1"));
+            match step {
+                // A box that is open has to be closed first.
+                "open" if app.editor.is_none() && app.message.is_none() => {
+                    types(&mut app, r.below(2), CELLS[r.below(3)], "");
+                    app.message = None;
+                }
+                "type" => {
+                    if let Some(e) = app.editor.as_mut() {
+                        e.text.push_str(&word(&mut typed));
+                    }
+                }
+                // Enter in a cell that was locked while it was open: GridCraft's own answer, not asked here.
+                "enter" if app.editor.as_ref().is_some_and(|e| e.sheet_uid == 0 || !is_locked(&app, e.sheet, e.cell)) => {
+                    let (sheet, at) = app.editor.as_ref().map(|e| (e.sheet, e.cell)).unwrap();
+                    let before = in_cell(&app, sheet, at);
+                    app.commit_edit(0, 0, false, false);
+                    crate::opencell::say(&mut app);
+                    let after = in_cell(&app, sheet, at);
+                    typed.retain(|w| !before.contains(w) || after.contains(w));
+                }
+                "escape" => {
+                    if let Some(e) = app.editor.as_ref() {
+                        typed.retain(|w| !e.text.contains(w));
+                        app.cancel_edit();
+                    }
+                }
+                "lock" | "unlock" => lock(&mut app, r.below(2), step == "lock"),
+                "reconnect" | "reload" => {
+                    if step == "reload" && app.message.is_none() {
+                        if keep_cell(&tab, Some(&me), "f1", &app) {
+                            app.cancel_edit();
+                        } else {
+                            met[3] += 1;
+                        }
+                    }
+                    let (open, waits) = (being_typed(&app), tab.get(&key(&me, "f1")));
+                    joins(&tab, &mut app);
+                    if let Some(v) = waits.as_ref().map(|t| serde_json::from_str::<Json>(t).unwrap()) {
+                        if open.is_some() {
+                            met[0] += 1;
+                            assert_eq!((being_typed(&app), tab.get(&key(&me, "f1"))), (open, waits), "seed {seed}: {did:?}");
+                        } else if let Some((sheet, _, text)) = being_typed(&app) {
+                            met[1] += 1;
+                            let e = app.editor.as_ref().unwrap();
+                            assert_eq!(json!([sheet, e.cell.row, e.cell.col, text]), json!([v["sheet"], v["row"], v["col"], v["text"]]));
+                        } else {
+                            met[2] += 1;
+                        }
+                    }
+                    app.message.take_if(|m| m.0 != BOX);
+                }
+                "rows moved" => {
+                    if let Some(e) = app.editor.as_mut() {
+                        e.sheet_uid = 0;
+                    }
+                }
+                "box read" => {
+                    if let Some((_, text)) = app.message.take() {
+                        typed.retain(|w| !text.contains(w));
+                    }
+                }
+                _ => {}
+            }
+            let mut all: String = tab.keys().iter().filter_map(|k| tab.get(k)).collect();
+            all += &app.editor.as_ref().map(|e| e.text.clone()).unwrap_or_default();
+            all += &app.message.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+            for (sheet, at) in (0..2).flat_map(|s| CELLS.map(|c| (s, CellRef::parse(c).unwrap()))) {
+                all += &in_cell(&app, sheet, at);
+            }
+            let lost: Vec<&String> = typed.iter().filter(|w| !all.contains(*w)).collect();
+            assert!(lost.is_empty(), "seed {seed}: {lost:?} after {did:?}; before it {waits:?} was kept");
+        }
+    }
+    assert!(met.iter().all(|n| *n > 20), "each of them happened: {met:?}");
 }

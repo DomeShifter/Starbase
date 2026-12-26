@@ -645,5 +645,27 @@ fn without_accounts_copies_have_their_own_place() {
     assert_eq!(offered(&opens_as(&store, &account("", "none"))), None);
 }
 
+/// Which copy a press on the bar is for: the next one, and newer words in the same one, are another.
+#[test]
+fn each_copy_offered_has_its_own_number() {
+    let store = Fake::new();
+    let ann = account("a1", "ann");
+    let mut writer = Kept::default();
+    let made = writer.made(T + MINUTE);
+    writer.keep(&store, Some(&ann), &copy("newest", T + MINUTE), made);
+    keeps(&store, &ann, "older", T);
+    let mut page = opens_as(&store, &ann);
+    let first = page.about();
+    assert_eq!(page.about(), first, "it stays the same while nothing changes");
+    let made = writer.made(T + 2.0 * MINUTE);
+    writer.keep(&store, Some(&ann), &copy("newest and more", T + 2.0 * MINUTE), made);
+    page.changed(&store);
+    let newer = page.about();
+    assert_eq!(offered(&page).as_deref(), Some("newest and more"));
+    page.discard(&store);
+    assert_eq!(offered(&page).as_deref(), Some("older"));
+    assert!(first != newer && newer != page.about() && first != page.about());
+}
+
 #[path = "unsent_random_tests.rs"]
 mod random;

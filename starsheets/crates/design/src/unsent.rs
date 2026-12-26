@@ -14,6 +14,8 @@
 //!   ([`Kept::look`]); a file that can't be opened doesn't show them ([`Kept::all`]). A username is never
 //!   empty and never holds a slash, so no key is read as another person's.
 
+use std::hash::{Hash, Hasher};
+
 use crate::save::{UNSENT_PREFIX, Unsent, offline_words, unsent_key, unsent_words};
 
 /// Send was pressed, but that copy is gone from the store.
@@ -330,6 +332,15 @@ impl Kept {
     pub fn question(&self, now: f64, offset_min: i32) -> Option<String> {
         let (_, u) = self.offered.as_ref().filter(|_| !self.offline)?;
         Some(unsent_words(u.at, now, offset_min))
+    }
+
+    /// Which copy the question is about: another number for every other copy, and for newer words in the same.
+    pub fn about(&self) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
+        if let Some((key, u)) = &self.offered {
+            (key, u.at.to_bits(), u.bytes.len()).hash(&mut h);
+        }
+        h.finish()
     }
 
     /// Discard: the copy offered goes, and the next one is offered.

@@ -255,7 +255,9 @@ impl Live {
             && let Some(owner) = draft_owner()
         {
             self.draft_due = false;
-            restore_draft(app, &owner, self.file.as_ref().map_or("", |(_, id)| id.as_str()));
+            if let Some(text) = draft::restore(&TabStore, &owner, self.file.as_ref().map_or("", |(_, id)| id.as_str()), app) {
+                app.message = Some((crate::messages::NOT_ENTERED.into(), text));
+            }
         }
         if self.queue.any_too_big()
             && let (typing_on, shown) = (typing_sheet(app), on_screen(app))
@@ -577,7 +579,7 @@ impl Live {
                 // A cell being typed in comes back after the reload with its text. Where that can't be
                 // kept, the page stays as it is.
                 let mut stays = tried || !self.queue.is_empty();
-                if !stays && !keep_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or("")) {
+                if !stays && !draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app) {
                     stays = true;
                     app.message = Some((NOT_RELOADED.into(), NOT_RELOADED_WHY.into()));
                 }
@@ -851,35 +853,8 @@ pub fn draft_owner() -> Option<Owner> {
     draft::owner(page_person::account(), page_person::current().is_some(), crate::account::app_shown())
 }
 
-/// Keeps the cell being typed in (sheet, cell, text) across a reload (the page reloads when StarSheets
-/// itself was updated; nothing typed may be lost). False: it could not be kept.
-fn keep_draft(app: &SheetApp, file: &str) -> bool {
-    let Some(e) = app.editor.as_ref() else { return true };
-    let v = serde_json::json!({ "sheet": e.sheet, "row": e.cell.row, "col": e.cell.col, "text": e.text, "lost": crate::opencell::lost(app) });
-    draft_owner().is_some_and(|owner| draft::keep(&TabStore, &owner, file, &v))
-}
-
 const NOT_RELOADED: &str = "Reload when you're ready";
 const NOT_RELOADED_WHY: &str = "Starbase was updated. This browser has no room to keep the cell you're typing in, so the page did not reload by itself. Finish the cell, then reload the page.";
-
-/// Opens the kept cell again with its text, once, after the file has loaded.
-fn restore_draft(app: &mut SheetApp, owner: &Owner, file: &str) {
-    draft::give_back(&TabStore, owner, file, |v| open_draft(app, v));
-}
-
-/// False: the cell did not open.
-fn open_draft(app: &mut SheetApp, v: &serde_json::Value) -> bool {
-    if let Some(text) = v["lost"].as_str() {
-        app.message = Some((crate::messages::NOT_ENTERED.into(), text.into()));
-        return true;
-    }
-    let (sheet, row, col) = (v["sheet"].as_u64().unwrap_or(0), v["row"].as_u64().unwrap_or(0), v["col"].as_u64().unwrap_or(0));
-    let cell = gridcraft_engine::core::CellRef { row: row as u32, col: col as u32 };
-    let _ = app.run("sheet.activate", serde_json::json!({ "sheet": sheet }));
-    let _ = app.run("selection.set", serde_json::json!({ "range": cell.to_string() }));
-    app.begin_edit(Some(v["text"].as_str().unwrap_or("").to_string()), false);
-    app.editor.is_some()
-}
 
 /// Each sheet's scroll position in this window, by sheet name. GridCraft keeps scroll positions
 /// under the sheet's id, and a workbook that comes back from the server (an undo, another tab's
