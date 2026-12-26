@@ -137,8 +137,8 @@ fn opened(set: impl FnOnce(&mut Page)) -> Win {
     h
 }
 
-fn key(key: Key, repeat: bool) -> Event {
-    Event::Key { key, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE }
+fn key(key: Key, pressed: bool) -> Event {
+    Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
 }
 
 fn text(t: &str) -> Event {
@@ -156,6 +156,7 @@ fn at_once(h: &mut Win, events: impl IntoIterator<Item = Event>) {
 }
 
 fn press(h: &mut Win, k: Key) {
+    at_once(h, [key(k, true)]);
     at_once(h, [key(k, false)]);
 }
 
@@ -223,12 +224,14 @@ fn enter_presses_the_main_button_only_if_asked() {
 fn enter_that_opened_the_window_or_is_held_does_nothing() {
     let mut h = page(|_| ());
     h.state_mut().open = true;
-    at_once(&mut h, [key(Key::Enter, false)]);
+    at_once(&mut h, [key(Key::Enter, true)]);
     assert_eq!(ends(&h), [], "in the frame it opens");
+    // Not let go of in between: egui itself marks these as repeats.
     for _ in 0..5 {
         at_once(&mut h, [key(Key::Enter, true)]);
     }
     assert_eq!(ends(&h), [], "held");
+    at_once(&mut h, [key(Key::Enter, false)]);
     press(&mut h, Key::Enter);
     assert_eq!(ends(&h), [FormEnd::Main], "pressed again");
 }
@@ -272,7 +275,7 @@ fn enter_on_another_button_is_that_button() {
 fn the_button_knows_what_was_typed_in_the_same_frame() {
     let mut h = opened(|_| ());
     assert!(h.ctx.memory(|m| m.has_focus(word_box())));
-    at_once(&mut h, [text("bad"), key(Key::Enter, false)]);
+    at_once(&mut h, [text("bad"), key(Key::Enter, true)]);
     assert_eq!((ends(&h), h.state().word.as_str()), (&[][..], "bad"));
 }
 
@@ -291,15 +294,15 @@ fn escape_closes_an_open_list_first() {
 #[test]
 fn two_in_one_frame_count_once_and_the_first_wins() {
     let mut h = opened(|_| ());
-    at_once(&mut h, [key(Key::Enter, false), key(Key::Enter, false)]);
+    at_once(&mut h, [key(Key::Enter, true), key(Key::Enter, false), key(Key::Enter, true)]);
     assert_eq!(ends(&h), [FormEnd::Main], "Enter twice");
 
     let mut h = opened(|_| ());
-    at_once(&mut h, [key(Key::Escape, false), key(Key::Enter, false)]);
+    at_once(&mut h, [key(Key::Escape, true), key(Key::Enter, true)]);
     assert_eq!(ends(&h), [FormEnd::Esc], "Escape first");
 
     let mut h = opened(|_| ());
-    at_once(&mut h, [key(Key::Enter, false), key(Key::Escape, false)]);
+    at_once(&mut h, [key(Key::Enter, true), key(Key::Escape, true)]);
     assert_eq!(ends(&h), [FormEnd::Main], "Enter first");
 
     let mut h = opened(|_| ());
@@ -311,7 +314,7 @@ fn two_in_one_frame_count_once_and_the_first_wins() {
     let mut h = opened(|_| ());
     let at = place(&h, FormEnd::Other(0));
     at_once(&mut h, [Event::PointerMoved(at)]);
-    at_once(&mut h, [button(at, true), button(at, false), key(Key::Enter, false)]);
+    at_once(&mut h, [button(at, true), button(at, false), key(Key::Enter, true)]);
     assert_eq!(ends(&h), [FormEnd::Other(0)], "Cancel, then Enter");
 }
 
@@ -321,12 +324,12 @@ fn letters_around_the_window_arrive_once() {
     h.state_mut().open = true;
     at_once(&mut h, [text("ab")]);
     assert_eq!((h.state().word.as_str(), h.state().text.as_str()), ("ab", ""), "typed while it opened");
-    at_once(&mut h, [text("c"), key(Key::Enter, false), text("d")]);
+    at_once(&mut h, [text("c"), key(Key::Enter, true), text("d")]);
     steps(&mut h, 4);
     assert_eq!((h.state().word.as_str(), h.state().text.as_str()), ("abc", "d"), "typed right after Enter");
 
     let mut h = opened(|p| p.stays = true);
-    at_once(&mut h, [text("a"), key(Key::Enter, false), text("b"), key(Key::Escape, false), text("c")]);
+    at_once(&mut h, [text("a"), key(Key::Enter, true), text("b"), key(Key::Escape, true), text("c")]);
     steps(&mut h, 4);
     assert_eq!((h.state().word.as_str(), h.state().text.as_str()), ("abc", ""), "the window stayed");
     assert_eq!(ends(&h), [FormEnd::Main, FormEnd::Esc]);
@@ -335,9 +338,10 @@ fn letters_around_the_window_arrive_once() {
 #[test]
 fn opened_again_at_once_the_keyboard_still_finds_its_way_back() {
     let mut h = opened(|_| ());
-    h.input_mut().events.push(key(Key::Escape, false));
+    h.input_mut().events.push(key(Key::Escape, true));
     h.step();
     assert!(!h.state().open);
+    h.input_mut().events.push(key(Key::Escape, false));
     h.state_mut().open = true;
     steps(&mut h, 3);
     press(&mut h, Key::Escape);
@@ -383,7 +387,8 @@ fn a_note_has_its_own_colour() {
     let own = Color32::from_rgb(1, 2, 3);
     let mut found = false;
     let mut form = PickForm::default();
-    for _ in 0..3 {
+    // The window fades in.
+    for _ in 0..60 {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let o = FormOptions {
                 id: "t:note",

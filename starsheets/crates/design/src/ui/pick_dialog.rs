@@ -206,6 +206,16 @@ impl PickForm {
         })
     }
 
+    /// The keyboard back in the window, where it was last, if nothing has it.
+    fn refocus(&self, ctx: &Context) {
+        if ctx.memory(|m| m.focused()).is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && let Some(last) = self.focus.filter(|id| ctx.read_response(*id).is_some())
+        {
+            ctx.memory_mut(|m| m.request_focus(last));
+        }
+    }
+
     /// Draws the window. `buttons` is asked after `body`, so it knows what was typed in this frame.
     pub fn show<'b, S, R>(
         &mut self,
@@ -227,6 +237,10 @@ impl PickForm {
         let on_top = opening || ctx.memory(|m| m.top_modal_layer()).is_none_or(|l| l.id == id);
         // Before the body: a list that this frame's key closes is still open here.
         let list_open = egui::Popup::is_any_open(ctx);
+        // egui took the keyboard away for an Escape already; what was typed before it still belongs in the box.
+        if on_top && !opening {
+            self.refocus(ctx);
+        }
         let (key, click) = if on_top { self.take_keys(ctx, o.enter) } else { (None, None) };
         let esc = key.is_some_and(|at| ctx.input(|i| i.events.get(at).is_some_and(is_esc)));
         // A held key's repeats are no presses.
@@ -265,12 +279,7 @@ impl PickForm {
             ctx.input_mut(|i| i.events.retain(|e| !is_typing(e)));
         }
         // Escape, Enter and a click beside a box take the keyboard out of it; while the window is open it stays.
-        if focused.is_none()
-            && !egui::Popup::is_any_open(ctx)
-            && let Some(last) = self.focus.filter(|id| ctx.read_response(*id).is_some())
-        {
-            ctx.memory_mut(|m| m.request_focus(last));
-        }
+        self.refocus(ctx);
         self.focus = ctx.memory(|m| m.focused()).or(self.focus);
         self.drawn = self.drawn.saturating_add(1);
         if opening || !self.later.is_empty() {
