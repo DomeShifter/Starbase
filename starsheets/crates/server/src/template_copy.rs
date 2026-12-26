@@ -144,7 +144,8 @@ fn fresh_core(t: &str, who: &str, now: &str) -> Result<String, No> {
     let d = parse(t)?;
     let root = d.root_element();
     let (who, now) = (esc(who), esc(now));
-    let date = |name: &str| format!(r#"<dcterms:{name} xmlns:dcterms="{NS_TERMS}" xmlns:xsi="{NS_XSI}" xsi:type="dcterms:W3CDTF">{now}</dcterms:{name}>"#);
+    let date =
+        |name: &str| format!(r#"<dcterms:{name} xmlns:dcterms="{NS_TERMS}" xmlns:xsi="{NS_XSI}" xsi:type="dcterms:W3CDTF">{now}</dcterms:{name}>"#);
     let fields = [
         (NS_DC, "creator", format!(r#"<dc:creator xmlns:dc="{NS_DC}">{who}</dc:creator>"#)),
         (NS_CP, "lastModifiedBy", format!(r#"<cp:lastModifiedBy xmlns:cp="{NS_CP}">{who}</cp:lastModifiedBy>"#)),
@@ -183,9 +184,8 @@ fn fresh_types(t: &str, main: &str, as_template: bool, gone: &BTreeSet<String>) 
     let mut edits: Vec<Edit> = over().filter(|n| gone.iter().any(|g| named(n, g))).map(|n| cut(n.range())).collect();
     let own = over().find(|n| named(n, main));
     let ending = main.rsplit('.').next().unwrap_or("");
-    let by_ending = || {
-        root.children().find(|n| n.tag_name().name() == "Default" && n.attribute("Extension").is_some_and(|e| e.eq_ignore_ascii_case(ending)))
-    };
+    let by_ending =
+        || root.children().find(|n| n.tag_name().name() == "Default" && n.attribute("Extension").is_some_and(|e| e.eq_ignore_ascii_case(ending)));
     let now = own.or_else(by_ending).and_then(|n| n.attribute("ContentType")).unwrap_or("");
     if now != CT_DOCUMENT && now != CT_TEMPLATE {
         // A macro file under another ending, for one: Word would not open the copy.
@@ -251,7 +251,10 @@ pub(crate) fn make(bytes: &[u8], who: &str, now: &str, as_template: bool) -> Res
     for r in rels.iter().filter(|r| r.of_comments() && !r.external) {
         comments.insert(r.to.clone().ok_or(No::Damaged)?);
     }
-    for n in parse(&types)?.descendants().filter(|n| n.attribute("ContentType").is_some_and(|c| COMMENT_TYPES.iter().any(|t| c.ends_with(&format!(".{t}"))))) {
+    for n in parse(&types)?
+        .descendants()
+        .filter(|n| n.attribute("ContentType").is_some_and(|c| COMMENT_TYPES.iter().any(|t| c.ends_with(&format!(".{t}")))))
+    {
         let part = n.attribute("PartName").map(|p| p.trim_start_matches('/').to_lowercase());
         comments.extend(part.and_then(|p| names.get(&p).cloned()));
     }

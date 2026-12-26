@@ -607,7 +607,10 @@ fn save_as_template_has_its_own_words_and_no_cards() {
         h.run_steps(2);
         let asks = h.state().creates();
         assert_eq!(asks.len(), 1);
-        assert_eq!(asks[0].query(), "api/new?kind=doc&name=Club%20letter&folder=Home%20projects&template=file%3Aa%20b&as=template&token=0123456789abcdef");
+        assert_eq!(
+            asks[0].query(),
+            "api/new?kind=doc&name=Club%20letter&folder=Home%20projects&template=file%3Aa%20b&as=template&token=0123456789abcdef"
+        );
     }
 }
 
@@ -623,7 +626,11 @@ fn a_file_from_a_template_shows_that_one_card() {
         h.run_steps(2);
         let asks = h.state().creates();
         assert_eq!(asks.len(), 1);
-        assert_eq!((asks[0].name.as_str(), asks[0].template.as_str(), asks[0].as_template), ("Invitation", "file:t1", false), "the name was selected: typing replaced it");
+        assert_eq!(
+            (asks[0].name.as_str(), asks[0].template.as_str(), asks[0].as_template),
+            ("Invitation", "file:t1", false),
+            "the name was selected: typing replaced it"
+        );
     }
 }
 

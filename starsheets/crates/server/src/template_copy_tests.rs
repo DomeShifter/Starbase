@@ -106,7 +106,15 @@ fn made(bytes: &[u8], as_template: bool) -> Vec<u8> {
 fn comments_go_with_everything_only_they_use() {
     let out = made(&file(&[]), true);
     let all = parts(&out);
-    for gone in ["comments.xml", "commentsExtended.xml", "commentsIds.xml", "commentsExtensible.xml", "people.xml", "media/only.png", "_rels/comments.xml.rels"] {
+    for gone in [
+        "comments.xml",
+        "commentsExtended.xml",
+        "commentsIds.xml",
+        "commentsExtensible.xml",
+        "people.xml",
+        "media/only.png",
+        "_rels/comments.xml.rels",
+    ] {
         assert!(!all.contains_key(&format!("word/{gone}")), "{gone} stayed");
     }
     for (name, b) in &all {
@@ -154,7 +162,10 @@ fn author_dates_and_tracking_are_fresh() {
     let s = part(&out, "word/settings.xml");
     assert!(!s.contains("trackRevisions") && s.contains("zoom") && s.contains("evenAndOddHeaders"), "{s}");
     // Fields that aren't there are added, also to an empty list of properties.
-    for empty in [r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>"#, r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"></cp:coreProperties>"#] {
+    for empty in [
+        r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>"#,
+        r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"></cp:coreProperties>"#,
+    ] {
         let core = part(&made(&file(&[("docProps/core.xml", empty)]), false), "docProps/core.xml");
         let d = roxmltree::Document::parse(&core).unwrap();
         assert_eq!(d.root_element().children().filter(|n| n.is_element()).count(), 4, "{core}");
@@ -235,7 +246,11 @@ fn signed_locked_and_damaged_files_are_refused() {
         assert_eq!(make(&file(&change), "Ann", NOW, true), Err(No::Damaged), "{what}");
     }
     let twisted = rels(&[("comments", "document.xml")]);
-    assert_eq!(make(&file(&[("word/_rels/document.xml.rels", &twisted)]), "Ann", NOW, true), Err(No::Damaged), "the text itself named as the comments");
+    assert_eq!(
+        make(&file(&[("word/_rels/document.xml.rels", &twisted)]), "Ann", NOW, true),
+        Err(No::Damaged),
+        "the text itself named as the comments"
+    );
 }
 
 #[test]

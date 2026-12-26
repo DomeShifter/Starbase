@@ -505,7 +505,8 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
             note_line(ui, icon, "error", look.danger, words);
         } else if let Some(second) = clash_name_as(state.kind, state.ending(), &state.name, view.taken) {
             ui.add_space(space::XS);
-            let words = format!("“{}” is already in {}. {} makes a second one called “{second}”.", state.name.trim(), view.place_name, state.purpose.verb());
+            let words =
+                format!("“{}” is already in {}. {} makes a second one called “{second}”.", state.name.trim(), view.place_name, state.purpose.verb());
             note_line(ui, icon, "warning", warning_colour(dark), &words);
         }
         // No place words = the file has no folder (a notebook, card 311): no "Save in" row.

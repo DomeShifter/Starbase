@@ -104,7 +104,10 @@ async fn a_template_and_a_document_from_it_leave_the_source_alone() {
         assert!(part(&b, "docProps/core.xml").contains("Ann Lee") && !part(&b, "docProps/core.xml").contains("Old"));
     }
     // It is its own file: nobody the source is shared with gets the template.
-    assert_eq!(w.send(&w.bob, "GET", &format!("/api/files/{tid}"), vec![]).await.status, w.send(&w.bob, "GET", "/api/files/0123456789abcdef", vec![]).await.status);
+    assert_eq!(
+        w.send(&w.bob, "GET", &format!("/api/files/{tid}"), vec![]).await.status,
+        w.send(&w.bob, "GET", "/api/files/0123456789abcdef", vec![]).await.status
+    );
 }
 
 #[tokio::test]
@@ -174,7 +177,9 @@ async fn a_refusal_makes_nothing_says_why_and_the_same_token_works_afterwards() 
     assert_eq!(w.count(&w.ann, "ann").await, 3, "only the three uploads");
     // The suggestions settled: the same window, the same token.
     let put = send(&w.app, &w.ip, "PUT", &format!("/api/files/{src}"), &w.ann, &[("if-match", "*")], file(&[])).await;
-    let put = if put.status == 200 { put } else {
+    let put = if put.status == 200 {
+        put
+    } else {
         let tag = w.send(&w.ann, "GET", &format!("/api/files/{src}"), vec![]).await.headers.get("etag").unwrap().to_str().unwrap().to_string();
         send(&w.app, &w.ip, "PUT", &format!("/api/files/{src}"), &w.ann, &[("if-match", &tag)], file(&[])).await
     };
@@ -210,7 +215,8 @@ async fn a_source_that_is_moving_or_unreadable_says_try_again() {
     let w = world().await;
     let src = w.upload(&w.ann, "Letter.docx", file(&[])).await;
     let rec = w.app.store.meta().join("transfers.json");
-    std::fs::write(&rec, json!({"aa": {"kind": "move", "src": "ann/Letter.docx", "target": "bob/Letter.docx", "state": "copying"}}).to_string()).unwrap();
+    std::fs::write(&rec, json!({"aa": {"kind": "move", "src": "ann/Letter.docx", "target": "bob/Letter.docx", "state": "copying"}}).to_string())
+        .unwrap();
     let g = w.save_as(&w.ann, &src, "Club", "busy-1").await;
     assert_eq!((g.status, g.json["error"].as_str()), (409, Some(super::TRY_AGAIN)), "{}", g.json);
     let out = w.save_as(&w.bob, &src, "Club", "busy-2").await;

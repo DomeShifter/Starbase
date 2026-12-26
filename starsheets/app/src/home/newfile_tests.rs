@@ -396,9 +396,7 @@ fn s6_board_cancel_makes_nothing_and_the_address_opens_it() {
 
 fn with_files() -> Rc<Fake> {
     let fake = Rc::new(Fake::default());
-    let file = |id: &str, name: &str, folder: &str, owner: &str, role: &str| {
-        serde_json::json!({"id": id, "name": name, "folder": folder, "owner": owner, "role": role, "size": 4, "modified": 1, "version": "1-1"})
-    };
+    let file = |id: &str, name: &str, folder: &str, owner: &str, role: &str| serde_json::json!({"id": id, "name": name, "folder": folder, "owner": owner, "role": role, "size": 4, "modified": 1, "version": "1-1"});
     *fake.listing.borrow_mut() = Some(serde_json::json!({
         "space": "ada", "admin": false,
         "files": [
