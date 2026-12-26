@@ -6,6 +6,7 @@ use egui::{Color32, RichText, Ui, vec2};
 use starbase_design::ui as blocks;
 use starsheets_sync::boardfields::HEADER;
 
+use super::kanban_bar::{self, Bar, Click};
 use super::kanban_fields_window::{self, FieldsWindow};
 use super::kanban_tags_ui::TagList;
 use super::{
@@ -1761,62 +1762,36 @@ impl Kanban {
         }
     }
 
-    /// The row above the board: its name, its "..." menu, Fields, Archive and Bin.
+    /// The row above the board, and what its buttons do.
     fn bar_ui(&mut self, ui: &mut Ui) {
-        if self.board.is_none() {
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.heading(self.name.strip_suffix(".kanban").unwrap_or(&self.name));
-            let editable = self.editable();
-            let board = self.board.as_mut().unwrap();
-            if editable {
-                // "Number cards" is a choice for this board: a ticked row in the board's "..." menu.
-                let look = theme::look();
-                let button = match crate::icons::icon("more_vert") {
-                    Some(img) => blocks::quiet_button(look, Some(img), "", false),
-                    None => blocks::quiet_button(look, None, "More", false),
-                };
-                // Out of sight while saving, but its room stays: the buttons after it don't move.
-                let more = ui.add_visible(!self.pending, button);
-                if !self.pending {
-                    house::target(ui.ctx(), "kanban:board-menu", more.rect);
-                    let mut toggled = false;
-                    egui::Popup::menu(&more).show(|ui| {
-                        house::menu(ui, 220.0);
-                        // Unticked rows keep the label in line with the ticked one (as house::menu_row does).
-                        let row = match crate::icons::icon("check").filter(|_| board.numbering) {
-                            Some(tick) => blocks::menu_row(ui, look, Some(tick), "Number cards", "", true),
-                            None => blocks::menu_row(ui, look, None, "       Number cards", "", true),
-                        };
-                        house::target(ui.ctx(), "kanban:numbering", row.rect);
-                        house::target(ui.ctx(), "Number cards", row.rect);
-                        if row.clicked() {
-                            toggled = true;
-                            ui.close();
-                        }
-                    });
-                    if toggled {
-                        board.numbering = !board.numbering;
-                        board.normalize_numbering();
-                        self.dirty = true;
-                    }
-                }
+        let editable = self.editable();
+        let Some(board) = &mut self.board else { return };
+        let bar = Bar {
+            name: self.name.strip_suffix(".kanban").unwrap_or(&self.name),
+            editable,
+            saving: self.pending,
+            numbering: board.numbering,
+            archive: (board.archive.len(), self.archive_open),
+            bin: (board.bin.len(), self.bin_open),
+        };
+        match kanban_bar::show(ui, &bar) {
+            // A choice for this board.
+            Some(Click::Numbering) => {
+                board.numbering = !board.numbering;
+                board.normalize_numbering();
+                self.dirty = true;
             }
-            if kanban_fields_window::button(ui, editable) {
-                self.fields_window = Some(FieldsWindow::default());
-            }
-            let archive = ui.selectable_label(self.archive_open, format!("Archive ({})", board.archive.len()));
-            if target(ui, "kanban:archive", archive) {
+            Some(Click::Fields) => self.fields_window = Some(FieldsWindow::default()),
+            Some(Click::Archive) => {
                 self.archive_open = !self.archive_open;
                 self.bin_open = false;
             }
-            let bin = ui.selectable_label(self.bin_open, format!("Bin ({})", board.bin.len()));
-            if target(ui, "kanban:bin", bin) {
+            Some(Click::Bin) => {
                 self.bin_open = !self.bin_open;
                 self.archive_open = false;
             }
-        });
+            None => {}
+        }
     }
 
     /// Returns a workspace destination after pending board edits finish.
