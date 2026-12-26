@@ -299,7 +299,7 @@ pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kitte
         l == label
             || l.strip_prefix(label)
                 .and_then(|rest| rest.strip_prefix(' '))
-                .is_some_and(|keys| ["Ctrl", "Alt", "Shift"].iter().any(|k| keys.starts_with(k)))
+                .is_some_and(|keys| ["Ctrl", "Alt", "Shift", "F11"].iter().any(|k| keys.starts_with(k)))
     };
     let mut found: Vec<_> = h.query_all(By::new().role(Role::Button)).filter(|n| named(n) && !toolbar.contains(&n.rect())).collect();
     assert_eq!(found.len(), 1, "one menu entry worded {label:?}");
