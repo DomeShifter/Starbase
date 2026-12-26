@@ -298,7 +298,8 @@ mod tests {
     }
 
     fn dots() -> egui::Image<'static> {
-        egui::Image::from_bytes("bytes://dots.svg", &b"<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/>"[..])
+        // A texture, not an SVG: this crate's tests have no image loader.
+        egui::Image::from_texture((egui::TextureId::default(), vec2(20.0, 20.0)))
     }
 
     /// The three dots are a square button that keeps its name, and a tooltip shows on a greyed button too.

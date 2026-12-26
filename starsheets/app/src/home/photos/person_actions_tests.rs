@@ -523,21 +523,29 @@ fn select_all_on_screen_takes_only_the_faces_you_can_see() {
     assert_eq!(picked_faces(&d), seen, "no face above or below the screen");
 }
 
+/// The bar on the page of `key`, with `not` and `yes` as its first buttons. (One home screen a test, see page_keys_tests.rs.)
+fn bar_is_focused(key: &'static str, not: &str, yes: &str) {
+    let (_, mut d) = page_of(key);
+    faces_ticked(&mut d, &[0]);
+    says(&d, "1 face selected");
+    let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
+    let places = BAR.map(x);
+    assert!(places.is_sorted(), "{places:?}");
+    says(&d, not);
+    says(&d, yes);
+    for gone in ["Their pictures", "Next 100", "Hide", "Not a face", "Select all shown"] {
+        assert_eq!(d.count_text(gone), 0, "{gone} is not on the bar");
+    }
+}
+
 #[test]
 fn the_faces_bar_is_only_about_whose_faces_they_are() {
-    for (key, not, yes) in [("p1", "Not Ann…", "Yes, this is Ann"), ("g7", "Not this person…", "Yes, this is this person")] {
-        let (_, mut d) = page_of(key);
-        faces_ticked(&mut d, &[0]);
-        says(&d, "1 face selected");
-        let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
-        let places = ["people:remove-selected", "people:confirm-selected", "people:select-more", "people:select-cancel"].map(x);
-        assert!(places.is_sorted(), "{places:?}");
-        says(&d, not);
-        says(&d, yes);
-        for gone in ["Their pictures", "Next 100", "Hide", "Not a face", "Select all shown"] {
-            assert_eq!(d.count_text(gone), 0, "{gone} is not on the bar");
-        }
-    }
+    bar_is_focused("p1", "Not Ann…", "Yes, this is Ann");
+}
+
+#[test]
+fn the_faces_bar_of_a_group_without_a_name() {
+    bar_is_focused("g7", "Not this person…", "Yes, this is this person");
 }
 
 /// The pointer rests on `name` until its tooltip shows.
@@ -553,6 +561,9 @@ const DOTS: [&str; 3] = ["people:notface-selected", "people:hide-selected", "peo
 /// Every button and row says `want` (bar, then menu) when the pointer rests on it.
 fn tips_are(d: &mut Driver, want: [&str; 7]) {
     for (name, tip) in BAR.iter().zip(want) {
+        // Off the button before: two greyed buttons say the same.
+        d.h.event(egui::Event::PointerMoved(egui::pos2(2.0, 2.0)));
+        d.frames(60);
         assert!(!painted(d, tip), "{name}: not before the pointer is on it");
         hover(d, name);
         assert!(painted(d, tip), "{name} should say {tip:?}");
@@ -601,11 +612,12 @@ fn every_button_says_what_it_will_do() {
     );
 }
 
-/// The labels in the open menu, from the top.
+/// The labels in the open menu, from the top (a row's name is its label and its explanation).
 fn rows(d: &Driver, labels: &[&str]) -> Vec<String> {
     let mut v: Vec<(i64, String)> =
-        labels.iter().flat_map(|l| d.h.query_all_by_label(l).map(|n| (n.rect().top() as i64, l.to_string())).collect::<Vec<_>>()).collect();
+        labels.iter().flat_map(|l| d.h.query_all_by_label_contains(l).map(|n| (n.rect().top() as i64, l.to_string())).collect::<Vec<_>>()).collect();
     v.sort();
+    v.dedup_by(|a, b| a.1 == b.1);
     v.into_iter().map(|r| r.1).collect()
 }
 
@@ -643,20 +655,28 @@ fn fixed(w: &World, act: &str) -> Vec<Value> {
     w.server.sent(Method::Post, &format!("api/photos/people/p1/{act}")).iter().map(|r| body(r)["faces"].clone()).collect()
 }
 
+/// The row `row` asks for `act` with exactly the ticked faces.
+fn acts_on_the_ticked(row: &str, act: &str) {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, &format!("api/photos/people/p1/{act}"), json!({"id": "p1", "changed": 2}));
+    faces_ticked(&mut d, &[1, 3]);
+    more(&mut d, row);
+    assert_eq!(fixed(&w, act), [json!([12, 14])]);
+    assert!(picked_faces(&d).is_empty());
+    // Nothing ticked: the row is off.
+    press(&mut d, "people:select-faces");
+    more(&mut d, row);
+    assert_eq!(fixed(&w, act).len(), 1);
+}
+
 #[test]
-fn the_dots_act_on_exactly_the_ticked_faces() {
-    for (row, act) in [("people:notface-selected", "notface"), ("people:hide-selected", "ignore")] {
-        let (w, mut d) = page_of("p1");
-        w.server.on(Method::Post, &format!("api/photos/people/p1/{act}"), json!({"id": "p1", "changed": 2}));
-        faces_ticked(&mut d, &[1, 3]);
-        more(&mut d, row);
-        assert_eq!(fixed(&w, act), [json!([12, 14])]);
-        assert!(picked_faces(&d).is_empty());
-        // Nothing ticked: the row is off.
-        press(&mut d, "people:select-faces");
-        more(&mut d, row);
-        assert_eq!(fixed(&w, act).len(), 1);
-    }
+fn not_a_face_acts_on_exactly_the_ticked_faces() {
+    acts_on_the_ticked("people:notface-selected", "notface");
+}
+
+#[test]
+fn hide_acts_on_exactly_the_ticked_faces() {
+    acts_on_the_ticked("people:hide-selected", "ignore");
 }
 
 #[test]
