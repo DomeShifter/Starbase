@@ -27,6 +27,9 @@ struct Act {
     at: usize,
     /// The words it was about: how each was spelt before and after.
     was: Vec<(String, Spelt, Spelt)>,
+    /// The page showed them as they were wished then. Otherwise (its list isn't read yet, another tab)
+    /// Undo is about what was really done, and only the server knows that.
+    knew: bool,
 }
 
 #[derive(Default)]
@@ -95,16 +98,17 @@ impl Model {
         self.log.push(format!("{t}: {what}"));
         let before = self.tabs[t].book.words().clone();
         let Some(id) = does(&mut self.tabs[t].book, &self.mem) else { return Ok(()) };
-        let mut was = vec![];
+        let (mut was, mut knew) = (vec![], true);
         for (k, to) in about {
             if spelt(self.tabs[t].book.words(), k) != *to {
                 return Err(format!("{k} doesn't show at once as {to:?}"));
             }
+            knew &= self.wish[k] == Some(spelt(&before, k));
             was.push((k.clone(), spelt(&before, k), to.clone()));
             self.wants(t, k, Some(to.clone()));
         }
         let at = self.log.len();
-        self.tabs[t].acts.push(Act { id, at, was });
+        self.tabs[t].acts.push(Act { id, at, was, knew });
         Ok(())
     }
 
@@ -117,7 +121,7 @@ impl Model {
         let a = self.tabs[t].acts.remove(n - 1 - back);
         self.log.push(format!("{t}: undo {:?}", a.was));
         // Nothing else was asked about its words since, and nobody was told that it failed.
-        let clear = a.was.iter().all(|(k, _, to)| self.last[k] == a.at && self.wish[k] == Some(to.clone()));
+        let clear = a.knew && a.was.iter().all(|(k, _, to)| self.last[k] == a.at && self.wish[k] == Some(to.clone()));
         let did = self.tabs[t].book.undo(a.id, &self.mem);
         if clear && !did && a.was.iter().any(|(_, from, to)| from != to) {
             return Err("Undo did nothing".into());
@@ -127,7 +131,7 @@ impl Model {
             if clear && shows != *from {
                 return Err(format!("Undo shows {k} as {shows:?}, not {from:?}"));
             }
-            let unknown = !clear && self.wish[k].is_none();
+            let unknown = !clear && (!a.knew || self.wish[k].is_none());
             self.wants(t, k, (!unknown).then_some(shows));
         }
         Ok(())
@@ -143,6 +147,7 @@ impl Model {
             };
             self.log.push(format!("{t}: sends {what}"));
         }
+        self.at_rest(t);
     }
 
     /// The server does what is asked, for whoever is signed in.
@@ -212,6 +217,7 @@ impl Model {
         }
     }
 
+    /// Nothing more to send: what happens in another tab now comes after this one.
     fn at_rest(&mut self, t: usize) {
         let now = self.now;
         let b = &mut self.tabs[t].book;
@@ -274,7 +280,6 @@ impl Model {
         if self.dice.roll(4) > 0 {
             self.pump(t);
         }
-        self.at_rest(t);
         Ok(())
     }
 
@@ -374,7 +379,7 @@ fn m634_the_account_ends_with_the_last_wish_in_every_order() {
         }
     }
     bad.sort();
-    let shortest: Vec<String> = bad.iter().take(8).map(|(_, seed, why, log)| format!("seed {seed}: {why}\n  {}", log.join("\n  "))).collect();
-    assert!(bad.is_empty(), "{} stories went wrong; the shortest:\n{}", bad.len(), shortest.join("\n"));
+    let shortest: Vec<String> = bad.iter().take(12).map(|(_, seed, why, log)| format!("seed {seed}: {why} <- {}", log.join(" | "))).collect();
+    assert!(bad.is_empty(), "{} stories went wrong; the shortest: {}", bad.len(), shortest.join(" ## "));
     assert!(steps >= 200_000, "only {steps} steps");
 }
