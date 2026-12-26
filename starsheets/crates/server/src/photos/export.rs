@@ -337,8 +337,9 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, bo
         return error(400, &e);
     }
     // 1. Under the store lock: who may do it, the picture (opened once, without links), its edits.
-    let me2 = me.clone();
+    let (me2, id2) = (me.clone(), id.clone());
     let first = blocking(app, move |a| -> Result<(String, std::fs::File), Response<Body>> {
+        let id = id2;
         let acc = sharing::Access::new(&a.store, a.auth, me2.as_ref());
         if acc.file_role(&id) < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
@@ -400,10 +401,16 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, bo
     let folder = store::parent_of(&path);
     let name = exported_name(&store::base_of(&path), opts.format);
     let who = me.as_ref().map(|u| u.username.clone());
+    #[cfg(test)]
+    meanwhile(&app.store).await;
     let saved = blocking(app, move |a| {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         if acc.folder_role(&folder) < sharing::Role::Edit {
             return Err(error(403, "You can no longer add files to this folder."));
+        }
+        // Making it took a while: the picture may be in Locked now, or gone.
+        if acc.file_role(&id) < sharing::Role::View {
+            return Err(error(403, "You can no longer open this picture, so no copy of it was saved."));
         }
         let q: HashMap<String, String> =
             [("folder", folder.as_str()), ("name", name.as_str()), ("as_is", "1")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
@@ -431,6 +438,33 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, bo
         svc.enqueue(vec![new_path.clone()], true);
     }
     send_json(&json!({"id": v["id"], "name": name, "folder": folder, "path": new_path}), 201)
+}
+
+/// Tests: what happens between making the copy and saving it, by server folder.
+#[cfg(test)]
+type Meanwhile = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+#[cfg(test)]
+static MEANWHILE: std::sync::Mutex<Vec<(std::path::PathBuf, Meanwhile)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(super) fn before_saving(store: &store::Store, act: impl Future<Output = ()> + Send + 'static) {
+    MEANWHILE.lock().unwrap_or_else(|e| e.into_inner()).push((store.root.clone(), Box::pin(act)));
+}
+
+#[cfg(test)]
+pub(super) fn still_waiting(store: &store::Store) -> bool {
+    MEANWHILE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(root, _)| *root == store.root)
+}
+
+#[cfg(test)]
+async fn meanwhile(store: &store::Store) {
+    let act = {
+        let mut all = MEANWHILE.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().position(|(root, _)| *root == store.root).map(|i| all.remove(i).1)
+    };
+    if let Some(act) = act {
+        act.await;
+    }
 }
 
 /// The picture's saved edits (none when its sidecar is missing or unreadable).
