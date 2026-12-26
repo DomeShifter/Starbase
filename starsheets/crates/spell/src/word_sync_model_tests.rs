@@ -72,7 +72,9 @@ fn spelt(words: &Words, k: &str) -> Spelt {
 impl Model {
     fn new(seed: u64) -> Model {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        (0..5).for_each(|_| drop(dice.roll(2)));
+        for _ in 0..5 {
+            dice.roll(2);
+        }
         let ann = list(if seed & 2 > 0 { &["Kita", "Fen"] } else { &["Kita"] });
         let wish = TEXTS.iter().map(|t| (key(t), Some(spelt(&ann, &key(t))))).collect();
         let bob = list(&["Bobs"]);
