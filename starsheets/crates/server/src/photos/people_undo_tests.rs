@@ -492,6 +492,8 @@ fn after_a_rebuild_a_yes_confirms_no_new_guess() {
     assert!(t.state(s).ok && t.state(s).person.is_some(), "given by hand: whom is known");
     t.regroup();
     assert_eq!((t.state(x).person, t.state(x).auto, t.state(x).ok), (Some(bo), 1, false), "a guess at Bo, to be checked");
+    let line = t.with(|ix| crate::photos::decisions_ix::face_now(ix.conn(), x));
+    assert_eq!(line, Some(Value::Null), "nobody decided about it, says its next line");
 }
 
 /// Going back to the version before: its own statements work on this index, and it reads a record
