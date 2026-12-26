@@ -303,7 +303,11 @@ impl MapDetail {
         house::note(ui, "How much the map in Places shows, for everyone on this server.");
         let Some(state) = self.state.clone() else {
             ui.add_space(house::S);
-            house::note(ui, if self.failed { "The maps of this server can't be read right now." } else { "Loading the maps of this server…" });
+            if self.failed {
+                house::note(ui, "The maps of this server can't be read right now.");
+            } else {
+                starbase_design::ui::loading_line(ui, theme::look());
+            }
             return;
         };
         let d = &state["detail"];
