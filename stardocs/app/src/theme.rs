@@ -53,7 +53,7 @@ static LIGHT: Palette = Palette {
     notice: rgb(d::LIGHT.notice),
 };
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 static DARK: Palette = Palette {
     page: rgb(d::DARK.page),
     toolbar: rgb(d::DARK.toolbar),
