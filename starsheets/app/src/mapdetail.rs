@@ -380,6 +380,9 @@ impl MapDetail {
                     buttons(ui, &mut hit, true);
                 }
                 if v.in_use {
+                    if !under && !v.acts.is_empty() {
+                        ui.add_space(house::S);
+                    }
                     let green = starbase_design::ui::kept_colour(ui.visuals().dark_mode);
                     ui.spacing_mut().item_spacing.x = house::XS;
                     let r = ui.label(RichText::new("In use").size(house::BODY).color(green));

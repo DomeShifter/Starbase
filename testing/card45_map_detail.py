@@ -140,11 +140,14 @@ def run(s, bob, b, base):
     codes = [bob.pg.evaluate(POST, [w, vid]) for w in ("download", "stop", "discard", "remove")]
     check(codes == [403] * 4, f"{b}: the server refuses bob: {codes}")
 
-    s.key("Escape")
+    # bob's window lies in front: a click into this one first, as a person does, or it gets no keys.
+    r = next(c["rect"] for c in p.map()["controls"] if c["name"] == "map-detail-panel")
+    s.pg.bring_to_front(); s.click_xy(r[0] + 40, r[1] + 20); s.key("Escape")
+    check(not p.detail(), f"{b}: Escape closes it after the buttons were used too")
     tg = lambda n: (s.snapshot("targets") or {}).get(n)
     sd = lambda: s.snapshot("account.mapDetail") or {}
     s.click_text("account:avatar", button=3)
-    s.wait_for(lambda: tg("tab:Photos"), 8); s.click_text("tab:Photos")
+    s.wait_for(lambda: tg("settings:tab:Photos"), 8); s.click_text("settings:tab:Photos")
     check(s.wait_for(lambda: sd().get("loaded") and tg("settings:map-detail"), 10), f"{b}: Settings has Map detail too")
     w, h = s.pg.viewport_size["width"], s.pg.viewport_size["height"]
     for _ in range(15):
