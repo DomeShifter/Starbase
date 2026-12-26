@@ -1,19 +1,71 @@
-//! Card 316 step 4: Photos' "Shared with me" page (`Tab::Shared`), opened by the heading in the
-//! side menu. It reads `GET api/photos/shared` and lists FOLDERS (open in the Library), ALBUMS
-//! (open as an album) and PHOTOS (single pictures and videos shared on their own; the viewer
-//! opens them looking only). Nothing here touches All photos, People, Places or Moments.
-//! Targets: `shared:folder:<name>`, `shared:photo:<i>`; the states use the Drive page's parts.
+//! Photos' two pages of what isn't mine: "Shared with me" (`Tab::Shared`, card 316) and "Shared
+//! drives" (`Tab::Drives`, card 586), each opened by its heading in the side menu. The bar above them is
+//! My files' own (shell.rs `photo_place_ui`). Its Include subfolders off: the overview (the folders, albums
+//! and single pictures shared with me from `GET api/photos/shared`; the drives I'm in). On: every picture in
+//! one grid, each once (`GET api/photos?shared=with_me|drives`). The choice is remembered per page.
+//! Nothing here touches All photos, People, Places, Moments or Duplicates.
+//! Targets: `shared:folder:<name>`, `shared:photo:<i>`, `shared:retry`; the states use the Drive page's parts.
 
-use super::albums::{Card, cards};
-use super::{Got, Hit, PhotoMode, justify};
+use super::albums::{Card, Tab, cards};
+use super::{Got, Hit, PhotoMode, Pic, justify};
+use crate::foldertree::{Scope, sources};
 use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
 use egui::{Rect, Sense, Ui, vec2};
 use serde_json::Value as Json;
+use std::collections::HashSet;
 
-/// The server's page of what is shared with me.
-pub(super) const ROUTE: &str = "api/photos/shared";
+/// The folders and albums shared with me. Its own single pictures aren't used (one of them at least comes
+/// along): those come from the listing, which has them all, in the order asked for.
+pub(super) const ROUTE: &str = "api/photos/shared?limit=1";
+
+/// Why a picture from a shared album isn't downloaded.
+pub(super) const LOOK_ONLY: &str = "These come from a shared album: you can only look at them";
+/// Something couldn't be read on the server. Whether it was for me can't be known, so: "may".
+const MISSING: &str = "Some shared pictures may be missing right now.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Page {
+    WithMe,
+    Drives,
+}
+
+impl Page {
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::WithMe => "Shared with me",
+            Page::Drives => "Shared drives",
+        }
+    }
+
+    pub fn tab(self) -> Tab {
+        match self {
+            Page::WithMe => Tab::Shared,
+            Page::Drives => Tab::Drives,
+        }
+    }
+
+    /// The side-menu heading that opens it.
+    pub fn heading(self) -> &'static str {
+        match self {
+            Page::WithMe => sources::HEAD_SHARED,
+            Page::Drives => sources::HEAD_DRIVES,
+        }
+    }
+
+    pub fn of_heading(id: &str) -> Option<Page> {
+        [Page::WithMe, Page::Drives].into_iter().find(|p| p.heading() == id)
+    }
+
+    /// Where the switch's side is remembered.
+    fn key(self) -> &'static str {
+        match self {
+            Page::WithMe => "tree_scope_photos_shared",
+            Page::Drives => "tree_scope_photos_drives",
+        }
+    }
+}
 
 /// Where the page is in reading the route.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,14 +78,14 @@ pub(super) enum Load {
     Ready,
 }
 
-/// One folder shared with me.
+/// One folder shared with me, or a drive I'm in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct SharedFolder {
     pub path: String,
     pub name: String,
-    pub owner_name: String,
-    pub role: String,
-    /// Pictures in it, when the server has indexed it (`None` shows "…").
+    /// The line under its name: "Sam \u{b7} Can view", "Manager".
+    pub who: String,
+    /// Pictures in it, when the server has indexed it (`None` shows "\u{2026}").
     pub count: Option<u64>,
 }
 
@@ -42,8 +94,18 @@ pub(super) struct Shared {
     pub load: Load,
     pub folders: Vec<SharedFolder>,
     pub albums: Vec<Card>,
-    /// Owner's name and role for each single picture, parallel to `PhotoMode::pics` on this page.
-    pub who: Vec<(String, String)>,
+    /// The drives I'm in, from Home (shell.rs `photo_shared_from_home`); None: not known yet.
+    pub drives: Option<Vec<SharedFolder>>,
+    /// Include subfolders is on, for each page, once read from the settings.
+    all: [Option<bool>; 2],
+    /// Listed pictures I reach only through a shared album: to look at only.
+    pub look_only: HashSet<String>,
+    /// The listing left out what the server couldn't read.
+    pub incomplete: bool,
+    /// The folders and albums couldn't be read again: the ones from before stay.
+    late: bool,
+    /// What Home knew was shared (a hash) when this page last asked.
+    pub known: Option<(Page, u64)>,
     /// A folder row was clicked: the screen opens it in the Library under the heading.
     pub open_folder: Option<String>,
 }
@@ -54,10 +116,80 @@ pub(super) fn role_words(role: &str) -> &'static str {
 }
 
 impl PhotoMode {
+    /// The shared page that is open.
+    pub(super) fn shared_page(&self) -> Option<Page> {
+        [Page::WithMe, Page::Drives].into_iter().find(|p| p.tab() == self.alb.tab)
+    }
+
+    /// Whether the open page's pictures come from `list` (the picture grids and the shared pages).
+    pub(super) fn lists_pictures(&self) -> bool {
+        self.alb.tab.folder_grid() || self.shared_page().is_some()
+    }
+
+    /// Whether `page` shows all its pictures in one grid (Include subfolders). The overview until chosen.
+    pub(super) fn page_all(&mut self, store: &Backend, page: Page) -> bool {
+        *self.shared.all[page as usize]
+            .get_or_insert_with(|| crate::home::viewopts::load_tree_scope(store, page.key(), Scope::ThisFolder) == Scope::WithSubfolders)
+    }
+
+    pub(super) fn set_page_all(&mut self, store: &Backend, page: Page, all: bool) {
+        self.shared.all[page as usize] = Some(all);
+        crate::home::viewopts::save_tree_scope(store, page.key(), if all { Scope::WithSubfolders } else { Scope::ThisFolder });
+        self.shared.load = Load::Idle;
+        // `logic` lists again for what is shown now.
+        self.reset_folder();
+    }
+
+    /// The listing `page` shows: every picture, or for the overview the ones shared on their own (a drive has none).
+    pub(super) fn page_url(&mut self, store: &Backend, page: Page, order: &str) -> Option<String> {
+        match (page, self.page_all(store, page)) {
+            (Page::WithMe, true) => Some(format!("api/photos?shared=with_me&sort=taken{order}")),
+            (Page::WithMe, false) => Some(format!("api/photos?shared=with_me&sort=taken{order}&single=1")),
+            (Page::Drives, true) => Some(format!("api/photos?shared=drives&sort=taken{order}")),
+            (Page::Drives, false) => None,
+        }
+    }
+
+    /// What a shared page's listing says beside its pictures; any other listing says nothing of it.
+    /// Pictures that are ticked stay when the answer left something out: they may be among that.
+    pub(super) fn take_shared_list(&mut self, v: &Json, mut pics: Vec<Pic>) -> Vec<Pic> {
+        self.shared.look_only.clear();
+        self.shared.incomplete = false;
+        if self.shared_page().is_none() {
+            return pics;
+        }
+        for p in v["photos"].as_array().into_iter().flatten() {
+            let Some(id) = p["id"].as_str() else { continue };
+            // The album's pass is for what I reach through it alone.
+            if let Some(album) = p["album"].as_str() {
+                self.shared.look_only.insert(id.to_string());
+                self.alb.pass.insert(id.to_string(), album.to_string());
+            } else {
+                self.alb.pass.remove(id);
+            }
+        }
+        self.shared.incomplete = v["incomplete"].as_bool() == Some(true);
+        if self.shared.incomplete && !self.alb.selected.is_empty() {
+            let here: HashSet<String> = pics.iter().map(|p| p.id.clone()).collect();
+            for p in self.shell.full.iter().filter(|p| self.alb.selected.contains(&p.id) && !here.contains(&p.id)) {
+                if self.alb.pass.contains_key(&p.id) {
+                    self.shared.look_only.insert(p.id.clone());
+                }
+                pics.push(p.clone());
+            }
+        }
+        pics
+    }
+
     /// The answer of `api/photos/shared` (or why it failed).
     pub(super) fn take_shared(&mut self, r: Result<Json, String>) {
         let v = match r {
             Ok(v) => v,
+            // Asked again behind what is shown: that stays.
+            Err(_) if self.shared.load == Load::Ready => {
+                self.shared.late = true;
+                return;
+            }
             Err(e) => {
                 self.shared.load = Load::Failed(e);
                 return;
@@ -71,34 +203,20 @@ impl PhotoMode {
             .map(|f| SharedFolder {
                 path: s(f, "folder"),
                 name: s(f, "name"),
-                owner_name: s(f, "owner_name"),
-                role: s(f, "role"),
+                who: format!("{} \u{b7} {}", s(f, "owner_name"), role_words(&s(f, "role"))),
                 count: f["count"].as_u64(),
             })
             .collect();
         self.shared.albums = cards(&v, "albums");
-        let list = Json::Array(
-            v["photos"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|p| {
-                    let mut p = p.clone();
-                    p["width"] = p["w"].clone();
-                    p["height"] = p["h"].clone();
-                    p["media"] = p["type"].clone();
-                    p
-                })
-                .collect(),
-        );
-        self.shared.who = list.as_array().into_iter().flatten().map(|p| (s(p, "owner_name"), s(p, "role"))).collect();
-        self.pics = Self::parse_pics(&serde_json::json!({ "photos": list })).into();
+        self.shared.late = false;
         self.shared.load = Load::Ready;
     }
 
-    /// Asks the server for the page (once per opening).
+    /// Asks the server for the folders and albums (once per opening). What is shown stays until the answer.
     fn ask_shared(&mut self, ctx: &egui::Context, store: &Backend) {
-        self.shared.load = Load::Loading;
+        if self.shared.load != Load::Ready {
+            self.shared.load = Load::Loading;
+        }
         let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
         store.call(
             ctx,
@@ -116,65 +234,191 @@ impl PhotoMode {
         );
     }
 
-    /// The page: title, then loading / failed / empty / the three sections.
+    /// Asks for the open page again: Retry, and when something was shared or taken back meanwhile.
+    pub(super) fn page_again(&mut self, ctx: &egui::Context, store: &Backend) {
+        let Some(page) = self.shared_page() else { return };
+        if page == Page::WithMe && !self.page_all(store, page) {
+            self.ask_shared(ctx, store);
+        }
+        if let Some(f) = self.folder.clone() {
+            self.list(ctx, store, &f);
+        }
+    }
+
+    /// The open page, under the bar.
     pub(super) fn shared_ui(&mut self, ui: &mut Ui, store: &Backend) {
+        let Some(page) = self.shared_page() else { return };
+        if let Some(e) = self.error.clone().filter(|e| self.list_error.as_ref() != Some(e))
+            && house::status_line(ui, house::Status::Error, &e)
+        {
+            self.error = None;
+        }
+        self.pick_ui(ui, store);
+        ui.add_space(house::S);
+        self.search_chips_ui(ui, store);
+        if self.page_all(store, page) {
+            self.page_grid_ui(ui, store, page);
+        } else if page == Page::WithMe {
+            self.shared_overview_ui(ui, store);
+        } else {
+            self.drives_overview_ui(ui);
+        }
+    }
+
+    /// One quiet line with Retry, when the page doesn't show all it should.
+    fn missing_line(&mut self, ui: &mut Ui, store: &Backend) {
+        let line = if self.list_error.is_some() || self.shared.late {
+            "This page couldn\u{2019}t be refreshed just now."
+        } else if self.shared.incomplete {
+            MISSING
+        } else {
+            return;
+        };
+        let again = ui
+            .horizontal(|ui| {
+                house::note(ui, line);
+                let r = ui.add_enabled(!self.loading, house::quiet_with(Some("refresh"), "Retry", false));
+                house::target(ui.ctx(), "shared:retry", r.rect);
+                r.clicked()
+            })
+            .inner;
+        if again {
+            self.page_again(&ui.ctx().clone(), store);
+        }
+        ui.add_space(house::S);
+    }
+
+    /// The whole page couldn't be read.
+    fn page_failed_ui(&mut self, ui: &mut Ui, store: &Backend, why: &str) {
+        let ctx = ui.ctx().clone();
+        let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
+        let line = format!("{} Check your connection, then try again.", crate::home::items::sentence(why));
+        let page = starbase_design::ui::error_page(ui, theme::look(), icon, "Couldn\u{2019}t load what\u{2019}s shared with you", &line, None);
+        for (n, r) in &page.targets {
+            house::target(&ctx, n, *r);
+        }
+        if page.buttons[0].clicked() {
+            self.page_again(&ctx, store);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Include subfolders on: every picture in the ordinary grid.
+    fn page_grid_ui(&mut self, ui: &mut Ui, store: &Backend, page: Page) {
+        let none = self.shell.full.is_empty();
+        if let Some(e) = self.list_error.clone().filter(|_| none && !self.loading) {
+            self.page_failed_ui(ui, store, &e);
+            return;
+        }
+        if none && (self.enabled.is_none() || self.loading || self.reading) {
+            self.skeleton_ui(ui);
+            return;
+        }
+        if none && self.shared.incomplete {
+            if house::empty_state(ui, Some("cloud_off"), "Nothing to show right now", MISSING, Some("Retry")) {
+                self.page_again(&ui.ctx().clone(), store);
+            }
+            return;
+        }
+        self.missing_line(ui, store);
+        if none {
+            let (title, hint) = match page {
+                Page::WithMe => {
+                    ("No pictures are shared with you yet", "When someone shares a picture, a folder or an album with you, it shows here.")
+                }
+                Page::Drives => ("No pictures in your shared drives yet", "Pictures in the shared drives you are in show here."),
+            };
+            house::empty_state(ui, Some("photo_library"), title, hint, None);
+            return;
+        }
+        if self.waiting > 0 || self.repaired.is_some() {
+            self.bar_ui(ui);
+            ui.add_space(house::S);
+        }
+        if self.pics.is_empty() {
+            no_matches(ui);
+            return;
+        }
+        self.grid(ui, store);
+    }
+
+    /// Include subfolders off: what is shared with me, folder by folder and album by album.
+    fn shared_overview_ui(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
         if self.shared.load == Load::Idle {
             self.ask_shared(&ctx, store);
         }
-        house::page_title_row(ui, "shared", "Shared with me", |_| {});
-        ui.add_space(house::S);
+        let loading = |ui: &mut Ui| crate::home::items::loading_page(ui, "what\u{2019}s shared with you");
         match self.shared.load.clone() {
-            Load::Idle | Load::Loading => crate::home::items::loading_page(ui, "what\u{2019}s shared with you"),
+            Load::Idle | Load::Loading => return loading(ui),
             Load::Failed(why) => {
-                let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
-                let line = format!("{} Check your connection, then try again.", crate::home::items::sentence(&why));
-                let page =
-                    starbase_design::ui::error_page(ui, theme::look(), icon, "Couldn\u{2019}t load what\u{2019}s shared with you", &line, None);
-                for (n, r) in &page.targets {
-                    house::target(&ctx, n, *r);
-                }
-                if page.buttons[0].clicked() {
-                    self.shared.load = Load::Idle;
-                    ctx.request_repaint();
-                }
+                self.page_failed_ui(ui, store, &why);
+                return;
             }
-            Load::Ready => {
-                if self.shared.folders.is_empty() && self.shared.albums.is_empty() && self.pics.is_empty() {
-                    house::empty_page(
-                        ui,
-                        "folder_shared",
-                        "Nothing is shared with you yet",
-                        "When someone shares a folder, file or album with you, it shows here.",
-                        false,
-                        false,
-                    );
-                    house::target(&ctx, "shared:empty", ui.min_rect());
-                } else {
-                    self.shared_sections(ui, store);
-                }
-            }
+            Load::Ready => {}
         }
+        if self.shared.folders.is_empty() && self.shared.albums.is_empty() && self.shell.full.is_empty() {
+            if let Some(e) = self.list_error.clone().filter(|_| !self.loading) {
+                self.page_failed_ui(ui, store, &e);
+            } else if self.enabled.is_none() || self.loading {
+                loading(ui);
+            } else {
+                house::empty_page(
+                    ui,
+                    "folder_shared",
+                    "Nothing is shared with you yet",
+                    "When someone shares a folder, file or album with you, it shows here.",
+                    false,
+                    false,
+                );
+                house::target(&ctx, "shared:empty", ui.min_rect());
+            }
+            return;
+        }
+        self.missing_line(ui, store);
+        self.shared_sections(ui, store);
+    }
+
+    /// Include subfolders off on Shared drives: the drives I'm in.
+    fn drives_overview_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(drives) = self.shared.drives.clone() else {
+            crate::home::items::loading_page(ui, "your shared drives");
+            return;
+        };
+        if drives.is_empty() {
+            house::empty_state(ui, Some("folder_shared"), "No shared drives yet", "The shared drives you are in show here.", None);
+            return;
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            house::section_caps(ui, "DRIVES");
+            self.folder_cards(ui, &ctx, &drives);
+        });
+    }
+
+    fn folder_cards(&mut self, ui: &mut Ui, ctx: &egui::Context, folders: &[SharedFolder]) {
+        let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
+        let (_, cw) = starbase_design::virt::fill_row(width, 260.0, house::M);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(house::M, house::M);
+            for f in folders {
+                if folder_row(ui, ctx, f, cw) {
+                    self.shared.open_folder = Some(f.path.clone());
+                }
+            }
+        });
     }
 
     fn shared_sections(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
         let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
-        let (_, cw) = starbase_design::virt::fill_row(width, 260.0, house::M);
         let (folders, albums) = (self.shared.folders.clone(), self.shared.albums.clone());
         let mut open_album = None;
         let mut hit = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if !folders.is_empty() {
                 house::section_caps(ui, "FOLDERS");
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(house::M, house::M);
-                    for f in &folders {
-                        if folder_row(ui, &ctx, f, cw) {
-                            self.shared.open_folder = Some(f.path.clone());
-                        }
-                    }
-                });
+                self.folder_cards(ui, &ctx, &folders);
                 ui.add_space(house::XL);
             }
             if !albums.is_empty() {
@@ -190,18 +434,20 @@ impl PhotoMode {
                 });
                 ui.add_space(house::XL);
             }
-            if !self.pics.is_empty() {
+            if !self.shell.full.is_empty() {
                 house::section_caps(ui, "PHOTOS");
-                hit = self.shared_grid(ui, &ctx, store, width);
+                if self.pics.is_empty() {
+                    no_matches(ui);
+                } else {
+                    hit = self.shared_grid(ui, &ctx, store, width);
+                }
             }
         });
         if let Some(c) = open_album {
             self.open_card(&ctx, store, c);
+            return;
         }
-        // A click or double-click opens the viewer (it looks only, `guest()`); nothing else acts here.
-        if let Some((i, Hit::Click(false) | Hit::Double)) = hit {
-            self.viewer = Some(super::Viewer::new(i, self.pics.len()));
-        }
+        self.grid_hit(&ctx, store, hit);
     }
 
     /// The single pictures as justified rows with lazy thumbnails.
@@ -243,8 +489,17 @@ impl PhotoMode {
             "folders": self.shared.folders.iter().map(|f| &f.name).collect::<Vec<_>>(),
             "albums": self.shared.albums.iter().map(|c| &c.name).collect::<Vec<_>>(),
             "photos": self.pics.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            "drives": self.shared.drives.iter().flatten().map(|d| &d.name).collect::<Vec<_>>(),
+            "all": self.shared_page().and_then(|p| self.shared.all[p as usize]),
+            "look_only": self.pics.iter().filter(|p| self.shared.look_only.contains(&p.id)).map(|p| &p.name).collect::<Vec<_>>(),
+            "incomplete": self.shared.incomplete,
         })
     }
+}
+
+/// The search or the Type filter hides every picture.
+fn no_matches(ui: &mut Ui) {
+    house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
 }
 
 /// One folder row: name, "person · Can view", and the number of pictures. True when clicked.
@@ -262,8 +517,7 @@ fn folder_row(ui: &mut Ui, ctx: &egui::Context, f: &SharedFolder, w: f32) -> boo
     let mut job = egui::text::LayoutJob::simple_singleline(f.name.clone(), egui::FontId::proportional(house::BODY), theme::text());
     job.wrap = egui::text::TextWrapping::truncate_at_width((cr.left() - 12.0 - (rect.left() + 48.0)).max(20.0));
     p.galley(rect.left_top() + vec2(48.0, 9.0), p.layout_job(job), theme::text());
-    let who = format!("{} \u{b7} {}", f.owner_name, role_words(&f.role));
-    p.text(rect.left_top() + vec2(48.0, 29.0), egui::Align2::LEFT_TOP, who, egui::FontId::proportional(house::NOTE), theme::text_dim());
+    p.text(rect.left_top() + vec2(48.0, 29.0), egui::Align2::LEFT_TOP, &f.who, egui::FontId::proportional(house::NOTE), theme::text_dim());
     house::target(ctx, &format!("shared:folder:{}", f.name), rect);
     resp.clicked()
 }
@@ -296,8 +550,19 @@ mod tests {
         json!({
             "folders": [{"folder": "sam/Duplicates test", "name": "Duplicates test", "owner": "sam", "owner_name": "Sam", "role": "viewer", "count": 3, "cover": null}],
             "albums": [{"id": "a1", "name": "Christmas 2025", "owner": "sam", "owner_name": "Sam", "count": 2, "role": "viewer"}],
-            "photos": [{"id": "p1", "name": "Beach.jpg", "owner": "sam", "owner_name": "Sam", "role": "viewer", "type": "image/jpeg", "w": 400, "h": 300, "v": "t1"}],
+            "photos": [],
             "next": null
+        })
+    }
+
+    /// The folders and albums, and the single pictures' own listing.
+    fn full_page() -> Harness<'static, Home> {
+        page(|p| {
+            p.take_shared(Ok(answer()));
+            p.take_list(
+                &json!({"enabled": true, "photos": [{"id": "p1", "name": "Beach.jpg", "folder": "", "size": 1, "modified": 1, "state": "ready",
+                "media": "image/jpeg", "width": 400, "height": 300, "v": "t1", "role": "view", "owner": "sam", "owner_name": "Sam"}], "waiting": 0}),
+            );
         })
     }
 
@@ -316,7 +581,7 @@ mod tests {
     /// looks only (no Edit, no Move to bin); the pictures are not the library's.
     #[test]
     fn kittest_card316_s4_list_sections_and_read_only_viewer() {
-        let mut h = page(|p| p.take_shared(Ok(answer())));
+        let mut h = full_page();
         let _ = h.get_by_label("FOLDERS");
         let _ = h.get_by_label("ALBUMS");
         let _ = h.get_by_label("PHOTOS");
@@ -336,7 +601,7 @@ mod tests {
     /// A click on a folder row asks the screen to open it in the Library.
     #[test]
     fn kittest_card316_s4_folder_row_opens_the_folder() {
-        let mut h = page(|p| p.take_shared(Ok(answer())));
+        let mut h = full_page();
         click(&mut h, "shared:folder:Duplicates test");
         assert_eq!(h.state().photos.shared.open_folder.as_deref(), Some("sam/Duplicates test"));
     }
@@ -351,7 +616,10 @@ mod tests {
         assert_eq!(h.state().photos.shared_state()["state"], "failed");
         click(&mut h, "page:error:retry");
         assert_eq!(h.state().photos.shared.load, Load::Loading, "Try again asks again");
-        let h = page(|p| p.take_shared(Ok(json!({"folders": [], "albums": [], "photos": [], "next": null}))));
+        let h = page(|p| {
+            p.take_shared(Ok(json!({"folders": [], "albums": [], "photos": [], "next": null})));
+            p.take_list(&json!({"enabled": true, "photos": [], "waiting": 0}));
+        });
         let _ = h.get_by_label("Nothing is shared with you yet");
     }
 }

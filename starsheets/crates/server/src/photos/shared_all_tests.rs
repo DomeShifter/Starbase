@@ -1,0 +1,381 @@
+//! Card 586: `GET /api/photos?shared=with_me|drives`: who sees what in the one list of everything
+//! shared with me, or everything in my shared drives. Through the real router.
+
+use super::http::{Got, get, send};
+use super::*;
+use crate::{Shared, auth, sharing};
+
+const WITH_ME: &str = "/api/photos?shared=with_me";
+const DRIVES: &str = "/api/photos?shared=drives";
+/// In the names of what nobody but its owner may read about.
+const SECRET: &str = "ZZSECRET";
+/// In the names of a drive and all that is in it.
+const DRIVE: &str = "ZZDRIVE";
+
+struct World {
+    app: Shared,
+    album: String,
+}
+
+fn put(s: &Store, path: &str, bytes: Vec<u8>) {
+    std::fs::create_dir_all(s.full(path).parent().unwrap()).unwrap();
+    std::fs::write(s.full(path), bytes).unwrap();
+}
+
+fn picture(w: u32, date: &str) -> Vec<u8> {
+    with_exif(&jpeg(&halves(w, 20)), &exif_block(1, date, Some(((51, 30, 36), 'N', (0, 7, 12), 'W'))))
+}
+
+fn id_of(app: &Shared, path: &str) -> String {
+    app.store.synced_index().unwrap().into_iter().find(|(_, p)| p == path).unwrap_or_else(|| panic!("no {path}")).0
+}
+
+fn share_folder(app: &Shared, path: &str, people: &[(&str, sharing::Role)]) {
+    let id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == path).unwrap().0;
+    share(app, sharing::Item::Folder(&id), people, sharing::Role::None);
+}
+
+fn share(app: &Shared, item: sharing::Item, people: &[(&str, sharing::Role)], link: sharing::Role) {
+    let people = people.iter().map(|(u, r)| (u.to_string(), *r)).collect();
+    sharing::set(&app.store, item, &sharing::Share { people, link, ..Default::default() }).unwrap();
+}
+
+async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
+    let g = send(app, "POST", uri, Some(who), &[], &body.to_string()).await;
+    assert_eq!(g.status, 200, "{uri} by {who}: {}", g.json);
+    g
+}
+
+/// sboss owns the server; sann shares; sbob is shared with; scem has nothing from anybody.
+/// sann's folder Trip (view, its Deep: edit) lies in a private folder with a private picture beside
+/// it; one file of One is shared on its own; an album holds a picture of Trip, one of a folder
+/// nobody else may see, and one sbob put there himself. Photos reads Deep and One for nobody yet.
+async fn world(name: &str) -> World {
+    let s = Store { root: tmp(&format!("shared-all-{name}")), keep: 3, spaces: true };
+    for (u, n) in [("sboss", "Boss"), ("sann", "Ann"), ("sbob", "Bob"), ("scem", "Cem")] {
+        auth::add(&s, u, n, &format!("{u}password1")).unwrap();
+    }
+    let up = format!("sann/{SECRET}up");
+    put(&s, &format!("{up}/Trip/a.jpg"), picture(60, "2024:01:01 10:00:00"));
+    put(&s, &format!("{up}/Trip/locked.jpg"), picture(61, "2024:01:02 10:00:00"));
+    put(&s, &format!("{up}/Trip/Deep/b.jpg"), picture(62, "2024:01:03 10:00:00"));
+    put(&s, &format!("{up}/{SECRET}beside.jpg"), picture(63, "2024:01:04 10:00:00"));
+    put(&s, "sann/One/single.jpg", picture(64, "2024:01:05 10:00:00"));
+    put(&s, &format!("sann/One/{SECRET}sibling.jpg"), picture(65, "2024:01:06 10:00:00"));
+    put(&s, &format!("sann/{SECRET}albums/in_album.jpg"), picture(66, "2024:01:07 10:00:00"));
+    put(&s, "sann/Link/by_link.jpg", picture(67, "2024:01:08 10:00:00"));
+    put(&s, "sbob/Pics/own.jpg", picture(68, "2024:01:09 10:00:00"));
+    s.synced_index().unwrap();
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
+    for (who, folder) in [("sann", format!("sann/{SECRET}albums")), ("sann", "sann/Link".into()), ("sbob", "sbob/Pics".into())] {
+        post(&app, &format!("/api/photos/enable?folder={folder}"), who, json!({})).await;
+    }
+    use sharing::Role::{Edit, None as Nobody, View};
+    share_folder(&app, &format!("{up}/Trip"), &[("sbob", View)]);
+    share_folder(&app, &format!("{up}/Trip/Deep"), &[("sbob", Edit)]);
+    share(&app, sharing::Item::File(&id_of(&app, "sann/One/single.jpg")), &[("sbob", View)], Nobody);
+    let link = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "sann/Link").unwrap().0;
+    share(&app, sharing::Item::Folder(&link), &[], View);
+    let files = json!([id_of(&app, &format!("{up}/Trip/a.jpg")), id_of(&app, &format!("sann/{SECRET}albums/in_album.jpg"))]);
+    let album = post(&app, "/api/photos/albums", "sann", json!({"name": "Best", "files": files})).await.json["id"].as_str().unwrap().to_string();
+    post(&app, &format!("/api/photos/albums/sann/{album}/members"), "sann", json!({"members": [["sbob", "editor"]]})).await;
+    let own = json!({"files": [id_of(&app, "sbob/Pics/own.jpg")]});
+    assert_eq!(post(&app, &format!("/api/photos/albums/sann/{album}/add"), "sbob", own).await.json["added"], 1);
+    let locked = json!({"files": [id_of(&app, &format!("{up}/Trip/locked.jpg"))]});
+    assert_eq!(post(&app, "/api/photos/locked/add", "sann", locked).await.json["changed"], 1);
+    World { app, album }
+}
+
+/// Asks as the page does until the answer no longer says that something waits.
+async fn quiet(app: &Shared, url: &str, who: &str) -> Got {
+    let t = Instant::now();
+    loop {
+        let g = get(app, url, Some(who), &[]).await;
+        assert_eq!(g.status, 200, "{who}: {}", g.json);
+        if g.json["waiting"] == json!(0) {
+            return g;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "{who} waits for ever: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn names(g: &Got) -> Vec<&str> {
+    g.json["photos"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect()
+}
+
+fn pic<'a>(g: &'a Got, name: &str) -> &'a Value {
+    g.json["photos"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap_or_else(|| panic!("no {name} in {}", g.json))
+}
+
+/// `g` and every byte of its answer keep the names only the owner may read.
+fn keeps(g: &Got, marker: &str) {
+    assert!(!String::from_utf8_lossy(&g.bytes).contains(marker), "{marker} told: {}", g.json);
+}
+
+#[tokio::test]
+async fn everything_shared_with_me_is_listed_once_with_what_i_may_do() {
+    let w = world("once").await;
+    let g = quiet(&w.app, &format!("{WITH_ME}&sort=name"), "sbob").await;
+    // Not the locked one, not the one by link only, not the one of his own in the album.
+    assert_eq!(names(&g), ["a.jpg", "b.jpg", "in_album.jpg", "single.jpg"], "{}", g.json);
+    keeps(&g, SECRET);
+    let roles: Vec<&Value> = g.json["photos"].as_array().unwrap().iter().map(|p| &p["role"]).collect();
+    assert_eq!(roles, ["view", "edit", "view", "view"]);
+    for p in g.json["photos"].as_array().unwrap() {
+        assert_eq!((&p["owner"], &p["owner_name"]), (&json!("sann"), &json!("Ann")), "{p}");
+    }
+    // a.jpg is in the album too: the folder shared with him counts, not the album.
+    assert_eq!(pic(&g, "a.jpg")["album"], Value::Null);
+    let in_album = pic(&g, "in_album.jpg");
+    assert_eq!((&in_album["album"], &in_album["folder"]), (&json!(format!("sann/{}", w.album)), &json!("")));
+    // Places: where he may edit, and in an album that shows them.
+    let placed = |g: &Got| -> Vec<String> {
+        g.json["photos"].as_array().unwrap().iter().filter(|p| !p["gps"].is_null()).map(|p| p["name"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(placed(&g), ["b.jpg", "in_album.jpg"]);
+    post(&w.app, &format!("/api/photos/albums/sann/{}/settings", w.album), "sann", json!({"show_places": false})).await;
+    assert_eq!(placed(&quiet(&w.app, WITH_ME, "sbob").await), ["b.jpg"], "the album hides its places");
+    // Photos doesn't read sann's folder One: the file is listed all the same.
+    let single = pic(&g, "single.jpg");
+    assert_eq!((&single["state"], &single["v"], &single["pid"]), (&json!("unsupported"), &Value::Null, &Value::Null));
+    assert!(single["size"].as_u64().unwrap() > 0 && single["modified"].as_i64().unwrap() > 0, "{single}");
+}
+
+#[tokio::test]
+async fn nothing_shared_enters_a_library_and_nobody_else_gets_it() {
+    let w = world("others").await;
+    assert_eq!(names(&quiet(&w.app, WITH_ME, "sbob").await).len(), 4, "control");
+    let all = get(&w.app, "/api/photos?all=1", Some("sbob"), &[]).await;
+    assert_eq!(names(&all), ["own.jpg"], "sbob's All photos: {}", all.json);
+    // Being listed for sbob switched Trip on as a share's: sann's own library doesn't grow by it.
+    let ann = get(&w.app, "/api/photos?all=1", Some("sann"), &[]).await;
+    assert!(!names(&ann).iter().any(|n| ["a.jpg", "b.jpg"].contains(n)), "sann's All photos: {}", ann.json);
+    // The server's owner could open it all; nothing of it is shared with them.
+    for who in ["scem", "sboss", "sann"] {
+        for url in [WITH_ME, DRIVES] {
+            let g = quiet(&w.app, url, who).await;
+            assert_eq!(names(&g), Vec::<&str>::new(), "{who}: {}", g.json);
+            keeps(&g, "jpg");
+        }
+    }
+    assert_eq!(get(&w.app, WITH_ME, None, &[]).await.status, 401);
+}
+
+#[tokio::test]
+async fn access_that_ended_is_gone_on_the_next_request() {
+    let w = world("ended").await;
+    quiet(&w.app, WITH_ME, "sbob").await;
+    let up = format!("sann/{SECRET}up");
+    share_folder(&w.app, &format!("{up}/Trip"), &[]);
+    share(&w.app, sharing::Item::File(&id_of(&w.app, "sann/One/single.jpg")), &[], sharing::Role::None);
+    let g = get(&w.app, &format!("{WITH_ME}&sort=name"), Some("sbob"), &[]).await;
+    // Deep has a share of its own; a.jpg is now reached through the album alone.
+    assert_eq!(names(&g), ["a.jpg", "b.jpg", "in_album.jpg"], "{}", g.json);
+    let a = pic(&g, "a.jpg");
+    assert_eq!((a["album"].is_string(), &a["role"], &a["folder"]), (true, &json!("view"), &json!("")));
+    keeps(&g, SECRET);
+    share_folder(&w.app, &format!("{up}/Trip/Deep"), &[]);
+    post(&w.app, &format!("/api/photos/albums/sann/{}/members", w.album), "sann", json!({"members": []})).await;
+    let g = get(&w.app, WITH_ME, Some("sbob"), &[]).await;
+    assert_eq!(names(&g), Vec::<&str>::new(), "{}", g.json);
+}
+
+#[tokio::test]
+async fn more_than_two_hundred_single_pictures_all_come() {
+    let s = Store { root: tmp("shared-all-many"), keep: 3, spaces: true };
+    for u in ["sboss", "sann", "sbob"] {
+        auth::add(&s, u, u, &format!("{u}password1")).unwrap();
+    }
+    for i in 0..205 {
+        put(&s, &format!("sann/Many/p{i:03}.jpg"), vec![b'x'; 10 + i]);
+    }
+    let ids = s.synced_index().unwrap();
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
+    for id in ids.keys() {
+        share(&app, sharing::Item::File(id), &[("sbob", sharing::Role::View)], sharing::Role::None);
+    }
+    let g = quiet(&app, &format!("{WITH_ME}&sort=name"), "sbob").await;
+    let want: Vec<String> = (0..205).map(|i| format!("p{i:03}.jpg")).collect();
+    assert_eq!(names(&g), want);
+}
+
+#[tokio::test]
+async fn sorted_as_asked_and_a_wrong_question_is_refused() {
+    let w = world("sorted").await;
+    quiet(&w.app, WITH_ME, "sbob").await;
+    // single.jpg isn't read, so its date is its file's: newer than any of the others.
+    let taken = ["a.jpg", "b.jpg", "in_album.jpg", "single.jpg"];
+    assert_eq!(names(&get(&w.app, WITH_ME, Some("sbob"), &[]).await), taken);
+    let back: Vec<&str> = taken.into_iter().rev().collect();
+    for more in ["&desc=1", "&sort=name&desc=1"] {
+        assert_eq!(names(&get(&w.app, &format!("{WITH_ME}{more}"), Some("sbob"), &[]).await), back, "{more}");
+    }
+    for bad in ["/api/photos?shared=", "/api/photos?shared=all", "/api/photos?shared=drives&sort=size"] {
+        assert_eq!(get(&w.app, bad, Some("sbob"), &[]).await.status, 400, "{bad}");
+    }
+}
+
+async fn drive(app: &Shared, by: &str, name: &str) -> String {
+    let id = post(app, "/api/drives", by, json!({"name": name})).await.json["id"].as_str().unwrap().to_string();
+    put(&app.store, &format!("+{id}/{name}.jpg"), picture(70, "2024:02:01 10:00:00"));
+    put(&app.store, &format!("+{id}/{name}-sub/{name}-deep.jpg"), picture(71, "2024:02:02 10:00:00"));
+    app.store.synced_index().unwrap();
+    id
+}
+
+async fn members(app: &Shared, id: &str, by: &str, members: Value) {
+    let v = get(app, &format!("/api/drives/{id}"), Some(by), &[]).await.json["version"].clone();
+    let r = send(app, "PUT", &format!("/api/drives/{id}/members"), Some(by), &[], &json!({"members": members, "version": v}).to_string()).await;
+    assert_eq!(r.status, 200, "members: {}", r.json);
+}
+
+#[tokio::test]
+async fn the_drives_i_am_in_and_no_other() {
+    let w = world("drives").await;
+    let team = drive(&w.app, "sann", &format!("{DRIVE}team")).await;
+    drive(&w.app, "scem", &format!("{DRIVE}other")).await;
+    members(&w.app, &team, "sann", json!([["sann", "manager"], ["sbob", "viewer"]])).await;
+    let url = format!("{DRIVES}&sort=name");
+    let team_pics = [format!("{DRIVE}team-deep.jpg"), format!("{DRIVE}team.jpg")];
+    for (who, role) in [("sbob", "view"), ("sann", "owner")] {
+        let g = quiet(&w.app, &url, who).await;
+        assert_eq!((names(&g), &g.json["incomplete"]), (team_pics.iter().map(String::as_str).collect(), &json!(false)), "{who}: {}", g.json);
+        keeps(&g, &format!("{DRIVE}other"));
+        for p in g.json["photos"].as_array().unwrap() {
+            assert_eq!((&p["role"], &p["drive"], &p["drive_name"]), (&json!(role), &json!(team), &json!(format!("{DRIVE}team"))), "{who}");
+        }
+        // A drive's pictures are not "shared with me".
+        keeps(&quiet(&w.app, WITH_ME, who).await, DRIVE);
+        // Nor in anyone's library (its folder counts, for the side menu's rows, do come along).
+        let all = get(&w.app, "/api/photos?all=1", Some(who), &[]).await;
+        assert!(!names(&all).is_empty() && !names(&all).iter().any(|n| n.contains(DRIVE)), "{who}'s All photos: {}", all.json);
+    }
+    // Not the server's owner, who is in no drive; nor a mark: another's drive isn't "missing".
+    let g = quiet(&w.app, &url, "sboss").await;
+    assert_eq!((names(&g).len(), &g.json["incomplete"]), (0, &json!(false)), "{}", g.json);
+    keeps(&g, DRIVE);
+    members(&w.app, &team, "sann", json!([["sann", "manager"]])).await;
+    let g = get(&w.app, &url, Some("sbob"), &[]).await;
+    assert_eq!((g.status, names(&g).len(), &g.json["incomplete"]), (200, 0, &json!(false)), "taken out of the drive: {}", g.json);
+    keeps(&g, DRIVE);
+}
+
+#[tokio::test]
+async fn what_is_not_read_yet_says_so() {
+    let w = world("reading").await;
+    drive(&w.app, "sbob", &format!("{DRIVE}new")).await;
+    testkit::settle_async(&service(&w.app.store).unwrap()).await;
+    let root = w.app.store.root.clone();
+    super::tests::pause_scans(&root);
+    for url in [DRIVES, WITH_ME] {
+        for look in ["first", "second"] {
+            let g = get(&w.app, url, Some("sbob"), &[]).await;
+            assert_eq!((g.status, &g.json["reading"]), (200, &json!(true)), "{url}, {look} look: {}", g.json);
+            assert!(g.json["waiting"].as_u64().unwrap() >= 1, "{url}, {look} look");
+        }
+    }
+    super::tests::resume_scans(&root);
+    assert_eq!(names(&quiet(&w.app, DRIVES, "sbob").await).len(), 2);
+    assert_eq!(names(&quiet(&w.app, WITH_ME, "sbob").await).len(), 4);
+}
+
+/// The overview's question: only the files shared on their own, in the same shape.
+#[tokio::test]
+async fn single_ones_alone_when_asked() {
+    let w = world("single").await;
+    let g = quiet(&w.app, &format!("{WITH_ME}&single=1"), "sbob").await;
+    assert_eq!(names(&g), ["single.jpg"], "{}", g.json);
+    assert_eq!((&pic(&g, "single.jpg")["role"], &g.json["incomplete"]), (&json!("view"), &json!(false)));
+    keeps(&g, SECRET);
+}
+
+/// The words AI found are for who reaches the picture itself, not for an album's guests.
+#[tokio::test]
+async fn an_album_only_picture_has_no_ai_words() {
+    let w = world("words").await;
+    let svc = service(&w.app.store).unwrap();
+    svc.with_db(|ix| tags::set_on(ix, true)).unwrap();
+    let g = quiet(&w.app, WITH_ME, "sbob").await;
+    let v = |n: &str| pic(&g, n)["v"].as_str().unwrap().to_string();
+    let model = svc.tags_model();
+    svc.with_db(|ix| {
+        for n in ["a.jpg", "in_album.jpg"] {
+            tags::retag(ix, &v(n), model, &[("boat".to_string(), 0.3)]).unwrap();
+        }
+    });
+    let g = quiet(&w.app, WITH_ME, "sbob").await;
+    assert_eq!((&pic(&g, "a.jpg")["ai"], &pic(&g, "in_album.jpg")["ai"]), (&json!(["boat"]), &Value::Null), "{}", g.json);
+}
+
+/// A read that fails for a moment, whichever one it is: the whole list, 503, or (a drive, someone's albums)
+/// the rest with `incomplete`; never a short list that doesn't say so, and never more than the whole.
+#[tokio::test]
+async fn a_failed_read_is_never_a_short_list() {
+    let w = world("failed").await;
+    let id = drive(&w.app, "sbob", &format!("{DRIVE}mine")).await;
+    let svc = service(&w.app.store).unwrap();
+    for (url, n) in [(WITH_ME, 4), (DRIVES, 2)] {
+        let g = quiet(&w.app, url, "sbob").await;
+        assert_eq!((names(&g).len(), &g.json["incomplete"]), (n, &json!(false)), "control");
+        library::fail_next_rows(&svc);
+        assert_eq!(get(&w.app, url, Some("sbob"), &[]).await.status, 503, "{url}: the index");
+        assert_eq!(names(&get(&w.app, url, Some("sbob"), &[]).await).len(), n, "{url}: the next look");
+    }
+    let meta = w.app.store.meta();
+    // (question, file, how many come when the answer is incomplete, whether some read of it must refuse).
+    // The shares are read for my own view (503) and again for the view of each album's owner, whose
+    // pictures alone are then left out.
+    let records = [
+        (WITH_ME, 4, meta.join("sharing.json"), 3, true),
+        (WITH_ME, 4, super::albums::path_for(&w.app.store, "sann"), 3, false),
+        (DRIVES, 2, w.app.store.full(&format!("+{id}/.drive.json")), 0, false),
+    ];
+    for (url, n, file, rest, refuses) in records {
+        let (mut refused, mut short) = (0, 0);
+        for ok in 0..20 {
+            crate::store::fail_read_anywhere(&file, ok);
+            let g = get(&w.app, url, Some("sbob"), &[]).await;
+            let failed = crate::store::end_fail_anywhere(&file);
+            let some = g.json["incomplete"] == json!(true);
+            let what = format!("{}, read {ok}: {} {}", file.display(), g.status, g.json);
+            match g.status {
+                503 => refused += 1,
+                _ if some => {
+                    assert_eq!((g.status, names(&g).len(), &g.json["waiting"]), (200, rest, &json!(0)), "{what}");
+                    keeps(&g, SECRET);
+                    keeps(&g, DRIVE);
+                    short += 1;
+                }
+                _ => assert_eq!((g.status, names(&g).len()), (200, n), "{what}"),
+            }
+            if !failed {
+                break;
+            }
+            assert_eq!(names(&quiet(&w.app, url, "sbob").await).len(), n, "{}: the next look", file.display());
+        }
+        assert!(short > 0 && (refused > 0 || !refuses), "{}: {refused} refused, {short} incomplete", file.display());
+    }
+}
+
+/// A damaged record or albums file: the rest comes, marked, the same for somebody it doesn't concern.
+#[tokio::test]
+async fn a_damaged_drive_or_albums_file_leaves_the_rest_and_says_so() {
+    let w = world("damaged").await;
+    drive(&w.app, "sbob", &format!("{DRIVE}kept")).await;
+    let gone = drive(&w.app, "sbob", &format!("{DRIVE}gone")).await;
+    quiet(&w.app, DRIVES, "sbob").await;
+    std::fs::write(w.app.store.full(&format!("+{gone}/.drive.json")), b"{\"format\": 1,").unwrap();
+    std::fs::write(super::albums::path_for(&w.app.store, "sann"), b"{\"albums\": [").unwrap();
+    let g = quiet(&w.app, &format!("{DRIVES}&sort=name"), "sbob").await;
+    assert_eq!((names(&g), &g.json["incomplete"]), (vec!["ZZDRIVEkept-deep.jpg", "ZZDRIVEkept.jpg"], &json!(true)), "{}", g.json);
+    keeps(&g, &format!("{DRIVE}gone"));
+    keeps(&g, &gone);
+    let g = quiet(&w.app, &format!("{WITH_ME}&sort=name"), "sbob").await;
+    assert_eq!((names(&g), &g.json["incomplete"]), (vec!["a.jpg", "b.jpg", "single.jpg"], &json!(true)), "{}", g.json);
+    keeps(&g, SECRET);
+    for url in [DRIVES, WITH_ME] {
+        let g = quiet(&w.app, url, "scem").await;
+        assert_eq!((names(&g).len(), &g.json["incomplete"]), (0, &json!(true)), "nobody can say whether it is theirs: {}", g.json);
+    }
+}

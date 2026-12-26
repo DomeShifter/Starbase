@@ -62,6 +62,29 @@ Answer:
 Opening a folder also rescans it (at most every 5 s; with `sub=1` in the background, at most once a
 minute), so new pictures show up without waiting for the regular rescan.
 
+## List everything shared with me, or everything in my shared drives
+
+`GET /api/photos?shared=with_me` or `GET /api/photos?shared=drives` (with `sort` and `desc` as above)
+
+Every picture in one list, each once: what other people shared with me by name (folders, single
+files, albums), or what is in the shared drives I am a member of. The answer is the folder listing's,
+with `shared` in place of `folder`, `sub` and `role`. While something is being looked through for the
+first time `reading` is true and `waiting` at least 1. `single=1` (`with_me`) gives only the files shared
+on their own.
+
+`incomplete` is true when a drive's record or one person's albums couldn't be read just now and are left
+out. It says so to everyone: nobody can tell whether something of theirs is among them. When anything else
+can't be read the answer is 503, never a short list. Each picture also carries:
+
+| Field | Meaning |
+|---|---|
+| `role` | What I may do with this picture: `view`, `comment`, `edit` or `owner`. |
+| `owner`, `owner_name` | Who shared it (`with_me`). |
+| `drive`, `drive_name` | The shared drive it is in (`drives`). |
+| `album` | `OWNER/ID` when I reach it only through a shared album: to look at only, with `?album=OWNER/ID`. Its `folder` is empty. |
+
+A single shared file in a folder Photos doesn't read is listed as `unsupported`, with `pid` `null`.
+
 ## Get a thumbnail
 
 `GET /api/photos/thumb/ID/SIZE?v=V[&fmt=best|jpeg]`

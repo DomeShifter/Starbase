@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use super::albums::{self, Seen, files_of, rows_of, seen};
 use super::routes::{mark_stars, photo_json, stars_of};
+use crate::store::failed_reads;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 
 const MAX_MEMBERS: usize = 200;
@@ -147,22 +148,52 @@ pub(super) fn pass(a: &App, me: &Option<auth::User>, album: &str, file: &str) ->
     Sight::new(a, owner, me.as_ref()).of(&al, file).map(|s| (s.1, al))
 }
 
-/// The albums other people shared with me: a card (no count or cover yet) and the pictures in it.
-pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Vec<Seen>)> {
+/// An album shared with me: its card and the pictures in it.
+pub(super) type SharedAlbum = (Value, Vec<Seen>);
+
+/// The albums other people shared with me: a card (no count or cover yet) and the pictures in it,
+/// each with whether I may know where it was taken (the album's switch, as in [`open`]).
+pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<SharedAlbum> {
     let Some(me) = me.as_ref().filter(|_| a.auth) else { return Vec::new() };
-    let mut out = Vec::new();
-    for u in auth::users(&a.store).into_iter().filter(|u| u.username != me.username) {
+    shared_by(a, me, auth::users(&a.store), false).0
+}
+
+/// [`shared_with_me`] for an answer that must not be short without saying so (card 586): the owners whose
+/// albums can't be read just now are left out whole, and the second value says that there were any. The
+/// error when nothing can be told at all.
+pub(super) fn try_shared_with_me(a: &App, me: &auth::User) -> Result<(Vec<SharedAlbum>, bool), super::library::Unreadable> {
+    let failed = failed_reads::count_here();
+    let users = auth::users(&a.store);
+    if failed_reads::count_here() != failed {
+        return Err(super::library::Unreadable);
+    }
+    Ok(shared_by(a, me, users, true))
+}
+
+/// The albums `users` shared with me. `strict`: an owner is left out whole when a read failed while
+/// their pictures were worked out, and the second value says so.
+fn shared_by(a: &App, me: &auth::User, users: Vec<auth::User>, strict: bool) -> (Vec<SharedAlbum>, bool) {
+    let (mut out, mut lost) = (Vec::new(), false);
+    for u in users.into_iter().filter(|u| u.username != me.username) {
         let mut sight = Sight::new(a, &u.username, Some(me));
-        for al in albums::load_for(a, &u.username) {
+        let (before, failed) = (out.len(), failed_reads::count_here());
+        let theirs = if strict { albums::try_load_for(a, &u.username).ok() } else { Some(albums::load_for(a, &u.username)) };
+        lost |= theirs.is_none();
+        for al in theirs.into_iter().flatten() {
             let Some(role) = role_in(&al, &u.username, &me.username) else { continue };
-            let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).collect();
+            let places = shows(&al, "show_places");
+            let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).map(|(i, p, _)| (i, p, places)).collect();
             let card = json!({"id": al["id"], "name": al["name"], "owner": u.username, "owner_name": u.name, "role": role.name(),
                 // The other people in it, seen from me: the owner plus every member but me (card 111).
                 "people": members_of(&al).len()});
             out.push((card, vis));
         }
+        if strict && failed_reads::count_here() != failed {
+            out.truncate(before);
+            lost = true;
+        }
     }
-    out
+    (out, lost)
 }
 
 /// The people in album `al` of `owner`, the owner (a Manager) first, as `[{"username", "name", "role"}]`.

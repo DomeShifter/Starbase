@@ -59,6 +59,8 @@ pub(crate) mod scan;
 mod scrub;
 pub(super) mod search;
 mod share;
+#[cfg(test)]
+mod shared_pages_tests;
 mod sharedpage;
 pub(super) mod shell;
 #[cfg(test)]
@@ -873,6 +875,8 @@ impl PhotoMode {
         self.waiting = 0;
         self.reading = false;
         self.error = None;
+        self.list_error = None;
+        self.shared.incomplete = false;
         self.viewer = None;
         self.editor = None;
         self.retry_at.clear();
@@ -888,6 +892,7 @@ impl PhotoMode {
         let tab = self.alb.tab;
         self.alb = Default::default();
         self.alb.tab = tab;
+        self.shared = Default::default();
         self.map = Default::default();
         self.dups.reset();
         self.pick = Default::default();
@@ -952,7 +957,10 @@ impl PhotoMode {
         let order = if self.newest_first.0 { "&desc=1" } else { "" };
         // Card 312 P3.4: the Favourites tab asks the server for the pictures I starred, not the whole library.
         let fav = if self.alb.tab == albums::Tab::Favourites { "&fav=1" } else { "" };
-        let url = if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
+        let page = self.shared_page();
+        let url = if let Some(p) = page {
+            self.page_url(store, p, order).unwrap_or_default()
+        } else if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
             format!("api/photos?all=1&sort=taken{order}{fav}")
         } else {
             format!("api/photos?folder={}&sort=taken{order}{}", enc(folder), if self.sub.0 { "&sub=1" } else { "" })
@@ -973,10 +981,15 @@ impl PhotoMode {
                 }),
             );
         }
+        // The Shared drives page's overview has no pictures of its own.
+        if url.is_empty() {
+            (self.loading, self.enabled) = (false, Some(true));
+            return;
+        }
         let (inbox, ctx2, request) = (self.inbox.clone(), ctx.clone(), self.list_request);
         // Card 261: with a Photos pick, the server refuses the rest of the own space (by design),
         // so a folder above the picked ones asks for each picked folder below it and merges them.
-        let only = (self.shell.scope != shell::Scope::All && self.alb.tab != albums::Tab::Favourites)
+        let only = (page.is_none() && self.shell.scope != shell::Scope::All && self.alb.tab != albums::Tab::Favourites)
             .then(|| picked_below(folder, self.picks.as_ref()))
             .flatten();
         if let Some(folders) = only {
@@ -1075,9 +1088,11 @@ impl PhotoMode {
         }
         let pics = Self::parse_pics(v);
         // The whole library (same test as `list`): the side menu's Favourites count comes from it.
-        if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
+        // Never from a shared page: what is shared isn't mine (card 586).
+        if self.shared_page().is_none() && (self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites) {
             self.alb.take_library(pics.clone(), self.newest_first.0);
         }
+        let pics = self.take_shared_list(v, pics);
         self.set_pics(pics);
     }
 
@@ -1407,7 +1422,7 @@ impl PhotoMode {
                 }
                 Got::Uploaded(i, r) => self.upload_answer(i, r, now),
                 Got::Listed(request, result) => {
-                    if request == self.list_request && self.alb.tab.folder_grid() {
+                    if request == self.list_request && self.lists_pictures() {
                         match result {
                             Ok(v) => {
                                 // A failed look that worked on the next try: its message goes.
@@ -1500,7 +1515,7 @@ impl PhotoMode {
             self.reset_folder();
             self.folder = folder.clone();
             if let Some(f) = &folder
-                && self.alb.tab.folder_grid()
+                && self.lists_pictures()
             {
                 self.list(ctx, store, f);
             }
@@ -1508,7 +1523,7 @@ impl PhotoMode {
         if let Some(f) = &folder
             && !self.loading
             && self.enabled == Some(true)
-            && self.alb.tab.folder_grid()
+            && self.lists_pictures()
             && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
             && now - self.listed_at.0 > RELIST
         {
@@ -1906,7 +1921,7 @@ impl PhotoMode {
             albums::Tab::People => self.people_ui(ui, store),
             albums::Tab::Duplicates => self.dups_ui(ui, store, folder),
             albums::Tab::Locked => self.locked_ui(ui, store),
-            albums::Tab::Shared => self.shared_ui(ui, store),
+            albums::Tab::Shared | albums::Tab::Drives => self.shared_ui(ui, store),
             _ => self.cards_ui(ui, store),
         }
     }
@@ -2027,6 +2042,10 @@ impl PhotoMode {
         let resp = ui.interact(rect, ui.auto_id_with("photos_bg"), Sense::click());
         if resp.clicked() {
             self.clear_selection();
+        }
+        // Shared with me and Shared drives are no folder (card 586).
+        if self.shared_page().is_some() {
+            return;
         }
         let mut chosen = None;
         crate::house::context_menu(&resp, |ui| {
@@ -2215,8 +2234,9 @@ impl PhotoMode {
         }
         let starred = self.pics[i].starred;
         let star = star_rect(rect);
-        let over_star = resp.hovered() && ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| star.expand(2.0).contains(p));
-        if resp.hovered() || starred {
+        let may_star = starred || self.shared_page().is_none();
+        let over_star = may_star && resp.hovered() && ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| star.expand(2.0).contains(p));
+        if (resp.hovered() && may_star) || starred {
             star_paint(ui, &painter, star, starred, over_star);
         }
         house::target(ui.ctx(), &format!("photos:tile-star:{i}"), star);
@@ -2238,7 +2258,7 @@ impl PhotoMode {
                 if !self.in_library() && matches!(act, Act::AddTo | Act::Lock) {
                     continue;
                 }
-                if !self.may(act) {
+                if !self.offers(act) {
                     continue;
                 }
                 if house::menu_row(ui, Some(icon), label, "", true) {
@@ -2255,7 +2275,7 @@ impl PhotoMode {
         if resp.double_clicked() && !self.alb.selected.is_empty() {
             return Some(Hit::Double);
         }
-        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| star_rect(seen).expand(2.0).contains(p)) {
+        if resp.clicked() && self.shared_page().is_none() && resp.interact_pointer_pos().is_some_and(|p| star_rect(seen).expand(2.0).contains(p)) {
             return Some(Hit::Menu(Act::Favourite, vec![self.pics[i].id.clone()]));
         }
         if resp.clicked() {
@@ -2356,6 +2376,7 @@ impl PhotoMode {
                 albums::Tab::People => Some("People"),
                 albums::Tab::Duplicates => Some("Duplicates"),
                 albums::Tab::Shared => Some("Shared with me"),
+                albums::Tab::Drives => Some("Shared drives"),
                 _ => None,
             },
             "pasteKeys": self.paste_keys,

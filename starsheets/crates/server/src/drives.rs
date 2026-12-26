@@ -229,9 +229,12 @@ fn role_in(rec: &Value, retired: &HashMap<String, i64>, owner: &str, me: &str) -
     members(rec, retired, owner).into_iter().find(|(u, _, _)| u == me).map(|(_, r, _)| r)
 }
 
+/// A drive I am in: its id, its record, my role.
+pub(crate) type Mine = (String, Value, Role);
+
 /// Every available drive I'm a member of: (id, record, my role). Empty while `retired.json`
 /// can't be read.
-pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
+pub(crate) fn mine(store: &Store, me: &str) -> Vec<Mine> {
     let Some(retired) = retired(store) else { return Vec::new() };
     if me.is_empty() {
         return Vec::new();
@@ -246,6 +249,38 @@ pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
             Some((id, rec, role))
         })
         .collect()
+}
+
+/// [`mine`], in the order of their ids, and whether a drive's record (of any drive, mine or not) couldn't
+/// be read or is damaged, so that it isn't among them: for an answer that must not leave a drive out
+/// without saying so (card 586). The error when nothing can be told at all.
+pub(crate) fn try_mine(store: &Store, me: &str) -> io::Result<(Vec<Mine>, bool)> {
+    let retired = retired(store).ok_or_else(|| io::Error::other("the list of removed accounts can't be read"))?;
+    let owner = crate::sharing::server_owner(store);
+    let (mut out, mut lost) = (Vec::new(), false);
+    for e in fs::read_dir(&store.root)? {
+        let name = e?.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_prefix('+')) else { continue };
+        let rec = match try_load(store, id) {
+            Err(_) => {
+                lost = true;
+                None
+            }
+            // "No such drive" is also what a damaged record gives.
+            Ok(None) => {
+                lost |= id_ok(id) && store.plain_space(&format!("+{id}")) && fs::symlink_metadata(record_path(store, id)).is_ok();
+                None
+            }
+            Ok(rec) => rec,
+        };
+        if let Some(rec) = rec
+            && let Some(role) = role_in(&rec, &retired, &owner, me)
+        {
+            out.push((id.to_string(), rec, role));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((out, lost))
 }
 
 /// Space (`+<id>`) → my access there, for `sharing::Access` (D11).

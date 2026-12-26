@@ -8,6 +8,7 @@ use egui::{RichText, Ui, vec2};
 use super::super::{Home, name_of, under};
 use super::albums::{Tab, view_rows};
 use super::search::{Chip, parse_date, text_part, year_month};
+use super::sharedpage::{self, Page};
 use super::{PhotoMode, Pic};
 use crate::foldertree::{self, Access, Kind, Node};
 use crate::house;
@@ -474,6 +475,7 @@ impl Home {
         }
         // The pages and the folder tree are in the left list (mockup A), not beside the pictures.
         if let Some(path) = self.photo_folder() {
+            self.photo_shared_from_home(ui.ctx());
             self.photo_place_ui(ui);
             self.photo_more_ui(ui);
             self.photos.tab_ui(ui, &self.store, &path);
@@ -482,6 +484,47 @@ impl Home {
             }
         }
         self.photo_outs(ui.ctx());
+    }
+
+    /// What Home knows of the open shared page (card 586): the drives with their numbers, and whether
+    /// something was shared or taken back since the page was read, which asks for it again.
+    fn photo_shared_from_home(&mut self, ctx: &egui::Context) {
+        use std::hash::{Hash, Hasher};
+        let Some(page) = self.photos.shared_page() else {
+            self.photos.shared.known = None;
+            return;
+        };
+        let mut h = std::hash::DefaultHasher::new();
+        if page == Page::Drives {
+            let counts = self.photos.drive_counts.as_ref();
+            let cards = |d: &crate::home::drives::DriveInfo| {
+                let path = format!("+{}", d.id);
+                let count = counts.map(|c| c.iter().filter(|(k, _)| under(k, &path)).map(|(_, n)| *n).sum());
+                sharedpage::SharedFolder { path, name: d.name.clone(), who: crate::home::drives::role_label(&d.role).into(), count }
+            };
+            self.photos.shared.drives = self.drv.drives.as_ref().map(|v| v.iter().map(cards).collect());
+            for d in self.drv.drives.iter().flatten() {
+                (&d.id, &d.role).hash(&mut h);
+            }
+        } else {
+            let mut roles: Vec<_> = self.shared_roles.iter().collect();
+            roles.sort();
+            (&self.shared_folders, &self.shared_files, roles).hash(&mut h);
+        }
+        let now = Some((page, h.finish()));
+        let was = std::mem::replace(&mut self.photos.shared.known, now);
+        if was.is_some_and(|w| w.0 == page) && was != now {
+            self.photos.page_again(ctx, &self.store);
+        }
+    }
+
+    /// Opens one of the shared pages, as its heading in the side menu does.
+    fn photo_open_shared_page(&mut self, ctx: &egui::Context, page: Page) {
+        self.photos.go(page.tab());
+        self.photos.ftree.selected = Some(page.heading().to_string());
+        if page == Page::Drives {
+            self.load_drives(ctx);
+        }
     }
 
     /// Photos' left column (and the narrow window's drawer), drawn only through the shared side
@@ -553,12 +596,11 @@ impl Home {
                     (Some(mine), Some(lib)) if path == mine && lib != mine => lib.to_string(),
                     _ => path,
                 };
-                // Shared with me opens its page; Everyone's files only opens and closes. Shared
+                // Shared with me and Shared drives open their pages; Everyone's files only opens and closes. Shared
                 // rows are `s:<path>`, Everyone's `e:<path>`.
-                if path == foldertree::sources::HEAD_SHARED {
-                    // Card 316 step 4: the heading's name opens the Shared with me page.
-                    self.photos.go(Tab::Shared);
-                    self.photos.ftree.selected = Some(path);
+                if let Some(page) = Page::of_heading(&path) {
+                    // Cards 316 and 586: the heading's name opens its page.
+                    self.photo_open_shared_page(&ctx, page);
                 } else if foldertree::sources::is_heading(&path) {
                     self.photos.ftree.toggle(&path);
                 } else {
@@ -738,9 +780,8 @@ impl Home {
 
     /// Which row is open: follows the page and the open folder, so it is read every frame (cheap).
     fn photo_tree_selection(&mut self) {
-        let on_page = self.photos.alb.tab == Tab::Shared;
-        let selected = if on_page {
-            Some(foldertree::sources::HEAD_SHARED.to_string())
+        let selected = if let Some(page) = self.photos.shared_page() {
+            Some(page.heading().to_string())
         } else if self.photo_open_view().is_some() {
             None
         } else {
@@ -851,6 +892,11 @@ impl Home {
     fn photo_sel_rules(&self) -> Vec<(crate::home::items::SelAct, bool, Option<&'static str>)> {
         use super::pick::Act;
         use crate::home::items::SelAct;
+        // On Shared with me and Shared drives only what may be done there (card 586).
+        if self.photos.shared_page().is_some() {
+            let some = self.photos.alb.selected.len() > self.photo_sel_look_only();
+            return vec![(SelAct::Download, some, (!some).then_some(sharedpage::LOOK_ONLY))];
+        }
         let may = |act: Act| self.photos.may(act);
         let edit = may(Act::Delete);
         let why = (!edit).then_some(crate::home::actions::VIEW_ONLY);
@@ -860,6 +906,24 @@ impl Home {
             (SelAct::Download, true, None),
             (SelAct::Bin, edit, why),
         ]
+    }
+
+    /// How many of the ticked pictures I reach only through a shared album: to look at only.
+    fn photo_sel_look_only(&self) -> usize {
+        self.photos.alb.selected.iter().filter(|id| self.photos.shared.look_only.contains(*id)).count()
+    }
+
+    /// The number beside the switch on a shared page.
+    fn shared_page_count(&self, page: Page, all: bool) -> Option<String> {
+        use starbase_design::ui::plural;
+        let n = self.photos.pics.len() as u64;
+        // Not known yet: no number, never 0.
+        let here = self.photos.enabled.is_some() && !(n == 0 && (self.photos.reading || self.photos.loading));
+        match page {
+            Page::Drives if !all => self.photos.shared.drives.as_ref().map(|d| plural(d.len() as u64, "drive", "drives")),
+            Page::WithMe if !all => (n > 0).then(|| plural(n, "single photo", "single photos")),
+            _ => here.then(|| library_count(n)),
+        }
     }
 
     /// Runs a Photos selection bar action on exactly the ticked pictures (Move to bin keeps
@@ -907,18 +971,24 @@ impl Home {
         // No header row drawn: Slideshow stays reachable from the ⋮ menu.
         self.photos.slideshow_in_menu = true;
         self.head_shown = serde_json::Value::Null;
-        if self.photos.alb.tab != Tab::Photos {
+        let page = self.photos.shared_page();
+        if self.photos.alb.tab != Tab::Photos && page.is_none() {
             return;
         }
         let (Some(root), Some(current)) = (self.photos_root().map(str::to_string), self.photo_folder()) else { return };
         // My files itself is a folder view (Library › My files), not the whole library.
-        let library = self.photos.shell.scope == Scope::All;
+        let library = page.is_none() && self.photos.shell.scope == Scope::All;
+        // A shared page (card 586) is a place of its own, by its heading, with the same bar.
+        let current = page.map_or(current, |p| p.heading().to_string());
         // Crumbs start at My files (or the server folder) as in Drive (card 170 full mockup); the
         // whole library is titled "All photos", its menu row's name.
         let mut parts = if library { vec!["All photos".to_string()] } else { Vec::new() };
         let mut paths = if library { vec![root.clone()] } else { Vec::new() };
         let mut row = None;
-        if !library {
+        if let Some(p) = page {
+            parts.push(p.title().to_string());
+            paths.push(current.clone());
+        } else if !library {
             // A folder outside My files: its added server folder, or the menu row holding it (a
             // folder shared with me, an Everyone's account), else the crumbs said "My files".
             row = (!under(&current, &root)).then(|| self.photo_row_of(&current)).flatten();
@@ -940,7 +1010,11 @@ impl Home {
             }
         }
         let ctx = ui.ctx().clone();
-        let side = self.photos.tree_scope(&self.store);
+        let side = match page {
+            Some(p) if self.photos.page_all(&self.store, p) => foldertree::Scope::WithSubfolders,
+            Some(_) => foldertree::Scope::ThisFolder,
+            None => self.photos.tree_scope(&self.store),
+        };
         // Both numbers, the switch's side first; one when there are no subfolders. Counts not
         // loaded yet (opened straight into a folder): the grid's own number, "counting subfolders…".
         let in_drive = self.accounts && crate::home::drives::drive_id_of(&current).is_some();
@@ -951,14 +1025,17 @@ impl Home {
         // wrong "Empty" (its pictures are there, just not counted for me).
         let counted = row.is_none() || counts.is_some_and(|c| in_drive || c.keys().any(|k| under(k, &current)));
         // A folder I can only view names its owner (count line and note), as in Drive.
-        let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
+        let owner = (!library && page.is_none() && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
         // Without a number of its own (someone else's folder), the folder list says whether it has any.
-        let subfolders =
-            counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current))) || (!counted && !self.folder_children(&current).is_empty());
+        let subfolders = page.is_some()
+            || counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current)))
+            || (!counted && !self.folder_children(&current).is_empty());
         // Card 312 P3: by months, the tiles shown are every month's rows (most not here yet).
         let shown = if self.photos.months.on { self.photos.months.list.iter().map(|m| m.1).sum::<u64>() as usize } else { self.photos.pics.len() };
-        let count = if self.photos.shell.filtering() {
+        let count = if let Some(p) = page {
+            self.shared_page_count(p, side == foldertree::Scope::WithSubfolders)
+        } else if self.photos.shell.filtering() {
             // A search or a Type filter: the pictures it found, the tiles on screen (card 181 row 1).
             Some(library_count(shown as u64))
         } else if library {
@@ -968,8 +1045,8 @@ impl Home {
         } else {
             counted.then(|| foldertree::count_line(side, here, all, subfolders, ("picture", "pictures"), who))
         };
-        let empty = !library && counted && foldertree::is_empty(here, all);
-        let access = (!library).then(|| self.access_of(&current));
+        let empty = page.is_none() && !library && counted && foldertree::is_empty(here, all);
+        let access = (!library && page.is_none()).then(|| self.access_of(&current));
         let why = access.and_then(|a| foldertree::share_blocked(a, foldertree::Load::Ready));
         self.photos.background_poll(ui.ctx(), &self.store);
         // Back / forward history: a new place is a new step unless ← or → made it.
@@ -1002,7 +1079,7 @@ impl Home {
         let count = if empty { Some("Empty folder".to_string()) } else { count };
         if let Some(c) = count.clone() {
             // Room for the longer of the two switch sides, so flipping it moves nothing.
-            let longest = if library || self.photos.shell.filtering() {
+            let longest = if library || page.is_some() || self.photos.shell.filtering() {
                 c.clone()
             } else {
                 [foldertree::Scope::ThisFolder, foldertree::Scope::WithSubfolders]
@@ -1039,7 +1116,13 @@ impl Home {
                     (a.name().to_string(), r)
                 })
                 .collect();
-            head.selection = Some(starbase_design::ui::HeadSelection { count: format!("{picked} selected"), actions });
+            let mut count = format!("{picked} selected");
+            // Pictures from a shared album are to look at only: said, not left out silently.
+            let look = if page.is_some() { self.photo_sel_look_only() } else { 0 };
+            if look > 0 {
+                count.push_str(&format!(" \u{b7} {look} can\u{2019}t be downloaded"));
+            }
+            head.selection = Some(starbase_design::ui::HeadSelection { count, actions });
         }
         let icons = HeadIcons {
             back: icon("arrow_back"),
@@ -1055,7 +1138,8 @@ impl Home {
         for (name, r) in &out.targets {
             house::target(&ctx, &format!("photos:head:{name}"), *r);
         }
-        let progress = self.photos.progress_line();
+        // The work on my own library isn't these pages' matter.
+        let progress = self.photos.progress_line().filter(|_| page.is_none());
         let note = owner.as_ref().map(|o| foldertree::view_note(o.as_deref()));
         for line in [progress.clone(), note.clone()].into_iter().flatten() {
             ui.label(RichText::new(line).size(house::NOTE).color(crate::theme::look().dim));
@@ -1063,7 +1147,7 @@ impl Home {
         self.head_shown = serde_json::json!({
             "title": parts.last(),
             "path": parts,
-            "page": library,
+            "page": library || page.is_some(),
             "chip": access.map(Access::chip_word),
             "count": count,
             "reason": why,
@@ -1097,7 +1181,7 @@ impl Home {
         if out.up {
             go = parts.len().checked_sub(2);
         }
-        if let Some(i) = go {
+        if let Some(i) = go.filter(|_| page.is_none()) {
             if i == 0 {
                 self.photo_filter_folder(&ctx, &root, true);
             } else if let Some(p) = paths.get(i) {
@@ -1113,13 +1197,18 @@ impl Home {
         };
         if let Some((path, lib)) = step {
             self.photo_nav.jumping = true;
-            if lib {
+            if let Some(p) = Page::of_heading(&path) {
+                self.photo_open_shared_page(&ctx, p);
+            } else if lib {
+                self.photos.go(Tab::Photos);
                 self.photo_filter_folder(&ctx, &root, true);
             } else {
                 self.photo_open_tree_folder(&ctx, &path);
             }
         }
-        if out.switch {
+        if let Some(p) = page.filter(|_| out.switch) {
+            self.photos.set_page_all(&self.store, p, !on);
+        } else if out.switch {
             let side = if on { foldertree::Scope::ThisFolder } else { foldertree::Scope::WithSubfolders };
             self.photos.set_tree_scope(&self.store, side);
             self.photos.set_scope(&ctx, &self.store, grid_scope(library, side));

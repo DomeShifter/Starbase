@@ -103,6 +103,7 @@ pub mod removed;
 pub mod routes;
 mod scan_now;
 pub mod shared_albums;
+mod shared_all;
 mod shared_page;
 mod side_facts;
 pub mod sidecar;

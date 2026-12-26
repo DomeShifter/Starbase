@@ -107,7 +107,7 @@ fn to_photos(d: &mut Driver, tab: Tab, person: bool) {
     assert!(d.home().photo_folder().is_some(), "Photos is on the screen");
 }
 
-const PAGES: [(Tab, bool); 7] = [
+const PAGES: [(Tab, bool); 8] = [
     (Tab::People, false),
     (Tab::People, true),
     (Tab::Albums, false),
@@ -115,6 +115,7 @@ const PAGES: [(Tab, bool); 7] = [
     (Tab::Events, false),
     (Tab::Duplicates, false),
     (Tab::Shared, false),
+    (Tab::Drives, false),
 ];
 
 /// The control: in Drive itself the same keys, read the same way, do put the list in the Bin.

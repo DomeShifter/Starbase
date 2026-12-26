@@ -29,6 +29,8 @@ pub(in crate::home) enum Tab {
     Locked,
     /// The Shared with me page (the side-menu heading; sharedpage.rs).
     Shared,
+    /// The Shared drives page (its side-menu heading; sharedpage.rs, card 586).
+    Drives,
 }
 
 impl Tab {
@@ -48,6 +50,7 @@ impl Tab {
             Tab::Duplicates => "duplicates",
             Tab::Locked => "locked",
             Tab::Shared => "shared",
+            Tab::Drives => "drives",
         }
     }
 }
@@ -574,7 +577,7 @@ impl Albums {
                 self.fav = favourites_card(&self.fav_lib);
                 self.got_favs = true;
             }
-            Tab::Photos | Tab::Duplicates | Tab::Locked | Tab::Shared => {}
+            Tab::Photos | Tab::Duplicates | Tab::Locked | Tab::Shared | Tab::Drives => {}
         }
     }
 
@@ -661,9 +664,7 @@ impl PhotoMode {
     pub(in crate::home) fn go(&mut self, t: Tab) {
         if self.alb.tab != t {
             self.alb.tab = t;
-            if t == Tab::Shared {
-                self.shared.load = super::sharedpage::Load::Idle;
-            }
+            self.shared.load = super::sharedpage::Load::Idle;
             if t == Tab::People {
                 // Card 224: a skipped "Same person?" comes back when People is next opened.
                 self.alb.ppl.skipped.clear();

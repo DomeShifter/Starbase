@@ -365,8 +365,8 @@ impl PhotoMode {
 
     /// In an album shared with me: Some(whether I may add and remove pictures). None elsewhere.
     pub(in crate::home) fn guest(&self) -> Option<bool> {
-        // The Shared with me page's single pictures: looking only (card 316).
-        if self.alb.tab == super::albums::Tab::Shared {
+        // Shared with me and Shared drives: nothing there changes a picture (cards 316, 586).
+        if self.shared_page().is_some() {
             return Some(false);
         }
         self.open_album().filter(|c| !c.owner.is_empty()).map(|_| super::albums::may(&self.alb.role).0)
@@ -380,8 +380,14 @@ impl PhotoMode {
     /// Whether `act` is offered here: what an album shared with me allows, and in a drive I can
     /// only view nothing that changes or shares its pictures (the server refuses those).
     pub(in crate::home) fn may(&self, act: Act) -> bool {
-        self.guest().is_none_or(|edit| guest_may(act, edit))
+        self.guest().is_none_or(|edit| guest_may(act, edit) || (act == Act::Download && self.shared_page().is_some()))
             && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
+    }
+
+    /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded (card 586).
+    pub(super) fn offers(&self, act: Act) -> bool {
+        let ids = &self.alb.selected;
+        self.may(act) && !(act == Act::Download && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
     }
 
     /// Runs `act` on `ids` (square `at` for Open).
@@ -413,12 +419,24 @@ impl PhotoMode {
             }
             Act::Favourite => self.out.push(Out::Star(ids)),
             Act::Download => {
+                // What I see only through a shared album stays there (card 586).
+                let all = ids.len();
+                let ids: Vec<String> = ids.into_iter().filter(|id| !self.shared.look_only.contains(id)).collect();
+                if ids.is_empty() {
+                    self.say(ctx, super::sharedpage::LOOK_ONLY.into(), None);
+                    return;
+                }
+                let left = all - ids.len();
                 // A stacked picture downloads with its RAW twin.
                 let ids: Vec<String> =
                     ids.iter().flat_map(|id| self.pics.iter().find(|p| &p.id == id).map_or_else(|| vec![id.clone()], |p| p.with_stack())).collect();
                 download_all(ctx, store, &self.library_inbox, &ids);
                 let n = ids.len();
-                self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
+                let mut said = if n == 1 { "Downloading 1 picture".to_string() } else { format!("Downloading {n} pictures") };
+                if left > 0 {
+                    said.push_str(&format!(". {left} can\u{2019}t be downloaded: from a shared album, only to look at"));
+                }
+                self.say(ctx, said, None);
             }
             // The viewer's own Info panel; Drive's Details only for a picture not listed here.
             Act::Copy => {
