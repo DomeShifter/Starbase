@@ -190,7 +190,7 @@ fn it_opens_from_the_menu_search_and_while_the_file_loads() {
     assert!(open(&h) && !searching(&h));
 }
 
-/// Rows whose key can't be judged here, and why. The browser script presses full screen.
+/// Rows whose key can't be judged here, and why. Nothing in this card's tests presses them.
 const ELSEWHERE: &[(&str, &str)] = &[("View › Full screen (F11)", "the browser's own window")];
 
 /// All that a key may change: the slides, what is selected, the view, the open windows and what was copied.
