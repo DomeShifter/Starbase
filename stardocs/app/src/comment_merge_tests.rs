@@ -437,7 +437,7 @@ fn comment_merge_goes_only_with_deleted_words() {
         replace(s, "between", "after it");
     }
     let (heading, phrase) = ("Results and discussion", "participants in the group");
-    let rows: [(&str, &str, bool, Mine); 16] = [
+    let rows: [(&str, &str, bool, Mine); 19] = [
         ("deleted", heading, true, |s| replace(s, "Results and discussion", "")),
         ("deleted in two steps", heading, true, |s| {
             replace(s, "Results", "");
@@ -492,6 +492,20 @@ fn comment_merge_goes_only_with_deleted_words() {
             replace(s, " discussion", "");
             replace(s, "Outcome and", "Outcome");
         }),
+        ("a word typed inside, then all deleted", heading, false, |s| {
+            replace(s, "and discussion", "and long discussion");
+            replace(s, "Results and long discussion", "");
+        }),
+        ("half deleted, a line put after it, the rest deleted", heading, false, |s| {
+            replace(s, "Results and ", "");
+            new_line(s, 4);
+            replace(s, "discussion", "");
+        }),
+        ("half deleted, typed over right beside it, the rest deleted", phrase, false, |s| {
+            replace(s, "participants ", "");
+            replace(s, ", and slept", "; so slept");
+            replace(s, "in the group", "");
+        }),
         ("its whole line deleted, another line put there", heading, false, |s| {
             without_line(s, 3);
             new_line(s, 3);
@@ -529,6 +543,14 @@ fn comment_merge_goes_only_with_deleted_words() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One of two equal words side by side goes, and which one can't be told: the comment stays.
+#[test]
+fn comment_merge_one_of_two_equal_words() {
+    let (s, t) = both(&file("so so good\nThe end."), |s| replace(s, " so", ""), |s| _ = comment_on(s, "so", "New"));
+    t.unwrap();
+    assert_eq!((seen(&s.doc).0.lines().next(), comments(&s.doc).len()), (Some("so good"), 1));
 }
 
 /// The last line goes, and the header reads the same: nothing in the header is this comment's.
