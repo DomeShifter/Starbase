@@ -13,7 +13,8 @@ use egui::{Color32, Pos2, Rect, RichText, Stroke, Ui, vec2};
 
 use super::format;
 use super::{Pos, append_runs, chars, delete_range, insert, split_runs};
-use crate::note::{Link, Note, Run, safe_link};
+use crate::link_address::clean_url;
+use crate::note::{Link, Note, Run};
 use crate::ui::{Look, menu_row, primary_button, quiet_button, secondary_button, text_field};
 
 /// A link in one block: its characters `from..to`, shown words and address.
@@ -61,25 +62,6 @@ fn relink(runs: &mut Vec<Run>, from: usize, to: usize, link: Option<Link>) {
     append_runs(&mut out, mid);
     append_runs(&mut out, tail);
     *runs = out;
-}
-
-/// An address a person typed, made safe: web and mail addresses stay, "example.org/x" gets https://,
-/// "a@b.co" gets mailto:. Anything else (javascript:, spaces, no dot) is refused.
-pub fn clean_url(s: &str) -> Option<String> {
-    let s = s.trim();
-    if s.is_empty() || s.chars().any(char::is_whitespace) {
-        return None;
-    }
-    if safe_link(s) {
-        return Some(s.to_string());
-    }
-    if s.contains(':') {
-        return None;
-    }
-    if s.contains('@') && s.contains('.') {
-        return Some(format!("mailto:{s}"));
-    }
-    s.contains('.').then(|| format!("https://{s}"))
 }
 
 /// The address without scheme, for the chip (`quotes.example.org/badges-4471`).

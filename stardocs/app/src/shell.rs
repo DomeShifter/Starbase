@@ -677,6 +677,7 @@ pub struct Shell {
     pub(crate) settings: crate::settings_window::SettingsWindow,
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
+    pub(crate) link_window: crate::link_window::LinkWindow,
     /// The account's English, for paper and units, while a window with lengths is open.
     pub(crate) region: crate::account_region::Waiting,
     /// Alt+/: the shared command search (crates/cmdsearch).
@@ -1624,6 +1625,7 @@ impl Shell {
             // The shared Version history panel's state (card 151), as in every app.
             "history": self.history.snapshot(),
             "spelling": self.spelling.state(app),
+            "link": self.link_window.state(),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1789,6 +1791,7 @@ impl Shell {
             return;
         }
         self.after_window.begin(ui.ctx());
+        self.link_window.begin(app, ui.ctx(), !self.window_over(ui.ctx()));
         // Before everything that reads keys: what was typed around a click on a character belongs
         // to the box or the page it goes into.
         self.characters.ui(app, ui.ctx(), busy);
@@ -1886,6 +1889,8 @@ impl Shell {
         }
         self.page_setup.instead_of_wordcrafts(app);
         self.page_setup.ui(app, ui.ctx());
+        self.link_window.instead_of_wordcrafts(app, ui.ctx());
+        self.link_window.ui(app, ui.ctx(), self.history.open);
         if spelling_has_it {
             // The window that closed asked for it on the page.
             app.canvas.want_focus = false;
@@ -1904,7 +1909,7 @@ impl Shell {
             target(ui.ctx(), &name, rect);
         }
         let over = self.window_over(ui.ctx());
-        self.after_window.end(app, ui.ctx(), over);
+        self.after_window.end(app, ui.ctx(), over, self.link_window.just_closed());
         self.flags.sync(before);
     }
 
@@ -2226,9 +2231,14 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup, Keyboard shortcuts or About is open: a window that covers the document.
+    /// Settings, Borders and shading, Page setup, Link, Keyboard shortcuts or About is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.settings.is_open() || self.borders.is_open() || self.page_setup.is_open() || self.shortcuts.open || starbase_design::about::is_open(ctx)
+        self.settings.is_open()
+            || self.borders.is_open()
+            || self.page_setup.is_open()
+            || self.link_window.is_open()
+            || self.shortcuts.open
+            || starbase_design::about::is_open(ctx)
     }
 
     /// Whether any window of Docs' own, or the version history, is open.
