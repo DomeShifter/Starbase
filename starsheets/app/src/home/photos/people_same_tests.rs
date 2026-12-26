@@ -76,7 +76,9 @@ fn server(n: u32) -> Rc<FakeServer> {
         let v: Value = serde_json::from_slice(r.body.as_deref().unwrap()).unwrap();
         let len = |k: &str| v[k].as_array().map_or(0, Vec::len);
         merges.set(merges.get() + 1);
-        Reply::Json(200, json!({"id": null, "merge": merges.get(), "added": len("yes"), "not": len("shown") - len("yes"), "left": 0, "remaining": 0}))
+        // A No to the whole card names no list: the server refuses all of its faces.
+        let not = if v["yes"] == false { n as usize } else { len("shown") - len("yes") };
+        Reply::Json(200, json!({"id": null, "merge": merges.get(), "added": len("yes"), "not": not, "left": 0, "remaining": 0}))
     });
     for m in 7..12 {
         s.on(Method::Post, &format!("api/photos/people/merges/{m}/undo"), json!({"ok": true}));
