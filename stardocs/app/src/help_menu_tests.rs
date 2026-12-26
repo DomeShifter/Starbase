@@ -23,7 +23,7 @@ fn the_help_menu_is_the_shared_one() {
         })
         .collect();
     let missing: Vec<&str> = MISSING.iter().map(|(n, _)| *n).collect();
-    assert_eq!(menus::check("Help", &rows, &missing), Vec::<String>::new());
+    assert_eq!(menus::check("Docs", "Help", &rows, &missing), Vec::<String>::new());
     for row in &rows {
         if let menus::Seen::Row { icon: Some(icon), .. } = row {
             assert!(crate::icons::icon(icon).is_some(), "no icon file {icon}");
