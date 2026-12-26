@@ -364,6 +364,25 @@ fn comment_merge_edited_and_then_moved() {
     }
 }
 
+/// An empty line that was moved: it has no words to count, and it isn't deleted.
+#[test]
+fn comment_merge_on_an_empty_line_that_was_moved() {
+    let mine = |s: &mut Session| {
+        s.sel = wordcraft_engine::Selection { anchor: Pos::body(3, 0), focus: Pos::body(4, 0) };
+        run(s, "edit.cut", json!({}));
+        s.sel = wordcraft_engine::Selection::caret(Pos::body(1, 0));
+        run(s, "edit.paste", json!({}));
+        s.clipboard_text.clear();
+    };
+    let theirs = |s: &mut Session| {
+        s.sel = wordcraft_engine::Selection::caret(Pos::body(3, 0));
+        run(s, "review.newComment", json!({"text": "Empty"}));
+    };
+    let (s, t) = both(&file(TEXT), mine, theirs);
+    assert!(seen(&s.doc).0.starts_with("The first line stands here alone.\n\nSleep"), "{:?}", seen(&s.doc).0);
+    assert_eq!((t.unwrap().no_place.len(), s.doc.comments.len()), (1, 1));
+}
+
 /// On the end of a line and nothing else: there are no words that can be deleted.
 #[test]
 fn comment_merge_on_the_end_of_a_line() {
