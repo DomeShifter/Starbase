@@ -272,6 +272,12 @@ fn refuse(code: u16, msg: &str) -> Response<Body> {
     crate::error(code, msg)
 }
 
+/// The address as the log may show it: which piece of the map was asked for tells where somebody's
+/// pictures are, so a map's address ends at its route.
+fn log_path(path: &str) -> &str {
+    ["/api/photos/map", "/api/photos/tiles"].into_iter().find(|r| path.strip_prefix(r).is_some_and(|rest| rest.starts_with('/'))).unwrap_or(path)
+}
+
 /// Runs around every request (main.rs: router()).
 pub async fn middleware(mut req: Request, next: Next) -> Response<Body> {
     let cfg = config();
@@ -291,7 +297,7 @@ pub async fn middleware(mut req: Request, next: Next) -> Response<Body> {
     // One line per refused picture/file request, so a "no such file" a person saw can be traced
     // (method, path, status only: no query, no contents).
     if resp.status().as_u16() >= 400 && (path.starts_with("/api/photos") || path.starts_with("/api/files")) {
-        eprintln!("refused {method} {path} -> {}", resp.status().as_u16());
+        eprintln!("refused {method} {} -> {}", log_path(&path), resp.status().as_u16());
     }
     resp
 }
@@ -458,6 +464,19 @@ mod tests {
 
     fn ip(s: &str) -> Option<IpAddr> {
         Some(s.parse().unwrap())
+    }
+
+    #[test]
+    fn a_refused_piece_of_the_map_is_logged_without_its_place() {
+        assert_eq!(log_path("/api/photos/map/2026-12-aa-1/6/31/20.png"), "/api/photos/map");
+        assert_eq!(log_path("/api/photos/map/2026-12-aa-1/6/31/20.names"), "/api/photos/map");
+        assert_eq!(log_path("/api/photos/tiles/6/31/20"), "/api/photos/tiles");
+        for whole in ["/api/photos/map", "/api/photos/mapping/1", "/api/photos/thumb/p1", "/api/files/a.docx"] {
+            assert_eq!(log_path(whole), whole);
+        }
+        // The one line that says a request was refused uses it.
+        let lines: Vec<&str> = include_str!("guard.rs").lines().filter(|l| l.contains("eprintln!(\"refused ")).collect();
+        assert!(!lines.is_empty() && lines.iter().all(|l| l.contains("log_path(&path)")), "{lines:?}");
     }
 
     #[test]

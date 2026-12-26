@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "maps": [
+    {
+      "file": "world-6-2026-12-8a96bb91.pmtiles",
+      "format": 1,
+      "level": 6,
+      "name": "Cities",
+      "version": "2026-12",
+      "release": "map-2026-12",
+      "current": true,
+      "bytes": 19415875,
+      "sha256": "8a96bb913e813043c52e4b7627455285a998810542e81ba2a811efce36f83985",
+      "part_bytes": 16777216,
+      "parts": [
+        "48cb33c22a5be1a7a130628f3027f2663d6e1e6774b35f29b44cbeb26c69ec7b",
+        "5a682cee96bc0865eb87371e4926c7b6f8317de26a3826c8ce18b991d93ee804"
+      ]
+    }
+  ]
+}
