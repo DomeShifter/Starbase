@@ -199,12 +199,12 @@ pub enum BigKind {
     Back,
 }
 
-/// "5.2 GB" (decimal, as the server counts).
+/// "5.2 GB", "412 MB" (decimal, as the server counts).
 pub fn gb_words(bytes: u64) -> String {
-    if bytes >= 100_000_000 {
+    if bytes >= 999_500_000 {
         format!("{:.1} GB", bytes as f64 / 1e9)
     } else if bytes >= 1_000_000 {
-        format!("{:.1} MB", bytes as f64 / 1e6)
+        format!("{:.0} MB", bytes as f64 / 1e6)
     } else {
         format!("{} KB", bytes.div_ceil(1000))
     }

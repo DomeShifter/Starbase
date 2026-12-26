@@ -18,6 +18,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("border_color", include_bytes!("../icons/border_color.svg")),
     // border_color without its built-in bar: the toolbar draws the bar in the chosen colour.
     ("border_color_pen", include_bytes!("../icons/border_color_pen.svg")),
+    ("layers", include_bytes!("../icons/layers.svg")),
     ("line_style", include_bytes!("../icons/line_style.svg")),
     ("border_bottom", include_bytes!("../icons/border_bottom.svg")),
     ("border_clear", include_bytes!("../icons/border_clear.svg")),

@@ -183,14 +183,14 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
         }
     }
     if let Some((frac, text)) = &downloading {
-        let r = ui.add(egui::ProgressBar::new(*frac).desired_width(260.0).text(RichText::new(text).size(house::NOTE)));
+        let r = crate::mapdetail::progress(ui, *frac, text);
         house::target(ctx, "settings:ai-tags-progress", r.rect);
         if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(SHOW_PROGRESS))).is_some() {
             r.scroll_to_me(None);
         }
     }
     if let Some(err) = state["download"]["error"].as_str().filter(|e| !e.is_empty()) {
-        ui.add(starbase_design::ui::copyable(RichText::new(format!("The download failed: {err}")).size(house::NOTE).color(crate::theme::text_dim())));
+        crate::mapdetail::problem(ui, starbase_design::ui::MessageTone::Problem, &format!("The download failed: {err}"));
     }
     let tagged = if on { tagging_progress(state) } else { None };
     if let Some(t) = &tagged {
