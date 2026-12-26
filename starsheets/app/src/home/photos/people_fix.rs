@@ -165,15 +165,24 @@ fn pics_words(n: usize, who: &str, to: &str) -> String {
     if to.trim().is_empty() { format!("Took {who} out of {pics}.") } else { format!("Moved {who}'s face in {pics} to {}.", to.trim()) }
 }
 
-/// What the bar says after Undo's answer: (faces put back, faces left alone).
-pub fn undone_words(r: &Result<(usize, usize), String>) -> String {
+/// What the bar says after Undo's answer: (faces put back, faces left alone, faces it can't put back
+/// because the server lost its note of the change).
+pub fn undone_words(r: &Result<(usize, usize, usize), String>) -> String {
     match r {
         Err(e) => format!("Couldn't undo: {}.", e.trim().trim_end_matches('.')),
-        Ok((_, 0)) => "Undone.".into(),
-        Ok((0, _)) => "Nothing was undone: those faces have changed since.".into(),
-        Ok((back, left)) => {
-            let were = if *left == 1 { "was" } else { "were" };
-            format!("Undone for {}. {left} had changed since and {were} left alone.", plural(*back as u64, "face", "faces"))
+        Ok((_, 0, 0)) => "Undone.".into(),
+        Ok((0, 0, _)) => "Nothing was undone: the server no longer knows that change.".into(),
+        Ok((0, _, _)) => "Nothing was undone: those faces have changed since.".into(),
+        Ok((back, left, lost)) => {
+            let mut words = format!("Undone for {}.", plural(*back as u64, "face", "faces"));
+            if *left > 0 {
+                let were = if *left == 1 { "was" } else { "were" };
+                words += &format!(" {left} had changed since and {were} left alone.");
+            }
+            if *lost > 0 {
+                words += &format!(" {lost} couldn't be undone: the server no longer knows that change.");
+            }
+            words
         }
     }
 }
@@ -373,7 +382,7 @@ impl PhotoMode {
     fn fix_undo(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(p) = self.alb.ppl.fix.press.as_mut() else { return };
         p.undoing = true;
-        let (no, sends) = (p.no, p.sends.clone());
+        let (no, sends, changed) = (p.no, p.sends.clone(), p.changed);
         self.alb.ppl.fix.last = json!({"act": "undo", "parts": sends.len()});
         self.fix_bar(ctx, "Undoing…".into(), UNDOING_SECS);
         // A Retry of what is being undone would do nothing.
@@ -391,7 +400,9 @@ impl PhotoMode {
                     Ok((200, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
-                        Ok((n("back"), n("left")))
+                        // Fewer than the server said it changed: it lost its note of the rest.
+                        let (back, left) = (n("back"), n("left"));
+                        Ok((back, left, changed.saturating_sub(back + left)))
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -405,9 +416,9 @@ impl PhotoMode {
     }
 
     /// The answer to Undo of press `no`: only now does the bar say how it went.
-    pub(in crate::home::photos) fn fix_undone(&mut self, ctx: &egui::Context, store: &Backend, no: u64, r: Result<(usize, usize), String>) {
+    pub(in crate::home::photos) fn fix_undone(&mut self, ctx: &egui::Context, store: &Backend, no: u64, r: Result<(usize, usize, usize), String>) {
         let words = undone_words(&r);
-        let plain = matches!(r, Ok((_, 0)));
+        let plain = matches!(r, Ok((_, 0, 0)));
         match self.alb.ppl.fix.press.as_mut().filter(|p| p.no == no) {
             Some(p) => {
                 // Not undone: Undo is offered again.
@@ -556,10 +567,13 @@ mod tests {
 
     #[test]
     fn undo_says_how_many_it_put_back_and_how_many_it_left() {
-        assert_eq!(undone_words(&Ok((3, 0))), "Undone.");
-        assert_eq!(undone_words(&Ok((2, 1))), "Undone for 2 faces. 1 had changed since and was left alone.");
-        assert_eq!(undone_words(&Ok((1, 4))), "Undone for 1 face. 4 had changed since and were left alone.");
-        assert_eq!(undone_words(&Ok((0, 2))), "Nothing was undone: those faces have changed since.");
+        assert_eq!(undone_words(&Ok((3, 0, 0))), "Undone.");
+        assert_eq!(undone_words(&Ok((2, 1, 0))), "Undone for 2 faces. 1 had changed since and was left alone.");
+        assert_eq!(undone_words(&Ok((1, 4, 0))), "Undone for 1 face. 4 had changed since and were left alone.");
+        assert_eq!(undone_words(&Ok((0, 0, 0))), "Undone.", "undone before it was done");
+        assert_eq!(undone_words(&Ok((0, 0, 3))), "Nothing was undone: the server no longer knows that change.");
+        assert_eq!(undone_words(&Ok((2, 0, 3))), "Undone for 2 faces. 3 couldn't be undone: the server no longer knows that change.");
+        assert_eq!(undone_words(&Ok((0, 2, 0))), "Nothing was undone: those faces have changed since.");
         assert_eq!(undone_words(&Err("no connection".into())), "Couldn't undo: no connection.");
     }
 }

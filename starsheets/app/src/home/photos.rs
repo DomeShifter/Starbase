@@ -410,7 +410,7 @@ pub(super) enum Got {
     PeopleFailed(String, Option<(String, Json, &'static str)>),
     /// A fix of faces on a person's page answered, or its Undo did (people_fix.rs): which press.
     Fixed(u64, people::fix::Answer),
-    FixUndone(u64, Result<(usize, usize), String>),
+    FixUndone(u64, Result<(usize, usize, usize), String>),
     /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words,
     /// and whether the question itself changed (the list is read again).
     SameRefused(i64, String, bool),
