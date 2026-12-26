@@ -561,6 +561,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "Tools",
         &[
             Cmd("Spelling and grammar", "review.spelling", NO, ""),
+            Cmd("AutoCorrect…", "tools.autocorrect", NO, ""),
             Cmd("Word count", "ui.dialog:wordCount", NO, "Ctrl+Shift+C"),
             Sep,
             Toggle("Suggesting (track changes)", "review.trackChanges", "trackChanges", ""),
@@ -666,7 +667,13 @@ pub struct Shell {
     comments_given: CommentsGiven,
     /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
     comments_side: (bool, f32, bool),
+    /// Tools › Spelling and grammar's panel (card 621), drawn in the place of Comments while it is open.
+    pub(crate) spelling: crate::spelling_panel::SpellingPanel,
+    /// Whether Comments was switched on at the last frame: switching it on shuts the spelling panel.
+    comments_were_on: bool,
     shortcuts: crate::shortcuts::Shortcuts,
+    /// Gives the keyboard back to the text when a window of ours closes.
+    after_window: crate::after_window::AfterWindow,
     pub(crate) settings: crate::settings_window::SettingsWindow,
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
@@ -722,6 +729,8 @@ struct Flags {
     compact: bool,
     /// The keyboard shortcuts list is open.
     shortcuts: bool,
+    /// Help › Search the menus was chosen.
+    search: bool,
     /// Asks for the Restart numbering dialog (Format › Bullets and numbering › List options).
     restart: bool,
     /// Asks for the Settings window.
@@ -730,6 +739,8 @@ struct Flags {
     emoji: bool,
     /// Asks for Insert › Special characters.
     characters: bool,
+    /// F7 in the search of Special characters asks for Spelling and grammar.
+    spelling: bool,
     /// Asks for Format › Borders and shading, or Page border.
     borders: bool,
     page_border: bool,
@@ -1054,6 +1065,8 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "table.merge" => wordcraft_engine::cmd::table::selected_cells(&app.session).len() < 2,
         "stardocs.restartNumbering" => !in_numbered_list(app),
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
+        // It changes the text, so it is for those who may (card 621).
+        "review.spelling" => app.session.view.viewing || app.session.view.commenting,
         "stardocs.borders" => app.session.why_disabled("para.borders").is_some(),
         "stardocs.pageBorder" => app.session.why_disabled("design.pageBorders").is_some(),
         "stardocs.pageSetup" => !crate::page_setup::allowed(app),
@@ -1177,6 +1190,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
+        // WordCraft's own opens its search in the title bar, which Docs hasn't got.
+        ("tools.search", _) => flags.search = true,
         ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
@@ -1196,9 +1211,9 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.useMyStyles", _) => crate::mystyles::use_saved(app),
         ("stardocs.resetStyles", _) => crate::mystyles::reset(app),
         // Someone who may only view the document stays in Viewing.
-        ("stardocs.editing" | "stardocs.suggesting", Some(link)) if link.view_only() => app.status("You can view this document but not change it"),
+        ("stardocs.editing" | "stardocs.suggesting", Some(link)) if link.view_only() => app.status(crate::spelling_panel::CANT_CHANGE),
         ("stardocs.editing" | "stardocs.suggesting", Some(link)) if link.comment_only() => {
-            app.status("You can comment on this document but not change it");
+            app.status(crate::spelling_panel::ONLY_COMMENT);
         }
         ("stardocs.editing", _) => set_mode(app, Mode::Editing),
         ("stardocs.suggesting", _) => set_mode(app, Mode::Suggesting),
@@ -1476,7 +1491,7 @@ pub(crate) fn read_current(app: &mut WordApp) -> Current {
 }
 
 /// File > Print is open: the only one of the engine's File pages in our program (`print-page-only`).
-fn printing(app: &WordApp) -> bool {
+pub(crate) fn printing(app: &WordApp) -> bool {
     app.ui.backstage && app.ui.backstage_page == "print"
 }
 
@@ -1638,6 +1653,7 @@ impl Shell {
             "commentsPaneOpen": app.session.view.comments_pane,
             // The shared Version history panel's state (card 151), as in every app.
             "history": self.history.snapshot(),
+            "spelling": self.spelling.state(app),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1786,9 +1802,9 @@ impl Shell {
         self.synonyms.before(app, ui.ctx());
         crate::borders::install(&mut app.session);
         own_about(app, ui.ctx());
-        // One panel at a time: it goes when a dialog or the version history opens.
+        // Special characters goes when a dialog or the version history opens.
         let busy = self.window_over(ui.ctx());
-        self.characters.follow(app, ui.ctx(), busy || self.palette.is_open());
+        self.characters.follow(app, ui.ctx(), busy || self.palette.is_open(), self.spelling.has_keyboard());
         // Print takes the whole window, with its own way back: no toolbar, menus, keys or panels
         // that would change a document nobody can see at that moment (card 540).
         if let Some(why) = app.copy_failed.take() {
@@ -1798,8 +1814,10 @@ impl Shell {
             drop(take_drops(app, ui.ctx()));
             self.share.logic(link, ui.ctx());
             self.share.ui(ui.ctx());
+            self.after_window.forget();
             return;
         }
+        self.after_window.begin(ui.ctx());
         // Before everything that reads keys: what was typed around a click on a character belongs
         // to the box or the page it goes into.
         self.characters.ui(app, ui.ctx(), busy);
@@ -1834,7 +1852,10 @@ impl Shell {
             self.word_count.ui(app, ui, may_edit);
         }
         self.version_history(app, ui, link);
-        self.comments_panel(app, ui);
+        let spelling_has_it = self.spelling(app, ui, link);
+        if !self.spelling.is_open() {
+            self.comments_panel(app, ui);
+        }
         self.zoom_on_open(app, ui.available_width());
         app.session.view.max_page_cols = self.flags.pages.max_cols();
         self.share.ui(ui.ctx());
@@ -1870,6 +1891,9 @@ impl Shell {
         }
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
+        if std::mem::take(&mut self.flags.search) {
+            self.palette.open(starbase_cmdsearch::Mode::Search);
+        }
         self.command_search(app, ui.ctx(), link);
         if std::mem::take(&mut self.flags.settings) {
             self.settings.open(ui.ctx());
@@ -1886,16 +1910,25 @@ impl Shell {
         }
         self.page_setup.instead_of_wordcrafts(app);
         self.page_setup.ui(app, ui.ctx());
+        if spelling_has_it {
+            // The window that closed asked for it on the page.
+            app.canvas.want_focus = false;
+        }
         self.region.settle(app, self.busy(app, ui.ctx()));
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
-        self.word_count.window(app, ui.ctx());
         if std::mem::take(&mut self.flags.characters) {
+            // One panel at a time. What was typed as a correction and not used goes, as for Comments.
+            self.spelling.give_way(app, ui.ctx());
             self.characters.open_next(app, ui.ctx());
         }
+        let panel = self.spelling.has_keyboard() || self.characters.picker.has_keyboard();
+        self.word_count.window(app, ui.ctx(), !panel);
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
             target(ui.ctx(), &name, rect);
         }
+        let over = self.window_over(ui.ctx());
+        self.after_window.end(app, ui.ctx(), over);
         self.flags.sync(before);
     }
 
@@ -1962,6 +1995,57 @@ impl Shell {
         if sp.changed {
             save_side(&ctx, ID);
         }
+    }
+
+    /// Before the app reads its keys (each host calls it first): while the spelling panel has the keyboard, a
+    /// letter must not reach the text. Not while Print covers them both: its keys are its own.
+    pub fn before_keys(&mut self, app: &WordApp, ctx: &egui::Context) {
+        if self.window_over(ctx) {
+            // F7 works from anywhere, so it would open the panel behind the window.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::F7, .. })));
+        } else if !self.palette.is_open() && !printing(app) {
+            self.spelling.keys(app, ctx);
+            self.flags.spelling |= self.characters.takes_f7(ctx);
+        }
+    }
+
+    /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
+    /// it takes the keyboard back from a window that closed.
+    fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) -> bool {
+        app.set_proofing_hosted(true);
+        let view = &app.session.view;
+        let refused = if link.is_some_and(Link::view_only) || view.viewing {
+            Some(crate::spelling_panel::CANT_CHANGE)
+        } else if link.is_some_and(Link::comment_only) || view.commenting {
+            Some(crate::spelling_panel::ONLY_COMMENT)
+        } else {
+            None
+        };
+        let comments = view.comments_pane;
+        // Comments or Version history in its place: it goes.
+        if self.history.open || (comments && !self.comments_were_on) {
+            self.spelling.close(app);
+        }
+        self.comments_were_on = comments;
+        let f7 = std::mem::take(&mut self.flags.spelling);
+        if (app.take_proofing_ask() || f7) && !self.history.open {
+            match refused {
+                Some(why) => crate::spelling_panel::say(ui.ctx(), why),
+                None => {
+                    self.spelling.ask(app);
+                    if f7 || self.characters.picker.is_open() {
+                        // One panel at a time, and the keyboard goes from the one to the other.
+                        self.characters.give_way(app);
+                        self.spelling.take_keyboard();
+                    }
+                }
+            }
+        }
+        // An emoji goes in the text, and typing goes on behind it.
+        let over = self.window_over(ui.ctx()) && !self.emoji.open;
+        let back = self.spelling.back_from_window(app, ui.ctx(), over);
+        self.spelling.ui(app, ui, refused);
+        back && self.spelling.is_open()
     }
 
     /// Opens File › Version history, as the menu does (tests).
@@ -2166,9 +2250,9 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup or About is open: a window that covers the document.
+    /// Settings, Borders and shading, Page setup, Keyboard shortcuts or About is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.settings.is_open() || self.borders.is_open() || self.page_setup.is_open() || starbase_design::about::is_open(ctx)
+        self.settings.is_open() || self.borders.is_open() || self.page_setup.is_open() || self.shortcuts.open || starbase_design::about::is_open(ctx)
     }
 
     /// Whether any window of Docs' own, or the version history, is open.
@@ -2176,12 +2260,27 @@ impl Shell {
         self.covered(ctx)
             || self.word_count.is_open()
             || self.history.open
-            || self.shortcuts.open
+            || self.history.naming()
             || self.emoji.open
             || self.new_popup.is_some()
             || self.share.is_open()
             || self.restart.is_some()
             || self.custom.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn over(&self) -> bool {
+        self.ctx.as_ref().is_some_and(|c| self.window_over(c))
+    }
+
+    /// Opens a window that no menu row opens.
+    #[cfg(test)]
+    pub(crate) fn open_window(&mut self, name: &str) {
+        match name {
+            "Custom colour" => self.custom = Some(Color32::RED),
+            "New document" => self.open_new("ann/Home projects", "ann"),
+            _ => {}
+        }
     }
 
     /// A window, a panel with lengths, an open menu or Print is on the screen.
@@ -2869,7 +2968,11 @@ impl Shell {
         {
             l.retry_save();
         }
-        if out.comments {
+        if out.comments && self.spelling.is_open() {
+            // Comments may be on already, behind the spelling panel: the button shows them.
+            self.spelling.close(app);
+            run(app, "view.commentsPane", json!({"value": true}));
+        } else if out.comments {
             run(app, "view.commentsPane", json!({}));
         }
         if out.history && link.is_some() && info.history {
@@ -2987,7 +3090,7 @@ struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
 
 /// A side panel's remembered open state and width, put back on the web the first time it is
 /// asked for (desktop: the egui memory is persisted by the shell).
-fn restore_side(ctx: &egui::Context, id: &str) {
+pub(crate) fn restore_side(ctx: &egui::Context, id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         let done = egui::Id::unique(("side-panel-restored", id));
@@ -3007,7 +3110,7 @@ fn restore_side(ctx: &egui::Context, id: &str) {
 }
 
 /// Saves a side panel's open state and width for the next visit (web: local storage).
-fn save_side(ctx: &egui::Context, id: &str) {
+pub(crate) fn save_side(ctx: &egui::Context, id: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
         let _ = s.set_item(&format!("starbase.side.{id}"), &starbase_design::ui::side_state(ctx, id).to_text());

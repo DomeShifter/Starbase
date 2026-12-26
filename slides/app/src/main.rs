@@ -23,9 +23,11 @@
 mod emacs_keys;
 mod fonts;
 mod icons;
+mod menu_keys;
 mod pasteprompt;
 mod shell;
 mod theme;
+mod under_window;
 mod waiting;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -84,6 +86,8 @@ mod serverfile;
 mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
