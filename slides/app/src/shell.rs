@@ -683,10 +683,20 @@ impl Shell {
             *events = all;
         }
         let free = app.show.is_none() && !self.covered(app, ctx);
-        let after = self.comment.keys(events, free);
+        let after = self.comment.keys(events, free, ctx.input(|i| i.time));
         if !after.is_empty() || self.comment.is_open() {
             self.typed_after = after;
             return ctx.request_repaint();
+        }
+        // A click in DeckCraft's Comments panel or a menu can open our comment window: what was typed after it in
+        // the same frame waits until that is known.
+        let release = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: false, .. });
+        if (app.ui.pane.as_deref() == Some("comments") || egui::Popup::is_any_open(ctx))
+            && app.show.is_none()
+            && let Some(at) = events.iter().rposition(release)
+        {
+            self.typed_after = crate::comment_window::split_keys(events, at);
+            ctx.request_repaint();
         }
         if app.show.is_none() && !self.keys_rest && !ctx.text_edit_focused() {
             crate::menu_keys::translate(events, app.session.active().is_some_and(|d| d.selection.text.is_some()));
@@ -703,7 +713,8 @@ impl Shell {
             Help::Shortcuts => self.shortcuts_key = true,
             Help::Esc => self.shortcuts_esc = true,
         }
-        let (typed, rest): (Vec<_>, Vec<_>) = events.split_off(at.min(events.len())).into_iter().partition(starbase_design::ui::is_typing);
+        let (mut typed, rest): (Vec<_>, Vec<_>) = events.split_off(at.min(events.len())).into_iter().partition(starbase_design::ui::is_typing);
+        typed.append(&mut self.typed_after);
         self.typed_after = typed;
         events.extend(rest);
         ctx.request_repaint();
@@ -732,7 +743,7 @@ impl Shell {
         let commands: Vec<starbase_cmdsearch::Command> = all
             .iter()
             .enumerate()
-            .map(|(i, e)| starbase_cmdsearch::Command::new(i.to_string(), e.label.clone(), e.keys).enabled(self.allowed(app, drive, e.id)))
+            .map(|(i, e)| starbase_cmdsearch::Command::new(i.to_string(), e.label.clone(), e.keys).enabled(self.usable(app, drive, e.id, e.params)))
             .collect();
         let look = starbase_cmdsearch::Look { card: pal.menu, text: pal.text, dim: pal.text_dim, hover: pal.menu_hover, radius: 8 };
         let picked = self.search.ui(ctx, &look, &commands);
@@ -987,7 +998,14 @@ impl Shell {
                                 let draw = |ui: &mut Ui, me: &mut Shell, app: &mut SlideApp| match i {
                                     0 => ui.add_enabled_ui(may_edit, |ui| me.tools_history(app, ui, drive, pal)).response,
                                     1 => ui.scope(|ui| me.tools_zoom(app, ui, drive, pal)).response,
-                                    2 => ui.add_enabled_ui(may_edit, |ui| me.tools_insert(app, ui, drive, pal)).response,
+                                    2 => {
+                                        ui.scope(|ui| {
+                                            ui.add_enabled_ui(may_edit, |ui| me.tools_insert(app, ui, drive, pal));
+                                            let comment = may_edit || me.comment_to_read(drive);
+                                            ui.add_enabled_ui(comment, |ui| me.tool_comment(app, ui, drive, pal));
+                                        })
+                                        .response
+                                    }
                                     3 => ui.add_enabled_ui(may_edit, |ui| me.tools_font(app, ui, drive, pal)).response,
                                     4 => ui.add_enabled_ui(may_edit, |ui| me.tools_text(app, ui, drive, pal)).response,
                                     5 => ui.add_enabled_ui(may_edit, |ui| me.tools_look(app, ui, drive, pal)).response,
@@ -1070,7 +1088,7 @@ impl Shell {
         }
     }
 
-    /// Select, Text box, Image, Shape (DeckCraft's shape gallery), Table, Comment.
+    /// Select, Text box, Image, Shape (DeckCraft's shape gallery), Table.
     fn tools_insert(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         use deckcraft_engine::ToolKind;
         let kind = app.session.tool.kind.clone();
@@ -1105,6 +1123,9 @@ impl Shell {
         if tool(ui, pal, "table", "Insert table", false) {
             self.run(app, drive, "app.dialog", json!({"id": "table"}));
         }
+    }
+
+    fn tool_comment(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         if tool(ui, pal, "add_comment", "Add comment", false) {
             self.run(app, drive, "app.dialog", json!({"id": "comment"}));
         }
@@ -1236,7 +1257,7 @@ impl Shell {
                 // So are the Drive's pictures.
                 Cmd(_, "slides.driveImage", ..) if drive.is_none_or(|d| d.desktop()) => {}
                 Cmd(label, id, p, keys) => {
-                    let enabled = self.allowed(app, drive, id);
+                    let enabled = self.usable(app, drive, id, p);
                     // The desktop program opens files on this computer.
                     let (label, keys) =
                         if *id == "slides.home" && drive.is_some_and(|d| d.desktop()) { ("Open…", "Ctrl+O") } else { (*label, *keys) };
@@ -1366,7 +1387,8 @@ impl Shell {
 
     /// One command: ours (`slides.*`) or DeckCraft's. The answer is what the test hook reports.
     pub fn command(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) -> Result<Value, String> {
-        if let Some(d) = drive.filter(|d| d.no_file().is_some() && !works_without(id)) {
+        let comment = id == "app.dialog" && p["id"] == "comment" && self.comment_to_read(drive);
+        if let Some(d) = drive.filter(|d| d.no_file().is_some() && !works_without(id) && !comment) {
             d.say_not_open();
             return Err(NOT_OPEN.into());
         }

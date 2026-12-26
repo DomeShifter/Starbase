@@ -2,7 +2,7 @@
 """Card 645, real input: in Slides a comment being typed is never lost. Judged by the comments in the deck, the
 slideshow, full screen and the text on the slides, so that it also runs against a build without the window.
 Args: BASE_URL --browser chromium|firefox [--shots DIR]. Needs starbase_ui.py (~/.claude/tools)."""
-import json, os, sys, time
+import json, os, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
@@ -78,10 +78,68 @@ def toolbar(s):
 def type_(s, t): s.pg.keyboard.type(t, delay=25); time.sleep(0.5)
 
 
+def plain(s):
+    """The server's own address: localhost, which the session opens, counts as a secure page and has another clipboard."""
+    s.base = base
+
+
+def is_plain(s):
+    check("control: the page is plain http", s.pg.evaluate("window.isSecureContext") is False)
+
+
+def clipboard():
+    return subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True, timeout=10).stdout
+
+
+def right_taken_away(how, body, only):
+    """bob writes a comment; ada takes his right to edit away meanwhile."""
+    with U.Session(br, base=base, outdir="shots", theme="light") as s:
+        plain(s)
+        s.sign_in("bob")
+        ada = s.pw.request.new_context(base_url=base, extra_http_headers={"content-type": "application/json"})
+
+        def call(path, data):
+            r = ada.post(path, data=json.dumps(data))
+            assert r.status in (200, 201), f"{path}: {r.status} {r.text()[:200]}"
+            return r
+        call("/api/login", {"username": "ada", "password": "adapassword"})
+        fid = call(f"/api/new?kind=slides&name={s.unique('c645')}&folder=&token=c{time.time_ns()}", {}).json()["id"]
+        share = f"/api/files/{fid}/sharing"
+        call(share, {"people": {"bob": "edit"}})
+        s.pg.set_viewport_size({"width": 1200, "height": 600})
+        s.open("slides", path=f"/slides/?file={fid}&test"); time.sleep(3)
+        is_plain(s)
+        view = lambda: (s.snapshot() or {}).get("shell", {}).get("viewOnly")
+        check(f"8 {how}: control: bob may edit", view() is False, view())
+        toolbar(s); type_(s, "bobs own words")
+        call(share, body)
+        check(f"8 {how}: the page is view-only soon", s.wait_for(view, 25))
+        if only: s.shot(f"{br}-8-{how}-open")
+        s.key("Escape"); time.sleep(0.5)
+        check(f"8 {how}: control: Esc closed the window", win(s).get("open") is False and win(s).get("kept") == 1, win(s))
+        s.click_text("tool:Add comment"); time.sleep(1)
+        check(f"8 {how}: Comment again shows the text", win(s).get("open") is True and win(s).get("text") == "bobs own words", win(s))
+        s.shot(f"{br}-8-{how}-again")
+        subprocess.run(["xclip", "-selection", "clipboard"], input=b"stale", check=True)
+        s.key("ctrl+a"); s.key("ctrl+c"); time.sleep(1)
+        check(f"8 {how}: it can be picked and copied", clipboard() == "bobs own words", clipboard())
+        s.pg.keyboard.press("Control+Enter"); time.sleep(1)
+        at = tgts(s).get("comment:send")
+        s.click_xy(*at)
+        time.sleep(1)
+        check(f"8 {how}: it can't be sent, no show", comments(s) == [] and not show(s) and win(s).get("text") == "bobs own words", (comments(s), win(s)))
+        s.key("Escape"); time.sleep(0.5)
+        s.pg.keyboard.press("Control+Alt+m"); time.sleep(1)
+        check(f"8 {how}: the key shows it too", win(s).get("text") == "bobs own words", win(s))
+        ada.dispose()
+
+
 with U.Session(br, base=base, outdir="shots", theme="light") as s:
+    plain(s)
     s.sign_in("ada")
     s.pg.on("dialog", on_dialog)
     fresh(s)
+    is_plain(s)
     toolbar(s)
     type_(s, "first line"); s.key("Enter"); type_(s, "second line")
     check("1 Enter is a new line, nothing is sent", comments(s) == [], comments(s))
@@ -143,7 +201,21 @@ with U.Session(br, base=base, outdir="shots", theme="light") as s:
         before = dump(s).count("Zebra")
         type_(s, "Zebra")
         check("7 after sending, typing goes to the slide, once", dump(s).count("Zebra") == 1 and before == 0 and comments(s) == ["note"], (dump(s)[:200], comments(s)))
+        before = dump(s)
+        toolbar(s); type_(s, "held")
+        s.pg.keyboard.down("Control"); s.pg.keyboard.down("Enter"); time.sleep(0.3)
+        s.pg.keyboard.up("Control")
+        for _ in range(6): s.pg.keyboard.down("Enter"); time.sleep(0.05)
+        s.pg.keyboard.up("Enter"); time.sleep(0.7)
+        check("9 Ctrl let go before Enter: sent, no new lines on the slide", dump(s) == before and "held" in comments(s), (dump(s)[:200], comments(s)))
+        s.key("Return"); time.sleep(0.5)
+        check("9 control: Enter pressed again is a new line", dump(s) != before)
         s.key("Escape"); s.key("Escape")
+
+        toolbar(s); type_(s, "twice")
+        s.pg.keyboard.press("Control+Enter"); time.sleep(0.15); s.pg.keyboard.press("Control+Enter"); time.sleep(1.5)
+        check("10 Ctrl+Enter twice: one comment, no show, no full screen", comments(s).count("twice") == 1 and not show(s), comments(s))
+        end_show(s)
 
         s.pg.keyboard.press("Control+Enter"); time.sleep(1.5)
         check("6 with the window closed Ctrl+Enter starts the show", bool(s.snapshot("showing")))
@@ -151,6 +223,7 @@ with U.Session(br, base=base, outdir="shots", theme="light") as s:
         ours = True
 if ours:
     with U.Session(br, base=base, outdir="shots", theme="dark") as s:
+        plain(s)
         s.sign_in("ada")
         s.pg.on("dialog", on_dialog)
         fresh(s)
@@ -159,5 +232,7 @@ if ours:
         check("dark: the line names the text box", win(s).get("object") == 'the text box "Tea in the garden shed"', win(s))
         s.shot(f"{br}-open-dark")
         s.key("Escape"); toolbar(s); s.shot(f"{br}-back-dark")
+    right_taken_away("viewer", {"people": {"bob": "view"}}, True)
+    right_taken_away("removed", {"people": {}}, False)
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)

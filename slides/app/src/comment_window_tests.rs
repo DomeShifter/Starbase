@@ -633,6 +633,16 @@ fn a_text_can_be_read_while_an_older_version_is_shown() {
 }
 
 #[test]
+fn a_kept_text_is_reached_when_the_presentation_can_not_be_read_again() {
+    let mut h = typed("about it");
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    h.state().1.opening.set(true);
+    view_only(&mut h, true);
+    click(&mut h, "tool:Add comment");
+    assert_eq!(text(&h), "about it");
+}
+
+#[test]
 fn a_viewer_without_a_kept_text_has_no_way_in() {
     let mut h = deck();
     view_only(&mut h, true);

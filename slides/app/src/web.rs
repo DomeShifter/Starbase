@@ -125,7 +125,7 @@ pub fn start() {
                     let fonts = Rc::new(Cell::new(0));
                     crate::fonts::fetch_more(fonts.clone(), cc.egui_ctx.clone());
                     // Spelling starts from `logic` once the account's choice is known (card 142 slice 6b).
-                    let comment = shell.comment.flag();
+                    let comment = shell.comment.for_page();
                     Ok(Box::new(WebShell {
                         app,
                         inbox,
