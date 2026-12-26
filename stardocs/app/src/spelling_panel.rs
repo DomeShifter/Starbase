@@ -85,14 +85,14 @@ struct Keyboard {
 }
 
 impl Keyboard {
-    fn now(app: &WordApp, ctx: &egui::Context) -> Keyboard {
+    fn held_now(app: &WordApp, ctx: &egui::Context) -> Keyboard {
         let window = app.dialog.is_some() || crate::shell::printing(app) || ctx.memory(|m| m.top_modal_layer().is_some()) || menu_open(app, ctx);
         Keyboard { focus: ctx.memory(|m| m.focused()), window }
     }
 
     /// Whether another box, window or menu has got it since: not the page, and nothing in the panel.
     fn went_elsewhere(&self, app: &WordApp, ctx: &egui::Context, st: &ProofState) -> bool {
-        let now = Keyboard::now(app, ctx);
+        let now = Keyboard::held_now(app, ctx);
         let page = app.canvas.widget_id.map(|(id, _)| id);
         (now.window && !self.window) || now.focus.is_some_and(|id| now.focus != self.focus && Some(id) != page && !st.owns(id))
     }
@@ -316,7 +316,7 @@ impl SpellingPanel {
                     }
                     Step::NotYet => {
                         // The menu it was asked from may still be closing: from then on any menu is another.
-                        let now = Keyboard::now(app, ctx);
+                        let now = Keyboard::held_now(app, ctx);
                         let keyboard = Some(match going.keyboard {
                             Some(k) => Keyboard { window: k.window && now.window, ..k },
                             None => now,
