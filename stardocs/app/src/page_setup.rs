@@ -30,7 +30,7 @@ const LEAST: f32 = 7.2;
 const MOST: f32 = 1584.0;
 
 /// The ready margins, the same on all sides (points).
-const MARGINS: [(&str, f32); 3] = [("Narrow", 36.0), ("Standard", 2.0 * 72.0 / 2.54), ("Word's normal", 72.0)];
+const MARGINS: [(&str, f32); 3] = [("Narrow", 36.0), ("Standard", 2.0 * 72.0 / 2.54), ("Wide", 72.0)];
 const BRITISH: [&str; 6] = ["A4", "A3", "A5", "Letter", "Legal", "Envelope DL"];
 const AMERICAN: [&str; 8] = ["Letter", "Legal", "Tabloid", "A4", "A3", "A5", "Envelope #10", "Envelope DL"];
 const PLACES: [(PageVAlign, &str); 4] =

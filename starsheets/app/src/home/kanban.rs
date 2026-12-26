@@ -6,7 +6,8 @@ use egui::{Color32, RichText, Ui, vec2};
 use starbase_design::ui as blocks;
 use starsheets_sync::boardfields::HEADER;
 
-use super::kanban_fields_window::FieldsWindow;
+use super::kanban_bar::{self, Bar, Click};
+use super::kanban_fields_window::{self, FieldsWindow};
 use super::kanban_tags_ui::TagList;
 use super::{
     Home,
@@ -242,7 +243,7 @@ struct CardFlow<'a> {
     /// Links on the notes page this frame, and one a click opened (test hook).
     page_links: Vec<String>,
     opened: Option<String>,
-    /// Card 595: the open list of tags, and what was chosen in it ("+ Add field" too).
+    /// Card 595: the open list of tags, and what was chosen in it ("+ Add a field" too).
     list: &'a mut TagList,
     act: Option<super::kanban_tags_ui::Act>,
     add_field: bool,
@@ -437,13 +438,11 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         if has_fields {
             f.act = super::kanban_tags_ui::boxes(ui, look, f.board, f.card, writable, f.list);
             label(ui, f);
-            if writable {
-                let add = ui.add(house::quiet("+ Add field"));
-                f.add_field = target(ui, "kanban:add-field", add);
-            }
         } else {
             f.list.close();
         }
+        // Also on a board without fields: the first one can be made from a card.
+        f.add_field = kanban_fields_window::add_row(ui, writable);
         let done = f.card.checklist.iter().filter(|(d, _)| *d).count();
         ui.horizontal(|ui| {
             ui.label("Checklist");
@@ -1763,6 +1762,38 @@ impl Kanban {
         }
     }
 
+    /// The row above the board, and what its buttons do.
+    fn bar_ui(&mut self, ui: &mut Ui) {
+        let editable = self.editable();
+        let Some(board) = &mut self.board else { return };
+        let bar = Bar {
+            name: self.name.strip_suffix(".kanban").unwrap_or(&self.name),
+            editable,
+            saving: self.pending,
+            numbering: board.numbering,
+            archive: (board.archive.len(), self.archive_open),
+            bin: (board.bin.len(), self.bin_open),
+        };
+        match kanban_bar::show(ui, &bar) {
+            // A choice for this board.
+            Some(Click::Numbering) => {
+                board.numbering = !board.numbering;
+                board.normalize_numbering();
+                self.dirty = true;
+            }
+            Some(Click::Fields) => self.fields_window = Some(FieldsWindow::default()),
+            Some(Click::Archive) => {
+                self.archive_open = !self.archive_open;
+                self.bin_open = false;
+            }
+            Some(Click::Bin) => {
+                self.bin_open = !self.bin_open;
+                self.archive_open = false;
+            }
+            None => {}
+        }
+    }
+
     /// Returns a workspace destination after pending board edits finish.
     fn ui(&mut self, ui: &mut Ui, photos: bool) -> Option<Workspace> {
         let reply_ctx = ui.ctx().clone();
@@ -1829,57 +1860,7 @@ impl Kanban {
                 if self.pending {
                     ui.spinner();
                 }
-                if self.board.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.heading(self.name.strip_suffix(".kanban").unwrap_or(&self.name));
-                        let editable = self.editable();
-                        let board = self.board.as_mut().unwrap();
-                        if !self.pending && editable {
-                            // "Number cards" is a choice for this board: a ticked row in the board's "..." menu.
-                            let look = theme::look();
-                            let more = match crate::icons::icon("more_vert") {
-                                Some(img) => ui.add(blocks::quiet_button(look, Some(img), "", false)),
-                                None => ui.add(blocks::quiet_button(look, None, "More", false)),
-                            };
-                            house::target(ui.ctx(), "kanban:board-menu", more.rect);
-                            let mut toggled = false;
-                            egui::Popup::menu(&more).show(|ui| {
-                                house::menu(ui, 220.0);
-                                // Unticked rows keep the label in line with the ticked one (as house::menu_row does).
-                                let row = match crate::icons::icon("check").filter(|_| board.numbering) {
-                                    Some(tick) => blocks::menu_row(ui, look, Some(tick), "Number cards", "", true),
-                                    None => blocks::menu_row(ui, look, None, "       Number cards", "", true),
-                                };
-                                house::target(ui.ctx(), "kanban:numbering", row.rect);
-                                house::target(ui.ctx(), "Number cards", row.rect);
-                                if row.clicked() {
-                                    toggled = true;
-                                    ui.close();
-                                }
-                                let row = blocks::menu_row(ui, look, None, "       Fields...", "", true);
-                                if target(ui, "kanban:fields", row) {
-                                    self.fields_window = Some(FieldsWindow::default());
-                                    ui.close();
-                                }
-                            });
-                            if toggled {
-                                board.numbering = !board.numbering;
-                                board.normalize_numbering();
-                                self.dirty = true;
-                            }
-                        }
-                        let archive = ui.selectable_label(self.archive_open, format!("Archive ({})", board.archive.len()));
-                        if target(ui, "kanban:archive", archive) {
-                            self.archive_open = !self.archive_open;
-                            self.bin_open = false;
-                        }
-                        let bin = ui.selectable_label(self.bin_open, format!("Bin ({})", board.bin.len()));
-                        if target(ui, "kanban:bin", bin) {
-                            self.bin_open = !self.bin_open;
-                            self.archive_open = false;
-                        }
-                    });
-                }
+                self.bar_ui(ui);
                 if self.bin_open {
                     self.bin_ui(ui);
                 } else if self.archive_open {
