@@ -456,7 +456,7 @@ fn one_keyboard_shortcuts_window() {
 /// Card 639: public pieces of `ui` that nothing but tests calls, with what is to become of them. A shared
 /// piece that no app uses is how the apps came to draw their own: make the app use it in the same change.
 /// The list may only get shorter; a new piece may go on it only with the number of the card that will use it.
-const NO_CALLER: [(&str, &str); 14] = [
+const NO_CALLER: [(&str, &str); 13] = [
     ("back_bounds", "tells the tests how far a stack of photos reaches"),
     ("binned_page", "for the editors, when the open file is in the Bin"),
     ("changed_tint", "older than this list"),
@@ -466,9 +466,8 @@ const NO_CALLER: [(&str, &str); 14] = [
     ("editor_fill", "tells the tests the message bar's colour"),
     ("info_card", "older than this list"),
     ("info_row", "older than this list"),
-    ("label_chip_removable", "older than this list"),
-    ("label_colour_swatches", "older than this list"),
     ("last_char", "tells the tests where a text was cut"),
+    ("list_height", "its one caller, the suggestion list itself, went with card 595"),
     ("secs_day_words_at", "older than this list"),
     ("split_footer", "older than this list"),
 ];
