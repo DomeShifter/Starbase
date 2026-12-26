@@ -2810,14 +2810,13 @@ fn s574_keys_stay_out_of_the_document_behind_settings() {
     keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     assert_eq!(h.state_mut().state()["compact"], false);
     assert_eq!(body_text(&mut h), before);
-    // Escape and a letter in one frame: the window closes, the letter goes nowhere.
+    // Escape and a letter in one frame: the window closes, and the letter after it is the text's (card 639).
     let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
     h.input_mut().events.extend([esc, Event::Text("q".into())]);
     steps(&mut h, 3);
     assert!(h.query_by_label("Close settings").is_none());
-    assert_eq!(body_text(&mut h), before);
     type_text(&mut h, "!");
-    assert!(body_text(&mut h).contains("The kept words!"));
+    assert!(body_text(&mut h).contains("The kept wordsq!"));
 }
 
 /// Opens on Docs' own section; what only Drive draws opens there in a new tab; Spelling is found

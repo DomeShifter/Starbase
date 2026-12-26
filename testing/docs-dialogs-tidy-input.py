@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-input check of the tidied Docs dialogs (card 87), Chromium + Firefox.
 Each dialog now has the shared field and footer; this clicks the new targets with real mouse input:
- 1. Ctrl+/  -> "shortcuts: search" is there; type "bold"; click "shortcuts: close" -> gone.
+ 1. Ctrl+/  -> "shortcuts:search" is there; type "bold"; click "shortcuts:close" -> gone.
  2. Insert > Emoji -> "emoji: search" + "emoji: close"; type "smile"; click "emoji: close" -> gone.
  3. File > Version history > Name current version -> "version name: field"; type; click
     "version name: save" -> gone; again with "version name: cancel".
@@ -37,9 +37,9 @@ def run(base, testn):
                 s.click_xy(640, 420)
                 # 1 shortcuts
                 s.key("ctrl+slash", settle=1.5)
-                res["sc-open"] = here("shortcuts: search") and here("shortcuts: close")
+                res["sc-open"] = here("shortcuts:search") and here("shortcuts:close")
                 typ("bold"); time.sleep(1); s.shot(f"{br}-shortcuts")
-                press("shortcuts: close"); res["sc-closed"] = gone("shortcuts: close")
+                press("shortcuts:close"); res["sc-closed"] = gone("shortcuts:close")
                 # 2 emoji
                 s.click_text("menu:Insert"); s.click_text("Emoji")
                 res["em-open"] = s.wait_for(lambda: here("emoji: search") and here("emoji: close"), 10)
