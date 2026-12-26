@@ -305,10 +305,12 @@ impl Live {
             .collect();
         OTHERS.with(|o| *o.borrow_mut() = others);
         let unsaved = self.queue.unsaved();
+        // A connection can look open long after the network went: the browser knows sooner.
+        let open = self.open && web_sys::window().is_none_or(|w| w.navigator().on_line());
         let (state, text) = crate::liveline::save_line(
             self.joined,
             self.can_edit,
-            self.open,
+            open,
             unsaved || self.server_dirty,
             unsaved,
             self.moving.reason(),
@@ -324,7 +326,7 @@ impl Live {
         // Once connected the edits have been sent (Welcome sends everything pending).
         self.new_file &= !self.joined && !self.queue.is_empty();
         NEW_UNSENT.with(|n| *n.borrow_mut() = self.new_file.then_some(doc));
-        if !self.open {
+        if !open || unsaved {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
     }

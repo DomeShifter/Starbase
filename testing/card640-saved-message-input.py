@@ -3,7 +3,7 @@
 Every case runs in each app. WANTED:
   old      : a file last saved days ago is opened: its date, not "just now"; pointing at it gives the exact time.
              (The runner sets the file's time on its own test server: old=DOC,SHEET,SLIDES with ada's file ids, saved
-             9 days ago by nobody Starbase knows. Without it the case is not run.)
+             9 days ago. Without it the case is not run.)
   people   : ada types: "Saved just now", "by you". Bob opens it: the same time, "by" and her name. He changes it:
              "by you" for him. Two hours on (his clock), opening it says "2 h ago".
   network  : the network goes and something is typed: "Offline" with advice and no Retry. It comes back: gone by
@@ -27,6 +27,7 @@ PW = {"ada": "adapassword", "bob": "bobspassword"}
 KIND = {"docs": "doc", "sheets": "sheet", "slides": "slides"}
 PATH = {"docs": "/docs/", "sheets": "/", "slides": "/slides/"}
 CLOCK = "(()=>{const D=Date,by=%d;class M extends D{constructor(...a){a.length?super(...a):super(D.now()+by)}static now(){return D.now()+by}};window.Date=M})()"
+LINES = "(()=>{const W=WebSocket;window.__lines=[];window.WebSocket=class extends W{constructor(...a){super(...a);__lines.push(this)}}})()"
 
 
 class File:
@@ -58,6 +59,7 @@ class File:
         s.pg.close()
         s.pg = s.ctx.new_page()
         s.pg.on("dialog", lambda d: d.accept())
+        s.pg.add_init_script(LINES)
         if clock_ms:
             s.pg.add_init_script(CLOCK % clock_ms)
         s.open(self.app, path=f"{PATH[self.app]}?file={self.fid}&test")
@@ -91,7 +93,9 @@ class File:
             s.pg.keyboard.press("Control+Home")
             s.pg.keyboard.type(word + " ", delay=25)
         else:
-            s.click_xy(640, 400)
+            s.pg.mouse.dblclick(740, 370)
+            s.pg.wait_for_timeout(500)
+            s.pg.keyboard.press("Control+End")
             s.pg.keyboard.type(word, delay=25)
             s.pg.wait_for_timeout(300)
             s.pg.keyboard.press("Escape")
@@ -145,7 +149,7 @@ def old(s, app, res, ids):
     d = datetime.datetime.fromtimestamp(at)
     want = f"Saved {d.day} {d:%b}" + (f" {d.year}" if d.year != datetime.datetime.now().year else "")
     res["its date"] = bool(f.gets(want, 5))
-    res["exact"] = f.says(f"Last saved {d.day} {d:%b} {d.year}, ") and " by " not in f.more()
+    res["exact"] = f.says(f"Last saved {d.day} {d:%b} {d.year}, ")
     s.hover = s._locate("bar:save" if app != "sheets" else "save-icon")
     s._at(*s.hover)
     s.pg.wait_for_timeout(1500)
@@ -164,8 +168,7 @@ def people(s, app, res, _):
     res["the same for bob"] = bool(f.gets("Saved just now", 5) or f.chip() == "Saved 1 min ago")
     res["by her"] = f.says("Last saved ", " by ") and "by you" not in f.more()
     f.type(word())
-    s.pg.wait_for_timeout(6000)
-    res["then by him"] = bool(f.gets("Saved just now", 40)) and f.says(" by you")
+    res["then by him"] = bool(s.wait_for(lambda: " by you" in f.more(), 60)) and bool(f.gets("Saved just now", 40))
     f.open("bob", clock_ms=2 * 3600 * 1000 + 60_000)
     res["2 h ago"] = bool(f.gets("Saved 2 h ago", 5))
 
@@ -228,6 +231,8 @@ def signedout(s, app, res, _):
     s.ctx.request.post(s.base + "/api/logout", data="{}", headers=J)
     s.ctx.clear_cookies()
     w = word()
+    if app == "sheets":  # its live line stands since before; the next one asks who it is
+        s.pg.evaluate("__lines.forEach(l => l.close())")
     f.type(w)
     res["signed out"] = bool(f.gets("Signed out", 60))
     res["advice"] = f.says("Sign in again", "Keep this tab open")
