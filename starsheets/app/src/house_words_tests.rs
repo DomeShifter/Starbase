@@ -308,6 +308,7 @@ fn house_words_only_drawable_characters() {
 /// keeps the list honest wherever the whole repo is present.
 const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("slides/app/src/api.rs", include_str!("../../../slides/app/src/api.rs")),
+    ("slides/app/src/comment_window.rs", include_str!("../../../slides/app/src/comment_window.rs")),
     ("slides/app/src/connect.rs", include_str!("../../../slides/app/src/connect.rs")),
     ("slides/app/src/dialog_kit.rs", include_str!("../../../slides/app/src/dialog_kit.rs")),
     ("slides/app/src/dialogs.rs", include_str!("../../../slides/app/src/dialogs.rs")),
