@@ -1,6 +1,10 @@
 //! Card 418: which version each save goes over, and what may take the page.
-use super::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, send_step, typed_too_early};
+use super::{
+    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, not_opened, send_step,
+    typed_too_early,
+};
 use starbase_design::save::Reply;
+use starbase_design::ui::not_open::Why;
 
 fn save(text: &str, base: &str) -> Save {
     Save { bytes: text.as_bytes().to_vec(), base: base.into(), made: Default::default() }
@@ -217,4 +221,47 @@ fn a_save_refused_during_a_restore_waits_for_its_answer() {
         }
         assert!(s.unsaved());
     }
+}
+
+/// Card 647: the page stands only for a document that was never here.
+#[test]
+fn a_page_stands_there_only_while_the_document_was_never_here() {
+    let mut a = Absent::default();
+    for page in [Page::Live, RETURNING, OLDER, Page::NotOpened] {
+        assert_eq!(a.shown(page, false), None, "nothing has gone wrong");
+    }
+    a.failed(Why::Away);
+    assert_eq!(a.shown(RETURNING, false), Some((&Why::Away, true)), "it is asked for again");
+    assert_eq!(a.shown(Page::NotOpened, false), Some((&Why::Away, false)));
+    assert_eq!(a.shown(Page::NotOpened, true), None, "a question is on the page");
+    a.came();
+    assert_eq!(a.shown(RETURNING, false), None);
+    a.failed(Why::NotHere);
+    a.opened();
+    assert_eq!(a.shown(Page::NotOpened, false), None);
+    // Deleted or taken away while it is open: what is on the page stays in sight.
+    a.failed(Why::NotHere);
+    for page in [Page::Live, RETURNING, OLDER, Page::NotOpened] {
+        assert_eq!(a.shown(page, false), None, "{page:?}");
+    }
+}
+
+/// Started without an address, saved, and then gone or out of reach: it stays in sight.
+#[test]
+fn no_page_stands_over_a_document_that_was_started_here() {
+    let mut a = Absent::new(false);
+    a.failed(Why::NotHere);
+    for page in [RETURNING, Page::NotOpened] {
+        assert_eq!(a.shown(page, false), None, "{page:?}");
+    }
+    let mut a = Absent::new(true);
+    a.failed(Why::NotHere);
+    assert!(a.shown(Page::NotOpened, false).is_some(), "control: the address names it");
+}
+
+#[test]
+fn a_document_that_needs_its_password_is_not_called_damaged() {
+    assert_eq!(not_opened(crate::opening::DAMAGED), Why::Damaged);
+    assert!(matches!(not_opened(crate::opening::LOCKED), Why::Said(w) if w.contains("password")));
+    assert!(matches!(not_opened("too large"), Why::Said(w) if w.contains("too large")));
 }
