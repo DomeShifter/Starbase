@@ -259,6 +259,8 @@ impl Plan {
 struct Step {
     text: Text,
     found: BTreeMap<u32, Found>,
+    /// Of those whose text was deleted: the words as they last stood, which may have been edited.
+    words: BTreeMap<u32, Vec<String>>,
 }
 
 /// A comment mark to put in: before the letter `at`, or after the one before it.
@@ -325,7 +327,7 @@ impl Work<'_> {
                 here.resolved = c.resolved;
             }
         }
-        let mut found = BTreeMap::new();
+        let (mut found, mut gone_words) = (BTreeMap::new(), BTreeMap::new());
         let mut put: Vec<(u32, Span)> = Vec::new();
         let look = Look { newer: self.newer_text, places: self.places, text, before, direct: Default::default(), beside: Default::default() };
         let wanted = plan.wanted();
@@ -333,13 +335,19 @@ impl Work<'_> {
         for root in roots {
             // Also those that need no mark in this step: the step beside it goes by them.
             for id in self.places.keys().filter(|id| plan.root(**id) == root) {
-                found.insert(*id, look.find(*id));
+                let f = look.find(*id);
+                if f == Found::Gone {
+                    gone_words.insert(*id, look.last_words(*id));
+                }
+                found.insert(*id, f);
             }
             let place = |id: u32| found.get(&id).copied().unwrap_or(Found::Unsure);
             let there = plan.newer.get(&root).is_some_and(|c| has(old, c));
             // Its text was deleted here: it goes with it. Not when it was cut and may be pasted.
-            let on = self.places.get(&root);
-            if !there && on.is_some_and(|s| place(root) == Found::Gone && !self.newer_text.is_in(*s, clipboard)) {
+            let in_clipboard = |words: &[String]| !clipboard.is_empty() && words.iter().all(|w| clipboard.contains(w.as_str()));
+            let cut = self.places.get(&root).is_some_and(|s| in_clipboard(&self.newer_text.pieces(*s)))
+                || gone_words.get(&root).is_some_and(|w| in_clipboard(w));
+            if !there && place(root) == Found::Gone && !cut {
                 continue;
             }
             // Where the thread was deleted all of it is back; where only an answer was, only what is
@@ -359,7 +367,7 @@ impl Work<'_> {
             }
         }
         self.marks(&mut doc, text, &gone, &put)?;
-        Ok((doc, Step { text: text.clone(), found }))
+        Ok((doc, Step { text: text.clone(), found, words: gone_words }))
     }
 
     /// Takes the marks of `gone` out of `doc` and puts in those of `put`.
@@ -526,11 +534,6 @@ impl Text {
         (s.start.para..=s.end.para).map(piece).filter(|p| !p.is_empty()).collect()
     }
 
-    /// Whether the words at `s` are in `words`, paragraph by paragraph.
-    fn is_in(&self, s: Span, words: &str) -> bool {
-        !words.is_empty() && self.pieces(s).iter().all(|p| words.contains(p.as_str()))
-    }
-
     fn one_story(&self, s: Span) -> Option<StoryRef> {
         let (a, b) = (self.paras.get(s.start.para)?.story, self.paras.get(s.end.para)?.story);
         (a == b).then_some(a)
@@ -656,9 +659,19 @@ impl Look<'_> {
         let gone = self.before.filter(|b| direct == Found::Unsure && b.found.get(&id) == Some(&Found::Gone));
         let still = gone.is_some_and(|b| {
             let count = |t: &Text, words: &str| t.paras.iter().map(|p| p.seen.text.matches(words).count()).sum::<usize>();
-            self.newer.pieces(*place).iter().all(|w| count(self.text, w) <= count(&b.text, w))
+            // As the file has them, and as they were when they went.
+            self.newer.pieces(*place).iter().chain(&self.last_words(id)).all(|w| count(self.text, w) <= count(&b.text, w))
         });
         if still { Found::Gone } else { direct }
+    }
+
+    /// The words comment `id` was on in the step beside this one, or before they were deleted.
+    fn last_words(&self, id: u32) -> Vec<String> {
+        let Some(b) = self.before else { return Vec::new() };
+        match b.found.get(&id) {
+            Some(Found::At(span)) => b.text.pieces(*span),
+            _ => b.words.get(&id).cloned().unwrap_or_default(),
+        }
     }
 
     /// The same paragraphs, not only the same words, as in the step beside it.
