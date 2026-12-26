@@ -46,7 +46,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
 use roxmltree::{Document, Node, ParsingOptions};
-use starbase_design::comment_rule::comment_place::{self, Found, Span, Spot};
+use starbase_design::comment_place::{self, Found, Span, Spot};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 /// The same in a "Strict Open XML" file: another name for each of these two, the elements are the same.
