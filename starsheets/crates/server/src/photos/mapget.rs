@@ -608,6 +608,17 @@ impl Maps {
         if out.len() as u64 == size { Ok(out) } else { Err(Miss::Network) }
     }
 
+    /// The number of the download started or stopped last, and whether that number may still change
+    /// files (tests: the moment between a part's arrival and its writing is too short to meet).
+    #[cfg(test)]
+    pub fn number(&self) -> u64 {
+        self.st().number
+    }
+    #[cfg(test)]
+    pub fn may_write(&self, number: u64) -> bool {
+        self.turn(number).is_ok()
+    }
+
     /// Waits until no download runs (tests).
     #[cfg(test)]
     pub fn settle(&self) {

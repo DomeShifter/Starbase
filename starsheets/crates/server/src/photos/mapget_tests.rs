@@ -433,9 +433,13 @@ fn a_stopped_download_touches_nothing_any_more() {
         std::thread::sleep(Duration::from_millis(5));
         false
     }));
+    let first = m.number();
+    assert!(m.may_write(first), "the one that runs may");
     m.stop(t).unwrap();
+    assert!(!m.may_write(first), "stopped: also when its part had just arrived whole");
     m.start(t).unwrap();
     m.start(t).unwrap();
+    assert!(!m.may_write(first), "and not when another one runs");
     assert!((0..1000).any(|_| using(&m) == "Towns" || {
         std::thread::sleep(Duration::from_millis(5));
         false
@@ -533,7 +537,8 @@ fn a_link_is_never_followed() {
     let t = &set.towns.0;
     let out = tmp("mapget-link-out");
     let precious = out.join("precious");
-    std::fs::write(&precious, &set.towns.1).unwrap();
+    // Not the map: a download that went through the link would cut it off and write over it.
+    std::fs::write(&precious, "somebody's own file").unwrap();
     // The folder.
     std::fs::write(out.join(&t.file), &set.towns.1).unwrap();
     symlink(&out, set.dir()).unwrap();
@@ -545,7 +550,7 @@ fn a_link_is_never_followed() {
     std::fs::remove_file(set.dir()).unwrap();
     std::fs::create_dir_all(set.dir()).unwrap();
     // The map and the unfinished file.
-    symlink(&precious, set.dir().join(&t.file)).unwrap();
+    symlink(out.join(&t.file), set.dir().join(&t.file)).unwrap();
     symlink(&precious, set.part_of(t)).unwrap();
     let m = set.maps();
     assert_eq!((using(&m), m.state(false)["job"].is_null()), ("Cities".into(), true));
@@ -553,7 +558,8 @@ fn a_link_is_never_followed() {
     m.settle();
     assert_eq!(using(&m), "Cities");
     m.discard(id(t)).unwrap();
-    assert_eq!(std::fs::read(&precious).unwrap(), set.towns.1);
+    assert_eq!(std::fs::read(&precious).unwrap(), b"somebody's own file");
+    assert_eq!(std::fs::read(out.join(&t.file)).unwrap(), set.towns.1);
     assert_eq!(set.files().len(), 2, "the links are somebody's: they stay");
 }
 
