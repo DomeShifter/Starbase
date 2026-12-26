@@ -261,12 +261,18 @@ pub(crate) fn try_mine(store: &Store, me: &str) -> io::Result<(Vec<Mine>, bool)>
     for e in fs::read_dir(&store.root)? {
         let name = e?.file_name();
         let Some(id) = name.to_str().and_then(|n| n.strip_prefix('+')) else { continue };
-        let rec = try_load(store, id).unwrap_or_else(|_| {
-            lost = true;
-            None
-        });
-        // [`try_load`] says "no such drive" of a damaged record too.
-        lost |= rec.is_none() && id_ok(id) && store.plain_space(&format!("+{id}")) && fs::symlink_metadata(record_path(store, id)).is_ok();
+        let rec = match try_load(store, id) {
+            Err(_) => {
+                lost = true;
+                None
+            }
+            // "No such drive" is also what a damaged record gives.
+            Ok(None) => {
+                lost |= id_ok(id) && store.plain_space(&format!("+{id}")) && fs::symlink_metadata(record_path(store, id)).is_ok();
+                None
+            }
+            Ok(rec) => rec,
+        };
         if let Some(rec) = rec
             && let Some(role) = role_in(&rec, &retired, &owner, me)
         {
