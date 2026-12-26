@@ -26,6 +26,7 @@
 
 // The window and what it needs: both the browser and the desktop.
 mod account_region;
+mod after_window;
 mod borders;
 mod borders_window;
 mod bundled_fonts;
@@ -120,6 +121,8 @@ mod about_tests;
 mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod keys_out_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

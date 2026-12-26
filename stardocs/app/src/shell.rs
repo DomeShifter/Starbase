@@ -671,6 +671,8 @@ pub struct Shell {
     /// Whether Comments was switched on at the last frame: switching it on shuts the spelling panel.
     comments_were_on: bool,
     shortcuts: crate::shortcuts::Shortcuts,
+    /// Gives the keyboard back to the text when a window of ours closes.
+    after_window: crate::after_window::AfterWindow,
     pub(crate) settings: crate::settings_window::SettingsWindow,
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
@@ -726,6 +728,8 @@ struct Flags {
     compact: bool,
     /// The keyboard shortcuts list is open.
     shortcuts: bool,
+    /// Help › Search the menus was chosen.
+    search: bool,
     /// Asks for the Restart numbering dialog (Format › Bullets and numbering › List options).
     restart: bool,
     /// Asks for the Settings window.
@@ -1185,6 +1189,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
+        // WordCraft's own opens its search in the title bar, which Docs hasn't got.
+        ("tools.search", _) => flags.search = true,
         ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
@@ -1773,8 +1779,10 @@ impl Shell {
             drop(take_drops(app, ui.ctx()));
             self.share.logic(link, ui.ctx());
             self.share.ui(ui.ctx());
+            self.after_window.forget();
             return;
         }
+        self.after_window.begin(ui.ctx());
         // Before everything that reads keys: what was typed around a click on a character belongs
         // to the box or the page it goes into.
         self.characters.ui(app, ui.ctx(), busy);
@@ -1848,6 +1856,9 @@ impl Shell {
         }
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
+        if std::mem::take(&mut self.flags.search) {
+            self.palette.open(starbase_cmdsearch::Mode::Search);
+        }
         self.command_search(app, ui.ctx(), link);
         if std::mem::take(&mut self.flags.settings) {
             self.settings.open(ui.ctx());
@@ -1881,6 +1892,8 @@ impl Shell {
         for (name, rect) in starbase_design::about::ui(ui.ctx(), &look, "../") {
             target(ui.ctx(), &name, rect);
         }
+        let over = self.window_over(ui.ctx());
+        self.after_window.end(app, ui.ctx(), over);
         self.flags.sync(before);
     }
 
@@ -2202,9 +2215,9 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup or About is open: a window that covers the document.
+    /// Settings, Borders and shading, Page setup, Keyboard shortcuts or About is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.settings.is_open() || self.borders.is_open() || self.page_setup.is_open() || starbase_design::about::is_open(ctx)
+        self.settings.is_open() || self.borders.is_open() || self.page_setup.is_open() || self.shortcuts.open || starbase_design::about::is_open(ctx)
     }
 
     /// Whether any window of Docs' own, or the version history, is open.
@@ -2212,12 +2225,27 @@ impl Shell {
         self.covered(ctx)
             || self.word_count.is_open()
             || self.history.open
-            || self.shortcuts.open
+            || self.history.naming()
             || self.emoji.open
             || self.new_popup.is_some()
             || self.share.is_open()
             || self.restart.is_some()
             || self.custom.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn over(&self) -> bool {
+        self.ctx.as_ref().is_some_and(|c| self.window_over(c))
+    }
+
+    /// Opens a window that no menu row opens.
+    #[cfg(test)]
+    pub(crate) fn open_window(&mut self, name: &str) {
+        match name {
+            "Custom colour" => self.custom = Some(Color32::RED),
+            "New document" => self.open_new("ann/Home projects", "ann"),
+            _ => {}
+        }
     }
 
     /// A window, a panel with lengths, an open menu or Print is on the screen.
