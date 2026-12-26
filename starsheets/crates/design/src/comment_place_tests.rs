@@ -1,6 +1,6 @@
 //! Card 495: where a comment goes when the text it is on has changed. The comment is marked with
 //! [ ] in both texts, so each row shows what a person would see.
-use crate::comment_rule::comment_place::{Found, Span, Spot, find};
+use crate::comment_place::{Found, Span, Spot, find};
 
 /// The text without its [ ], and where they were.
 fn marked(paras: &[&str]) -> (Vec<String>, Option<Span>) {
@@ -31,7 +31,12 @@ type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
 
 #[test]
 fn comment_place_follows_its_text() {
-    let rows: [Row; 33] = [
+    let rows: [Row; 34] = [
+        (
+            "a blank line below, and more changed under that",
+            &["Intro", "Two of [these words] are here", "", "Last line here", "End"],
+            &["Intro", "Two of [these words] are there", "", "Last line here, too", "End"],
+        ),
         ("untouched", &["One", "Two [words] here"], &["One", "Two [words] here"]),
         ("a paragraph put in above", &["One", "Two [words] here"], &["Zero", "One", "Two [words] here"]),
         ("moved", &["Two [words] here, not a short one", "One", "Three"], &["One", "Three", "Two [words] here, not a short one"]),
@@ -103,7 +108,12 @@ fn comment_place_says_when_its_text_is_gone() {
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 33] = [
+    let rows: [Row; 34] = [
+        (
+            "a line below that is there twice, and more changed under that",
+            &["Intro", "Two of [these words] are here", "Yes", "Last line here", "Yes", "End"],
+            &["Intro", "Two of these words are there", "Yes", "Last line here, too", "Yes", "End"],
+        ),
         ("equal ones, one too many", &["Yes", "[Yes]", "Yes"], &["Yes", "Yes"]),
         ("equal ones, one more", &["[Yes]", "Yes"], &["Yes", "Yes", "Yes"]),
         ("which of two words went", &["A", "very [very] good"], &["A", "very good"]),

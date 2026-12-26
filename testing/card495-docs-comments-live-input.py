@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Card 495 slice 1b2, real input: ada writes in a document, bob, who may only comment, comments on it meanwhile.
+WANTED: one document with her words and his comment, on its words; no "(conflicted copy)"; her page stays as it is
+(not loaded again, the caret where it was), and Undo and Redo of her words keep his comment.
+  later : bob comments, then ada types on.
+  between : ada types without a stop, bob comments twice in that time.
+  answers : ada comments, bob answers that and deletes a comment of his own; ada types on and undoes.
+FAILS until slice 1b2 is in: every such save makes a "(conflicted copy)".
+Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
+import html, io, json, os, re, secrets, socket, sys, time, traceback, zipfile
+
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session  # noqa: E402
+
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
+CASES = ["later", "between", "answers"]
+PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
+J = {"content-type": "application/json"}
+W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def word_file():
+    """Written as Word does it: runs cut up by its spelling marks and session numbers, a heading, a table."""
+    para = lambda *runs: '<w:p w:rsidR="00A1">' + '<w:proofErr w:type="spellStart"/>'.join(f'<w:r w:rsidRPr="00B{i}"><w:t xml:space="preserve">{t}</w:t></w:r>' for i, t in enumerate(runs)) + "</w:p>"  # noqa: E731
+    cell = lambda t: f'<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{para(t)}</w:tc>'  # noqa: E731
+    table = f'<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{cell("Left")}{cell("Right")}</w:tr></w:tbl>'
+    body = para("Sleep and ", "memory", " in students") + para("People forget less ", "when they sleep.") + "<w:p/>" + table + para("The last paragraph.")
+    parts = {
+        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "_rels/.rels": f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/document.xml": f'<w:document {W}><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>',
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in parts.items():
+            z.writestr(name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + text)
+    return out.getvalue()
+
+
+def part(b, name):
+    """One part of a .docx ("" when it isn't there; raises when the file is not one)."""
+    z = zipfile.ZipFile(io.BytesIO(b))
+    return z.read(name).decode() if name in z.namelist() else ""
+
+
+def words(xml):
+    return html.unescape("".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)<", xml)))
+
+
+def on(b, text):
+    """The words the comment saying `text` is on ("" = it is there without a place, None = it isn't there)."""
+    for i, body in re.findall(r'<w:comment [^>]*?w:id="(\d+)".*?>(.*?)</w:comment>', part(b, "word/comments.xml"), re.S):
+        if text in words(body):
+            m = re.search(rf'<w:commentRangeStart [^>]*w:id="{i}"/>(.*?)<w:commentRangeEnd [^>]*w:id="{i}"/>', part(b, "word/document.xml"), re.S)
+            return words(m[1]) if m else ""
+    return None
+
+
+class Page:
+    """One person's page with the document."""
+
+    def __init__(self, s, who, ctx, fid):
+        self.s, self.who, self.ctx, self.pg = s, who, ctx, ctx.new_page()
+        self.pg.route("**/api/share-notices*", lambda r: r.fulfill(status=200, body='{"notices":[]}', headers=J))  # "Ada shared ..." takes the message bar
+        self.front()
+        s.open("docs", path=f"/docs/?file={fid}&test")
+        s.need(s.wait_for(lambda: self.shell().get("page") == "live" and self.shell().get("title"), 40), f"{who} has it open")
+        self.pg.wait_for_timeout(2500)  # the answer about the role
+        self.pg.evaluate("window.samePage = true")
+
+    def front(self):
+        self.s.pg = self.pg
+        self.pg.bring_to_front()
+
+    def shell(self):
+        return self.s.snapshot("shell") or {}
+
+    def saved(self):
+        self.front()
+        return self.shell().get("saved") == "saved" and not self.s.snapshot("dirty")
+
+    def says(self):
+        self.front()
+        return {"saved": self.shell().get("saved"), "notice": self.shell().get("notice"), "bar": ((self.s.snapshot() or {}).get("bar") or {}).get("text")}
+
+    def click_page(self, down=120):
+        r = (self.shell().get("pageRects") or [[200, 150, 800, 400]])[0]
+        self.s.click_xy(r[0] + r[2] / 2, r[1] + down)
+
+    def comment(self, text, letters=5):
+        """With the keyboard: the first `letters` letters, Ctrl+Alt+M, the words, and a click on the page."""
+        self.front()
+        k = self.pg.keyboard
+        self.click_page()
+        self.s.hook("caret.docStart")
+        for _ in range(letters):
+            k.press("Shift+ArrowRight")
+        k.press("Control+Alt+m")
+        self.pg.wait_for_timeout(900)
+        k.type(text, delay=30)
+        self.pg.wait_for_timeout(300)
+        self.click_page(500)
+
+    def type(self, text):
+        self.front()
+        self.pg.keyboard.type(text, delay=40)
+
+
+class Two:
+    """The document of ada (a Word file), her page and bob's."""
+
+    def __init__(self, s, case):
+        self.s, self.res = s, {}
+        self.stem = f"c495-{case}-{secrets.token_hex(3)}"
+        self.owner = s.pw.request.new_context()
+        a = self.owner.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": PASSWORDS["ada"]}), headers=J)
+        s.need(a.status == 200, "ada signed in", a.status)
+        r = self.owner.post(f"{s.base}/api/files?folder=ada&name={self.stem}.docx", data=word_file())
+        s.need(r.status == 201, "document made", (r.status, r.text()[:200]))
+        self.fid = r.json()["id"]
+        r = self.owner.post(f"{s.base}/api/files/{self.fid}/sharing", data=json.dumps({"people": {"bob": "comment"}}), headers=J)
+        s.need(r.status < 400, "shared with bob", (r.status, r.text()[:200]))
+        ctx = s.pg.context.browser.new_context(viewport={"width": 1280, "height": 800})
+        a = ctx.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": PASSWORDS["ada"]}), headers=J)
+        s.need(a.status == 200, "ada's page is signed in", a.status)
+        self.bob, self.ada = Page(s, "bob", s.pg.context, self.fid), Page(s, "ada", ctx, self.fid)
+
+    def comes(self, fn, secs=40):
+        return bool(self.s.wait_for(fn, secs, 0.3))
+
+    def bytes(self):
+        r = self.owner.get(f"{self.s.base}/api/files/{self.fid}")
+        assert r.status == 200, f"the file: {r.status}"
+        return r.body()
+
+    def text(self):
+        return words(part(self.bytes(), "word/document.xml"))
+
+    def files(self):
+        return [f["name"] for f in self.owner.get(self.s.base + "/api/files").json()["files"] if self.stem in f["name"]]
+
+    def bob_says(self, text, letters=5):
+        self.bob.comment(text, letters)
+        self.s.need(self.comes(lambda: on(self.bytes(), text) is not None), f"bob's comment is in the file: {text}")
+
+    def caret_after_memory(self):
+        """Ada's caret in the middle of the text, right after "memory"."""
+        self.ada.front()
+        self.ada.click_page()
+        self.s.hook("caret.docStart")
+        for _ in range(len("Sleep and memory")):
+            self.ada.pg.keyboard.press("ArrowRight")
+
+    def wanted(self, text, comments):
+        """What must hold in the end: her words, where she wrote them, and his comments in one file."""
+        s, r = self.s, self.res
+        r["her words are in the document"] = self.comes(lambda: text in self.text())
+        r["one document, no copy"] = self.files() == [f"{self.stem}.docx"]
+        for says, words_on in comments.items():
+            r[f"comment: {says}"] = (on(self.bytes(), says) or "").startswith(words_on)
+        r["her page says Saved"] = self.comes(self.ada.saved)
+        r["still the same page"] = self.ada.pg.evaluate("window.samePage === true")
+        r["his comments are on her page"] = self.comes(lambda: len(s.snapshot("balloons") or []) >= 1, 10)
+        print("  text:", repr(self.text()[:120]), "| files:", self.files(), "| ada reads:", self.ada.says(), flush=True)
+
+    def undo_redo(self, text, comments):
+        """All her undo steps back and forth, each end saved: his comments stay."""
+        k = self.ada.pg.keyboard
+        self.ada.front()
+        for _ in range(12):
+            k.press("Control+z")
+        self.res["undone and saved"] = self.comes(lambda: "ADA" not in self.text())
+        self.res["his comments after Undo"] = all((on(self.bytes(), c) or "").startswith(w) for c, w in comments.items())
+        for _ in range(12):
+            k.press("Control+y")
+        self.res["redone and saved"] = self.comes(lambda: text in self.text())
+        self.res["his comments after Redo"] = all((on(self.bytes(), c) or "").startswith(w) for c, w in comments.items())
+        self.res["still one document"] = len(self.files()) == 1
+
+
+def later(d):
+    d.caret_after_memory()
+    d.ada.type(" ADAONE")
+    d.s.need(d.comes(lambda: "memory ADAONE in" in d.text()), "control: ada's words are saved")
+    d.bob.pg.wait_for_timeout(500)
+    # Bob's page has the older text: he loads the new one, as a reader does.
+    d.bob.pg.close(run_before_unload=False)
+    d.bob = Page(d.s, "bob", d.bob.ctx, d.fid)
+    d.bob_says("Which students?")
+    d.ada.type(" ADATWO")
+    d.wanted("memory ADAONE ADATWO in", {"Which students?": "Sleep"})
+    d.s.shot("later-ada")
+    d.undo_redo("memory ADAONE ADATWO in", {"Which students?": "Sleep"})
+
+
+def between(d):
+    d.caret_after_memory()
+    d.bob_says("First remark")
+    for i in range(6):
+        d.ada.type(f" ADA{i}")
+        if i == 2:
+            d.bob_says("Second remark", 9)
+    d.wanted("memory ADA0 ADA1 ADA2 ADA3 ADA4 ADA5 in", {"First remark": "Sleep", "Second remark": "Sleep"})
+    d.s.shot("between-ada")
+
+
+def answers(d):
+    d.bob_says("Forget this one", 9)
+    d.ada.front()
+    d.ada.pg.reload()
+    d.s.need(d.comes(lambda: d.ada.shell().get("page") == "live" and d.ada.shell().get("title")), "ada loaded his comment")
+    d.ada.pg.wait_for_timeout(2500)
+    d.ada.pg.evaluate("window.samePage = true")
+    d.caret_after_memory()
+    ids = [c["id"] for c in d.s.snapshot("balloons") or [] if "id" in c]
+    print("  ids on ada's page:", ids, flush=True)
+    d.bob.front()
+    d.s.need(bool(ids), "ada's page shows his comment")
+    d.s.hook("review.reply", id=ids[0], text="An answer")
+    d.s.need(d.comes(lambda: on(d.bytes(), "An answer") is not None), "the answer is in the file")
+    d.ada.type(" ADAONE")
+    d.wanted("memory ADAONE in", {"Forget this one": "Sleep"})
+    d.res["the answer is there"] = on(d.bytes(), "An answer") is not None
+    d.bob.front()
+    d.s.hook("review.deleteComment", id=ids[0])
+    d.s.need(d.comes(lambda: on(d.bytes(), "Forget this one") is None), "bob deleted his comment")
+    d.ada.type(" ADATWO")
+    d.res["her next words"] = d.comes(lambda: "memory ADAONE ADATWO in" in d.text())
+    d.res["deleted stays deleted"] = on(d.bytes(), "Forget this one") is None
+    d.undo_redo("memory ADAONE ADATWO in", {})
+    d.res["Undo didn't bring it back"] = on(d.bytes(), "Forget this one") is None
+
+
+def over_http(base):
+    """The test server by the machine's own address: plain http as in the house, which `localhost` is not."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as k:
+        k.connect(("10.255.255.255", 1))  # sends nothing
+        return f"http://{k.getsockname()[0]}:{base.rsplit(':', 1)[1]}"
+
+
+def main():
+    pos = [x for x in sys.argv[1:] if not x.startswith("--")]
+    br = pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")
+    fails = 0
+    for case in pos[1].split(",") if len(pos) > 1 else CASES:
+        res = {}
+        try:
+            with Session(br, base=os.environ.get("SBK_BASE"), outdir="shots", theme="light") as s:
+                with s.setup():
+                    s.base = over_http(os.environ["SBK_BASE"])
+                    s.sign_in("bob", PASSWORDS["bob"])
+                    d = Two(s, case)
+                res = d.res
+                {"later": later, "between": between, "answers": answers}[case](d)
+        except Exception as e:
+            traceback.print_exc()
+            res["error"] = False
+            print(f"  [{br}] {case}: {type(e).__name__}: {str(e)[:300]}", flush=True)
+        ok = bool(res) and all(res.values())
+        print(f"{'PASS' if ok else 'FAIL'} [{br}] {case} {[k for k, v in res.items() if not v] or 'all'}", flush=True)
+        fails += not ok
+        time.sleep(1)
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()

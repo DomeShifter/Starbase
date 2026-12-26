@@ -9,7 +9,7 @@
 //!    point before it to the one after it is the same.
 //! 3. An edited paragraph is looked for between its two fixed points, by its unchanged letters; a
 //!    short or repeated one only when it stands there alone, before and now. Never when a paragraph
-//!    there reads like an old one: that one may have been moved there.
+//!    there reads like an old one: that one may have been moved there (an empty one says nothing).
 //! 4. Gone: nothing of it is left there, and its paragraph is nowhere else.
 //!
 //! The caller takes out what isn't text: WordCraft keeps comment marks and other objects as
@@ -44,13 +44,35 @@ const PARA: &str = "\u{2029}";
 
 /// Where `span` of the paragraphs `old` is in the paragraphs `new`.
 pub fn find(old: &[&str], new: &[&str], span: Span) -> Found {
-    let inside = |s: Spot| old.get(s.para).is_some_and(|p| s.at <= p.chars().count());
-    if old.iter().chain(new).any(|p| p.contains(PARA)) || span.start > span.end || !inside(span.start) || !inside(span.end) {
-        return Found::Unsure;
+    Search::new(old, new).find(span)
+}
+
+/// [`find`] for more than one place in the same two texts: what both share is looked for once.
+pub struct Search<'a> {
+    old: &'a [&'a str],
+    new: &'a [&'a str],
+    /// `None`: these texts can't be compared.
+    known: Option<Known>,
+}
+
+impl<'a> Search<'a> {
+    pub fn new(old: &'a [&'a str], new: &'a [&'a str]) -> Search<'a> {
+        let known = (!old.iter().chain(new).any(|p| p.contains(PARA))).then(|| found_again(old, new));
+        Search { old, new, known }
     }
-    let known = found_again(old, new);
+
+    pub fn find(&self, span: Span) -> Found {
+        let inside = |s: Spot| self.old.get(s.para).is_some_and(|p| s.at <= p.chars().count());
+        match &self.known {
+            Some(known) if span.start <= span.end && inside(span.start) && inside(span.end) => find_known(self.old, self.new, known, span),
+            _ => Found::Unsure,
+        }
+    }
+}
+
+fn find_known(old: &[&str], new: &[&str], known: &Known, span: Span) -> Found {
     if span.start == span.end {
-        return point(old, new, &known, span.start);
+        return point(old, new, known, span.start);
     }
     // The first and the last letter of it that are still there.
     let mut first = None;
@@ -59,7 +81,7 @@ pub fn find(old: &[&str], new: &[&str], span: Span) -> Found {
     for para in span.start.para..=span.end.para {
         let from = if para == span.start.para { span.start.at } else { 0 };
         let to = if para == span.end.para { span.end.at } else { old[para].chars().count() };
-        let Some(left) = letters_left(old, new, &known, para, from, to) else { return Found::Unsure };
+        let Some(left) = letters_left(old, new, known, para, from, to) else { return Found::Unsure };
         let words: String = old[para].chars().take(to).skip(from).collect();
         all += letters(words.chars());
         if let Some((a, b, stay)) = left {
@@ -224,7 +246,7 @@ fn letters_left(old: &[&str], new: &[&str], known: &Known, para: usize, from: us
     if kept * 3 < all || (kept < 3 && kept * 2 < all) || cuts_a_letter(&b, s) || cuts_a_letter(&b, e) {
         return None;
     }
-    if new[gap.new.0..gap.new.1].iter().any(|t| old.contains(t)) {
+    if new[gap.new.0..gap.new.1].iter().any(|t| !t.is_empty() && old.contains(t)) {
         return None;
     }
     let spot = |at: usize| {

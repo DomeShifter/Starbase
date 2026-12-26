@@ -344,6 +344,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/characters.rs", include_str!("../../../stardocs/app/src/characters.rs")),
     ("stardocs/app/src/columns.rs", include_str!("../../../stardocs/app/src/columns.rs")),
     ("stardocs/app/src/comment_ids.rs", include_str!("../../../stardocs/app/src/comment_ids.rs")),
+    ("stardocs/app/src/comment_merge.rs", include_str!("../../../stardocs/app/src/comment_merge.rs")),
     ("stardocs/app/src/comments_only.rs", include_str!("../../../stardocs/app/src/comments_only.rs")),
     ("stardocs/app/src/connect.rs", include_str!("../../../stardocs/app/src/connect.rs")),
     ("stardocs/app/src/dict.rs", include_str!("../../../stardocs/app/src/dict.rs")),

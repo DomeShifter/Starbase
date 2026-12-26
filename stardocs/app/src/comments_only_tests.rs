@@ -62,7 +62,7 @@ fn relationships(list: &[(&str, &str)]) -> String {
 }
 
 /// A document as Word writes one: names our reader doesn't know, one of every kind of part.
-fn word_file(body: &str) -> Vec<u8> {
+pub(crate) fn word_file(body: &str) -> Vec<u8> {
     let ns = format!(
         r#"xmlns:w="{}" xmlns:r="{RELS}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#,
         super::W
@@ -101,21 +101,21 @@ fn word_file(body: &str) -> Vec<u8> {
     zipped(&parts)
 }
 
-const BODY: &str = r#"<w:p w:rsidR="00AB12CD"><w:proofErr w:type="spellStart"/><w:r><w:t xml:space="preserve">Hello &amp; good </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r><w:r><w:t xml:space="preserve"> of ours</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:hyperlink r:id="link"><w:r><w:t>our site is there</w:t></w:r></w:hyperlink></w:p>"#;
+pub(crate) const BODY: &str = r#"<w:p w:rsidR="00AB12CD"><w:proofErr w:type="spellStart"/><w:r><w:t xml:space="preserve">Hello &amp; good </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r><w:r><w:t xml:space="preserve"> of ours</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:hyperlink r:id="link"><w:r><w:t>our site is there</w:t></w:r></w:hyperlink></w:p>"#;
 
-fn session(file: &[u8], who: &str) -> Session {
+pub(crate) fn session(file: &[u8], who: &str) -> Session {
     let mut s = Session::new(open_bytes("t.docx", file).unwrap());
     s.author = who.into();
     s
 }
 
 /// What the page's File > Save writes (commands.rs: `stamp_save`, then the bytes).
-fn saved(s: &mut Session) -> Vec<u8> {
+pub(crate) fn saved(s: &mut Session) -> Vec<u8> {
     s.stamp_save();
     save_bytes("t.docx", &s.doc).unwrap()
 }
 
-fn comment_on(s: &mut Session, text: &str, words: &str) -> u64 {
+pub(crate) fn comment_on(s: &mut Session, text: &str, words: &str) -> u64 {
     s.run("select.text", &json!({ "text": text })).unwrap();
     s.run("review.newComment", &json!({ "text": words })).unwrap()["id"].as_u64().unwrap()
 }

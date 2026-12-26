@@ -37,6 +37,10 @@ mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
+#[allow(dead_code, reason = "card 495 slice 1b2 (the writer's page) uses it")]
+mod comment_merge;
+#[allow(dead_code, reason = "card 495 slice 1b2 (the writer's page) uses it")]
+mod comments_only;
 mod download;
 mod emoji;
 mod find_row;

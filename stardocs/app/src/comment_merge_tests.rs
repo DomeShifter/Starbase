@@ -1,0 +1,840 @@
+//! Card 495: somebody else's comments into the open document and its undo steps.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
+
+use serde_json::json;
+use wordcraft_engine::Session;
+use wordcraft_engine::doc::{Document, InlineObject, Path, Pos, StoryRef};
+use wordcraft_engine::io::{open_bytes, save_bytes};
+
+use super::{Taken, letters, mark, take_in};
+use crate::comments_only::tests::{BODY, comment_on, saved, session, word_file};
+
+/// A file of these paragraphs, as our program writes it.
+fn file(text: &str) -> Vec<u8> {
+    saved(&mut Session::new(Document::from_text(text)))
+}
+
+/// Bob opens `file`, does `f` and saves.
+fn bob(file: &[u8], f: impl FnOnce(&mut Session)) -> Vec<u8> {
+    let mut s = session(file, "Bob");
+    f(&mut s);
+    saved(&mut s)
+}
+
+fn ada(file: &[u8]) -> Session {
+    let mut s = session(file, "Ada");
+    s.random_comment_ids = true;
+    s
+}
+
+fn run(s: &mut Session, id: &str, v: serde_json::Value) -> serde_json::Value {
+    s.run(id, &v).unwrap()
+}
+
+/// Selects `words` in the body, also over the comment marks between them.
+fn pick(s: &mut Session, words: &str) {
+    let found = s.doc.para_paths(StoryRef::Body).into_iter().find_map(|path| {
+        let letters: Vec<(usize, char)> = letters(s.doc.para(StoryRef::Body, &path)?).collect();
+        let text: String = letters.iter().map(|l| l.1).collect();
+        let first = text[..text.find(words)?].chars().count();
+        let (from, (last, c)) = (letters[first].0, letters[first + words.chars().count() - 1]);
+        let pos = |off| Pos { story: StoryRef::Body, path: path.clone(), off };
+        Some(wordcraft_engine::Selection { anchor: pos(from), focus: pos(last + c.len_utf8()) })
+    });
+    run(s, "caret.docStart", json!({})); // as a click does: what comes is a step of its own
+    s.sel = found.unwrap_or_else(|| panic!("{words} isn't there"));
+    s.pending = None;
+}
+
+/// Puts `new` in place of the words `old`.
+fn replace(s: &mut Session, old: &str, new: &str) {
+    pick(s, old);
+    if new.is_empty() {
+        run(s, "text.delete", json!({}));
+    } else {
+        run(s, "text.insert", json!({ "text": new }));
+    }
+}
+
+/// A document's text without its objects, and what each comment says and is on: "says|on".
+fn seen(doc: &Document) -> (String, Vec<String>) {
+    let mut text = String::new();
+    let mut on: std::collections::BTreeMap<u32, (String, bool)> = Default::default();
+    let mut open: Vec<u32> = Vec::new();
+    for story in doc.shown_stories() {
+        for path in doc.para_paths(story) {
+            let p = doc.para(story, &path).unwrap();
+            let mut objects = p.objects.iter();
+            for c in p.text.chars() {
+                match if c == '\u{FFFC}' { objects.next() } else { None } {
+                    Some(o) => match mark(o) {
+                        Some((id, true)) => {
+                            open.push(id);
+                            on.entry(id).or_default();
+                        }
+                        Some((id, false)) => {
+                            open.retain(|x| *x != id);
+                            on.get_mut(&id).expect("an end without a start").1 = true;
+                        }
+                        None => open.iter().for_each(|id| on.get_mut(id).unwrap().0.push('#')),
+                    },
+                    None => {
+                        text.push(c);
+                        open.iter().for_each(|id| on.get_mut(id).unwrap().0.push(c));
+                    }
+                }
+            }
+            text.push('\n');
+        }
+    }
+    assert!(open.is_empty() && on.keys().all(|id| doc.comments.contains_key(id)), "marks without a comment: {on:?}");
+    let mut said: Vec<String> = doc
+        .comments
+        .iter()
+        .map(|(id, c)| {
+            let words = doc.plain_text(StoryRef::Part(c.part));
+            let on = on.get(id).map_or(if c.parent.is_some() { "reply" } else { "no place" }, |(t, _)| t.as_str());
+            format!("{words}|{on}{}", if c.resolved { "|resolved" } else { "" })
+        })
+        .collect();
+    said.sort();
+    (text, said)
+}
+
+fn comments(doc: &Document) -> Vec<String> {
+    seen(doc).1
+}
+
+/// Every state of the document, from the first undo step to the last redo step, by undoing and
+/// redoing; the session is as it was afterwards.
+fn states(s: &mut Session) -> Vec<Document> {
+    let (depth, sel) = (s.undo_depth(), s.sel.clone());
+    while s.undo() {}
+    let mut out = vec![s.doc.clone()];
+    while s.redo() {
+        out.push(s.doc.clone());
+    }
+    while s.undo_depth() > depth {
+        s.undo();
+    }
+    s.sel = sel;
+    out
+}
+
+/// A document without any comment.
+fn bare(doc: &Document) -> Document {
+    let mut d = doc.clone();
+    for story in std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|k| StoryRef::Part(*k))) {
+        for path in doc.para_paths(story) {
+            let p = d.para_mut(story, &path).unwrap();
+            let look = p.mark.clone();
+            for (off, _) in p.clone().objects_with_offsets().filter(|(_, o)| mark(o).is_some()).collect::<Vec<_>>().into_iter().rev() {
+                p.delete(off, off + 3).unwrap();
+            }
+            p.mark = look;
+            p.normalize();
+        }
+    }
+    for c in doc.comments.values() {
+        d.parts.remove(&c.part);
+    }
+    d.comments.clear();
+    d
+}
+
+/// The caret and selection as the letters before them (comment marks don't count).
+fn carets(s: &Session) -> Vec<(StoryRef, Path, usize)> {
+    [&s.sel.anchor, &s.sel.focus]
+        .map(|p| {
+            let marks = s.doc.para_at(p).unwrap().objects_with_offsets().filter(|(off, o)| *off < p.off && mark(o).is_some()).count();
+            (p.story, p.path.clone(), p.off - 3 * marks)
+        })
+        .to_vec()
+}
+
+/// Takes `newer` in and checks what must hold every time.
+fn take(s: &mut Session, start: &[u8], newer: &[u8]) -> Result<Taken, String> {
+    let (before, caret) = (states(s), carets(s));
+    let (doc, depth, rev, clean) = (s.doc.clone(), s.undo_depth(), s.rev(), s.dirty);
+    let in_text = s.sel.focus.story == StoryRef::Body;
+    let taken = take_in(s, start, newer);
+    if taken.is_err() {
+        assert!(s.doc == doc && s.rev() == rev && s.dirty == clean, "refused, and changed all the same");
+        assert!(states(s) == before, "refused, and a step changed");
+        return taken;
+    }
+    assert_eq!(s.undo_depth(), depth, "an undo step of its own");
+    let after = states(s);
+    assert_eq!(after.len(), before.len());
+    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+        assert!(bare(a) == bare(b), "step {i}: more than comments");
+        seen(b);
+    }
+    if in_text {
+        assert_eq!(carets(s), caret, "the caret");
+    }
+    taken
+}
+
+const TEXT: &str =
+    "The first line stands here alone.\nSleep and memory in students is the title.\nPeople forget less when they sleep.\n\nThe last line of all.";
+
+/// Ada wrote (`mine`) while Bob did `theirs`; what her document says about comments then.
+fn both(before: &[u8], mine: impl FnOnce(&mut Session), theirs: impl FnOnce(&mut Session)) -> (Session, Result<Taken, String>) {
+    let mut s = ada(before);
+    mine(&mut s);
+    let newer = bob(before, theirs);
+    let taken = take(&mut s, before, &newer);
+    (s, taken)
+}
+
+/// A file with Ada's comment "Why" on "memory" and Bob's answer "Because".
+fn with_thread() -> (Vec<u8>, u32, u32) {
+    let first = file(TEXT);
+    let mut s = ada(&first);
+    let why = u32::try_from(comment_on(&mut s, "memory", "Why")).unwrap();
+    let second = saved(&mut s);
+    let mut answer = 0;
+    let third = bob(&second, |s| answer = run(s, "review.reply", json!({"id": why, "text": "Because"}))["id"].as_u64().unwrap());
+    (third, why, u32::try_from(answer).unwrap())
+}
+
+#[test]
+fn comment_merge_a_new_comment_wherever_the_text_changed() {
+    let rows: [(&str, &str, &str, &str); 9] = [
+        ("before it, same line", "Sleep", "Good sleep", "New|memory"),
+        ("inside it", "memo", "memorise", "New|memorisery"),
+        ("after it", "title", "name", "New|memory"),
+        ("another line", "forget", "remember", "New|memory"),
+        ("a line more", "alone.", "alone.\nTwo", "New|memory"),
+        ("beside it, no space", " memory", "", ""),
+        ("all of it", "memory", "", ""),
+        ("its whole line", "Sleep and memory in students is the title.", "", ""),
+        ("nothing", "", "", "New|memory"),
+    ];
+    for (what, old, new, wanted) in rows {
+        let (s, taken) = both(
+            &file(TEXT),
+            |s| {
+                if !old.is_empty() {
+                    replace(s, old, new);
+                }
+            },
+            |s| {
+                comment_on(s, "memory", "New");
+                comment_on(s, "last line", "");
+            },
+        );
+        assert_eq!(taken, Ok(Taken::default()), "{what}");
+        let wanted: Vec<&str> = [wanted, "|last line"].into_iter().filter(|w| !w.is_empty()).collect();
+        assert_eq!(comments(&s.doc), wanted, "{what}; an empty comment comes too");
+    }
+}
+
+#[test]
+fn comment_merge_undo_and_redo_keep_the_comment() {
+    let start = file(TEXT);
+    let mut s = ada(&start);
+    replace(&mut s, "alone", "all alone");
+    replace(&mut s, "memory", "");
+    replace(&mut s, "People", "Many people");
+    s.undo();
+    let newer = bob(&start, |s| {
+        comment_on(s, "memory", "On what goes");
+        comment_on(s, "forget", "Stays");
+    });
+    take(&mut s, &start, &newer).unwrap();
+    let all: Vec<Vec<String>> = states(&mut s).iter().map(comments).collect();
+    let (two, one) = (vec!["On what goes|memory", "Stays|forget"], vec!["Stays|forget"]);
+    assert_eq!(all, [two.clone(), two, one.clone(), one], "with its text, and back with it");
+    // To the end each way, and saved: the words are exact and the comments are in the file.
+    while s.undo() {}
+    let back = open_bytes("t.docx", &saved(&mut s)).unwrap();
+    assert_eq!(seen(&back), (format!("{TEXT}\n"), vec!["On what goes|memory".into(), "Stays|forget".into()]));
+    while s.redo() {}
+    let again = open_bytes("t.docx", &saved(&mut s)).unwrap();
+    assert_eq!(comments(&again), ["Stays|forget"]);
+    assert!(seen(&again).0.contains("Many people forget"));
+}
+
+/// Undone to where the text isn't, then on: a comment whose place can't be told isn't lost.
+#[test]
+fn comment_merge_a_place_that_cant_be_told() {
+    let start = file("Yes\nNo\nYes\nNo\nYes");
+    let (mut s, taken) = both(
+        &start,
+        |s| {
+            // In one step, at both ends.
+            s.checkpoint("Paste");
+            s.doc.body = Document::from_text("Yes\nNo\nYes\nNo\nYes\nNo\nYes\nNo\nYes").body;
+            s.touch();
+        },
+        |s| {
+            s.sel = wordcraft_engine::Selection { anchor: Pos::body(2, 0), focus: Pos::body(2, 3) };
+            run(s, "review.newComment", json!({"text": "Which"}));
+        },
+    );
+    let taken = taken.unwrap();
+    assert_eq!((taken.no_place.len(), comments(&s.doc)), (1, vec!["Which|no place".to_string()]));
+    let back = open_bytes("t.docx", &saved(&mut s)).unwrap();
+    assert_eq!(comments(&back), ["Which|no place"], "the file keeps it");
+}
+
+#[test]
+fn comment_merge_words_and_resolved() {
+    let (start, why, because) = with_thread();
+    let edit = |id: u32, text: &'static str| move |s: &mut Session| drop(run(s, "review.editComment", json!({"id": id, "text": text})));
+    let resolve = |s: &mut Session| drop(run(s, "review.resolveComment", json!({"id": why, "value": true})));
+    // Changed there: taken, also in the steps.
+    let (mut s, t) = both(&start, |s| replace(s, "alone", "x"), edit(because, "So"));
+    t.unwrap();
+    assert!(states(&mut s).iter().all(|d| comments(d) == ["So|reply", "Why|memory"]));
+    // Only its look changed there: that counts too.
+    let bold = |s: &mut Session| {
+        let part = s.doc.comments[&because].part;
+        let end = s.doc.end_of(StoryRef::Part(part));
+        s.sel = wordcraft_engine::Selection { anchor: Pos { off: 0, ..end.clone() }, focus: end };
+        run(s, "format.bold", json!({}));
+    };
+    let (s, t) = both(&start, |_| {}, bold);
+    t.unwrap();
+    let p = s.doc.para(StoryRef::Part(s.doc.comments[&because].part), &Path::top(0)).unwrap();
+    assert!(p.runs.iter().all(|r| r.props.bold == Some(true)), "{p:?}");
+    // Changed on both sides: mine stays, and Undo of mine shows theirs.
+    let (mut s, t) = both(&start, edit(why, "Why so"), edit(why, "Why not"));
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["Because|reply", "Why so|memory"]);
+    s.undo();
+    assert_eq!(comments(&s.doc), ["Because|reply", "Why not|memory"]);
+    // Words here, resolved there: both.
+    let (s, t) = both(&start, edit(why, "Why so"), resolve);
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["Because|reply", "Why so|memory|resolved"]);
+    // Resolved here, words there: both.
+    let (s, t) = both(&start, resolve, edit(why, "Why not"));
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["Because|reply", "Why not|memory|resolved"]);
+}
+
+#[test]
+fn comment_merge_deleted_there() {
+    let (start, why, because) = with_thread();
+    let delete = |s: &mut Session| drop(run(s, "review.deleteComment", json!({"id": why})));
+    let nothing: Vec<String> = Vec::new();
+    // Unchanged here: gone, and Undo doesn't bring it back.
+    let (mut s, t) = both(&start, |s| replace(s, "alone", "x"), delete);
+    t.unwrap();
+    assert!(states(&mut s).iter().all(|d| comments(d) == nothing));
+    // Deleted here too: Undo of that doesn't either.
+    let (mut s, t) = both(&start, delete, delete);
+    t.unwrap();
+    assert!(states(&mut s).iter().all(|d| comments(d) == nothing));
+    // Its words changed here: it stays; the answer goes.
+    let (s, t) = both(&start, |s| drop(run(s, "review.editComment", json!({"id": why, "text": "Why so"}))), delete);
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["Why so|memory"]);
+    // Answered here: it stays with my answer.
+    let (s, t) = both(&start, |s| drop(run(s, "review.reply", json!({"id": because, "text": "Oh"}))), delete);
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["Because|reply", "Oh|reply", "Why|memory"]);
+    // An answer that was undone doesn't come back without what it answers.
+    let answered = |s: &mut Session| {
+        run(s, "review.reply", json!({"id": because, "text": "Oh"}));
+        s.undo();
+    };
+    let (mut s, t) = both(&start, answered, delete);
+    t.unwrap();
+    assert!(states(&mut s).iter().all(|d| comments(d) == nothing));
+    // Mine and still empty: its box is open.
+    let mut a = ada(&file(TEXT));
+    let empty = comment_on(&mut a, "memory", "");
+    let start = saved(&mut a);
+    let gone = |s: &mut Session| drop(run(s, "review.deleteComment", json!({"id": empty})));
+    let (s, t) = both(&start, |_| {}, gone);
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["|memory"]);
+    // Not mine: it goes.
+    let mut s = session(&start, "Mal");
+    take(&mut s, &start, &bob(&start, gone)).unwrap();
+    assert_eq!(comments(&s.doc), nothing);
+}
+
+#[test]
+fn comment_merge_deleted_here() {
+    let (start, why, because) = with_thread();
+    let delete = |id: u32| move |s: &mut Session| drop(run(s, "review.deleteComment", json!({"id": id})));
+    let reply = |s: &mut Session| drop(run(s, "review.reply", json!({"id": why, "text": "Really"})));
+    // Nothing new there: it stays deleted.
+    let (s, t) = both(&start, delete(why), |s| drop(comment_on(s, "last", "New")));
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["New|last"]);
+    // Answered there: the thread is back, on its words.
+    let (mut s, t) = both(&start, delete(why), reply);
+    t.unwrap();
+    assert!(states(&mut s).iter().all(|d| comments(d) == ["Because|reply", "Really|reply", "Why|memory"]));
+    // Changed there: back too.
+    let (s, t) = both(&start, delete(why), |s| drop(run(s, "review.editComment", json!({"id": why, "text": "Why not"}))));
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["Because|reply", "Why not|memory"]);
+    // Only an answer deleted here: what is new comes, that answer doesn't.
+    let (s, t) = both(&start, delete(because), reply);
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["Really|reply", "Why|memory"]);
+    // Its text deleted here: it goes with it, and Undo brings both back (James, 23 Dec).
+    let (mut s, t) = both(&start, |s| replace(s, "memory ", ""), reply);
+    t.unwrap();
+    assert_eq!(comments(&s.doc), Vec::<String>::new());
+    s.undo();
+    assert_eq!(comments(&s.doc), ["Because|reply", "Really|reply", "Why|memory"]);
+}
+
+/// Cut, somebody comments on those words, pasted elsewhere: the comment isn't lost.
+#[test]
+fn comment_merge_text_that_was_cut() {
+    let cut = |s: &mut Session| {
+        pick(s, "memory ");
+        run(s, "edit.cut", json!({}));
+    };
+    let (s, t) = both(&file(TEXT), cut, |s| drop(comment_on(s, "memory", "New")));
+    assert_eq!(t.unwrap().no_place.len(), 1);
+    assert_eq!(comments(&s.doc), ["New|no place"]);
+    // A thread that was cut would be pasted without the new answer: refused.
+    let (start, why, _) = with_thread();
+    let (_, t) = both(&start, cut, |s| drop(run(s, "review.reply", json!({"id": why, "text": "Really"}))));
+    assert_eq!(t, Err("a comment that was cut and may be pasted again".into()));
+    let (s, t) = both(&start, cut, |s| drop(comment_on(s, "last", "New")));
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["New|last"], "another thread is no matter");
+}
+
+/// Gives comment `id` of a file another number, date or author.
+fn renamed(bytes: &[u8], id: u32, to: u32, date: Option<&str>, author: Option<&str>) -> Vec<u8> {
+    let mut d = open_bytes("t.docx", bytes).unwrap();
+    let mut c = d.comments.remove(&id).unwrap();
+    c.date = date.map_or(c.date, str::to_string);
+    c.author = author.map_or(c.author, str::to_string);
+    d.comments.insert(to, c);
+    for path in d.para_paths(StoryRef::Body) {
+        for o in &mut d.para_mut(StoryRef::Body, &path).unwrap().objects {
+            if let InlineObject::CommentStart { id: x } | InlineObject::CommentEnd { id: x } = o
+                && *x == id
+            {
+                *x = to;
+            }
+        }
+    }
+    save_bytes("t.docx", &d).unwrap()
+}
+
+#[test]
+fn comment_merge_one_number_for_two_comments() {
+    let bare = file(TEXT);
+    let mut a = ada(&bare);
+    let id = u32::try_from(comment_on(&mut a, "memory", "Old")).unwrap();
+    let start = saved(&mut a);
+    // Deleted there, and its number given again to another one.
+    let other = bob(&bare, |s| drop(comment_on(s, "forget", "Other")));
+    let other = |date, author| {
+        let d = open_bytes("t.docx", &other).unwrap();
+        renamed(&other, *d.comments.keys().next().unwrap(), id, date, author)
+    };
+    for (what, newer) in [("author", other(None, None)), ("date", other(Some("2020-01-02T03:04:05Z"), Some("Ada")))] {
+        let mut s = ada(&start);
+        replace(&mut s, "alone", "x");
+        take(&mut s, &start, &newer).unwrap();
+        assert!(states(&mut s).iter().all(|d| comments(d) == ["Other|forget"]), "{what}");
+        // The old one was changed here, so both should stay: they can't.
+        let mut s = ada(&start);
+        run(&mut s, "review.editComment", json!({"id": id, "text": "Mine"}));
+        assert!(take(&mut s, &start, &newer).unwrap_err().contains("the number"), "{what}");
+    }
+    // A comment of mine that isn't in the file yet, or only in a redo step.
+    for undone in [false, true] {
+        let mut s = ada(&bare);
+        let mine = u32::try_from(comment_on(&mut s, "memory", "Mine")).unwrap();
+        if undone {
+            s.undo();
+        }
+        let theirs = bob(&bare, |s| drop(comment_on(s, "forget", "Other")));
+        let theirs = renamed(&theirs, 0, mine, None, None);
+        assert!(take(&mut s, &bare, &theirs).unwrap_err().contains("the number"), "undone: {undone}");
+    }
+}
+
+#[test]
+fn comment_merge_refuses_what_isnt_only_comments() {
+    let start = file(TEXT);
+    let newer = bob(&start, |s| {
+        comment_on(s, "forget", "New");
+        replace(s, "alone", "x");
+    });
+    let mut s = ada(&start);
+    assert_eq!(take(&mut s, &start, &newer), Err("more than comments differs".into()));
+    assert_eq!(take(&mut s, &start, &start), Ok(Taken::default()));
+    assert!(take(&mut s, &start, b"PK").is_err());
+}
+
+/// Tables, headers, footnotes, links, pictures, a suggestion, and the look of the text.
+#[test]
+fn comment_merge_in_a_word_file() {
+    let word = word_file(BODY);
+    for (what, start) in [("a Word file", word.clone()), ("a Starbase file", saved(&mut session(&word, "Ada")))] {
+        let mut s = ada(&start);
+        run(&mut s, "review.trackChanges", json!({"on": true}));
+        replace(&mut s, "Second", "Third");
+        let newer = bob(&start, |s| {
+            comment_on(s, "Cell", "In a table");
+            comment_on(s, "good world of", "Over bold");
+            comment_on(s, "site", "In a link");
+            for (story, says) in s.doc.shown_stories().into_iter().skip(1).zip(["A", "B", "C"]) {
+                let (anchor, focus) = (s.doc.start_of(story), s.doc.end_of(story));
+                s.sel = wordcraft_engine::Selection { anchor, focus };
+                run(s, "review.newComment", json!({"text": says}));
+            }
+        });
+        let wanted = comments(&open_bytes("t.docx", &newer).unwrap());
+        assert!(wanted.len() >= 5, "{wanted:?}");
+        assert_eq!(take(&mut s, &start, &newer), Ok(Taken::default()), "{what}");
+        assert_eq!(comments(&s.doc), wanted, "{what}");
+        // Without the change here, what is saved is Bob's file but for nothing.
+        let mut s = ada(&start);
+        take(&mut s, &start, &newer).unwrap();
+        assert!(crate::comments_only::only_comments_differ(&start, &saved(&mut s)), "{what}: the text as it was");
+    }
+}
+
+/// Written on at three places of one line since the file was read, step by step: followed all the same.
+#[test]
+fn comment_merge_a_line_changed_in_many_places() {
+    let mine = |s: &mut Session| {
+        replace(s, "Sleep", "Good sleep");
+        replace(s, "title", "name");
+        replace(s, "in students", "of students");
+    };
+    let (mut s, t) = both(&file(TEXT), mine, |s| drop(comment_on(s, "memory", "New")));
+    assert_eq!(t, Ok(Taken::default()));
+    assert!(states(&mut s).iter().all(|d| comments(d) == ["New|memory"]));
+    // Deleted on the way: gone with its text, also after more was changed.
+    let mine = |s: &mut Session| {
+        replace(s, "memory ", "");
+        replace(s, "Sleep", "Good sleep");
+        replace(s, "title", "name");
+    };
+    let (mut s, t) = both(&file(TEXT), mine, |s| drop(comment_on(s, "memory", "New")));
+    assert_eq!(t, Ok(Taken::default()));
+    let had: Vec<usize> = states(&mut s).iter().map(|d| comments(d).len()).collect();
+    assert_eq!((had.first(), had.last()), (Some(&1), Some(&0)));
+}
+
+/// A picture is what the comment is on: never another one.
+#[test]
+fn comment_merge_on_a_picture() {
+    let mut s = Session::new(Document::from_text("Pictures of this and that, long enough\n\n\nThe end of the pictures, long enough"));
+    for (line, byte) in [(1, 1u8), (2, 2)] {
+        let media = s.doc.add_media(vec![byte; 40], "png");
+        let image = InlineObject::Image {
+            media,
+            w: 50.0,
+            h: 50.0,
+            alt: String::new(),
+            float: Default::default(),
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        };
+        s.doc.insert_object(&Pos::body(line, 0), image, &Default::default()).unwrap();
+    }
+    let start = saved(&mut s);
+    let on_first = |s: &mut Session| {
+        s.sel = wordcraft_engine::Selection { anchor: Pos::body(1, 0), focus: Pos::body(1, 3) };
+        run(s, "review.newComment", json!({"text": "This one"}));
+    };
+    let (s, t) = both(&start, |s| replace(s, "The end", "End"), on_first);
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["This one|#"]);
+    // The two change places.
+    let swap = |s: &mut Session| {
+        s.checkpoint("Swap");
+        s.doc.body.swap(1, 2);
+        s.touch();
+    };
+    let (s, t) = both(&start, swap, on_first);
+    t.unwrap();
+    let first = s.doc.para(StoryRef::Body, &Path::top(1)).unwrap();
+    assert!(first.objects.iter().all(|o| mark(o).is_none()), "on the other picture: {:?}", comments(&s.doc));
+}
+
+/// The caret at every letter, and a selection, stay where they are; what is typed at the end of
+/// the new comment isn't in it, and looks as before.
+#[test]
+fn comment_merge_the_caret_stays() {
+    let start = file("one two three\nfour");
+    let newer = bob(&start, |s| drop(comment_on(s, "two", "New")));
+    for at in 0..=13 {
+        for to in [at, 13] {
+            let mut s = ada(&start);
+            s.sel = wordcraft_engine::Selection { anchor: Pos::body(0, at), focus: Pos::body(0, to) };
+            take(&mut s, &start, &newer).unwrap();
+        }
+    }
+    let mut s = ada(&start);
+    run(&mut s, "select.text", json!({"text": "two"}));
+    run(&mut s, "format.bold", json!({}));
+    s.sel = wordcraft_engine::Selection::caret(Pos::body(0, 7));
+    take(&mut s, &start, &newer).unwrap();
+    run(&mut s, "text.insert", json!({"text": "X"}));
+    assert_eq!((seen(&s.doc).0.as_str(), comments(&s.doc)), ("one twoX three\nfour\n", vec!["New|two".to_string()]));
+    let p = s.doc.para(StoryRef::Body, &Path::top(0)).unwrap();
+    assert_eq!(p.props_of_char(p.text.find('X').unwrap()).bold, Some(true));
+    // Typing went on in the step it was in.
+    let mut s = ada(&start);
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "text.insert", json!({"text": "a"}));
+    let depth = s.undo_depth();
+    take_in(&mut s, &start, &newer).unwrap();
+    run(&mut s, "text.insert", json!({"text": "b"}));
+    assert_eq!(s.undo_depth(), depth);
+    // In the box of a comment that is deleted there: at the words it was on.
+    let mut s = ada(&newer);
+    let part = s.doc.comments.values().next().unwrap().part;
+    s.sel = wordcraft_engine::Selection::caret(s.doc.end_of(StoryRef::Part(part)));
+    take(&mut s, &newer, &bob(&newer, |s| drop(run(s, "review.deleteComment", json!({"id": 0}))))).unwrap();
+    assert_eq!(s.sel.focus, Pos::body(0, 4));
+}
+
+/// The look of an empty line isn't lost with a comment on it.
+#[test]
+fn comment_merge_the_look_of_an_empty_line() {
+    let mut s = Session::new(Document::from_text("A line that is long enough\n\nAnother line, long enough"));
+    s.doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().mark.bold = Some(true);
+    s.sel = wordcraft_engine::Selection::caret(Pos::body(1, 0));
+    run(&mut s, "review.newComment", json!({"text": "Empty"}));
+    let start = saved(&mut s);
+    let id = *s.doc.comments.keys().next().unwrap();
+    let (s, t) = both(&start, |_| {}, |s| drop(run(s, "review.deleteComment", json!({"id": id}))));
+    // Deleting it there may itself change the look of that line: then it isn't only comments.
+    if t.is_ok() {
+        assert_eq!(s.doc.para(StoryRef::Body, &Path::top(1)).unwrap().mark.bold, Some(true));
+    }
+}
+
+/// Random numbers, the same each time.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from((self.0 >> 33) % (n as u64)).unwrap()
+    }
+}
+
+/// Word `n`: "w" and letters that have little to do with those of the word before it.
+fn token(n: usize) -> String {
+    let mut d = Dice(n as u64 * 104_729 + 5);
+    d.roll(2);
+    std::iter::once('w').chain((0..7).map(|_| char::from(b'a' + d.roll(22) as u8))).collect()
+}
+
+/// The words of a document that begin with `w` (each is used once), in order.
+fn tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|t| t.starts_with('w')).map(str::to_string).collect()
+}
+
+/// What the reader did to one comment, as he meant it.
+#[derive(Clone, Debug)]
+struct Meant {
+    says: String,
+    /// The words it was put on (none: an answer).
+    on: Vec<String>,
+    parent: Option<u32>,
+    resolved: bool,
+}
+
+/// One writer, one reader, one file on a server that takes a save only on its newest version. The
+/// writer's page fetches the newer file when a save is refused, which can take a while (he writes
+/// on), and can come twice.
+#[test]
+fn comment_merge_random_writer_and_reader() {
+    let rounds = std::env::var("COMMENT_MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+    let (mut placed, mut unplaced, mut with_text, mut merges) = (0, 0, 0, 0);
+    for seed in 0..rounds {
+        let mut d = Dice(seed * 7919 + 1);
+        let mut word = 0;
+        let mut fresh = |n: usize| {
+            let words: Vec<String> = (word..word + n).map(token).collect();
+            word += n;
+            words.join(" ")
+        };
+        let lines: Vec<String> = (0..4 + d.roll(5)).map(|i| if i % 4 == 3 { String::new() } else { fresh(3 + d.roll(6)) }).collect();
+        let mut server = file(&lines.join("\n"));
+        let mut start = server.clone();
+        let mut s = ada(&start);
+        let mut meant: std::collections::BTreeMap<u32, Meant> = Default::default();
+        let mut deleted: Vec<String> = Vec::new();
+        let mut fetched: Option<Vec<u8>> = None;
+        for step in 0..40 {
+            let ctx = format!("seed {seed}, step {step}");
+            match d.roll(12) {
+                // The writer: types, deletes, splits a line, undoes, redoes.
+                0..=2 => {
+                    let paths = s.doc.para_paths(StoryRef::Body);
+                    let path = paths[d.roll(paths.len())].clone();
+                    let len = s.doc.para(StoryRef::Body, &path).unwrap().len();
+                    let off = if d.roll(2) == 0 { len } else { 0 };
+                    if d.roll(3) > 0 {
+                        run(&mut s, "caret.docStart", json!({})); // else it is one step with what was typed before
+                    }
+                    s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off });
+                    let text = if off == 0 { format!("{} ", fresh(1)) } else { format!(" {}", fresh(1)) };
+                    run(&mut s, "text.insert", json!({ "text": text }));
+                    if d.roll(3) == 0 {
+                        run(&mut s, "text.newParagraph", json!({}));
+                    }
+                }
+                3 | 4 => {
+                    let all = tokens(&seen(&s.doc).0);
+                    if all.len() > 3 {
+                        let w = &all[d.roll(all.len())];
+                        pick(&mut s, w);
+                        run(&mut s, "text.delete", json!({}));
+                    }
+                }
+                5 => drop((0..=d.roll(3)).map(|_| s.undo()).count()),
+                6 => drop((0..=d.roll(3)).map(|_| s.redo()).count()),
+                // The reader, always on the newest file: comments, answers, resolves, deletes.
+                7..=9 => {
+                    let mut b = session(&server, "Bob");
+                    b.random_comment_ids = true;
+                    let here: Vec<u32> = b.doc.comments.keys().copied().collect();
+                    let one = (!here.is_empty()).then(|| here[d.roll(here.len())]);
+                    let says = format!("c{seed}x{step}");
+                    match (d.roll(5), one) {
+                        (0, Some(id)) => {
+                            let new = run(&mut b, "review.reply", json!({"id": id, "text": says}))["id"].as_u64().unwrap();
+                            meant.insert(new as u32, Meant { says, on: Vec::new(), parent: Some(id), resolved: false });
+                        }
+                        (1, Some(id)) => {
+                            let value = !b.doc.comments[&id].resolved;
+                            run(&mut b, "review.resolveComment", json!({"id": id, "value": value}));
+                            meant.get_mut(&id).unwrap().resolved = value;
+                        }
+                        (2, Some(id)) => {
+                            let before: Vec<u32> = here.clone();
+                            run(&mut b, "review.deleteComment", json!({ "id": id }));
+                            for id in before.iter().filter(|id| !b.doc.comments.contains_key(id)) {
+                                deleted.push(meant.remove(id).unwrap().says);
+                            }
+                        }
+                        _ => {
+                            let all = tokens(&seen(&b.doc).0);
+                            let w = all[d.roll(all.len())].clone();
+                            pick(&mut b, &w);
+                            let new = run(&mut b, "review.newComment", json!({ "text": says }))["id"].as_u64().unwrap();
+                            meant.insert(new as u32, Meant { says, on: vec![w], parent: None, resolved: false });
+                        }
+                    }
+                    server = saved(&mut b);
+                }
+                // The writer's page saves: taken, or refused and the newer file asked for.
+                10 => {
+                    if server == start {
+                        server = saved(&mut s);
+                        start = server.clone();
+                    } else {
+                        fetched = Some(server.clone());
+                    }
+                }
+                // The answer is there, perhaps twice.
+                _ => {
+                    if let Some(newer) = fetched.take() {
+                        for _ in 0..=d.roll(2) {
+                            take(&mut s, &start, &newer).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                            start = newer.clone();
+                            merges += 1;
+                        }
+                    }
+                }
+            }
+            // What the reader deleted is in no step, once the page has heard of it.
+            if server == start {
+                for doc in states(&mut s) {
+                    let said = comments(&doc);
+                    assert!(!deleted.iter().any(|x| said.iter().any(|c| c.split('|').next() == Some(x))), "{ctx}: back again: {said:?}");
+                }
+            }
+        }
+        // It settles: refused, fetched, taken in, saved.
+        let text = seen(&s.doc).0;
+        if server != start {
+            take(&mut s, &start, &server).unwrap();
+            merges += 1;
+        }
+        let last = saved(&mut s);
+        let end = open_bytes("t.docx", &last).unwrap();
+        assert_eq!(seen(&end).0, text, "seed {seed}: the text is the writer's");
+        for (id, m) in &meant {
+            let root = {
+                let mut r = *id;
+                while let Some(p) = meant[&r].parent {
+                    r = p;
+                }
+                r
+            };
+            let words_left = tokens(&text).iter().any(|t| meant[&root].on.contains(t));
+            let Some(c) = end.comments.get(id) else {
+                assert!(!words_left, "seed {seed}: lost: {m:?}, {:?}", comments(&end));
+                with_text += 1;
+                continue;
+            };
+            let part = StoryRef::Part(c.part);
+            assert_eq!((end.plain_text(part), c.resolved, c.parent, c.author.as_str()), (m.says.clone(), m.resolved, m.parent, "Bob"), "seed {seed}");
+            let line = comments(&end).into_iter().find(|l| l.split('|').next() == Some(&m.says)).unwrap();
+            let on = line.split('|').nth(1).unwrap();
+            if on == "no place" {
+                unplaced += 1;
+            } else if m.parent.is_none() {
+                // A word put in place of another can have letters of it, never all.
+                assert!(on == m.on[0] || (!words_left && !tokens(&text).iter().any(|t| on.contains(t.as_str()))), "seed {seed}: {m:?} is on {on}");
+                placed += 1;
+            }
+        }
+        assert!(end.comments.keys().all(|id| meant.contains_key(id)), "seed {seed}: {:?}", comments(&end));
+        // All the way back and forth again: the same document.
+        let now = s.doc.clone();
+        let depth = s.undo_depth();
+        while s.undo() {}
+        while s.undo_depth() < depth && s.redo() {}
+        assert!(s.doc == now, "seed {seed}: undo and redo");
+    }
+    println!("{merges} times taken in: {placed} at their words, {unplaced} without a place, {with_text} gone with their text");
+    assert!(placed > rounds as i32 && merges > rounds as i32, "the test looks at too little");
+}
+
+/// Section 8 of the plan, measured by hand: 100 pages, 500 steps.
+#[test]
+#[ignore = "a measurement"]
+fn comment_merge_how_long_it_takes() {
+    let line = "This is a line of a long document, with about as many words in it as a sentence in an essay has when it is done. ".repeat(4);
+    let text: Vec<String> = (0..1000).map(|i| format!("\u{2009}{i}. {line}")).collect();
+    let start = file(&text.join("\n"));
+    for (what, at) in [("on text that stayed", "5. "), ("on lines that were changed", "49. "), ("on words that were deleted", "49. This")] {
+        let mut s = ada(&start);
+        for i in 0..500 {
+            replace(&mut s, &format!("\u{2009}{}. This", (i * 7) % 1000), &format!("\u{2009}{}. That", (i * 7) % 1000));
+        }
+        let newer = bob(&start, |s| {
+            for i in 1..10 {
+                comment_on(s, &format!("\u{2009}{i}{at}"), "New");
+            }
+        });
+        let began = std::time::Instant::now();
+        let taken = take_in(&mut s, &start, &newer).unwrap();
+        println!(
+            "{what}: {:?} for {} steps, file {} KB, {taken:?}, {} in it",
+            began.elapsed(),
+            s.undo_depth(),
+            start.len() / 1024,
+            s.doc.comments.len()
+        );
+    }
+}
