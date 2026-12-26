@@ -20,17 +20,20 @@
 //! either host mode.
 // Windows release builds are windowed programs: no console window opens beside them.
 // `--version`/`--help` join the terminal that started them (starbase_connect::attach_terminal).
+#![recursion_limit = "256"] // the test hook's json! in shell.rs has grown past the default
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 // The window and what it needs: both the browser and the desktop.
-// Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
+mod account_region;
+mod borders;
+mod borders_window;
 mod bundled_fonts;
+mod characters;
+// Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
-mod borders;
-mod borders_window;
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
 mod download;
@@ -40,6 +43,7 @@ mod icons;
 mod line_spacing;
 mod looks;
 mod mystyles;
+mod page_setup;
 mod pasting;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -108,6 +112,9 @@ use native_stubs::share;
 mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+// Card 626: Insert > Special characters.
+#[cfg(test)]
+mod characters_tests;
 // Card 624: what Borders and shading changes, and what it leaves alone.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_kinds_tests;
@@ -115,6 +122,9 @@ mod borders_kinds_tests;
 mod borders_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_window_tests;
+// Card 630: Page setup changes what is touched, and nothing else.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod page_setup_tests;
 // Card 618: every character Docs puts in a document itself can be drawn, and a tick box keeps its size.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drawn_characters_tests;
