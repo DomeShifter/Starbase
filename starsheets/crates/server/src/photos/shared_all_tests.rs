@@ -85,7 +85,41 @@ async fn world(name: &str) -> World {
     assert_eq!(post(&app, &format!("/api/photos/albums/sann/{album}/add"), "sbob", own).await.json["added"], 1);
     let locked = json!({"files": [id_of(&app, &format!("{up}/Trip/locked.jpg"))]});
     assert_eq!(post(&app, "/api/photos/locked/add", "sann", locked).await.json["changed"], 1);
+    // The folders switched on above are looked through in the background: the tests start after that.
+    testkit::settle_async(&service(&app.store).unwrap()).await;
     World { app, album }
+}
+
+/// An answer without the names of folders.
+fn bare(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => m.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| (k.clone(), bare(v))).collect(),
+        Value::Array(a) => a.iter().map(bare).collect(),
+        v => v.clone(),
+    }
+}
+
+/// Bob asks `url` while the read of `file` after the next `ok` ones fails: the answer, and whether that read came.
+///
+/// The view that hides names in every answer (`hidepath`) is a kept one, but now and then it is made anew: when
+/// a scan ends, or when a read failed in another test. Then ITS read of the file may be the one that fails, and
+/// the list's own reads are fine: such an answer must be the whole one, and the same read is tried again.
+/// Only a folder's name may be missing in it: made without the drive's record, that view hides it.
+async fn failing(app: &Shared, url: &str, file: &std::path::Path, ok: usize) -> (Got, bool) {
+    let t = Instant::now();
+    loop {
+        testkit::settle_async(&service(&app.store).unwrap()).await;
+        let whole = get(app, url, Some("sbob"), &[]).await;
+        assert_eq!((whole.status, &whole.json["incomplete"]), (200, &json!(false)), "control: {url}: {}", whole.json);
+        crate::store::fail_read_anywhere(file, ok);
+        let g = get(app, url, Some("sbob"), &[]).await;
+        let failed = crate::store::end_fail_anywhere(file);
+        if !crate::store::failed_in_kept(file) {
+            return (g, failed);
+        }
+        assert_eq!((g.status, bare(&g.json)), (200, bare(&whole.json)), "read {ok}, for the kept view");
+        assert!(t.elapsed() < Duration::from_secs(60), "{url}: the kept view takes it every time");
+    }
 }
 
 /// Asks as the page does until the answer no longer says that something waits.
@@ -336,9 +370,7 @@ async fn a_failed_read_is_never_a_short_list() {
     for (url, n, file, rest, refuses) in records {
         let (mut refused, mut short) = (0, 0);
         for ok in 0..20 {
-            crate::store::fail_read_anywhere(&file, ok);
-            let g = get(&w.app, url, Some("sbob"), &[]).await;
-            let failed = crate::store::end_fail_anywhere(&file);
+            let (g, failed) = failing(&w.app, url, &file, ok).await;
             let some = g.json["incomplete"] == json!(true);
             let what = format!("{}, read {ok}: {} {}", file.display(), g.status, g.json);
             match g.status {
@@ -414,9 +446,8 @@ async fn the_overview_says_when_someones_albums_cant_be_read() {
     };
     assert_eq!(told(&get(&w.app, PAGE, Some("sbob"), &[]).await), (200, 1, 1, json!(false)), "control");
     let file = super::albums::path_for(&w.app.store, "sann");
-    crate::store::fail_read_anywhere(&file, 0);
-    let g = get(&w.app, PAGE, Some("sbob"), &[]).await;
-    assert!(crate::store::end_fail_anywhere(&file), "control: a read failed");
+    let (g, failed) = failing(&w.app, PAGE, &file, 0).await;
+    assert!(failed, "control: a read failed");
     assert_eq!(told(&g), (200, 1, 0, json!(true)), "one failed read: {}", g.json);
     assert_eq!(told(&get(&w.app, PAGE, Some("sbob"), &[]).await), (200, 1, 1, json!(false)), "the next look");
     std::fs::write(&file, b"{\"albums\": [").unwrap();
@@ -439,9 +470,7 @@ async fn the_overview_says_when_the_shares_cant_be_read() {
     let file = w.app.store.meta().join("sharing.json");
     let mut short = 0;
     for ok in 0..20 {
-        crate::store::fail_read_anywhere(&file, ok);
-        let g = get(&w.app, PAGE, Some("sbob"), &[]).await;
-        let failed = crate::store::end_fail_anywhere(&file);
+        let (g, failed) = failing(&w.app, PAGE, &file, ok).await;
         let said = g.status == 503 || g.json["incomplete"] == json!(true);
         assert!(cards(&g) == whole || said, "read {ok}: {} {}", g.status, g.json);
         short += usize::from(g.status == 200 && cards(&g) != whole);
@@ -470,9 +499,7 @@ async fn the_list_of_drives_says_when_a_record_cant_be_read() {
     let record = w.app.store.full(&format!("+{gone}/.drive.json"));
     let mut short = 0;
     for ok in 0..20 {
-        crate::store::fail_read_anywhere(&record, ok);
-        let g = get(&w.app, list, Some("sbob"), &[]).await;
-        let failed = crate::store::end_fail_anywhere(&record);
+        let (g, failed) = failing(&w.app, list, &record, ok).await;
         let (status, names, incomplete) = told(&g);
         assert!((status, &names) == (200, &both) || incomplete == json!(true), "read {ok}: {}", g.json);
         short += usize::from(names == kept);
@@ -506,9 +533,7 @@ async fn a_locked_picture_in_an_album_never_shows_when_the_locks_cant_be_read() 
     assert!(file.is_file(), "{}", file.display());
     let mut said = 0;
     for ok in 0..20 {
-        crate::store::fail_read_anywhere(&file, ok);
-        let g = get(&w.app, WITH_ME, Some("sbob"), &[]).await;
-        let failed = crate::store::end_fail_anywhere(&file);
+        let (g, failed) = failing(&w.app, WITH_ME, &file, ok).await;
         keeps(&g, "a.jpg");
         assert_eq!(g.status, if failed { 503 } else { 200 }, "read {ok}: {}", g.json);
         said += usize::from(failed);
