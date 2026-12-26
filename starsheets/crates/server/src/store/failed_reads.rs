@@ -48,6 +48,11 @@ pub(crate) fn not_saved() -> io::Error {
     io::Error::other(NotSaved(NOT_SAVED))
 }
 
+/// A copy can't tell which pictures are locked.
+pub(super) fn locked_unknown() -> io::Error {
+    io::Error::other(NotSaved(crate::photolink::LOCKED_UNKNOWN))
+}
+
 pub(super) fn half_done() -> io::Error {
     io::Error::other(NotSaved(HALF_DONE))
 }

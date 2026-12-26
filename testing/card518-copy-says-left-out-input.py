@@ -9,6 +9,7 @@ right-click > Copy (two folders together: Ctrl-click), open the folder Other, Ct
  2. one locked picture; two folders with 2 + 1: added up; it stays, and its x closes it
  3. a folder of 17 MB (runs as a job): on its card and in the message
  4. Download of a folder: refused (the 503 is made here, with the server's words) = said in the page; allowed = a zip arrives
+ 5. the list of locked pictures damaged on the test server's disk: neither copy is made, small or big, and the server's reason is shown
 Pictures: <browser>-message-<look>-<width>.png, light and dark, 1280 and 640 wide.
 """
 import argparse
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, click_target, context_menu, home, select_items, ship_and_run, targets  # noqa: E402
 
 WHY = "This folder can't be downloaded right now: Starbase couldn't read which pictures are locked. Try again in a moment."
+UNKNOWN = "Pictures can't be shown right now: Starbase couldn't read which ones are locked. Try again in a moment."
 FETCH = """async ([path, body]) => {
   const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   return [r.status, await r.text()];
@@ -125,6 +127,30 @@ def run(browser, testn):
         with s.pg.expect_download(timeout=30000) as got:
             context_menu(s, a, "Download")
         check(got.value.suggested_filename == f"{a}.zip", "an allowed one arrives", got.value.suggested_filename)
+
+        # The script runs beside the test server, whose folder this is.
+        found = list(Path(f"/srv/build/testdata/sstest{testn}/data").glob(".*/locked.json"))
+        s.need(len(found) == 1, "the test server's list of locked pictures", found)
+        empty = s.new_folder("Empty", parent=top)
+        good = found[0].read_bytes()
+        try:
+            found[0].write_bytes(b"{")
+            for name, where in ((a, "error"), (big, "bigMove")):
+                go(top)
+                s.need(s.wait_for(lambda: "item:" + name in targets(s)), "back in the folder")
+                select_items(s, [name])
+                context_menu(s, name, "Copy")
+                go(empty)
+                s.pg.wait_for_timeout(1500)
+                s.key("ctrl+v")
+                said = s.wait_for(lambda: UNKNOWN in str(home(s).get(where)), secs=60)
+                check(said, f"the list can't be read: refused with the reason ({where})", home(s).get(where))
+                s.shot(f"{browser}-refused-{where}")
+                go(empty)
+                s.pg.wait_for_timeout(1500)
+                check("item:" + name not in targets(s), "and nothing was copied")
+        finally:
+            found[0].write_bytes(good)
 
 
 if __name__ == "__main__":

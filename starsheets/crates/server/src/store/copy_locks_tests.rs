@@ -273,7 +273,7 @@ fn a_folder_is_refused_or_copied_whole_while_the_list_is_damaged() {
                 assert!(copied || v["error"].as_str().is_some_and(|m| m.contains(WHY)), "{what}: {v}");
             }
             assert_eq!(dir.join("B/Big").exists(), copied, "{what}");
-            assert!(!copied || (dir.join("B/Big/Plan.xlsx").exists() && count(&dir.join("B/Big")) == 6), "{what}");
+            assert!(!copied || (dir.join("B/Big/Plan.xlsx").exists() && count(&dir.join("B/Big/sub")) == 5), "{what}");
             let _ = fs::remove_dir_all(&dir);
         }
     }
