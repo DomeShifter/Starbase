@@ -149,10 +149,10 @@ async fn decisions_s3_t10_every_people_route_writes_its_line() {
     step(&ph, &mut n, "confirm");
     ok(&app, &format!("/api/photos/people/{sam}/same"), "ada", json!({"face": z, "yes": false})).await;
     step(&ph, &mut n, "same? no");
-    ok(&app, &format!("/api/photos/people/{sam}/remove"), "ada", json!({"faces": [y2]})).await;
+    ok(&app, &format!("/api/photos/people/{sam}/remove"), "ada", json!({"faces": [y2], "send": "r1"})).await;
     step(&ph, &mut n, "remove");
-    ok(&app, &format!("/api/photos/people/{sam}/take"), "ada", json!({"faces": [y2]})).await;
-    step(&ph, &mut n, "take back");
+    ok(&app, "/api/photos/people/undo", "ada", json!({"sends": ["r1"]})).await;
+    step(&ph, &mut n, "undo remove");
     ok(&app, &format!("/api/photos/people/{sam}/ignore"), "ada", json!({"faces": [y2]})).await;
     step(&ph, &mut n, "ignore");
     ok(&app, "/api/photos/people/marked/unignore", "ada", json!({"faces": [y2]})).await;
@@ -347,7 +347,7 @@ async fn decisions_s3_an_edited_picture_keeps_its_decision_through_an_alias() {
 const TABLES: [&str; 8] = ["faces", "face_not", "face_confirmed", "person_names", "people", "merges", "lookalike_dismissed", "settings"];
 
 /// Reviewed writers that write no line themselves: (file, function, why).
-const ALLOWED: [(&str, &str, &str); 9] = [
+const ALLOWED: [(&str, &str, &str); 14] = [
     ("same_faces.rs", "regather", "keeps an open question one group: grp and suggest are no decisions"),
     ("faces.rs", "new_person", "makes an empty person; its callers note its faces and names"),
     ("faces.rs", "add_new", "the face finder's new faces: nothing decided"),
@@ -357,6 +357,11 @@ const ALLOWED: [(&str, &str, &str); 9] = [
     ("faces.rs", "move_faces", "inner of merge_many / same_faces::answer_shown: record_noted notes"),
     ("faces.rs", "merge_step", "inner of merge_many: record_noted notes"),
     ("faces.rs", "record", "inner of record_noted"),
+    ("faces.rs", "confirmed_table", "drops who an old Yes was about when its face is with nobody: no decision changes"),
+    ("faces.rs", "unconfirm", "inner of mark and remove_in, whose callers note"),
+    ("people_record.rs", "undo_sent", "an undone record without faces, or people_record::undo, which notes"),
+    ("people_record.rs", "put_back", "inner of people_record::undo, which notes"),
+    ("people_record.rs", "drop_made", "inner of people_record::undo, which notes the person's names"),
 ];
 
 /// Does this function body write one of [`TABLES`]?

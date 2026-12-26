@@ -112,9 +112,11 @@ def main():
                 and xs("people:count") < xs("people:also") < xs("people:slideshow") < xs("people:more"))
         click(S, "people:more"); time.sleep(1); t = S.snapshot("targets") or {}; S.shot(f"{br}-5-menu")
         menu = sorted(k for k in t if k.startswith("people:menu-"))
-        rec("menu = Rename, Not this person, Hide", menu == ["people:menu-hide", "people:menu-not", "people:menu-rename"], str(menu))
-        click(S, "people:menu-not"); time.sleep(1)
-        rec("Not this person: picking on", pe().get("picking") is True)
+        rec("menu = Rename, Hide", menu == ["people:menu-hide", "people:menu-rename"], str(menu))
+        S.key("Escape", settle=0.8)  # card 651: picking starts on the Faces tab, no longer in this menu
+        click(S, f"tab:Faces {(pe().get('page') or {}).get('faces_total', 0):,}"); time.sleep(2)
+        click(S, "people:select-faces"); time.sleep(1)
+        rec("Select on the Faces tab: picking on", pe().get("picking") is True)
         faces = pe().get("faces") or 0
         rec("person has faces", faces > 0, f"{faces} faces")
         click(S, "face:0"); time.sleep(1)

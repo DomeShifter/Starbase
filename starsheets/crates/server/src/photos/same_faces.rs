@@ -346,9 +346,11 @@ fn grown(ix: &Index, model: &str, p: i64, shown: &[i64], seen: &dyn Fn(&str) -> 
 fn saved_before(ix: &Index, user: &str, p: i64, shown: &[i64], yes: &HashSet<i64>) -> rusqlite::Result<Option<Batch>> {
     let c = ix.conn();
     let last: Option<(i64, i64, String)> = c
-        .query_row("SELECT id, person, kept FROM merges WHERE user = ?1 AND undone = 0 ORDER BY id DESC LIMIT 1", [user], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .query_row(
+            &format!("SELECT id, person, kept FROM merges WHERE user = ?1 AND undone = 0 AND {} ORDER BY id DESC LIMIT 1", faces::A_MERGE),
+            [user],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()?;
     let Some((id, k)) = last.filter(|l| l.1 == p).and_then(|l| Some((l.0, serde_json::from_str::<Kept>(&l.2).ok()?))) else { return Ok(None) };
     let (added, not) = (k.faces.len(), k.no.len());
@@ -427,11 +429,10 @@ pub(super) fn open(a: &App, me: Option<auth::User>, id: &str, b: &Value) -> Answ
 fn given(c: &Connection, p: i64) -> rusqlite::Result<HashSet<i64>> {
     let mut out: HashSet<i64> =
         c.prepare("SELECT id FROM faces WHERE person = ?1 AND auto = 0")?.query_map([p], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    if c.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'face_confirmed'", [], |_| Ok(())).optional()?.is_some() {
-        let mut st = c.prepare("SELECT id FROM faces WHERE person = ?1 AND id IN (SELECT face FROM face_confirmed)")?;
-        for r in st.query_map([p], |r| r.get(0))? {
-            out.insert(r?);
-        }
+    faces::confirmed_table(c)?;
+    let mut st = c.prepare(&format!("SELECT id FROM faces WHERE person = ?1 AND {}", faces::CONFIRMED_NOW))?;
+    for r in st.query_map([p], |r| r.get(0))? {
+        out.insert(r?);
     }
     Ok(out)
 }

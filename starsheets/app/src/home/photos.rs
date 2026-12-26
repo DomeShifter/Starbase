@@ -408,6 +408,9 @@ pub(super) enum Got {
     PersonIs(Option<String>),
     /// A change shown at once was refused: the screen goes back, with this message (card 257).
     PeopleFailed(String, Option<(String, Json, &'static str)>),
+    /// A fix of faces on a person's page answered, or its Undo did (people_fix.rs): which press.
+    Fixed(u64, people::fix::Answer),
+    FixUndone(u64, Result<(usize, usize), String>),
     /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words,
     /// and whether the question itself changed (the list is read again).
     SameRefused(i64, String, bool),
@@ -1314,6 +1317,8 @@ impl PhotoMode {
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
                 Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
+                Got::Fixed(press, a) => self.fix_answered(ctx, store, press, a),
+                Got::FixUndone(press, r) => self.fix_undone(ctx, store, press, r),
                 Got::SameRefused(face, e, changed) => {
                     self.alb.ppl.answer_refused(face);
                     if changed {

@@ -218,9 +218,9 @@ async fn remove_moves_only_faces_still_there_and_resends_after_the_person_emptie
     // Review 2: a face that left `who` before the change ran (another request) is not moved
     // nor un-hidden, and is not counted.
     let ph = service(&app.store).unwrap();
-    let (n, _) = ph.with_db(|ix| crate::photos::people_page::remove_and_move(ix, Who::Person(1), &[f[0]], None, "ada")).unwrap();
-    assert_eq!(n, 0);
-    let (n, to) = ph
+    let (r, left) = ph.with_db(|ix| crate::photos::people_page::remove_and_move(ix, Who::Person(1), &[f[0]], None, "ada", "")).unwrap();
+    assert_eq!((r.faces.len(), r.record, left), (0, None, 1));
+    let (r, left) = ph
         .with_db(|ix| {
             crate::photos::people_page::remove_and_move(
                 ix,
@@ -228,10 +228,11 @@ async fn remove_moves_only_faces_still_there_and_resends_after_the_person_emptie
                 &[f[0], f[1]],
                 Some(&crate::photos::people_page::MoveTo::Person(t)),
                 "ada",
+                "",
             )
         })
         .unwrap();
-    assert_eq!((n, to), (1, Some(t)));
+    assert_eq!((r.faces, r.to, left), (vec![f[1]], Some(t), 1));
     // Review 3: the last face leaves; the same chunk sent again is fine.
     let body = json!({"faces": [f[2]]});
     assert_eq!(post(&app, "/api/photos/people/p1/remove", "ada", body.clone()).await.json["changed"], 1);
@@ -270,16 +271,20 @@ async fn undo_gives_faces_back_and_a_picture_takes_only_this_persons_faces() {
     assert_eq!(post(&app, "/api/photos/people/p1/name", "ada", json!({"name": "Mira"})).await.status, 200);
     let total = |app: Shared| async move { get(&app, "/api/photos/people/p1?lists=0", Some("ada"), &[]).await.json["faces_total"].clone() };
 
-    // Remove (the answer lists the faces for Undo), Hide, Not a face: Undo ("take") brings each back.
-    let r = post(&app, "/api/photos/people/p1/remove", "ada", json!({"faces": [f[0], f[1]]})).await;
+    // Remove (the answer lists the faces), Hide, Not a face: Undo brings each back.
+    let r = post(&app, "/api/photos/people/p1/remove", "ada", json!({"faces": [f[0], f[1]], "send": "a"})).await;
     assert_eq!(r.json["faces"], json!([f[0], f[1]]), "{}", r.json);
-    assert_eq!(post(&app, "/api/photos/people/p1/ignore", "ada", json!({"faces": [f[2]]})).await.status, 200);
-    assert_eq!(post(&app, "/api/photos/people/p1/notface", "ada", json!({"faces": [f[3]]})).await.status, 200);
+    assert_eq!(post(&app, "/api/photos/people/p1/ignore", "ada", json!({"faces": [f[2]], "send": "b"})).await.status, 200);
+    assert_eq!(post(&app, "/api/photos/people/p1/notface", "ada", json!({"faces": [f[3]], "send": "c"})).await.status, 200);
     assert_eq!(total(app.clone()).await, json!(4));
-    assert_eq!(post(&app, "/api/photos/people/p1/take", "bob", json!({"faces": [f[0]]})).await.json["changed"], json!(0), "not Bob's");
-    let t = post(&app, "/api/photos/people/p1/take", "ada", json!({"faces": [f[0], f[1], f[2], f[3]]})).await;
-    assert_eq!((t.status, t.json["changed"].clone()), (200, json!(4)), "{}", t.json);
+    let t = post(&app, "/api/photos/people/undo", "bob", json!({"sends": ["a", "b", "c"]})).await;
+    assert_eq!((t.json["back"].clone(), total(app.clone()).await), (json!(0), json!(4)), "not Bob's: {}", t.json);
+    let t = post(&app, "/api/photos/people/undo", "ada", json!({"sends": ["a", "b", "c"]})).await;
+    assert_eq!((t.status, t.json), (200, json!({"back": 4, "left": 0, "early": 0})));
     assert_eq!(total(app.clone()).await, json!(8));
+    // A page from before card 666 sent the faces themselves: refused, whatever they are now.
+    let t = post(&app, "/api/photos/people/p1/take", "ada", json!({"faces": [f[0]]})).await;
+    assert_eq!((t.status, t.json["error"].as_str()), (409, Some("Reload this page to undo that.")));
 
     // "Mira isn't in these…": every face of hers in the picture leaves, by picture id.
     let pic = get(&app, "/api/photos/people/p1/photos", Some("ada"), &[]).await.json["photos"][0]["id"].as_str().unwrap().to_string();
@@ -301,9 +306,9 @@ async fn confirmed_faces_are_no_longer_to_check() {
     let start = count(app.clone()).await;
     assert!(start >= 3, "the far faces are to check: {start}");
     let ids = first(app.clone(), 3).await;
-    let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[0]]})).await;
+    let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[0]], "send": "one"})).await;
     assert_eq!((r.status, count(app.clone()).await), (200, start - 1), "{}", r.json);
-    let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[1], ids[2]]})).await;
+    let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[0], ids[1], ids[2]], "send": "two"})).await;
     assert_eq!((r.status, count(app.clone()).await), (200, start - 3), "{}", r.json);
     // Sent again: nothing more changes.
     assert_eq!(post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[0]]})).await.json["changed"], json!(0));
@@ -314,7 +319,10 @@ async fn confirmed_faces_are_no_longer_to_check() {
     let sure = |id: i64| all["faces"].as_array().unwrap().iter().find(|f| f["face"] == json!(id)).unwrap()["sure"].clone();
     assert_eq!(sure(ids[0]), json!(100));
     // Undo.
-    let r = post(&app, "/api/photos/people/p1/unconfirm", "ada", json!({"faces": ids})).await;
+    // Undo of the second Yes takes back only what that one confirmed, not the face of the first.
+    let r = post(&app, "/api/photos/people/undo", "ada", json!({"sends": ["two"]})).await;
+    assert_eq!((r.json["back"].clone(), count(app.clone()).await), (json!(2), start - 1), "{}", r.json);
+    let r = post(&app, "/api/photos/people/undo", "ada", json!({"sends": ["one"]})).await;
     assert_eq!((r.status, count(app.clone()).await), (200, start), "{}", r.json);
     // Card 651: "Confirm all" is gone; an old open page that still asks is told so, and nothing is confirmed.
     let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"all": true})).await;

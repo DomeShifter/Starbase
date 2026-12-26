@@ -317,14 +317,27 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
 - `GET /api/photos/faces`, `POST /api/photos/faces {"on"}` (owner): on/off, missing model files, progress.
 - `GET /api/photos/people`: named `people` and unnamed `groups` (the first 300; `?groups=N` asks for more, `groups_total` is how many there are; a face with no person and no group is a one-face entry `f<face id>` that opens, names, merges and assigns like a group), each `{"id", "name", "count", "cover": {"id", "v", "box"}}`; only faces in pictures I may see.
 - `GET /api/photos/people/ID`: its `faces` and `photos`.
-- `POST /api/photos/people/ID/name {"name"}`, `/merge {"into"}`, `/remove {"face"}`.
+- `POST /api/photos/people/ID/name {"name"}`, `/merge {"into"}`.
+- `POST /api/photos/people/ID/remove`, `/ignore`, `/notface`, `/confirm` with `{"faces": [..]}`
+  (at most 500; `remove` also takes `"photos"` and `"move_to_name"`), and `people/faces/ignore`,
+  `/notface`: what they change is put down first (person, given or matched, group, question,
+  hidden, confirmed). They answer `"changed"`, `"left"` (faces that had changed meanwhile and were
+  left alone) and `"record"`. `"send"` (1 to 64 letters and digits) is the page's own name for the action:
+  sent again it is not done twice and gets the first answer.
+- `POST /api/photos/people/undo {"sends": [..]}`: undoes the caller's actions with those names.
+  `{"back", "left", "early"}`: faces put back exactly as they were; faces left alone because
+  somebody or the grouping changed them since; actions that hadn't arrived, which will then not
+  be done (409 "That was undone already."). Undo of one undone already is fine.
+- A confirmed face stays with its person: grouping leaves it alone. Taking it away or marking it
+  ends the confirmation. `/ID/take` and `/ID/unconfirm` (before card 666) answer 409.
 - `POST /api/photos/people/merge {"ids": [ID, ..], "into": ID}`: several people, groups and
   one-face entries into one, as ONE merge (all or nothing; a person among `ids` is kept when
   `into` is a group). Answers `{"person", "merge", "pictures"}`. `/ID/merge` and a "Same
   person?" yes also answer `"merge"`. Every merge is recorded (`merges` table, never deleted).
 - `POST /api/photos/people/merges/ID/undo`: undoes the caller's latest merge (404 for someone
-  else's; 409 "Can't undo: …" when a newer one exists, it was undone, or its faces were all
-  moved by hand since). Faces moved since stay where they are.
+  else's; 409 "Can't undo: …" when a newer merge exists, it was undone, or its faces were all
+  moved by hand since). Faces moved or confirmed since stay where they are. A `"record"` of the
+  calls above is undone the same way, in any order. Answers `{"person", "back", "left"}`.
 - `GET /api/photos/people/ID/alike`: every other entry the caller may see, most alike first:
   `[{"id", "name", "count", "cover", "sim"}]` (cosine of mean face embeddings, at most 2000).
 

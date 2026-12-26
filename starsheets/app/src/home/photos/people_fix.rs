@@ -3,11 +3,10 @@
 //! selection is a set of face ids, so it stays while the virtual grid scrolls, sorts and pages);
 //! "Not Sam…" asks first, with an optional "Who are they?" name (empty = Not named yet, as
 //! before; a name moves the faces there in one step); Hide and Not a face go at once. Every job
-//! goes in chunks of at most [`CHUNK`] and ends with the shared message bar's Undo, which gives
-//! the faces back (`POST people/ID/take`). On the Photos tab, the selection bar's More has "Sam
+//! goes in chunks of at most [`CHUNK`], each with a name of its own (`"send"`), and ends with the
+//! shared message bar's Undo, which undoes them by those names (`POST people/undo`, card 666): the
+//! server put down what each face was before, and leaves alone what changed since. On the Photos tab, the selection bar's More has "Sam
 //! isn't in these…" (only this person's face leaves the pictures).
-
-use std::sync::{Arc, Mutex};
 
 use serde_json::{Value as Json, json};
 use starbase_design::ui::plural;
@@ -24,6 +23,8 @@ use crate::theme;
 pub const CHUNK: usize = 500;
 /// How long the Undo bar stays (seconds).
 const UNDO_SECS: f64 = 30.0;
+/// "Undoing…" stays until its answer.
+const UNDOING_SECS: f64 = 3600.0;
 
 /// One fixing job on many faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,14 +64,15 @@ pub struct Fix {
     pub name: String,
     /// "Sam isn't in these…": the selected pictures the dialog is about.
     pub photos: Option<Vec<String>>,
-    /// The Undo bar: words, the person and faces to give back (None: no Undo), when it goes.
-    pub note: Option<(String, Option<Undo>, f64)>,
-    /// Faces the server says left (the Photos tab's job only knows pictures).
-    pub gone: Arc<Mutex<Vec<i64>>>,
+    /// The bar: its words, whether it has Undo, when it goes.
+    pub note: Option<(String, bool, f64)>,
+    /// The last press, which the bar and its Undo are about, and how many there were.
+    pub press: Option<Press>,
+    pub presses: u64,
+    /// The last press was refused (all or part): Retry brings the bar back.
+    pub retried: bool,
     /// Test hook: the last job sent (act, faces or pictures, chunks, the name given).
     pub last: Json,
-    /// What Undo sends: `take` (faces back to the person) or `unconfirm`.
-    pub undo_act: &'static str,
 }
 
 /// The faces from place `a` to place `b` (either way round) that are here, at most [`CHUNK`].
@@ -90,8 +92,91 @@ pub fn remove_body(key: &str, ids: Json, name: &str) -> Json {
     if n.is_empty() { json!({ key: ids }) } else { json!({ key: ids, "move_to_name": n }) }
 }
 
-/// What Undo gives back: the person's id and the faces.
-pub type Undo = (String, Vec<i64>);
+/// One press of Remove, Hide, Not a face or Yes: what was asked and what the server did.
+#[derive(Clone, Debug)]
+pub struct Press {
+    pub no: u64,
+    person: String,
+    who: String,
+    job: Job,
+    /// "Who are they?" ("" = Not named yet).
+    to: String,
+    /// Photos tab: the number of pictures it was about.
+    pics: Option<usize>,
+    /// The name of each part, by which the server knows it again (at most [`CHUNK`] faces each).
+    pub sends: Vec<String>,
+    /// Parts without an answer.
+    out: usize,
+    changed: usize,
+    left: usize,
+    refused: bool,
+    undoing: bool,
+}
+
+impl Default for Press {
+    fn default() -> Self {
+        Press {
+            no: 0,
+            person: String::new(),
+            who: String::new(),
+            job: Job::Remove,
+            to: String::new(),
+            pics: None,
+            sends: Vec::new(),
+            out: 0,
+            changed: 0,
+            left: 0,
+            refused: false,
+            undoing: false,
+        }
+    }
+}
+
+impl Press {
+    /// What the server did, once every part has answered.
+    fn words(&self) -> String {
+        let left = match self.left {
+            0 => String::new(),
+            n => format!("{} had changed meanwhile and {} left alone.", n, if n == 1 { "was" } else { "were" }),
+        };
+        if self.changed == 0 {
+            return format!("Nothing was changed. {left}").trim_end().to_string();
+        }
+        let done = match self.pics.filter(|_| self.left == 0 && !self.refused) {
+            Some(n) => pics_words(n, &self.who, &self.to),
+            None => done_words(self.job, self.changed, &self.who, &self.to),
+        };
+        format!("{done} {left}").trim_end().to_string()
+    }
+}
+
+/// The server's answer to one part of a press.
+#[derive(Debug)]
+pub enum Answer {
+    /// What the opened person is called now, faces changed, faces left alone.
+    Saved(Option<String>, usize, usize),
+    /// Why not, and what Retry sends (only when trying again can help).
+    Refused(String, Option<(String, Json, &'static str)>),
+}
+
+/// The Photos tab's words.
+fn pics_words(n: usize, who: &str, to: &str) -> String {
+    let pics = plural(n as u64, "picture", "pictures");
+    if to.trim().is_empty() { format!("Took {who} out of {pics}.") } else { format!("Moved {who}'s face in {pics} to {}.", to.trim()) }
+}
+
+/// What the bar says after Undo's answer: (faces put back, faces left alone).
+pub fn undone_words(r: &Result<(usize, usize), String>) -> String {
+    match r {
+        Err(e) => format!("Couldn't undo: {}.", e.trim().trim_end_matches('.')),
+        Ok((_, 0)) => "Undone.".into(),
+        Ok((0, _)) => "Nothing was undone: those faces have changed since.".into(),
+        Ok((back, left)) => {
+            let were = if *left == 1 { "was" } else { "were" };
+            format!("Undone for {}. {left} had changed since and {were} left alone.", plural(*back as u64, "face", "faces"))
+        }
+    }
+}
 
 /// The Undo bar's words.
 pub fn done_words(job: Job, n: usize, who: &str, to: &str) -> String {
@@ -108,20 +193,18 @@ pub fn done_words(job: Job, n: usize, who: &str, to: &str) -> String {
 impl PhotoMode {
     /// Sends `job` for `ids` in chunks; the selection closes and the faces leave the grid at
     /// once (the grid keeps its place), then the Undo bar.
-    pub(super) fn fix_faces(&mut self, ctx: &egui::Context, store: &Backend, c: &Card, job: Job, ids: Vec<i64>, name: &str) {
+    pub(in crate::home::photos) fn fix_faces(&mut self, ctx: &egui::Context, store: &Backend, c: &Card, job: Job, ids: Vec<i64>, name: &str) {
         if ids.is_empty() {
             return;
         }
-        let url = format!("api/photos/people/{}/{}", c.id, job.act());
-        let chunks: Vec<&[i64]> = ids.chunks(CHUNK).collect();
-        for part in &chunks {
-            let body = if job == Job::Remove { remove_body("faces", json!(part), name) } else { json!({ "faces": part }) };
-            self.fix_post(ctx, store, &url, body, Some(job.fail_words()));
-        }
-        self.alb.ppl.fix.last = json!({"act": job.act(), "faces": ids, "chunks": chunks.len(), "name": name.trim()});
+        let bodies = ids.chunks(CHUNK).map(|p| if job == Job::Remove { remove_body("faces", json!(p), name) } else { json!({ "faces": p }) });
+        self.press(ctx, store, c, job, name, None, bodies.collect());
+        self.alb.ppl.fix.last = json!({"act": job.act(), "faces": ids, "chunks": ids.chunks(CHUNK).len(), "name": name.trim()});
         let ppl = &mut self.alb.ppl;
         ppl.selected.clear();
         ppl.picking = false;
+        // The places in the grid change: a Shift+click starts anew.
+        ppl.fix.anchor = None;
         ppl.faces.retain(|f| !ids.contains(&f.face));
         if job != Job::Confirm {
             // Shown at once: the counts drop by the faces taken out (the answer puts the true ones).
@@ -140,70 +223,131 @@ impl PhotoMode {
             ppl.pages.confirmed(&ids);
         }
         ppl.pages.drop_faces(&ids);
-        let undo = c.id.starts_with('p').then(|| (c.id.clone(), ids.clone()));
-        ppl.fix.undo_act = if job == Job::Confirm { "unconfirm" } else { "take" };
-        ppl.fix.note = Some((done_words(job, ids.len(), who_label(&c.name), name), undo, ctx.input(|i| i.time) + UNDO_SECS));
+        self.fix_bar(ctx, done_words(job, ids.len(), who_label(&c.name), name), UNDO_SECS);
     }
 
     /// "Sam isn't in these…": this person's faces in the selected pictures leave (the server
-    /// finds them; its answer names them, for Undo).
+    /// finds them).
     fn fix_photos(&mut self, ctx: &egui::Context, store: &Backend, c: &Card, pics: Vec<String>, name: &str) {
-        self.alb.ppl.fix.gone.lock().map(|mut g| g.clear()).ok();
-        let url = format!("api/photos/people/{}/remove", c.id);
-        for part in pics.chunks(CHUNK) {
-            self.fix_post(ctx, store, &url, remove_body("photos", json!(part), name), Some("take them out"));
-        }
-        self.alb.ppl.fix.last = json!({"act": "remove", "photos": pics, "name": name.trim()});
+        let bodies = pics.chunks(CHUNK).map(|p| remove_body("photos", json!(p), name)).collect();
+        self.press(ctx, store, c, Job::Remove, name, Some(pics.len()), bodies);
         self.clear_selection();
-        let who = who_label(&c.name);
-        let words = if name.trim().is_empty() {
-            format!("Took {who} out of {}.", plural(pics.len() as u64, "picture", "pictures"))
-        } else {
-            format!("Moved {who}'s face in {} to {}.", plural(pics.len() as u64, "picture", "pictures"), name.trim())
-        };
-        let undo = c.id.starts_with('p').then(|| (c.id.clone(), Vec::new()));
-        self.alb.ppl.fix.note = Some((words, undo, ctx.input(|i| i.time) + UNDO_SECS));
+        self.fix_bar(ctx, pics_words(pics.len(), who_label(&c.name), name), UNDO_SECS);
+        self.alb.ppl.fix.last = json!({"act": "remove", "photos": pics, "name": name.trim()});
     }
 
-    /// A fixing call: its answer's faces are kept for Undo; then the page reads itself again.
-    fn fix_post(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json, what: Option<&'static str>) {
-        if what.is_some() {
-            self.instant_begin();
-            self.pick.note = None; // this fix's own message, with Undo, is the newest one
-            self.pick.fresh = true;
+    /// One press: every part gets a name of its own, so that Undo can be about exactly this.
+    #[allow(clippy::too_many_arguments)]
+    fn press(&mut self, ctx: &egui::Context, store: &Backend, c: &Card, job: Job, name: &str, pics: Option<usize>, bodies: Vec<Json>) {
+        let fix = &mut self.alb.ppl.fix;
+        fix.presses += 1;
+        let no = fix.presses;
+        let sends: Vec<String> = bodies.iter().map(|_| format!("{:013x}", crate::home::kanban_model::random_52_bits())).collect();
+        fix.press = Some(Press {
+            no,
+            person: c.id.clone(),
+            who: who_label(&c.name).to_string(),
+            job,
+            to: name.trim().to_string(),
+            pics,
+            sends: sends.clone(),
+            ..Default::default()
+        });
+        let url = format!("api/photos/people/{}/{}", c.id, job.act());
+        for (mut body, send) in bodies.into_iter().zip(sends) {
+            body["send"] = json!(send);
+            self.fix_post(ctx, store, &url, body, job.fail_words(), no);
         }
-        let (inbox, ctx2, gone, url2, body2) =
-            (self.library_inbox.clone(), ctx.clone(), self.alb.ppl.fix.gone.clone(), url.to_string(), body.clone());
+    }
+
+    /// The bar about the last press, with Undo when that can still do something.
+    fn fix_bar(&mut self, ctx: &egui::Context, words: String, secs: f64) {
+        let fix = &mut self.alb.ppl.fix;
+        let undo = fix.press.as_ref().is_some_and(|p| p.person.starts_with('p') && !p.undoing && (p.out > 0 || p.changed > 0));
+        fix.note = Some((words, undo, ctx.input(|i| i.time) + secs));
+    }
+
+    /// Sends one part of press `no` (0: a press nobody shows any more).
+    pub(super) fn fix_post(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json, what: &'static str, no: u64) {
+        self.instant_begin();
+        self.pick.note = None; // this fix's own message, with Undo, is the newest one
+        self.pick.fresh = true;
+        if let Some(p) = self.alb.ppl.fix.press.as_mut().filter(|p| p.no == no) {
+            p.out += 1;
+        }
+        let asked = body["faces"].as_array().or(body["photos"].as_array()).map_or(0, Vec::len);
+        let (inbox, ctx2, url2, body2) = (self.library_inbox.clone(), ctx.clone(), url.to_string(), body.clone());
         store.call(
             ctx,
             Method::Post,
             url,
             Some(body.to_string().into_bytes()),
             Box::new(move |a| {
-                let g = match a {
+                let retry = || Some((url2.clone(), body2.clone(), what));
+                let a = match a {
                     Ok((200, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        if let (Ok(mut g), Some(f)) = (gone.lock(), v["faces"].as_array()) {
-                            g.extend(f.iter().filter_map(Json::as_i64));
-                        }
-                        Got::PersonIs(v["id"].as_str().map(str::to_string))
+                        let n = |k: &str| v[k].as_u64().map(|n| n as usize);
+                        let changed = n("changed").or(v["faces"].as_array().map(Vec::len)).unwrap_or(asked);
+                        Answer::Saved(v["id"].as_str().map(str::to_string), changed, n("left").unwrap_or(0))
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        PhotoMode::refused(
-                            what,
-                            v["error"].as_str().map_or(format!("The server said {s}."), str::to_string),
-                            (s >= 500).then_some((url2.as_str(), &body2)),
-                        )
+                        let why = v["error"].as_str().map_or(format!("The server said {s}."), str::to_string);
+                        Answer::Refused(super::instant::failed_words(what, &why), if s >= 500 { retry() } else { None })
                     }
-                    Err(e) => PhotoMode::refused(what, e, Some((url2.as_str(), &body2))),
+                    // Nobody knows whether it arrived. Sent again it is never done twice.
+                    Err(e) => Answer::Refused(
+                        format!("No answer while trying to {what}: {}. It may or may not be saved; Retry is safe.", e.trim().trim_end_matches('.')),
+                        retry(),
+                    ),
                 };
-                PhotoMode::push(&inbox, &ctx2, g);
+                PhotoMode::push(&inbox, &ctx2, Got::Fixed(no, a));
             }),
         );
     }
 
-    /// The Undo bar after a fix: Undo gives every face back to the person.
+    /// Part of press `no` answered: once all have, the bar says what the server really did.
+    pub(in crate::home::photos) fn fix_answered(&mut self, ctx: &egui::Context, store: &Backend, no: u64, a: Answer) {
+        let mut undoing = false;
+        if let Some(p) = self.alb.ppl.fix.press.as_mut().filter(|p| p.no == no) {
+            p.out = p.out.saturating_sub(1);
+            undoing = p.undoing;
+            match &a {
+                Answer::Saved(_, changed, left) => (p.changed, p.left) = (p.changed + changed, p.left + left),
+                Answer::Refused(..) => p.refused = true,
+            }
+            if p.out == 0 && !p.undoing {
+                let (words, all, some) = (p.words(), p.left == 0 && !p.refused, !p.refused || p.changed + p.left > 0);
+                let showing = self.alb.ppl.fix.note.as_ref().map(|n| n.2);
+                if !some {
+                    // Refused: the message says so, and there is nothing to undo.
+                    self.alb.ppl.fix.note = None;
+                } else if let Some(until) = showing.filter(|_| all) {
+                    // As it said already: its time runs on.
+                    let secs = until - ctx.input(|i| i.time);
+                    self.fix_bar(ctx, words, secs);
+                } else if !all || showing.is_none() && self.alb.ppl.fix.retried {
+                    self.fix_bar(ctx, words, UNDO_SECS);
+                }
+                self.alb.ppl.fix.retried = self.alb.ppl.fix.press.as_ref().is_some_and(|p| p.refused);
+                if let Some(p) = self.alb.ppl.fix.press.as_mut() {
+                    p.refused = false; // A Retry starts clean.
+                }
+            }
+        }
+        match a {
+            Answer::Saved(id, ..) => self.people_settled(ctx, store, None, id, None),
+            // Undo was pressed meanwhile: its own answer says how that went.
+            Answer::Refused(..) if undoing => {
+                let id = self.alb.open.as_ref().map(|c| c.id.clone());
+                self.people_settled(ctx, store, None, id, None);
+            }
+            Answer::Refused(m, retry) => self.people_settled(ctx, store, Some(m), None, retry),
+        }
+    }
+
+    /// The Undo bar after a fix: Undo puts back what this press changed (the server knows what).
     pub(super) fn fix_note(&mut self, ctx: &egui::Context, store: &Backend) {
         // One message at a time: Photos' own ("Added 3 to Trip") or Home's ("Undone") first, then this one again.
         if self.pick.note.is_some() || self.pick.wait {
@@ -213,27 +357,74 @@ impl PhotoMode {
         let mut msg = Some(starbase_design::ui::Message {
             second: None,
             text,
-            action: undo.as_ref().map(|_| "Undo".to_string()),
+            action: undo.then(|| "Undo".to_string()),
             owner: "photos-people-fix".into(),
             until,
         });
         let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
-        if out.action_clicked
-            && let Some((person, mut ids)) = undo
-        {
-            if ids.is_empty() {
-                ids = self.alb.ppl.fix.gone.lock().map(|g| g.clone()).unwrap_or_default();
-            }
-            for part in ids.chunks(CHUNK) {
-                self.fix_post(ctx, store, &format!("api/photos/people/{person}/{}", self.alb.ppl.fix.undo_act), json!({ "faces": part }), None);
-            }
-            self.alb.ppl.fix.last = json!({"act": self.alb.ppl.fix.undo_act, "faces": ids});
-            self.alb.ppl.pages.open(&person);
-            self.alb.ppl.fix.note = Some(("Undone.".into(), None, ctx.input(|i| i.time) + 4.0));
+        if out.action_clicked && undo {
+            self.fix_undo(ctx, store);
         } else if out.closed || msg.is_none() {
             self.alb.ppl.fix.note = None;
         }
+    }
+
+    fn fix_undo(&mut self, ctx: &egui::Context, store: &Backend) {
+        let Some(p) = self.alb.ppl.fix.press.as_mut() else { return };
+        p.undoing = true;
+        let (no, sends) = (p.no, p.sends.clone());
+        self.alb.ppl.fix.last = json!({"act": "undo", "parts": sends.len()});
+        self.fix_bar(ctx, "Undoing…".into(), UNDOING_SECS);
+        // A Retry of what is being undone would do nothing.
+        if self.people_retry.as_ref().is_some_and(|(_, b, _)| sends.iter().any(|s| b["send"] == json!(s))) {
+            (self.people_retry, self.error) = (None, None);
+        }
+        let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Post,
+            "api/photos/people/undo",
+            Some(json!({ "sends": sends }).to_string().into_bytes()),
+            Box::new(move |a| {
+                let r = match a {
+                    Ok((200, b)) => {
+                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                        let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
+                        Ok((n("back"), n("left")))
+                    }
+                    Ok((s, b)) => {
+                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                        Err(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                    }
+                    Err(e) => Err(e),
+                };
+                PhotoMode::push(&inbox, &ctx2, Got::FixUndone(no, r));
+            }),
+        );
+    }
+
+    /// The answer to Undo of press `no`: only now does the bar say how it went.
+    pub(in crate::home::photos) fn fix_undone(&mut self, ctx: &egui::Context, store: &Backend, no: u64, r: Result<(usize, usize), String>) {
+        let words = undone_words(&r);
+        let plain = matches!(r, Ok((_, 0)));
+        match self.alb.ppl.fix.press.as_mut().filter(|p| p.no == no) {
+            Some(p) => {
+                // Not undone: Undo is offered again.
+                p.undoing = r.is_ok();
+                self.fix_bar(ctx, words, if plain { 4.0 } else { UNDO_SECS });
+                if let (Err(_), Some(n)) = (&r, self.alb.ppl.fix.note.as_mut()) {
+                    n.1 = true;
+                }
+            }
+            // Another press has the bar now.
+            None if !plain => self.error = Some(words),
+            None => {}
+        }
+        // A list on its way is from before the Undo.
+        self.alb.ppl.instant.outdate();
+        let id = self.alb.open.as_ref().map(|c| c.id.clone());
+        self.people_changed(ctx, store, id);
     }
 
     /// The Photos tab's extra row under More in the selection bar: "Sam isn't in these…". None
@@ -361,5 +552,14 @@ mod tests {
         assert_eq!(done_words(Job::Remove, 1, "Mira", "Theo"), "Moved 1 face from Mira to Theo.");
         assert_eq!(done_words(Job::Hide, 2, "Mira", ""), "Hid 2 faces.");
         assert_eq!(done_words(Job::NotFace, 1, "Mira", ""), "Marked 1 face as not a face.");
+    }
+
+    #[test]
+    fn undo_says_how_many_it_put_back_and_how_many_it_left() {
+        assert_eq!(undone_words(&Ok((3, 0))), "Undone.");
+        assert_eq!(undone_words(&Ok((2, 1))), "Undone for 2 faces. 1 had changed since and was left alone.");
+        assert_eq!(undone_words(&Ok((1, 4))), "Undone for 1 face. 4 had changed since and were left alone.");
+        assert_eq!(undone_words(&Ok((0, 2))), "Nothing was undone: those faces have changed since.");
+        assert_eq!(undone_words(&Err("no connection".into())), "Couldn't undo: no connection.");
     }
 }

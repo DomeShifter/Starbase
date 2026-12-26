@@ -268,7 +268,7 @@ fn face(c: &Connection, id: i64, v: &Value) -> rusqlite::Result<()> {
         let p = person(c, s)?;
         c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![id, p])?;
     }
-    c.execute_batch("CREATE TABLE IF NOT EXISTS face_confirmed(face INTEGER PRIMARY KEY)")?;
+    super::faces::confirmed_table(c)?;
     if f.ok {
         c.execute("INSERT OR IGNORE INTO face_confirmed(face) VALUES(?1)", [id])?;
     } else {

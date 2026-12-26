@@ -831,6 +831,8 @@ mod people_page_tests;
 mod people_progress_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
+#[path = "people_undo_tests.rs"]
+mod people_undo_tests;
 #[path = "perf257_tests.rs"]
 mod perf257_tests;
 #[path = "preview_lock_tests.rs"]

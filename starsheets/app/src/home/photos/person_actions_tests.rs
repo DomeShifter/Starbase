@@ -1212,3 +1212,133 @@ fn delete_and_a_way_off_the_page_in_one_frame_bin_nothing_of_the_next_page() {
     assert!(binned(&w).iter().all(|u| u == "api/files/a"), "at most the picture ticked on Ann's page: {:?}", binned(&w));
     assert_eq!(ticked(&d), [""; 0]);
 }
+
+/// Card 666: "Ann isn't in these…" about picture `at` of the page, sent and not answered yet.
+fn take_out(d: &mut Driver, w: &World, at: usize) {
+    w.server.on_fn(Method::Post, "api/photos/people/p1/remove", |_| Reply::Hold);
+    w.server.on_fn(Method::Post, "api/photos/people/undo", |_| Reply::Hold);
+    tick(d, &[at]);
+    press(d, "photos:sel:more");
+    press(d, "people:photos-not");
+    press(d, "people:remove-yes");
+}
+
+fn answer(d: &mut Driver, w: &World, call: &str, code: u16, v: Value) {
+    assert_eq!(w.server.answer_held(call, |_| Reply::Json(code, v.clone())), 1, "{call}");
+    d.frames(4);
+}
+
+const TAKEN: &str = "api/photos/people/p1/remove";
+const UNDO: &str = "api/photos/people/undo";
+
+#[test]
+fn undo_on_the_photos_tab_undoes_that_press_and_says_so_after_the_answer() {
+    let (w, mut d) = page_of("p1");
+    take_out(&mut d, &w, 0);
+    let asked = body(&w.server.sent(Method::Post, TAKEN)[0]);
+    assert_eq!(asked["photos"], json!(["a"]));
+    let send = asked["send"].as_str().expect("the press has a name").to_string();
+    answer(&mut d, &w, TAKEN, 200, json!({"id": "p1", "changed": 1, "left": 0, "record": 4}));
+    assert!(painted(&d, "Took Ann out of 1 picture."));
+    let reads = w.reads();
+    press(&mut d, "message-bar:action");
+    assert_eq!(body(&w.server.sent(Method::Post, UNDO)[0]), json!({"sends": [send]}));
+    assert!(painted(&d, "Undoing…") && !painted(&d, "Undone"), "nothing is said before the answer");
+    answer(&mut d, &w, UNDO, 200, json!({"back": 1, "left": 0, "early": 0}));
+    assert!(painted(&d, "Undone."));
+    assert!(w.reads() > reads, "the page is read again");
+}
+
+#[test]
+fn undo_that_is_refused_says_so_and_can_be_pressed_again() {
+    let (w, mut d) = page_of("p1");
+    take_out(&mut d, &w, 0);
+    answer(&mut d, &w, TAKEN, 200, json!({"id": "p1", "changed": 1, "left": 0, "record": 4}));
+    press(&mut d, "message-bar:action");
+    answer(&mut d, &w, UNDO, 500, json!({"error": "couldn't save"}));
+    assert!(painted(&d, "Couldn't undo: couldn't save.") && !painted(&d, "Undone"));
+    press(&mut d, "message-bar:action");
+    assert_eq!(w.server.sent(Method::Post, UNDO).len(), 2);
+    answer(&mut d, &w, UNDO, 200, json!({"back": 0, "left": 1, "early": 0}));
+    assert!(painted(&d, "Nothing was undone: those faces have changed since."));
+    assert!(!on_screen(&d, "message-bar:action"), "and nothing is left to undo");
+}
+
+/// Undo before the first answer: the late answer (and the refusal of a press that came after its
+/// own Undo) doesn't put the old words back.
+fn undo_before_the_answer(code: u16, late: Value) {
+    let (w, mut d) = page_of("p1");
+    take_out(&mut d, &w, 0);
+    press(&mut d, "message-bar:action");
+    assert_eq!(w.server.sent(Method::Post, UNDO).len(), 1);
+    answer(&mut d, &w, UNDO, 200, json!({"back": 0, "left": 0, "early": 1}));
+    assert!(painted(&d, "Undone."));
+    answer(&mut d, &w, TAKEN, code, late);
+    assert!(!painted(&d, "Took Ann out"));
+    assert_eq!(d.home().photos.error, None);
+    assert!(!d.home().photos.alb.ppl.instant.busy());
+}
+
+#[test]
+fn undo_before_a_late_answer_keeps_the_last_word() {
+    undo_before_the_answer(200, json!({"id": "p1", "changed": 1, "left": 0, "record": 4}));
+}
+
+#[test]
+fn undo_before_a_press_that_is_then_refused_as_undone_keeps_the_last_word() {
+    undo_before_the_answer(409, json!({"error": "That was undone already."}));
+}
+
+#[test]
+fn a_refused_press_leaves_no_undo_and_a_retry_brings_it_back() {
+    let (w, mut d) = page_of("p1");
+    take_out(&mut d, &w, 0);
+    assert!(painted(&d, "Took Ann out of 1 picture."));
+    let first = body(&w.server.sent(Method::Post, TAKEN)[0]);
+    assert_eq!(w.server.answer_held(TAKEN, |_| Reply::Fail("no connection".into())), 1);
+    d.frames(4);
+    assert!(!painted(&d, "Took Ann out") && !on_screen(&d, "message-bar:action"));
+    let said = d.home().photos.error.clone().unwrap();
+    assert!(said.contains("It may or may not be saved"), "{said}");
+    press(&mut d, "people:retry");
+    let again = w.server.sent(Method::Post, TAKEN);
+    assert_eq!((again.len(), body(&again[1])), (2, first), "the same press, under the same name");
+    answer(&mut d, &w, TAKEN, 200, json!({"id": "p1", "changed": 1, "left": 0, "record": 4}));
+    assert!(painted(&d, "Took Ann out of 1 picture.") && on_screen(&d, "message-bar:action"));
+}
+
+/// An answer about the press before the last one changes nothing about the last one's bar.
+#[test]
+fn a_late_answer_of_an_older_press_leaves_the_newest_bar_alone() {
+    let (w, mut d) = page_of("p1");
+    take_out(&mut d, &w, 0);
+    press(&mut d, "message-bar:action");
+    take_out(&mut d, &w, 1);
+    let (a, b) = {
+        let s = w.server.sent(Method::Post, TAKEN);
+        (body(&s[0])["send"].clone(), body(&s[1])["send"].clone())
+    };
+    assert_ne!(a, b);
+    answer(&mut d, &w, UNDO, 200, json!({"back": 0, "left": 1, "early": 0}));
+    assert!(painted(&d, "Took Ann out of 1 picture.") && on_screen(&d, "message-bar:action"), "the newest press's own bar");
+    assert_eq!(d.home().photos.error.as_deref(), Some("Nothing was undone: those faces have changed since."), "and the other's is not lost");
+    press(&mut d, "message-bar:action");
+    assert_eq!(body(&w.server.sent(Method::Post, UNDO)[1]), json!({"sends": [b]}));
+}
+
+#[test]
+fn faces_that_changed_meanwhile_are_counted_in_the_bar() {
+    let (w, mut d) = page_of("p1");
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    w.server.on_fn(Method::Post, "api/photos/people/p1/confirm", |_| Reply::Hold);
+    let ann = d.home().photos.alb.open.clone().unwrap();
+    d.home_mut().photos.fix_faces(&ctx, &store, &ann, super::people::fix::Job::Confirm, vec![11, 12, 13], "");
+    d.frames(2);
+    answer(&mut d, &w, "api/photos/people/p1/confirm", 200, json!({"id": "p1", "changed": 2, "left": 1, "record": 4}));
+    assert!(painted(&d, "Confirmed 2 faces as Ann. 1 had changed meanwhile and was left alone."));
+    d.home_mut().photos.fix_faces(&ctx, &store, &ann, super::people::fix::Job::Confirm, vec![11], "");
+    d.frames(2);
+    answer(&mut d, &w, "api/photos/people/p1/confirm", 200, json!({"id": "p1", "changed": 0, "left": 1}));
+    assert!(painted(&d, "Nothing was changed. 1 had changed meanwhile and was left alone."));
+    assert!(!on_screen(&d, "message-bar:action"));
+}
