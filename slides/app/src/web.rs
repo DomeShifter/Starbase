@@ -125,6 +125,7 @@ pub fn start() {
                     let fonts = Rc::new(Cell::new(0));
                     crate::fonts::fetch_more(fonts.clone(), cc.egui_ctx.clone());
                     // Spelling starts from `logic` once the account's choice is known (card 142 slice 6b).
+                    let comment = shell.comment.for_page();
                     Ok(Box::new(WebShell {
                         app,
                         inbox,
@@ -136,7 +137,7 @@ pub fn start() {
                         dirty,
                         fonts,
                         fonts_seen: 0,
-                        fullscreen: crate::fullscreen::Fullscreen::new(),
+                        fullscreen: crate::fullscreen::Fullscreen::new(comment),
                     }))
                 }),
             )
@@ -238,7 +239,7 @@ impl eframe::App for WebShell {
             bridge.report_dirty(&self.app);
         }
         let no_file = self.link.as_ref().is_some_and(|l| l.no_file().is_some());
-        self.dirty.set(self.app.session.documents().iter().any(|d| d.is_dirty()));
+        self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
         self.fullscreen.tick(&mut self.app, ctx, no_file);
         if self.app.show.is_none()
             && let Some(host) = self.app.services.presenter.as_mut()
@@ -306,8 +307,10 @@ impl eframe::App for WebShell {
             hook.process(&mut self.app, &mut self.shell, drive, ui.ctx());
         }
         self.shell.ui(&mut self.app, ui, drive);
-        crate::waiting::page(&mut self.app, ui, drive, starbase_design::ui::Look::pick(self.shell.mode.is_dark()));
+        let look = starbase_design::ui::Look::pick(self.shell.mode.is_dark());
+        crate::waiting::page(&mut self.app, &mut self.shell, ui, drive, look);
         self.shell.own_windows(&mut self.app, ui.ctx());
+        self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
         }
@@ -406,7 +409,9 @@ fn send_preview_on_leave() -> Result<(), String> {
 fn guard_unload(dirty: Rc<Cell<bool>>) -> Result<(), String> {
     let window = web_sys::window().ok_or("no window")?;
     let guard = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
-        if !starbase_design::crash::reloading() && crate::shell::should_guard_unload(dirty.get(), crate::server::unsaved()) {
+        if !starbase_design::crash::reloading()
+            && crate::shell::should_guard_unload(dirty.get() || crate::spelling::unsent(), crate::server::unsaved())
+        {
             e.prevent_default();
             e.set_return_value("unsaved");
         }

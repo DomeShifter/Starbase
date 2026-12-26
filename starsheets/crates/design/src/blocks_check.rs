@@ -453,6 +453,67 @@ fn one_keyboard_shortcuts_window() {
     );
 }
 
+/// Card 645: windows that draw their own frame, with how many. A new window uses `ui::PickForm` (or
+/// `ui::pick_dialog`), which knows Enter, Escape, a click outside and where the keyboard goes afterwards.
+/// The list may only get shorter: a window that moved to the form goes off it.
+const OWN_WINDOWS: [(&str, usize); 12] = [
+    ("slides/app/src/connect.rs", 1),
+    ("slides/app/src/dialogs.rs", 1),
+    ("stardocs/app/src/connect.rs", 1),
+    ("stardocs/app/src/emoji.rs", 1),
+    ("stardocs/app/src/shell.rs", 2),
+    ("stardocs/app/src/versions.rs", 1),
+    ("stardocs/app/src/wordcount.rs", 1),
+    ("starsheets/app/src/filebrowser.rs", 1),
+    ("starsheets/app/src/house.rs", 1),
+    ("starsheets/crates/cmdsearch/src/lib.rs", 1),
+    ("starsheets/crates/design/src/about.rs", 1),
+    ("starsheets/crates/design/src/ui.rs", 2),
+];
+
+const WINDOW_CALLS: [&str; 2] = ["Modal::new(", "Window::new("];
+
+/// The files that open a window of their own, and how many. Tests and the shared pieces in `ui/` don't count.
+fn own_windows(files: &[(String, String)]) -> Vec<(&str, usize)> {
+    let count = |src: &str| -> usize { working_code(src).into_iter().map(|l| count_in_line("own-window", &WINDOW_CALLS, l)).sum() };
+    let shared = |rel: &str| rel.starts_with("starsheets/crates/design/src/ui/") || rel.ends_with("tests.rs") || rel.contains("/tests/");
+    let mut own: Vec<(&str, usize)> =
+        files.iter().filter(|(rel, _)| !shared(rel)).map(|(rel, src)| (rel.as_str(), count(src))).filter(|(_, n)| *n > 0).collect();
+    own.sort_unstable();
+    own
+}
+
+#[test]
+fn own_windows_are_seen() {
+    let of = |rel: &str, src: &str| own_windows(&[(rel.to_string(), src.to_string())]).first().map_or(0, |(_, n)| *n);
+    let app = "stardocs/app/src/new.rs";
+    assert_eq!(of(app, "let m = egui::Modal::new(id).show(ctx, |ui| ());\nuse egui::Window;\nWindow::new(\"x\")"), 2);
+    assert_eq!(of(app, "// egui::Modal::new(id)\nShortcutsWindow::new()"), 0);
+    assert_eq!(of(app, "fn a() {}\n#[cfg(test)]\nmod tests {\n    egui::Modal::new(id)\n}\n"), 0);
+    assert_eq!(of("stardocs/app/src/new_tests.rs", "egui::Modal::new(id)"), 0);
+    assert_eq!(of("starsheets/crates/design/src/ui/pick_dialog.rs", "egui::Modal::new(id)"), 0);
+}
+
+#[test]
+fn no_new_window_of_its_own() {
+    let root = repo_root();
+    let mut paths = Vec::new();
+    for dir in APP_DIRS.into_iter().chain(["starsheets/crates"]) {
+        rust_files(&root.join(dir), &mut paths);
+    }
+    let read = |f: &PathBuf| {
+        let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        (rel, std::fs::read_to_string(f).unwrap_or_default())
+    };
+    let files: Vec<(String, String)> = paths.iter().map(read).filter(|(rel, _)| !rel.ends_with("blocks_check.rs")).collect();
+    assert_eq!(
+        own_windows(&files),
+        OWN_WINDOWS,
+        "left: windows with a frame of their own; right: the known ones (OWN_WINDOWS). A new one: draw it with \
+         starbase_design::ui::PickForm. One that is gone: lower its number or take it off the list."
+    );
+}
+
 /// Card 639: public pieces of `ui` that nothing but tests calls, with what is to become of them. A shared
 /// piece that no app uses is how the apps came to draw their own: make the app use it in the same change.
 /// The list may only get shorter; a new piece may go on it only with the number of the card that will use it.

@@ -1,10 +1,10 @@
 //! Card 595, part 1B: the "Fields" window with real clicks and keys.
 
 use egui::{Key, vec2};
-use egui_kittest::Harness;
+use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
 
-use super::kanban_fields_window::FieldsWindow;
+use super::kanban_fields_window::{self, FieldsWindow};
 use super::kanban_model::Board;
 use super::kanban_model::tags::{self, At};
 use super::kanban_tags_tests::{click, file, keys, mouse, sample, seen, spot};
@@ -286,4 +286,47 @@ fn a_name_whose_tag_is_deleted_is_not_dropped_in_silence() {
             assert_eq!(said, if typed.is_empty() { "" } else { words }, "{target}");
         }
     }
+}
+
+/// The two ways in: "Fields" above the board, and "+ Add a field" on a card, straight to a new field's name.
+/// Somebody who may only look has neither.
+#[test]
+fn the_button_and_the_row_on_a_card_open_the_window() {
+    let page = |writable: bool, board: Board| {
+        let state = State { board, window: None, changed: 0 };
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            move |ui, s: &mut State| {
+                if kanban_fields_window::button(ui, writable) {
+                    s.window = Some(FieldsWindow::default());
+                }
+                if kanban_fields_window::add_row(ui, writable) {
+                    s.window = Some(FieldsWindow::new_field());
+                }
+                if s.window.as_mut().is_some_and(|w| w.show(ui.ctx(), &mut s.board, NOW).close) {
+                    s.window = None;
+                }
+            },
+            state,
+        );
+        h.run_steps(4);
+        h
+    };
+    for board in [Board::default(), sample()] {
+        let before = tags::live(&board).len();
+        let mut h = page(true, board);
+        click(&mut h, "kanban:fields");
+        assert!(h.state().window.as_ref().unwrap().state()["new"].is_null());
+        h.get_by_label("Fields are for the whole board: every card gets them.");
+        click(&mut h, "kanban:fields-done");
+        assert!(h.state().window.is_none());
+        click(&mut h, "kanban:add-field");
+        keys(&mut h, "Size", None);
+        assert_eq!(h.state().window.as_ref().unwrap().state()["new"], "Size");
+        keys(&mut h, "", Some(Key::Enter));
+        click(&mut h, "kanban:fields-done");
+        assert!(h.state().window.is_none());
+        assert_eq!(tags::live(&h.state().board).len(), before + 1);
+    }
+    let h = page(false, sample());
+    assert!(seen(&h, "kanban:fields").is_none() && seen(&h, "kanban:add-field").is_none());
 }

@@ -31,7 +31,7 @@ pub(crate) struct Palette {
 use starbase_design::current::docs as d;
 
 /// A design-crate colour (`0xRRGGBB`) as an egui colour (all look values live in crates/design).
-const fn rgb(colour: u32) -> Color32 {
+pub(crate) const fn rgb(colour: u32) -> Color32 {
     let [r, g, b] = starbase_design::parts(colour);
     Color32::from_rgb(r, g, b)
 }
@@ -105,10 +105,27 @@ pub(crate) fn set_browser_dark(app: &mut WordApp, dark: bool) {
     }
 }
 
-/// Card 638: the pages are drawn dark in dark mode unless this person chose white ones. Set in every
+/// Card 638: in dark mode the pages are dark, or white or the colour this person chose. Set in every
 /// frame before the page is drawn: another file or version on the page brings a view of its own.
 pub(crate) fn page_colour(app: &mut WordApp) {
     app.session.view.dark_mode = starbase_design::page_dark::dark_pages(is_dark());
+    app.screen_paper = starbase_design::page_dark::paper(is_dark()).map(|[r, g, b]| wordcraft_doc::Rgb(r, g, b));
+    // Read Mode has papers of its own, and so has a document with a page colour: the usual marks.
+    let paper = app.screen_paper.filter(|_| !app.session.view.read_mode && !wordcraft_render::has_own_page(&app.session.doc));
+    if MARKS.get().map(|m| m.paper) != paper {
+        MARKS.set(paper.map(crate::paper_marks::on));
+        crate::looks::apply(app);
+    }
+    app.screen_selection = marks().map(|m| m.selection);
+}
+
+thread_local! {
+    static MARKS: std::cell::Cell<Option<crate::paper_marks::Marks>> = const { std::cell::Cell::new(None) };
+}
+
+/// The comment and selection colours for the paper this person chose; `None` = the usual ones.
+pub(crate) fn marks() -> Option<crate::paper_marks::Marks> {
+    MARKS.get()
 }
 
 /// Tooltips: dark grey with white text, 4 px corners (Google's look, as StarSheets has).

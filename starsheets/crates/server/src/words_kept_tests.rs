@@ -25,6 +25,15 @@ impl Desk {
         send(&self.app, &self.ip, method, uri, &self.boss, &[], body.to_string().into_bytes()).await
     }
 
+    fn stored(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.file()).unwrap()).unwrap()
+    }
+
+    /// A change as the apps send it, for `boss`.
+    async fn change(&self, remove: Value, add: Value) -> Got {
+        self.ask("POST", "/api/words/change", &json!({ "for": "boss", "remove": remove, "add": add })).await
+    }
+
     async fn add(&self, word: &str) -> Got {
         self.ask("POST", "/api/words", &json!({ "word": word })).await
     }
@@ -36,6 +45,7 @@ impl Desk {
             ("GET", "/api/words", Value::Null),
             ("POST", "/api/words", json!({ "word": "newword" })),
             ("POST", "/api/words/import", json!({ "words": ["newword", "other"] })),
+            ("POST", "/api/words/change", json!({ "for": "boss", "remove": ["kept"], "add": [{ "as": "Keep" }] })),
             ("DELETE", "/api/words/kept", Value::Null),
             ("POST", "/api/words/remove", json!({ "word": "kept" })),
         ] {
@@ -100,13 +110,11 @@ async fn a_failed_write_is_not_a_no_to_the_word() {
 async fn what_a_newer_server_wrote_in_the_dictionary_is_not_lost() {
     let d = Desk::new().await;
     d.add("kept").await;
-    let newer = json!({ "format": 2, "details": { "kept": { "language": "nl" } }, "words": ["kept"] });
+    let newer = json!({ "format": 2, "more": { "kept": { "as": "Kept", "stress": "first" } }, "words": ["kept"] });
     std::fs::write(d.file(), newer.to_string()).unwrap();
-    let stored = || serde_json::from_slice::<Value>(&std::fs::read(d.file()).unwrap()).unwrap();
     let holds = |words: &[&str]| {
-        let mut want = newer.clone();
-        want["words"] = json!(words);
-        assert_eq!(stored(), want, "only the words changed");
+        let now = d.stored();
+        assert_eq!((&now["words"], &now["format"], &now["more"]["kept"]), (&json!(words), &newer["format"], &newer["more"]["kept"]));
     };
     assert_eq!(d.add("newword").await.json["words"], json!(["kept", "newword"]));
     holds(&["kept", "newword"]);
@@ -119,6 +127,69 @@ async fn what_a_newer_server_wrote_in_the_dictionary_is_not_lost() {
     std::fs::write(d.file(), richer).unwrap();
     d.all_refused("words that aren't plain text", words::DAMAGED).await;
     assert_eq!(std::fs::read(d.file()).unwrap(), richer);
+}
+
+/// Card 634: words are kept as typed, an edit is one request, and the answer says what was really done.
+#[tokio::test]
+async fn s634_a_change_keeps_words_as_typed_and_says_what_it_did() {
+    let d = Desk::new().await;
+    let got = d.change(json!([]), json!([{ "as": "Fenwick" }, { "as": "O’Brien", "added": "2026-01-02" }])).await;
+    assert_eq!((got.status, &got.json["words"], &got.json["for"]), (200, &json!(["fenwick", "o'brien"]), &json!("boss")), "{:?}", got.json);
+    assert_eq!((&got.json["more"]["fenwick"]["as"], got.json["more"]["fenwick"]["added"].as_str().map(str::len)), (&json!("Fenwick"), Some(10)));
+    assert_eq!(got.json["more"]["o'brien"], json!({ "as": "O’Brien", "added": "2026-01-02" }));
+    // Capitals only, with the other apostrophe.
+    let got = d.change(json!(["O'Brien"]), json!([{ "as": "o'brien", "added": "2026-01-02" }])).await;
+    assert_eq!(got.json["did"]["removed"], json!([{ "as": "O’Brien", "added": "2026-01-02" }]));
+    assert_eq!(d.stored()["more"]["o'brien"], json!({ "added": "2026-01-02" }));
+    // An edit into a word that is there, sent again after a lost answer.
+    d.add("fenwik").await;
+    let edit = || d.change(json!(["fenwik"]), json!([{ "as": "FENWICK" }]));
+    let got = edit().await;
+    assert_eq!((&got.json["did"]["added"], got.json["did"]["removed"][0]["as"].as_str()), (&json!([]), Some("fenwik")));
+    assert_eq!(got.json["more"]["fenwick"]["as"], json!("Fenwick"), "the word there stays as it is");
+    let before = std::fs::read(d.file()).unwrap();
+    let got = edit().await;
+    assert_eq!((got.status, &got.json["did"]), (200, &json!({ "added": [], "removed": [], "left_out": 0 })), "a repeat does no harm");
+    assert_eq!(std::fs::read(d.file()).unwrap(), before);
+}
+
+#[tokio::test]
+async fn s634_a_change_for_somebody_else_or_a_strange_one_changes_nothing() {
+    let d = Desk::new().await;
+    d.change(json!([]), json!([{ "as": "Kept" }])).await;
+    let before = std::fs::read(d.file()).unwrap();
+    let cases = [
+        (409, json!({ "for": "ann", "remove": ["kept"] })),
+        (400, json!({ "for": "boss", "remove": "kept" })),
+        (400, json!({ "for": "boss", "remove": ["kept"], "add": [{ "as": "x".repeat(65) }] })),
+        (400, json!({ "for": "boss", "remove": ["kept"], "add": [{ "added": "2026-12-25" }] })),
+    ];
+    for (code, body) in cases {
+        let got = d.ask("POST", "/api/words/change", &body).await;
+        assert_eq!((got.status, got.json["error"].is_string()), (code, true), "{body}: {:?}", got.json);
+        assert_eq!(std::fs::read(d.file()).unwrap(), before, "{body}");
+    }
+}
+
+/// A page of the version before stays open meanwhile: it knows only words in small letters.
+#[tokio::test]
+async fn s634_older_pages_never_take_a_words_capitals_away() {
+    let d = Desk::new().await;
+    d.change(json!([]), json!([{ "as": "Fenwick", "added": "2026-01-02" }, { "as": "NHS" }])).await;
+    let kept = d.stored()["more"]["fenwick"].clone();
+    assert_eq!(d.add("fenwick").await.json["words"], json!(["fenwick", "nhs"]));
+    assert_eq!(d.ask("POST", "/api/words/import", &json!({ "words": ["fenwick", "zed"] })).await.json["added"], json!(1));
+    assert_eq!(d.ask("DELETE", "/api/words/nhs", &Value::Null).await.json["words"], json!(["fenwick", "zed"]));
+    let now = d.stored();
+    assert_eq!((&now["more"]["fenwick"], now["more"].get("nhs")), (&kept, None));
+}
+
+#[tokio::test]
+async fn s634_the_words_import_and_change_can_be_removed() {
+    let d = Desk::new().await;
+    d.change(json!([]), json!([{ "as": "import" }, { "as": "change" }])).await;
+    assert_eq!(d.ask("DELETE", "/api/words/import", &Value::Null).await.json["words"], json!(["change"]));
+    assert_eq!(d.ask("DELETE", "/api/words/change", &Value::Null).await.json["words"], json!([]));
 }
 
 /// Review: an empty file, or a whole one with a byte order mark, holds nothing that could be lost by going on.
@@ -139,6 +210,87 @@ async fn r632_a_harmless_oddity_does_not_lock_the_dictionary() {
         got.push((what, d.add("newword").await.status));
     }
     assert_eq!(got, [("empty", 200), ("blank", 200), ("mark", 200), ("twice", 200)]);
+}
+
+/// Card 634: the way out of a damaged file. What was in it is kept aside, whole, and never over an
+/// earlier one; a file that is fine, or that the storage just can't give, is not touched.
+#[tokio::test]
+async fn s634_a_new_dictionary_keeps_the_damaged_file_aside() {
+    let d = Desk::new().await;
+    let here = &d;
+    let start = |who: &'static str| async move { here.ask("POST", "/api/words/new", &json!({ "for": who })).await };
+    let aside = || {
+        let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(d.file().parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap_or_default()))
+            .filter(|(n, _)| n.contains("damaged"))
+            .collect();
+        all.sort();
+        all
+    };
+    // Nothing wrong: nothing happens, the words are the answer (also for a press sent twice).
+    d.add("kept").await;
+    let whole = std::fs::read(d.file()).unwrap();
+    let got = start("boss").await;
+    assert_eq!((got.status, &got.json["words"], &got.json["for"]), (200, &json!(["kept"]), &json!("boss")), "{:?}", got.json);
+    assert_eq!(got.json["made"], json!(false));
+    assert_eq!((std::fs::read(d.file()).unwrap(), aside()), (whole.clone(), vec![]));
+    // Damaged: the answer says so, and only the person's own page can start again.
+    let broken = [&whole[..whole.len() - 4], b"other"];
+    std::fs::write(d.file(), broken[0]).unwrap();
+    assert_eq!(d.ask("GET", "/api/words", &Value::Null).await.json["damaged"], json!(true));
+    assert_eq!(start("ann").await.status, 409);
+    assert_eq!((std::fs::read(d.file()).unwrap(), aside()), (broken[0].to_vec(), vec![]));
+    let got = start("boss").await;
+    assert_eq!((got.status, &got.json["words"], &got.json["made"]), (200, &json!([]), &json!(true)), "{:?}", got.json);
+    assert_eq!(d.add("newword").await.json["words"], json!(["newword"]));
+    // Again on the same day: both are kept.
+    std::fs::write(d.file(), broken[1]).unwrap();
+    assert_eq!(start("boss").await.status, 200);
+    let kept = aside();
+    assert_eq!(kept.iter().map(|(_, b)| b.as_slice()).collect::<Vec<_>>(), broken, "{kept:?}");
+    assert!(kept.iter().all(|(n, _)| n.starts_with("boss.words.json.damaged-20") && !n.ends_with(".json")), "{kept:?}");
+    // The account goes: so do they.
+    words::forget(&d.app.store, "boss").unwrap();
+    assert_eq!((d.file().exists(), aside()), (false, vec![]));
+    // The storage gives an error: waiting helps, a new dictionary doesn't.
+    std::fs::create_dir_all(d.file()).unwrap();
+    let got = start("boss").await;
+    assert_eq!((got.status, got.json["error"].as_str(), got.json.get("damaged")), (503, Some(words::UNREADABLE), None));
+    assert!(d.file().is_dir() && aside().is_empty());
+}
+
+/// The damaged file can't be kept aside: then there is no new dictionary either.
+#[tokio::test]
+async fn s634_no_new_dictionary_when_the_damaged_one_cannot_be_kept() {
+    let d = Desk::new().await;
+    d.add("kept").await;
+    std::fs::write(d.file(), b"{\"words\":[\"kept\"").unwrap();
+    // A folder stands where the new file is prepared, so writing it fails: the damaged one stays.
+    std::fs::create_dir(d.file().with_file_name("boss.words.json.tmp")).unwrap();
+    let got = d.ask("POST", "/api/words/new", &json!({ "for": "boss" })).await;
+    assert_eq!(got.status, 500, "{:?}", got.json);
+    assert_eq!(std::fs::read(d.file()).unwrap(), b"{\"words\":[\"kept\"");
+    // Tried again: the copy that was made is enough, also when it works at last.
+    let copies = || {
+        let all = std::fs::read_dir(d.file().parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+        all.filter(|n| n.contains(".damaged-")).count()
+    };
+    assert_eq!(d.ask("POST", "/api/words/new", &json!({ "for": "boss" })).await.status, 500);
+    assert_eq!(copies(), 1);
+    std::fs::remove_dir(d.file().with_file_name("boss.words.json.tmp")).unwrap();
+    assert_eq!(d.ask("POST", "/api/words/new", &json!({ "for": "boss" })).await.status, 200);
+    assert_eq!(copies(), 1, "one damaged file, one copy");
+}
+
+#[tokio::test]
+async fn s634_forgetting_a_dictionary_takes_the_file() {
+    let d = Desk::new().await;
+    d.add("kept").await;
+    words::forget(&d.app.store, "boss").unwrap();
+    assert!(!d.file().exists());
+    assert_eq!(words::forget(&d.app.store, "boss").map_err(|e| e.kind()), Ok(()), "nothing there is fine");
 }
 
 /// Every word can be taken out again, also one that is a name in the address (`import`), by the pages of
@@ -225,8 +377,8 @@ async fn s632_a_word_on_its_way_does_not_bring_a_removed_dictionary_back() {
     assert_eq!(hers(), [""; 0], "the file came back");
     let new = json!({"username": "ann", "name": "Ann", "password": "annpassword"});
     assert_eq!(d.ask("POST", "/api/users", &new).await.status, 200, "the name is free");
-    assert_eq!(words::list(s, "ann").unwrap(), [""; 0]);
-    assert_eq!(words::add(s, "ann", "mine").unwrap(), ["mine"]);
+    assert!(words::list(s, "ann").unwrap().is_empty());
+    assert_eq!(words::add(s, "ann", "mine").unwrap().len(), 1);
 }
 
 /// Whether the account is still there can't be read: that is not a no, and nothing is written.
@@ -240,7 +392,7 @@ async fn s632_accounts_that_cannot_be_read_are_not_a_removed_account() {
     std::fs::create_dir(&users).unwrap();
     crate::store::forget_kept(&users);
     let got = words::add(&d.app.store, "ann", "newword");
-    assert_eq!(got, Err((503, words::UNREADABLE.to_string())));
+    assert_eq!(got.map(|w| w.len()), Err((503, words::UNREADABLE.to_string())));
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
@@ -320,7 +472,7 @@ async fn s632_removing_an_account_leaves_a_neighbour_with_an_odd_name_alone() {
     assert_eq!(theirs(), before, "removing ann took somebody else's files");
     assert!(crate::kept_by_name::no_left_overs(s, "ann").is_ok(), "theirs are not ann's left-overs");
     for u in odd {
-        assert_eq!(words::add(s, u, "more").unwrap(), ["mine", "more"]);
+        assert!(words::add(s, u, "more").unwrap().keys().eq(["mine", "more"]));
     }
 }
 

@@ -751,6 +751,8 @@ mod library_cache_tests;
 mod library_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
+#[path = "locked_unread_tests.rs"]
+mod locked_unread_tests;
 #[path = "lookalike_allowed_tests.rs"]
 mod lookalike_allowed_tests;
 #[path = "lookalike_cache_tests.rs"]

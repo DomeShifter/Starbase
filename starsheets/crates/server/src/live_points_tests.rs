@@ -228,7 +228,7 @@ impl Real {
     fn joins(&mut self, app: &Shared, file: &str, conn: &str) {
         let (out, rx) = unbounded_channel();
         (self.rx, self.conn) = (rx, conn.into());
-        app.rooms.send(app, file, RoomMsg::Join { client: conn.into(), tab: "tab".into(), user: None, can_edit: true, out, have: None });
+        app.rooms.send(app, file, RoomMsg::Join { client: conn.into(), tab: "tab".into(), user: None, can_edit: true, out, have: None, line: None });
         self.hears(app, file, |m| matches!(m, ToClient::Welcome { .. }));
     }
 
