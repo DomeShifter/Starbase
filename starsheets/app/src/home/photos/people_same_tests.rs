@@ -285,7 +285,7 @@ fn a_second_press_soon_after_add_adds_nothing() {
     press(&mut d, "people:sheet-go");
     assert_eq!((sent(&d).len(), sheet(&d)["start"].clone()), (1, json!(60)));
     for _ in 0..400 {
-        if d.home().photos.alb.ppl.sheets.sheet.as_ref().unwrap().here == 5 {
+        if sheet(&d)["here"] == 5 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
