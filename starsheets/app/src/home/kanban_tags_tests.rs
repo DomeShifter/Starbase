@@ -350,7 +350,7 @@ fn arrows_pressed_in_one_frame_all_count() {
     press(&mut h, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::Enter]);
     assert_eq!(on(&h)["place"], json!(["old", "p1", "p3"]), "the third row is Sheets");
     press(&mut h, &[Key::ArrowUp, Key::ArrowUp, Key::Enter]);
-    assert_eq!(on(&h)["place"], json!(["old", "p3"]), "two up is Drive, which goes off");
+    assert_eq!(on(&h)["place"], json!(["old", "p1", "p3", "p2"]), "nothing is lit after a choice: up is the last row, and up again is Docs");
 }
 
 #[test]
