@@ -45,14 +45,14 @@ impl World {
         assert_eq!(g.status, 201, "{}", g.json);
         g.json["id"].as_str().unwrap().to_string()
     }
-    async fn new(&self, who: &str, more: &str) -> Got {
+    async fn ask(&self, who: &str, more: &str) -> Got {
         self.send(who, "POST", &format!("/api/new?{more}"), vec![]).await
     }
     async fn save_as(&self, who: &str, id: &str, name: &str, token: &str) -> Got {
-        self.new(who, &format!("kind=doc&name={}&template=file:{id}&as=template&token=tpl-{token}", enc(name))).await
+        self.ask(who, &format!("kind=doc&name={}&template=file:{id}&as=template&token=tpl-{token}", enc(name))).await
     }
-    async fn from(&self, who: &str, id: &str, name: &str, token: &str) -> Got {
-        self.new(who, &format!("kind=doc&name={}&template=file:{id}&token=tpl-{token}", enc(name))).await
+    async fn use_it(&self, who: &str, id: &str, name: &str, token: &str) -> Got {
+        self.ask(who, &format!("kind=doc&name={}&template=file:{id}&token=tpl-{token}", enc(name))).await
     }
     async fn bytes(&self, who: &str, id: &str) -> Vec<u8> {
         let g = self.send(who, "GET", &format!("/api/files/{id}"), vec![]).await;
@@ -93,7 +93,7 @@ async fn a_template_and_a_document_from_it_leave_the_source_alone() {
     let t = w.save_as(&w.ann, &src, "Club letter", "keep-1").await;
     let tid = id_of(&t);
     assert_eq!((t.json["name"].as_str(), t.json["folder"].as_str()), (Some("Club letter.dotx"), Some("ann")), "{}", t.json);
-    let d = w.from(&w.ann, &tid, "To Bob", "keep-2").await;
+    let d = w.use_it(&w.ann, &tid, "To Bob", "keep-2").await;
     let did = id_of(&d);
     assert_eq!(d.json["name"], "To Bob.docx");
     assert_eq!(look().await, before, "the document saved as a template: same bytes, version and people");
@@ -124,24 +124,24 @@ async fn the_same_token_twice_is_one_file_and_a_taken_name_gets_a_number() {
 async fn only_somebody_who_can_see_the_template_can_use_it() {
     let w = world().await;
     let tid = id_of(&w.save_as(&w.ann, &w.upload(&w.ann, "Letter.docx", file(&[])).await, "Club", "see-1").await);
-    let made_up = w.from(&w.bob, "0123456789abcdef", "Mine", "see-2").await;
+    let made_up = w.use_it(&w.bob, "0123456789abcdef", "Mine", "see-2").await;
     assert_eq!(made_up.status, 404, "{}", made_up.json);
     let same = |g: &Got, what: &str| assert_eq!((g.status, &g.bytes), (made_up.status, &made_up.bytes), "{what}");
-    same(&w.from(&w.bob, &tid, "Mine", "see-3").await, "not shared");
+    same(&w.use_it(&w.bob, &tid, "Mine", "see-3").await, "not shared");
     same(&w.save_as(&w.bob, &tid, "Mine", "see-3b").await, "not shared, as a template");
     w.share(&w.ann, &tid, "bob", "view").await;
-    let g = w.from(&w.bob, &tid, "Mine", "see-3").await;
+    let g = w.use_it(&w.bob, &tid, "Mine", "see-3").await;
     let mine = id_of(&g);
     assert_eq!(g.json["folder"], "bob", "somebody who may only view it uses it, and the new file is theirs");
     assert!(part(&w.bytes(&w.bob, &mine).await, "docProps/core.xml").contains("Bob Ray"));
     // The share ends before Create is pressed.
     let end = post(&w.app, &w.ip, &format!("/api/files/{tid}/sharing"), &w.ann, json!({"people": {"bob": "remove"}})).await;
     assert_eq!(end.status, 200, "{}", end.json);
-    same(&w.from(&w.bob, &tid, "Mine", "see-4").await, "no longer shared");
+    same(&w.use_it(&w.bob, &tid, "Mine", "see-4").await, "no longer shared");
     // In the Bin: also for its owner, and for the server's owner.
     assert!(w.send(&w.ann, "DELETE", &format!("/api/files/{tid}"), vec![]).await.status < 300);
-    same(&w.from(&w.ann, &tid, "Mine", "see-5").await, "binned");
-    same(&w.from(&w.boss, &tid, "Mine", "see-6").await, "binned, the server's owner");
+    same(&w.use_it(&w.ann, &tid, "Mine", "see-5").await, "binned");
+    same(&w.use_it(&w.boss, &tid, "Mine", "see-6").await, "binned, the server's owner");
     assert_eq!(w.count(&w.bob, "bob").await, 1);
 }
 
@@ -152,7 +152,7 @@ async fn a_folder_one_may_only_view_takes_no_template() {
     let g = post(&w.app, &w.ip, "/api/folders/sharing?path=ann%2FTeam", &w.ann, json!({"people": {"bob": "view"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let src = w.upload(&w.bob, "Letter.docx", file(&[])).await;
-    let g = w.new(&w.bob, &format!("kind=doc&name=X&template=file:{src}&as=template&folder=ann%2FTeam&token=tpl-folder")).await;
+    let g = w.ask(&w.bob, &format!("kind=doc&name=X&template=file:{src}&as=template&folder=ann%2FTeam&token=tpl-folder")).await;
     assert_eq!((g.status, g.json["error"].as_str()), (403, Some("You can only view “Team”.")), "{}", g.json);
 }
 
@@ -163,11 +163,11 @@ async fn a_refusal_makes_nothing_says_why_and_the_same_token_works_afterwards() 
     let src = w.upload(&w.ann, "Letter.docx", file(&[("word/document.xml", &ins)])).await;
     let g = w.save_as(&w.ann, &src, "Club", "no-1").await;
     assert_eq!((g.status, g.json["error"].as_str()), (422, Some("Suggestions are still open. Accept or reject them, then save as template.")));
-    let g = w.from(&w.ann, &src, "Club", "no-2").await;
+    let g = w.use_it(&w.ann, &src, "Club", "no-2").await;
     assert_eq!(g.json["error"], "This template has open suggestions. Settle them in the template first.");
     // Somebody who can't change the file can't settle them.
     w.share(&w.ann, &src, "bob", "comment").await;
-    for g in [w.save_as(&w.bob, &src, "Club", "no-3").await, w.from(&w.bob, &src, "Club", "no-4").await] {
+    for g in [w.save_as(&w.bob, &src, "Club", "no-3").await, w.use_it(&w.bob, &src, "Club", "no-4").await] {
         assert!(g.json["error"].as_str().unwrap().ends_with("Ask someone who can change it to settle them."), "{}", g.json);
     }
     let signed = w.upload(&w.ann, "Signed.docx", file(&[("_xmlsignatures/sig1.xml", "<s/>")])).await;
@@ -203,7 +203,7 @@ async fn odd_asks_are_refused() {
         ("a macro file", format!("kind=doc&template=file:{macros}&as=template")),
         ("not a document", format!("kind=doc&template=file:{text}&as=template")),
     ] {
-        let g = w.new(&w.ann, &format!("{ask}&name=X&token=tpl-odd")).await;
+        let g = w.ask(&w.ann, &format!("{ask}&name=X&token=tpl-odd")).await;
         assert_eq!(g.status, 400, "{what}: {}", g.json);
     }
     assert_eq!(w.count(&w.ann, "ann").await, 3);
@@ -236,14 +236,14 @@ async fn outside_content_stays_as_it_was_for_each_person() {
     let src = w.upload(&w.ann, "Letter.docx", file(&[])).await;
     assert!(!w.external(&w.ann, &src).await, "an upload is from outside");
     let t = id_of(&w.save_as(&w.ann, &src, "Club", "ext-1").await);
-    let d = id_of(&w.from(&w.ann, &t, "New", "ext-2").await);
+    let d = id_of(&w.use_it(&w.ann, &t, "New", "ext-2").await);
     assert_eq!((w.external(&w.ann, &t).await, w.external(&w.ann, &d).await), (false, false), "still blocked for the maker");
     w.share(&w.ann, &t, "bob", "view").await;
-    let b = id_of(&w.from(&w.bob, &t, "Bob's", "ext-3").await);
+    let b = id_of(&w.use_it(&w.bob, &t, "Bob's", "ext-3").await);
     assert!(!w.external(&w.bob, &b).await, "and for Bob");
     // Ann allows it in the template: hers follow, Bob's don't.
     assert_eq!(post(&w.app, &w.ip, &format!("/api/files/{t}/external"), &w.ann, json!({"allow": true})).await.status, 200);
-    let d = id_of(&w.from(&w.ann, &t, "New", "ext-4").await);
-    let b = id_of(&w.from(&w.bob, &t, "Bob's", "ext-5").await);
+    let d = id_of(&w.use_it(&w.ann, &t, "New", "ext-4").await);
+    let b = id_of(&w.use_it(&w.bob, &t, "Bob's", "ext-5").await);
     assert_eq!((w.external(&w.ann, &d).await, w.external(&w.bob, &b).await), (true, false));
 }
