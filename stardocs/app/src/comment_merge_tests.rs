@@ -72,7 +72,11 @@ fn in_copy(s: &mut Session, old: &str, new: &str) {
     let off = s.doc.para(StoryRef::Body, &path).unwrap().text.rfind(old).unwrap();
     let pos = |off| Pos { story: StoryRef::Body, path: path.clone(), off };
     s.sel = wordcraft_engine::Selection { anchor: pos(off), focus: pos(off + old.len()) };
-    if new.is_empty() { run(s, "text.delete", json!({})) } else { run(s, "text.insert", json!({ "text": new })) };
+    if new.is_empty() {
+        run(s, "text.delete", json!({}))
+    } else {
+        run(s, "text.insert", json!({ "text": new }))
+    };
 }
 
 /// A document's text without its objects, and what each comment says and is on: "says|on".
