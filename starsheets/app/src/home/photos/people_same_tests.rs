@@ -128,6 +128,19 @@ fn press(d: &mut Driver, name: &str) {
     d.frames(3);
 }
 
+/// Frames until `n` pictures of the batch are here (one of them never comes), and a second more.
+fn pictures_here(d: &mut Driver, n: usize) {
+    for _ in 0..400 {
+        if sheet(d)["here"] == n {
+            d.frames(14);
+            return;
+        }
+        d.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("{n} pictures never came: {}", sheet(d));
+}
+
 /// The batch scrolled through, down and up again.
 fn look_through(d: &mut Driver) {
     pictures_in(d);
@@ -327,7 +340,7 @@ fn a_picture_that_never_comes_does_not_keep_the_button_asleep() {
     s.on_fn(Method::Get, "api/photos/people/face/1003/*", |_| Reply::Hold);
     let mut d = people(&s);
     press(&mut d, "people:same-look");
-    d.frames(40);
+    pictures_here(&mut d, 4);
     d.expect_text("Waiting for 1 picture");
     d.frames(120);
     d.expect_text("1 face can't be shown and will be asked again");
@@ -405,6 +418,7 @@ fn the_whole_photo_opens_and_one_escape_goes_one_step_back() {
     pictures_in(&mut d);
     press(&mut d, "people:sheet-photo:2");
     assert_eq!((sheet(&d)["photo"].clone(), sheet(&d)["off"].clone()), (json!(1002), json!(0)), "looking does not untick");
+    d.frames(10); // the window grows to the height of the photo
     press(&mut d, "people:sheet-flip");
     d.expect_text("Not ticked: this is not Sam");
     d.key(egui::Key::Escape);
@@ -464,6 +478,7 @@ fn tick_all_leaves_the_other_batches_alone() {
     pictures_in(&mut d);
     press(&mut d, "people:sheet-face:1");
     press(&mut d, "people:sheet-undo");
+    d.frames(10); // the window grows back to its full height
     press(&mut d, "people:sheet-all");
     assert_eq!(sheet(&d)["off"], 60);
     press(&mut d, "people:sheet-all");
@@ -505,16 +520,19 @@ fn an_undo_after_a_lost_answer_frees_the_ticks() {
     s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(502, json!({"error": "No answer."})));
     pictures_in(&mut d);
     press(&mut d, "people:sheet-go");
-    d.expect_text("The ticks can't change until you press the button again");
+    press(&mut d, "people:sheet-face:1");
+    assert_eq!(sheet(&d)["off"], 0, "they stand still while it isn't known");
+    let said = d.count_text("The ticks can't change until you press the button again");
     press(&mut d, "people:sheet-undo");
     assert_eq!(sheet(&d)["start"], 0);
     pictures_in(&mut d);
     press(&mut d, "people:sheet-face:1");
-    assert_eq!(sheet(&d)["off"], 1);
+    assert_eq!(sheet(&d)["off"], 1, "free again");
+    assert_eq!(said, 1, "and the window said why");
 }
 
-/// Two questions with a Yes each (faces 1000 and 2000, both maybe Sam).
-fn two_cards() -> Rc<FakeServer> {
+/// Three questions with a Yes each (faces 1000, 2000 and 3000, all maybe Sam).
+fn three_cards() -> Rc<FakeServer> {
     let s = server(1);
     let sam = json!({"id": "p1", "name": "Sam", "count": 214, "face": LAST, "cover": {"id": format!("{LAST:016x}"), "v": "1"}, "box": [0.38, 0.28, 0.24, 0.46]});
     let q = |n: u32| {
@@ -525,7 +543,7 @@ fn two_cards() -> Rc<FakeServer> {
     s.on(
         Method::Get,
         "api/photos/people",
-        json!({"on": true, "people": [sam], "groups": [], "groups_total": 0, "questions_total": 2, "ignored": [], "notfaces": [], "questions": [q(1000), q(2000)]}),
+        json!({"on": true, "people": [sam], "groups": [], "groups_total": 0, "questions_total": 3, "ignored": [], "notfaces": [], "questions": [q(1000), q(2000), q(3000)]}),
     );
     s
 }
@@ -535,7 +553,7 @@ fn two_cards() -> Rc<FakeServer> {
 #[test]
 fn two_quick_clicks_on_a_card_answer_one_question() {
     for word in ["yes", "no"] {
-        let mut d = people(&two_cards());
+        let mut d = people(&three_cards());
         let at = at(&d, &format!("people:same-{word}"));
         d.click_at(at);
         d.click_at(at);
@@ -546,6 +564,26 @@ fn two_quick_clicks_on_a_card_answer_one_question() {
         d.frames(3);
         assert_eq!(sent(&d).len(), 2, "{word}: a second later the next one can be");
     }
+}
+
+/// A click that closes the window with all faces must not answer the card behind it either.
+#[test]
+fn a_card_behind_the_window_sleeps_a_second_after_it_closes() {
+    let mut d = people(&three_cards());
+    let q = d.home().photos.alb.ppl.questions[1].clone();
+    let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+    d.home_mut().photos.sheet_open(&ctx, &store, &q);
+    d.frames(14);
+    d.key(egui::Key::Escape);
+    d.frames(2);
+    assert!(sheet(&d).is_null());
+    let at = at(&d, "people:same-yes");
+    d.click_at(at);
+    d.frames(1);
+    assert_eq!(sent(&d).len(), 0);
+    d.frames(14);
+    d.click_at(at);
+    assert_eq!(sent(&d).len(), 1);
 }
 
 /// A face unticked and Add pressed within one drawn frame: the face is left out.
@@ -562,8 +600,9 @@ fn an_untick_and_add_in_one_frame_leaves_the_face_out() {
     d.h.step();
     d.h.get_by_label("Face 2").focus();
     d.h.step();
-    d.h.event(egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
-    d.h.event(button(false));
+    // Both in one frame (`event` would draw one between them).
+    let space = egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    d.h.input_mut().events.extend([space, button(false)]);
     d.h.step();
     d.frames(3);
     assert_eq!(sent(&d), [json!({"shown": [1000, 1001, 1002, 1003, 1004], "yes": [1000, 1002, 1003, 1004]})]);
@@ -609,7 +648,8 @@ fn pressing_again_sends_the_same_faces() {
     s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(502, json!({"error": "No answer."})));
     let mut d = people(&s);
     press(&mut d, "people:same-look");
-    d.frames(160);
+    pictures_here(&mut d, 4);
+    d.frames(120);
     press(&mut d, "people:sheet-go");
     assert_eq!(sent(&d).len(), 1);
     s.answer_held("api/photos/people/face/1003", |_| Reply::Bytes(200, portrait(1003, 160, 160)));
