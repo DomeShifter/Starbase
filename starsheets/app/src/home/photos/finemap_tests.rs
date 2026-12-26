@@ -507,3 +507,29 @@ fn map_detail_lies_over_the_map() {
     click(&mut r, button);
     assert!(r.pm.map.test_state()["detail"].is_null());
 }
+
+/// The panel opens before the server has answered, small; with the answer it grows until every row is
+/// on it, and shrinks again (seen in the browser on 26 Dec: it stayed small and hid all the rows).
+#[test]
+fn map_detail_grows_with_what_it_shows() {
+    let mut r = with_choice();
+    let button = control(&r, "map-detail-button").expect("the button").center();
+    click(&mut r, button);
+    let small = control(&r, "map-detail-panel").expect("the panel");
+    let mut s = state("aa-1");
+    let offer = |id: &str, name: &str, level: u64| json!({"id": id, "name": name, "level": level, "bytes": 170_509_880, "offer": {"id": id, "bytes": 170_509_880}});
+    let cities = json!({"id": "c", "name": "Cities", "level": 6, "bytes": 19_400_000, "comes_with": true, "in_use": true});
+    s["detail"] = json!({"owner": true, "outside": false, "rows": [cities, offer("t", "Towns", 8), offer("v", "Villages", 10)], "job": null, "free": 212_000_000_000u64, "spare": 1_000_000_000});
+    assert!(r.answer("api/photos/map", 200, &s) > 0, "it asked");
+    (0..4).for_each(|_| r.frame());
+    let panel = control(&r, "map-detail-panel").unwrap();
+    assert!(panel.height() > small.height() + 100.0, "{small:?} then {panel:?}");
+    let mut last = None;
+    r.draw(|pm, ui, store| {
+        pm.map_ui(ui, store);
+        last = house::target_rect(ui.ctx(), "places:map-detail:villages:download");
+    });
+    let last = last.expect("the last row's button");
+    assert!(panel.contains_rect(last), "{last:?} in {panel:?}");
+    assert!(Rect::from_min_size(egui::Pos2::ZERO, SCREEN).contains_rect(panel), "{panel:?}");
+}

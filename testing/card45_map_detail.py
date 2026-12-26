@@ -2,7 +2,7 @@
 """Card 45: "Map detail" in Settings > Photos and on the map in Places, with a real mouse and two people.
 Needs testing/map_release_server.py running beside the test server, a debug build of the server and
 SSTEST_ENV='-e STARBASE_MAP_DIR=/folder-with-Cities -e STARBASE_CHECK_MAP_RELEASES=http://HOST:PORT'.
-Run:  testing/card45_map_detail.py TESTN http://HOST:PORT [browsers]     (shots in ~/.cache/starbase-shots/c45b)
+Run:  testing/card45_map_detail.py --testn N HOST:PORT [browsers]     (shots in ~/.cache/starbase-shots/c45b)
  1. The round button opens "Map detail" in Places; Escape closes it; a click on it doesn't move the map.
  2. Towns: Download, Stop, Continue; when it is done the map changes by itself, also for bob, who touches nothing.
  3. The release server away: the download says so and keeps what is here; Continue finishes it; Towns is in Villages.
@@ -172,7 +172,7 @@ def main():
     for b in a[2:] or ["chromium", "firefox"]:
         with Session(b, testn=int(a[0]), outdir="shots", theme="dark") as s:
             s.sign_in("ada").open("drive")
-            run(s, second(s, "bob"), b, a[1].rstrip("/"))
+            run(s, second(s, "bob"), b, "http://" + a[1])
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
     sys.exit(1 if FAILS else 0)
 
