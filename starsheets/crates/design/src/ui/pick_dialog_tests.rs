@@ -316,6 +316,14 @@ fn two_in_one_frame_count_once_and_the_first_wins() {
     at_once(&mut h, [Event::PointerMoved(at)]);
     at_once(&mut h, [button(at, true), button(at, false), key(Key::Enter, true)]);
     assert_eq!(ends(&h), [FormEnd::Other(0)], "Cancel, then Enter");
+
+    for (first, wins, then) in [(Key::Escape, FormEnd::Esc, FormEnd::Main), (Key::Enter, FormEnd::Main, FormEnd::Other(0))] {
+        let mut h = opened(|_| ());
+        let at = place(&h, then);
+        at_once(&mut h, [Event::PointerMoved(at)]);
+        at_once(&mut h, [key(first, true), button(at, true), button(at, false)]);
+        assert_eq!(ends(&h), [wins], "{first:?}, then a click on {then:?}");
+    }
 }
 
 #[test]
