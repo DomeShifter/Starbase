@@ -208,8 +208,10 @@ def run(case):
                 time.sleep(0.5)
                 s.click_text("Settings"); s.click_text("settings:section:spelling")
                 assert s.wait_for(lambda: here() == ["keptword"], 30), s.snapshot("spell")
-                gone = []
+                gone, again = [], []
                 def lose(x):
+                    if gone and again is not None and x.request.method == "GET":
+                        return again.append(x)  # the page reads the list again at once, and with it the note goes
                     if (x.request.post_data_json or {}).get("remove") and not gone:
                         x.fetch()
                         return gone.append(x)
@@ -224,6 +226,9 @@ def run(case):
             gone[0].abort()
             s.need(s.wait_for(lambda: spell("failed") if app == "docs" else spell("error"), 10), "the page knows that no answer came", s.snapshot("spell"))
             s.shot(f"{BR}-{case}-no-answer")
+            reads, again = again, None
+            for x in reads:
+                x.continue_()
             s.click_xy(*at)
             rec("Undo shows the word again at once", s.wait_for(lambda: here() == ["keptword"], 5), here())
             rec("Undo puts the word back on the server", s.wait_for(lambda: on_server() == ["keptword"], 25), on_server())

@@ -32,7 +32,7 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session, dig
+from starbase_ui import Session, dig, set_theme
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
@@ -249,6 +249,7 @@ def run(case):
                 rec("nothing is added by itself", words()["words"] == ["keptword"] and len(old()) == 3, (words(), old()))
                 for dark in (True, False):
                     with s.setup():
+                        set_theme(s.ctx, dark)  # the session itself writes "light" on every page it opens
                         s.ensure_theme(dark)
                         s.open(app)
                         settings()
