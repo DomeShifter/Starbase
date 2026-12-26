@@ -62,7 +62,7 @@ fn a_refused_note_request_saves_the_unsaved_draft() {
     ask(&mut a, &mut n, "C5");
     assert_eq!(n.editing, Some(Writing { at: at(&a, CellRef::new(4, 2)), text: String::new(), was: String::new() }));
     // On the thread's cell the request is refused (the reply box opens) and the draft is saved.
-    let mut n = Notes { editing: draft.map(|d| Writing { text: "finished".into(), ..d }), ..Default::default() };
+    let mut n = Notes { editing: draft.map(|d| Writing { text: "finished".into(), was: "half-written".into(), ..d }), ..Default::default() };
     ask(&mut a, &mut n, "B2");
     assert!(n.comments.writing(), "the thread's reply box opens");
     assert_eq!(n.editing, None);

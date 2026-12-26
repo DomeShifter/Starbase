@@ -85,6 +85,12 @@ fn reword(title: &str, text: &str) -> (String, String) {
 }
 
 impl Messages {
+    /// The title and words of the box on screen (the test hook).
+    #[cfg(target_arch = "wasm32")]
+    pub fn shown(&self) -> Option<(&str, &str)> {
+        self.showing.as_ref().map(|(title, text)| (title.as_str(), text.as_str()))
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         if self.showing.is_none()
             && let Some((t, m)) = app.message.take()

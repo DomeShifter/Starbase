@@ -696,6 +696,80 @@ fn queue_compares_copies_only_when_nothing_waits() {
     assert!(a.q.is_empty());
 }
 
+/// Card 580: access ends while changes wait: what was typed can be told before they are dropped.
+#[test]
+fn note_and_comment_typed_waiting_is_told() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    assert_eq!(a.q.typed_waiting(), "");
+    a.run("home.bold", json!({"range": "A1"}), false);
+    assert_eq!(a.q.typed_waiting(), "", "nothing typed");
+    a.run("review.newComment", json!({"cell": "B2", "text": "a long thought", "new": true}), false);
+    a.run("review.newNote", json!({"cell": "C3", "text": "a note", "was": ""}), true);
+    let said = a.q.typed_waiting();
+    for words in ["B2 (\u{201c}a long thought\u{201d})", "C3 (\u{201c}a note\u{201d})"] {
+        assert!(said.contains(words), "{said:?}");
+    }
+}
+
+/// Which cells a delete left, and how many went, as told once it is in the file.
+fn left(h: &Heard) -> Vec<(String, bool, usize)> {
+    h.kept.iter().flat_map(|k| k.cells.iter().map(|(at, note)| (at.a1(), *note, k.gone))).collect()
+}
+
+fn notes(s: &Session) -> Vec<String> {
+    wb(s).sheets[0].comments.keys().map(CellRef::a1).collect()
+}
+
+/// Ada deletes notes while Ben changes one of them: at the same moment, while she is not connected, and
+/// when the connection breaks before the answer. The changed one stays, and she hears it once.
+#[test]
+fn note_and_comment_a_delete_leaves_what_ben_changed() {
+    for id in ["review.deleteComment", "edit.clearAll", "edit.clearComments"] {
+        for how in ["same moment", "not connected", "answer lost"] {
+            let mut server = Server::new();
+            for at in ["B2", "B3"] {
+                server.ben("review.newNote", json!({"cell": at, "text": "old"}));
+            }
+            let mut a = Ada::join(&server);
+            let mut out = a.run(id, json!({"range": "B2:B3"}), how != "not connected");
+            assert!(notes(&a.s).is_empty());
+            let theirs = server.ben("review.newNote", json!({"cell": "B3", "text": "Ben's", "was": "old"}));
+            if how == "same moment" {
+                let h = a.q.applied(&mut a.s, server.seq, false, 0, &theirs);
+                assert!(h.kept.is_empty(), "not told before the server has it");
+            } else if how == "not connected" {
+                out = rejoin(&mut a, &server, &Done::default()).send;
+            }
+            let ToServer::Change { cseq, change, .. } = out.remove(0) else { panic!("a change") };
+            crate::apply(&mut server.s, &change).unwrap();
+            server.seq += 1;
+            let told =
+                if how == "answer lost" { rejoin(&mut a, &server, &took(cseq)) } else { a.q.applied(&mut a.s, server.seq, true, cseq, &change) };
+            assert_eq!(left(&told), [("B3".to_string(), true, 1)], "{id}, {how}");
+            assert_eq!((notes(&server.s), notes(&a.s)), (vec!["B3".into()], vec!["B3".to_string()]), "{id}, {how}");
+            // Ben's own delete tells Ada nothing.
+            let gone = server.ben("review.deleteComment", json!({"cell": "B3"}));
+            assert!(a.q.applied(&mut a.s, server.seq, false, 0, &gone).kept.is_empty() && notes(&a.s).is_empty());
+        }
+    }
+}
+
+/// A page that doesn't say what the person saw deletes nothing.
+#[test]
+fn note_and_comment_a_delete_that_says_nothing_is_refused() {
+    let mut server = Server::new();
+    for id in gridcraft_engine::COMMENT_DELETES {
+        server.ben("review.newNote", json!({"cell": "B2", "text": "Ben's", "was": "Ben's"}));
+        let mut change = Ada::join(&server).run(id, json!({"range": "B2"}), true);
+        let ToServer::Change { change: Change::Cmd { ref mut params, .. }, .. } = change[0] else { panic!("a command") };
+        params.as_object_mut().unwrap().remove("seen").expect("it says it");
+        let ToServer::Change { change, .. } = change.remove(0) else { panic!("a change") };
+        assert_eq!(crate::apply(&mut server.s, &change), Err(crate::NOT_SEEN.into()));
+        assert_eq!(notes(&server.s), ["B2"], "{id}");
+    }
+}
+
 /// `cols` as the grid's drag names them.
 fn drag(s: &mut Session, id: &str, lines: &str, size: u32) -> SyncStep {
     let mut st = step(s, "home.columnWidth", json!({"range": "B1", "width": size}));

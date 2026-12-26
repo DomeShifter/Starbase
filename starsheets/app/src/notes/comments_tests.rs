@@ -48,12 +48,12 @@ fn card_clicks_run_the_right_commands() {
     s.execute("review.newComment", json!({ "cell": "B7", "text": "Hi", "author": "Maya Lee (maya)" })).unwrap();
     let get = |s: &gridcraft_engine::Session| s.active().unwrap().wb.active().unwrap().comments.get(&b7).cloned();
     for (a, resolved) in [(ThreadAction::Resolve, true), (ThreadAction::Reopen, false)] {
-        let (cmd, p) = command(a, b7).unwrap();
+        let (cmd, p) = command(a, b7, &get(&s).unwrap(), None).unwrap();
         s.execute(cmd, p).unwrap();
         assert_eq!(get(&s).unwrap().resolved, resolved, "{a:?}");
     }
-    assert!(command(ThreadAction::Edit(0), b7).is_none(), "Edit opens the box, it runs nothing");
-    let (cmd, p) = command(ThreadAction::Delete(0), b7).unwrap();
+    assert!(command(ThreadAction::Edit(0), b7, &get(&s).unwrap(), None).is_none(), "Edit opens the box, it runs nothing");
+    let (cmd, p) = command(ThreadAction::Delete(0), b7, &get(&s).unwrap(), None).unwrap();
     s.execute(cmd, p).unwrap();
     assert!(get(&s).is_none());
 }
@@ -213,7 +213,7 @@ fn sheets_reply_box_mentions_priya() {
     let Some(starbase_design::ui::comment_composer::ComposerEvent::Sent { text, named }) = h.state().1.first().cloned() else {
         panic!("Ctrl+Enter sends: {:?}", h.state().1)
     };
-    let (cmd, p) = sent(Writing::Reply, CellRef::new(6, 1), &text);
+    let (cmd, p) = sent(Writing::Reply, CellRef::new(6, 1), &text, "", None);
     let recorded = super::super::mentions::record(named);
     assert_eq!((cmd, p["cell"].as_str(), p["text"].as_str()), ("review.replyComment", Some("B7"), Some("Thanks! Adding @Priya")));
     assert_eq!(recorded, Some(("f42".to_string(), json!({ "users": ["priya"] }))));
