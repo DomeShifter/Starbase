@@ -49,6 +49,7 @@ mod line_spacing;
 mod looks;
 mod mystyles;
 mod page_setup;
+mod paper_marks;
 mod pasting;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]

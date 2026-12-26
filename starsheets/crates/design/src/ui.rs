@@ -22,15 +22,17 @@ mod big_dialog;
 mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
-mod dialog_scroll;
 #[cfg(feature = "settings")]
+mod custom_colour;
+mod dialog_scroll;
 mod page_dark;
 mod setting_rows;
 mod settings_frame;
 mod settings_window;
 mod spelling_section;
-pub use dialog_scroll::*;
 #[cfg(feature = "settings")]
+pub use custom_colour::*;
+pub use dialog_scroll::*;
 pub use page_dark::*;
 pub use setting_rows::*;
 pub use settings_frame::*;
