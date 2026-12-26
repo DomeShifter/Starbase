@@ -21,6 +21,8 @@ pub enum WordsKept {
     Loading,
     Account,
     ThisBrowser,
+    /// Signed in, but the account's list can't be read now: these are kept in this browser until it can.
+    BrowserMeanwhile,
     /// Not signed in: gone when the page closes.
     ThisVisit,
     /// The account's list could not be read: that is not an empty list, and nothing may change it.
@@ -129,6 +131,7 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
 
     let title = match view.kept {
         WordsKept::ThisBrowser => "My words (kept in this browser: you are not signed in)",
+        WordsKept::BrowserMeanwhile => "My words (kept in this browser until your account's list can be read)",
         WordsKept::ThisVisit => "My words (kept until you close this page: you are not signed in)",
         _ => "My words (kept on your account, in every app)",
     };
@@ -141,20 +144,21 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
         note(ui, "Reading your words\u{2026}");
         return acts;
     }
+    let failure = |ui: &mut Ui, acts: &mut Vec<SpellingAct>| {
+        if let Some(e) = view.error {
+            ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.dim)));
+        }
+        if view.can_retry {
+            let r = ui.add(secondary_button(look, "Try again"));
+            target("spell:retry", &r);
+            if r.clicked() {
+                acts.push(SpellingAct::TryAgain);
+            }
+        }
+    };
     if view.kept == WordsKept::Unread {
         note(ui, "Your words could not be read, so they can't be shown or changed now. Nothing in your dictionary was changed.");
-    }
-    if let Some(e) = view.error {
-        ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.dim)));
-    }
-    if view.can_retry {
-        let r = ui.add(secondary_button(look, "Try again"));
-        target("spell:retry", &r);
-        if r.clicked() {
-            acts.push(SpellingAct::TryAgain);
-        }
-    }
-    if view.kept == WordsKept::Unread {
+        failure(ui, &mut acts);
         return acts;
     }
     ui.horizontal(|ui| {
@@ -210,6 +214,8 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
             });
         }
     });
+    // Below the words: it comes and goes by itself, and must not move what somebody is about to click.
+    failure(ui, &mut acts);
     gap(ui);
     label(ui, "Import words", "Paste words, one per line (or separated by commas), and press Import.");
     let r = ui.add(egui::TextEdit::multiline(&mut form.import).desired_rows(3).desired_width(f32::INFINITY).hint_text("kanban\nstarbase"));
