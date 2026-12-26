@@ -317,6 +317,10 @@ fn it_closes_for_another_document_or_a_dialog() {
     assert!(!h.state().shell.characters.picker.is_open(), "Borders and shading");
     let mut h = window(1400.0);
     open(&mut h);
+    menu(&mut h, &["File", "Page setup"]);
+    assert!(!h.state().shell.characters.picker.is_open(), "Page setup");
+    let mut h = window(1400.0);
+    open(&mut h);
     menu(&mut h, &["Help", "About Starbase"]);
     assert!(!h.state().shell.characters.picker.is_open(), "the About window");
     type_text(&mut h, "x");
