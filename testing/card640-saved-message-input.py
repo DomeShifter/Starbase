@@ -12,7 +12,7 @@ Every case runs in each app. WANTED:
   failed   : the server answers saves with an error: "Can't save" and why; Retry (Docs, Slides) saves at once.
   signedout: signed out elsewhere, then typing: "Signed out" and what to do; signed in again it saves by itself.
   bin      : the file goes to the Bin while it is open, then typing: "Can't save", and that it is in the Bin.
-  readers  : a viewer sees "View only", a commenter "Comment only" (Slides: "View only"), with the last save's time and person.
+  readers  : a viewer sees "View only", a commenter "Comment only" (Sheets, Slides: "View only"), with the last save's time and person.
   behind   : this computer's clock is an hour behind the server's: "Saved just now".
 Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case] [apps=docs,sheets] [old=..] [w=700] [dark]."""
 import datetime, json, os, secrets, sys, time, traceback
@@ -260,7 +260,7 @@ def readers(s, app, res, _):
     f.open()
     f.saved_first()
     for role, words, what in (("view", "View only", "You can read this file"), ("comment", "Comment only", "You can comment on this file")):
-        if role == "comment" and app == "slides":  # Slides has no commenting without changing: a commenter only reads
+        if role == "comment" and app != "docs":  # only Docs has commenting without changing: a commenter just reads elsewhere
             words, what = "View only", "You can read this file"
         f.share(role)
         f.open("bob")
