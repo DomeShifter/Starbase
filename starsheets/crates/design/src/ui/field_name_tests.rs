@@ -30,7 +30,7 @@ fn a_field_drawn_in_place_has_a_name_too() {
     let mut text = String::new();
     let mut h = Harness::builder().with_size(egui::vec2(300.0, 100.0)).build_ui(move |ui| {
         let r = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 28.0));
-        line_field_at(ui, &Look::LIGHT, r, &mut text, egui::Id::new("tile"), 14.0, "Name this tile");
+        line_field_at(ui, &Look::LIGHT, r, &mut text, egui::Id::unique("tile"), 14.0, "Name this tile");
     });
     h.run();
     h.get_by_label("Name this tile");

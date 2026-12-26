@@ -189,15 +189,27 @@ pub fn settle(old: &Value, sent: &mut Value, sent_bin: &mut [Value], by: &Saver)
     touched
 }
 
-/// A board as a public link gives it away: without the stamps on its cards, which name people.
+/// The kinds of fields whose values name nobody. Any other kind (a person, or one from a newer
+/// version) stays out of what a public link gives away.
+const NAMES_NOBODY: [&str; 7] = ["select", "multi", "text", "number", "date", "link", "tick"];
+
+/// A board as a public link gives it away: without the stamps on its cards and the values of person
+/// fields, which name people.
 /// Bytes that aren't a board stay as they are.
 pub fn for_public(bytes: Vec<u8>) -> Vec<u8> {
     let Ok(mut board) = serde_json::from_slice::<Value>(&bytes) else { return bytes };
     let mut touched = false;
+    let nameless = |f: &&Value| f.get("kind").and_then(Value::as_str).is_some_and(|k| NAMES_NOBODY.contains(&k));
+    let open: Vec<String> = list(&board, FIELDS).filter(nameless).filter_map(|f| f.get("id")?.as_str().map(str::to_string)).collect();
     let mut clean = |card: &mut Value| {
         if let Some(card) = card.as_object_mut() {
             for key in STAMPS {
                 touched |= card.remove(key).is_some();
+            }
+            if let Some(values) = card.get_mut(VALUES).and_then(Value::as_object_mut) {
+                let before = values.len();
+                values.retain(|id, _| open.contains(id));
+                touched |= values.len() != before;
             }
         }
     };

@@ -325,7 +325,7 @@ fn the_question_waits_while_another_dialog_is_open_or_a_file_is_open() {
         let _ = show(&ctx, &crate::ui::Look::LIGHT, &d, f.get());
         ui.label("Drive");
         if o.get() {
-            egui::Modal::new(egui::Id::new("another dialog")).show(&ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("another dialog")).show(&ctx, |ui| {
                 ui.label("Another dialog");
                 if ui.button("OK").clicked() {
                     k.set(true);

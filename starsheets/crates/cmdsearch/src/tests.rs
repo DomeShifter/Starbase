@@ -153,3 +153,75 @@ fn two_down_keys_in_one_frame_move_two_rows() {
     frame_with(&mut p, &ctx, &c, &[Key::ArrowUp]);
     assert_eq!(p.pick, 3, "Up at row 1 wraps to the last row (row 4 of 4)");
 }
+
+#[test]
+fn the_search_box_gets_the_keyboard_back_when_the_window_above_closes() {
+    let look = Look { card: Color32::BLACK, text: Color32::WHITE, dim: Color32::GRAY, hover: Color32::DARK_GRAY, radius: 4 };
+    let ctx = Context::default();
+    let mut p = Palette::default();
+    p.open(Mode::Search);
+    let c = cmds();
+    let (mut above, mut asked) = (String::new(), false);
+    let mut seen = Vec::new();
+    for i in 0..24 {
+        let events = if i % 8 > 4 { vec![egui::Event::Text("x".into())] } else { vec![] };
+        let raw = egui::RawInput { events, ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            p.ui(&ui.ctx().clone(), &look, &c);
+            if (8..16).contains(&i) {
+                egui::Modal::new(Id::unique("above")).show(ui.ctx(), |ui| {
+                    let r = ui.text_edit_singleline(&mut above);
+                    if !asked {
+                        asked = r.has_focus();
+                        r.request_focus();
+                    }
+                });
+            }
+        });
+        out.textures_delta.clear();
+        if i % 8 == 7 {
+            seen.push((p.query.clone(), above.clone()));
+        }
+    }
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(seen, [s("xxx", ""), s("xxx", "xxx"), s("xxxxxx", "xxx")], "last pair: does it come back");
+}
+
+/// The search opened (Alt+/) while a dialog with a focused text box is open; drawn before or after that dialog.
+#[test]
+fn the_search_over_a_dialog_gets_the_keyboard() {
+    let look = Look { card: Color32::BLACK, text: Color32::WHITE, dim: Color32::GRAY, hover: Color32::DARK_GRAY, radius: 4 };
+    let mut got = Vec::new();
+    for first in [true, false] {
+        for kept in [false, true] {
+            let ctx = Context::default();
+            let (mut p, c, mut under) = (Palette::default(), cmds(), String::new());
+            for i in 0..18 {
+                let events = if [5, 15, 16].contains(&i) { vec![egui::Event::Text("x".into())] } else { vec![] };
+                let raw = egui::RawInput { events, ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    if i == 8 {
+                        p.open(Mode::Search);
+                    }
+                    if first {
+                        p.ui(&ui.ctx().clone(), &look, &c);
+                    }
+                    egui::Modal::new(Id::unique("under")).show(ui.ctx(), |ui| {
+                        let r = ui.text_edit_singleline(&mut under);
+                        if kept {
+                            starbase_design::ui::keep_keys(ui, &r, egui::Rect::EVERYTHING, false);
+                        } else if i == 2 {
+                            r.request_focus();
+                        }
+                    });
+                    if !first {
+                        p.ui(&ui.ctx().clone(), &look, &c);
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            got.push((first, kept, under, p.query.clone()));
+        }
+    }
+    assert!(got.iter().all(|g| g.2 == "x" && g.3 == "xx"), "(search drawn first, dialog's box uses keep_keys, dialog, search): {got:?}");
+}
