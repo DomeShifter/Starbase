@@ -208,7 +208,8 @@ fn replace_keeps_text_text_and_its_format() {
 fn replace_changes_a_number_only_when_it_is_shown_whole() {
     let mark = |what, set, find, with, want| row(what, set, find, with, want).left(MARK.0, MARK.1);
     let rounded = |what, set, find, with, want| row(what, set, find, with, want).left("a rounded number", "1 rounded number");
-    let word = |what, set, find, with, want| row(what, set, find, with, want).left("a number that would become text", "1 number that would become text");
+    let word =
+        |what, set, find, with, want| row(what, set, find, with, want).left("a number that would become text", "1 number that would become text");
     let special = |what, set, find, with, want| row(what, set, find, with, want).left("a number in a special format", "1 number in a special format");
     let date = |what, set, find, with, want| row(what, set, find, with, want).left("a date or time", "1 date or time");
     check(vec![

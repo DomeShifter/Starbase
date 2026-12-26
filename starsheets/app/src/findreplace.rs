@@ -767,9 +767,7 @@ impl FindReplace {
             return m.more;
         }
         let writes = |m: &Matcher, (s, c): &(usize, CellRef)| matches!(self.decide(&d.wb, *s, *c, m), Judged::Write(_));
-        let more = Matcher::new(self)
-            .and_then(|m| Ok(self.cells(app)?.iter().filter(|at| writes(&m, at)).nth(UNDO_KEPT).is_some()))
-            .unwrap_or(false);
+        let more = Matcher::new(self).and_then(|m| Ok(self.cells(app)?.iter().filter(|at| writes(&m, at)).nth(UNDO_KEPT).is_some())).unwrap_or(false);
         if let Some(m) = &mut self.many {
             (m.known, m.more) = (true, more);
         }
