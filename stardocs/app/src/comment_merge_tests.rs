@@ -455,7 +455,7 @@ fn comment_merge_goes_only_with_deleted_words() {
     fn copied(s: &mut Session, words: &str) {
         moved(s, words, "edit.copy");
     }
-    let rows: [(&str, &str, bool, Mine); 28] = [
+    let rows: [(&str, &str, bool, Mine); 32] = [
         ("deleted", heading, true, |s| replace(s, "Results and discussion", "")),
         ("deleted in two steps", heading, true, |s| {
             replace(s, "Results", "");
@@ -538,6 +538,27 @@ fn comment_merge_goes_only_with_deleted_words() {
             in_copy(s, "in the group", "among them");
             replace(s, "participants in the group", "");
         }),
+        ("one short word of it copied, then all deleted", phrase, false, |s| {
+            copied(s, "group");
+            replace(s, "participants in the group", "");
+        }),
+        ("two small words of it copied, then all deleted", phrase, false, |s| {
+            copied(s, "in the");
+            replace(s, "participants in the group", "");
+        }),
+        ("a very short one copied, the copy edited, then deleted", "two", false, |s| {
+            copied(s, "two");
+            in_copy(s, "two", "six");
+            replace(s, "two", "");
+        }),
+        ("a word of it typed elsewhere in two steps, then all deleted", phrase, false, |s| {
+            for typed in [" gro", "up"] {
+                run(s, "caret.docStart", json!({}));
+                run(s, "caret.docEnd", json!({}));
+                run(s, "text.insert", json!({ "text": typed }));
+            }
+            replace(s, "participants in the group", "");
+        }),
         ("a word typed right before it, then deleted", phrase, true, |s| {
             replace(s, ", two", ", two or so");
             replace(s, "or so ", "or so tired ");
@@ -549,6 +570,7 @@ fn comment_merge_goes_only_with_deleted_words() {
         }),
         ("a letter put in and taken out again, then deleted", heading, true, |s| {
             replace(s, "discussion", "discusssion");
+            quiet(s); // else the text would be the file's again
             replace(s, "discusssion", "discussion");
             replace(s, "Results and discussion", "");
         }),
@@ -648,6 +670,25 @@ fn comment_merge_a_copy_that_is_in_the_file() {
         assert_eq!(comments(&s.doc), [format!("New|{phrase}")], "{what}: Undo");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Ordinary text has the same words in many places: that they are changed elsewhere, one by one,
+/// makes no copy of them. A comment whose text is purely deleted goes with it.
+#[test]
+fn comment_merge_the_same_words_changed_elsewhere() {
+    let start = file("People forget less when they sleep.\nThis is what people forget.\nThis is when they sleep more.\nPeople read when they are awake.");
+    for on in ["People forget less when they sleep.", "This is what people forget.", "sleep"] {
+        let mine = |s: &mut Session| {
+            replace(s, "when they are", "while");
+            replace(s, "is when they", "says they");
+            replace(s, "People read", "Many read");
+            replace(s, on, "");
+        };
+        let (mut s, t) = both(&start, mine, |s| _ = comment_on(s, on, "New"));
+        assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), Vec::new()), "{on}");
+        s.undo();
+        assert_eq!(comments(&s.doc), [format!("New|{on}")], "Undo");
+    }
 }
 
 /// Other words typed beside its words first, then its own words deleted and nothing else: it goes
@@ -1866,6 +1907,7 @@ fn comment_merge_how_long_it_takes() {
         });
         let began = std::time::Instant::now();
         let taken = take_in(&mut s, &start, &newer).unwrap();
-        println!("test SPEED {what}: {:?} for {} steps, {taken:?}, {} in it", began.elapsed(), s.undo_depth(), s.doc.comments.len());
+        println!("test SPEED {what}: {:?} for {} steps, {} without a place, {} in it", began.elapsed(), s.undo_depth(), taken.no_place.len(), s.doc.comments.len());
+        assert_eq!(s.doc.comments.len(), on * 50, "purely deleted: gone; else there");
     }
 }
