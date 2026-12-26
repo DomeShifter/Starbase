@@ -396,12 +396,8 @@ pub fn clean_stem(kind: NewKind, name: &str) -> String {
 }
 
 /// The name the server will give when `name` is already in the folder: "Garden jobs (2)".
-pub fn clash_name(kind: NewKind, name: &str, taken: &[String]) -> Option<String> {
-    clash_name_as(kind, kind.ending(), name, taken)
-}
-
-/// [`clash_name`] for a file that gets `ending` (a template has its own).
-fn clash_name_as(kind: NewKind, ending: &str, name: &str, taken: &[String]) -> Option<String> {
+/// `ending` is the one the file gets: a template has its own.
+pub fn clash_name(kind: NewKind, ending: &str, name: &str, taken: &[String]) -> Option<String> {
     let cleaned = clean_stem(kind, name);
     let stem = cleaned.as_str();
     let has = |s: &str| {
@@ -503,7 +499,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         if let Some(words) = &problem {
             ui.add_space(space::XS);
             note_line(ui, icon, "error", look.danger, words);
-        } else if let Some(second) = clash_name_as(state.kind, state.ending(), &state.name, view.taken) {
+        } else if let Some(second) = clash_name(state.kind, state.ending(), &state.name, view.taken) {
             ui.add_space(space::XS);
             let words =
                 format!("“{}” is already in {}. {} makes a second one called “{second}”.", state.name.trim(), view.place_name, state.purpose.verb());

@@ -449,10 +449,10 @@ fn template_cards_show_their_preview_pictures() {
 #[test]
 fn clash_hint_uses_the_cleaned_name() {
     let taken = vec!["a-b.docx".to_string(), "Untitled document.docx".to_string()];
-    assert_eq!(clash_name(NewKind::Document, "a:b", &taken).as_deref(), Some("a-b (2)"));
-    assert_eq!(clash_name(NewKind::Document, "  A?B ", &["a-b.docx".to_string()]).as_deref(), Some("A-B (2)"));
-    assert_eq!(clash_name(NewKind::Document, "..", &taken).as_deref(), Some("Untitled document (2)"), "dots mean the default name");
-    assert_eq!(clash_name(NewKind::Document, "fresh", &taken), None);
+    assert_eq!(clash_name(NewKind::Document, ".docx", "a:b", &taken).as_deref(), Some("a-b (2)"));
+    assert_eq!(clash_name(NewKind::Document, ".docx", "  A?B ", &["a-b.docx".to_string()]).as_deref(), Some("A-B (2)"));
+    assert_eq!(clash_name(NewKind::Document, ".docx", "..", &taken).as_deref(), Some("Untitled document (2)"), "dots mean the default name");
+    assert_eq!(clash_name(NewKind::Document, ".docx", "fresh", &taken), None);
 }
 
 // Review fix 1 (popup side): "." and ".." are not an error, the file gets the default name.
