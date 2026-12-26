@@ -144,6 +144,22 @@ fn a_file_that_cannot_be_saved_at_the_stop_is_kept_as_a_copy() {
     assert!(told(&rest(&mut a), "are kept in"));
 }
 
+/// Nobody can tell who may still have it open: what was taken before is still said to be kept.
+#[test]
+fn what_became_of_the_last_changes_is_said_although_rights_cannot_be_read() {
+    let (app, ids, dir) = app(&["t.csv"]);
+    let mut a = open(&app, &ids[0], "a");
+    break_saving(&dir);
+    typed(&app, &ids[0], &mut a, "C1", "kept");
+    let shares = app.store.meta().join("sharing.json");
+    crate::store::fail_read_anywhere(&shares, usize::MAX);
+    app.rooms.recheck_access();
+    app.rooms.live_workbook(&ids[0]).unwrap();
+    assert_eq!(app.rooms.stop(&app, LONG), Stopped { copied: 1, ..Stopped::default() });
+    crate::store::end_fail_anywhere(&shares);
+    assert!(told(&rest(&mut a), "are kept in"));
+}
+
 #[test]
 fn changes_that_can_go_nowhere_are_said_to_be_lost() {
     let (app, ids, dir) = app(&["t.csv"]);

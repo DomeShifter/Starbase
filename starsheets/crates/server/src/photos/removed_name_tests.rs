@@ -84,6 +84,8 @@ fn a_removed_name_is_refused_while_anything_of_it_is_left() {
         }
         match was {
             Some(was) => std::fs::write(&path, was).unwrap(),
+            // One of these that is missing after it was there is a failed read (store.rs, `of_people`).
+            None if ["sessions.json", "sharing.json"].contains(file) => write(&path, "{}"),
             None => std::fs::remove_file(&path).unwrap(),
         }
     }
@@ -233,7 +235,7 @@ async fn locked_pictures_of_a_removed_account_stay_hidden_from_everybody() {
     let post = async |uri: &str, who: &str, b: Value| -> Got { send(&app, "POST", uri, Some(who), &[], &b.to_string()).await };
     assert_eq!(post("/api/photos/locked/add", "lkeve", json!({"files": [id]})).await.json["changed"], 1);
     assert_eq!(post("/api/photos/locked/unlock", "lkeve", json!({"password": "lkevepassword"})).await.status, 200);
-    let hidden = |who: &str| locked::hidden_for(&app.store, Some(who), true).contains(&id);
+    let hidden = |who: &str| locked::hidden_for(&app.store, Some(who), true).unwrap().contains(&id);
     assert_eq!((hidden("boss"), hidden("lkeve")), (true, false), "control: open for its owner only");
     let r = send(&app, "DELETE", "/api/users?username=lkeve", Some("boss"), &[], "").await;
     assert_eq!(r.status, 200, "{}", r.json);
@@ -243,6 +245,8 @@ async fn locked_pictures_of_a_removed_account_stay_hidden_from_everybody() {
     let r = post("/api/users", "boss", json!({"username": "lkeve", "name": "New", "password": "lkevepassword"})).await;
     assert_eq!(r.status, 200, "{}", r.json);
     assert!(hidden("lkeve"), "the old one had it open; the new one has not");
+    let mut theirs = get(&app, "/api/photos/locked", Some("lkeve"), &[]).await;
+    assert_eq!((theirs.status, theirs.json["unlocked"].take()), (200, json!(false)), "Locked asks the new one for the password first");
     assert_eq!(post("/api/photos/locked/unlock", "lkeve", json!({"password": "lkevepassword"})).await.status, 200);
     let ids = get(&app, "/api/photos/locked/ids", Some("lkeve"), &[]).await;
     assert_eq!(ids.json["ids"], json!([]), "none of the old one's");

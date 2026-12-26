@@ -1,5 +1,5 @@
 //! Card 240 slice 3: fixing faces on a person's page. Shift+click takes every face between the
-//! last clicked one and this one, "Select all shown" / "Select next 100" for big blocks (the
+//! last clicked one and this one, "Select all on screen" the ones in view (the
 //! selection is a set of face ids, so it stays while the virtual grid scrolls, sorts and pages);
 //! "Not Sam…" asks first, with an optional "Who are they?" name (empty = Not named yet, as
 //! before; a name moves the faces there in one step); Hide and Not a face go at once. Every job
@@ -22,8 +22,6 @@ use crate::theme;
 
 /// The server's most faces (or pictures) per call (`MAX_REMOVE`).
 pub const CHUNK: usize = 500;
-/// "Select next 100 from here".
-pub const NEXT: usize = 100;
 /// How long the Undo bar stays (seconds).
 const UNDO_SECS: f64 = 30.0;
 
@@ -81,13 +79,7 @@ pub fn range_ids(pg: &Pages, a: usize, b: usize) -> Vec<i64> {
     (lo..=hi).filter_map(|i| pg.face(i).map(|f| f.face)).take(CHUNK).collect()
 }
 
-/// "Select next 100 from here": the next `n` faces here after place `from` (or from the top).
-pub fn next_ids(pg: &Pages, from: Option<usize>, n: usize) -> Vec<i64> {
-    let start = from.map_or(0, |i| i + 1);
-    (start..pg.total).filter_map(|i| pg.face(i).map(|f| f.face)).take(n).collect()
-}
-
-/// "Select all shown": every face the grid holds in places `shown`.
+/// "Select all on screen": every face the grid holds in places `shown`.
 pub fn shown_ids(pg: &Pages, shown: std::ops::Range<usize>) -> Vec<i64> {
     shown.filter_map(|i| pg.face(i).map(|f| f.face)).collect()
 }
@@ -151,21 +143,6 @@ impl PhotoMode {
         let undo = c.id.starts_with('p').then(|| (c.id.clone(), ids.clone()));
         ppl.fix.undo_act = if job == Job::Confirm { "unconfirm" } else { "take" };
         ppl.fix.note = Some((done_words(job, ids.len(), who_label(&c.name), name), undo, ctx.input(|i| i.time) + UNDO_SECS));
-    }
-
-    /// "Confirm all N": every face still to check is confirmed (the server finds them; its answer names them, for Undo).
-    pub(super) fn confirm_all(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
-        self.alb.ppl.fix.gone.lock().map(|mut g| g.clear()).ok();
-        let n = self.alb.ppl.pages.to_check;
-        self.fix_post(ctx, store, &format!("api/photos/people/{}/confirm", c.id), json!({"all": true}), Some("confirm those faces"));
-        let ppl = &mut self.alb.ppl;
-        ppl.fix.last = json!({"act": "confirm", "all": true});
-        ppl.selected.clear();
-        ppl.picking = false;
-        ppl.pages.confirmed_all();
-        let undo = c.id.starts_with('p').then(|| (c.id.clone(), Vec::new()));
-        ppl.fix.undo_act = "unconfirm";
-        ppl.fix.note = Some((done_words(Job::Confirm, n, who_label(&c.name), ""), undo, ctx.input(|i| i.time) + UNDO_SECS));
     }
 
     /// "Sam isn't in these…": this person's faces in the selected pictures leave (the server
@@ -353,15 +330,12 @@ mod tests {
     }
 
     #[test]
-    fn shift_click_takes_the_faces_between_either_way_and_next_100_starts_after() {
+    fn shift_click_takes_the_faces_between_either_way() {
         let pg = pages(150);
         assert_eq!(range_ids(&pg, 3, 6), vec![1003, 1004, 1005, 1006]);
         assert_eq!(range_ids(&pg, 6, 3), range_ids(&pg, 3, 6));
         // Places not here yet (past the held page) are skipped, never made up.
         assert_eq!(range_ids(&pg, 148, 400).len(), 2);
-        assert_eq!(next_ids(&pg, Some(9), NEXT).first(), Some(&1010));
-        assert_eq!(next_ids(&pg, Some(9), NEXT).len(), NEXT);
-        assert_eq!(next_ids(&pg, None, 3), vec![1000, 1001, 1002]);
         assert_eq!(shown_ids(&pg, 10..13), vec![1010, 1011, 1012]);
     }
 

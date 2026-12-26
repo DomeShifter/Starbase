@@ -4,9 +4,11 @@ use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
 use starbase_design::ui as blocks;
+use starbase_design::ui::not_open::{Act, NotOpen, Thing, Why, not_open_page};
 use starsheets_sync::boardfields::HEADER;
 
-use super::kanban_fields_window::FieldsWindow;
+use super::kanban_bar::{self, Bar, Click};
+use super::kanban_fields_window::{self, FieldsWindow};
 use super::kanban_tags_ui::TagList;
 use super::{
     Home,
@@ -72,6 +74,12 @@ pub(super) struct Kanban {
     retry_at: f64,
     name: String,
     id: String,
+    /// The address names this board and it can't be opened: why, in place of a board (card 647), and
+    /// the button pressed there.
+    not_here: Option<Why>,
+    /// The server is asked for it: a sign turns where the board will be.
+    finding: bool,
+    not_here_act: Option<Act>,
     version: String,
     writable: bool,
     /// Card 177 B4: the board's folder is being moved: the band shows, nothing can be changed.
@@ -242,7 +250,7 @@ struct CardFlow<'a> {
     /// Links on the notes page this frame, and one a click opened (test hook).
     page_links: Vec<String>,
     opened: Option<String>,
-    /// Card 595: the open list of tags, and what was chosen in it ("+ Add field" too).
+    /// Card 595: the open list of tags, and what was chosen in it ("+ Add a field" too).
     list: &'a mut TagList,
     act: Option<super::kanban_tags_ui::Act>,
     add_field: bool,
@@ -437,13 +445,11 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         if has_fields {
             f.act = super::kanban_tags_ui::boxes(ui, look, f.board, f.card, writable, f.list);
             label(ui, f);
-            if writable {
-                let add = ui.add(house::quiet("+ Add field"));
-                f.add_field = target(ui, "kanban:add-field", add);
-            }
         } else {
             f.list.close();
         }
+        // Also on a board without fields: the first one can be made from a card.
+        f.add_field = kanban_fields_window::add_row(ui, writable);
         let done = f.card.checklist.iter().filter(|(d, _)| *d).count();
         ui.horizontal(|ui| {
             ui.label("Checklist");
@@ -873,7 +879,7 @@ impl Kanban {
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
-            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(),
+            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|w| format!("{w:?}")),
             "fields": self.board.as_ref().map(|b| kanban_model::fields::fields(b).to_vec()), "fieldsWindow": self.fields_window.as_ref().map(FieldsWindow::state),
             "tagList": self.tag_list.state(), "values": self.editor.as_ref().map(|e| e.3.extra.get(starsheets_sync::boardfields::VALUES).cloned()),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
@@ -1763,6 +1769,38 @@ impl Kanban {
         }
     }
 
+    /// The row above the board, and what its buttons do.
+    fn bar_ui(&mut self, ui: &mut Ui) {
+        let editable = self.editable();
+        let Some(board) = &mut self.board else { return };
+        let bar = Bar {
+            name: self.name.strip_suffix(".kanban").unwrap_or(&self.name),
+            editable,
+            saving: self.pending,
+            numbering: board.numbering,
+            archive: (board.archive.len(), self.archive_open),
+            bin: (board.bin.len(), self.bin_open),
+        };
+        match kanban_bar::show(ui, &bar) {
+            // A choice for this board.
+            Some(Click::Numbering) => {
+                board.numbering = !board.numbering;
+                board.normalize_numbering();
+                self.dirty = true;
+            }
+            Some(Click::Fields) => self.fields_window = Some(FieldsWindow::default()),
+            Some(Click::Archive) => {
+                self.archive_open = !self.archive_open;
+                self.bin_open = false;
+            }
+            Some(Click::Bin) => {
+                self.bin_open = !self.bin_open;
+                self.archive_open = false;
+            }
+            None => {}
+        }
+    }
+
     /// Returns a workspace destination after pending board edits finish.
     fn ui(&mut self, ui: &mut Ui, photos: bool) -> Option<Workspace> {
         let reply_ctx = ui.ctx().clone();
@@ -1809,6 +1847,19 @@ impl Kanban {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
+                if let Some(why) = &self.not_here {
+                    let page = NotOpen { thing: Thing::Board, why, keeps_trying: false, kept: &[] };
+                    let (pressed, targets) = not_open_page(ui, theme::look(), &page);
+                    for (name, rect) in targets {
+                        house::target(ui.ctx(), &name, rect);
+                    }
+                    self.not_here_act = pressed;
+                    return;
+                }
+                if self.finding {
+                    let _ = house::status_line(ui, house::Status::Loading, "Opening the board…");
+                    return;
+                }
                 if let Some(error) = &self.error {
                     ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
                 }
@@ -1829,57 +1880,7 @@ impl Kanban {
                 if self.pending {
                     ui.spinner();
                 }
-                if self.board.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.heading(self.name.strip_suffix(".kanban").unwrap_or(&self.name));
-                        let editable = self.editable();
-                        let board = self.board.as_mut().unwrap();
-                        if !self.pending && editable {
-                            // "Number cards" is a choice for this board: a ticked row in the board's "..." menu.
-                            let look = theme::look();
-                            let more = match crate::icons::icon("more_vert") {
-                                Some(img) => ui.add(blocks::quiet_button(look, Some(img), "", false)),
-                                None => ui.add(blocks::quiet_button(look, None, "More", false)),
-                            };
-                            house::target(ui.ctx(), "kanban:board-menu", more.rect);
-                            let mut toggled = false;
-                            egui::Popup::menu(&more).show(|ui| {
-                                house::menu(ui, 220.0);
-                                // Unticked rows keep the label in line with the ticked one (as house::menu_row does).
-                                let row = match crate::icons::icon("check").filter(|_| board.numbering) {
-                                    Some(tick) => blocks::menu_row(ui, look, Some(tick), "Number cards", "", true),
-                                    None => blocks::menu_row(ui, look, None, "       Number cards", "", true),
-                                };
-                                house::target(ui.ctx(), "kanban:numbering", row.rect);
-                                house::target(ui.ctx(), "Number cards", row.rect);
-                                if row.clicked() {
-                                    toggled = true;
-                                    ui.close();
-                                }
-                                let row = blocks::menu_row(ui, look, None, "       Fields...", "", true);
-                                if target(ui, "kanban:fields", row) {
-                                    self.fields_window = Some(FieldsWindow::default());
-                                    ui.close();
-                                }
-                            });
-                            if toggled {
-                                board.numbering = !board.numbering;
-                                board.normalize_numbering();
-                                self.dirty = true;
-                            }
-                        }
-                        let archive = ui.selectable_label(self.archive_open, format!("Archive ({})", board.archive.len()));
-                        if target(ui, "kanban:archive", archive) {
-                            self.archive_open = !self.archive_open;
-                            self.bin_open = false;
-                        }
-                        let bin = ui.selectable_label(self.bin_open, format!("Bin ({})", board.bin.len()));
-                        if target(ui, "kanban:bin", bin) {
-                            self.bin_open = !self.bin_open;
-                            self.archive_open = false;
-                        }
-                    });
-                }
+                self.bar_ui(ui);
                 if self.bin_open {
                     self.bin_ui(ui);
                 } else if self.archive_open {
@@ -1967,13 +1968,30 @@ impl Home {
         listen_for_history(ctx);
     }
 
-    /// Opens the board from the address bar as soon as the list says whether it exists and is writable.
-    pub(super) fn open_pending_board(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.pending_board.take()
-            && !self.open_kanban(ctx, &id)
-        {
-            set_board_url(None, false);
+    /// The file list was read, or could not be (`failed`): the board of the address opens, or why not is
+    /// said in its place (card 647), and the address keeps it.
+    pub(super) fn open_pending_board(&mut self, ctx: &egui::Context, failed: Option<&str>) {
+        let Some(id) = self.pending_board.take() else { return };
+        // Nothing was ever listed: Drive's own page says so, and its "Try again" leads here ("": signed
+        // out, and the sign-in box is over it all).
+        if self.kanban.is_none() && failed.is_some_and(|why| why.is_empty() || self.load_failed.is_some()) {
+            self.pending_board = Some(id);
+            return;
         }
+        if self.open_kanban(ctx, &id) {
+            return;
+        }
+        match kanban_open::not_listed(self.list_flight.out, failed) {
+            Some(why) => self.kanban = Some(Kanban { id, not_here: Some(why), ..Kanban::default() }),
+            None => self.pending_board = Some(id),
+        }
+    }
+
+    /// Asks the server for a board that is not in the list this page has.
+    fn find_board(&mut self, ctx: &egui::Context, id: String) {
+        self.kanban = Some(Kanban { id: id.clone(), finding: true, ..Kanban::default() });
+        self.pending_board = Some(id);
+        self.refresh(ctx);
     }
 
     /// Back or Forward: show the board the address now names, or the Kanban home when it names none.
@@ -1981,14 +1999,22 @@ impl Home {
         if !POPPED.with(|p| p.replace(false)) {
             return;
         }
-        match (query_board(), self.kanban.as_ref()) {
+        let named = query_board();
+        // A board still looked for is not the one the address names now.
+        self.pending_board.take_if(|id| Some(&*id) != named.as_ref());
+        match (named, self.kanban.as_ref()) {
             (Some(id), Some(open)) if open.id == id => {}
             (Some(id), _) => {
                 if !self.open_kanban(ctx, &id) {
-                    set_board_url(None, false);
+                    // Changes that are not saved yet stay in sight.
+                    if self.kanban.as_ref().is_some_and(Kanban::has_local_edit) {
+                        set_board_url(None, false);
+                    } else {
+                        self.find_board(ctx, id);
+                    }
                 }
             }
-            (None, Some(open)) if open.board.is_some() || open.pending => {
+            (None, Some(open)) if open.board.is_some() || open.pending || open.not_here.is_some() || open.finding => {
                 self.show_kanban_home();
                 self.refresh(ctx);
             }
@@ -2002,8 +2028,24 @@ impl Home {
         let Some(board) = self.kanban.as_mut() else { return };
         let next = board.ui(ui, photos);
         self.top_shown = board.top;
+        match board.not_here_act.take() {
+            Some(Act::Home) => {
+                set_board_url(None, false);
+                self.pending_board = None;
+                self.show_kanban_home();
+                self.refresh(ui.ctx());
+                return;
+            }
+            Some(Act::Again) => {
+                let id = board.id.clone();
+                self.find_board(ui.ctx(), id);
+                return;
+            }
+            _ => {}
+        }
         if let Some(next) = next {
             self.kanban = None;
+            self.pending_board = None;
             set_board_url(None, false);
             self.switch_workspace(ui.ctx(), next);
             self.refresh(ui.ctx());

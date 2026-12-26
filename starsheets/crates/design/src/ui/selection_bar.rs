@@ -2,8 +2,7 @@
 //! each item ([`tick_mark`]) and the pill that replaces a page's count line while something is
 //! ticked ([`selection_bar`]: "3 selected · Merge into one · Hide · Cancel").
 
-use super::dropdown::GAP;
-use super::{ARROW_W, BUTTON_MIN_WIDTH, Look, primary_button, secondary_button, text_button};
+use super::{BUTTON_MIN_WIDTH, Look, primary_button, secondary_button, text_button};
 use crate::current::text;
 use egui::{Color32, CornerRadius, Frame, Margin, Painter, Pos2, Response, RichText, Stroke, Ui, vec2};
 
@@ -14,26 +13,28 @@ pub const SELECTION_BAR_RADIUS: u8 = 16;
 
 /// One button in a [`selection_bar`]: its label, whether it is the filled main action, and
 /// whether it can be pressed now (Merge into one needs two ticked).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SelectionAction<'a> {
     pub label: &'a str,
     pub main: bool,
     pub enabled: bool,
     /// The shorter words used when the full ones do not fit the window (None: no shorter form).
     pub short: Option<&'a str>,
-    /// Opens a menu: the shared drop-down arrow stands after the words.
-    pub menu: bool,
+    /// Shown instead of the words (the three dots); the label is then only the button's name.
+    pub icon: Option<egui::Image<'static>>,
+    /// What will happen, shown when the pointer rests on the button (greyed or not).
+    pub tip: Option<&'a str>,
 }
 
 impl<'a> SelectionAction<'a> {
     /// The filled main action.
     pub fn main(label: &'a str, enabled: bool) -> Self {
-        Self { label, main: true, enabled, short: None, menu: false }
+        Self { label, main: true, enabled, short: None, icon: None, tip: None }
     }
 
     /// An outlined action (Hide, Cancel).
     pub fn plain(label: &'a str, enabled: bool) -> Self {
-        Self { label, main: false, enabled, short: None, menu: false }
+        Self { label, main: false, enabled, short: None, icon: None, tip: None }
     }
 
     /// The shorter words for a narrow window (level 1 of the rule in [`selection_bar`]).
@@ -42,9 +43,15 @@ impl<'a> SelectionAction<'a> {
         self
     }
 
-    /// This button opens a menu.
-    pub fn menu(mut self) -> Self {
-        self.menu = true;
+    /// Only this icon on the button (None: the words after all).
+    pub fn icon(mut self, icon: Option<egui::Image<'static>>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    /// The tooltip.
+    pub fn tip(mut self, tip: &'a str) -> Self {
+        self.tip = Some(tip);
         self
     }
 }
@@ -83,14 +90,19 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
     });
     let font = egui::TextStyle::Button.resolve(ui.style());
     let width = |ui: &Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
-    let arrow = |a: &SelectionAction<'_>| if a.menu { GAP + ARROW_W } else { 0.0 };
-    let full: Vec<f32> = actions.iter().map(|a| width(ui, a.label) + arrow(a)).collect();
-    let short: Vec<f32> = actions.iter().map(|a| width(ui, a.short.unwrap_or(a.label)) + arrow(a)).collect();
+    let words = |ui: &Ui, a: &SelectionAction<'_>, t: &str| if a.icon.is_some() { 0.0 } else { width(ui, t) };
+    let full: Vec<f32> = actions.iter().map(|a| words(ui, a, a.label)).collect();
+    let short: Vec<f32> = actions.iter().map(|a| words(ui, a, a.short.unwrap_or(a.label))).collect();
     let count_w = width(ui, count) * 1.1;
     let (level, wrap) = bar_layout(ui.available_width() - BAR_SIDES, count_w, &full, &short);
     let pill = |a: &SelectionAction<'_>| {
         let t = if level == 0 { a.label } else { a.short.unwrap_or(a.label) };
-        if a.main { primary_button(look, t) } else { secondary_button(look, t) }.arrow(a.menu)
+        let b = if a.main { primary_button(look, t) } else { secondary_button(look, t) };
+        if let Some(icon) = &a.icon { b.icon_only(icon.clone()) } else { b }
+    };
+    let add = |ui: &mut Ui, a: &SelectionAction<'_>| {
+        let r = ui.add_enabled(a.enabled, pill(a));
+        if let Some(t) = a.tip { r.on_hover_text(t).on_disabled_hover_text(t) } else { r }
     };
     let r = frame
         .show(ui, |ui| {
@@ -102,7 +114,7 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
                 ui.spacing_mut().item_spacing = vec2(BUTTON_GAP, 6.0);
                 ui.horizontal_wrapped(|ui| {
                     for a in actions {
-                        out.push(ui.add_enabled(a.enabled, pill(a)));
+                        out.push(add(ui, a));
                     }
                 });
                 return;
@@ -119,7 +131,7 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
                 let rest = vec2(ui.available_width(), inner);
                 ui.allocate_ui_with_layout(rest, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = BUTTON_GAP;
-                    let mut rev: Vec<Response> = actions.iter().rev().map(|a| ui.add_enabled(a.enabled, pill(a))).collect();
+                    let mut rev: Vec<Response> = actions.iter().rev().map(|a| add(ui, a)).collect();
                     rev.reverse();
                     out = rev;
                 });
@@ -285,34 +297,36 @@ mod tests {
         assert_eq!(bar_layout(200.0, 80.0, &full, &short), (1, true));
     }
 
-    /// A button that opens a menu paints the shared arrow inside itself, after its words, which stay the name.
+    fn dots() -> egui::Image<'static> {
+        // A texture, not an SVG: this crate's tests have no image loader.
+        egui::Image::from_texture((egui::TextureId::default(), vec2(20.0, 20.0)))
+    }
+
+    /// The three dots are a square button that keeps its name, and a tooltip shows on a greyed button too.
     #[test]
-    fn a_menu_button_has_the_shared_arrow_inside_it() {
+    fn an_icon_button_is_square_and_a_greyed_button_still_explains_itself() {
+        use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 200.0)).build_ui_state(
             |ui, got: &mut Vec<egui::Rect>| {
-                let acts = [SelectionAction::plain("Their pictures", true), SelectionAction::plain("Their pictures", true).menu()];
+                let acts = [SelectionAction::main("Merge", false).tip("Tick two first."), SelectionAction::plain("More", true).icon(Some(dots()))];
                 *got = selection_bar(ui, &Look::DARK, "1 selected", &acts).1.iter().map(|r| r.rect).collect();
             },
             Vec::new(),
         );
         h.ctx.set_fonts(egui::FontDefinitions::default());
         h.run();
-        let (plain, menu) = (h.state()[0], h.state()[1]);
-        assert!((menu.width() - plain.width() - GAP - ARROW_W).abs() < 0.5, "room for the arrow: {plain:?} {menu:?}");
-        let arrows: Vec<egui::Rect> = h
-            .output()
-            .shapes
-            .iter()
-            .filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.closed && p.points.len() == 3))
-            .map(|s| s.shape.visual_bounding_rect())
-            .collect();
-        assert_eq!(arrows.len(), 1, "only the one that opens a menu: {arrows:?}");
-        assert!(menu.contains_rect(arrows[0]) && arrows[0].left() > menu.center().x, "{arrows:?} in {menu:?}");
+        let (merge, more) = (h.state()[0], h.state()[1]);
+        assert_eq!(more.width(), more.height());
+        assert_eq!(h.get_by_label("More").rect(), more);
+        assert!(h.query_by_label("Tick two first.").is_none());
+        h.event(egui::Event::PointerMoved(merge.center()));
+        h.run_steps(60);
+        assert!(h.query_by_label("Tick two first.").is_some());
     }
 
-    /// Eight buttons, one with a menu, in a 600 px window: the bar and every button stay inside the window.
+    /// Buttons with their words and the three dots, in a 420 px window: the bar and every button stay inside the window.
     #[test]
-    fn seven_buttons_fit_a_narrow_window() {
+    fn buttons_fit_a_narrow_window() {
         for w in [420.0_f32, 600.0, 1200.0] {
             let mut h = egui_kittest::Harness::builder().with_size(vec2(w, 300.0)).build_ui_state(
                 |ui, got: &mut (f32, f32)| {
@@ -321,9 +335,7 @@ mod tests {
                         SelectionAction::plain("Yes, this is Sam", true).short("Yes"),
                         SelectionAction::plain("Not a face", true),
                         SelectionAction::plain("Hide", true),
-                        SelectionAction::plain("Their pictures", true).short("Pictures").menu(),
-                        SelectionAction::plain("Select all shown", true).short("All shown"),
-                        SelectionAction::plain("Next 100", true),
+                        SelectionAction::plain("More", true).icon(Some(dots())),
                         SelectionAction::plain("Cancel", true),
                     ];
                     let (bar, b) = selection_bar(ui, &Look::DARK, "12 faces selected", &acts);

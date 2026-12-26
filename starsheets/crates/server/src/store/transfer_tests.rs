@@ -949,3 +949,6 @@ fn a_file_job_takes_no_id_of_an_earlier_file() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[path = "copy_locks_tests.rs"]
+mod copy_locks_tests;

@@ -417,16 +417,16 @@ def oldcopy(s, d, res):
 def dotted(s, d, res):
     a = word()
     with s.setup():
-        # Kept by this version for `NAME.b`, then put where that person's copy of this very file would be.
+        # Kept by this version, then put where a version before card 647 kept `NAME.b`'s copy of this very file.
         pg = d.open()
         cut(pg)
         d.goes_offline(a)
         keys = [c[0] for c in d.copies()]
-        s.need(len(keys) == 1 and d.user in keys[0], "one copy", keys)
+        s.need(len(keys) == 1 and "//account/" in keys[0], "one copy", keys)
         d.close(pg)
         s.pg = s.ctx.new_page()
         plant(d, d.user + ".b", "oldwords")
-        s.pg.evaluate("([k,n])=>{localStorage.setItem(n,localStorage.getItem(k));localStorage.removeItem(k)}", [keys[0], keys[0].replace(d.user, d.user + ".b")])
+        s.pg.evaluate("([k,n])=>{localStorage.setItem(n,localStorage.getItem(k));localStorage.removeItem(k)}", [keys[0], f"starbase.unsent.docs/{d.user}.b/{d.fid}/earlier"])
         d.open()
     res["nothing offered"] = not d.asks()
     res["nothing taken"] = len(d.copies()) == 2
