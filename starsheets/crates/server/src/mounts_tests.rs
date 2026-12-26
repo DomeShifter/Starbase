@@ -875,7 +875,8 @@ fn linked_folder_items_can_be_shared_and_nothing_beside_them_shows() {
     let dave = auth::add_hashed(&f.store, "dave", "Dave", String::new()).unwrap();
     let file = |name: &str| {
         let path = store::join(root, name);
-        fs::write(f.store.full(&path), b"fixture").unwrap();
+        // A board that can't be read isn't given out by a public link.
+        fs::write(f.store.full(&path), b"{}").unwrap();
         (f.store.give_id(&path), path)
     };
     let (board, board_path) = file("Server Tasks.kanban");
