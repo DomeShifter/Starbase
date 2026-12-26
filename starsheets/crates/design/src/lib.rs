@@ -265,6 +265,9 @@ pub mod current {
         use super::{DocsPalette, Hex};
         /// The page surround (and the strip behind the rulers).
         pub const SURROUND: Hex = 0xF9FBFD;
+        /// Behind commented text where the usual yellows can't be told from the page (card 638).
+        pub const COMMENT_ORANGE: Hex = 0xF09300;
+        pub const COMMENT_BROWN: Hex = 0xC05A00;
         pub const TIP_BG: Hex = 0x3C4043;
         pub const TIP_PICKED: Hex = 0x0B57D0;
         pub const TIP_HOVER: Hex = 0x5F6368;
