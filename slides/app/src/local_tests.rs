@@ -150,7 +150,7 @@ fn the_file_menu_has_open_recent_and_connect() {
         // A row with a shortcut is named with it ("Open… Ctrl+O").
         assert!(h.query_by_label_contains(item).is_some(), "File › {item}");
     }
-    assert!(h.query_by_label("Open from Starbase").is_none(), "the browser's wording is not here");
+    assert!(h.query_by_label("Open Ctrl+O").is_none(), "the browser's wording is not here");
     let s = h.state_mut();
     s.shell.command(&mut s.app, Some(&s.link as &dyn Drive), "slides.connect", json!({})).unwrap();
     s.shell.command(&mut s.app, Some(&s.link as &dyn Drive), "slides.new", json!({})).unwrap();
