@@ -46,8 +46,9 @@ pub struct LinkWindow {
     /// Ctrl+K was pressed: what follows waits for the window it opens.
     waiting: u8,
     held: Vec<Event>,
-    /// A column of text was selected when the frame began. The command that asks for the window ends that.
-    in_columns: bool,
+    /// Whether a column of text was selected when this frame and the one before it began. The command that asks
+    /// for the window ends such a selection, and the window opens a frame later.
+    in_columns: [bool; 2],
 }
 
 struct Open {
@@ -223,7 +224,7 @@ impl LinkWindow {
     /// Before anything reads this frame's keys: what is typed right after Ctrl+K is for the window that it
     /// opens in a moment, not for the selected words. `free`: no other window has the keyboard.
     pub fn begin(&mut self, app: &WordApp, ctx: &Context, free: bool) {
-        self.in_columns = app.session.column_segments().is_some();
+        self.in_columns = [app.session.column_segments().is_some(), self.in_columns[0]];
         if self.waiting > 0 {
             self.held.extend(ctx.input_mut(|i| ui::split_typing(&mut i.events, 0)));
         } else if self.open.is_none() && free && allowed(app) {
@@ -245,7 +246,7 @@ impl LinkWindow {
         if matches!(app.dialog, Some(Dialog::Link { .. })) {
             app.dialog = None;
             if self.open.is_none() && allowed(app) {
-                self.open = Open::new(app, self.in_columns);
+                self.open = Open::new(app, self.in_columns.contains(&true));
                 self.form.typed_before(std::mem::take(&mut self.held));
                 self.waiting = 0;
             }
