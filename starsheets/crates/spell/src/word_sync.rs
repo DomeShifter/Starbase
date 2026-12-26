@@ -139,6 +139,9 @@ pub struct Book {
     nobody: bool,
     queue: VecDeque<Want>,
     out: Option<Op>,
+    /// The answer to a change was lost, and no list came since: the server may have more or less than
+    /// `base`, so taking a word out is always asked of it.
+    unsure: bool,
     read: bool,
     /// The last try failed: wait until it is [`due`](Self::due), for the next change or a fresh read.
     rest: bool,
@@ -325,7 +328,7 @@ impl Book {
         }
         self.unput([k.clone()], shelf);
         self.refresh();
-        if !self.shown.contains_key(&k) && !tried {
+        if !self.shown.contains_key(&k) && !tried && !self.unsure {
             self.ids += 1;
             self.keep_did(self.ids, Did { removed: vec![there], ..Did::default() });
             return Some(self.ids);
@@ -362,12 +365,13 @@ impl Book {
                 // Nobody knows yet what it did. Words it takes out wait here, should the page close.
                 let there = self.queue[0].change.remove.iter().filter_map(|t| self.base.get(&t.key()).cloned());
                 let back: Vec<Entry> = self.queue[0].back.iter().cloned().chain(there).collect();
-                self.put(&back, shelf);
-                self.queue[0].undone = true;
+                // Then closing the page loses nothing; what an edit put in would stay, though.
+                let kept = self.put(&back, shelf) && self.queue[0].change.add.is_empty();
+                (self.queue[0].undone, self.queue[0].stored) = (true, kept);
             } else if let Some(w) = self.queue.remove(at) {
                 self.unput(w.change.add.iter().map(Entry::key), shelf);
-                if w.tried {
-                    self.push_again(Did { added: w.change.add, ..Did::default() }.undo(), shelf);
+                if w.tried || self.unsure {
+                    self.push(Want { change: Did { added: w.change.add, ..Did::default() }.undo(), ..Want::default() }, shelf);
                 }
                 self.bring_back(w.back, shelf);
             }
@@ -378,7 +382,7 @@ impl Book {
         let change = self.done.remove(at).map(|(_, did)| did.undo()).unwrap_or_default();
         let some = change != Change::default();
         if some {
-            self.push_again(change, shelf);
+            self.push(Want { change, ..Want::default() }, shelf);
         } else {
             self.news = Some("That was already changed somewhere else, so there was nothing to undo.".into());
         }
@@ -400,14 +404,8 @@ impl Book {
             }
         }
         if !add.is_empty() {
-            self.push_again(Change { remove: vec![], add }, shelf);
+            self.push(Want { change: Change { remove: vec![], add }, ..Want::default() }, shelf);
         }
-    }
-
-    /// Undo of a change the server may have made or not: should the person change their mind once
-    /// more, that has to be asked of the server too.
-    fn push_again(&mut self, change: Change, shelf: &dyn Shelf) {
-        self.push(Want { change, tried: true, ..Want::default() }, shelf);
     }
 
     fn push(&mut self, mut w: Want, shelf: &dyn Shelf) -> u64 {
@@ -472,6 +470,10 @@ impl Book {
     pub fn answered(&mut self, answer: Answer, shelf: &dyn Shelf) {
         let Some(op) = self.out.take() else { return };
         self.failed_at = None;
+        match &answer {
+            Ok(_) => self.unsure = false,
+            Err(e) => self.unsure |= matches!(op, Op::Change { .. }) && !e.signed_out() && !e.other_person() && !e.refused(),
+        }
         self.damaged = answer.as_ref().is_err_and(|e| e.damaged);
         match &answer {
             Ok(_) => (self.fails, self.read_failed) = (0, false),
@@ -661,7 +663,7 @@ impl Book {
         if change == Change::default() {
             return;
         }
-        let mut w = Want { change, tried: true, ..Want::default() };
+        let mut w = Want { change, ..Want::default() };
         w.stored = w.waits() && self.put(&w.change.add, shelf);
         self.queue.push_front(w);
     }
