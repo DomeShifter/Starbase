@@ -38,15 +38,20 @@ def photo():
     b = io.BytesIO(); Image.new("RGB", (400, 160), PHOTO).save(b, "PNG"); return b.getvalue()
 
 
-def docx(body, png=None):
+def docx(body, png=None, notes=None):
     b = io.BytesIO(); P = "http://schemas.openxmlformats.org/package/2006"
     rel = f'<Relationship Id="rId9" Type="{R}/image" Target="media/g.png"/>' if png else ""
+    kind = ""
+    if notes:
+        rel += f'<Relationship Id="rId8" Type="{R}/comments" Target="comments.xml"/>'
+        kind = '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>'
     with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", f'<Types xmlns="{P}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        z.writestr("[Content_Types].xml", f'<Types xmlns="{P}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>{kind}</Types>')
         z.writestr("_rels/.rels", f'<Relationships xmlns="{P}/relationships"><Relationship Id="rId1" Type="{R}/officeDocument" Target="word/document.xml"/></Relationships>')
         z.writestr("word/_rels/document.xml.rels", f'<Relationships xmlns="{P}/relationships">{rel}</Relationships>')
         z.writestr("word/document.xml", f'<w:document xmlns:w="{W}"><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr></w:body></w:document>')
         if png: z.writestr("word/media/g.png", png)
+        if notes: z.writestr("word/comments.xml", f'<w:comments xmlns:w="{W}">' + "".join(f'<w:comment w:id="{i}" w:author="Ada" w:date="2026-12-01T10:00:00Z" w:initials="A">{para(run(t))}</w:comment>' for i, t in enumerate(notes)) + "</w:comments>")
     return b.getvalue()
 
 
@@ -58,6 +63,23 @@ PIC = ('<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.
 def letter():
     table = "<w:tbl><w:tblPr/><w:tblGrid>" + '<w:gridCol w:w="2200"/>' * 2 + "</w:tblGrid><w:tr>" + "".join(cell("1F3864", run(t, "<w:b/>" + col("FFFFFF"))) for t in ("Group", "Mean")) + "</w:tr><w:tr>" + "".join(cell("DDEBF7", run(t)) for t in ("Sleep", "12.4")) + "</w:tr></w:tbl>"
     return docx(para(run("Sleep and memory", '<w:b/><w:sz w:val="40"/>' + col("2F5496"))) + para(run("Learning during sleep improved recall in both groups. "), run("marked", '<w:highlight w:val="yellow"/>')) + PIC + table + para(run(" ")), photo())
+
+
+BIG = '<w:sz w:val="44"/>'
+
+
+def commented():
+    """Two commented words on the first line, then two lines of ordinary text."""
+    def noted(i, t): return f'<w:commentRangeStart w:id="{i}"/>{run(t, BIG)}<w:commentRangeEnd w:id="{i}"/><w:r><w:commentReference w:id="{i}"/></w:r>'
+    return docx(para(noted(0, "Remember"), run(" and ", BIG), noted(1, "forgetting")) + para(run("Sleep keeps what was learned", BIG)) + para(run("and the rest fades away", BIG)), notes=["The first note", "The second note"])
+
+
+def light(c):
+    f = lambda v: v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    return sum(k * f(v / 255) for k, v in zip((0.2126, 0.7152, 0.0722), c))
+
+
+def contrast(a, b): return (max(light(a), light(b)) + 0.05) / (min(light(a), light(b)) + 0.05)
 
 
 with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os.environ.get("SBK_SHOTS", "shots")) as u:
@@ -139,4 +161,31 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
     u.sign_in("ada"); docs(fid); check(is_page(CREAM), "and this account keeps Cream", page())
     setting("white"); close(); check(is_page(WHITE), "White", page()); time.sleep(3); drive("white", WHITE)
     docs(fid); setting("dark"); close(); check(is_page(DARK), "Dark again", page()); time.sleep(3)
+    # Commented and selected text can be told from the paper on every kind of paper.
+    noted = upload("notes", commented())
+
+    def common(least):
+        """The colours with at least this many pixels on the page's first three lines."""
+        x, y, w, h = u.snapshot("pages")[0]; ox, oy = u.origin()
+        im = shot().crop([int(v) for v in (ox + x + 40, oy + max(y, 0) + 50, ox + x + min(w, 620), oy + max(y, 0) + 190)])
+        return dict((c, n) for n, c in im.getcolors(1 << 24) if n >= least)
+
+    for name, paper in (("cream", CREAM), ("midnight", MIDNIGHT), ("grey", (0x75, 0x75, 0x75)), ("blue", (0x7A, 0x93, 0xF0)), ("white", WHITE), ("dark", DARK)):
+        word = name if name in ("white", "dark") else "#%02X%02X%02X" % paper
+        r = rq.post(u.base + "/api/me/settings", data=json.dumps({"changes": {"docs.page_dark": {"v": word}}}), headers={"content-type": "application/json"})
+        setup(r.status == 200, "the colour is set", r.text()); docs(noted)
+        check(is_page(paper), f"{name}: the page", page())
+        x, y, w, h = u.snapshot("pages")[0]; ox, oy = u.origin()
+        u.click_xy(ox + x + 110, oy + y + 85); time.sleep(1.5); u.shot("marks-" + name + "-comments")
+        fills = [c for c in common(700) if c != paper]
+        far = [max(abs(a - b) for a, b in zip(c, paper)) for c in fills]
+        check(len(fills) == 2 and min(far) >= 30, f"{name}: a comment and the one in use have two colours of their own", (fills, far))
+        # Down to the second line, and select from there to the end with real keys.
+        for k in ("ArrowDown", "Home", "Shift+ArrowDown", "Shift+End"): u.pg.keyboard.press(k); time.sleep(0.3)
+        time.sleep(1); u.shot("marks-" + name + "-selected")
+        new = [c for c in common(2500) if c != paper and c not in fills]
+        check(len(new) == 1, f"{name}: selected text has a colour of its own", (new, common(700)))
+        letters = max(((255, 255, 255), (0, 0, 0)), key=lambda c: contrast(c, paper))
+        lined = common(700).get(letters, 0)
+        check(bool(new) and (contrast(new[0], paper) >= 1.36 or lined), f"{name}: it can be seen", (new and round(contrast(new[0], paper), 2), lined))
 sys.exit(1 if FAILS else 0)
