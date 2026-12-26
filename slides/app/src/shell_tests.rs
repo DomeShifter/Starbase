@@ -215,6 +215,8 @@ pub(crate) struct FakeDrive {
     answer: RefCell<Option<Result<(String, String, bool), String>>>,
     /// A window with one box, as Share and the picture picker are in the browser (theirs is built for it alone).
     pub(crate) window: RefCell<Option<String>>,
+    /// The presentation is still being fetched: every change is refused.
+    pub(crate) opening: std::cell::Cell<bool>,
 }
 
 impl Drive for FakeDrive {
@@ -236,6 +238,10 @@ impl Drive for FakeDrive {
     fn moving(&self) -> bool {
         self.moving
     }
+    fn no_file(&self) -> Option<crate::waiting::NoFile> {
+        self.opening.get().then_some(crate::waiting::NoFile::Opening { slow: false })
+    }
+    fn say_not_open(&self) {}
     fn home(&self) {}
     fn dialogs(&self, ctx: &egui::Context) {
         let mut open = self.window.borrow_mut();
@@ -273,6 +279,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
             s.app.logic(ui.ctx());
             s.shell.ui(&mut s.app, ui, Some(&*d));
             s.app.ui(ui);
+            s.shell.own_windows(&mut s.app, ui.ctx());
         },
         (
             State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
@@ -286,6 +293,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 created: Default::default(),
                 answer: Default::default(),
                 window: Default::default(),
+                opening: Default::default(),
             },
         ),
     );
@@ -610,6 +618,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     created: Default::default(),
                     answer: Default::default(),
                     window: Default::default(),
+                    opening: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),

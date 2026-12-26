@@ -19,6 +19,7 @@
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
+mod comment_window;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
 mod fonts;
@@ -84,6 +85,8 @@ mod serverfile;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod about_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod comment_window_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

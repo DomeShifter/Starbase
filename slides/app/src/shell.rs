@@ -463,7 +463,9 @@ pub struct Shell {
     /// An Esc for that window, kept from DeckCraft.
     shortcuts_esc: bool,
     /// What was typed after one of these keys in the same frame: it comes in the next one.
-    typed_after: Vec<egui::Event>,
+    pub(crate) typed_after: Vec<egui::Event>,
+    /// The window in which a comment is written (card 645).
+    pub(crate) comment: crate::comment_window::CommentWindow,
     /// Keeps the keys from the slides while a window of ours lies over them.
     under: crate::under_window::UnderWindow,
     /// Nothing may be changed now (a viewer, a file that is moving): the keys of `menu_keys` rest.
@@ -629,6 +631,7 @@ impl Shell {
             }
         }
         self.menu_search(app, &ctx, drive, &pal);
+        self.comment_ui(app, &ctx, drive, pal.dark);
         if std::mem::take(&mut self.about) {
             starbase_design::about::open(&ctx);
         }
@@ -655,6 +658,9 @@ impl Shell {
         if about {
             starbase_design::about::take_over(ctx);
         }
+        if self.take_comment_dialog(app) {
+            ctx.request_discard("our comment window instead of DeckCraft's");
+        }
         if app.palette.take().is_some() {
             self.search.open(starbase_cmdsearch::Mode::Search);
             ctx.request_discard("the shared menu search instead of DeckCraft's");
@@ -675,6 +681,12 @@ impl Shell {
             let mut all = std::mem::take(&mut self.typed_after);
             all.append(events);
             *events = all;
+        }
+        let free = app.show.is_none() && !self.covered(app, ctx);
+        let after = self.comment.keys(events, free);
+        if !after.is_empty() || self.comment.is_open() {
+            self.typed_after = after;
+            return ctx.request_repaint();
         }
         if app.show.is_none() && !self.keys_rest && !ctx.text_edit_focused() {
             crate::menu_keys::translate(events, app.session.active().is_some_and(|d| d.selection.text.is_some()));
@@ -1489,6 +1501,7 @@ impl Shell {
             "history": drive.map_or(Value::Null, |d| serde_json::from_str(&d.history_snapshot()).unwrap_or(Value::Null)),
             "shareNotice": drive.map_or(Value::Null, |d| serde_json::from_str(&d.notice_snapshot()).unwrap_or(Value::Null)),
             "compact": self.compact,
+            "comment": self.comment.state(app),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "toolbar": {"groupsInBar": self.tools_split.0, "groupsInMoreMenu": self.tools_split.1},
         })
@@ -1804,6 +1817,7 @@ fn tool(ui: &mut Ui, pal: &Palette, icon: &str, tip: &str, on: bool) -> bool {
 fn named(ui: &Ui, r: &egui::Response, name: &str) {
     let enabled = ui.is_enabled();
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    target(ui.ctx(), &format!("tool:{name}"), r.rect);
 }
 
 /// Every command id the menus use (the tests check that each one exists).
@@ -1812,6 +1826,12 @@ fn named(ui: &Ui, r: &egui::Response, name: &str) {
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn should_guard_unload(dirty: bool, server_unsaved: bool) -> bool {
     dirty || server_unsaved
+}
+
+/// Something in this page would be lost with it: changes not saved, or a comment not sent.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn unsaved_here(app: &SlideApp, shell: &Shell) -> bool {
+    app.session.documents().iter().any(|d| d.is_dirty()) || shell.comment.unsent()
 }
 
 /// The keys [`Shell::help_keys`] takes out of the raw input.

@@ -31,6 +31,10 @@ Our own commands: `slides.new`, `slides.home`, `slides.rename {name}`, `slides.d
 pptx|pdf|outline}`, `slides.theme {mode: system|light|dark}`, `slides.textBox`, `slides.shape
 {preset}`, `slides.presenter` (View › Presenter view: the show plus the presenter window).
 
+The comment window (`src/comment_window.rs`): `state().shell.comment` has `open`, `text`, `slide` (its number
+now), `shape`, `object`, `error` and `kept` (texts closed and not sent); its targets are `comment:window`,
+`comment:box`, `comment:send`, `comment:cancel` and, when the object is gone, `comment:on-slide`.
+
 Also in `state()`: `fullscreen`, `presenterView`, `perf` (DeckCraft's frame and render ms); and
 `starslides.readyAt` (ms after the page started loading when the app was up), for speed checks.
 
