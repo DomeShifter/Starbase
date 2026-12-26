@@ -700,17 +700,39 @@ fn undo_of_a_merge_keeps_a_not_said_since() {
     assert_eq!(t.state(b).person, Some(sam));
 }
 
+/// The merge turned "not Sam" into "not Bo"; when somebody says "not Bo" themselves after it, Undo
+/// brings "not Sam" back and leaves theirs.
+#[test]
+fn undo_of_a_merge_keeps_a_not_said_since_beside_the_one_it_moved() {
+    let t = open();
+    let (a, z, c) = (t.face("a", 0.1, SAM), t.face("z", 0.1, SAM), t.face("c", 0.1, ADA));
+    let (sam, bo) = (t.person("Sam", &[a, z], &[]), t.person("Bo", &[c], &[]));
+    t.act("ada", sam, "remove", "r", &[z]);
+    let cy = t.person("Cy", &[z], &[]);
+    let m = t.merge("ada", sam, bo);
+    assert_eq!(t.state(z).not, vec![bo]);
+    t.move_to("bob", cy, &MoveTo::Person(bo), "w", &[z]);
+    assert_eq!((t.state(z).person, t.state(z).not), (Some(bo), vec![cy]), "z is with Bo");
+    t.act("bob", bo, "remove", "x", &[z]);
+    assert_eq!((t.state(z).person, t.state(z).not), (None, vec![bo, cy]), "Bob said not Bo");
+    assert_eq!(t.undo_record("ada", m), (Undo::Done(bo), 1, 0));
+    assert_eq!((t.state(z).person, t.state(z).not), (None, vec![sam, bo, cy]));
+}
+
 /// The same for a "None of these is Bo": Undo leaves a later "not Bo" about one of them alone.
 #[test]
 fn undo_of_a_batch_keeps_a_not_said_since() {
     let t = open();
     let (x, y, b) = (t.face("x", 0.1, SAM), t.face("y", 0.1, SAM), t.face("b", 0.1, ADA));
-    let bo = t.person("Bo", &[b], &[]);
+    let d = t.face("d", 0.1, ADA);
+    let (bo, cy) = (t.person("Bo", &[b], &[]), t.person("Cy", &[d], &[]));
     let m = t.batch("ada", bo, &[x, y], &[]).unwrap();
-    t.with(|ix| faces::merge_many(ix, "bob", &[Who::Loose(x)], Who::Person(bo)));
+    t.with(|ix| faces::merge_many(ix, "bob", &[Who::Loose(x)], Who::Person(cy)));
+    t.move_to("bob", cy, &MoveTo::Person(bo), "w", &[x]);
+    assert_eq!((t.state(x).person, t.state(x).not), (Some(bo), vec![cy]), "x is with Bo");
     t.act("bob", bo, "remove", "x", &[x]);
     assert_eq!(t.undo_record("ada", m), (Undo::Done(bo), 1, 1));
-    assert_eq!((t.state(x).not, t.state(y).not), (vec![bo], vec![]));
+    assert_eq!((t.state(x).not, t.state(y).not), (vec![bo, cy], vec![]));
 }
 
 pub(super) fn rng(s: &mut u64) -> usize {
