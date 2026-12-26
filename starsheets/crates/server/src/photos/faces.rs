@@ -944,7 +944,7 @@ pub(super) fn atomic<T>(ix: &Index, name: &str, f: impl FnOnce() -> rusqlite::Re
 }
 
 /// Writes the merge record (in the merge's savepoint). Returns its id.
-fn record(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<i64> {
+pub(super) fn record(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<i64> {
     let kept = serde_json::to_string(k).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     c.execute("INSERT INTO merges(at, user, person, kept) VALUES(?1, ?2, ?3, ?4)", params![now(), user, p, kept])?;
     Ok(c.last_insert_rowid())
@@ -1078,6 +1078,11 @@ pub fn undo(ix: &Index, user: &str, id: i64) -> rusqlite::Result<Undo> {
                 params![fid, person, auto, grp, suggest, hidden, p],
             )?;
         }
+        super::same_faces::table(c)?;
+        // A batch of "not Sam" only (card 650) moved no face: what counts is its refusals.
+        if k.faces.is_empty() && !k.no.is_empty() {
+            back = super::same_faces::undo_no(c, user, p, &k)?;
+        }
         if back == 0 {
             return Ok(Undo::Changed);
         }
@@ -1103,7 +1108,6 @@ pub fn undo(ix: &Index, user: &str, id: i64) -> rusqlite::Result<Undo> {
             c.execute("DELETE FROM face_not WHERE person = ?1", [m])?;
             c.execute("DELETE FROM people WHERE id = ?1", [m])?;
         }
-        super::same_faces::table(c)?;
         for (face, old) in &k.open {
             c.execute("UPDATE face_open SET person = ?2 WHERE face = ?1 AND person = ?3", params![face, old, p])?;
         }

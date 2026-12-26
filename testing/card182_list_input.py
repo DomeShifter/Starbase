@@ -5,7 +5,8 @@ Usage: card182_list_input.py URL [--browser chromium|firefox] [--widths 1280,640
 Per width 1280 and 640: Drive > Photos > People (photos:menu:view:people).
 List: meta line (people:meta) reads "N people · M not named yet"; headings in order Same person? (people:same-heading,
 only when the seed has a question) above Named (people:named-heading) above Not named yet (people:groups-heading);
-no Skip button (no people:same-skip target). Same person?: Yes (people:same-yes) -> message bar "Merged … · Undo",
+no Skip button (no people:same-skip target). Same person?: Yes (people:same-yes; a group of more than
+three faces: people:same-look, every batch of the window scrolled through and added) -> message bar "Merged … · Undo",
 question gone; Undo (message-bar:action) -> "Merge undone", entry count back. A missing question = FAIL (say so).
 Hide: right-click card person:<last> -> Hide (people:ctx-ignore) -> folded row people:hidden-row shows; click it
 (hidden_open true) -> Show again (people:unignore:0) -> the entry is back, the row gone or one less.
@@ -75,7 +76,25 @@ def main():
                 rec(f"{w} heading order", ys == sorted(ys) and len(ys) >= 2, ys)
                 rec(f"{w} no Skip", not any(k.startswith("people:same-skip") for k in t))
                 before = count()
-                if "people:same-yes" not in t:
+                if "people:same-look" in t:  # card 650: no Yes on a bigger group, the window shows every face first
+                    click("people:same-look")
+                    sheet = lambda: pp().get("sheet")
+                    if not wait(lambda: (sheet() or {}).get("batch"), 15): raise AssertionError("the window with all faces did not open")
+                    for _ in range(200):
+                        st = sheet()
+                        if not st: break
+                        if len(st["batch"]) > st["shown"]:
+                            r = tg()["people:sheet-face:0"] if "people:sheet-face:0" in tg() else [w / 2, 420]
+                            s.pg.mouse.move(r[0], max(r[1], 420)); s.pg.mouse.wheel(0, 250); time.sleep(0.4)
+                        else: click("people:sheet-go")
+                    rec(f"{w} all faces looked at and added -> Undo offered", wait(lambda: (mg().get("note") or "").startswith("Added") and mg().get("note_undo")), mg())
+                    shot("yes")
+                    click("message-bar:action")
+                    rec(f"{w} Undo -> Undone", wait(lambda: mg().get("note") == "Undone"), mg().get("note"))
+                    shot("undo")
+                    click("message-bar:close")
+                    if not wait(lambda: "message-bar:close" not in tg(), 4): raise AssertionError("message bar did not close")
+                elif "people:same-yes" not in t:
                     rec(f"{w} a Same person? question to answer", False, "seed has no borderline face")
                 else:
                     click("people:same-yes")

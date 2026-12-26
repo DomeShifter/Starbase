@@ -8,8 +8,8 @@
 //!   own faces, the ones people gave first, spread over the years.
 //! - `POST /api/photos/people/ID/same` `{"shown": [..], "yes": [..]}`: one batch (at most
 //!   [`BATCH`]): the faces of `yes` join the person, the others shown are "not this person", and
-//!   no other face is touched. Answers `{"merge", "added", "not", "left", "remaining"}`: the merge
-//!   record for undo (null when none joined), how many shown faces were left alone (somebody else
+//!   no other face is touched. Answers `{"merge", "added", "not", "left", "remaining"}`: the record
+//!   for undo, how many shown faces were left alone (somebody else
 //!   answered them, they are not in this question, or I may not see them), and how many faces of
 //!   the question are still to answer.
 //!
@@ -202,8 +202,9 @@ pub(super) fn answer_shown(
             )?;
         }
         let merge = if add.is_empty() {
+            // Nobody joined: no merge line, only a record that Undo can find.
             decisions_ix::note_faces(c, &no, user)?;
-            None
+            Some(faces::record(c, user, p, &k)?)
         } else {
             c.execute(
                 "INSERT INTO face_answered(one, upto) SELECT 1, MAX(id) FROM faces WHERE true
@@ -228,10 +229,12 @@ pub(super) fn answer_shown(
 }
 
 /// Puts back what a batch's refusals changed ([`faces::undo`]): only its own "not this person"
-/// rows, and the group only of a face that is still nobody's.
-pub(super) fn undo_no(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<()> {
+/// rows, and the group only of a face that is still nobody's. How many refusals it took back.
+pub(super) fn undo_no(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<usize> {
+    let mut back = 0;
     for (id, grp, suggest, hidden) in &k.no {
         if c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![id, p])? > 0 {
+            back += 1;
             c.execute(
                 "UPDATE faces SET grp = ?2, suggest = ?3, hidden = ?4 WHERE id = ?1 AND person IS NULL AND hidden IN (0, 2)",
                 params![id, grp, suggest, hidden],
@@ -239,7 +242,8 @@ pub(super) fn undo_no(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite:
         }
     }
     decisions_ix::note_faces(c, &k.no.iter().map(|n| n.0).collect::<Vec<_>>(), user)?;
-    regather(c)
+    regather(c)?;
+    Ok(back)
 }
 
 /// A card's answer without an account ([`faces::answer`]).

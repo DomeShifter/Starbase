@@ -185,6 +185,40 @@ fn undo_gives_every_face_the_state_it_had() {
     assert_eq!(rows(&lock), before);
 }
 
+/// "None of these is Sam": nobody was added, and Undo still gives every face its state back, the
+/// latest batch first, each once.
+#[test]
+fn undo_of_a_batch_without_a_yes_gives_the_faces_back() {
+    let (lock, sam, ids) = asked(6);
+    hold(&lock.lock().unwrap(), M, ids[0], sam).unwrap();
+    lock.lock().unwrap().conn().execute("UPDATE faces SET hidden = 2, grp = NULL WHERE id = ?1", [ids[2]]).unwrap();
+    let before = rows(&lock);
+    let one = answer(&lock, sam, &ids[..4], &[]).unwrap();
+    assert_eq!((one.added, one.not, one.remaining), (0, 4, 2));
+    let after_one = rows(&lock);
+    let two = answer(&lock, sam, &ids[4..], &[]).unwrap().merge.expect("a record to undo");
+    let undo = |m| faces::undo(&lock.lock().unwrap(), "ada", m).unwrap();
+    let one = one.merge.expect("a record to undo");
+    assert_eq!(undo(one), Undo::Newer);
+    assert_eq!(undo(two), Undo::Done(sam));
+    assert_eq!(rows(&lock), after_one, "only the second batch");
+    assert_eq!(undo(one), Undo::Done(sam));
+    assert_eq!(rows(&lock), before);
+    assert_eq!(undo(one), Undo::Undone);
+}
+
+/// The refusals were taken back another way meanwhile: Undo says so and changes nothing.
+#[test]
+fn undo_of_refusals_that_are_gone_changes_nothing() {
+    let (lock, sam, ids) = asked(5);
+    hold(&lock.lock().unwrap(), M, ids[0], sam).unwrap();
+    let m = answer(&lock, sam, &ids, &[]).unwrap().merge.unwrap();
+    lock.lock().unwrap().conn().execute("DELETE FROM face_not", []).unwrap();
+    let before = rows(&lock);
+    assert_eq!(faces::undo(&lock.lock().unwrap(), "ada", m).unwrap(), Undo::Changed);
+    assert_eq!(rows(&lock), before);
+}
+
 /// The same photo saved twice: the copy's face is another face. A yes or a no to the one shown
 /// changes nothing of the one that was not.
 #[test]

@@ -104,7 +104,7 @@ impl Ask {
 /// A batch that was saved, for Undo.
 struct Saved {
     words: String,
-    /// The merge record (None: no face was added, so there is nothing to undo).
+    /// The record to undo (None: nothing was changed).
     merge: Option<i64>,
     start: usize,
     off: HashSet<i64>,
@@ -328,7 +328,7 @@ impl PhotoMode {
     pub(in crate::home) fn sheet_undone(&mut self, ctx: &egui::Context, store: &Backend, opening: u64, r: Result<Json, Refused>) {
         let Some(s) = self.sheet_of(opening) else {
             match r {
-                Ok(_) => self.unmerged(ctx, store),
+                Ok(_) => self.unmerged(ctx, store, "Undone"),
                 Err((_, e)) => self.error = Some(e),
             }
             return;

@@ -419,7 +419,7 @@ pub(super) enum Got {
     /// (with the Undo bar's words and the kept one's name), an undo done.
     Alike(String, Json),
     Merged(Json, String, String),
-    Unmerged,
+    Unmerged(&'static str),
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
     /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`) and
@@ -1322,7 +1322,7 @@ impl PhotoMode {
                 Got::SheetUndone(n, r) => self.sheet_undone(ctx, store, n, r),
                 Got::Alike(id, v) => self.take_alike(&id, &v),
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
-                Got::Unmerged => self.unmerged(ctx, store),
+                Got::Unmerged(words) => self.unmerged(ctx, store, words),
                 Got::AddEnded(act, gone, inner) => match *inner {
                     Got::Added(c, n, asked, ids) => self.added(ctx, store, act, c, n, asked, ids),
                     other => {

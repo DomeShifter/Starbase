@@ -76,8 +76,7 @@ fn server(n: u32) -> Rc<FakeServer> {
         let v: Value = serde_json::from_slice(r.body.as_deref().unwrap()).unwrap();
         let len = |k: &str| v[k].as_array().map_or(0, Vec::len);
         merges.set(merges.get() + 1);
-        let merge = if len("yes") > 0 { json!(merges.get()) } else { Value::Null };
-        Reply::Json(200, json!({"id": null, "merge": merge, "added": len("yes"), "not": len("shown") - len("yes"), "left": 0, "remaining": 0}))
+        Reply::Json(200, json!({"id": null, "merge": merges.get(), "added": len("yes"), "not": len("shown") - len("yes"), "left": 0, "remaining": 0}))
     });
     for m in 7..12 {
         s.on(Method::Post, &format!("api/photos/people/merges/{m}/undo"), json!({"ok": true}));
@@ -249,6 +248,10 @@ fn nothing_ticked_says_none_of_these_and_adds_nobody() {
     d.expect_text("None of these is Sam");
     press(&mut d, "people:sheet-go");
     assert_eq!(sent(&d), [json!({"shown": [1000, 1001, 1002, 1003, 1004], "yes": []})]);
+    d.expect_text("5 are not Sam.");
+    press(&mut d, "message-bar:action");
+    assert_eq!(d.server.sent(Method::Post, "api/photos/people/merges/7/undo").len(), 1, "it can be undone");
+    d.expect_text("Undone");
 }
 
 /// A slow save: a second click sends nothing, ticks can't change; a refusal keeps the batch.
