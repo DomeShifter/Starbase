@@ -422,7 +422,9 @@ impl PhotoMode {
             // the server then answers with what it kept.
             Err((code, e)) => {
                 if no_answer(code) {
-                    (s.unsure, s.changed) = (true, true);
+                    // An Undo without an answer came before this save: "undone already" says
+                    // nothing about these faces any more.
+                    (s.unsure, s.undo_unsure, s.changed) = (true, false, true);
                     s.error = Some(format!("{e} It isn't known whether these faces were saved: press the button again to see."));
                 } else {
                     s.error = Some(e);
@@ -451,7 +453,8 @@ impl PhotoMode {
                 }
             }
             // Undone, now or by the Undo whose answer got lost. The server only undoes the latest
-            // batch, so one saved after it without an answer was not kept: the ticks are free.
+            // batch, so one sent after it without an answer was not kept so far: the ticks are free.
+            // Should it still land, the server takes it as the answer only to the same ticks.
             _ => {
                 (s.unsure, s.undo_unsure) = (false, false);
                 if let Some(l) = s.last.take() {

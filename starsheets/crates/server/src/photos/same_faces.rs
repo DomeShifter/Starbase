@@ -314,7 +314,7 @@ pub(super) fn answer(s: &super::Photos, model: &str, me: &Option<auth::User>, vi
     }
     let yes: HashSet<i64> = yes.into_iter().collect();
     let r = s
-        .with_db(|ix| match saved_before(ix, user(me), p, &shown)? {
+        .with_db(|ix| match saved_before(ix, user(me), p, &shown, &yes)? {
             Some(b) => Ok::<_, rusqlite::Error>(Some(b)),
             None => answer_shown(ix, model, user(me), p, &shown, &yes, &seen),
         })
@@ -340,9 +340,10 @@ fn grown(ix: &Index, model: &str, p: i64, shown: &[i64], seen: &dyn Fn(&str) -> 
     Ok(None)
 }
 
-/// The batch about `p` that `user` saved last, when it is about faces of `shown` and still stands:
-/// the page sends a batch again when the answer got lost, and is told what was kept.
-fn saved_before(ix: &Index, user: &str, p: i64, shown: &[i64]) -> rusqlite::Result<Option<Batch>> {
+/// The batch about `p` that `user` saved last, when it says what this request says and still
+/// stands: the page sends a batch again when the answer got lost, and is told what was kept. With
+/// other ticks (a second tab, a first save that landed after its Undo) it is not the answer.
+fn saved_before(ix: &Index, user: &str, p: i64, shown: &[i64], yes: &HashSet<i64>) -> rusqlite::Result<Option<Batch>> {
     let c = ix.conn();
     let last: Option<(i64, i64, String)> = c
         .query_row("SELECT id, person, kept FROM merges WHERE user = ?1 AND undone = 0 ORDER BY id DESC LIMIT 1", [user], |r| {
@@ -351,7 +352,9 @@ fn saved_before(ix: &Index, user: &str, p: i64, shown: &[i64]) -> rusqlite::Resu
         .optional()?;
     let Some((id, k)) = last.filter(|l| l.1 == p).and_then(|l| Some((l.0, serde_json::from_str::<Kept>(&l.2).ok()?))) else { return Ok(None) };
     let (added, not) = (k.faces.len(), k.no.len());
-    if added + not == 0 || !k.faces.iter().map(|f| f.0).chain(k.no.iter().map(|f| f.0)).all(|f| shown.contains(&f)) {
+    let ticked = k.faces.iter().all(|f| yes.contains(&f.0));
+    let unticked = k.no.iter().all(|n| shown.contains(&n.0) && !yes.contains(&n.0));
+    if added + not == 0 || !ticked || !unticked {
         return Ok(None);
     }
     for f in &k.faces {
