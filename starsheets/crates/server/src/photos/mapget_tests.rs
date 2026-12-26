@@ -58,7 +58,7 @@ struct Release {
     /// (file, first byte) of every request.
     asked: Arc<Mutex<Vec<(String, u64)>>>,
     /// What to do from now on, given how often this place was asked for already and the place.
-    act: Arc<Mutex<Box<dyn Fn(usize, u64) -> Act + Send>>>,
+    act: Arc<Acts>,
 }
 
 impl Release {
