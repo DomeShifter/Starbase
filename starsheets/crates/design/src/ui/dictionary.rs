@@ -419,12 +419,24 @@ impl DictionaryWindow {
             }
             Act::Save => self.save(ctx, book, shelf),
             Act::Cancel => self.close_line(ctx),
-            Act::Click(k, with) => self.click(k, with),
-            Act::Tick(k) => self.tick(k),
+            Act::Click(k, with) => {
+                self.click(k, with);
+                self.give_keyboard(ctx, At::List);
+            }
+            Act::Tick(k) => {
+                self.tick(k);
+                self.give_keyboard(ctx, At::List);
+            }
             Act::Edit(k) => self.edit(ctx, &k, book),
             Act::Remove(keys) => self.remove(now, keys, book, shelf),
-            Act::Choose => self.choosing = true,
-            Act::EndChoice => self.end_choice(),
+            Act::Choose => {
+                self.choosing = true;
+                self.give_keyboard(ctx, At::List);
+            }
+            Act::EndChoice => {
+                self.end_choice();
+                self.give_keyboard(ctx, At::List);
+            }
             Act::Newest(on) => self.newest = on,
             Act::Undo => self.undo(now, book, shelf),
             Act::TryAgain => book.ask_read(),
