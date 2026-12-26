@@ -553,7 +553,7 @@ fn only_templates_carry_the_mark() {
         h.state_mut().list = list;
         settle(&mut h);
         let t = crate::house::targets(&h.ctx);
-        let marks: Vec<&String> = t.keys().filter(|k| k.starts_with("drive:template-mark:")).collect();
+        let marks: Vec<&String> = t.as_object().expect("targets").keys().filter(|k| k.starts_with("drive:template-mark:")).collect();
         assert_eq!(marks, ["drive:template-mark:Club letter"], "list {list}");
     }
     // What I'm sharing: a template and a document of the same name.
