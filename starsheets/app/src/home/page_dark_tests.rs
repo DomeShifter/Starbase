@@ -75,6 +75,7 @@ fn a_late_picture_of_the_other_look_is_dropped() {
     assert_eq!(s.answer_held(THUMB, |_| Reply::Bytes(200, png(6))), 1);
     d.frames(3);
     assert_eq!(shown(&d), Some(9), "the dark one came after it was no longer wanted");
+    assert_eq!(asked(&s).len(), 3, "and never took the place of the right one, which would be asked for again");
     // Wanted again, it is asked for again and shown.
     choose(PageDark::Dark);
     d.frames(3);

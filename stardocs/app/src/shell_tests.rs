@@ -17,6 +17,8 @@ pub(crate) struct Win {
     pub(crate) shell: Shell,
     /// Where the buttons are with no menu open: the toolbar's (see [`entry`]).
     toolbar: Vec<egui::Rect>,
+    /// Whether the engine was told to draw dark pages, as it stood when it drew the last frame.
+    pub(crate) drawn_dark: bool,
 }
 
 impl Win {
@@ -37,7 +39,7 @@ pub(crate) fn window(width: f32) -> Harness<'static, Win> {
     app.ui.language = "en".into();
     crate::looks::apply(&mut app);
     app.autosave = false;
-    let win = Win { app, shell: Shell::default(), toolbar: Vec::new() };
+    let win = Win { app, shell: Shell::default(), toolbar: Vec::new(), drawn_dark: false };
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
             starbase_design::header::note_root(ui);
@@ -46,6 +48,7 @@ pub(crate) fn window(width: f32) -> Harness<'static, Win> {
             w.shell.before_keys(&w.app, ui.ctx());
             w.app.logic(ui.ctx());
             w.shell.ui(&mut w.app, ui, None);
+            w.drawn_dark = w.app.session.view.dark_mode;
             w.app.ui(ui);
             crate::pasting::end_frame();
         },

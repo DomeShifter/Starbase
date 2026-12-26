@@ -6,7 +6,7 @@ from PIL import Image
 from starbase_browser import unique_name
 import starbase_ui
 
-FAILS = []
+FAILS, MINE = [], []
 B = "firefox" if os.environ.get("SBK_BROWSER") == "firefox" else "chromium"
 DARK, WHITE = (0x33, 0x33, 0x33), (255, 255, 255)
 
@@ -77,7 +77,7 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
 
     def upload(base, data):
         r = rq.post(u.base + f"/api/files?name={unique_name(base)}.docx&as_is=1", data=data, headers={"content-type": "application/octet-stream"})
-        setup(r.status in (200, 201), "upload " + base, r.status); return r.json()
+        setup(r.status in (200, 201), "upload " + base, r.status); MINE.append(r.json()["id"]); return r.json()
 
     def thumbs(fid):
         out = {}
@@ -112,9 +112,13 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
         u.click_text("menu:View"); time.sleep(1); u.click_text("Page colour in dark mode..."); time.sleep(2)
         u.shot(f"settings-page-{which}"); u.click_text(f"settings:page-{which}"); time.sleep(1); u.key("Escape"); time.sleep(1)
 
+    def scheme(which):
+        """Light or dark mode chosen in another tab: this one hears it while the document is open."""
+        u.pg.evaluate("w => { localStorage.setItem('starbase.scheme', w); window.dispatchEvent(new StorageEvent('storage', {key: 'starbase.scheme', newValue: w})) }", which); time.sleep(1)
+
     def drive_asks():
-        """Which looks Drive asks for."""
-        seen = []; f = lambda r: "/thumb" in r.url and r.method == "GET" and seen.append("D" if "dark=1" in r.url else "L")
+        """Which looks Drive asks for, of the documents made here (a presentation has one picture only)."""
+        seen = []; f = lambda r: "/thumb" in r.url and any(i in r.url for i in MINE) and r.method == "GET" and seen.append("D" if "dark=1" in r.url else "L")
         u.pg.on("request", f); u.open("drive"); time.sleep(6); u.pg.remove_listener("request", f); return seen
 
     u.sign_in("ada")
@@ -137,7 +141,7 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
 
     # A viewer sends nothing; the same reading sees the owner's two.
     seen = upload("page-viewer", colours())
-    r = rq.post(u.base + f"/api/files/{seen['id']}/sharing", data=json.dumps({"people": {"bob": "viewer"}}), headers={"content-type": "application/json"})
+    r = rq.post(u.base + f"/api/files/{seen['id']}/sharing", data=json.dumps({"people": {"bob": "view"}}), headers={"content-type": "application/json"})
     setup(r.status < 400, "shared with a viewer", r.status)
     u.sign_in("bob"); n = puts(lambda: (docs(seen["id"]), time.sleep(12))); u.sign_in("ada")
     check(n == [] and thumbs(seen["id"]) == {"L": None, "D": None}, "a viewer's page sends no pictures", (n, thumbs(seen["id"])))
@@ -162,8 +166,8 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
         time.sleep(3); docs(f["id"]); check(is_page(WHITE), "White is kept after a reload", page())
         asks = drive_asks(); check(asks and set(asks) == {"L"}, "White: Drive asks for the white pictures", asks); u.shot("drive-white")
         docs(f["id"]); choose("dark"); check(is_page(DARK), "Dark again", page()); time.sleep(3)
-        u.pg.emulate_media(color_scheme="light"); check(is_page(WHITE), "light mode while open: white", page())
-        u.pg.emulate_media(color_scheme="dark"); check(is_page(DARK), "dark mode again: dark", page())
+        scheme("light"); check(is_page(WHITE), "light mode while open: white", page())
+        scheme("dark"); check(is_page(DARK), "dark mode again: dark", page())
         asks = drive_asks(); check("D" in asks and "L" not in asks, "Dark: Drive asks for the dark pictures", asks); time.sleep(3); u.shot("drive-dark")
         docs(f["id"]); choose("white"); time.sleep(3)
         u.sign_in("bob"); g = upload("page-bob", colours()); docs(g["id"])
