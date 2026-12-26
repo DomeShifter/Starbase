@@ -7,6 +7,8 @@
 //! - What a public link gives away has neither ([`for_public`]): they name people.
 use std::collections::HashMap;
 
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use starsheets_sync::boardfields::{FIELDS, STAMPS, VALUES, is_empty, same_values};
 use starsheets_sync::clash::{KANBAN_CARD_CHECKLIST, KANBAN_CARD_TEXT};
@@ -193,27 +195,363 @@ pub fn settle(old: &Value, sent: &mut Value, sent_bin: &mut [Value], by: &Saver)
 /// version) stays out of what a public link gives away.
 const NAMES_NOBODY: [&str; 7] = ["select", "multi", "text", "number", "date", "link", "tick"];
 
-/// A board as a public link gives it away: without the stamps on its cards and the values of person
-/// fields, which name people.
-/// Bytes that aren't a board stay as they are.
-pub fn for_public(bytes: Vec<u8>) -> Vec<u8> {
-    let Ok(mut board) = serde_json::from_slice::<Value>(&bytes) else { return bytes };
-    let mut touched = false;
-    let nameless = |f: &&Value| f.get("kind").and_then(Value::as_str).is_some_and(|k| NAMES_NOBODY.contains(&k));
-    let open: Vec<String> = list(&board, FIELDS).filter(nameless).filter_map(|f| f.get("id")?.as_str().map(str::to_string)).collect();
-    let mut clean = |card: &mut Value| {
-        if let Some(card) = card.as_object_mut() {
-            for key in STAMPS {
-                touched |= card.remove(key).is_some();
+/// Why a file isn't given out: the status and a plain reason.
+type Refused = (u16, &'static str);
+/// A board with something in it that can't be read can't be cleaned, so nobody knows what it would give away.
+pub const DAMAGED: Refused = (422, "This board can't be downloaded: the file is damaged. Ask its owner.");
+const UNREAD: Refused = (500, "Couldn't read the file.");
+
+/// What a value is, seen while reading past it: nothing of it is kept.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Text,
+    List,
+    /// An object with all the app needs to open a card (four texts and a checklist), or with a title and the
+    /// date the server writes on a card in the Bin.
+    Card,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Look {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct See;
+        impl<'de> Visitor<'de> for See {
+            type Value = Look;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any value")
             }
-            if let Some(values) = card.get_mut(VALUES).and_then(Value::as_object_mut) {
-                let before = values.len();
-                values.retain(|id, _| open.contains(id));
-                touched |= values.len() != before;
+            fn visit_bool<E>(self, _: bool) -> Result<Look, E> {
+                Ok(Look::Other)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Look, E> {
+                Ok(Look::Other)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Look, E> {
+                Ok(Look::Other)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Look, E> {
+                Ok(Look::Other)
+            }
+            fn visit_unit<E>(self) -> Result<Look, E> {
+                Ok(Look::Other)
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Look, E> {
+                Ok(Look::Text)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Look, A::Error> {
+                while a.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Look::List)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Look, A::Error> {
+                let (mut has, mut titled, mut binned) = (0, false, false);
+                while let Some(key) = a.next_key::<String>()? {
+                    let wanted = if key == KANBAN_CARD_CHECKLIST { Look::List } else { Look::Text };
+                    if key == BIN_FIELDS[0] {
+                        binned = a.next_value::<Look>()? == Look::Text;
+                    } else if wanted == Look::List || KANBAN_CARD_TEXT.contains(&key.as_str()) {
+                        let right = a.next_value::<Look>()? == wanted;
+                        has += usize::from(right);
+                        titled |= right && key == KANBAN_CARD_TEXT[0];
+                    } else {
+                        a.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(if has > KANBAN_CARD_TEXT.len() || (binned && titled) { Look::Card } else { Look::Other })
             }
         }
+        d.deserialize_any(See)
+    }
+}
+
+/// A list of cards: whether one of them is ours, and whether there is anything else in it.
+#[derive(Clone, Copy, Default)]
+struct Cards {
+    ours: bool,
+    others: bool,
+}
+
+impl<'de> Deserialize<'de> for Cards {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct See;
+        impl<'de> Visitor<'de> for See {
+            type Value = Cards;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a list of cards")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Cards, A::Error> {
+                let mut out = Cards::default();
+                while let Some(look) = a.next_element::<Look>()? {
+                    out.ours |= look == Look::Card;
+                    out.others |= look != Look::Card;
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_seq(See)
+    }
+}
+
+/// A key that is there, whatever it holds.
+#[derive(Default)]
+struct There(bool);
+
+impl<'de> Deserialize<'de> for There {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        IgnoredAny::deserialize(d).map(|_| There(true))
+    }
+}
+
+#[derive(Deserialize)]
+struct ColumnShape {
+    name: Look,
+    #[serde(default)]
+    limit: There,
+    cards: Cards,
+}
+
+/// What is looked at in a file to know a board; all else is read past.
+#[derive(Deserialize)]
+struct Shape {
+    columns: Vec<ColumnShape>,
+    #[serde(default)]
+    archive: Cards,
+    #[serde(default)]
+    bin: Cards,
+    #[serde(default)]
+    numbering: There,
+    #[serde(default)]
+    last_number: There,
+}
+
+impl Shape {
+    /// The mark of our boards: a card as only this app writes it (title, description, label, due and a
+    /// checklist, without which it opens no card). Without one: how its cards are numbered, or, on a board
+    /// without any card, a `limit` on every column; the app always writes these. Another program's file with
+    /// columns, cards or a "from" has none of it, and keeps all it has.
+    fn is_ours(&self) -> bool {
+        let all = || self.columns.iter().map(|c| c.cards).chain([self.archive, self.bin]);
+        let bare = || !self.columns.is_empty() && self.columns.iter().all(|c| c.limit.0) && !all().any(|c| c.others);
+        let numbered = self.numbering.0 && self.last_number.0;
+        self.columns.iter().all(|c| c.name == Look::Text) && (all().any(|c| c.ours) || numbered || bare())
+    }
+}
+
+/// Some editors put a byte order mark before the text.
+const ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
+fn after_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(ORDER_MARK).unwrap_or(bytes)
+}
+
+/// The names in a board's file that tell it, when it can't be read whole. The first three hold cards.
+const MARKS: [&str; 12] = [
+    "columns",
+    "archive",
+    "bin",
+    KANBAN_CARD_TEXT[0],
+    KANBAN_CARD_TEXT[1],
+    KANBAN_CARD_TEXT[2],
+    KANBAN_CARD_TEXT[3],
+    KANBAN_CARD_CHECKLIST,
+    "numbering",
+    "last_number",
+    BIN_FIELDS[0],
+    BIN_FIELDS[1],
+];
+
+/// Whether a text has the names of a board in it, each as `"name":`. It needs a place for cards, and with it a
+/// whole card, the numbering or a card in the Bin: a file with only some of these can be anybody's. Reads to where
+/// that is clear and keeps nothing. Zeros are passed over: a text saved with two bytes a letter is full of them.
+fn has_marks(mut text: impl std::io::BufRead) -> std::io::Result<bool> {
+    enum At {
+        Outside,
+        Name,
+        /// After a name's closing quote.
+        Named(usize),
+    }
+    let mut seen = [false; MARKS.len()];
+    let (mut at, mut name) = (At::Outside, Vec::with_capacity(16));
+    loop {
+        let piece = text.fill_buf()?;
+        if piece.is_empty() {
+            return Ok(false);
+        }
+        for b in piece.iter().copied().filter(|b| *b != 0) {
+            at = match (at, b) {
+                (was, b'"') => {
+                    let mark = MARKS.iter().position(|m| m.as_bytes() == name).filter(|_| matches!(was, At::Name));
+                    // If it closes no name, this quote may as well open the next text.
+                    name.clear();
+                    mark.map_or(At::Name, At::Named)
+                }
+                (At::Name, b'a'..=b'z' | b'_') if name.len() < 16 => {
+                    name.push(b);
+                    At::Name
+                }
+                (At::Named(i), b' ' | b'\t' | b'\r' | b'\n') => At::Named(i),
+                (At::Named(i), b':') => {
+                    seen[i] = true;
+                    let [columns, archive, bin, title, description, label, due, checklist, numbering, last, binned, by] = seen;
+                    let card = title && description && label && due && checklist;
+                    if (columns || archive || bin) && (card || (numbering && last) || (binned && (by || checklist))) {
+                        return Ok(true);
+                    }
+                    At::Outside
+                }
+                _ => At::Outside,
+            };
+        }
+        let n = piece.len();
+        text.consume(n);
+    }
+}
+
+/// Whether the file can be a board at all: no bigger than `most`, and an object (after a byte order mark, of any kind). Reads its first bytes
+/// only, and leaves it at its start.
+pub fn may_be_board(mut file: &std::fs::File, most: u64) -> std::io::Result<bool> {
+    use std::io::{Read, Seek};
+    if file.metadata()?.len() > most {
+        return Ok(false);
+    }
+    let mut start = [0; 512];
+    let n = file.read(&mut start)?;
+    file.rewind()?;
+    Ok(start[..n].iter().find(|b| !b.is_ascii_whitespace() && !b"\0\xef\xbb\xbf\xfe\xff".contains(b)).is_none_or(|b| *b == b'{'))
+}
+
+/// [`for_public`] for a file with another kind's name: `None` when it isn't a board, and then its bytes
+/// go out as they are. A visitor needs no account, so a big file that is no board is only read through,
+/// with nothing of it kept in memory. Leaves the file at its start.
+pub fn board_inside(file: &std::fs::File, most: u64) -> Result<Option<Vec<u8>>, Refused> {
+    let kind = kind_of(file, most).map_err(|_| UNREAD)?;
+    if kind == Kind::Another {
+        return Ok(None);
+    }
+    let _turn = one_at_a_time();
+    let bytes = read_all(file, most).map_err(|_| UNREAD)?;
+    // It has the names of a board, but not its shape. If it can be read, a card where a board has them tells.
+    if kind == Kind::Doubtful && serde_json::from_slice(after_mark(&bytes)).is_ok_and(|v| !has_a_card(&v)) {
+        return Ok(None);
+    }
+    clean(bytes).map(Some)
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    Board,
+    Doubtful,
+    Another,
+}
+
+/// Reads the file through, keeping nothing, and leaves it at its start.
+fn kind_of(mut file: &std::fs::File, most: u64) -> std::io::Result<Kind> {
+    use std::io::{BufReader, Read, Seek};
+    if !may_be_board(file, most)? {
+        return Ok(Kind::Another);
+    }
+    let mut start = Vec::new();
+    file.take(ORDER_MARK.len() as u64).read_to_end(&mut start)?;
+    if start != ORDER_MARK {
+        file.rewind()?;
+    }
+    let shape = serde_json::from_reader::<_, Shape>(BufReader::with_capacity(1 << 16, file.take(most)));
+    file.rewind()?;
+    Ok(match shape {
+        // Not read to its end: nobody knows what is in it.
+        Err(e) if e.is_io() => return Err(e.into()),
+        Ok(shape) if shape.is_ours() => Kind::Board,
+        Ok(_) => Kind::Another,
+        Err(_) => {
+            let marks = has_marks(BufReader::with_capacity(1 << 16, file.take(most)))?;
+            file.rewind()?;
+            if marks { Kind::Doubtful } else { Kind::Another }
+        }
+    })
+}
+
+fn read_all(mut file: &std::fs::File, most: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek};
+    let mut bytes = Vec::new();
+    file.take(most).read_to_end(&mut bytes)?;
+    file.rewind()?;
+    Ok(bytes)
+}
+
+/// Whether there is a card of ours in a place where a board has them.
+fn has_a_card(board: &Value) -> bool {
+    let columns = list(board, "columns").flat_map(|c| list(c, "cards"));
+    let mut cards = columns.chain(list(board, "archive")).chain(list(board, "bin"));
+    board.get("columns").is_some_and(Value::is_array) && cards.any(|c| Look::deserialize(c).is_ok_and(|l| l == Look::Card))
+}
+
+/// Building a big board takes several times its size in memory: one at a time. Who waits here has a place
+/// in the queue of public reads, so there are never many.
+pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A board as a public link gives it away: what the board shows, and no name. Out go the stamps on its
+/// cards, what a stay in the Bin left on them, the values of person fields, the Bin, the list of cards deleted for good, and deleted fields and
+/// tags with what cards still have of them. The archive goes along. A file that can't be read is refused
+/// ([`DAMAGED`]).
+pub fn for_public(bytes: Vec<u8>) -> Result<Vec<u8>, Refused> {
+    // Nothing in it, nothing to build. A HEAD comes this way too: it reads nothing, and has no place in the
+    // queue, so it may not wait here.
+    if bytes.is_empty() {
+        return Ok(bytes);
+    }
+    let _turn = one_at_a_time();
+    clean(bytes)
+}
+
+fn clean(bytes: Vec<u8>) -> Result<Vec<u8>, Refused> {
+    let mut board: Value = serde_json::from_slice(after_mark(&bytes)).map_err(|_| DAMAGED)?;
+    let mut touched = false;
+    let deleted = |v: &Value| v.get("deleted").is_some_and(|d| !is_empty(d));
+    let mut gone = Vec::new();
+    if let Some(fields) = board.get_mut(FIELDS).and_then(Value::as_array_mut) {
+        let before = fields.len();
+        fields.retain(|f| !deleted(f));
+        touched |= fields.len() != before;
+        for field in fields {
+            let id = field.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(options) = field.get_mut("options").and_then(Value::as_array_mut) {
+                gone.extend(options.iter().filter(|o| deleted(o)).map(|o| (id.clone(), o.get("id").cloned().unwrap_or_default())));
+                options.retain(|o| !deleted(o));
+            }
+        }
+        touched |= !gone.is_empty();
+    }
+    let nameless = |f: &&Value| f.get("kind").and_then(Value::as_str).is_some_and(|k| NAMES_NOBODY.contains(&k));
+    let open: Vec<String> = list(&board, FIELDS).filter(nameless).filter_map(|f| f.get("id")?.as_str().map(str::to_string)).collect();
+    let mut clean_card = |card: &mut Value| {
+        let Some(card) = card.as_object_mut() else { return };
+        for key in STAMPS.iter().chain(&BIN_FIELDS) {
+            touched |= card.remove(*key).is_some();
+        }
+        if let Some(values) = card.get_mut(VALUES).and_then(Value::as_object_mut) {
+            let before = values.len();
+            let is_gone = |id: &str, tag: &Value| gone.iter().any(|(field, t)| field == id && t == tag);
+            values.retain(|id, value| {
+                if let Some(tags) = value.as_array_mut() {
+                    let had = tags.len();
+                    tags.retain(|t| !is_gone(id, t));
+                    touched |= tags.len() != had;
+                    if tags.is_empty() && had > 0 {
+                        return false;
+                    }
+                }
+                open.contains(id) && !is_gone(id, value)
+            });
+            touched |= values.len() != before;
+        }
     };
-    cards_mut(&mut board).into_iter().for_each(&mut clean);
-    board.get_mut("bin").and_then(Value::as_array_mut).into_iter().flatten().for_each(&mut clean);
-    if touched { serde_json::to_vec(&board).unwrap_or(bytes) } else { bytes }
+    cards_mut(&mut board).into_iter().for_each(&mut clean_card);
+    if let Some(board) = board.as_object_mut() {
+        for key in ["bin", "gone"] {
+            touched |= board.remove(key).is_some();
+        }
+    }
+    if touched { serde_json::to_vec(&board).map_err(|_| DAMAGED) } else { Ok(bytes) }
 }
