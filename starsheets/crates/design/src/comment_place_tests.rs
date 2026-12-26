@@ -110,7 +110,7 @@ fn comment_place_says_when_its_text_is_gone() {
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 40] = [
+    let rows: [Row; 41] = [
         (
             "a line below that is there twice, and more changed under that",
             &["Intro", "Two of [these words] are here", "Yes", "Last line here", "Yes", "End"],
@@ -194,6 +194,7 @@ fn comment_place_never_guesses() {
         ("its capitals changed", &["A", "Two of [these words] are here", "B"], &["A", "Two of THESE WORDS are here", "B"]),
         ("deleted, and a word further on too", &["A", "Two of [these] words are here", "B"], &["A", "Two of words here", "B"]),
         ("only the end of a line, and that line edited", &["A", "Two words[", "]are here", "B"], &["A", "Two more", "are here", "B"]),
+        ("only the end of a line, and a line put in there", &["A", "Two words[", "]are here", "B"], &["A", "Two words", "More", "are here", "B"]),
         ("only empty lines, one gone", &["A", "[", "]", "B"], &["A", "", "B"]),
         ("a paragraph's end inside one", &["A", "\u{2029}[words]"], &["A", "\u{2029}words"]),
         ("half of a joined emoji", &["A", "[\u{1F44D}\u{1F3FB}]", "B"], &["A", "\u{1F44D}\u{1F3FD}", "B"]),
