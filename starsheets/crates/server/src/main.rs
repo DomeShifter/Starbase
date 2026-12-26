@@ -106,6 +106,7 @@ mod kept_by_name;
 mod legacy_save_tests;
 #[cfg(test)]
 mod library_route_tests;
+mod lines;
 mod linkpreview;
 mod listcache;
 mod live;
@@ -113,6 +114,8 @@ mod live;
 mod live_drives_tests;
 #[cfg(test)]
 mod live_failed_read_tests;
+#[cfg(test)]
+mod live_signin_tests;
 mod lockstat;
 #[cfg(test)]
 mod lockstat_route_tests;
@@ -277,6 +280,12 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
         return None;
     }
     named_cookie(headers, HOST_COOKIE).or_else(|| named_cookie(headers, COOKIE))
+}
+
+/// For a live line about to open: listed under the browser session it asks with (lines.rs). `None`:
+/// a desktop app's device token, no session, or sign-in is off.
+fn session_line(app: &App, headers: &HeaderMap) -> Option<std::sync::Arc<lines::Line>> {
+    cookie_token(headers).filter(|_| app.auth).map(|t| lines::Line::open(&app.store, &t))
 }
 
 /// Who is asking (`None`: not signed in, or sign-in is off): a browser session, or a desktop
@@ -707,11 +716,18 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     // Card 312: how long this request waited for the store lock and held it (lockstat.rs).
     let label = lockstat::route_label(req.method().as_str(), req.uri().path());
     let t0 = std::time::Instant::now();
+    let (whole, looks, path) =
+        (app.clone(), matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD), req.uri().path().to_string());
+    let asked = path.clone();
     let (out, acc) = lockstat::scope(async move {
         let (req, aliases) = match hide_paths_in(&app, req).await {
             Ok(x) => x,
             Err(resp) => return resp,
         };
+        // While nobody can tell which pictures are locked, Photos says so (photos/locked.rs).
+        if let Some(resp) = photos::locked::closed(&app, &asked).await {
+            return resp;
+        }
         let out = handle_paths(State(app), req).await;
         match aliases {
             Some(a) => hide_paths_out(a, out).await,
@@ -720,7 +736,7 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     })
     .await;
     lockstat::finish(&label, &acc, t0.elapsed().as_millis());
-    out
+    photos::locked::checked(&whole.store, looks, &path, &acc, out)
 }
 
 /// Card 252: who is asking, and what is hidden in their answers: the stand-ins for the real paths
