@@ -130,7 +130,7 @@ fn another_spreadsheet_on_the_page_works_as_ever() {
 fn the_file_that_comes_after_all_can_be_edited() {
     let mut a = failed(Why::Away);
     a.again();
-    assert!(!a.has_failed());
+    assert_eq!(a.status(), None);
     let mut h = window(Some(a));
     let bytes = {
         let mut s = Session::new();
