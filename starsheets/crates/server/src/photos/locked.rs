@@ -37,7 +37,7 @@ pub const IDLE: Duration = Duration::from_secs(300);
 
 static OPEN: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
 
-fn file(store: &Store) -> std::path::PathBuf {
+pub fn file(store: &Store) -> std::path::PathBuf {
     store.meta().join("locked.json")
 }
 

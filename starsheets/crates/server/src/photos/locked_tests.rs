@@ -84,3 +84,26 @@ async fn locked_pictures_are_hidden_until_the_owner_types_the_password() {
     assert_eq!(post(&app, "/api/photos/locked/remove", "lkann", json!({"files": [a, b]})).await.json["changed"], 1);
     assert_eq!(count(&get(&app, "/api/photos?folder=lkann/Trip", Some("bob"), &[]).await, "photos"), 2);
 }
+
+/// The limit on tries holds for each address; one test's tries are not another's.
+#[tokio::test]
+async fn tries_from_one_address_leave_those_of_another() {
+    use crate::guard::{LIMITS, LOGIN_IP, ip_key};
+    let s = Store { root: tmp("lktries"), keep: 3, spaces: true };
+    auth::add(&s, "lktries", "lktries", "longpassword").unwrap();
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
+    assert_eq!(unlock_once(&app).await, 200, "control");
+    let mine = ip_key("login", Some(super::http::address()));
+    LIMITS.freeze_key_part(&mine);
+    while LIMITS.take(&mine, LOGIN_IP) {}
+    assert_eq!(unlock_once(&app).await, 429, "this address has none left");
+    let another = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(unlock_once(&app))
+    });
+    assert_eq!(another.join().unwrap(), 200, "another one has");
+}
+
+async fn unlock_once(app: &Shared) -> u16 {
+    post(app, "/api/photos/locked/unlock", "lktries", json!({"password": "longpassword"})).await.status
+}

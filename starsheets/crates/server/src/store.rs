@@ -750,6 +750,7 @@ mod caller;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
+mod copy_locks;
 #[cfg(test)]
 mod error_words_tests;
 pub(crate) mod failed_reads;
@@ -2629,6 +2630,12 @@ impl Store {
     /// Held ids ([`Self::held_missing`]) are left out: they never resolve.
     pub fn index(&self) -> std::sync::Arc<Index> {
         self.without_held(self.raw_index(), 'f')
+    }
+
+    /// Where the files `ids` are or, for one that is away for a moment, were last.
+    pub(crate) fn places_of(&self, ids: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+        let index = self.raw_index();
+        ids.iter().filter_map(|id| index.get(id).cloned()).collect()
     }
 
     /// The folder ids as last saved, from memory, like [`Self::index`] (held ones left out).
@@ -4740,11 +4747,16 @@ impl Store {
                 let cross = crosses(&self.full(&path), &self.full(&to));
                 if action == "copy" && !cross && transfer::small(&self.full(&path)) {
                     // A small copy on one disk: done now, as before.
+                    let locks = copy_locks::CopyLocks::new(&path, &by.who);
                     self.at_free_place(index, &new, |_, placed| {
                         self.make_top(&new, placed)?;
-                        Ok(transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default())?)
+                        // Nothing gets locked meanwhile: this holds the store lock.
+                        Ok(transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?)
                     })?;
-                    return ok(json!({"path": new}));
+                    return ok(match locks.own_left() {
+                        0 => json!({"path": new}),
+                        n => json!({"path": new, "locked_left": n}),
+                    });
                 }
                 if action == "copy" || cross {
                     return self.begin_transfer(action == "copy", &path, &new, None, by.who.as_str());
