@@ -152,7 +152,8 @@ pub(super) struct Sheet {
     quiet: f32,
     /// "Show them" was pressed: scroll to the first face not seen.
     jump: bool,
-    /// The last save got no clear answer: it may have been kept or not.
+    /// The last save got no clear answer: it may have been kept or not. The ticks stand still until
+    /// that is known: a face unticked now could have been added already.
     unsure: bool,
     /// A save or an undo is under way.
     busy: bool,
@@ -463,7 +464,7 @@ impl PhotoMode {
         }
         let (opening, busy) = (s.opening, s.busy);
         match act {
-            Some(Do::Toggle(f)) if !busy => {
+            Some(Do::Toggle(f)) if !busy && !s.unsure => {
                 if !s.off.remove(&f) {
                     s.off.insert(f);
                 }
@@ -516,7 +517,7 @@ impl PhotoMode {
             let h = house::group_heading(ui, &s.ask.heading(), &s.place());
             house::target(ctx, "people:sheet-place", h.rect);
             let any = batch.iter().any(|f| !s.off.contains(&f.face));
-            let r = ui.add_enabled(!s.busy, house::link(if any { "Untick all" } else { "Tick all" }));
+            let r = ui.add_enabled(!s.busy && !s.unsure, house::link(if any { "Untick all" } else { "Tick all" }));
             house::target(ctx, "people:sheet-all", r.rect);
             if r.clicked() {
                 s.off = if any { batch.iter().map(|f| f.face).collect() } else { HashSet::new() };
