@@ -265,4 +265,4 @@ fn moment((y, m, d, h, min): (i64, i64, i64, i64, i64)) -> String {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "details_tests.rs"]
-mod tests;
+mod details_tests;
