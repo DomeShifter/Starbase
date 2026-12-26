@@ -90,6 +90,8 @@ const TABLES: &[(&str, Holds)] = &[
     ("decision_line", K("names in Photos")),
     ("decision_wait", Not("which line waits for which picture")),
     ("face_confirmed", Not("by face")),
+    ("face_open", Not("by face and person number: which question is open")),
+    ("face_answered", Not("one face number: how far the questions were answered")),
     ("face_not", Not("by face")),
     ("faces", Not("by picture")),
     ("faces_done", Not("by picture")),

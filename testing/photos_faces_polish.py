@@ -112,7 +112,7 @@ def main():
     if srv().get("questions"):
         S.click_text("Photos"); time.sleep(1); S.click_text("People"); time.sleep(3)
         S.shot(f"{br}-6-same-person")
-        S.click_text("people:same-skip"); time.sleep(1)
+        S.click_text("people:same-skip"); time.sleep(2)  # the next card sleeps a second
         rec("Skip hides the question", pe().get("skipped") == 1, json.dumps(pe().get("skipped")))
         if pe().get("questions"):
             S.click_text("people:same-no"); time.sleep(5)

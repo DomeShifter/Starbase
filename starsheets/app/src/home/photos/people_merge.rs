@@ -323,9 +323,9 @@ impl PhotoMode {
         self.people_settled(ctx, store, None, if open { person } else { None }, None);
     }
 
-    pub(in crate::home) fn unmerged(&mut self, ctx: &egui::Context, store: &Backend) {
+    pub(in crate::home) fn unmerged(&mut self, ctx: &egui::Context, store: &Backend, words: &str) {
         let until = ctx.input(|i| i.time) + NOTE_SECS;
-        self.alb.ppl.merge.note = Some(Note { text: "Merge undone".into(), merge: None, until });
+        self.alb.ppl.merge.note = Some(Note { text: words.into(), merge: None, until });
         // An undone "Same person?" Yes may be asked again: let the list show it.
         self.alb.ppl.answered.clear();
         let id = self.alb.open.as_ref().map(|c| c.id.clone());
@@ -676,6 +676,8 @@ impl PhotoMode {
     fn merge_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(note) = self.alb.ppl.merge.note.as_ref() else { return };
         let undo = note.merge;
+        // An answer in "Look at all" can be a No alone: that is no merge to undo.
+        let undone = if note.text.starts_with("Merged") { "Merge undone" } else { "Undone" };
         let mut msg = Some(starbase_design::ui::Message {
             second: None,
             text: note.text.clone(),
@@ -689,7 +691,7 @@ impl PhotoMode {
             && let Some(m) = undo
         {
             self.alb.ppl.merge.note = None;
-            self.merge_call(ctx, store, format!("api/photos/people/merges/{m}/undo"), json!({}), None, |_| Got::Unmerged);
+            self.merge_call(ctx, store, format!("api/photos/people/merges/{m}/undo"), json!({}), None, move |_| Got::Unmerged(undone));
         } else if out.closed || msg.is_none() {
             self.alb.ppl.merge.note = None;
         } else if let (Some(n), Some(m)) = (self.alb.ppl.merge.note.as_mut(), msg) {
