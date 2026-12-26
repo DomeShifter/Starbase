@@ -334,6 +334,25 @@ fn typing_finds_or_makes_a_tag() {
     assert_eq!(on(&h)["place"], json!(["old", "p3"]), "Drive was on and is off");
 }
 
+/// A slow frame can hold several presses of an arrow, and Enter after them: each one counts.
+#[test]
+fn arrows_pressed_in_one_frame_all_count() {
+    let press = |h: &mut Harness<'static, State>, all: &[Key]| {
+        for key in all {
+            for pressed in [true, false] {
+                h.input_mut().events.push(egui::Event::Key { key: *key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            }
+        }
+        h.run_steps(4);
+    };
+    let mut h = window(sample(), true);
+    click(&mut h, "kanban:field:Place");
+    press(&mut h, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::Enter]);
+    assert_eq!(on(&h)["place"], json!(["old", "p1", "p3"]), "the third row is Sheets");
+    press(&mut h, &[Key::ArrowUp, Key::ArrowUp, Key::Enter]);
+    assert_eq!(on(&h)["place"], json!(["old", "p3"]), "two up is Drive, which goes off");
+}
+
 #[test]
 fn the_list_closes_on_escape_tab_and_a_press_outside() {
     let mut h = window(sample(), true);

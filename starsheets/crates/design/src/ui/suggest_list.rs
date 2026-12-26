@@ -97,18 +97,15 @@ pub fn suggest_keys(ui: &Ui, n: usize, highlight: &mut usize, tab: bool) -> bool
     }
     let (down, up, enter) = ui.input_mut(|i| {
         (
-            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.count_and_consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.count_and_consume_key(Modifiers::NONE, Key::ArrowUp),
             i.consume_key(Modifiers::NONE, Key::Enter) | (tab && i.consume_key(Modifiers::NONE, Key::Tab)),
         )
     });
     *highlight = (*highlight).min(n - 1);
-    if down {
-        *highlight = (*highlight + 1) % n;
-    }
-    if up {
-        *highlight = (*highlight + n - 1) % n;
-    }
+    // Every press counts: a slow frame can hold several, and Enter would then pick another row.
+    *highlight = (*highlight + down) % n;
+    *highlight = (*highlight + n - up % n) % n;
     enter
 }
 
