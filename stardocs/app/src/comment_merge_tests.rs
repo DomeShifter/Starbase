@@ -383,6 +383,120 @@ fn comment_merge_on_an_empty_line_that_was_moved() {
     assert_eq!((t.unwrap().no_place.len(), s.doc.comments.len()), (1, 1));
 }
 
+/// One rule: a comment goes only when its words were taken away and nothing else was done to them
+/// since they were last whole. Who types over them, moves them or types where they were keeps it.
+/// The same for an answer to it, and in the cells of a table.
+#[test]
+fn comment_merge_goes_only_with_deleted_words() {
+    const LINES: [&str; 6] = [
+        "The first line stands here alone.",
+        "Others read, two participants in the group, and slept.",
+        "A line in the middle.",
+        "Results and discussion",
+        "A line between.",
+        "The last line of all.",
+    ];
+    type Mine = fn(&mut Session);
+    fn moved(s: &mut Session, words: &str, how: &str) {
+        pick(s, words);
+        run(s, how, json!({}));
+        run(s, "caret.docEnd", json!({}));
+        run(s, "edit.paste", json!({}));
+        pick(s, "first");
+        run(s, "edit.copy", json!({}));
+    }
+    fn quiet(s: &mut Session) {
+        replace(s, "alone", "all alone");
+        replace(s, "middle", "centre");
+        replace(s, "between", "after it");
+    }
+    let (heading, phrase) = ("Results and discussion", "participants in the group");
+    let rows: [(&str, &str, bool, Mine); 14] = [
+        ("deleted", heading, true, |s| replace(s, "Results and discussion", "")),
+        ("deleted in two steps", heading, true, |s| {
+            replace(s, "Results", "");
+            replace(s, " and discussion", "");
+        }),
+        ("in a line, in two steps", phrase, true, |s| {
+            replace(s, " in the group", "");
+            replace(s, "participants", "");
+        }),
+        ("with quiet steps between and after", phrase, true, |s| {
+            replace(s, " in the group", "");
+            quiet(s);
+            replace(s, "participants", "");
+            replace(s, "last", "final");
+        }),
+        ("typed over, the rest deleted", heading, false, |s| {
+            replace(s, "Results", "Outcome");
+            replace(s, " and discussion", "");
+        }),
+        ("the end typed over, the rest deleted", heading, false, |s| {
+            replace(s, "and discussion", "Outcome");
+            replace(s, "Results ", "");
+        }),
+        ("before a comma", phrase, false, |s| {
+            replace(s, "participants", "everybody");
+            replace(s, " in the group", "");
+        }),
+        ("edited early, quiet steps, all deleted", heading, false, |s| {
+            replace(s, "Results", "Outcome");
+            quiet(s);
+            replace(s, "Outcome and discussion", "");
+        }),
+        ("one letter edited, then deleted", heading, false, |s| {
+            replace(s, "discussion", "Discussion");
+            replace(s, "Results and Discussion", "");
+        }),
+        ("half moved, the rest deleted", phrase, false, |s| {
+            moved(s, "participants ", "edit.cut");
+            replace(s, "in the group", "");
+        }),
+        ("half deleted, the other half moved", phrase, false, |s| {
+            replace(s, " in the group", "");
+            moved(s, "participants", "edit.cut");
+        }),
+        ("copied elsewhere, then deleted here", heading, false, |s| {
+            moved(s, "Results and discussion", "edit.copy");
+            replace(s, "Results and discussion", "");
+        }),
+        ("half deleted, typed there, the rest deleted", heading, false, |s| {
+            replace(s, "Results", "");
+            replace(s, " and", "Outcome and");
+            replace(s, " discussion", "");
+            replace(s, "Outcome and", "Outcome");
+        }),
+        ("deleted, then other words typed there", heading, false, |s| {
+            replace(s, "Results and discussion", "");
+            run(s, "caret.docStart", json!({}));
+            let path = s.doc.para_paths(StoryRef::Body).into_iter().find(|p| s.doc.para(StoryRef::Body, p).unwrap().text.is_empty()).unwrap();
+            s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off: 0 });
+            run(s, "text.insert", json!({"text": "Outcome"}));
+        }),
+    ];
+    let cell = |l: &str| format!("<w:tr><w:tc><w:p><w:r><w:t>{l}</w:t></w:r></w:p></w:tc></w:tr>");
+    let table = format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>{}</w:tbl><w:p/>", LINES.map(cell).concat());
+    let table = saved(&mut session(&word_file(&table), "Ada"));
+    let mut wrong = Vec::new();
+    for (place, before) in [("in lines", file(&LINES.join("\n"))), ("in cells", table)] {
+        for (what, on, goes, mine) in rows {
+            let theirs = |s: &mut Session| {
+                let id = comment_on(s, on, "New");
+                run(s, "review.reply", json!({"id": id, "text": "Answer"}));
+            };
+            let (mut s, t) = both(&before, mine, theirs);
+            let said = comments(&s.doc);
+            let unsaid = said.iter().any(|c| c == "New|no place") && t.as_ref().unwrap().no_place.is_empty();
+            if unsaid || said.len() != if goes { 0 } else { 2 } {
+                wrong.push(format!("{place}, {what}: {said:?}, {t:?}"));
+            }
+            while s.undo() {}
+            assert_eq!(comments(&s.doc), ["Answer|reply".to_string(), format!("New|{on}")], "{place}, {what}: Undo");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// On the end of a line and nothing else: there are no words that can be deleted.
 #[test]
 fn comment_merge_on_the_end_of_a_line() {
