@@ -410,6 +410,7 @@ fn clicks_and_letters_of_one_frame_keep_their_order() {
         steps(&mut h, 8);
         assert_eq!((has(&h), ends(&h)), (is("", "", "ab"), &[end][..]), "{end:?}, letters, another button");
         assert_eq!(h.state().on_page, 0, "{end:?}");
+        assert!(!h.ctx.input(|i| i.pointer.any_down()), "{end:?}: no button is left down");
         click(&mut h, other);
         assert_eq!(h.state().on_page, 1, "the page has the mouse again");
     }
