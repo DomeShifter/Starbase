@@ -72,7 +72,7 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
 
     def drive():
         """Not `u.open`: it checks how light the page is, and the shade of the question is over it."""
-        u.pg.goto(u.base + "/?test"); setup(u.wait_for(lambda: u.snapshot("targets"), 40), "Drive opens"); time.sleep(3)
+        u.pg.goto(u.base + "/?test"); u.hookname = "starsheets"; setup(u.wait_for(lambda: u.snapshot("targets"), 40), "Drive opens"); time.sleep(3)
 
     def answered():
         """Drive's one-time question (this browser's look or the account's): until it is answered, no app follows the account's English."""
