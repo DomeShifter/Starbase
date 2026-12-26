@@ -172,7 +172,7 @@ impl DictionaryWindow {
             let actions = [SelectionAction::plain("Remove", !self.picked.is_empty()), SelectionAction::plain("Cancel", true)];
             let (_, drawn) = crate::ui::selection_bar(&mut sui, parts.look, &words, &actions);
             for (r, (name, act)) in
-                drawn.iter().zip([("dict:chosen-remove", Act::Remove(self.picked.clone())), ("dict:chosen-cancel", Act::EndChoice)])
+                drawn.iter().zip([("dict:chosen-remove", Act::RemoveChosen), ("dict:chosen-cancel", Act::EndChoice)])
             {
                 (parts.target)(&ctx, name, r.rect);
                 if r.clicked() {
@@ -513,7 +513,7 @@ impl DictionaryWindow {
             (parts.target)(&ctx, "dict:undo", r);
         }
         if out.action_clicked {
-            acts.push(Act::Undo);
+            acts.extend(self.bar_undo.map(Act::Undo));
         } else if out.closed {
             self.bar = None;
         }

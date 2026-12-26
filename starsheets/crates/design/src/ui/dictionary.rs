@@ -187,10 +187,13 @@ enum Act {
     Tick(String),
     Edit(String),
     Remove(BTreeSet<String>),
+    /// The words that are chosen when it is done: a key before the click may still change them.
+    RemoveChosen,
     Choose,
     EndChoice,
     Newest(bool),
-    Undo,
+    /// The change the bar tells of, not a newer one.
+    Undo(u64),
     TryAgain,
     StartNew,
     Import,
@@ -218,6 +221,8 @@ pub struct DictionaryWindow {
     /// "Remove 40 words?" is asked about these.
     ask: Option<BTreeSet<String>>,
     bar: Option<Message>,
+    /// The change its Undo reverses.
+    bar_undo: Option<u64>,
     /// The changes made here that Undo can reverse, each with its words.
     undos: Vec<(u64, Vec<String>)>,
     /// Where the list ends, from the top of the window: the bar with Undo is above that.
@@ -500,7 +505,7 @@ impl DictionaryWindow {
                 let found = word_lists::split(&self.find);
                 if let [word] = found.words.as_slice() {
                     if let Err(why) = self.add_one(word, book, shelf) {
-                        self.say(now, &why, false);
+                        self.say(now, &why, None);
                     }
                 } else if let Some(left) = self.add_many(now, &found, book, shelf) {
                     self.find = left.join(" ");
@@ -518,6 +523,7 @@ impl DictionaryWindow {
             }
             Act::Edit(k) => self.edit(ctx, &k, book),
             Act::Remove(keys) => self.remove(now, keys, book, shelf),
+            Act::RemoveChosen => self.remove(now, self.picked.clone(), book, shelf),
             Act::Choose => {
                 self.choosing = true;
                 self.give_keyboard(ctx, At::List);
@@ -527,13 +533,13 @@ impl DictionaryWindow {
                 self.give_keyboard(ctx, At::List);
             }
             Act::Newest(on) => self.newest = on,
-            Act::Undo => self.undo(now, book, shelf),
+            Act::Undo(id) => self.undo(now, Some(id), book, shelf),
             Act::TryAgain => book.ask_read(),
             Act::StartNew => book.start_new(),
             Act::Import => (self.files.pick)(self.inbox.clone(), ctx.clone()),
             Act::Export => {
                 if let Err(e) = (self.files.save)("my-dictionary.txt", &word_lists::to_file(&book.texts())) {
-                    self.say(now, &format!("Your words were not exported: {e}"), false);
+                    self.say(now, &format!("Your words were not exported: {e}"), None);
                 }
             }
         }
@@ -573,7 +579,7 @@ impl DictionaryWindow {
                 self.choosing = true;
                 self.picked = self.list.keys(0..self.list.items.len());
             }
-            Do::Undo => self.undo(now, book, shelf),
+            Do::Undo => self.undo(now, None, book, shelf),
         }
     }
 
@@ -735,7 +741,7 @@ impl DictionaryWindow {
                 Some(other) => format!("{} was in your dictionary already, so {} was removed", quoted(&other), quoted(&there)),
                 None => format!("Changed {} to {}", quoted(&there), quoted(text)),
             };
-            self.say(now, &says, true);
+            self.say(now, &says, Some(id));
         }
         self.show_word(&new);
         Ok(())
@@ -780,7 +786,7 @@ impl DictionaryWindow {
         if let Some(id) = id {
             self.undos.push((id, new.iter().map(|e| e.text.clone()).collect()));
         }
-        self.say(now, &says, id.is_some());
+        self.say(now, &says, id);
         id.map(|_| full)
     }
 
@@ -796,14 +802,14 @@ impl DictionaryWindow {
         let files = std::mem::take(&mut *self.inbox.0.borrow_mut());
         for file in files {
             if locked(book) {
-                self.say(now, "Nothing was imported: your dictionary can't be changed now.", false);
+                self.say(now, "Nothing was imported: your dictionary can't be changed now.", None);
                 continue;
             }
             match file.and_then(|(name, bytes)| word_lists::from_file(&name, &bytes)) {
                 Ok(found) => {
                     self.add_many(now, &found, book, shelf);
                 }
-                Err(why) => self.say(now, &format!("Nothing was imported. {why}"), false),
+                Err(why) => self.say(now, &format!("Nothing was imported. {why}"), None),
             }
         }
     }
@@ -832,17 +838,19 @@ impl DictionaryWindow {
             (self.mark, self.show) = (Some(k.clone()), Some(k));
         }
         self.end_choice();
-        self.say(now, &format!("Removed {}", quoted_or_count(&words)), true);
+        self.say(now, &format!("Removed {}", quoted_or_count(&words)), Some(id));
         self.undos.push((id, words));
     }
 
-    /// Reverses the last change made here.
-    fn undo(&mut self, now: f64, book: &mut Book, shelf: &dyn Shelf) {
+    /// Reverses this change, or the last one made here.
+    fn undo(&mut self, now: f64, which: Option<u64>, book: &mut Book, shelf: &dyn Shelf) {
         self.bar = None;
-        let Some((id, words)) = self.undos.pop() else { return };
+        let last = self.undos.len().checked_sub(1);
+        let at = which.map_or(last, |id| self.undos.iter().position(|(i, _)| *i == id));
+        let Some((id, words)) = at.map(|at| self.undos.remove(at)) else { return };
         if !book.undo(id, shelf) {
             let says = book.take_news().unwrap_or_else(|| "There was nothing left to undo.".into());
-            return self.say(now, &says, false);
+            return self.say(now, &says, None);
         }
         if let Some(k) = words.iter().map(|w| key(w)).find(|k| book.words().contains_key(k)) {
             self.show_word(&k);
@@ -874,8 +882,10 @@ impl DictionaryWindow {
         }
     }
 
-    fn say(&mut self, now: f64, words: &str, undo: bool) {
-        self.bar = Some(Message::new(now, "dictionary", words, undo.then_some("Undo")));
+    /// `undo` = the change that the bar's Undo reverses.
+    fn say(&mut self, now: f64, words: &str, undo: Option<u64>) {
+        self.bar = Some(Message::new(now, "dictionary", words, undo.map(|_| "Undo")));
+        self.bar_undo = undo;
     }
 
     /// Something the book has to say. It doesn't take the Undo of the last change away.
@@ -883,9 +893,9 @@ impl DictionaryWindow {
         match self.bar.take().filter(|b| b.action.is_some() && now < b.until) {
             Some(b) => {
                 let end = if b.text.ends_with('.') { "" } else { "." };
-                self.say(now, &format!("{}{end} {news}", b.text), true);
+                self.say(now, &format!("{}{end} {news}", b.text), self.bar_undo);
             }
-            None => self.say(now, &news, false),
+            None => self.say(now, &news, None),
         }
     }
 }
