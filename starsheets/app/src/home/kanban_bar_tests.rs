@@ -101,7 +101,7 @@ fn each_button_of_the_row_says_what_was_clicked() {
 fn the_open_archive_is_lit() {
     let filled = |h: &Harness<'_, State>| {
         let at = spot(h, "kanban:archive");
-        let chosen = theme::look().selected;
+        let chosen = theme::share();
         h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == chosen && r.rect.center().distance(at.center()) < 1.0))
     };
     let mut h = row(1280.0, "Kitchen", true);
