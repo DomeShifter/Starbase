@@ -12,7 +12,7 @@ use serde_json::{Value as Json, json};
 use super::albums::{Card, Inbox, Tab, get_or};
 use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
-use crate::store::{Backend, Method, enc};
+use crate::store::{Backend, Method};
 use crate::theme;
 
 /// How long the note at the bottom stays (s).
