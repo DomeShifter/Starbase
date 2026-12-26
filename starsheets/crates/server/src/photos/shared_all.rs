@@ -151,7 +151,9 @@ fn gather(a: &crate::App, me: Option<auth::User>, which: Which) -> Result<Gather
             let text = |k: &str| card[k].as_str().unwrap_or_default().to_string();
             let from = g.from.len();
             // Folder left out: the owner's folders mean nothing to a guest (shared_albums.rs).
-            g.from.push(json!({"owner": text("owner"), "owner_name": text("owner_name"), "album": format!("{}/{}", text("owner"), text("id")), "folder": ""}));
+            g.from.push(
+                json!({"owner": text("owner"), "owner_name": text("owner_name"), "album": format!("{}/{}", text("owner"), text("id")), "folder": ""}),
+            );
             for s in seen {
                 // My own pictures that I put in someone's album are not shared with me.
                 if store::space_of(&s.1) != me.username && !acc.in_drive(&s.1) && taken.insert(s.0.clone()) {

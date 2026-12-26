@@ -289,11 +289,8 @@ async fn a_failed_read_is_never_a_short_list() {
         assert_eq!(names(&get(&w.app, url, Some("sbob"), &[]).await).len(), n, "{url}: the next look");
     }
     let albums = super::albums::path_for(&w.app.store, "sann");
-    let records = [
-        (WITH_ME, 4, w.app.store.meta().join("sharing.json")),
-        (WITH_ME, 4, albums),
-        (DRIVES, 2, w.app.store.full(&format!("+{id}/.drive.json"))),
-    ];
+    let records =
+        [(WITH_ME, 4, w.app.store.meta().join("sharing.json")), (WITH_ME, 4, albums), (DRIVES, 2, w.app.store.full(&format!("+{id}/.drive.json")))];
     for (url, n, file) in records {
         let mut refused = 0;
         for ok in 0..20 {
