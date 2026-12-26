@@ -2,7 +2,7 @@
 //! and people. Each history that lost words before is one test.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use super::{Keeping, Kept, Made, Store, Whose, person};
+use super::{Keeping, Kept, Made, Owner, Store, Whose, owner, person};
 use crate::save::{Unsent, unsent_key};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -53,7 +53,7 @@ impl Fake {
 }
 
 fn whose(user: &str) -> Whose {
-    Whose { app: "docs", user: user.into(), file: "f1".into() }
+    Whose { app: "docs", owner: owner(Some(format!("id-{user}")), true, false), name: Some(user.into()), file: "f1".into() }
 }
 
 fn copy(text: &str, at_ms: f64) -> Unsent {
@@ -201,7 +201,7 @@ fn s546_a_name_with_a_dot_is_another_person() {
         let store = Fake::new();
         let mut p = Kept::default();
         let made = p.made(T);
-        p.keep(&store, Some(&Whose { app: "docs", user: user.into(), file: file.into() }), &copy("x", T), made);
+        p.keep(&store, Some(&Whose { file: file.into(), ..whose(user) }), &copy("x", T), made);
         assert_eq!(offered(&opens(&store, T)), None, "{user} {file}");
     }
     store.set(&unsent_key("docs", "ann.b", "f1"), &copy("old", T).to_text());
@@ -537,20 +537,113 @@ fn s546_visits_differ() {
     assert_ne!(Kept::default().visit, Kept::default().visit);
 }
 
-/// Card 647: a file that can't be opened still gives back everything this browser kept for it.
+/// `whose` with the account's id `id` (`""`: not known) under the username `name`.
+fn account(id: &str, name: &str) -> Whose {
+    Whose { owner: owner(Some(id.to_string()).filter(|i| !i.is_empty()), true, false), ..whose(name) }
+}
+
+/// What the page of a file that can't be opened lists.
+fn listed(store: &Fake, whose: &Whose) -> Vec<String> {
+    Kept::all(store, whose).iter().map(words).collect()
+}
+
+fn keeps(store: &Fake, whose: &Whose, text: &str, at_ms: f64) {
+    let mut p = Kept::default();
+    let made = p.made(at_ms);
+    p.keep(store, Some(whose), &copy(text, at_ms), made);
+}
+
+/// Card 647: a file that can't be opened still gives back what this browser kept for the account.
 #[test]
 fn all_copies_of_a_file_can_be_read_without_touching_them() {
     let store = Fake::new();
-    for (visit, text, at) in [("a", "older", T), ("b", "newest", T + MINUTE)] {
-        assert!(store.set(&(whose("ada").prefix() + visit), &copy(text, at).to_text()));
-    }
-    assert!(store.set(&unsent_key("docs", "ada", "f1"), &copy("oldest", T - DAY).to_text()));
-    assert!(store.set(&(whose("bob").prefix() + "c"), &copy("somebody else's", T).to_text()));
-    assert!(store.set(&(whose("ada").prefix() + "d"), "not a copy"));
+    let (ada, bob) = (account("a1", "ada"), account("b2", "bob"));
+    keeps(&store, &ada, "older", T);
+    keeps(&store, &ada, "newest", T + MINUTE);
+    keeps(&store, &bob, "somebody else's", T);
+    keeps(&store, &Whose { file: "f2".into(), ..ada.clone() }, "another file's", T);
+    let key = store.keys().into_iter().find(|k| k.contains("a1/f1")).unwrap();
+    assert!(store.set(&(key + "d"), "not a copy"));
     let before = store.map.borrow().clone();
-    let texts = |user| Kept::all(&store, &whose(user)).iter().map(words).collect::<Vec<_>>();
-    assert_eq!(texts("ada"), ["newest", "older", "oldest"]);
-    assert_eq!(texts("bob"), ["somebody else's"]);
-    assert_eq!(texts("cy"), Vec::<String>::new());
+    assert_eq!(listed(&store, &ada), ["newest", "older"]);
+    assert_eq!(listed(&store, &bob), ["somebody else's"]);
+    assert_eq!(listed(&store, &account("c3", "cy")), Vec::<String>::new());
     assert_eq!(*store.map.borrow(), before, "only read");
 }
+
+/// A kept copy belongs to the account that typed it, whatever that account or another one is called.
+#[test]
+fn a_kept_copy_belongs_to_the_account_that_typed_it() {
+    let store = Fake::new();
+    keeps(&store, &account("a1", "ann"), "typed by a1", T);
+    let later = account("z9", "ann");
+    assert_eq!(listed(&store, &later), Vec::<String>::new(), "another account");
+    let mut p = Kept::default();
+    p.look(&store, &later);
+    assert_eq!(offered(&p), None, "nor when the file is open");
+    let renamed = account("a1", "anna");
+    assert_eq!(listed(&store, &renamed), ["typed by a1"], "the same account under a new name");
+    let mut p = Kept::default();
+    p.look(&store, &renamed);
+    assert_eq!(offered(&p).as_deref(), Some("typed by a1"));
+}
+
+/// Copies of earlier versions name no account: they stay, are not listed for a file that can't be opened,
+/// and are offered when it is open. Kept again, they are the account's.
+#[test]
+fn a_copy_without_an_account_waits_until_the_file_is_open() {
+    for old in [unsent_key("docs", "ann", "f1"), "starbase.unsent.docs/ann/f1/abc".to_string()] {
+        let store = Fake::new();
+        store.set(&old, &copy("old", T).to_text());
+        let ann = account("a1", "ann");
+        assert_eq!(listed(&store, &ann), Vec::<String>::new(), "{old}");
+        assert_eq!(store.words(), ["old"], "and it is still there");
+        let mut p = opens_as(&store, &ann);
+        assert_eq!(offered(&p).as_deref(), Some("old"), "{old}");
+        p.take(&store);
+        p.on_page();
+        let made = p.made(T + MINUTE);
+        p.keep(&store, Some(&ann), &copy("old and more", T + MINUTE), made);
+        assert_eq!((store.words(), store.get(&old)), (vec!["old and more".to_string()], None));
+        assert_eq!(listed(&store, &ann), ["old and more"], "{old}");
+    }
+}
+
+fn opens_as(store: &Fake, whose: &Whose) -> Kept {
+    let mut p = Kept::default();
+    p.look(store, whose);
+    p
+}
+
+/// The server did not say which account it is: nothing is listed. What is typed is still kept, and offered
+/// once the file is open.
+#[test]
+fn without_an_account_id_nothing_is_listed() {
+    let store = Fake::new();
+    let unknown = account("", "ann");
+    keeps(&store, &account("a1", "ann"), "typed by a1", T);
+    keeps(&store, &unknown, "typed by nobody known", T);
+    assert_eq!(store.words().len(), 2);
+    assert_eq!(listed(&store, &unknown), Vec::<String>::new());
+    assert_eq!(listed(&store, &account("a1", "ann")), ["typed by a1"]);
+    assert_eq!(offered(&opens_as(&store, &unknown)).as_deref(), Some("typed by nobody known"));
+}
+
+/// Sign-in switched off: one fixed place, which no account reads, not even one called "none".
+#[test]
+fn without_accounts_copies_have_their_own_place() {
+    let store = Fake::new();
+    assert_eq!(owner(None, true, true), None, "a name alone is no account");
+    assert_eq!(owner(None, false, false), None, "nothing heard yet");
+    let nobody = Whose { owner: owner(None, false, true), name: None, ..whose("") };
+    assert_eq!(nobody.owner, Some(Owner::NoAccounts));
+    keeps(&store, &nobody, "no accounts", T);
+    keeps(&store, &account("none", "none"), "an account's", T);
+    assert_eq!(listed(&store, &nobody), ["no accounts"]);
+    assert_eq!(listed(&store, &account("none", "none")), ["an account's"]);
+    assert_eq!(offered(&opens_as(&store, &nobody)).as_deref(), Some("no accounts"));
+    assert_eq!(offered(&opens_as(&store, &account("", "none"))), None);
+}
+
+#[path = "unsent_random_tests.rs"]
+mod random;

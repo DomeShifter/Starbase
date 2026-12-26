@@ -12,6 +12,8 @@
   APP:vanish the file is deleted while it is open. WANTED: what is on the page stays (as before card 647).
   APP:whole  control: a file that is there opens without the page, and what is typed is saved.
   docs:kept  words this browser kept (saves failed), then the file is deleted. WANTED: they can be downloaded, and stay.
+  docs:account  a kept copy belongs to the account that typed it: two accounts, one after the other. WANTED: on the
+             page only its own. A copy of an earlier version, which names no account, is offered once the document is open.
   sheets:typed  typed while the file is still on its way, which then turns out gone. WANTED: nothing sent.
   sheets:draft  a kept draft belongs to the person who typed it: two people, one tab.
   kanban:gone, notes:gone   WANTED: said, no other app or notebook in its place; the button leads on.
@@ -28,7 +30,7 @@ from starbase_ui import Session  # noqa: E402
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 EDITORS = {"sheets": ("/", "sheet", "xlsx"), "docs": ("/docs/", "doc", "docx"), "slides": ("/slides/", "slides", "pptx")}
 CASES = [f"{a}:{c}" for a in EDITORS for c in ("whole", "gone", "new", "hidden", "away", "passing", "damaged", "vanish")]
-CASES += ["docs:kept", "sheets:typed", "sheets:draft", "sheets:other", "slides:other", "kanban:gone", "kanban:away", "kanban:later", "notes:gone", "notes:away", "notes:back"]
+CASES += ["docs:kept", "docs:account", "sheets:typed", "sheets:draft", "sheets:other", "slides:other", "kanban:gone", "kanban:away", "kanban:later", "notes:gone", "notes:away", "notes:back"]
 PAGE, AGAIN, HOME, NEW, KEPT = "page:not-open", "page:not-open:again", "page:not-open:home", "page:not-open:new", "page:not-open:kept:0"
 J = {"content-type": "application/json"}
 # The most that any colour of any point differs (0-255): the browser's own drawing gives 1 now and then.
@@ -374,6 +376,63 @@ def kept(r):
     z = zipfile.ZipFile(d.value.path())
     r.res["with the words"] = "KEPTWORDS" in re.sub(r"<[^>]+>", "", z.read("word/document.xml").decode())
     r.res["and it stays in the browser"] = s.pg.evaluate(COPIES) == n > 0
+
+
+def account(r):
+    s, fid = r.s, r.make()
+    u, p = "nia" + secrets.token_hex(3), "pw-" + secrets.token_hex(8)
+    asks = "save:unsent-discard"
+
+    def as_(who, pw=None):
+        s.ctx.clear_cookies()
+        s.sign_in(who, pw)
+
+    def as_ada(what):
+        as_("ada")
+        what()
+        as_(u, p)
+
+    new_account = lambda: r.js(r.rq.post(s.base + "/api/users", data=json.dumps({"username": u, "name": "Nia", "password": p}), headers=J), "an account")  # noqa: E731
+    share = lambda how: r.js(r.rq.post(f"{s.base}/api/files/{fid}/sharing", data=json.dumps({"people": {u: how}}), headers=J), "sharing")  # noqa: E731
+    refused = lambda: s.need(r.rq.get(f"{s.base}/api/files/{fid}").status in (403, 404), "the server refuses the file")  # noqa: E731
+
+    as_ada(lambda: (new_account(), share("edit")))
+    r.go(fid)
+    s.pg.wait_for_timeout(4000)
+    s.pg.route(re.compile(rf"/api/files/{fid}"), lambda route: route.abort() if route.request.method == "PUT" else route.continue_())
+    r.type("NIASWORDS")
+    s.need(s.wait_for(lambda: s.pg.evaluate(COPIES) > 0, 60), "the browser keeps a copy")
+    s.pg.wait_for_timeout(3000)
+    as_ada(lambda: share("remove"))
+    refused()
+    r.go(fid)
+    r.res["her own copy is on the page"] = r.has(PAGE) and r.has(KEPT, 10)
+
+    def again():
+        r.js(r.rq.delete(f"{s.base}/api/users?username={u}"), "the account is removed")
+        new_account()
+    as_ada(again)
+    refused()
+    r.go(fid)
+    r.res["the later account: the page"] = r.has(PAGE)
+    r.res["the later account: no copy"] = r.lacks(KEPT)
+    s.shot("docs-account")
+    s.need(s.pg.evaluate(COPIES) == 1, "the first one's copy is still in the browser")
+    s.pg.evaluate("""([u, f]) => { const k = Object.keys(localStorage).find(k => k.startsWith('starbase.unsent.')), v = localStorage.getItem(k);
+        for (const old of [`starbase.unsent.docs/${u}/${f}/earlier`, `starbase.unsent.docs.${u}.${f}`]) localStorage.setItem(old, v); }""", [u, fid])
+    r.go(fid)
+    r.res["copies without an account: not on the page"] = r.has(PAGE) and r.lacks(KEPT)
+    r.res["and not deleted"] = s.pg.evaluate(COPIES) == 3
+    s.pg.unroute_all()
+    as_ada(lambda: share("edit"))
+    r.go(fid)
+    r.res["they are offered once it is open"] = r.has(asks, 30) and PAGE not in r.targets()
+    for _ in range(2):
+        if r.has(asks, 10):
+            r.press(asks)
+        s.pg.wait_for_timeout(1500)
+    r.res["the first account's copy is not offered"] = r.lacks(asks)
+    r.res["and stays"] = s.pg.evaluate(COPIES) == 1
 
 
 def typed(r):

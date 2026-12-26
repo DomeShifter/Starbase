@@ -3,10 +3,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use serde_json::json;
-use starbase_design::unsent::Store;
-
 use super::*;
+use serde_json::json;
 
 #[derive(Default)]
 struct Tab(RefCell<BTreeMap<String, String>>);
@@ -29,6 +27,16 @@ impl Store for Tab {
 
 fn account(id: &str) -> Owner {
     owner(Some(id.into()), true, true).unwrap()
+}
+
+/// What the page got back, and opened.
+fn take(tab: &Tab, owner: &Owner, file: &str) -> Option<Json> {
+    let mut got = None;
+    give_back(tab, owner, file, |v| {
+        got = Some(v.clone());
+        true
+    });
+    got
 }
 
 fn cell(text: &str) -> Json {
@@ -84,4 +92,18 @@ fn words_that_could_not_be_entered_are_shown_as_they_were_said() {
     assert_eq!(words(&tab, &ann, "f1").as_deref(), Some("This was not entered: =A1+"));
     keep(&tab, &ann, "f1", &cell(""));
     assert_eq!(words(&tab, &ann, "f1"), None, "nothing typed");
+}
+
+#[test]
+fn a_draft_goes_only_after_its_cell_is_open() {
+    let (tab, ann) = (Tab::default(), account("a1"));
+    keep(&tab, &ann, "f1", &cell("half a word"));
+    let kept = || words(&tab, &ann, "f1");
+    give_back(&tab, &ann, "f1", |_| {
+        assert!(kept().is_some(), "still there while the cell opens");
+        false
+    });
+    assert_eq!(kept().as_deref(), Some("half a word"), "it did not open");
+    give_back(&tab, &ann, "f1", |_| true);
+    assert_eq!(kept(), None);
 }

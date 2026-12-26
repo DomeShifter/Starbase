@@ -7,8 +7,12 @@
 //! - Nothing is ever deleted unasked: a copy goes when its words are on the server or with Discard. One
 //!   that can't be read is left where it is.
 //! - The bar says "kept" only when the newest words are ([`Keeping`]).
-//! - The key has slashes (`starbase.unsent.docs/<user>/<file>/<visit>`): a username may hold a dot, never
-//!   a slash, so nobody's name begins another person's. The one key of earlier versions is still read.
+//! - A kept copy belongs to the account that typed it (card 647): the key names the account by its id
+//!   (`starbase.unsent.docs//account/<id>/<file>/<visit>`), which no other account ever gets.
+//! - Copies of earlier versions name a username instead (`starbase.unsent.docs/<user>/<file>/<visit>`, and
+//!   the one key before that). They are never deleted for it, and offered once the file is open
+//!   ([`Kept::look`]); a file that can't be opened doesn't show them ([`Kept::all`]). A username is never
+//!   empty and never holds a slash, so no key is read as another person's.
 
 use crate::save::{UNSENT_PREFIX, Unsent, offline_words, unsent_key, unsent_words};
 
@@ -46,18 +50,52 @@ impl Store for Browser {
     }
 }
 
+/// Whose page this is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// The account's id.
+    Account(String),
+    /// Sign-in is switched off on this server: there are no accounts.
+    NoAccounts,
+}
+
+/// `account`, `named`: the id and the username of the person this page was loaded for, as far as the
+/// server's replies said; `no_accounts`: the server said that this page is used without signing in. None:
+/// not known (yet).
+pub fn owner(account: Option<String>, named: bool, no_accounts: bool) -> Option<Owner> {
+    match account {
+        Some(id) => Some(Owner::Account(id)),
+        None => (no_accounts && !named).then_some(Owner::NoAccounts),
+    }
+}
+
 /// Whose copies, of which file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Whose {
     pub app: &'static str,
-    pub user: String,
+    pub owner: Option<Owner>,
+    /// The username, for the copies of earlier versions; and where a copy goes while the account's id is
+    /// not known.
+    pub name: Option<String>,
     pub file: String,
 }
 
 impl Whose {
-    /// What the key of every visit's copy starts with.
-    fn prefix(&self) -> String {
-        format!("{UNSENT_PREFIX}{}/{}/{}/", self.app, self.user, self.file)
+    /// What the key of every copy that is surely this account's starts with.
+    fn own(&self) -> Option<String> {
+        if cfg!(all()) {
+            return self.named();
+        }
+        let whose = match self.owner.as_ref()? {
+            Owner::Account(id) => format!("account/{id}"),
+            Owner::NoAccounts => "none".to_string(),
+        };
+        Some(format!("{UNSENT_PREFIX}{}//{whose}/{}/", self.app, self.file))
+    }
+
+    /// The same for the copies kept under the username.
+    fn named(&self) -> Option<String> {
+        Some(format!("{UNSENT_PREFIX}{}/{}/{}/", self.app, self.name.as_ref()?, self.file))
     }
 }
 
@@ -161,12 +199,12 @@ impl Kept {
 
     /// Keeps `u`, the save `made`, as this visit's copy. Refused: the copy before it stays.
     pub fn keep(&mut self, store: &dyn Store, whose: Option<&Whose>, u: &Unsent, made: Made) {
-        let Some(whose) = whose else { return };
+        let Some(prefix) = whose.and_then(|w| w.own().or_else(|| w.named())) else { return };
         // An older save's try has failed again while a newer one is kept already.
         if self.own.as_ref().is_some_and(|o| o.1.turn > made.turn) {
             return;
         }
-        let key = whose.prefix() + &self.visit;
+        let key = prefix + &self.visit;
         if !store.set(&key, &u.to_text()) {
             return;
         }
@@ -251,33 +289,30 @@ impl Kept {
         Some(offline_words(keeping, now_ms / 1000.0, offset_min))
     }
 
-    /// Every copy of `whose` this browser holds, newest first, for a file that can't be opened. Only
-    /// read: nothing is offered, taken or forgotten.
+    /// Every copy this browser holds that is surely `whose` account's, newest first, for a file that can't
+    /// be opened. Not those under a username, which name no account.
+    /// Only read: nothing is offered, taken or forgotten.
     pub fn all(store: &dyn Store, whose: &Whose) -> Vec<Unsent> {
-        let prefix = whose.prefix();
-        let mut found: Vec<Unsent> = store
-            .keys()
-            .into_iter()
-            .filter(|k| k.starts_with(&prefix))
-            .chain([unsent_key(whose.app, &whose.user, &whose.file)])
-            .filter_map(|k| read(store, &k))
-            .collect();
+        let Some(prefix) = whose.own() else { return Vec::new() };
+        let mut found: Vec<Unsent> = store.keys().into_iter().filter(|k| k.starts_with(&prefix)).filter_map(|k| read(store, &k)).collect();
         found.sort_by(|a, b| b.at.total_cmp(&a.at));
         found
     }
 
-    /// Looks for copies of earlier visits, once. Unreadable ones stay unmentioned.
+    /// The file is open: looks for copies of earlier visits, once, those under the username too.
+    /// Unreadable ones stay unmentioned.
     pub fn look(&mut self, store: &dyn Store, whose: &Whose) {
         if std::mem::replace(&mut self.looked, true) {
             return;
         }
-        let prefix = whose.prefix();
+        let prefixes = [whose.own(), whose.named()];
+        let ours = |k: &String| prefixes.iter().flatten().any(|p| k.starts_with(p));
         let own = self.own.as_ref().map(|o| o.0.as_str());
         let mut found: Vec<(f64, String)> = store
             .keys()
             .into_iter()
-            .filter(|k| k.starts_with(&prefix) && Some(k.as_str()) != own)
-            .chain([unsent_key(whose.app, &whose.user, &whose.file)])
+            .filter(|k| ours(k) && Some(k.as_str()) != own)
+            .chain(whose.name.as_ref().map(|n| unsent_key(whose.app, n, &whose.file)))
             .filter_map(|k| Some((read(store, &k)?.at, k)))
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));

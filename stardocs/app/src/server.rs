@@ -63,7 +63,7 @@ use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use starbase_design::ui::not_open::{KeptHere, SOMEBODY_ELSE, Why};
 use starbase_design::ui::version_client as vc;
-use starbase_design::unsent::{Browser, GONE, Kept, Whose, person};
+use starbase_design::unsent::{Browser, GONE, Kept, Whose, owner, person};
 
 /// How long after a failed read of the file it is read again (milliseconds).
 const REREAD_MS: f64 = 5_000.0;
@@ -188,6 +188,8 @@ struct State {
     author: Option<String>,
     /// Who is signed in, for the avatar button: (name, username, colour).
     me: Option<(String, String, String)>,
+    /// The server said that it has no accounts (sign-in switched off).
+    no_accounts: bool,
     /// When the next preview picture is due (after a save), and when the last one was sent (ms).
     thumb: starbase_design::thumb::ThumbPlan,
     /// The pictures drawn for the saved version (light, dark), kept so leaving the page can send
@@ -305,6 +307,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                link.state.borrow_mut().no_accounts = v["auth"] == false;
                 if let Some(me) = crate::who::from_info(&v) {
                     let mut s = link.state.borrow_mut();
                     s.author = Some(me.author);
@@ -1973,8 +1976,10 @@ impl Link {
 impl State {
     /// Whose copies in this browser are this page's.
     fn whose(&self) -> Option<Whose> {
-        let user = person(starbase_design::page_person::current(), self.me.as_ref().map(|m| m.1.clone()))?;
-        Some(Whose { app: "docs", user, file: self.id.clone()? })
+        use starbase_design::page_person::{account, current};
+        let owner = owner(account(), current().is_some(), self.no_accounts);
+        let name = person(current(), self.me.as_ref().map(|m| m.1.clone()));
+        (owner.is_some() || name.is_some()).then_some(Whose { app: "docs", owner, name, file: self.id.clone()? })
     }
 
     /// The kept save is to become a copy beside the file.

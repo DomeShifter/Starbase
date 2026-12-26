@@ -4,26 +4,7 @@
 //! reach it.
 
 use serde_json::Value as Json;
-use starbase_design::unsent::Store;
-
-/// Whose page this is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Owner {
-    /// The account's id.
-    Account(String),
-    /// Sign-in is switched off on this server: there are no accounts.
-    NoAccounts,
-}
-
-/// `account`, `named`: the id and the username of the person this page was loaded for, as far as the
-/// server's replies said; `may_enter`: the server said that this page may be used. None: not known (yet),
-/// and then nothing is kept or shown.
-pub fn owner(account: Option<String>, named: bool, may_enter: bool) -> Option<Owner> {
-    match account {
-        Some(id) => Some(Owner::Account(id)),
-        None => (may_enter && !named).then_some(Owner::NoAccounts),
-    }
-}
+pub use starbase_design::unsent::{Owner, Store, owner};
 
 /// An account's id and a file's id have no slash.
 fn key(owner: &Owner, file: &str) -> String {
@@ -44,11 +25,13 @@ pub fn words(store: &dyn Store, owner: &Owner, file: &str) -> Option<String> {
     v["lost"].as_str().or(v["text"].as_str()).filter(|t| !t.is_empty()).map(str::to_string)
 }
 
-/// The kept draft, once: the file is on the page and takes it.
-pub fn take(store: &dyn Store, owner: &Owner, file: &str) -> Option<Json> {
-    let v = read(store, owner, file)?;
-    store.remove(&key(owner, file));
-    Some(v)
+/// The kept draft, once: the file is on the page and takes it with `open`. It goes from the store only
+/// after that, and stays there when `open` says that it could not.
+pub fn give_back(store: &dyn Store, owner: &Owner, file: &str, open: impl FnOnce(&Json) -> bool) {
+    if let Some(v) = read(store, owner, file) {
+        store.remove(&key(owner, file));
+        open(&v);
+    }
 }
 
 fn read(store: &dyn Store, owner: &Owner, file: &str) -> Option<Json> {
