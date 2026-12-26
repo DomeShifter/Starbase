@@ -463,7 +463,8 @@ async fn the_list_of_drives_says_when_a_record_cant_be_read() {
     keeps(&g, DRIVE);
 }
 
-/// What is locked can't be read, at whichever read of it: a locked picture of an album stays away.
+/// What is locked can't be read, at whichever read of it: a locked picture of an album stays away,
+/// for the whole answer is refused.
 #[tokio::test]
 async fn a_locked_picture_in_an_album_never_shows_when_the_locks_cant_be_read() {
     let w = world("locks").await;
@@ -482,11 +483,11 @@ async fn a_locked_picture_in_an_album_never_shows_when_the_locks_cant_be_read() 
         let g = get(&w.app, WITH_ME, Some("sbob"), &[]).await;
         let failed = crate::store::end_fail_anywhere(&file);
         keeps(&g, "a.jpg");
-        assert!(!failed || g.status == 503 || g.json["incomplete"] == json!(true), "read {ok}: {} {}", g.status, g.json);
+        assert_eq!(g.status, if failed { 503 } else { 200 }, "read {ok}: {}", g.json);
         said += usize::from(failed);
         if !failed {
             break;
         }
     }
-    assert!(said > 1, "locked.json is read for the view and again for the album: {said}");
+    assert!(said > 1, "control: read for my own view and again for the album: {said}");
 }
