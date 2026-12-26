@@ -404,6 +404,83 @@ async fn two_batches_with_an_undo_between_add_only_the_ticked() {
     assert_eq!(not, [(ids[3], p), (ids[5], p)]);
 }
 
+/// Every "not this person", as (face, person).
+fn refused(app: &Shared) -> Vec<(i64, i64)> {
+    let ph = service(&app.store).unwrap();
+    ph.with_db(|ix| {
+        ix.conn()
+            .prepare("SELECT face, person FROM face_not ORDER BY face")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()
+    })
+    .unwrap()
+}
+
+/// Two tabs: the first adds all five. The second, opened before, has one unticked: the first one's
+/// "Added 5" is not the answer to that.
+#[tokio::test]
+async fn the_same_faces_with_one_tick_fewer_are_not_called_added() {
+    let (app, sam, p, ids, _) = world("same-fewer", 5).await;
+    let same = format!("/api/photos/people/{sam}/same");
+    assert_eq!(post(&app, &format!("{same}/open"), "ada", json!({"face": ids[0]})).await.status, 200);
+    assert_eq!(post(&app, &same, "ada", json!({"shown": ids, "yes": ids})).await.json["added"], 5);
+    let r = post(&app, &same, "ada", json!({"shown": ids, "yes": [ids[0], ids[2], ids[3], ids[4]]})).await;
+    assert_eq!((r.status, &r.json["error"]), (404, &json!("That question was already answered.")), "{}", r.json);
+    assert_eq!((persons(&app, &ids), refused(&app)), (vec![Some(p); 5], vec![]), "nothing was changed");
+}
+
+/// The other way round: the first tab said "not Sam" to a face that the second one adds.
+#[tokio::test]
+async fn the_same_faces_with_one_tick_more_are_not_called_added() {
+    let (app, sam, p, ids, _) = world("same-more", 5).await;
+    let same = format!("/api/photos/people/{sam}/same");
+    assert_eq!(post(&app, &format!("{same}/open"), "ada", json!({"face": ids[0]})).await.status, 200);
+    let r = post(&app, &same, "ada", json!({"shown": ids, "yes": [ids[0], ids[2], ids[3], ids[4]]})).await;
+    assert_eq!((r.json["added"].clone(), r.json["not"].clone()), (json!(4), json!(1)), "{}", r.json);
+    let r = post(&app, &same, "ada", json!({"shown": ids, "yes": ids})).await;
+    assert_eq!((r.status, &r.json["error"]), (404, &json!("That question was already answered.")), "{}", r.json);
+    assert_eq!((persons(&app, &ids), refused(&app)), (vec![Some(p), None, Some(p), Some(p), Some(p)], vec![(ids[1], p)]), "nothing was changed");
+}
+
+/// The answer got lost and the very same is sent again: the first answer, with its Undo.
+#[tokio::test]
+async fn the_very_same_answer_again_gives_the_first_reply() {
+    for ticked in [5, 3, 0] {
+        let (app, sam, _, ids, _) = world(&format!("same-again-{ticked}"), 5).await;
+        let same = format!("/api/photos/people/{sam}/same");
+        assert_eq!(post(&app, &format!("{same}/open"), "ada", json!({"face": ids[0]})).await.status, 200);
+        let body = json!({"shown": ids, "yes": ids[..ticked]});
+        let first = post(&app, &same, "ada", body.clone()).await;
+        assert_eq!((first.status, first.json["added"].clone(), first.json["not"].clone()), (200, json!(ticked), json!(5 - ticked)));
+        let was = (persons(&app, &ids), refused(&app));
+        let again = post(&app, &same, "ada", body).await;
+        assert_eq!((again.status, &again.json), (200, &first.json));
+        assert_eq!((persons(&app, &ids), refused(&app)), was);
+        let m = again.json["merge"].as_i64().unwrap();
+        assert_eq!(post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await.status, 200);
+        assert_eq!((persons(&app, &ids), refused(&app)), (vec![None; 5], vec![]));
+    }
+}
+
+/// A save hangs, is sent again, saved and undone; then the hanging one arrives and adds the batch
+/// again. One face is unticked meanwhile: Add must not answer "Added 5".
+#[tokio::test]
+async fn a_first_save_that_lands_after_the_undo_is_not_the_answer_to_other_ticks() {
+    let (app, sam, p, ids, _) = world("same-late", 5).await;
+    let same = format!("/api/photos/people/{sam}/same");
+    assert_eq!(post(&app, &format!("{same}/open"), "ada", json!({"face": ids[0]})).await.status, 200);
+    let hanging = json!({"shown": ids, "yes": ids});
+    let resent = post(&app, &same, "ada", hanging.clone()).await;
+    let m = resent.json["merge"].as_i64().unwrap();
+    assert_eq!(post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await.status, 200);
+    assert_eq!(persons(&app, &ids), vec![None; 5]);
+    let late = post(&app, &same, "ada", hanging).await;
+    assert_eq!((late.status, late.json["added"].clone()), (200, json!(5)), "{}", late.json);
+    let r = post(&app, &same, "ada", json!({"shown": ids, "yes": ids[1..]})).await;
+    assert_eq!((r.status, &r.json["error"]), (404, &json!("That question was already answered.")), "{}", r.json);
+    assert_eq!((persons(&app, &ids), refused(&app)), (vec![Some(p); 5], vec![]), "nothing was changed");
+}
+
 /// The card showed three faces and the group has more by now: that is no "already answered".
 #[tokio::test]
 async fn a_card_whose_group_grew_is_told_to_look_at_all() {

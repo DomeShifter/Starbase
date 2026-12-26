@@ -682,6 +682,29 @@ fn a_lost_undo_is_not_called_added() {
     assert_eq!((sheet(&d)["start"].clone(), sheet(&d)["last"].clone(), sheet(&d)["error"].clone()), (json!(0), Value::Null, Value::Null));
 }
 
+/// The Undo's answer got lost, then the next batch's too. "It was undone already" is about the
+/// first batch and says nothing of the second, which may be saved: its ticks stand still.
+#[test]
+fn an_undo_done_before_a_lost_save_does_not_free_the_ticks() {
+    let s = server(65);
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    s.on_fn(Method::Post, "api/photos/people/merges/7/undo", |_| Reply::Json(502, json!({"error": "No answer."})));
+    press(&mut d, "people:sheet-undo");
+    s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(502, json!({"error": "No answer."})));
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-go");
+    assert_eq!((sent(&d).len(), sheet(&d)["unsure"].clone()), (2, json!(true)));
+    s.on_fn(Method::Post, "api/photos/people/merges/7/undo", |_| Reply::Json(409, json!({"error": "Can't undo: it was undone already."})));
+    press(&mut d, "people:sheet-undo");
+    assert_eq!(d.server.sent(Method::Post, "api/photos/people/merges/7/undo").len(), 2);
+    assert_eq!((sheet(&d)["unsure"].clone(), sheet(&d)["start"].clone()), (json!(true), json!(60)), "it still isn't known");
+    press(&mut d, "people:sheet-face:1");
+    assert_eq!(sheet(&d)["off"], 0);
+}
+
 /// Sent with four of five faces (a picture was missing), no answer; meanwhile the fifth picture
 /// came. Pressing again sends the same four: the fifth was never part of it and stays a question.
 #[test]
