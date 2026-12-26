@@ -156,7 +156,11 @@ fn extra_folder(
     let top = unique(taken, &store::base_of(f));
     let prefix = format!("{f}/");
     for path in &files {
-        // Shared with me (not my own): a file the index knows still needs my role (a locked photo stays out).
+        // A locked picture and its edits stay out, my own too.
+        if acc.locked_at(path, |p| files.iter().any(|f| f == p)) {
+            continue;
+        }
+        // Shared with me (not my own): a file the index knows still needs my role.
         if !own && by_path.get(path).is_some_and(|id| acc.file_role(id) < sharing::Role::View) {
             continue;
         }
