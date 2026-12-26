@@ -9,7 +9,11 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, in
  two      Two pages of one account change the list at the same time: both keep what they did.
  files    Export downloads the words; importing that file again adds nothing; another file adds, and Undo takes it back.
  unread   The list can't be read: that is said, no word is changed, and Try again shows them.
- big      5,000 words: how long a frame takes while scrolling, typing in Find and choosing all, next to 12 words.
+ offline  Without a connection a word is added, changed and removed: that is said, closing asks, and all of it arrives by itself.
+ signed   Signed out while the window is open: what is changed is kept and said, and arrives after signing in again.
+          Nobody signed in from the start: words are only on the page, that is said, and closing asks.
+ big      5,000 words: how long a frame takes while scrolling, typing in Find and choosing all, next to 12 words; how long
+          opening the window and removing 1,111 words take.
  pictures Light and dark, 1200 and 1440 wide: the list, chosen words, a word being changed, nothing found, empty.
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import json, os, re, secrets, subprocess, sys, time
@@ -23,7 +27,7 @@ import my_dictionary as D
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "find,change,several,keys,two,files,unread,big,pictures").split(",")
+CASES = (ARGS[0] if ARGS else "find,change,several,keys,two,files,unread,offline,signed,big,pictures").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 TWELVE = ["Ambleside", "egui", "Fenwick", "kanban", "NHS", "node", "Okonkwo", "Penrith", "psychoeducation", "starbase", "Szymborska", "Zotero"]
 res = []
@@ -235,6 +239,67 @@ def run(case, app):
             s.click_text("dict:retry")
             rec("Try again shows the words", s.wait_for(lambda: state("shown") == 12, 15) and kept() == sorted(TWELVE), (state(), kept()))
 
+        asks = lambda: pg.evaluate("!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+
+        def three_changes():
+            """Adds Žofie, spells egui as Éowyn, removes node."""
+            D.add(s, "Žofie")
+            s.click_text("dict:row:egui")
+            s.key("F2")
+            s.key("ctrl+a")
+            typed("Éowyn")
+            s.key("Return")
+            s.click_text("dict:row:node")
+            s.key("Delete")
+        changed = [w for w in TWELVE if w not in ("egui", "node")] + ["Žofie", "Éowyn"]
+
+        if case == "offline":
+            window(TWELVE)
+            s.ctx.set_offline(True)
+            three_changes()
+            time.sleep(4)
+            s.shot(f"{BR}-{app}-offline")
+            rec("the words show as they were changed", state("shown") == 12 and "Éowyn" in state("first"), state())
+            rec("closing the page asks first", asks())
+            s.ctx.set_offline(False)
+            rec("with the connection back all of it arrives by itself", is_kept(changed), kept())
+            rec("then closing asks nothing", s.wait_for(lambda: not asks(), 10))
+            D.undo(s)
+            rec("Undo brings back the removed word", is_kept(changed + ["node"]), kept())
+
+        if case == "signed":
+            window(TWELVE)
+            cookies = s.ctx.cookies()
+            s.ctx.clear_cookies()
+            three_changes()
+            time.sleep(4)
+            s.shot(f"{BR}-{app}-signed-out")
+            rec("the words show as they were changed", state("shown") == 12 and "Éowyn" in state("first"), state())
+            rec("closing the page asks first", asks())
+            s.ctx.add_cookies(cookies)
+            if "dict:retry" in s.snapshot("targets"):
+                s.click_text("dict:retry")
+            rec("signed in again: all of it arrives", is_kept(changed), kept())
+            with s.setup():
+
+                def nameless(x):
+                    """No reply says whose page this is, and the words are nobody's."""
+                    if "/api/words" in x.request.url:
+                        return x.fulfill(status=401, body="{}")
+                    r = x.fetch()
+                    x.fulfill(response=r, headers={k: v for k, v in r.headers.items() if not k.startswith(("x-starbase-", "content-encoding", "content-length"))})
+                pg.route(re.compile("/api/"), nameless)
+                s.open(app)
+                settings()
+                D.open_window(s)
+                time.sleep(1)
+            s.shot(f"{BR}-{app}-nobody")
+            D.add(s, "Žofie")
+            time.sleep(1)
+            s.shot(f"{BR}-{app}-nobody-word")
+            print("INFO", state(), "asks:", asks(), flush=True)
+            rec("nobody is signed in: closing the page asks first", asks())
+
         if case == "big":
             many = [f"{a}{b}{c}word{i}" for i, (a, b, c) in enumerate((chr(97 + n % 26), chr(97 + n // 26 % 26), chr(97 + n * 7 % 26)) for n in range(5000))]
             pg.add_init_script("""window.__gaps = []; (() => { let last = 0; const f = t => { if (last) window.__gaps.push(t - last); last = t; requestAnimationFrame(f); };
@@ -253,8 +318,14 @@ def run(case, app):
                     seed(words)
                     s.open(app)
                     settings()
-                    D.open_window(s)
-                    assert s.wait_for(lambda: state("shown") == n, 30), state()
+                    pg.evaluate("window.__gaps.length = 0")
+                    t0 = time.time()
+                    s.click_text("spell:dictionary", settle=0)
+                    t1 = time.time()
+                    assert s.wait_for(lambda: state("shown") == n, 30, every=0.02), state()
+                    print(f"TIME [{BR}] {app} {n} words, opening: shown {1000 * (time.time() - t1):.0f} ms after the click (click itself {1000 * (t1 - t0):.0f} ms), "
+                          f"longest frame {max(pg.evaluate('window.__gaps')):.0f} ms", flush=True)
+                    time.sleep(1)
                     x, y = s.snapshot("targets")["dict:list"][:2]
                     pg.mouse.move(x, y)
 
@@ -271,6 +342,26 @@ def run(case, app):
                 slow[n].append(measure("choosing all", lambda: (pg.keyboard.press("Control+a"), time.sleep(0.5))))
             rec("with 5,000 words a frame takes hardly longer than with 12", all(b[1] < a[1] + 60 for a, b in zip(slow[12], slow[5000])), slow)
             s.shot(f"{BR}-{app}-big")
+            s.key("Escape")
+            s.click_text("dict:find")
+            typed("word1")
+            some = [w for w in many[:5000 - 12] if "word1" in w]
+            s.need(s.wait_for(lambda: state("shown") == len(some), 10), f"Find shows {len(some)}", state())
+            s.key("Down")
+            s.key("ctrl+a")
+            s.key("Delete")
+            s.need(s.wait_for(lambda: state("asking") == len(some), 5), "it asks", state())
+            pg.evaluate("window.__gaps.length = 0")
+            t0 = time.time()
+            s.click_text("dict:ask-remove", settle=0)
+            t1 = time.time()
+            s.need(s.wait_for(lambda: state("shown") == 0, 20, every=0.02), "they are gone from the list", state())
+            t2 = time.time()
+            s.need(s.wait_for(lambda: len(kept()) == 5000 - len(some), 30, every=0.1), "and from the account", len(kept()))
+            print(f"TIME [{BR}] {app} removing {len(some)} of 5000: gone {1000 * (t2 - t1):.0f} ms after the click, on the account {1000 * (time.time() - t1):.0f} ms, "
+                  f"longest frame {max(pg.evaluate('window.__gaps')):.0f} ms", flush=True)
+            D.undo(s)
+            rec("Undo brings all of them back", s.wait_for(lambda: len(kept()) == 5000, 30), len(kept()))
 
         if case == "pictures":
             for dark in (False, True):
