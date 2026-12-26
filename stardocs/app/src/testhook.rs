@@ -150,6 +150,7 @@ impl TestHook {
                 Request::State => {
                     let mut v = with_settings(snapshot(app, shell, link, &self.ctx));
                     v["tables"] = crate::pasting::tables_state(&app.session.doc);
+                    v["unit"] = app.session.units().suffix().trim().into();
                     Ok(v)
                 }
                 Request::Type(text) => app.run("text.insert", json!({ "text": text })),

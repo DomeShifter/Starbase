@@ -366,19 +366,3 @@ fn s397c_tab_goes_date_time_numbers() {
     seen.dedup();
     assert!(seen.starts_with(&[0, 1, 2, 3]), "the order Tab visits them: {seen:?}");
 }
-
-/// Card 627: the same row as in Docs' own Settings, with the unit Automatic gives in an English browser.
-#[test]
-fn s627_the_unit_of_docs_can_be_chosen_in_drive() {
-    use starbase_design::units::{Units, chosen};
-    let mut h = harness();
-    tab(&h, "Editing").click();
-    h.run_steps(3);
-    assert!(h.query_by_label("Measurements").is_some());
-    assert!(h.query_by_label("Automatic (centimetres)").is_some(), "the account's English is British");
-    for (label, want) in [("Inches", Units::In), ("Centimetres", Units::Cm), ("Automatic (centimetres)", Units::Auto)] {
-        h.get_by_label(label).click();
-        h.run_steps(3);
-        assert_eq!(chosen(), want, "{label}");
-    }
-}

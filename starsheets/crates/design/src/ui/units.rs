@@ -26,3 +26,24 @@ pub fn units_choice(ui: &mut Ui, look: &Look, automatic: Option<Units>) -> [Rect
     }
     [parts[0].rect, parts[1].rect, parts[2].rect]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    /// The control as Docs and Drive draw it. Where Automatic isn't known it says no unit.
+    #[test]
+    fn each_part_is_chosen_by_a_click() {
+        for (automatic, first) in [(Some(Units::Cm), "Automatic (centimetres)"), (Some(Units::In), "Automatic (inches)"), (None, "Automatic")] {
+            let mut h = egui_kittest::Harness::new_ui(|ui| {
+                units_choice(ui, Look::pick(false), automatic);
+            });
+            for (label, want) in [("Inches", Units::In), ("Centimetres", Units::Cm), (first, Units::Auto)] {
+                h.get_by_label(label).click();
+                h.run_steps(3);
+                assert_eq!(chosen(), want, "{label}");
+            }
+        }
+    }
+}
