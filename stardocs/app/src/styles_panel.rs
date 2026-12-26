@@ -520,11 +520,11 @@ fn lower_first(s: &str) -> String {
 
 /// The differences in one line: "Size 20, not bold, red".
 pub fn reasons(all: &[Reason], length: &dyn Fn(f32) -> String) -> String {
-    let words: Vec<String> = all.iter().enumerate().map(|(i, r)| if i == 0 { reason(r, length) } else { lower_first(&reason(r, length)) }).collect();
+    let words: Vec<String> = all.iter().enumerate().map(|(i, r)| if i == 0 { one_reason(r, length) } else { lower_first(&one_reason(r, length)) }).collect();
     words.join(", ")
 }
 
-fn reason(r: &Reason, length: &dyn Fn(f32) -> String) -> String {
+fn one_reason(r: &Reason, length: &dyn Fn(f32) -> String) -> String {
     match &r.what {
         What::Fonts(f) if f.len() == 1 => format!("Font {}", f.concat()),
         What::Fonts(f) => format!("Mixed fonts: {}", joined(f)),
