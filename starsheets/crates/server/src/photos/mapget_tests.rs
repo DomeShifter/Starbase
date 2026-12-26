@@ -141,7 +141,7 @@ fn made(level: u8, salt: u32) -> Vec<u8> {
         .collect();
     let about: Vec<Vec<(&str, &str)>> = names.iter().map(|n| vec![("kind", "locality"), ("name", n.as_str())]).collect();
     let at: &[&[[i64; 2]]] = &[&[[100, 200]]];
-    let features: Vec<(u64, &[(&str, &str)], &[&[[i64; 2]]])> = about.iter().map(|a| (1, &a[..], at)).collect();
+    let features: Vec<_> = about.iter().map(|a| (1, &a[..], at)).collect();
     let land = layer("earth", 4096, &[(3, &[("kind", "earth")], &[ALL])]);
     map(level, &[(0, 0, 0, land.clone()), (level, 0, 0, [land, layer("places", 4096, &features)].concat())])
 }
@@ -291,7 +291,7 @@ async fn a_larger_map_is_used_as_soon_as_it_is_whole() {
     // Cities is never removed.
     let cities = row(&s, "Cities")["id"].as_str().unwrap().to_string();
     assert_eq!(post(&app, Some("ann"), "remove", &cities).await.status, 409);
-    assert_eq!(set.files(), [set.villages.0.file.clone()]);
+    assert_eq!(set.files(), std::slice::from_ref(&set.villages.0.file));
     assert_eq!(post(&app, Some("ann"), "remove", id(&set.villages.0)).await.status, 200);
     assert_eq!((using(&m), set.files()), ("Cities".into(), vec![]));
     assert_eq!(version(&app).await, v0);
