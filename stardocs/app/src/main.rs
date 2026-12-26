@@ -25,13 +25,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 // The window and what it needs: both the browser and the desktop.
-// Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 mod account_region;
 mod borders;
 mod borders_window;
 mod bundled_fonts;
 mod characters;
 mod columns;
+// Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
@@ -120,9 +120,6 @@ mod about_tests;
 mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
-// Card 626: Insert > Special characters.
-#[cfg(test)]
-mod characters_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod keys_out_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -131,6 +128,9 @@ mod menu_rows_tests;
 mod page_units_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod word_count_tests;
+// Card 626: Insert > Special characters.
+#[cfg(test)]
+mod characters_tests;
 // Card 624: what Borders and shading changes, and what it leaves alone.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_kinds_tests;

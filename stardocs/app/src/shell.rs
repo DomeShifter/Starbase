@@ -1188,13 +1188,13 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
-        (crate::characters::COMMAND, _) => flags.characters = true,
         (id, _) if crate::columns::count_of(id).is_some() => match crate::columns::count_of(id).and_then(|n| crate::columns::pick(app, n)) {
             Some(p) => run(app, "layout.columns", p),
             None => app.canvas.want_focus = true,
         },
         // Whoever can't change the text gets Find alone, as Ctrl+F: Replace would only fail.
         ("ui.dialog:replace", _) if app.session.why_disabled("edit.replaceAll").is_some() => run(app, "edit.find", json!({})),
+        (crate::characters::COMMAND, _) => flags.characters = true,
         ("stardocs.borders", _) => flags.borders = true,
         ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.pageSetup", _) => flags.page_setup = true,
@@ -2218,6 +2218,24 @@ impl Shell {
         if copy && !over && !self.busy(app, ctx) {
             run_menu(app, ctx, &mut self.flags, link, "stardocs.makeCopy", json!({}));
         }
+    }
+
+    /// Settings, Borders and shading, Page setup or About is open: a window that covers the document.
+    fn covered(&self, ctx: &egui::Context) -> bool {
+        self.settings.is_open() || self.borders.is_open() || self.page_setup.is_open() || starbase_design::about::is_open(ctx)
+    }
+
+    /// Whether any window of Docs' own, or the version history, is open.
+    fn window_over(&self, ctx: &egui::Context) -> bool {
+        self.covered(ctx)
+            || self.word_count.is_open()
+            || self.history.open
+            || self.shortcuts.open
+            || self.emoji.open
+            || self.new_popup.is_some()
+            || self.share.is_open()
+            || self.restart.is_some()
+            || self.custom.is_some()
     }
 
     /// A window, a panel with lengths, an open menu or Print is on the screen.

@@ -3,7 +3,7 @@
 - Docs: Format > Columns offers One, Two and Three, with a tick at the present one, and More options.
 
 ### Changed
-- Docs: a new empty document, made in Docs or in Drive, and the lengths in windows follow the English chosen in Settings: British is A4 and centimetres, American is Letter and inches. The letter, CV and meeting notes to start from stay A4. A browser in another language keeps its own. Documents that exist do not change.
+- Drive: a new empty document made here also follows the English in your settings: A4 for British, Letter for American. The letter, CV and meeting notes to start from stay A4. Documents that exist do not change.
 - Docs: Alt+F2 makes a copy.
 - Docs: for people who may only view or comment, menu rows that cannot work for them are grey.
 

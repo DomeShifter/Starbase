@@ -5,10 +5,13 @@
 //! file. Comments (threaded, with replies) have their own card: `comments.rs`.
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, vec2};
+use gridcraft_engine::KeptComments;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{NoteBox, NoteCorner};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+#[cfg(any(test, target_arch = "wasm32"))]
+use {gridcraft_engine::model::Workbook, starsheets_sync::Change, starsheets_sync::queue::Heard};
 
 use crate::messages::NOT_ENTERED;
 use crate::ownsheet::{At, Lost, OwnSheet, Where, say_lost};
@@ -23,6 +26,8 @@ pub use comments::thread_rule;
 
 /// Asks to edit the active cell's note (Insert › Note), through egui's memory.
 pub const REQUEST: &str = "starsheets_note";
+/// Somebody changed the note while it was being written (card 580).
+const BOTH_TEXTS: &str = "Someone changed this note while you were writing. Both texts are in it now.";
 const DEFAULT: (f32, f32) = (230.0, 100.0);
 const MIN: (f32, f32) = (120.0, 48.0);
 const TEXT: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
@@ -60,6 +65,12 @@ pub struct Notes {
     pub moving: bool,
     /// Comment threads, drawn as their own cards.
     comments: comments::Comments,
+    /// Deletes that left something, to be told.
+    kept: Vec<KeptComments>,
+    /// The one a delete left: its card shows, so that the new words can be read, until a press elsewhere.
+    look: Option<At>,
+    /// A menu was open in the last frame.
+    menu: bool,
 }
 
 impl Notes {
@@ -79,7 +90,7 @@ impl Notes {
             app.session.active().is_some_and(|d| d.wb.active().and_then(|sh| sh.comments.get(&d.selection.active)).is_some_and(comments::is_comment));
         if comment || asked || dialog {
             // The one still open (scrolled out of view, or this is a shortcut) is saved first.
-            self.save(app);
+            self.save(app, ctx);
         }
         if comment || ((asked || dialog) && on_thread) {
             self.comments.start(app);
@@ -98,6 +109,30 @@ impl Notes {
         }
     }
 
+    /// Something from the server is on screen (`opencell::arrived`): each box goes with its cell.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn arrived(&mut self, app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) {
+        self.kept.extend(heard.kept.iter().cloned());
+        let Some(shown) = shown else { return };
+        // What is chosen in a menu that is open now is about what stood there before (card 580).
+        if self.menu && app.session.looked_at.is_none() {
+            app.session.looked_at = Some(std::sync::Arc::new(shown.clone()));
+        }
+        self.places().for_each(|at| at.arrived(app, shown, change, heard));
+    }
+
+    /// Rows or columns moved back when something of this person's was refused.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn cells_moved(&mut self) {
+        self.places().for_each(|at| at.sheet.lose_cell());
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn places(&mut self) -> impl Iterator<Item = &mut At> {
+        let own = self.editing.as_mut().map(|w| &mut w.at).into_iter().chain(self.resizing.as_mut().map(|r| &mut r.0)).chain(self.look.as_mut());
+        own.chain(self.comments.places())
+    }
+
     /// Another sheet came in front: the note being written is saved to its own. When that is gone,
     /// a box shows the text.
     fn settle(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
@@ -107,12 +142,33 @@ impl Notes {
         let Some(w) = &mut self.editing else { return };
         match w.at.sheet.look(app) {
             Where::InFront => {}
-            Where::Behind => self.save(app),
+            Where::Behind => self.save(app, ctx),
             why => {
                 if !w.typed() || say_lost(app, ctx, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
                     self.editing = None;
                 }
             }
+        }
+    }
+
+    /// Says that a delete left what somebody changed since the person looked, and opens its card.
+    fn tell_kept(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        self.kept.extend(app.session.kept.take());
+        for kept in std::mem::take(&mut self.kept) {
+            let Some(d) = app.session.active() else { continue };
+            // Not one that is gone since: the person deleted it again already.
+            let Some(sh) = d.wb.sheets.iter().find(|sh| sh.name == kept.sheet) else { continue };
+            let cells: Vec<(CellRef, bool)> = kept.cells.iter().filter(|(at, _)| sh.comments.contains_key(at)).copied().collect();
+            let Some((first, _)) = cells.first() else { continue };
+            let front = d.wb.active().is_some_and(|f| f.name == kept.sheet);
+            let in_view = |r: Rect| app.grid.cells_rect.is_none_or(|cells| cells.intersects(r));
+            let shows = front && crate::linkcard::cell_rect(app, *first).is_some_and(in_view);
+            let place = (!shows).then(|| if front { first.a1() } else { format!("{} of {}", first.a1(), kept.sheet) });
+            crate::house::toast(ctx, &kept_text(&cells, kept.gone, place.as_deref()));
+            if shows {
+                self.look = At::in_front(app, *first);
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -123,22 +179,39 @@ impl Notes {
     }
 
     /// Saves the note being written, if any, to its own sheet and cell; an emptied one is deleted.
-    fn save(&mut self, app: &mut SheetApp) {
+    /// The command says what the note was (`was`), so a change by somebody else is kept, here and
+    /// on the server.
+    fn save(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let Some(w) = &mut self.editing else { return };
         if w.at.sheet.look(app).gone() {
             return; // `settle` shows it
         }
-        let Some(Writing { mut at, text, .. }) = self.editing.take() else { return };
+        let Some(Writing { mut at, text, was }) = self.editing.take() else { return };
+        if text == was {
+            return; // only looked at
+        }
         let now = at.sheet.of(app).and_then(|sh| sh.comments.get(&at.cell));
-        let (delete, same) = (emptied_note_deletes(now), now.is_some_and(|n| n.text == text));
+        let delete = emptied_note_deletes(now);
+        // Somebody's comment made it a thread: it stays, and that is told as for any other delete.
+        let thread = now.is_some() && !delete;
+        // Somebody's words that are in neither text of this person's.
+        let theirs = now.is_some_and(|n| !n.text.trim().is_empty() && n.text != was && n.text != text);
         let mut p = at.params(app);
+        p["was"] = json!(was);
         if text.trim().is_empty() {
             if delete {
                 app.run_or_alert("review.deleteComment", p);
+            } else if thread {
+                self.kept.push(KeptComments { sheet: at.sheet.name().to_string(), cells: vec![(at.cell, true)], gone: 0 });
             }
-        } else if !same {
-            p["text"] = json!(&text);
-            if let Err(e) = app.run("review.newNote", p) {
+            self.tell_kept(app, ctx);
+            return;
+        }
+        p["text"] = json!(&text);
+        match app.run("review.newNote", p) {
+            Ok(_) if theirs => crate::house::toast(ctx, BOTH_TEXTS),
+            Ok(_) => {}
+            Err(e) => {
                 let why = crate::messages::plain_error(&gridcraft_ui_egui::clean_error(&e));
                 app.message = Some((NOT_ENTERED.into(), format!("{why}\n\nYour note on {} was not entered:\n\n{text}", at.cell.a1())));
             }
@@ -147,10 +220,22 @@ impl Notes {
 
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut egui::Ui) {
         let waiting = app.message.is_some();
+        self.menu = app.grid.context_menu.is_some() || egui::Popup::is_any_open(ui.ctx());
+        if !self.menu {
+            app.session.looked_at = None;
+        }
+        if ui.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) {
+            self.look = None;
+        }
         self.settle(app, ui.ctx());
+        self.tell_kept(app, ui.ctx());
+        let look = self.look.as_mut().and_then(|at| (at.sheet.look(app) == Where::InFront).then_some(at.cell));
         // A note asked for while a comment is being written has the place; then the comment is back.
         if self.editing.is_none() {
-            self.comments.ui(app, ui, self.moving);
+            self.comments.ui(app, ui, self.moving, look);
+            if app.session.kept.is_some() {
+                ui.ctx().request_repaint(); // Delete on the card: told in the next frame
+            }
         }
         if !waiting && app.message.is_some() {
             // Messages are drawn before this, so on the next frame.
@@ -170,7 +255,9 @@ impl Notes {
         let pointer = ui.ctx().pointer_hover_pos();
         let over_card = self.last.filter(|(c, r)| is_note(c) && pointer.is_some_and(|p| r.contains(p))).map(|l| l.0);
         self.last = None;
-        let Some(cell) = editing.or(self.resizing.as_ref().map(|r| r.0.cell)).or(over_card).or(hovered).or(selected) else { return };
+        let Some(cell) = editing.or(self.resizing.as_ref().map(|r| r.0.cell)).or(over_card).or(look.filter(&is_note)).or(hovered).or(selected) else {
+            return;
+        };
         let note = sh.comments.get(&cell);
         let text = note.map(|n| n.text.clone()).unwrap_or_default();
         let (mut w, mut h) =
@@ -184,7 +271,7 @@ impl Notes {
         let Some(cell_rect) = crate::linkcard::cell_rect(app, cell).filter(in_view) else {
             // Scrolled out of view: any press is one outside the card (not one on a message, as below).
             if editing.is_some() && !starbase_design::ui::message_bar::on_notice_bar(ui.ctx()) && ui.input(|i| i.pointer.any_pressed()) {
-                self.save(app);
+                self.save(app, ui.ctx());
             }
             return;
         };
@@ -267,7 +354,7 @@ impl Notes {
             self.focus = true;
         }
         if commit {
-            self.save(app);
+            self.save(app, ui.ctx());
         }
         if let Some((At { cell: c, .. }, rw, rh)) = new_size
             && let Some(d) = app.session.active_mut()
@@ -278,6 +365,27 @@ impl Notes {
             }
         }
     }
+}
+
+/// What the person is told when a delete left `cells` (whether it was about a note there) and `gone`
+/// others went. `place`: where the one is, when it isn't on screen.
+fn kept_text(cells: &[(CellRef, bool)], gone: usize, place: Option<&str>) -> String {
+    let notes = cells.iter().filter(|(_, note)| *note).count();
+    let n = cells.len();
+    if n == 1 && gone == 0 {
+        let what = if notes == 1 { "note" } else { "comment" };
+        let which = place.map_or(format!("this {what}"), |at| format!("the {what} on {at}"));
+        return format!("Someone changed {which} just now. Delete it again if you still want to.");
+    }
+    let what = match (notes, n) {
+        (1, 1) => "1 note",
+        (0, 1) => "1 comment",
+        (a, b) if a == b => &format!("{n} notes"),
+        (0, _) => &format!("{n} comments"),
+        _ => &format!("{n} notes and comments"),
+    };
+    let them = if n == 1 { "it" } else { "them" };
+    format!("{what} stayed, because someone changed {them} just now. Delete {them} again if you still want to.")
 }
 
 /// Whether saving an emptied note box deletes what the cell holds `now`: only a note. A thread

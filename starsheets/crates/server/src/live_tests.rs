@@ -209,6 +209,7 @@ fn print(t: &Tab) -> String {
 #[test]
 fn a_tab_on_an_older_protocol_reloads() {
     assert!(needs_reload(8), "protocol 8 knows no grid sizes");
+    assert!(needs_reload(11), "protocol 11 puts a comment over somebody else's (card 580)");
     assert!(needs_reload(sync::PROTOCOL + 1));
     assert!(!needs_reload(sync::PROTOCOL));
 }
