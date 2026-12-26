@@ -119,7 +119,7 @@ fn is_full(e: &io::Error) -> bool {
 /// Whether the disk holds a regular file of this name, and its size. A link or a folder is not ours.
 fn size_of(path: &Path) -> io::Result<Option<u64>> {
     match std::fs::symlink_metadata(path) {
-        Ok(m) => Ok(m.is_file().then(|| m.len())),
+        Ok(m) => Ok(m.is_file().then_some(m.len())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
