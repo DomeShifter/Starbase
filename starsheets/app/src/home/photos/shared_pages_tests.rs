@@ -233,7 +233,7 @@ fn kittest_card586_a_look_only_picture_is_never_downloaded() {
     assert!(d.home().photos.offers(Act::Download));
     hit(&mut d, "photos:head:sel:download");
     let sent: Vec<String> = s.writes().iter().map(|r| String::from_utf8_lossy(r.body.as_deref().unwrap_or_default()).into_owned()).collect();
-    assert_eq!(sent, ["files=a%2Cb&check=1"]);
+    assert_eq!(sent, ["files=a%2Cb&folders=&check=1"]);
     // Only look-only ones ticked: the button is off, the menu has no row, and asked anyway nothing is sent.
     d.home_mut().photos.alb.selected = ["inalbum".to_string(), "inalbum2".to_string()].into_iter().collect();
     d.frames(3);
