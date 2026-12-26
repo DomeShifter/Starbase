@@ -667,7 +667,7 @@ impl Look<'_> {
             return (self.place(id), None, false); // on no words: there is nothing that can be deleted
         }
         let none_left = |f: &Fate| self.text.pieces(f.left).iter().all(|w| w.trim().is_empty());
-        let fate = self.fate(id);
+        let fate = self.fate(id, &words);
         if let Some(gone) = fate.as_ref().filter(|f| none_left(f))
             && !self.elsewhere(id, &words, Some(gone.left))
         {
@@ -717,7 +717,10 @@ impl Look<'_> {
         same.then_some(to.left)
     }
 
-    fn fate(&self, id: u32) -> Option<Fate> {
+    /// What became of its words. None when that can't be told, or when as many as in the file still
+    /// stand here as its own go: they were copied first. [`Look::elsewhere`] doesn't see all of that:
+    /// a line doubled right above itself reads as one put in below, and it knows no words of signs.
+    fn fate(&self, id: u32, words: &[String]) -> Option<Fate> {
         let b = self.before?;
         let old = b.fates.get(&id)?;
         let untouched = if old.taken.is_empty() { self.untouched(&b.text, old.left) } else { None };
@@ -726,7 +729,9 @@ impl Look<'_> {
             _ => self.change.get_or_init(|| Change::new(&b.text, self.text)).follow(old)?,
         };
         // Not from the text into a header.
-        matches!(self.checked(&b.text, old.left, Found::At(fate.left)), Found::At(_)).then_some(fate)
+        let stays = matches!(self.checked(&b.text, old.left, Found::At(fate.left)), Found::At(_));
+        let copied = || words.iter().any(|w| !w.trim().is_empty() && count(&self.text.paras, w.trim()) >= count(&self.newer.paras, w.trim()));
+        (stays && !(old.taken.is_empty() && !fate.taken.is_empty() && copied())).then_some(fate)
     }
 
     /// Where it is, if that is certain.

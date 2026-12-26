@@ -637,6 +637,49 @@ fn comment_merge_goes_only_with_deleted_words() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// As many of its words stand here as in the file, though its own were deleted: they were copied first,
+/// in ways that don't read as "put elsewhere". A line doubled right above itself, and signs.
+#[test]
+fn comment_merge_as_many_as_in_the_file() {
+    fn select(s: &mut Session, from: (usize, usize), to: (usize, usize)) {
+        run(s, "caret.docStart", json!({}));
+        let pos = |(line, at): (usize, usize)| Pos::body(line, at);
+        s.sel = wordcraft_engine::Selection { anchor: pos(from), focus: pos(to) };
+    }
+    let line = "Participants in the group slept.";
+    for whole in [true, false] {
+        let mine = |s: &mut Session| {
+            select(s, (1, 0), (2, 0));
+            run(s, "edit.copy", json!({}));
+            select(s, (1, 0), (1, 0));
+            run(s, "edit.paste", json!({}));
+            pick(s, "first");
+            run(s, "edit.copy", json!({}));
+            select(s, (2, 0), if whole { (3, 0) } else { (2, line.len()) });
+            run(s, "text.delete", json!({}));
+        };
+        let (mut s, t) = both(&file(&format!("The first line.\n{line}\nA line between.\nThe last line.")), mine, |s| _ = comment_on(s, line, "New"));
+        assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), vec![format!("New|{line}")]), "the line above, whole line {whole}");
+        while s.undo() {}
+        assert_eq!(comments(&s.doc), [format!("New|{line}")], "Undo");
+    }
+    for signs in ["------------", "\u{1F642}\u{1F643}\u{1F600}\u{1F601}\u{1F602}\u{1F603}\u{1F604}\u{1F605}"] {
+        let mine = |s: &mut Session| {
+            pick(s, signs);
+            run(s, "edit.copy", json!({}));
+            run(s, "caret.docEnd", json!({}));
+            run(s, "edit.paste", json!({}));
+            pick(s, "first");
+            run(s, "edit.copy", json!({}));
+            replace(s, signs, "");
+        };
+        let (mut s, t) = both(&file(&format!("The first line.\nSo {signs} here\nThe last line.")), mine, |s| _ = comment_on(s, signs, "New"));
+        assert_eq!((t.unwrap().no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]), "{signs}");
+        while s.undo() {}
+        assert_eq!(comments(&s.doc), [format!("New|{signs}")], "Undo");
+    }
+}
+
 /// The copy was there before the comment was: it is in the file, and only then he goes on.
 #[test]
 fn comment_merge_a_copy_that_is_in_the_file() {
@@ -1438,8 +1481,8 @@ fn is_on(on: &str, words: &str, over: &[String]) -> bool {
 }
 
 /// What came in, at its words, without a place, gone; those without a place that might have gone, and
-/// those also on a word typed before theirs.
-type Sum = [i32; 6];
+/// those also on a word typed before theirs; those also on one typed after it.
+type Sum = [i32; 7];
 
 /// Takes `newer` in (its text is the state `then`, the writer's is `now`) and looks at every comment
 /// that came in: at its words, named as without a place, or gone. Gone only if the writer did nothing
@@ -1460,7 +1503,7 @@ fn take_all(
     let taken = take(s, start, newer).unwrap_or_else(|e| panic!("{ctx}: {e}"));
     let (from, to) = (open_bytes("t.docx", start).unwrap(), open_bytes("t.docx", newer).unwrap());
     let (text, lines) = (seen(&s.doc).0, comments(&s.doc));
-    let mut sum = [0; 6];
+    let mut sum = [0; 7];
     for (id, c) in to.comments.iter().filter(|(id, c)| c.parent.is_none() && !from.comments.contains_key(id) && !old.contains_key(id)) {
         sum[0] += 1;
         let (says, on) = (to.plain_text(StoryRef::Part(c.part)), said_on[id].as_str());
@@ -1508,7 +1551,7 @@ fn take_all(
             // same last letters. It is on what came in its place, and on that word too.
             (Some(is), false) if words().any(|w| more_than_deleted(then, now, w)) && is.split(' ').any(|p| over.iter().any(|o| o == p)) => {
                 sum[1] += 1;
-                sum[5] += 1;
+                sum[6] += 1;
             }
             (None, false) if !keep => sum[3] += 1,
             other => panic!("{ctx}: {says}, put on {on}: {other:?}, left {left}, keep {keep}, in {text:?}"),
@@ -1562,7 +1605,7 @@ struct Meant {
 fn comment_merge_random_writer_and_reader() {
     let rounds = std::env::var("COMMENT_MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
     let (mut placed, mut unplaced, mut with_text, mut merges) = (0, 0, 0, 0);
-    let (mut came, mut at_words, mut no_place, mut deleted_text, mut in_doubt, mut wide) = (0, 0, 0, 0, 0, 0);
+    let (mut came, mut at_words, mut no_place, mut deleted_text, mut in_doubt, mut wide, mut after) = (0, 0, 0, 0, 0, 0, 0);
     let mut add = |n: Sum| {
         came += n[0];
         at_words += n[1];
@@ -1570,6 +1613,7 @@ fn comment_merge_random_writer_and_reader() {
         deleted_text += n[3];
         in_doubt += n[4];
         wide += n[5];
+        after += n[6];
     };
     for seed in 0..rounds {
         let mut d = Dice(seed * 7919 + 1);
@@ -1885,10 +1929,11 @@ fn comment_merge_random_writer_and_reader() {
         assert!(s.doc == now, "seed {seed}: undo and redo");
     }
     println!(
-        "{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted; {in_doubt} without a place might have gone, {wide} are also on a word before theirs"
+        "{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted; {in_doubt} without a place might have gone, {wide} are also on a word before theirs, {after} on one after"
     );
     assert_eq!(came, at_words + no_place + deleted_text);
     assert!(wide * 50 <= at_words && in_doubt <= deleted_text, "too much doubt");
+    assert!(after * 1000 <= at_words.max(1000), "on a word typed after it");
     assert!(at_words > 0 && no_place > 0 && deleted_text > 0, "the test looks at too little");
     println!("{merges} times taken in: {placed} at their words, {unplaced} without a place, {with_text} gone with their text");
     assert!(placed > rounds as i32 && merges > rounds as i32, "the test looks at too little");
