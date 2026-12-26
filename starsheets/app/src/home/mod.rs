@@ -139,6 +139,8 @@ mod cut_menu_tests;
 #[cfg(test)]
 pub(crate) mod driver;
 #[cfg(test)]
+mod folder_date_tests;
+#[cfg(test)]
 mod folderwatch_tests;
 #[cfg(test)]
 mod frame_for_test;
@@ -239,6 +241,9 @@ struct FolderRow {
     sharing: Option<sharing::MyShare>,
     /// The colour you gave it (house::FOLDER_COLOURS), if any.
     colour: Option<Color32>,
+    /// The folder's own date (seconds), when the server knows it. What is shown and sorted by is
+    /// [`Home::folder_stats`]: the newest file below, else this.
+    own_date: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -619,6 +624,7 @@ fn parse_rows(v: &Json) -> Result<(Vec<FileRow>, Vec<FolderRow>), String> {
                 shared: i.shared.unwrap_or(false),
                 sharing: share(&i.sharing),
                 colour: house::folder_colour(i.colour.as_deref().unwrap_or("")),
+                own_date: i.modified,
                 path: p,
             }
         })
@@ -675,7 +681,7 @@ struct SearchKey {
     found_for: String,
 }
 
-/// Newest change and total size under each folder path.
+/// Each folder path's date and total size ([`Home::folder_stats`]).
 type FolderSums = Rc<HashMap<String, (i64, u64)>>;
 
 #[derive(Default)]
@@ -2042,7 +2048,8 @@ impl Home {
         self.sorted(folders, files)
     }
 
-    /// Newest change and total size of everything in a folder (for sorting folders by date/size).
+    /// A folder's date and total size, wherever they are shown, sorted or filtered by: the newest
+    /// change of everything in it, else (no file in it that we know of) the folder's own date, else 0.
     /// From the sums kept for the whole listing (card 184: this was a pass over every file for
     /// each folder drawn, on every frame).
     fn folder_stats(&self, path: &str) -> (i64, u64) {
@@ -2058,7 +2065,7 @@ impl Home {
         }
     }
 
-    /// Newest change and total size of every folder that holds files, in one pass over the files
+    /// `folder_stats` of every folder that holds files or has a date of its own, in one pass over the files
     /// (card 184: `folder_stats` per folder was a pass over every file for each folder).
     /// Kept until the listing changes.
     fn all_folder_stats(&self) -> FolderSums {
@@ -2077,6 +2084,15 @@ impl Home {
                 match p.rsplit_once('/') {
                     Some((up, _)) => p = up,
                     None => break,
+                }
+            }
+        }
+        // No file below (or one in a linked server folder that nobody opened yet): its own date (card 616).
+        for f in &self.folders {
+            if let Some(own) = f.own_date {
+                let e = m.entry(&f.path).or_default();
+                if e.0 <= 0 {
+                    e.0 = own;
                 }
             }
         }

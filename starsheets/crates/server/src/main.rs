@@ -538,6 +538,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
                 sharing: a.my_folder_share(f),
                 starred: Some(starred.contains(&format!("d:{id}"))),
                 id: Some(of_list),
+                modified: v["folder_dates"].get(f).and_then(Value::as_i64),
             };
             (f.clone(), serde_json::to_value(facts).unwrap_or(Value::Null))
         })

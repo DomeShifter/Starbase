@@ -32,7 +32,8 @@ fn old_list_rows(s: &Store, snap: ListSnap) -> Value {
     });
     if let Some(ids) = folder_ids {
         let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
-        return json!({"files": out, "folders": folders, "folder_ids": by_path});
+        // Card 616 added the folders' own dates.
+        return json!({"files": out, "folders": &folders, "folder_ids": by_path, "folder_dates": s.folder_dates(&folders)});
     }
     json!({"files": out, "folders": folders})
 }
@@ -114,4 +115,74 @@ fn files_sits_where_a_sorted_map_puts_it() {
     assert_eq!(list.to_bytes(), serde_json::to_vec(&Value::Object(want)).unwrap());
     let only = FileList { files: Vec::new(), rest: Map::new() };
     assert_eq!(only.to_bytes(), b"{\"files\":[]}");
+}
+
+/// Sets a folder's own date (seconds since 1970, also before it).
+pub(crate) fn date_folder(full: &std::path::Path, secs: i64) {
+    let by = std::time::Duration::from_secs(secs.unsigned_abs());
+    let at = if secs < 0 { UNIX_EPOCH - by } else { UNIX_EPOCH + by };
+    fs::File::open(full).unwrap().set_modified(at).unwrap();
+}
+
+/// Card 616: a folder whose date can't be read has none (never 0), and the list still comes.
+#[test]
+fn a_folder_that_cannot_be_read_has_no_date_and_the_list_still_comes() {
+    let s = seeded("folder-dates", true);
+    date_folder(&s.full("ann/Empty folder"), 1_700_000_000);
+    date_folder(&s.full("ann/Work"), 1_600_000_000);
+    date_folder(&s.full("ann/Notes"), -86_400);
+    fs::create_dir_all(s.full("ann/Going")).unwrap();
+    let snap = s.list_snapshot(&mut s.load_index()).unwrap();
+    // Between the walk and the dates: one folder goes, one can't be read for a moment.
+    fs::remove_dir(s.full("ann/Going")).unwrap();
+    tests::STAT_FAILS.with(|f| f.borrow_mut().push("ann/Work".into()));
+    let v = s.list_rows(snap).to_value();
+    tests::STAT_FAILS.with(|f| f.borrow_mut().clear());
+    let dates = v["folder_dates"].as_object().unwrap();
+    assert_eq!(dates.get("ann/Empty folder"), Some(&json!(1_700_000_000)));
+    for none in ["ann/Work", "ann/Going", "ann/Notes"] {
+        assert!(v["folders"].as_array().unwrap().contains(&json!(none)), "{none} is in the list");
+        assert_eq!(dates.get(none), None, "{none}: unknown is left out");
+    }
+    assert_eq!(v["files"].as_array().unwrap().len(), 6, "every file is listed all the same");
+    fs::remove_dir_all(&s.root).ok();
+}
+
+/// What the folders' dates add to making the list (card 616). Not a check: run by hand with
+/// `--release -- --ignored --nocapture`; old and new by turns.
+#[test]
+#[ignore]
+fn bench_folder_dates() {
+    for (folders, files) in [(1_000, 10_000), (5_000, 20_000), (20_000, 20_000)] {
+        let s = seeded(&format!("bench-{folders}"), true);
+        for i in 0..folders {
+            fs::create_dir_all(s.full(&format!("ann/Year {}/Folder {i}", i % 50))).unwrap();
+        }
+        for i in 0..files {
+            fs::write(s.full(&format!("ann/Year {}/Folder {}/File {i}.txt", (i % folders) % 50, i % folders)), b"x").unwrap();
+        }
+        let mut ms: [Vec<f64>; 2] = Default::default();
+        for turn in 0..42 {
+            let t = std::time::Instant::now();
+            let snap = s.list_snapshot(&mut s.load_index()).unwrap();
+            let all = snap.folders.clone();
+            let mut list = s.list_rows(snap);
+            let whole = t.elapsed();
+            // The old way: the same work less the dates (read, and put in the reply).
+            let t = std::time::Instant::now();
+            let dates = json!(s.folder_dates(&all));
+            let added = t.elapsed();
+            assert_eq!(list.rest.remove("folder_dates"), Some(dates));
+            if turn > 1 {
+                ms[0].push((whole - added).as_secs_f64() * 1000.0);
+                ms[1].push(whole.as_secs_f64() * 1000.0);
+            }
+        }
+        for (what, mut all) in ["before", "after"].into_iter().zip(ms) {
+            all.sort_by(f64::total_cmp);
+            let at = |q: usize| all[all.len() * q / 4];
+            eprintln!("BENCH {folders} folders, {files} files | {what}: {:.1} ms ({:.1}-{:.1}) N={}", at(2), at(1), at(3), all.len());
+        }
+        fs::remove_dir_all(&s.root).ok();
+    }
 }

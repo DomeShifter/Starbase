@@ -68,13 +68,16 @@ pub struct FileRow {
     pub version: String,
 }
 
-/// One folder's facts in `folder_info` (keys in sorted order, all always written).
+/// One folder's facts in `folder_info` (keys in sorted order; all but `modified` always written).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct FolderInfo {
     #[serde(default, deserialize_with = "lenient")]
     pub colour: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub id: Option<String>,
+    /// The folder's own date, seconds since 1970; left out when the server doesn't know it.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub modified: Option<i64>,
     #[serde(default, deserialize_with = "lenient")]
     pub owner: Option<String>,
     /// Missing = the caller's own folder; an unknown word = viewer.
