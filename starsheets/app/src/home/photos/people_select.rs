@@ -1,14 +1,16 @@
 //! Card 182 PR 5: choosing several things at once on People (frames 6.1-6.3, 2.3). On the list,
 //! Select ticks cards (people and not-named groups mixed); the selection bar offers Merge into
 //! one (pick the name to keep; one server call, one Undo), Hide and Cancel. On a person's page,
-//! Select faces ticks faces; the bar offers "Not Sam" (the existing remove, asked first).
+//! Select ticks faces; the bar is only about whose faces they are (card 651, words in people_face_menu.rs).
 
 use serde_json::json;
 use starbase_design::ui::{SelectionAction, plural, selection_bar, tick_mark};
 
 use super::super::albums::Card;
 use super::super::{Got, PhotoMode};
-use super::{pictures, who_label};
+use super::face_menu::{self, FaceAct, MARKS};
+use super::fix::Job;
+use super::pictures;
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
@@ -162,60 +164,55 @@ impl PhotoMode {
         }
     }
 
-    /// A person page's face bar (frame 2.3): "2 faces selected · Not Sam · Cancel", in place of
-    /// the "Faces 214" heading while choosing. Not Sam asks first (the existing remove). "Their
-    /// pictures" (card 607, people_pictures.rs) acts on the pictures the faces are in.
+    /// A person page's face bar (frame 2.3, card 651): "2 faces selected · Not Sam… · Yes, this is
+    /// Sam · three dots · Cancel", in place of the toolbar while choosing. Not Sam asks first.
     pub(super) fn faces_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let n = self.alb.ppl.selected.len();
-        let not = format!("Not {}…", who_label(&c.name));
-        let yes = format!("Yes, this is {}", who_label(&c.name));
+        let (not, yes) = (face_menu::words(FaceAct::Not, &c.name, n), face_menu::words(FaceAct::Confirm, &c.name, n));
         let acts = [
-            SelectionAction::main(&not, n >= 1),
-            SelectionAction::plain(&yes, n >= 1).short("Yes"),
-            SelectionAction::plain("Not a face", n >= 1),
-            SelectionAction::plain("Hide", n >= 1),
-            SelectionAction::plain("Their pictures", n >= 1).short("Pictures").menu(),
-            SelectionAction::plain("Select all shown", true).short("All shown"),
-            SelectionAction::plain("Next 100", true),
-            SelectionAction::plain("Cancel", true),
+            SelectionAction::main(&not.label, n >= 1).tip(&not.tip),
+            SelectionAction::plain(&yes.label, n >= 1).short("Yes").tip(&yes.tip),
+            SelectionAction::plain(face_menu::MORE, true).icon(crate::icons::icon("more_vert")).tip(face_menu::MORE_TIP),
+            SelectionAction::plain("Cancel", true).tip(face_menu::cancel_tip(n)),
         ];
         let (bar, b) = selection_bar(ui, theme::look(), &faces_words(n), &acts);
         house::target(ctx, "people:faces-bar", bar.rect);
-        for (r, t) in b.iter().zip([
-            "people:remove-selected",
-            "people:confirm-selected",
-            "people:notface-selected",
-            "people:hide-selected",
-            "people:faces-pictures",
-            "people:select-shown",
-            "people:select-next",
-            "people:select-cancel",
-        ]) {
+        for (r, t) in b.iter().zip(["people:remove-selected", "people:confirm-selected", "people:select-more", "people:select-cancel"]) {
             house::target(ctx, t, r.rect);
         }
-        // Esc belongs to what is open over the page first: this menu, Add to album, Share.
-        let over = egui::Popup::is_any_open(ctx) || self.pick_busy() || self.alb.share.is_open();
-        self.pictures_menu(ctx, store, &b[4]);
+        // Esc belongs to an open menu first.
+        let over = egui::Popup::is_any_open(ctx);
+        let mut chosen = None;
+        egui::Popup::menu(&b[2]).show(|ui| {
+            let rows = MARKS.into_iter().chain([FaceAct::OnScreen]).zip(["people:notface-selected", "people:hide-selected", "people:select-shown"]);
+            let acts: Vec<FaceAct> = rows.clone().map(|r| r.0).collect();
+            house::menu(ui, face_menu::width(ui, &acts, &c.name, n));
+            for (act, target) in rows {
+                if act == FaceAct::OnScreen {
+                    ui.separator();
+                }
+                if face_menu::row(ui, act, &c.name, n, target) {
+                    chosen = Some(act);
+                }
+            }
+        });
         let ids: Vec<i64> = self.alb.ppl.selected.iter().copied().collect();
         let ppl = &mut self.alb.ppl;
-        let (lo, hi) = ppl.pages.shown;
         if b[0].clicked() {
             ppl.fix.name.clear();
             ppl.confirm = Some(ids);
         } else if b[1].clicked() {
-            self.fix_faces(ctx, store, c, super::fix::Job::Confirm, ids, "");
-        } else if b[2].clicked() || b[3].clicked() {
-            let job = if b[2].clicked() { super::fix::Job::NotFace } else { super::fix::Job::Hide };
-            self.fix_faces(ctx, store, c, job, ids, "");
-        } else if b[5].clicked() {
+            self.fix_faces(ctx, store, c, Job::Confirm, ids, "");
+        } else if chosen == Some(FaceAct::NotFace) {
+            self.fix_faces(ctx, store, c, Job::NotFace, ids, "");
+        } else if chosen == Some(FaceAct::Hide) {
+            self.fix_faces(ctx, store, c, Job::Hide, ids, "");
+        } else if chosen == Some(FaceAct::OnScreen) {
+            let (lo, hi) = ppl.pages.shown;
             ppl.selected.extend(super::fix::shown_ids(&ppl.pages, lo..hi));
-        } else if b[6].clicked() {
-            let next = super::fix::next_ids(&ppl.pages, ppl.fix.anchor, super::fix::NEXT);
-            ppl.fix.anchor = next.last().and_then(|l| (0..ppl.pages.total).find(|&i| ppl.pages.face(i).is_some_and(|f| f.face == *l)));
-            ppl.selected.extend(next);
-        } else if b[7].clicked() || (!over && self.alb.ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
-            self.alb.ppl.selected.clear();
-            self.alb.ppl.picking = false;
+        } else if b[3].clicked() || (!over && ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
+            ppl.selected.clear();
+            ppl.picking = false;
         }
     }
 

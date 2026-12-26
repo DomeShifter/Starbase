@@ -12,6 +12,7 @@ use starbase_design::vscroll;
 
 use super::super::albums::Card;
 use super::super::{Got, PhotoMode};
+use super::face_menu::{self, FaceAct, MARKS};
 use super::{FaceCard, face_card, who_label};
 use crate::house;
 use crate::store::{Backend, Method};
@@ -95,7 +96,7 @@ pub struct Pages {
     /// Test hook: rows drawn, faces drawn and faces on screen last frame.
     drawn: (usize, usize),
     seen: (usize, usize),
-    /// The places the grid holds on screen and one screen each way ("Select all shown").
+    /// The places of the faces at least half on screen ("Select all on screen").
     pub shown: (usize, usize),
 }
 
@@ -156,8 +157,8 @@ impl Pages {
         self.jump = Some(0.0);
     }
 
-    /// "Confirm all": nothing is left to check here; the page's own answer follows.
-    pub fn confirmed_all(&mut self) {
+    /// Nothing is left to check here: the view ends; the page's own answer follows.
+    fn confirmed_all(&mut self) {
         self.pages.clear();
         self.to_check = 0;
         self.check = false;
@@ -302,6 +303,13 @@ impl Pages {
     }
 }
 
+/// The rows whose faces are at least half on screen (like the part of a face that takes a click).
+fn rows_in_view(top: f32, height: f32, rows: usize) -> std::ops::Range<usize> {
+    let first = ((top - FACE / 2.0).max(0.0) / ROW).ceil() as usize;
+    let end = (((top + height - FACE / 2.0) / ROW).floor() + 1.0).max(0.0) as usize;
+    first.min(rows)..end.min(rows).max(first.min(rows))
+}
+
 /// "422 faces in 511 pictures".
 pub fn count_line(faces: usize, photos: usize) -> String {
     let s = |n: usize, one: &str, many: &str| format!("{} {}", vscroll::thousands(n as u64), if n == 1 { one } else { many });
@@ -378,7 +386,10 @@ impl PhotoMode {
     /// The Faces tab: the toolbar (or the selection bar), one hint line, then the grid.
     pub(super) fn faces_tab(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let label = who_label(&c.name).to_string();
-        if self.alb.ppl.picking || !self.alb.ppl.selected.is_empty() {
+        // Esc belongs to an open menu or to the bar first (looked at before either is drawn).
+        let choosing = self.alb.ppl.picking || !self.alb.ppl.selected.is_empty();
+        let esc_taken = choosing || egui::Popup::is_any_open(ctx);
+        if choosing {
             self.faces_bar(ui, ctx, store, c);
             ui.add_space(house::S);
         } else {
@@ -392,7 +403,7 @@ impl PhotoMode {
         }
         if pg.check {
             let n = pg.to_check;
-            let (mut all, mut confirm_all) = (false, false);
+            let mut all = false;
             ui.horizontal(|ui| {
                 let words = format!("{} {} to check", vscroll::thousands(n as u64), if n == 1 { "face" } else { "faces" });
                 let r = ui.label(egui::RichText::new(words).size(house::BODY).color(theme::text()));
@@ -400,20 +411,14 @@ impl PhotoMode {
                 let b = ui.add(house::quiet_with(None, "Show all", false));
                 house::target(ctx, "people:check-all", b.rect);
                 all = b.clicked();
-                let ca = ui.add(house::quiet_with(Some("check"), &format!("Confirm all {}", vscroll::thousands(n as u64)), false));
-                house::target(ctx, "people:confirm-all", ca.rect);
-                confirm_all = ca.clicked();
             });
             ui.add_space(house::S);
             // Esc also clears it, unless something is being typed or picked.
             let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 && !ctx.egui_wants_keyboard_input()
-                && !self.alb.ppl.picking
-                && self.alb.ppl.selected.is_empty()
+                && !esc_taken
                 && self.viewer.is_none();
-            if confirm_all {
-                self.confirm_all(ctx, store, c);
-            } else if all || esc {
+            if all || esc {
                 self.alb.ppl.pages.set_check(false);
             }
         }
@@ -524,7 +529,6 @@ impl PhotoMode {
     /// The virtual grid: placeholders for faces not here yet; click opens the picture, the tick
     /// selects, right-click offers "Not X" and the marks. Every removal is asked first.
     fn faces_grid(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
-        let label = who_label(&c.name);
         let total = self.alb.ppl.pages.total;
         let width = (ui.available_width() - house::SCROLL_ROOM).max(FACE);
         let per = vscroll::per_row(width, FACE, GAP);
@@ -541,6 +545,7 @@ impl PhotoMode {
         let (mut open, mut toggle, mut menu) = (None, None, None);
         let mut want = 0..0;
         let mut seen = 0..0;
+        let mut in_view = 0..0;
         let mut drawn = (0, 0);
         let mut top = 0.0_f32;
         let now = ctx.input(|i| i.time);
@@ -551,6 +556,8 @@ impl PhotoMode {
             let draw = vscroll::rows_to_draw(view.min.y, view.height(), ROW, rows);
             let on = vscroll::rows_on_screen(view.min.y, view.height(), ROW, rows);
             seen = (on.start * per).min(total)..(on.end * per).min(total);
+            let on = rows_in_view(view.min.y, view.height(), rows);
+            in_view = (on.start * per).min(total)..(on.end * per).min(total);
             want = (draw.start * per).min(total)..(draw.end * per).min(total);
             drawn.0 = draw.len();
             for row in draw {
@@ -606,38 +613,29 @@ impl PhotoMode {
                     }
                     let is_check = self.alb.ppl.pages.is_check(&f);
                     crate::house::context_menu(&resp, |ui| {
-                        house::menu(ui, 420.0);
-                        // Card 240 (frame V7): each row with its one-line help at the right (menu wide enough for both).
-                        let rows: [(&str, String, &str, &str); 6] = [
-                            ("open_in_new", "Open picture".into(), "", "people:ctx-open"),
-                            ("account_circle", "Use as profile picture".into(), "", "people:ctx-cover"),
-                            ("close", format!("Not {label}…"), "It is someone else. Choose who.", "people:ctx-not"),
-                            ("person", "This is someone else…".into(), "Say who it is.", "people:ctx-else"),
-                            ("visibility_off", "Hide".into(), "Keep it, but don't show this face here.", "people:ctx-ignore"),
-                            ("block", "Not a face".into(), "A pattern, an object or a bad crop.", "people:ctx-notface"),
+                        // Card 240 (frame V7): each row with its one-line help at the right.
+                        let mut rows = vec![
+                            (FaceAct::Open, "people:ctx-open"),
+                            (FaceAct::Cover, "people:ctx-cover"),
+                            (FaceAct::Not, "people:ctx-not"),
+                            (FaceAct::Else, "people:ctx-else"),
                         ];
+                        rows.extend(MARKS.into_iter().zip(["people:ctx-notface", "people:ctx-ignore"]));
                         if is_check {
-                            if house::menu_row(ui, Some("check"), &format!("Yes, this is {label}"), "Stop flagging this face.", true) {
-                                menu = Some((6, i, f.face, f.id.clone()));
-                            }
-                            let y = ui.min_rect().max.y;
-                            house::target(
-                                ctx,
-                                "people:ctx-confirm",
-                                Rect::from_min_max(pos2(ui.max_rect().min.x, y - 32.0), pos2(ui.max_rect().max.x, y)),
-                            );
-                            ui.separator();
+                            rows.insert(0, (FaceAct::Confirm, "people:ctx-confirm"));
                         }
-                        for (k, (icon, words, help, target)) in rows.iter().enumerate() {
-                            if k == 2 {
+                        let acts: Vec<FaceAct> = rows.iter().map(|r| r.0).collect();
+                        house::menu(ui, face_menu::width(ui, &acts, &c.name, 1));
+                        for (act, target) in rows {
+                            if act == FaceAct::Not {
                                 ui.separator();
                             }
-                            let y = ui.cursor().min.y;
-                            if house::menu_row(ui, Some(icon), words, help, true) {
-                                menu = Some((k, i, f.face, f.id.clone()));
+                            if face_menu::row(ui, act, &c.name, 1, target) {
+                                menu = Some((act, f.face, f.id.clone()));
                             }
-                            let row = Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(ui.max_rect().max.x, ui.cursor().min.y.max(y + 32.0)));
-                            house::target(ctx, target, row);
+                            if act == FaceAct::Confirm {
+                                ui.separator();
+                            }
                         }
                         house::target(ctx, "people:face-menu", ui.min_rect());
                     });
@@ -669,7 +667,7 @@ impl PhotoMode {
         }
         pg.drawn = drawn;
         pg.seen = (seen.start, seen.end);
-        pg.shown = (want.start, want.end);
+        pg.shown = (in_view.start, in_view.end);
         for page in pg.plan(want) {
             self.ask_face_page(ctx, store, page);
         }
@@ -687,20 +685,18 @@ impl PhotoMode {
             ppl.picking = true;
         }
         match menu {
-            Some((0, _, _, id)) => open = Some(id),
-            Some((1, _, face, _)) => {
+            Some((FaceAct::Open, _, id)) => open = Some(id),
+            Some((FaceAct::Cover, face, _)) => {
                 self.people_post(ctx, store, &format!("api/photos/people/{}/cover", c.id), json!({"face": face}));
             }
-            Some((6, _, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::Confirm, vec![face], ""),
-            Some((2 | 3, _, face, _)) => {
+            Some((FaceAct::Confirm, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::Confirm, vec![face], ""),
+            Some((FaceAct::Not | FaceAct::Else, face, _)) => {
                 self.alb.ppl.fix.name.clear();
                 self.alb.ppl.confirm = Some(vec![face]);
             }
-            Some((k, _, face, _)) => {
-                let job = if k == 4 { super::fix::Job::Hide } else { super::fix::Job::NotFace };
-                self.fix_faces(ctx, store, c, job, vec![face], "");
-            }
-            None => {}
+            Some((FaceAct::Hide, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::Hide, vec![face], ""),
+            Some((FaceAct::NotFace, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::NotFace, vec![face], ""),
+            Some((FaceAct::OnScreen, ..)) | None => {}
         }
         if let Some(id) = open
             && let Some(i) = self.pics.iter().position(|p| p.id == id)
@@ -840,6 +836,16 @@ mod tests {
         p.set_check(true);
         p.take_person(&json!({"faces_total": 300, "to_check": 0}));
         assert!(!p.check);
+    }
+
+    #[test]
+    fn a_row_counts_as_seen_from_half_a_face() {
+        assert_eq!(rows_in_view(0.0, 2.0 * ROW, 9), 0..2);
+        assert_eq!(rows_in_view(FACE / 2.0, 2.0 * ROW, 9), 0..3);
+        assert_eq!(rows_in_view(FACE / 2.0 + 1.0, 2.0 * ROW, 9), 1..3);
+        assert_eq!(rows_in_view(0.0, 2.0 * ROW + FACE / 2.0 - 1.0, 9), 0..2);
+        assert_eq!(rows_in_view(0.0, 5000.0, 3), 0..3);
+        assert_eq!(rows_in_view(0.0, 10.0, 3), 0..0, "a sliver of a row is not seen");
     }
 
     #[test]

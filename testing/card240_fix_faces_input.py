@@ -8,7 +8,7 @@ open Fix240 > Faces: Select; tick 3 faces; shift-click a 7th (range); Cancel; ti
 tick 1 > Not a face (count -1); tick 2 > "Not Fix240…" > empty name > Remove (count -2, faces go to Not named yet);
 tick 2 > "Not Fix240…" > type a name > Remove (count -2, that person now exists); right-click a face >
 Use as profile picture (the person's cover changes); Photos tab: select 1 picture > "Fix240 isn't in these…" > Remove
-(pictures -1); ⋮ > Check faces (Faces tab, least sure first). Smoke: wheel-scroll the grid, type into the title.
+(pictures -1); ⋮ has no Check faces any more (card 651). Smoke: wheel-scroll the grid, type into the title.
 Shots <browser>-<w>-{select,dialog,cover,photos-bar,check}.png. Exit 1 on any FAIL."""
 import json, os, subprocess, sys, time
 
@@ -126,6 +126,8 @@ def main():
                 rec(f"{tag}: Cancel clears", not sel(), sel())
                 # Hide 2, then Undo.
                 tick(0, 1)
+                click("people:select-more")
+                s.wait_for(lambda: "people:hide-selected" in tg(), 5)
                 click("people:hide-selected")
                 rec(f"{tag}: Undo bar", s.wait_for(lambda: "message-bar:action" in tg(), 10), pp().get("fix"))
                 total_changes(n0, 2, f"{tag}: Hide takes 2 faces off")
@@ -135,6 +137,8 @@ def main():
                 # Not a face (1).
                 n1 = faces_total()
                 tick(0)
+                click("people:select-more")
+                s.wait_for(lambda: "people:notface-selected" in tg(), 5)
                 click("people:notface-selected")
                 total_changes(n1, 1, f"{tag}: Not a face takes 1 off")
                 # Not Fix240… with the name box empty: to Not named yet.
@@ -188,13 +192,12 @@ def main():
                 click("people:remove-yes")
                 ph1 = s.wait_for(lambda: (lambda t: t if t and t < ph0 else None)(api(f"/api/photos/people/{pid}").get("photos_total")), 30)
                 rec(f"{tag}: a picture left {WHO}", ph1, (ph0, ph1))
-                # ⋮ > Check faces: Faces tab, least sure first.
+                # Card 651: ⋮ keeps Rename and Hide; "N to check" is the one way to the faces to check.
                 click("people:more")
-                s.wait_for(lambda: "people:menu-not" in tg(), 5)
-                click("people:menu-not")
-                pc = s.wait_for(lambda: pg().get("tab") == "faces" and pg(), 20) or {}
-                rec(f"{tag}: Check faces opens Faces, least sure first", pc.get("sort") == "sure", pc)
-                s.shot(f"{tag}-check")
+                rec(f"{tag}: the page's menu", s.wait_for(lambda: "people:menu-hide" in tg(), 5) and "people:menu-rename" in tg() and "people:menu-not" not in tg(), sorted(k for k in tg() if "menu-" in k))
+                s.shot(f"{tag}-page-menu")
+                s.key("Escape")
+                s.wait_for(lambda: "people:menu-hide" not in tg(), 5)
                 # Smoke: type into the title (Escape cancels).
                 click("people:title")
                 s.pg.keyboard.type("x", delay=40)

@@ -68,6 +68,8 @@ fn face_card(f: &Json) -> Option<FaceCard> {
     })
 }
 
+#[path = "people_face_menu.rs"]
+mod face_menu;
 #[path = "people_faces.rs"]
 mod faces;
 #[path = "people_fix.rs"]
@@ -1264,7 +1266,7 @@ impl PhotoMode {
                     let more = house::icon_button(ui, "more_vert", "More", busy);
                     house::target(ctx, "people:more", more.rect);
                     egui::Popup::menu(&more).show(|ui| {
-                        // As wide as its longest row ("Not this person: remove faces" was cut).
+                        // As wide as its longest row.
                         let rows = person_menu(&c.name, narrow);
                         house::menu(ui, house::fit_width(ui, rows.iter().map(|r| r.1.as_str()), true).max(240.0));
                         for (icon, label, target, a) in rows {
@@ -1284,14 +1286,6 @@ impl PhotoMode {
             Some(PageAct::Also) => self.merge_open(ctx, store, c),
             Some(PageAct::Slideshow) => self.slideshow(ctx),
             Some(PageAct::Rename) => self.start_naming(c),
-            Some(PageAct::NotThis) => {
-                self.alb.ppl.merge = Default::default();
-                self.alb.ppl.selected.clear();
-                self.clear_selection();
-                self.alb.ppl.picking = true;
-                self.alb.ppl.pages.open_to_check();
-                self.alb.ppl.pages.jump = Some(0.0);
-            }
             Some(PageAct::Hide) => {
                 // The group leaves People: back to the list, then mark it.
                 self.person_close();
@@ -1421,13 +1415,11 @@ enum PageAct {
     Also,
     Slideshow,
     Rename,
-    NotThis,
     Hide,
 }
 
 /// A person page's ⋮ menu (frame 2.2), in order: (Slideshow at 640), Rename (Add a name when not
-/// named), Not Sam: remove faces (click the faces to take out), a line, Hide Sam (the group
-/// leaves People). Icon, label, target, action.
+/// named), a line, Hide Sam (the group leaves People). Icon, label, target, action.
 fn person_menu(name: &str, narrow: bool) -> Vec<(&'static str, String, &'static str, PageAct)> {
     let who = if name.trim().is_empty() { "this person" } else { name };
     let mut out = Vec::new();
@@ -1436,7 +1428,6 @@ fn person_menu(name: &str, narrow: bool) -> Vec<(&'static str, String, &'static 
     }
     let rename = if name.trim().is_empty() { "Add a name" } else { "Rename" };
     out.push(("edit", rename.to_string(), "people:menu-rename", PageAct::Rename));
-    out.push(("check", "Check faces".to_string(), "people:menu-not", PageAct::NotThis));
     out.push(("visibility_off", format!("Hide {who}"), "people:menu-hide", PageAct::Hide));
     out
 }

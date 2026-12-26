@@ -6,8 +6,8 @@ As bob, with the 16 seeded portraits: once on a named person and once on a group
 Photos tab: tick two pictures; the bar is All photos' own; Download gives a zip with exactly those two; Add to album > New album
 holds exactly those; Favourite stars exactly those (also after the page is read again); Move to bin takes exactly those (tiles,
 "Photos N" and the server agree) and Undo brings exactly those back without leaving the page; "NAME isn't in these…" is under More.
-Faces tab: tick two faces; "Their pictures" has Add to album, Favourite, Download, Share and no bin; Download and Add to album
-take exactly the pictures those faces are in; the ticked faces stay ticked when Esc closes the album dialog.
+Faces tab (card 651: only for sorting out faces): tick two faces; the bar has Not…, Yes, three dots and Cancel and nothing for
+pictures; the dots have Not a face, Hide and Select all on screen; Esc closes the dots first, then clears the ticks.
 Last, a picture both persons are in (made here from two portraits): ticked on the first page, it is not ticked on the second one,
 and Delete there bins nothing (the server's own Bin is asked); ticked on the second page, Delete bins exactly that one.
 Exit 0 pass, 1 FAIL, 3 INVALID (the test could not be set up)."""
@@ -167,34 +167,18 @@ def main():
                 click_target(s, f"people:face-select:{i}")
             faces = sorted(pp().get("selected") or [])
             s.need(len(faces) == 2, "two faces ticked", faces)
-            p = person(c["id"])
-            of = {f["face"]: f["id"] for f in p["faces"]}
-            names = {x["id"]: x["name"] for x in p["photos"]}
-            want = [(i, names[i]) for i in sorted({of[f] for f in faces})]
-            s.need(len(want) == 2, "they are in two pictures", want)
             s.shot(f"{tag}-faces-bar")
-            if not rec(f"{tag}: the faces bar has Their pictures", "people:faces-pictures" in tg(), sorted(k for k in tg() if "people:" in k)):
-                return
-
-            def menu(row):
-                click_target(s, "people:faces-pictures")
-                wait_target(s, row, 10)
-
-            menu("people:pics-download")
-            rows = sorted(k for k in tg() if k.startswith("people:pics-"))
-            rec(f"{tag}: four actions and no bin", rows == ["people:pics-add-to-album", "people:pics-download", "people:pics-favourite", "people:pics-share"], rows)
+            bar = sorted(k for k in tg() if k.startswith(("people:select-", "people:remove-s", "people:confirm-", "people:faces-pictures")))
+            rec(f"{tag}: the faces bar is only about faces", bar == ["people:confirm-selected", "people:remove-selected", "people:select-cancel", "people:select-more"], bar)
+            click_target(s, "people:select-more")
+            wait_target(s, "people:hide-selected", 10)
+            rec(f"{tag}: the dots' rows", {"people:notface-selected", "people:hide-selected", "people:select-shown"} <= set(tg()) and not [k for k in tg() if k.startswith("people:pics-")],
+                sorted(k for k in tg() if "people:" in k))
             s.shot(f"{tag}-faces-menu")
-            zip_is(lambda: click_target(s, "people:pics-download"), want, f"{tag}: Download is a zip of exactly their pictures")
-            menu("people:pics-add-to-album")
-            click_target(s, "people:pics-add-to-album")
-            s.need(s.wait_for(lambda: ph()["pick"]["dialog"], 10), "Add to album opens")
             s.key("Escape")
-            s.wait_for(lambda: not ph()["pick"]["dialog"], 5)
-            if ph()["pick"]["dialog"]:
-                s.key("Escape")  # the first one only left the search box
-            rec(f"{tag}: Esc closes the dialog, the faces stay ticked", not ph()["pick"]["dialog"] and sorted(pp()["selected"]) == faces, pp()["selected"])
-            menu("people:pics-add-to-album")
-            to_new_album(lambda: click_target(s, "people:pics-add-to-album"), want, f"{tag}: the faces' album")
+            rec(f"{tag}: Esc closes the dots, the faces stay ticked", s.wait_for(lambda: "people:hide-selected" not in tg(), 5) and sorted(pp()["selected"]) == faces, pp()["selected"])
+            s.key("Escape")
+            rec(f"{tag}: the next Esc clears them", s.wait_for(lambda: not pp()["selected"], 5), pp()["selected"])
 
         def picture_of_both(a, b):
             """Two portraits side by side as one new picture; its id, once the server lists it for both persons."""

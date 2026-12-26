@@ -38,7 +38,7 @@ def main():
         if "person:0" not in tg():
             click("People") if "People" in tg() else click("photos:menu:view:people")
         s.wait_for(lambda: "person:0" in tg(), 30)
-        bar = ["people:remove-selected", "people:confirm-selected", "people:notface-selected", "people:hide-selected", "people:select-shown", "people:select-next", "people:select-cancel"]
+        bar = ["people:remove-selected", "people:confirm-selected", "people:select-more", "people:select-cancel"]
         for w in (640, 1280):
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
             tag = f"{br}-{w}"
