@@ -16,7 +16,7 @@ Every case runs in each app. WANTED:
   readers  : a viewer sees "View only", a commenter "Comment only" (Sheets, Slides: "View only"), with the last save's time and person.
   behind   : this computer's clock is an hour behind the server's: "Saved just now".
 Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case] [apps=docs,sheets] [old=..] [w=700] [dark]."""
-import datetime, json, os, secrets, sys, time, traceback
+import datetime, json, os, secrets, sys, time, traceback, urllib.parse
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session, SetupError  # noqa: E402
@@ -94,12 +94,12 @@ class File:
             s.pg.keyboard.press("Control+Home")
             s.pg.keyboard.type(word + " ", delay=25)
         else:
-            s.pg.mouse.dblclick(740, 370)
-            s.pg.wait_for_timeout(500)
+            # The notes under the slide: a new slide is blank, and has no text to click into.
+            s.click_xy(300, 750)  # beside the notice "shared with you", which lies over the middle
             s.pg.keyboard.press("Control+End")
             s.pg.keyboard.type(word, delay=25)
             s.pg.wait_for_timeout(300)
-            s.pg.keyboard.press("Escape")
+            s.click_xy(750, 600)
 
     def on_server(self, word):
         import io, zipfile
@@ -169,6 +169,8 @@ def people(s, app, res, _):
     res["the same for bob"] = bool(f.gets("Saved just now", 5) or f.chip() == "Saved 1 min ago")
     res["by her"] = f.says("Last saved ", " by ") and "by you" not in f.more()
     f.type(word())
+    s.pg.wait_for_timeout(1500)
+    s.shot(f"{s.br}-people-{app}")
     res["then by him"] = bool(s.wait_for(lambda: " by you" in f.more(), 60)) and bool(f.gets("Saved just now", 40))
     f.open("bob", clock_ms=2 * 3600 * 1000 + 60_000)
     res["2 h ago"] = bool(f.gets("Saved 2 h ago", 5))
@@ -254,7 +256,7 @@ def bin(s, app, res, _):
     res["no Retry"] = not f.retry()
     s.shot(f"{s.br}-bin-{app}")
     if app != "sheets":  # a spreadsheet's page stays closed
-        r = f.ada.post(f"{s.base}/api/files/{f.fid}/restore", data="{}", headers=J)
+        r = f.ada.post(f"{s.base}/api/bin/restore?{urllib.parse.urlencode({'name': r.json()['bin']})}")
         s.need(r.status < 300, "restored", (r.status, r.text()[:200]))
         res["restored"] = bool(f.gets("View only", 30)) and f.says("This file is back. Load this page again")
 

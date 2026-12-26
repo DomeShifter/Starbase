@@ -79,12 +79,12 @@ fn each_state_of_the_page() {
     assert_eq!(kind(&Page { view_only: true, ..Page::default() }), Kind::ViewOnly);
     assert_eq!(kind(&failed(Ok(401), Next::SignedOut, "")), Kind::SignedOut);
     assert_eq!(kind(&failed(Ok(403), Next::NotAllowed, "")), Kind::Refused);
-    assert_eq!(kind(&failed(Err("no network".into()), Next::TryAgain(5.0), "no network")), Kind::Offline);
-    let full = save_info(&app, &failed(Ok(507), Next::TryAgain(5.0), "The disk is full"));
+    assert_eq!(kind(&failed(Err("no network".into()), Next::TryAgain(String::new()), "no network")), Kind::Offline);
+    let full = save_info(&app, &failed(Ok(507), Next::TryAgain(String::new()), "The disk is full"));
     assert_eq!((full.kind, full.said.as_str()), (Kind::Problem, "The disk is full"));
 
     // In the Bin while it was open: read-only from then on; back again: why, and what to do.
-    let mut page = Page { view_only: true, ..failed(Ok(404), Next::TryAgain(5.0), "File not found") };
+    let mut page = Page { view_only: true, ..failed(Ok(404), Next::TryAgain(String::new()), "File not found") };
     page.facts.asked(false, true);
     assert_eq!(kind(&page), Kind::Gone);
     page.facts.asked(true, false);
@@ -94,7 +94,7 @@ fn each_state_of_the_page() {
 
 #[test]
 fn retry_sends_the_kept_save() {
-    let mut h = window(failed(Ok(507), Next::TryAgain(5.0), "The disk is full"));
+    let mut h = window(failed(Ok(507), Next::TryAgain(String::new()), "The disk is full"));
     assert!(h.query_by_label_contains("Can't save").is_some(), "control: it says so");
     h.get_by_label("Retry").click();
     h.run_steps(3);
@@ -103,7 +103,8 @@ fn retry_sends_the_kept_save() {
 
 #[test]
 fn no_retry_where_it_cannot_help() {
-    for page in [failed(Ok(401), Next::SignedOut, ""), failed(Err("no network".into()), Next::TryAgain(5.0), "no network"), Page::default()] {
+    for page in [failed(Ok(401), Next::SignedOut, ""), failed(Err("no network".into()), Next::TryAgain(String::new()), "no network"), Page::default()]
+    {
         assert!(window(page).query_by_label("Retry").is_none());
     }
 }

@@ -37,7 +37,7 @@ fn a_failed_save_says_why_in_the_servers_words() {
     let mut facts = Facts::default();
     let failed = Saved::Failed("Not saved: something the app says".into());
     assert_eq!(save_kind(&failed, &facts, PageIs::default()), (Kind::Problem, "something the app says".into()));
-    facts.answered(&Ok(507), &Next::TryAgain(5.0), "The disk is full", false);
+    facts.answered(&Ok(507), &Next::TryAgain(String::new()), "The disk is full", false);
     assert_eq!(save_kind(&failed, &facts, PageIs::default()), (Kind::Problem, "The disk is full".into()));
     facts.answered(&Ok(401), &Next::SignedOut, "", false);
     assert_eq!(kind(&failed, &facts, PageIs::default()), Kind::SignedOut);
