@@ -103,7 +103,7 @@ fn bare(v: &Value) -> Value {
 ///
 /// The view that hides names in every answer (`hidepath`) is a kept one, but now and then it is made anew: when
 /// a scan ends, or when a read failed in another test. Then ITS read of the file may be the one that fails, and
-/// the list's own reads are fine: such an answer must be the whole one, and the same read is tried again.
+/// the list's own reads are fine: such an answer must be the whole one or refused (503, as for the locks), and the same read is tried again.
 /// Only a folder's name may be missing in it: made without the drive's record, that view hides it.
 async fn failing(app: &Shared, url: &str, file: &std::path::Path, ok: usize) -> (Got, bool) {
     let t = Instant::now();
@@ -117,7 +117,9 @@ async fn failing(app: &Shared, url: &str, file: &std::path::Path, ok: usize) -> 
         if !crate::store::failed_in_kept(file) {
             return (g, failed);
         }
-        assert_eq!((g.status, bare(&g.json)), (200, bare(&whole.json)), "read {ok}, for the kept view");
+        if g.status != 503 {
+            assert_eq!((g.status, bare(&g.json)), (200, bare(&whole.json)), "read {ok}, for the kept view");
+        }
         assert!(t.elapsed() < Duration::from_secs(60), "{url}: the kept view takes it every time");
     }
 }
