@@ -8,7 +8,7 @@ use super::*;
 
 /// The browser's storage. `.1` = it is full: what is written now isn't kept, and only sometimes said so.
 #[derive(Default)]
-struct Mem(RefCell<BTreeMap<String, String>>, Cell<Option<bool>>);
+pub(super) struct Mem(RefCell<BTreeMap<String, String>>, Cell<Option<bool>>);
 impl Shelf for Mem {
     fn get(&self, name: &str) -> Option<String> {
         self.0.borrow().get(name).cloned()
@@ -26,7 +26,7 @@ impl Shelf for Mem {
 }
 
 /// The id of an account: `ann` has `ann-1`.
-fn id(who: &str) -> String {
+pub(super) fn id(who: &str) -> String {
     format!("{who}-1")
 }
 
@@ -832,4 +832,43 @@ fn r634_a_full_browser_loses_no_words_without_an_owner() {
         w.page();
         assert_eq!((old_words(&w.mem), w.mem.get(COPY)), (words(&["stranger"]), None), "{says}");
     }
+}
+
+/// A removal that can't be sent never takes the same word with it that was added after it.
+#[test]
+fn m634_a_word_added_again_after_a_removal_that_failed() {
+    for how in [503, 401, 409] {
+        let mut w = World::new(&["Kept"]);
+        let mut b = w.page();
+        b.add(&one("Wrld"), &w.mem);
+        w.fail(&mut b, 0, false);
+        b.ask_read();
+        b.next(&w.mem).unwrap();
+        b.remove("wrld", &w.mem).unwrap();
+        b.add(&one("Wrld"), &w.mem).unwrap();
+        b.answered(w.no(how), &w.mem);
+        assert_eq!((b.texts(), w.waits("ann")), (vec!["Kept".to_string(), "Wrld".into()], 1), "{how}");
+        b.ask_read();
+        w.run(&mut b);
+        assert_eq!(w.texts(), ["Kept", "Wrld"], "{how}");
+    }
+}
+
+/// The answer to a removal was lost, though it was done. Removed again and put back while the list is
+/// read again: the word goes up.
+#[test]
+fn m634_undo_of_a_second_removal_after_a_lost_answer() {
+    let mut w = World::new(&["Kept"]);
+    let mut b = w.page();
+    let first = b.remove("kept", &w.mem).unwrap();
+    w.fail(&mut b, 0, true);
+    b.ask_read();
+    let read = b.next(&w.mem).unwrap();
+    b.undo(first, &w.mem);
+    let second = b.remove("kept", &w.mem).unwrap();
+    assert!(b.undo(second, &w.mem));
+    let a = w.answer(&read);
+    b.answered(a, &w.mem);
+    w.run(&mut b);
+    assert_eq!((w.texts(), b.texts()), (vec!["Kept"], vec!["Kept".to_string()]));
 }

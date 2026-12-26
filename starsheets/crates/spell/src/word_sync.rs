@@ -836,3 +836,7 @@ pub fn change_body(who: &str, change: &Change) -> String {
 #[cfg(test)]
 #[path = "word_sync_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "word_sync_model_tests.rs"]
+mod model_tests;
