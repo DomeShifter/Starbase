@@ -32,7 +32,7 @@ def page_number(s, tag, res):
         s.click_text(ITEM)
         return bool(s.wait_for(is_open, 6))
 
-    s.hook("caret.docStart"); time.sleep(1)
+    top0 = tops()[0]  # a new document isn't scrolled: page 1 stands one gap (18) below the top of the window
     for n in range(1, 6):
         s.hook("text.insert", text=f"page {n}")
         if n < 5: s.hook("layout.break", kind="page")
@@ -44,7 +44,7 @@ def page_number(s, tag, res):
     for w in (1200, 1440):
         s.pg.set_viewport_size({"width": w, "height": 860}); time.sleep(1.5)
         s.hook("caret.docStart"); time.sleep(1.2)
-        top0, left0 = tops()[0], words_left()
+        left0 = words_left()
         r = T()[ITEM]; s.pg.mouse.move(r[0], r[1]); time.sleep(1.5); s.shot(f"{tag}-{w}-page-hover")
         res[f"{w}-opens"] = open_box()
         s.shot(f"{tag}-{w}-page-box")
@@ -52,8 +52,8 @@ def page_number(s, tag, res):
         s.key("4"); s.shot(f"{tag}-{w}-page-typed"); s.key("Return"); time.sleep(1)
         res[f"{w}-text-unchanged"] = text() == start
         res[f"{w}-closed"] = not is_open()
-        res[f"{w}-page-4-on-top"] = abs(tops()[3] - top0) < 19
-        print(f"  [{tag} {w}] page 1 stood at {top0}, page 4 stands at {tops()[3]}", flush=True)
+        res[f"{w}-page-4-on-top"] = 0 <= top0 - tops()[3] <= 18
+        print(f"  [{tag} {w}] page 1 stood at {top0} unscrolled, page 4 stands at {tops()[3]}", flush=True)
         s.shot(f"{tag}-{w}-page-4")
         s.key("x"); time.sleep(0.8)
         res[f"{w}-next-letter-on-page-4"] = "xpage 4" in text()
