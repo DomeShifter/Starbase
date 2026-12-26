@@ -18,6 +18,8 @@ pub struct AfterWindow {
     left: u8,
     /// What was typed before the page had the keyboard: it comes as soon as the page reads keys again.
     late: Vec<Event>,
+    /// The document of the last frame.
+    document: u64,
 }
 
 /// What is typed after the Escape, or else after the last Enter or click. What comes before it was typed for the
@@ -49,7 +51,16 @@ impl AfterWindow {
     /// it have that, and the page's wish would be used up. It reads keys from the frame after it got them.
     /// `by_form`: the window that closed has taken its own typing out of this frame, what is left is the page's.
     pub fn end(&mut self, app: &mut WordApp, ctx: &egui::Context, over: bool, by_form: bool) {
-        let closed = std::mem::replace(&mut self.over, over) && !over;
+        let was_over = std::mem::replace(&mut self.over, over);
+        let closed = was_over && !over;
+        let document = app.session.document_id();
+        // Another document came. What was typed until now was for the window, or for the document that is gone;
+        // a click can't reach the page in the frame after one with a window over it.
+        if std::mem::replace(&mut self.document, document) != document && (was_over || self.left > 0) {
+            ctx.input_mut(|i| i.events.retain(|e| !is_typing(e)));
+            self.after.clear();
+            self.late.clear();
+        }
         if over {
             // Opened again before the text had what was typed for it: that waits for the next closing.
             self.left = 0;

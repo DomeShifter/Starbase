@@ -10,7 +10,6 @@ use starbase_design::status_bar::thousands;
 use starbase_design::ui::version_client::{iso_secs, local};
 use starbase_design::ui::{DetailField, DetailsWindow, FormEnd, Look, PickForm, details_window};
 use wordcraft_doc::CoreProps;
-use wordcraft_engine::cmd::review::suggestion_groups;
 use wordcraft_ui_egui::WordApp;
 
 use crate::shell::target;
@@ -19,10 +18,11 @@ const COMMAND: &str = "file.properties";
 const TITLE: &str = "Document details";
 const TRAVELS: &str = "These travel inside the file. Whoever gets it can read them.";
 const LOOK_ONLY: &str = "You can look at these, not change them.";
-const NAMES_LEFT_OUT: &str = "This file leaves out names when it is saved.";
+const NAMES_LEFT_OUT: &str = "This file asks for names to be left out. Some can still be in it.";
 const NOT_KNOWN: &str = "Not known";
-const STILL_NAMED: &str = "Your name is still in this file: as Last saved by.";
-const STILL_NAMED_BESIDE: &str = "Your name is still in this file: as Last saved by, and on comments and suggestions.";
+/// Author emptied. Every kind of file that Docs saves has who saved it last. What else names somebody isn't looked
+/// for: a list of it would be wrong as soon as one thing is missing.
+const STILL_NAMED: &str = "Names can still be in this file: each save adds yours as Last saved by, and comments and suggestions carry names.";
 
 const AUTHOR: usize = 1;
 
@@ -70,8 +70,6 @@ struct Counted {
     pages: u64,
     words: u64,
     comments: usize,
-    /// Comments or suggestions, which carry names.
-    has_named: bool,
 }
 
 /// Whether the person may change the details here. The engine's own answer leaves out a protected document in
@@ -133,14 +131,11 @@ impl Details {
         self.closed = false;
         let Some(o) = &mut self.open else { return self.form.settle(ctx) };
         if o.document != app.session.document_id() {
-            // What was typed was meant for the window, also in this frame.
-            self.close(ctx);
-            self.closed = false;
-            return;
+            // What this frame brings doesn't reach the new one: `AfterWindow::end`.
+            return self.close(ctx);
         }
         let news = o.follow(app, may);
         let numbers = o.numbers(app);
-        let named = if o.counted.has_named { STILL_NAMED_BESIDE } else { STILL_NAMED };
         let can_change = o.editable.contains(&true);
         let fields = FIELDS.iter().zip(&mut o.fields).zip(o.editable).enumerate().map(|(i, (((id, name, _), f), editable))| DetailField {
             id,
@@ -150,7 +145,7 @@ impl Details {
             typed: &mut f.typed,
             editable,
             wide: matches!(*id, "title" | "keywords"),
-            emptied: if i == AUTHOR { named } else { "" },
+            emptied: if i == AUTHOR { STILL_NAMED } else { "" },
             overtaken: f.overtaken,
         });
         let window = DetailsWindow {
@@ -222,9 +217,7 @@ impl Open {
             let comments = app.session.run("review.comments", &json!({})).unwrap_or_default();
             // As the Comments panel has them: a card each, with its replies in it, resolved ones too.
             let cards = comments.as_array().map_or(0, |all| all.iter().filter(|c| c["parent"].is_null()).count());
-            let doc = &app.session.doc;
-            let has_named = !doc.comments.is_empty() || doc.shown_stories().into_iter().any(|s| !suggestion_groups(&app.session, s).is_empty());
-            self.counted = Counted { at, pages: f.pages, words: f.all.words, comments: cards, has_named };
+            self.counted = Counted { at, pages: f.pages, words: f.all.words, comments: cards };
         }
         let core = &app.session.doc.core;
         let by = author_parts(&core.last_modified_by).0;

@@ -19,6 +19,7 @@ pub use side_panel::*;
 mod access;
 pub use access::*;
 mod big_dialog;
+mod in_order;
 mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
