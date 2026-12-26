@@ -25,7 +25,7 @@ use crate::store::{Bad, Store};
 pub use starsheets_sync::thumb::{HEIGHT, WIDTH};
 /// Goes up whenever the drawing changes, so pictures kept by an older server (and browsers'
 /// copies, through the ETag) are drawn again rather than shown until the file next changes.
-pub const DRAW_TAG: &str = "d2";
+pub const DRAW_TAG: &str = starbase_design::thumb::DRAW_TAG;
 /// Files bigger than this aren't read only to draw a picture.
 pub const MAX_READ: u64 = 8 * 1024 * 1024;
 
