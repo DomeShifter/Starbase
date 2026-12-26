@@ -308,6 +308,7 @@ fn house_words_only_drawable_characters() {
 /// keeps the list honest wherever the whole repo is present.
 const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("slides/app/src/api.rs", include_str!("../../../slides/app/src/api.rs")),
+    ("slides/app/src/comment_window.rs", include_str!("../../../slides/app/src/comment_window.rs")),
     ("slides/app/src/connect.rs", include_str!("../../../slides/app/src/connect.rs")),
     ("slides/app/src/dialog_kit.rs", include_str!("../../../slides/app/src/dialog_kit.rs")),
     ("slides/app/src/dialogs.rs", include_str!("../../../slides/app/src/dialogs.rs")),
@@ -358,6 +359,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/icons.rs", include_str!("../../../stardocs/app/src/icons.rs")),
     ("stardocs/app/src/keys_out.rs", include_str!("../../../stardocs/app/src/keys_out.rs")),
     ("stardocs/app/src/line_spacing.rs", include_str!("../../../stardocs/app/src/line_spacing.rs")),
+    ("stardocs/app/src/link_window.rs", include_str!("../../../stardocs/app/src/link_window.rs")),
     ("stardocs/app/src/localfile.rs", include_str!("../../../stardocs/app/src/localfile.rs")),
     ("stardocs/app/src/looks.rs", include_str!("../../../stardocs/app/src/looks.rs")),
     ("stardocs/app/src/main.rs", include_str!("../../../stardocs/app/src/main.rs")),
@@ -367,6 +369,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/opening.rs", include_str!("../../../stardocs/app/src/opening.rs")),
     ("stardocs/app/src/own_format.rs", include_str!("../../../stardocs/app/src/own_format.rs")),
     ("stardocs/app/src/page_setup.rs", include_str!("../../../stardocs/app/src/page_setup.rs")),
+    ("stardocs/app/src/paper_marks.rs", include_str!("../../../stardocs/app/src/paper_marks.rs")),
     ("stardocs/app/src/pasting.rs", include_str!("../../../stardocs/app/src/pasting.rs")),
     ("stardocs/app/src/prefs.rs", include_str!("../../../stardocs/app/src/prefs.rs")),
     ("stardocs/app/src/public.rs", include_str!("../../../stardocs/app/src/public.rs")),

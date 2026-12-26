@@ -81,6 +81,8 @@ thread_local! {
     static HELD: Cell<u32> = const { Cell::new(0) };
     /// Reads of records files that failed on this thread.
     static FAILED_HERE: Cell<u64> = const { Cell::new(0) };
+    /// Those of them that were the list of locked pictures ([`of_locks`]).
+    static LOCKS_HERE: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Reads of records files that failed since the start.
@@ -98,6 +100,25 @@ pub(crate) fn count_here() -> u64 {
     FAILED_HERE.get()
 }
 
+/// Runs `read`, a look at the list of locked pictures: an error of any kind, damage too, counts as
+/// one failed read here and for everybody.
+pub(crate) fn of_locks<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let before = count_here();
+    let got = read();
+    if got.is_err() && count_here() == before {
+        count_one();
+    }
+    LOCKS_HERE.set(LOCKS_HERE.get() + count_here() - before);
+    got
+}
+
+/// [`count_here`] without the list of locked pictures: for who may have a live document open. No
+/// live file can be in Locked, and a damaged list must not keep everybody out of their documents,
+/// nor in one they were taken off.
+pub(crate) fn count_here_but_locks() -> u64 {
+    count_here() - LOCKS_HERE.get()
+}
+
 /// Moves on with every failed read: what was worked out while it moved is used once, never kept
 /// (a view of who may see what would leave people out for two minutes, or let them in).
 pub(crate) fn count() -> u64 {
@@ -105,7 +126,7 @@ pub(crate) fn count() -> u64 {
 }
 
 /// A read of `path` failed and its reader was given an empty map.
-pub(super) fn note(path: &Path) {
+pub(crate) fn note(path: &Path) {
     match crate::lockstat::current() {
         Some(request) => request.note_failed_read(path),
         None => HERE.with(|h| {

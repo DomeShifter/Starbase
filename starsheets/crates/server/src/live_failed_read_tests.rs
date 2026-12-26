@@ -86,6 +86,16 @@ impl World {
         if PEOPLE[who] == "bob" { &self.team } else { &self.mine }
     }
 
+    /// What the open file has in this person's own cell.
+    fn cell(&self, who: usize) -> String {
+        self.at(self.file(who), &format!("C{}", who + 1))
+    }
+
+    fn at(&self, file: &str, cell: &str) -> String {
+        let wb = self.app.rooms.live_workbook(file).unwrap();
+        wb.sheets[0].value(gridcraft_engine::core::CellRef::parse(cell).unwrap()).to_text().unwrap_or_default()
+    }
+
     fn record(&self, name: &str) -> &Path {
         self.records.iter().find(|r| r.ends_with(name)).unwrap()
     }
@@ -119,10 +129,20 @@ fn heard(t: &mut Tab) -> Option<ToClient> {
     panic!("nothing from the server");
 }
 
+/// Types into the tab's own cell and sends it.
+fn types(w: &World, who: usize, t: &mut Tab, text: &str) {
+    edit(&w.app, w.file(who), t, "cell.set", json!({"cell": format!("C{}", who + 1), "input": text}));
+}
+
 /// What becomes of a change the tab sends now. The room answers in order: after a recheck asked
 /// for before it.
 fn typed(w: &World, who: usize, t: &mut Tab, text: &str) -> Result<(), String> {
-    edit(&w.app, w.file(who), t, "cell.set", json!({"cell": format!("C{}", who + 1), "input": text}));
+    types(w, who, t, text);
+    answered(who, t)
+}
+
+/// The answer to the tab's next change.
+fn answered(who: usize, t: &mut Tab) -> Result<(), String> {
     let me = PEOPLE[who];
     loop {
         match heard(t) {
@@ -260,12 +280,16 @@ async fn a_record_that_stays_unreadable_for_a_while_takes_nobodys_access() {
         fail_read_anywhere(record, usize::MAX);
         for n in 0..2 {
             w.app.rooms.recheck_access();
-            typed(&w, who, &mut tab, &format!("{name} {n}")).unwrap();
+            types(&w, who, &mut tab, &format!("{name} {n}"));
             assert_eq!(Page::new().join(at, &w.cookies[who], file).await, Tried::Shut, "{name}: tries again");
         }
+        assert_ne!(w.cell(who), format!("{name} 1"), "{name}: not taken while nobody can tell");
         assert!(!end_fail_anywhere(record), "{name}: still unreadable until here");
         assert_eq!(Page::new().join(at, &w.cookies[who], file).await, Tried::Joined, "{name}: at once when it can be read");
-        w.app.rooms.recheck_access();
+        for n in 0..2 {
+            assert_eq!(answered(who, &mut tab), Ok(()), "{name} {n}: taken now");
+        }
+        assert_eq!(w.cell(who), format!("{name} 1"));
         typed(&w, who, &mut tab, "after").unwrap();
         leave(&w.app, file, PEOPLE[who]);
     }
@@ -287,16 +311,19 @@ async fn a_change_to_view_only_during_a_failed_read_comes_at_the_next_look() {
 }
 
 /// A tab as the web app is one: its changes wait in the app's own queue until the server has them.
-struct Page {
-    s: Session,
-    q: Queue,
-    sock: Option<TcpStream>,
-    you: String,
+pub(crate) struct Page {
+    pub(crate) s: Session,
+    pub(crate) q: Queue,
+    pub(crate) sock: Option<TcpStream>,
+    pub(crate) you: String,
+    /// Its own id, and whose page it says it is.
+    pub(crate) tab: String,
+    pub(crate) page: Option<String>,
 }
 
 /// How a try to join ended.
 #[derive(Debug, PartialEq)]
-enum Tried {
+pub(crate) enum Tried {
     Joined,
     /// The connection ended without a word about access: the app tries again.
     Shut,
@@ -307,14 +334,14 @@ enum Tried {
 }
 
 impl Page {
-    fn new() -> Page {
+    pub(crate) fn new() -> Page {
         let mut s = Session::new();
         s.execute("file.new", json!({})).unwrap();
         s.sync_log = Some(Vec::new());
-        Page { s, q: Queue::default(), sock: None, you: String::new() }
+        Page { s, q: Queue::default(), sock: None, you: String::new(), tab: "tab".into(), page: None }
     }
 
-    async fn say(&mut self, m: &ToServer) {
+    pub(crate) async fn say(&mut self, m: &ToServer) {
         let body = serde_json::to_vec(m).unwrap();
         // A mask of zeros leaves the bytes as they are.
         let mut frame = vec![0x81, 0x80 | 126];
@@ -324,10 +351,12 @@ impl Page {
         self.sock.as_mut().unwrap().write_all(&frame).await.unwrap();
     }
 
-    async fn hear(&mut self) -> Option<ToClient> {
+    pub(crate) async fn hear(&mut self) -> Option<ToClient> {
+        // For all of them together: signs of life alone are no answer.
+        let end = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let read = read_frame(self.sock.as_mut().unwrap());
-            match tokio::time::timeout(Duration::from_secs(60), read).await.expect("an answer")? {
+            match tokio::time::timeout_at(end, read).await.expect("an answer")? {
                 (1, b) => return Some(serde_json::from_slice(&b).unwrap()),
                 (2, b) => return Some(serde_json::from_str(&sync::unpack(&b).unwrap()).unwrap()),
                 (8, _) => return None,
@@ -336,7 +365,7 @@ impl Page {
         }
     }
 
-    async fn join(&mut self, at: SocketAddr, cookie: &str, file: &str) -> Tried {
+    pub(crate) async fn join(&mut self, at: SocketAddr, cookie: &str, file: &str) -> Tried {
         let mut sock = TcpStream::connect(at).await.unwrap();
         let ask = format!(
             "GET /api/live HTTP/1.1\r\nHost: {at}\r\nOrigin: http://{at}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: {cookie}\r\n\r\n"
@@ -350,8 +379,14 @@ impl Page {
             return Tried::Shut;
         }
         self.sock = Some(sock);
-        let hello =
-            ToServer::Hello { file: file.into(), build: String::new(), client: "tab".into(), protocol: sync::PROTOCOL, have: None, page: None };
+        let hello = ToServer::Hello {
+            file: file.into(),
+            build: String::new(),
+            client: self.tab.clone(),
+            protocol: sync::PROTOCOL,
+            have: None,
+            page: self.page.clone(),
+        };
         self.say(&hello).await;
         loop {
             match self.hear().await {
@@ -371,6 +406,18 @@ impl Page {
         }
     }
 
+    /// Does something while connected.
+    async fn does(&mut self, id: &str, p: Value) {
+        self.s.execute(id, p).unwrap();
+        let steps = self.s.sync_log.replace(Vec::new()).unwrap();
+        let doc = self.s.active().unwrap().uid;
+        for step in self.q.merge_resizes(steps, doc, false) {
+            for m in self.q.step(&mut self.s, step, true).send {
+                self.say(&m).await;
+            }
+        }
+    }
+
     /// Types while there is no connection.
     fn type_offline(&mut self, cell: &str, text: &str) {
         self.sock = None;
@@ -385,7 +432,7 @@ impl Page {
     }
 
     /// Until the server has taken everything that waits.
-    async fn all_taken(&mut self) {
+    pub(crate) async fn all_taken(&mut self) {
         while !self.q.is_empty() {
             match self.hear().await.expect("still joined") {
                 ToClient::Applied { seq, client, cseq, change } => {
@@ -464,4 +511,222 @@ async fn joining_without_access_is_still_refused() {
     let made_up = Page::new().join(at, &w.cookies[0], "0123456789abcdef").await;
     assert_ne!(made_up, Tried::NoAccess, "set-up");
     assert_eq!(Page::new().join(at, &w.cookies[0], &w.team).await, made_up, "the owner, not in the drive");
+}
+
+/// A record that is away for a moment, as when the storage is, or read as nothing at all.
+struct Away {
+    record: PathBuf,
+    was: Vec<u8>,
+}
+
+impl Away {
+    fn new(record: &Path, how: &str) -> Away {
+        let was = std::fs::read(record).unwrap();
+        if how == "gone" {
+            std::fs::remove_file(record).unwrap()
+        } else {
+            std::fs::write(record, "").unwrap()
+        }
+        Away { record: record.into(), was }
+    }
+
+    fn back(self) {
+        std::fs::write(&self.record, &self.was).unwrap();
+        touch(&self.record);
+    }
+}
+
+/// Everything that has come to the tab; it takes in what others changed.
+fn all_heard(who: usize, t: &mut Tab) -> Vec<String> {
+    let me = PEOPLE[who];
+    let all: Vec<String> = std::iter::from_fn(|| t.rx.try_recv().ok()).collect();
+    for m in &all {
+        if let ToClient::Applied { client, seq, change, .. } = serde_json::from_str(m).unwrap() {
+            t.seq = seq;
+            if client != me {
+                sync::apply(&mut t.session, &change).unwrap();
+            }
+        }
+    }
+    all
+}
+
+const HOW: [(&str, &str); 4] = [("users.json", "gone"), ("sharing.json", "gone"), ("users.json", "empty"), ("sharing.json", "empty")];
+
+/// Long enough for a few looks at who may still have the file open.
+const A_FEW_LOOKS: Duration = Duration::from_millis(1500);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn while_nobody_can_tell_nothing_is_taken_or_sent_and_then_everything_goes_on() {
+    for (name, how) in HOW {
+        let w = World::new().await;
+        let mut tabs: Vec<Tab> =
+            (0..PEOPLE.len()).map(|who| join_as(&w.app, w.file(who), PEOPLE[who], PEOPLE[who], Some(w.user(who)), true)).collect();
+        for (who, t) in tabs.iter_mut().enumerate() {
+            typed(&w, who, t, "before").unwrap();
+        }
+        let away = Away::new(w.record(name), how);
+        w.app.rooms.recheck_access();
+        for file in [&w.mine, &w.team] {
+            // The room answers this after the look.
+            w.app.rooms.live_workbook(file).unwrap();
+        }
+        // On its way before the look.
+        for (who, t) in tabs.iter_mut().enumerate() {
+            let early = all_heard(who, t);
+            assert!(!early.iter().any(|m| m.contains("no_access")), "{name} {how}: {}: {early:?}", PEOPLE[who]);
+        }
+        for (who, t) in tabs.iter_mut().enumerate() {
+            types(&w, who, t, "meanwhile");
+        }
+        tokio::time::sleep(A_FEW_LOOKS).await;
+        for (who, t) in tabs.iter_mut().enumerate() {
+            assert_eq!(all_heard(who, t), Vec::<String>::new(), "{name} {how}: {} hears nothing", PEOPLE[who]);
+            assert_eq!(w.cell(who), "before", "{name} {how}: {}: nothing is taken", PEOPLE[who]);
+        }
+        let sheet = w.app.rooms.add_sheets(&w.app, &w.mine, "more.csv".into(), b"x\n".to_vec(), "boss".into());
+        assert!(sheet.unwrap_err().contains("Try again"), "{name} {how}: whoever asks for more is told");
+        away.back();
+        for (who, t) in tabs.iter_mut().enumerate() {
+            assert_eq!(answered(who, t), Ok(()), "{name} {how}");
+            assert_eq!(w.cell(who), "meanwhile", "{name} {how}: {}", PEOPLE[who]);
+            typed(&w, who, t, "after").unwrap();
+        }
+    }
+}
+
+/// Who lost access while nobody could tell is told as soon as somebody can, and what he typed since
+/// is not taken; the others go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn access_that_ended_meanwhile_ends_as_soon_as_the_list_can_be_read() {
+    for (name, how) in HOW {
+        let w = World::new().await;
+        let mut boss = join_as(&w.app, &w.mine, "boss", "boss", Some(w.user(0)), true);
+        let mut cy = join_as(&w.app, &w.mine, "cy", "cy", Some(w.user(2)), true);
+        typed(&w, 2, &mut cy, "before").unwrap();
+        let mut away = Away::new(w.record(name), how);
+        w.app.rooms.recheck_access();
+        w.app.rooms.live_workbook(&w.mine).unwrap();
+        all_heard(2, &mut cy);
+        types(&w, 2, &mut cy, "too late");
+        types(&w, 0, &mut boss, "not for cy");
+        let mut all: Value = serde_json::from_slice(&away.was).unwrap();
+        if name == "users.json" {
+            all["users"].as_array_mut().unwrap().retain(|u| u["username"] != "cy");
+        } else {
+            all["files"].as_object_mut().unwrap().remove(&w.mine);
+        }
+        away.was = serde_json::to_vec(&all).unwrap();
+        away.back();
+        let got = heard(&mut cy);
+        assert!(matches!(got, Some(ToClient::NoAccess { .. })), "{name} {how}: cy is told, and nothing else first: {got:?}");
+        assert!(heard(&mut cy).is_none(), "{name} {how}: cy's connection is ended");
+        while w.cell(0) != "not for cy" {
+            assert_eq!(answered(0, &mut boss), Ok(()), "{name} {how}");
+        }
+        assert_eq!(w.cell(2), "before", "{name} {how}: not taken");
+    }
+}
+
+/// The file is changed outside Starbase while nobody can tell: who still has access gets it once
+/// that is known, and who has none never does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_waits_for_somebody_whose_access_ended_never_reaches_him() {
+    let w = World::new().await;
+    let mut boss = join_as(&w.app, &w.mine, "boss", "boss", Some(w.user(0)), true);
+    let mut cy = join_as(&w.app, &w.mine, "cy", "cy", Some(w.user(2)), true);
+    let mut away = Away::new(w.record("sharing.json"), "gone");
+    w.app.rooms.recheck_access();
+    w.app.rooms.live_workbook(&w.mine).unwrap();
+    let path = w.app.store.path_of(&w.mine).unwrap().unwrap();
+    std::fs::write(w.app.store.full(&path), "a,from outside\n").unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while w.at(&w.mine, "B1") != "from outside" {
+        assert!(std::time::Instant::now() < end, "the room reads it");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut to_cy = all_heard(2, &mut cy);
+    let mut all: Value = serde_json::from_slice(&away.was).unwrap();
+    all["files"].as_object_mut().unwrap().remove(&w.mine);
+    away.was = serde_json::to_vec(&all).unwrap();
+    away.back();
+    while !cy.rx.is_closed() || !cy.rx.is_empty() {
+        assert!(std::time::Instant::now() < end, "cy's connection is ended");
+        to_cy.extend(all_heard(2, &mut cy));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(to_cy.last().is_some_and(|m| m.contains("no_access")), "{to_cy:?}");
+    assert!(!to_cy.iter().any(|m| m.contains("from outside")), "{to_cy:?}");
+    while !all_heard(0, &mut boss).iter().any(|m| m.contains("from outside")) {
+        assert!(std::time::Instant::now() < end, "the owner gets it");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// As the web app does it, with what it has not sent and a connection that breaks meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_waits_in_the_page_arrives_once_when_the_list_is_back() {
+    for cut in [false, true] {
+        let w = World::new().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let served = router(w.app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, served).await });
+        let mut cy = Page::new();
+        assert_eq!(cy.join(at, &w.cookies[2], &w.mine).await, Tried::Joined);
+        cy.does("cell.set", json!({"cell": "A3", "input": "mark"})).await;
+        cy.all_taken().await;
+        let away = Away::new(w.record("sharing.json"), "gone");
+        w.app.rooms.recheck_access();
+        w.app.rooms.live_workbook(&w.mine).unwrap();
+        // A second time it would move the mark once more.
+        cy.does("home.insertRows", json!({"rows": "2:2"})).await;
+        tokio::time::sleep(A_FEW_LOOKS).await;
+        assert_eq!(w.at(&w.mine, "A3"), "mark", "not taken");
+        if cut {
+            cy.sock = None;
+            cy.q.closed(0);
+            assert_eq!(cy.join(at, &w.cookies[2], &w.mine).await, Tried::Shut, "never told that it has no access");
+            cy.sock = None;
+            cy.q.closed(0);
+        }
+        away.back();
+        if cut {
+            assert_eq!(cy.join(at, &w.cookies[2], &w.mine).await, Tried::Joined);
+        }
+        cy.all_taken().await;
+        assert_eq!((w.at(&w.mine, "A3"), w.at(&w.mine, "A4")), (String::new(), "mark".into()), "once (cut: {cut})");
+    }
+}
+
+/// A server where nobody has shared anything yet has no list of shares, and that is no failed read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_never_was_holds_nobody_up() {
+    let (app, ip, boss) = owned().await;
+    let r = send(&app, &ip, "POST", "/api/files?name=Plan.csv&as_is=1&folder=boss", &boss, &[], b"a,1\n".to_vec()).await;
+    let file = r.json["id"].as_str().unwrap().to_string();
+    assert!(!app.store.meta().join("sharing.json").exists(), "set-up");
+    let me = auth::users(&app.store).into_iter().next();
+    let mut t = join_as(&app, &file, "boss", "boss", me, true);
+    app.rooms.recheck_access();
+    edit(&app, &file, &mut t, "cell.set", json!({"cell": "C1", "input": "first"}));
+    assert_eq!(answered(0, &mut t), Ok(()));
+}
+
+/// The file goes to the Bin while the list of locked pictures is damaged: its owner, who would keep
+/// it open otherwise, is not told that it isn't theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_list_of_locked_pictures_puts_nobody_out_of_a_binned_file() {
+    let w = World::new().await;
+    let mut boss = join_as(&w.app, &w.mine, "boss", "boss", Some(w.user(0)), true);
+    typed(&w, 0, &mut boss, "before").unwrap();
+    let away = Away::new(w.record("locked.json"), "empty");
+    let uri = format!("/api/files/{}", w.mine);
+    let r = send(&w.app, "127.0.0.1", "DELETE", &uri, &w.cookies[0], &[], vec![]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    tokio::time::sleep(A_FEW_LOOKS).await;
+    let got = all_heard(0, &mut boss);
+    assert!(!got.iter().any(|m| m.contains("no_access")), "{got:?}");
+    away.back();
+    typed(&w, 0, &mut boss, "after").unwrap();
 }

@@ -124,13 +124,13 @@ def main():
             got = [None]
             def ok(): got[0] = fn(); return got[0] == want
             need(wait(ok, 40), f"{what}: {got[0]} instead of {want}")
-        def open_fields(p): click(p, "kanban:board-menu"); click(p, "kanban:fields"); at(p, "kanban:fields-window")
+        def open_fields(p): click(p, "kanban:fields"); at(p, "kanban:fields-window")
         def cut(p, on): p.evaluate(f"window.__cut = {'true' if on else 'false'}")
 
         def without():
             api, p = new(); before = read(api)[0]
             click(p, "kanban:expand:0:0")
-            t = targets(p); need(t["kanban:card-label"][1] < t["kanban:card-due"][1] and "kanban:add-field" not in t, "Label is not on top, or there is '+ Add field'")
+            t = targets(p); need(t["kanban:card-label"][1] < t["kanban:card-due"][1] and "kanban:add-field" in t, "Label is not on top, or there is no '+ Add a field'")
             click(p, "kanban:card-title"); p.keyboard.press("End"); p.keyboard.type(" typed"); click(p, "kanban:card-done"); saved(p)
             b = read(api)[0]; need("fields" not in b and "values" not in one(api) and one(api)["title"] == "one typed" and set(b) == set(before), json.dumps(b)[:600])
             open_fields(p); click(p, "kanban:fields-done"); saved(p); need("fields" not in read(api)[0], "looking at the window made fields")
@@ -162,7 +162,10 @@ def main():
 
         def rows_move():
             api, p = new([PLACE]); click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place")
+            # Arrows pressed before a slow page has the list open go nowhere.
+            need(wait(lambda: kb(p)["tagList"], 40), "the list did not open"); time.sleep(0.6)
             p.keyboard.press("ArrowDown"); time.sleep(0.2); p.keyboard.press("ArrowDown"); time.sleep(0.2)
+            time.sleep(0.6)
             put(api, lambda b: b["fields"][0]["options"][0].update(deleted="2026-01-01T00:00:00Z"))
             need(wait(lambda: not there(p, "kanban:tag-list:tag:Drive"), 60), "the change did not arrive with the list open")
             need(kb(p)["tagList"], "the list closed"); p.keyboard.press("Enter"); soon(lambda: names(api, "Place"), ["Docs"], "the lit tag")
@@ -208,9 +211,33 @@ def main():
 
         def only_look():
             api, b = new([STAGE, PLACE], {"f1": ["o1"], "f2": ["p0"]}, bob="view", people=("bob",))
-            before = read(api)[1]; at(b, "kanban:chip-tag:0:0:Building"); need(not there(b, "kanban:board-menu"), "there is a board menu")
-            click(b, "kanban:expand:0:0"); at(b, "kanban:field:Place:Drive"); need(not there(b, "kanban:add-field"), "there is '+ Add field'")
+            before = read(api)[1]; at(b, "kanban:chip-tag:0:0:Building"); need(not there(b, "kanban:board-menu") and not there(b, "kanban:fields"), "there is a board menu or a Fields button")
+            click(b, "kanban:expand:0:0"); at(b, "kanban:field:Place:Drive"); need(not there(b, "kanban:add-field"), "there is '+ Add a field'")
             open_list(b, "kanban:field:Place"); open_list(b, "kanban:field:Stage"); click(b, "kanban:field:Place:Drive"); need(not kb(b)["tagList"], "a list opened"); time.sleep(1); need(read(api)[1] == before, "something was saved")
+
+        def from_a_card():
+            """Notes half typed, then a new field from the card, on a board with and without fields: back on the same card, nothing lost."""
+            for start in (None, [STAGE]):
+                api, p = new(start); click(p, "kanban:expand:0:0"); click(p, "kanban:card-description"); p.keyboard.type("half a sent")
+                click(p, "kanban:add-field"); at(p, "kanban:new-field-name"); w = kb(p)["fieldsWindow"]; need(w and w["new"] == "", f"not at a new field: {w}")
+                p.keyboard.type("Size"); p.keyboard.press("Enter"); time.sleep(0.5); p.keyboard.type("Small"); p.keyboard.press("Enter"); time.sleep(0.4)
+                click(p, "kanban:fields-done"); k = kb(p); need(not k["fieldsWindow"] and k["cardDialog"], "Done: the card is not open")
+                at(p, "kanban:field:Size"); need(k["richNote"]["plain"].strip() == "half a sent", f"the notes: {k['richNote']['plain']!r}")
+                # Escape: the new field first, then the window, and the card stays.
+                click(p, "kanban:add-field"); p.keyboard.type("Never"); p.keyboard.press("Escape"); time.sleep(0.4); need(kb(p)["fieldsWindow"], "the first Escape closed the window")
+                p.keyboard.press("Escape"); time.sleep(0.4); k = kb(p); need(not k["fieldsWindow"] and k["cardDialog"], "Escape: the window closes, the card stays")
+                click(p, "kanban:card-description"); p.keyboard.press("Control+End"); p.keyboard.type("ence"); click(p, "kanban:card-done"); saved(p)
+                need(one(api)["description"].strip() == "half a sentence" and tags(api, "Size") == ["Small"] and "Never" not in fields(api), f"{one(api)['description']!r} {fields(api)}")
+
+        def row_above():
+            """The row above the board: each button does its own thing, one of Archive and Bin at a time."""
+            api, p = new([STAGE])
+            click(p, "kanban:archive"); k = kb(p); need(k["archiveOpen"] and not k["binOpen"], "Archive did not open")
+            click(p, "kanban:bin"); k = kb(p); need(k["binOpen"] and not k["archiveOpen"], "Bin did not open instead")
+            click(p, "kanban:bin"); need(not kb(p)["binOpen"], "Bin did not close")
+            click(p, "kanban:board-menu"); click(p, "kanban:numbering"); saved(p); need(read(api)[0].get("numbering") is True, "Number cards")
+            ys = [at(p, n)[1] for n in ("kanban:board-name", "kanban:board-menu", "kanban:fields", "kanban:archive", "kanban:bin")]
+            need(max(ys) - min(ys) <= 1, f"not on one line: {ys}")
 
         def signed_out():
             """The sign-in ends with the list open: what is typed then is for the sign-in box, and makes no tag."""
@@ -248,7 +275,7 @@ def main():
 
         ran = 0
         for name, case in [("a board without fields", without), ("set up by ada, used by bob", set_up), ("tags on a card", on_a_card), ("rows move under the list", rows_move),
-                           ("both make a tag", both_make), ("a name half typed", half_typed), ("delete, restore, drag", delete), ("a long list", long_list), ("may only look", only_look),
+                           ("both make a tag", both_make), ("a name half typed", half_typed), ("delete, restore, drag", delete), ("a long list", long_list), ("may only look", only_look), ("a field from a card", from_a_card), ("the row above the board", row_above),
                            ("typed, then into the notes", typed_and_left), ("typed and Done", typed_and_done), ("signed out with the list open", signed_out)]:
             if only and not any(o in name for o in only): continue
             ran += 1; why = ""

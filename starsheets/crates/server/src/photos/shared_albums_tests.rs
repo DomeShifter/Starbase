@@ -228,6 +228,20 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let g = get(&app, &url, Some("dan"), &[]).await;
     assert_eq!(g.status, 200, "link on: signed-in viewer allowed");
     assert_eq!(names(&g), ["a.jpg", "k.jpg"]);
+    // The link opens it by its address only: it is in no list of somebody the album doesn't name,
+    // pictures and address included. Bob, who is named, has it in both.
+    for u in ["/api/photos/albums", "/api/photos/shared", "/api/photos/library", "/api/photos?all=1", "/api/share-notices", "/api/files"] {
+        let told = |g: &Got| {
+            let t = g.json.to_string();
+            [al.as_str(), a.as_str(), "a.jpg", "k.jpg"].into_iter().filter(|w| t.contains(w)).map(str::to_string).collect::<Vec<_>>()
+        };
+        let g = get(&app, u, Some("dan"), &[]).await;
+        assert!(told(&g).is_empty(), "{u} tells somebody not named: {:?} {}", told(&g), g.json);
+        if ["/api/photos/albums", "/api/photos/shared"].contains(&u) {
+            let g = get(&app, u, Some("bob"), &[]).await;
+            assert!(g.status == 200 && g.json.to_string().contains(&al), "control, {u} for a named member: {} {}", g.status, g.json);
+        }
+    }
     assert_eq!(post(&app, &format!("{url}/add"), "dan", json!({"files": [a]})).await.status, 403, "link gives Viewer only");
     assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": false})).await.json["link"], false);
     assert_eq!(get(&app, &url, Some("dan"), &[]).await.status, 404, "link off again");
