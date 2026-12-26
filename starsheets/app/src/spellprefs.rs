@@ -1,6 +1,5 @@
 //! Spell check preferences of this app (on/off and UK or US English), kept in this browser, and
-//! the pure rules for the account's word list: what the old `starsheets_words` list becomes on
-//! import, and how many words fit. Each app keeps its own key, so Sheets, Docs and Slides can differ.
+//! the pure rules for the account's word list: what an import takes, and how many words fit. Each app keeps its own key, so Sheets, Docs and Slides can differ.
 
 // The desktop app has no browser storage and no account: part of this is web-only.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -11,9 +10,6 @@ use starbase_spell::Language;
 /// since card 142 slice 6b, `starbase_design::settings_view`).
 #[allow(dead_code)]
 pub const KEY: &str = starbase_design::settings_view::SPELL_KEY;
-/// The old browser-only word list (one word per line), moved to the account the first time.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub const OLD_WORDS_KEY: &str = "starsheets_words";
 pub use starbase_spell::own_words::import_words;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
