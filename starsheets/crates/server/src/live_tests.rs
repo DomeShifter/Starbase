@@ -1332,6 +1332,20 @@ fn a_partial_walk_in_a_recheck_is_unreadable_and_drops_no_id() {
 }
 
 #[test]
+fn a_save_of_a_file_in_the_bin_says_so() {
+    let (app, id, dir) = app();
+    {
+        let _g = app.lock.lock().unwrap();
+        app.store.route_said("DELETE", &["files".to_string(), id.clone()], &HashMap::new(), None, b"").unwrap();
+    }
+    let r = save_file(&app, &id, (&Workbook::default(), 0), &Default::default(), None, None, None);
+    let Err(SaveError::Failed(why)) = r else { panic!("saved a file that is in the Bin") };
+    assert_eq!(why.to_string(), "the file was moved to the bin");
+    assert!(!dir.join("t.csv").exists(), "nothing is written at its old place");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let (app, m, o, moved, dir) = hand_moved_with_a_partial_walk();
     let wb = Workbook::default();

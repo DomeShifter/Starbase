@@ -769,6 +769,8 @@ mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
 mod origin;
+#[cfg(test)]
+mod path_of_tests;
 pub(crate) mod purge;
 #[cfg(test)]
 pub(crate) mod purge_lock_tests;
