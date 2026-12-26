@@ -660,7 +660,10 @@ impl Look<'_> {
         let still = gone.is_some_and(|b| {
             let count = |t: &Text, words: &str| t.paras.iter().map(|p| p.seen.text.matches(words).count()).sum::<usize>();
             // As the file has them, and as they were when they went.
-            self.newer.pieces(*place).iter().chain(&self.last_words(id)).all(|w| count(self.text, w) <= count(&b.text, w))
+            let words = [self.newer.pieces(*place), self.last_words(id)].concat();
+            // An empty line has none to count: there may be no line more.
+            let no_line_more = self.text.paras.len() <= b.text.paras.len();
+            if words.is_empty() { no_line_more } else { words.iter().all(|w| count(self.text, w) <= count(&b.text, w)) }
         });
         if still { Found::Gone } else { direct }
     }
