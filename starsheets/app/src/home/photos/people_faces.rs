@@ -414,10 +414,7 @@ impl PhotoMode {
             });
             ui.add_space(house::S);
             // Esc also clears it, unless something is being typed or picked.
-            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                && !ctx.egui_wants_keyboard_input()
-                && !esc_taken
-                && self.viewer.is_none();
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() && !esc_taken && self.viewer.is_none();
             if all || esc {
                 self.alb.ppl.pages.set_check(false);
             }

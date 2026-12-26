@@ -57,13 +57,15 @@ pub(super) fn words(act: FaceAct, name: &str, n: usize) -> Words {
             match (named, one) {
                 (true, true) => format!("Confirms that this is {who}. Starbase stops asking about this face."),
                 (true, false) => format!("Confirms that these are all {who}. Starbase stops asking about these faces."),
-                (false, _) => format!("Confirms that {faces} belong{} in this group. Starbase stops asking about {them}.", if one { "s" } else { "" }),
+                (false, _) => {
+                    format!("Confirms that {faces} belong{} in this group. Starbase stops asking about {them}.", if one { "s" } else { "" })
+                }
             },
         ),
-        FaceAct::Not => {
-            ("close", format!("Not {who}…"), if named { "It is someone else. Choose who." } else { "It is someone else." }, take_off())
+        FaceAct::Not => ("close", format!("Not {who}…"), if named { "It is someone else. Choose who." } else { "It is someone else." }, take_off()),
+        FaceAct::Else => {
+            ("person_add", "This is someone else…".into(), if named { "Say who it is." } else { "Take it out of this group." }, take_off())
         }
-        FaceAct::Else => ("person_add", "This is someone else…".into(), if named { "Say who it is." } else { "Take it out of this group." }, take_off()),
         FaceAct::NotFace => (
             "remove",
             "Not a face".into(),

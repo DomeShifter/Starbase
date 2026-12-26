@@ -685,6 +685,18 @@ fn escape_closes_the_dots_then_the_selection_and_leaves_the_faces_to_check() {
 }
 
 #[test]
+fn the_dots_open_from_the_keyboard() {
+    let (_, mut d) = page_of("p1");
+    faces_ticked(&mut d, &[0]);
+    d.h.get_by_label("More choices").focus();
+    d.frames(2);
+    d.key(egui::Key::Enter);
+    d.frames(3);
+    assert!(on_screen(&d, "people:hide-selected"));
+    assert_eq!(picked_faces(&d).len(), 1);
+}
+
+#[test]
 fn faces_nobody_looked_at_cannot_be_confirmed_in_one_press() {
     let mut d = with_faces_to_check();
     press(&mut d, "people:to-check");
