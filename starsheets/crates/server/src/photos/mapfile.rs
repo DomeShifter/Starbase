@@ -8,7 +8,7 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +39,11 @@ pub struct Known {
     pub current: bool,
     pub bytes: u64,
     pub sha256: String,
+    /// The release of this project that holds the file.
+    pub release: String,
+    /// The checksums of the file's parts, each `part_bytes` long (the last one shorter).
+    pub part_bytes: u64,
+    pub parts: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -182,9 +187,17 @@ pub fn number(z: u8, x: u32, y: u32) -> u64 {
 
 /// The size and SHA-256 of an open file.
 fn checksum(f: &File, len: u64) -> Result<String, Bad> {
+    checksum_while(f, len, || true)
+}
+
+/// [`checksum`], given up as soon as `go_on` says no.
+pub(super) fn checksum_while(f: &File, len: u64, go_on: impl Fn() -> bool) -> Result<String, Bad> {
     use sha2::Digest;
     let (mut h, mut buf, mut at) = (sha2::Sha256::new(), vec![0u8; 1 << 20], 0u64);
     while at < len {
+        if !go_on() {
+            return Err("it was stopped");
+        }
         let n = f.read_at(&mut buf, at).map_err(|_| "it can't be read")?;
         if n == 0 {
             return Err("it is cut off");
@@ -192,7 +205,11 @@ fn checksum(f: &File, len: u64) -> Result<String, Bad> {
         h.update(&buf[..n]);
         at += n as u64;
     }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(&h.finalize()))
+}
+
+pub(super) fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl MapFile {
@@ -206,6 +223,26 @@ impl MapFile {
         if checksum(&file, m.len())? != k.sha256 {
             return Err("its checksum is wrong");
         }
+        Self::listed(file, k)
+    }
+
+    /// Opens a larger map that `mapget.rs` checked as a whole before it got its name. Reading
+    /// 1.3 GB again at every start would only find a disk that went bad since, and that shows by
+    /// itself: every piece and every index carries a checksum of its own (gzip). A link is not followed.
+    pub fn open_installed(path: &Path, k: &Known) -> Result<MapFile, Bad> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| "it can't be opened")?;
+        let m = file.metadata().map_err(|_| "it can't be read")?;
+        if !m.is_file() || m.len() != k.bytes {
+            return Err("it has the wrong size");
+        }
+        Self::listed(file, k)
+    }
+
+    fn listed(file: File, k: &Known) -> Result<MapFile, Bad> {
         let f = Self::read(file, k)?;
         if f.level != k.level {
             return Err("it has another level than listed");

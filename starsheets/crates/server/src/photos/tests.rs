@@ -658,6 +658,8 @@ mod albums_speed_tests;
 mod key_index_tests;
 #[path = "maproute_tests.rs"]
 pub(super) mod maproute_tests;
+#[path = "mapget_tests.rs"]
+mod mapget_tests;
 #[path = "watch_default_tests.rs"]
 mod watch_default_tests;
 

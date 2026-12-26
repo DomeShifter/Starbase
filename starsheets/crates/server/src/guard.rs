@@ -273,9 +273,27 @@ fn refuse(code: u16, msg: &str) -> Response<Body> {
 }
 
 /// The address as the log may show it: which piece of the map was asked for tells where somebody's
-/// pictures are, so a map's address ends at its route.
+/// pictures are, so a map's address ends at its route. One written oddly (`/api/photos//map/...`,
+/// `%6Dap`, however often that was done) ends before it.
 fn log_path(path: &str) -> &str {
-    ["/api/photos/map", "/api/photos/tiles"].into_iter().find(|r| path.strip_prefix(r).is_some_and(|rest| rest.starts_with('/'))).unwrap_or(path)
+    const MAPS: [&str; 2] = ["/api/photos/map", "/api/photos/tiles"];
+    if let Some(r) = MAPS.into_iter().find(|r| path.strip_prefix(r).is_some_and(|rest| rest.starts_with('/'))) {
+        return r;
+    }
+    if MAPS.contains(&path) || !path.starts_with("/api/photos") {
+        return path;
+    }
+    let mut plain = path.to_string();
+    // Each turn makes it shorter, so this ends.
+    loop {
+        let next = percent_decode_str(&plain).decode_utf8_lossy().into_owned();
+        if next.len() >= plain.len() {
+            break;
+        }
+        plain = next;
+    }
+    let map = plain.split(['/', '\\']).any(|w| ["map", "tiles"].contains(&w.trim().to_ascii_lowercase().as_str()));
+    if map { "/api/photos" } else { path }
 }
 
 /// Runs around every request (main.rs: router()).
@@ -471,6 +489,19 @@ mod tests {
         assert_eq!(log_path("/api/photos/map/2026-12-aa-1/6/31/20.png"), "/api/photos/map");
         assert_eq!(log_path("/api/photos/map/2026-12-aa-1/6/31/20.names"), "/api/photos/map");
         assert_eq!(log_path("/api/photos/tiles/6/31/20"), "/api/photos/tiles");
+        for odd in [
+            "/api/photos//map/v/6/31/20.png",
+            "/api/photos/%6dap/v/6/31/20.png",
+            "/api/photos/%256Dap/v/6/31/20.png",
+            "/api/photos/%25256Dap/v/6/31/20.png",
+            "/api/photos/MAP/v/6/31/20.png",
+            "/api/photos/./map/v/6/31/20.png",
+            "/api/photos/map%2Fv%2F6%2F31%2F20.png",
+            "/api/photos%2Fmap/v/6/31/20.png",
+            "/api/photos//tiles/6/31/20",
+        ] {
+            assert_eq!(log_path(odd), "/api/photos", "{odd}");
+        }
         for whole in ["/api/photos/map", "/api/photos/mapping/1", "/api/photos/thumb/p1", "/api/files/a.docx"] {
             assert_eq!(log_path(whole), whole);
         }

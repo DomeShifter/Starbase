@@ -88,6 +88,7 @@ pub mod lookalike_route;
 mod lookalike_tests;
 pub mod mapdraw;
 pub mod mapfile;
+pub mod mapget;
 pub mod mappiece;
 pub mod maproute;
 pub mod ml;
