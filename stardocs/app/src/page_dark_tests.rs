@@ -195,23 +195,26 @@ fn the_colour_menus_show_what_everyone_else_sees() {
     }
 }
 
-/// What the last frames drew: the colours of new page pictures, and the shapes over a selection.
-fn drawn_marks(h: &mut Harness<'static, Win>, choice: PageDark) -> (std::collections::HashSet<[u8; 3]>, Vec<(egui::Color32, egui::Stroke)>) {
+/// What the last frame drew on this paper: the fill of the comment icon in use (the page's own picture
+/// isn't kept by the test window; the icon takes the same colour from the same place), the fills over the
+/// selected text, and the lines round it.
+fn drawn_marks(h: &mut Harness<'static, Win>, choice: PageDark) -> (Vec<egui::Color32>, Vec<egui::Color32>, usize) {
     choose(choice);
-    let mut colours = std::collections::HashSet::new();
-    for _ in 0..3 {
-        steps(h, 1);
-        for delta in h.output().textures_delta.set.iter().flat_map(|(_, d)| d.iter()) {
-            let egui::ImageData::Color(img) = &delta.image;
-            colours.extend(img.pixels.iter().map(|c| [c.r(), c.g(), c.b()]));
-        }
-    }
-    let (wash, _) = h.state().app.screen_selection.unwrap_or((wordcraft_ui_egui::theme::Tokens::get(&h.ctx).selection, egui::Stroke::NONE));
-    let over = h.output().shapes.iter().filter_map(|c| match &c.shape {
-        egui::Shape::Rect(r) if r.fill == wash => Some((r.fill, r.stroke)),
+    steps(h, 3);
+    let yellow = |c: egui::Color32| c.r() > 0xF0 && u32::from(c.b()) + 20 < u32::from(c.g());
+    let icons = h.output().shapes.iter().filter_map(|c| match &c.shape {
+        egui::Shape::Circle(c) if yellow(c.fill) => Some(c.fill),
         _ => None,
     });
-    (colours, over.collect())
+    let icons = icons.collect();
+    let (wash, edge) = h.state().app.screen_selection.unwrap_or((wordcraft_ui_egui::theme::Tokens::get(&h.ctx).selection, egui::Stroke::NONE));
+    let over = h.output().shapes.iter().filter_map(|c| match &c.shape {
+        egui::Shape::Rect(r) if r.fill == wash => Some(r.fill),
+        _ => None,
+    });
+    let round =
+        h.output().shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if edge.width > 0.0 && *stroke == edge));
+    (icons, over.collect(), round.count())
 }
 
 /// Commented and selected text on the page itself take the colours worked out for the paper; White, Dark, Read
@@ -221,29 +224,26 @@ fn comments_and_the_selection_follow_the_paper() {
     use crate::looks::{HIGHLIGHT, HIGHLIGHT_ACTIVE};
     let mut h = window(1400.0);
     type_text(&mut h, "one two three");
-    for (word, note) in [("one", "first"), ("two", "second")] {
-        run(&mut h, "select.text", json!({ "text": word }));
-        run(&mut h, "review.newComment", json!({ "text": note }));
-    }
-    run(&mut h, "select.text", json!({ "text": "three" }));
+    run(&mut h, "select.text", json!({ "text": "two" }));
+    run(&mut h, "review.newComment", json!({ "text": "a note" }));
+    run(&mut h, "select.text", json!({ "text": "two" }));
+    h.state_mut().app.set_comments_beside(wordcraft_ui_egui::CommentsBeside::Icons);
     in_dark_mode(&mut h, true);
-    let usual = wordcraft_ui_egui::theme::Tokens::dark().selection;
-    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
-    let (own, (wash, edge)) = {
-        let m = crate::paper_marks::on(wordcraft_doc::Rgb(0xFA, 0xF0, 0xDC));
-        (m.comments, m.selection)
-    };
-    assert_ne!(own, [HIGHLIGHT, HIGHLIGHT_ACTIVE], "Cream needs others");
-    let (seen, over) = drawn_marks(&mut h, PageDark::Colour([0xFA, 0xF0, 0xDC]));
-    assert!(seen.contains(&rgb(own[0])) && !seen.contains(&rgb(HIGHLIGHT)), "commented text on Cream");
-    assert_eq!(over, [(wash, edge)], "one line of selected text on Cream");
-    let (_, over) = drawn_marks(&mut h, PageDark::Colour([0x75; 3]));
-    assert!(over.len() == 1 && over[0].1.width > 0.0, "a middle grey has a line round the selection: {over:?}");
-    let (seen, over) = drawn_marks(&mut h, PageDark::White);
-    assert!(seen.contains(&rgb(HIGHLIGHT)) && h.state().app.screen_selection.is_none(), "White as ever");
-    assert_eq!(over, [(usual, egui::Stroke::NONE)]);
-    let (_, over) = drawn_marks(&mut h, PageDark::Dark);
-    assert_eq!((crate::theme::marks(), over), (None, vec![(usual, egui::Stroke::NONE)]), "Dark as ever");
+    // The test window keeps the light theme's; a dark one has the dark one's.
+    let usual = wordcraft_ui_egui::theme::Tokens::get(&h.ctx).selection;
+    let cream = crate::paper_marks::on(wordcraft_doc::Rgb(0xFA, 0xF0, 0xDC));
+    assert_ne!(cream.comments, [HIGHLIGHT, HIGHLIGHT_ACTIVE], "Cream needs others");
+    let (seen, over, round) = drawn_marks(&mut h, PageDark::Colour([0xFA, 0xF0, 0xDC]));
+    assert_eq!(seen, [cream.comments[0]], "commented text on Cream");
+    assert_eq!((over, round), (vec![cream.selection.0], 0), "one line of selected text on Cream");
+    let (_, over, round) = drawn_marks(&mut h, PageDark::Colour([0x75; 3]));
+    assert_eq!((over.len(), round), (1, 4), "a middle grey has a line round the selection");
+    let (seen, over, round) = drawn_marks(&mut h, PageDark::White);
+    assert_eq!(seen, [HIGHLIGHT], "White as ever");
+    assert!(h.state().app.screen_selection.is_none());
+    assert_eq!((over, round), (vec![usual], 0));
+    let (_, over, round) = drawn_marks(&mut h, PageDark::Dark);
+    assert_eq!((crate::theme::marks(), over, round), (None, vec![usual], 0), "Dark as ever");
     choose(PageDark::Colour([0xFA, 0xF0, 0xDC]));
     steps(&mut h, 2);
     assert!(crate::theme::marks().is_some());
