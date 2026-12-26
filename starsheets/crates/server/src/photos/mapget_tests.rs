@@ -563,6 +563,32 @@ fn a_link_is_never_followed() {
     assert_eq!(set.files().len(), 2, "the links are somebody's: they stay");
 }
 
+/// A link that stands under the finished map's own name isn't ours: the download ends beside it.
+#[test]
+fn a_link_under_the_finished_name_stays() {
+    let set = Set::new("mapget-link-name");
+    let t = &set.towns.0;
+    let theirs = tmp("mapget-link-name-out").join("theirs");
+    std::fs::write(&theirs, "somebody's own file").unwrap();
+    std::fs::create_dir_all(set.dir()).unwrap();
+    let name = set.dir().join(&t.file);
+    symlink(&theirs, &name).unwrap();
+    let m = set.maps();
+    m.start(id(t)).unwrap();
+    m.settle();
+    assert_eq!(std::fs::read_link(&name).ok(), Some(theirs.clone()), "the link stays");
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"somebody's own file");
+    assert_eq!(using(&m), "Cities");
+    assert!(why(&m).contains("something else"), "{}", why(&m));
+    assert!(set.part_of(t).is_file(), "what was fetched is kept");
+    // Once it is out of the way, Continue finishes without fetching anything again.
+    std::fs::remove_file(&name).unwrap();
+    let asked = set.release.places().len();
+    m.start(id(t)).unwrap();
+    m.settle();
+    assert_eq!((using(&m), set.release.places().len()), ("Towns".into(), asked));
+}
+
 /// A newer version of the map in use: the old one is used until the new one is whole.
 #[test]
 fn an_update_keeps_the_old_map_until_the_new_one_is_whole() {

@@ -283,17 +283,22 @@ fn log_path(path: &str) -> &str {
     if MAPS.contains(&path) || !path.starts_with("/api/photos") {
         return path;
     }
+    let map =
+        plain_address(path, || ()).is_none_or(|p| p.split(['/', '\\']).any(|w| ["map", "tiles"].contains(&w.trim().to_ascii_lowercase().as_str())));
+    if map { "/api/photos" } else { path }
+}
+
+/// The address with its `%..` undone, however often that was done. `turn` hears of every turn (for the test).
+fn plain_address(path: &str, mut turn: impl FnMut()) -> Option<String> {
     let mut plain = path.to_string();
-    // Each turn makes it shorter, so this ends.
     loop {
+        turn();
         let next = percent_decode_str(&plain).decode_utf8_lossy().into_owned();
-        if next.len() >= plain.len() {
-            break;
+        if next == plain {
+            return Some(plain);
         }
         plain = next;
     }
-    let map = plain.split(['/', '\\']).any(|w| ["map", "tiles"].contains(&w.trim().to_ascii_lowercase().as_str()));
-    if map { "/api/photos" } else { path }
 }
 
 /// Runs around every request (main.rs: router()).
@@ -502,12 +507,27 @@ mod tests {
         ] {
             assert_eq!(log_path(odd), "/api/photos", "{odd}");
         }
-        for whole in ["/api/photos/map", "/api/photos/mapping/1", "/api/photos/thumb/p1", "/api/files/a.docx"] {
+        for whole in ["/api/photos/map", "/api/photos/mapping/1", "/api/photos/thumb/p1", "/api/photos/thumb/a%20b", "/api/files/a.docx"] {
             assert_eq!(log_path(whole), whole);
         }
         // The one line that says a request was refused uses it.
         let lines: Vec<&str> = include_str!("guard.rs").lines().filter(|l| l.contains("eprintln!(\"refused ")).collect();
         assert!(!lines.is_empty() && lines.iter().all(|l| l.contains("log_path(&path)")), "{lines:?}");
+    }
+
+    /// Undoing `%2525...` takes off one layer a turn: a long address would keep the thread that
+    /// answers everybody busy for thousands of turns, also for somebody who isn't signed in.
+    #[test]
+    fn a_long_address_is_not_undone_without_end() {
+        let long = |end: &str| format!("/api/photos/%{}{end}", "25".repeat(10_000));
+        for path in [long("6dap/v/6/31/20.png"), long("61"), format!("/api/photos/{}", "%2525".repeat(4_000))] {
+            let mut turns = 0;
+            plain_address(&path, || turns += 1);
+            assert!(turns <= 4, "{turns} turns for {} characters", path.len());
+        }
+        // Not plain by then: the line says no more than the part that is the same for all of Photos.
+        assert_eq!(log_path(&long("6dap/v/6/31/20.png")), "/api/photos");
+        assert_eq!(log_path(&long("61")), "/api/photos");
     }
 
     #[test]
