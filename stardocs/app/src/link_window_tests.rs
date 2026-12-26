@@ -620,10 +620,40 @@ fn another_document_or_no_right_to_edit_closes_it() {
         open(&mut h);
         type_text(&mut h, "example.com");
         away(&mut h);
+        let before = text(&mut h);
+        // Typed for the window that is just going: not for the page behind it.
+        h.input_mut().events.push(Event::Text("x".into()));
         enter(&mut h);
         steps(&mut h, 3);
         assert!(shown(&mut h).is_null() && links(&h).is_empty());
+        assert_eq!(text(&mut h), before, "nothing typed into the document");
     }
+}
+
+#[test]
+fn a_heading_that_is_gone_leaves_the_whole_list() {
+    let mut h = garden();
+    open(&mut h);
+    type_text(&mut h, "Cos");
+    choose(&mut h, "Costs");
+    put_in(&mut h, (2, 5), " 2026");
+    assert_eq!((&shown(&mut h)["address"], &shown(&mut h)["note"]), (&json!(""), &json!(HEADING_CHANGED)));
+    assert_eq!(shown(&mut h)["places"], json!([TOP, "Plan", "Costs 2026", "Tools", "Summer"]));
+}
+
+#[test]
+fn the_name_of_the_list_stands_only_above_a_list() {
+    let mut h = garden();
+    let name = |h: &mut H| h.query_by_label("In this document").is_some();
+    open(&mut h);
+    let save = |h: &H| crate::shell::targets(&h.ctx)["link:save"].clone();
+    let at = save(&h);
+    assert!(name(&mut h));
+    type_text(&mut h, "example.com");
+    assert!(!name(&mut h), "nothing fits");
+    assert_eq!(save(&h), at, "the buttons stand still");
+    address(&mut h, "cos");
+    assert!(name(&mut h));
 }
 
 #[test]
@@ -748,3 +778,6 @@ fn where_a_piece_of_text_went() {
     assert_eq!(went("", 4..7), None);
     assert_eq!(old.moved(&t("one two three"), &(4..4)), Some(4..4), "a caret");
 }
+
+#[path = "link_window_suggest_tests.rs"]
+mod suggesting;

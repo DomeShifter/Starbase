@@ -273,6 +273,8 @@ impl LinkWindow {
         self.closed = false;
         let Some(o) = &mut self.open else { return self.form.settle(ctx) };
         if away || o.document != app.session.document_id() || !allowed(app) {
+            // What was typed for the window in this frame is not for the page.
+            ctx.input_mut(|i| drop(ui::split_typing(&mut i.events, 0)));
             return self.close(ctx);
         }
         o.follow(app);
@@ -445,6 +447,7 @@ impl Open {
             if found.is_none() {
                 self.lost = Some(if matches!(place, Place::Heading { .. }) { HEADING_CHANGED } else { BOOKMARK_GONE });
                 self.typed.clear();
+                self.filter.clear();
             }
             self.place = found;
         }
@@ -526,7 +529,9 @@ impl Open {
             }
         });
         ui.add_space(space::S);
-        ui.label(RichText::new("In this document").size(text::NOTE).color(look.dim));
+        // Nothing fits: no name above nothing. Its line stays, so that the buttons stand still.
+        let name = if self.shown().next().is_some() { "In this document" } else { " " };
+        ui.label(RichText::new(name).size(text::NOTE).color(look.dim));
         ui.add_space(space::XS);
         if let Some(chosen) = self.list(ui, look) {
             self.typed = chosen.name().to_string();
