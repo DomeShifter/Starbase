@@ -41,6 +41,8 @@ pub type Rule = fn(&Value) -> bool;
 pub const NAMES: &[(&str, Rule)] = &[
     // Colour scheme (card 121).
     ("scheme", |v| one_of(v, &["system", "light", "dark"])),
+    // Card 627: the unit lengths are shown in (units.rs). Docs uses it; no app in the name.
+    ("units", |v| one_of(v, &["auto", "cm", "in"])),
     // Compact mode, one for every app.
     ("compact", Value::is_boolean),
     // Drive: list or grid; sort (3 digits: by, descending, folders mixed); list columns hidden;

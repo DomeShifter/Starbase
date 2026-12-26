@@ -32,6 +32,8 @@ pub struct SettingsWindow {
     open: bool,
     /// It closed in the last frame: now the page can have the keyboard back.
     closed: bool,
+    /// What Automatic gives under Measurements (card 627), told by the shell in every frame.
+    pub automatic: Option<starbase_design::units::Units>,
     form: SpellingForm,
 }
 
@@ -73,6 +75,7 @@ impl SettingsWindow {
         let (section, mut search) = with_state(ctx, |s| (s.section, s.search.clone()));
         let current = section.or_else(|| first_section(App::Docs, owner, Where::Web)).unwrap_or(SPELLING.id);
         let cfg = FrameCfg { here: App::Docs, owner, on: Where::Web, extras: &[SPELLING], pending: &[] };
+        let automatic = self.automatic;
         let form = &mut self.form;
         let out = settings_frame(ctx, look, &cfg, current, &mut search, 0, |ui, e| {
             ui::form_style(ui, look, look.accent);
@@ -81,7 +84,7 @@ impl SettingsWindow {
             } else if e.old.is_some() {
                 in_drive(ui, look, e.id, e.title);
             } else if let Some(sec) = SECTIONS.iter().find(|s| s.id == e.id) {
-                for (id, r) in ui::section_rows(ui, look, sec, owner, Where::Web, |ui, s| row_control(ui, look, s.id, s.label)) {
+                for (id, r) in ui::section_rows(ui, look, sec, owner, Where::Web, |ui, s| row_control(ui, look, s.id, s.label, automatic)) {
                     target(ui.ctx(), &format!("settings:row:{id}"), r);
                 }
             }
@@ -109,7 +112,7 @@ impl SettingsWindow {
     }
 }
 
-fn row_control(ui: &mut egui::Ui, look: &Look, id: &str, label: &str) {
+fn row_control(ui: &mut egui::Ui, look: &Look, id: &str, label: &str, automatic: Option<starbase_design::units::Units>) {
     if id == "docs.editing.synonyms" {
         let mut on = crate::synonyms::is_on();
         let r = ui::switch(ui, look, &mut on, &format!("{label} switch"));
@@ -121,6 +124,10 @@ fn row_control(ui: &mut egui::Ui, look: &Look, id: &str, label: &str) {
         let parts = ui::page_dark_choice(ui, look, crate::theme::is_dark());
         for (name, r) in ["dark", "white"].into_iter().zip(parts) {
             target(ui.ctx(), &format!("settings:page-{name}"), r);
+        }
+    } else if id == starbase_design::units::ROW {
+        for (name, r) in ["auto", "cm", "in"].into_iter().zip(ui::units_choice(ui, look, automatic)) {
+            target(ui.ctx(), &format!("settings:units-{name}"), r);
         }
     }
 }

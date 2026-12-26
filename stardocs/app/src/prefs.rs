@@ -35,6 +35,8 @@ fn without_a_switch(app: &mut WordApp) {
     kept.insert_key_overtype = usual.insert_key_overtype;
     kept.typing_replaces_selection = usual.typing_replaces_selection;
     kept.paper_color = usual.paper_color;
+    // Card 627: the unit is on the account; one kept here would win over it without a word.
+    kept.units = usual.units;
     app.ui.interface_size = theme::InterfaceSize::AUTO;
     app.ui.language = i18n::AUTO.into();
 }
@@ -68,6 +70,8 @@ impl PrefsSync {
         let mut prefs = app.prefs();
         // The colour of the pages is on the account (card 638): no second copy here.
         prefs.dark_page = false;
+        // So is the unit (card 627).
+        prefs.editing.units = None;
         if let Some((host, own)) = &self.host_author
             && prefs.author.as_deref() == Some(host.as_str())
         {
@@ -165,6 +169,21 @@ mod tests {
         assert!(a.ui.print_backgrounds && !p.ignore_numbers, "a choice that isn't on the list stays");
         let stored = PrefsSync::new(Some(kept.to_string())).changed(&a).expect("the repair is stored");
         assert!(!UiState::from_json(stored.as_bytes()).unwrap().editing.overtype);
+    }
+
+    /// Card 627: the unit is the account's. One kept in this browser is not used, and none is kept.
+    #[test]
+    fn a_unit_is_not_kept_in_the_browser() {
+        let kept = r#"{"editing": {"measurementUnits": "inches", "ignoreNumbers": false}}"#;
+        let mut before = app();
+        before.apply_prefs(UiState::from_json(kept.as_bytes()).unwrap());
+        assert_eq!(before.session.prefs.units, Some(wordcraft_geom::Unit::Inches), "the name is the engine's");
+        let mut a = app();
+        restore(&mut a, Some(kept));
+        assert_eq!((a.session.prefs.units, a.session.prefs.ignore_numbers), (None, false));
+        a.session.prefs.units = Some(wordcraft_geom::Unit::Centimeters);
+        let stored = PrefsSync::new(Some(kept.into())).changed(&a).expect("the repair is stored");
+        assert_eq!(UiState::from_json(stored.as_bytes()).unwrap().editing.units, None);
     }
 
     /// The interface size under its older name is not brought back on the first frame.

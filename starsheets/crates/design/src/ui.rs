@@ -29,6 +29,8 @@ mod setting_rows;
 mod settings_frame;
 mod settings_window;
 mod spelling_section;
+#[cfg(feature = "settings")]
+mod units;
 pub use dialog_scroll::*;
 #[cfg(feature = "settings")]
 pub use page_dark::*;
@@ -36,6 +38,8 @@ pub use setting_rows::*;
 pub use settings_frame::*;
 pub use settings_window::*;
 pub use spelling_section::*;
+#[cfg(feature = "settings")]
+pub use units::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;
