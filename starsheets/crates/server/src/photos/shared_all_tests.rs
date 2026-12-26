@@ -247,7 +247,9 @@ async fn the_drives_i_am_in_and_no_other() {
         }
         // A drive's pictures are not "shared with me".
         keeps(&quiet(&w.app, WITH_ME, who).await, DRIVE);
-        keeps(&get(&w.app, "/api/photos?all=1", Some(who), &[]).await, DRIVE);
+        // Nor in anyone's library (its folder counts, for the side menu's rows, do come along).
+        let all = get(&w.app, "/api/photos?all=1", Some(who), &[]).await;
+        assert!(!names(&all).is_empty() && !names(&all).iter().any(|n| n.contains(DRIVE)), "{who}'s All photos: {}", all.json);
     }
     // Not the server's owner, who is in no drive.
     keeps(&quiet(&w.app, &url, "sboss").await, DRIVE);
