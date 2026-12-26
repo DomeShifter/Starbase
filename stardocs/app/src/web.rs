@@ -395,6 +395,7 @@ impl eframe::App for WebShell {
         // Grammar is asked only for a document this person can change (signed in, not view-only).
         let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
         self.grammar.tick(ctx, editable);
+        self.shell.before_engine(&mut self.app, ctx, self.link.as_ref());
         // Card 458: the keys by which the engine would put another document on the page do what our
         // own menu does.
         let mac = ctx.os().is_mac();
@@ -775,7 +776,7 @@ fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool)
     match (alt, shift) {
         (false, false) => {
             matches!(key.as_str(), "b" | "i" | "u" | "k" | "h" | "d" | "e" | "l" | "r" | "j" | "g" | "f" | "y" | "m" | "s" | "p" | "o")
-                || matches!(code, "Backslash" | "BracketLeft" | "BracketRight")
+                || matches!(code, "Backslash" | "BracketLeft" | "BracketRight" | "Period" | "Comma")
         }
         (false, true) => matches!(key.as_str(), "x" | "z") || matches!(code, "Digit7" | "Digit8" | "Digit9" | "Period" | "Comma"),
         (true, false) => matches!(code, "Digit0" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6"),

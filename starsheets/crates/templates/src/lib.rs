@@ -111,7 +111,7 @@ pub fn bytes_in(key: &str, english: English) -> Option<&'static [u8]> {
     }
 }
 
-/// [`blank`] for someone whose usual language is `english`.
+/// [`blank`] for someone whose usual language is `english`; an American document is US Letter.
 pub fn blank_in(kind: Kind, english: English) -> &'static [u8] {
     match (english, kind) {
         (English::American, Kind::Document) => include_bytes!("../files/blank-document-us.docx"),

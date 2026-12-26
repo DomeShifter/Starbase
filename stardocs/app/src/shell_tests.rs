@@ -42,6 +42,7 @@ pub(crate) fn window(width: f32) -> Harness<'static, Win> {
         |ui, w: &mut Win| {
             starbase_design::header::note_root(ui);
             egui_extras::install_image_loaders(ui.ctx());
+            w.shell.before_engine(&mut w.app, ui.ctx(), None);
             w.app.logic(ui.ctx());
             w.shell.ui(&mut w.app, ui, None);
             w.app.ui(ui);
@@ -311,11 +312,11 @@ pub(crate) fn menu(h: &mut Harness<'static, Win>, path: &[&str]) {
 }
 
 /// Whether the open menu's entry worded `label` is greyed out.
-fn is_greyed(h: &Harness<'static, Win>, label: &str) -> bool {
+pub(crate) fn is_greyed(h: &Harness<'static, Win>, label: &str) -> bool {
     entry(h, label).accesskit_node().is_disabled()
 }
 
-fn close_menus(h: &mut Harness<'static, Win>) {
+pub(crate) fn close_menus(h: &mut Harness<'static, Win>) {
     keys(h, Modifiers::NONE, Key::Escape);
 }
 
@@ -1033,9 +1034,9 @@ fn paragraph_style_options_save_reset_and_use_my_default_styles() {
 }
 
 /// What was handed to `Services::download`, newest last.
-type Downloads = std::rc::Rc<std::cell::RefCell<Vec<(String, Vec<u8>)>>>;
+pub(crate) type Downloads = std::rc::Rc<std::cell::RefCell<Vec<(String, Vec<u8>)>>>;
 
-fn catch_downloads(h: &mut Harness<'static, Win>) -> Downloads {
+pub(crate) fn catch_downloads(h: &mut Harness<'static, Win>) -> Downloads {
     let got = Downloads::default();
     let keep = got.clone();
     h.state_mut().app.services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {

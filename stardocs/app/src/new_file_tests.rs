@@ -43,7 +43,8 @@ fn new_documents_are_british_and_look_like_docs_own() {
     }
 }
 
-/// The American ones differ from the British in their language only.
+/// The American templates differ from the British in their language only (the blank document in its
+/// paper too: `usual_language_tests.rs` of the server).
 #[test]
 fn american_ones_are_the_same_but_for_the_language() {
     let text = |file: &[u8]| read("text", file).plain_text(wordcraft_doc::StoryRef::Body);
