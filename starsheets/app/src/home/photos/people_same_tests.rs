@@ -305,8 +305,10 @@ fn a_second_press_soon_after_add_adds_nothing() {
 fn faces_scrolled_past_are_shown_by_the_link() {
     let mut d = people(&server(60));
     d.h.set_size(egui::vec2(700.0, 800.0));
+    d.frames(5);
     press(&mut d, "people:same-look");
     pictures_in(&mut d);
+    assert_eq!(sheet(&d)["faces"], 60, "the window is open");
     let mut pressed = 0;
     while !enabled(&d, "Add 60 to Sam") {
         assert!(pressed < 12, "the button never woke: {}", sheet(&d));

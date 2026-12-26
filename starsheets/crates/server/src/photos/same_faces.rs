@@ -241,6 +241,9 @@ pub(super) fn undo_no(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite:
             )?;
         }
     }
+    if back == 0 && k.faces.is_empty() {
+        return Ok(0); // Nothing of it is left to undo: nothing is touched.
+    }
     decisions_ix::note_faces(c, &k.no.iter().map(|n| n.0).collect::<Vec<_>>(), user)?;
     regather(c)?;
     Ok(back)
@@ -309,9 +312,9 @@ pub(super) fn answer(s: &super::Photos, model: &str, me: &Option<auth::User>, vi
     }
     let yes: HashSet<i64> = yes.into_iter().collect();
     let r = s
-        .with_db(|ix| match answer_shown(ix, model, user(me), p, &shown, &yes, &seen)? {
+        .with_db(|ix| match saved_before(ix, user(me), p, &shown)? {
             Some(b) => Ok::<_, rusqlite::Error>(Some(b)),
-            None => saved_before(ix, user(me), p, &shown),
+            None => answer_shown(ix, model, user(me), p, &shown, &yes, &seen),
         })
         .map_err(db_err)?
         .ok_or_else(gone)?;
