@@ -390,3 +390,71 @@ fn kittest_card586_type_and_order_work_here() {
     let last = s.sent(Method::Get, "api/photos").into_iter().rfind(is_page).unwrap();
     assert_eq!((last.query("shared").as_deref(), last.query("desc")), (Some("with_me"), None), "{}", last.url);
 }
+
+const MISSING: &str = "Some shared pictures may be missing right now.";
+
+/// The overview: albums that couldn't be read are never "nothing is shared", and Retry asks for them again.
+#[test]
+fn kittest_card586_the_overview_without_someones_albums_says_so() {
+    let (s, mut d) = photos();
+    s.on(Method::Get, "api/photos/shared", json!({"folders": [], "albums": [], "photos": [], "next": null, "incomplete": true}));
+    hit(&mut d, WITH_ME);
+    answer(&s, &mut d, listing(&[], false));
+    d.expect_no_text("Nothing is shared with you yet");
+    d.expect_text("Nothing to show right now");
+    d.expect_text(MISSING);
+    // Part of it: what there is, and the line.
+    let mut v = overview();
+    v["albums"] = json!([]);
+    v["incomplete"] = json!(true);
+    s.on(Method::Get, "api/photos/shared", v);
+    hit(&mut d, "empty:Retry");
+    answer(&s, &mut d, listing(&[], false));
+    assert!(has(&d, "shared:folder:Trip"));
+    d.expect_text(MISSING);
+    // The grid of all pictures has a mark of its own.
+    hit(&mut d, "photos:head:switch");
+    answer(&s, &mut d, listing(&["a"], false));
+    d.expect_no_text(MISSING);
+    hit(&mut d, "photos:head:switch");
+    answer(&s, &mut d, listing(&[], false));
+    d.expect_text(MISSING);
+    s.on(Method::Get, "api/photos/shared", overview());
+    hit(&mut d, "shared:retry");
+    answer(&s, &mut d, listing(&[], false));
+    d.expect_no_text(MISSING);
+    d.expect_text("ALBUMS");
+}
+
+/// The drives: one that couldn't be read is said, also when it was the only one; Retry asks again.
+#[test]
+fn kittest_card586_a_drive_that_cant_be_read_is_said_on_the_overview() {
+    let (s, mut d) = photos();
+    let team = json!({"id": &TOP[1..], "name": "Team", "role": "editor", "members": 3});
+    s.on(Method::Get, "api/drives", json!({"drives": [], "notices": [], "incomplete": true}));
+    hit(&mut d, DRIVES);
+    d.expect_no_text("No shared drives yet");
+    d.expect_text("Nothing to show right now");
+    d.expect_text(MISSING);
+    s.on(Method::Get, "api/drives", json!({"drives": [team], "notices": [], "incomplete": true}));
+    hit(&mut d, "empty:Retry");
+    assert!(has(&d, "shared:folder:Team"));
+    d.expect_text(MISSING);
+    s.on(Method::Get, "api/drives", json!({"drives": [team], "notices": [], "incomplete": false}));
+    hit(&mut d, "shared:retry");
+    assert!(has(&d, "shared:folder:Team"));
+    d.expect_no_text(MISSING);
+}
+
+/// No answer about the drives at all: said, with Retry, not a page that loads for ever.
+#[test]
+fn kittest_card586_drives_that_cant_be_asked_are_said() {
+    let (s, mut d) = photos();
+    s.on_fn(Method::Get, "api/drives", |_| Reply::Json(500, json!({"error": "server error"})));
+    hit(&mut d, DRIVES);
+    d.expect_no_text("No shared drives yet");
+    d.expect_text("Nothing to show right now");
+    s.on(Method::Get, "api/drives", json!({"drives": [], "notices": [], "incomplete": false}));
+    hit(&mut d, "empty:Retry");
+    d.expect_text("No shared drives yet");
+}
