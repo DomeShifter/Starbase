@@ -212,7 +212,7 @@ fn a_long_answer_is_not_laid_out() {
     let mut s = sheet();
     s.execute("cell.set", json!({"cell": "D6", "input": "x"})).unwrap();
     assert_eq!(said(&s, "=SEQUENCE(2000"), answer("not enough free cells"));
-    assert_eq!(said(&s, "=SEQUENCE(2001"), answer("1 and 2000 more cells"));
+    assert_eq!(said(&s, "=SEQUENCE(2001"), answer("1 and 2,000 more cells"));
 }
 
 /// The look at the cells stops after `LOOK_AT` of them; the formula's own ranges all count.
