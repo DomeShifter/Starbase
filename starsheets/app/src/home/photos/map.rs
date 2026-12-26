@@ -523,7 +523,7 @@ impl PhotoMode {
         let painter = ui.painter_at(shown);
         painter.rect_filled(view, 4, SEA);
         // The pin's place is kept free of names.
-        self.draw_map(&ctx, store, &painter, view, &[mercator(lat, lon)], 8.0);
+        self.draw_map(store, &painter, view, &[mercator(lat, lon)], 8.0, true);
         (self.map.centre, self.map.zoom) = saved;
         let pin = view.center();
         painter.circle_filled(pin, 7.0, crate::theme::rgb(starbase_design::current::photos::MAP_PIN));
@@ -584,7 +584,7 @@ impl PhotoMode {
         let w = self.map.world_px();
         let stacks = cluster(&self.map.pts, w, CLUSTER);
         let middles: Vec<[f32; 2]> = stacks.iter().map(|(at, _)| [at[0] / w, at[1] / w]).collect();
-        self.draw_map(&ctx, store, &painter, view, &middles, THUMB / 2.0);
+        self.draw_map(store, &painter, view, &middles, THUMB / 2.0, false);
         self.draw_stacks(ui, store, view, strip_h, &resp, &stacks);
         self.map.fine.credit_ui(ui, pos2(view.min.x + 6.0, view.max.y - strip_h - 6.0), view);
         if let Some((_, credit)) = &self.map.tiles
@@ -702,14 +702,15 @@ impl PhotoMode {
 
     /// The map itself, the best there is: the detailed one of this server; under it, while its
     /// pictures are on their way, the built-in one; or an installer's own tiles over that.
-    /// `stacks` and `half`: what will lie on top, where no name is written.
-    fn draw_map(&mut self, ctx: &egui::Context, store: &Backend, painter: &egui::Painter, view: Rect, stacks: &[[f32; 2]], half: f32) {
+    /// `stacks` and `half`: what will lie on top, where no name is written. `small`: the Info panel's.
+    fn draw_map(&mut self, store: &Backend, painter: &egui::Painter, view: Rect, stacks: &[[f32; 2]], half: f32, small: bool) {
+        let ctx = painter.ctx();
         if self.map.fine.info.is_none() || self.map.tiles.is_some() {
             self.draw_base(painter, view, true);
             self.draw_tiles(ctx, store, painter, view);
             return;
         }
-        let look = super::finemap::Look { view, centre: self.map.centre, zoom: self.map.zoom, ppp: ctx.pixels_per_point() };
+        let look = super::finemap::Look { view, centre: self.map.centre, zoom: self.map.zoom, ppp: ctx.pixels_per_point(), whole_names: small };
         if !self.map.fine.prepare(ctx, store, &self.library_inbox, &look) {
             self.draw_base(painter, view, false);
         }

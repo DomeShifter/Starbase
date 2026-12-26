@@ -367,6 +367,30 @@ fn a_picture_shows_land_water_and_road_and_has_no_edge() {
     assert!(sea.pixels().all(|c| c.0 == rgb(ink::MAP_SEA)));
 }
 
+/// Enlarged a lot, the borders of regions and then the roads fade out; countries and water stay.
+#[test]
+fn far_enlarged_regions_then_roads_fade_out_and_countries_stay() {
+    let across: &[[i64; 2]] = &[[0, 100], [4096, 100]];
+    let line = |name: &str, tags: &[(&str, &str)]| {
+        let p = Piece::read(&[layer("earth", 4096, &[(3, &[], &[ALL])]), layer(name, 4096, &[(2, tags, &[across])])].concat()).unwrap();
+        // How far the strongest pixel is from land, 0 to 5 levels past the piece's own.
+        (0..=5u8)
+            .map(|up| {
+                let i = pixels(&mapdraw::draw(Some(&p), 6, 6 + up, 0, (100 << up) / 4096, 512).unwrap());
+                i.pixels().map(|c| (0..3).map(|n| c.0[n].abs_diff(rgb(ink::MAP_LAND)[n])).max().unwrap()).max().unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let region = line("boundaries", &[("kind", "region")]);
+    let road = line("roads", &[("kind", "highway")]);
+    let country = line("boundaries", &[("kind", "country")]);
+    let river = line("water", &[("kind", "river")]);
+    assert!(region[2] > 0 && region[3] > 0 && region[3] < region[2] && region[4..] == [0, 0], "regions: {region:?}");
+    assert!(road[2] > road[3] && road[3] > road[4] && road[4] > 0 && road[5] == 0, "roads: {road:?}");
+    assert!(country[5] >= country[2] && country[2] > 0, "countries: {country:?}");
+    assert!(river[5] >= river[2] && river[2] > 0, "rivers: {river:?}");
+}
+
 /// Areas that touch are one: no thin line of sea between them.
 #[test]
 fn neighbouring_areas_show_no_line_between_them() {

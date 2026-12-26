@@ -276,7 +276,7 @@ fn names_keep_apart_and_an_unknown_script_is_a_dot() {
 fn pictures_meet_exactly_and_the_world_goes_round() {
     for (zoom, x, ppp) in [(1.3, 0.0, 1.0), (4.0, 0.999, 1.0), (6.37, 0.0001, 1.5), (11.5, 0.5, 2.0), (17.9, 0.9999, 1.25)] {
         let view = Rect::from_min_size(pos2(200.3, 80.7), vec2(1000.0, 700.0));
-        let look = Look { view, centre: [x, 0.4], zoom, ppp };
+        let look = Look { view, centre: [x, 0.4], zoom, ppp, whole_names: false };
         let (z, spots) = look.for_test();
         let rects: std::collections::HashMap<_, _> = spots.iter().copied().collect();
         for ((cx, cy), r) in &spots {
@@ -315,6 +315,39 @@ fn the_small_map_and_places_open_at_the_zoom_the_map_has() {
     assert_eq!(r.pm.map.zoom, 9.0, "Places keeps its own view");
     r.pm.places_at(52.0, 0.4);
     assert_eq!(r.pm.map.zoom, 8.0);
+}
+
+/// The Info panel's map can't be moved, so a name its edge would cut is left out; those that fit stay.
+#[test]
+fn the_small_map_leaves_out_names_its_edge_would_cut() {
+    let at = Rect::from_min_size(pos2(10.0, 10.0), vec2(280.0, 160.0));
+    let mut r = Rig::with_map("aa-1", HERE);
+    let names: Vec<Json> = (0..400)
+        .map(|i| json!({"name": format!("Town number {i}"), "x": (i % 20) * 205, "y": (i / 20) * 205, "kind": 2, "rank": 5, "from": 1}))
+        .collect();
+    let mut seen = 0;
+    // Pictures next to each other: the names are placed again for each.
+    for lon in [0.4, 0.45, 0.5] {
+        for _ in 0..80 {
+            r.draw(|pm, ui, store| {
+                pm.mini_map(ui, store, at, at, 52.0, lon);
+            });
+            for u in r.open("api/photos/map/aa-1/") {
+                if u.ends_with(".names") {
+                    r.answer(&u, 200, &json!({"names": names}))
+                } else {
+                    r.answer_raw(&u, 404, b"")
+                };
+            }
+        }
+        for n in r.fine()["names"].as_array().unwrap() {
+            let v: Vec<f32> = n["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+            let rect = Rect::from_min_size(pos2(v[0], v[1]), vec2(v[2], v[3]));
+            assert!(at.contains_rect(rect), "cut by the edge at {lon}: {n}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 6, "names that fit are written: {seen}");
 }
 
 /// The credit is always there, inside the map, and a click opens the page of OpenStreetMap.

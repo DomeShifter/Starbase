@@ -88,6 +88,8 @@ pub(super) struct Look {
     pub zoom: f32,
     /// Pixels per point.
     pub ppp: f32,
+    /// Only names that fit in it whole: a small map can't be moved to read the rest.
+    pub whole_names: bool,
 }
 
 impl Look {
@@ -455,7 +457,8 @@ impl FineMap {
     pub fn write(&mut self, painter: &egui::Painter, look: &Look, stacks: &[[f32; 2]], half: f32) {
         self.shown.clear();
         let Some(level) = self.info.as_ref().map(|i| i.level) else { return };
-        let moved = |c: [f32; 2]| (0..2).any(|i| (f64::from(c[i]) - f64::from(look.centre[i])).abs() * look.world() > AROUND / 2.0);
+        let far = if look.whole_names { 0.0 } else { AROUND / 2.0 };
+        let moved = |c: [f32; 2]| (0..2).any(|i| (f64::from(c[i]) - f64::from(look.centre[i])).abs() * look.world() > far);
         let again = match self.placed_for {
             Some((zoom, c, size, news, n)) => zoom != look.zoom || size != look.view.size() || news != self.news || n != stacks.len() || moved(c),
             None => true,
@@ -526,13 +529,15 @@ impl FineMap {
             if !area.contains(at) {
                 return None;
             }
+            let dot = Rect::from_center_size(at, Vec2::splat(2.0 * DOT));
             if !n.written {
-                return Some(Rect::from_center_size(at, Vec2::splat(2.0 * DOT)));
+                return Some(dot);
             }
             let size = n.size.get().unwrap_or_else(|| painter.layout_no_wrap(n.text.clone(), font(n.kind, n.rank), SEA).size());
             n.size.set(Some(size));
             let r = beside(at, n.kind, size);
-            Some(if n.kind == 2 { r.union(Rect::from_center_size(at, Vec2::splat(2.0 * DOT))) } else { r })
+            let r = if n.kind == 2 { r.union(dot) } else { r };
+            (!look.whole_names || look.view.contains_rect(r)).then_some(r)
         });
         let mut keep = keep.into_iter().peekable();
         let mut i = 0;

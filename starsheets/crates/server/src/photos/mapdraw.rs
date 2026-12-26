@@ -181,10 +181,10 @@ fn add_line(to: &mut PathBuilder, w: &Place, pts: &[[i16; 2]]) {
     }
 }
 
-fn paint(c: u32) -> Paint<'static> {
+fn paint(c: u32, alpha: u8) -> Paint<'static> {
     let mut p = Paint { anti_alias: true, ..Paint::default() };
     let [_, r, g, b] = c.to_be_bytes();
-    p.set_color_rgba8(r, g, b, 255);
+    p.set_color_rgba8(r, g, b, alpha);
     p
 }
 
@@ -212,6 +212,19 @@ fn line(k: Kind, z: u8) -> (u32, f32) {
     }
 }
 
+/// How strongly a kind of line shows on a piece enlarged by 2^`up`: its few corners, far apart, make
+/// borders of regions and roads a web of straight lines, so those fade out, the regions first.
+fn strength(k: Kind, up: u8) -> u8 {
+    match (k, up) {
+        (Kind::Region, 3) => 110,
+        (Kind::Region, 4..) => 0,
+        (Kind::Minor | Kind::Major | Kind::Highway, 3) => 190,
+        (Kind::Minor | Kind::Major | Kind::Highway, 4) => 90,
+        (Kind::Minor | Kind::Major | Kind::Highway, 5..) => 0,
+        _ => 255,
+    }
+}
+
 /// Picture (`z`, `x`, `y`) as a PNG, `px` wide. `piece` is the one of level `level` that holds it;
 /// None = the map has nothing there, which is open sea.
 pub fn draw(piece: Option<&Piece>, level: u8, z: u8, x: u32, y: u32, px: u32) -> Result<Vec<u8>, Bad> {
@@ -227,17 +240,21 @@ pub fn draw(piece: Option<&Piece>, level: u8, z: u8, x: u32, y: u32, px: u32) ->
             let mut path = PathBuilder::new();
             all(k).for_each(|i| add_ring(&mut path, &w, p.part(i)));
             if let Some(path) = path.finish() {
-                pic.fill_path(&path, &paint(fill(k)), FillRule::Winding, Transform::identity(), None);
+                pic.fill_path(&path, &paint(fill(k), 255), FillRule::Winding, Transform::identity(), None);
             }
         }
         for k in [Kind::River, Kind::Region, Kind::Minor, Kind::Major, Kind::Highway, Kind::Country] {
+            let alpha = strength(k, z - level);
+            if alpha == 0 {
+                continue;
+            }
             let mut path = PathBuilder::new();
             all(k).for_each(|i| add_line(&mut path, &w, p.part(i)));
             if let Some(path) = path.finish() {
                 let (colour, width) = line(k, z);
                 let width = width * (f64::from(px) / POINTS) as f32;
                 let s = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
-                pic.stroke_path(&path, &paint(colour), &s, Transform::identity(), None);
+                pic.stroke_path(&path, &paint(colour, alpha), &s, Transform::identity(), None);
             }
         }
     }
