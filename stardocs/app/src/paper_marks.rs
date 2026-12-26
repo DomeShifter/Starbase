@@ -3,11 +3,13 @@
 //! [`on`] works out from the paper what to use there. White and the usual dark page never come here.
 
 use egui::{Color32, Stroke};
+use starbase_design::current::docs;
 use wordcraft_doc::Rgb;
 use wordcraft_render::{PageLook, RenderOptions, contrast};
 use wordcraft_ui_egui::theme::Tokens;
 
 use crate::looks::{HIGHLIGHT, HIGHLIGHT_ACTIVE};
+use crate::theme::rgb;
 
 /// The colours for one paper.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,7 +17,7 @@ pub(crate) struct Marks {
     pub paper: Rgb,
     /// Behind commented text, and behind that of the comment in use, as the engine is given them (it
     /// darkens them on a dark page).
-    pub comments: [Color32; 2],
+    pub comments: (Color32, Color32),
     /// Laid over selected text, and the line round it (none where the first is seen by itself).
     pub selection: (Color32, Stroke),
 }
@@ -26,20 +28,21 @@ pub(crate) fn on(paper: Rgb) -> Marks {
 
 /// The two fills nearest to the usual ones that are as far from the paper, and from each other, as
 /// the usual one for commented text is from white, with ordinary text readable on both.
-fn comments(paper: Rgb) -> [Color32; 2] {
+fn comments(paper: Rgb) -> (Color32, Color32) {
     // From pale yellow over the usual stronger one to a dark orange, in eighths.
-    let tones: [Color32; 4] = [HIGHLIGHT, HIGHLIGHT_ACTIVE, Color32::from_rgb(0xF0, 0x93, 0x00), Color32::from_rgb(0xC0, 0x5A, 0x00)];
+    let tones = [HIGHLIGHT, HIGHLIGHT_ACTIVE, rgb(docs::COMMENT_ORANGE), rgb(docs::COMMENT_BROWN)];
     let tone = |k: usize| if k == 24 { tones[3] } else { tones[k / 8].lerp_to_gamma(tones[k / 8 + 1], (k % 8) as f32 / 8.0) };
-    let rgb = |c: Color32| Rgb(c.r(), c.g(), c.b());
-    let least = apart(rgb(HIGHLIGHT), Rgb::WHITE);
+    let least = apart(solid(HIGHLIGHT), Rgb::WHITE);
     let (page, letters) = (look(paper), letters(paper));
-    let good: Vec<(usize, Rgb)> =
-        (0..=24).map(|k| (k, page.ink_fill(rgb(tone(k))))).filter(|(_, c)| apart(*c, paper) >= least && contrast(letters, *c) >= READABLE).collect();
+    let good: Vec<(usize, Rgb)> = (0..=24)
+        .map(|k| (k, page.ink_fill(solid(tone(k)))))
+        .filter(|(_, c)| apart(*c, paper) >= least && contrast(solid(letters), *c) >= READABLE)
+        .collect();
     let pairs = good.iter().flat_map(|a| good.iter().map(move |b| (*a, *b)));
     let far = pairs.filter(|((_, a), (_, b))| apart(*a, *b) >= least);
     // The comment in use has the stronger tone wherever there is one.
     let best = far.min_by_key(|((a, _), (b, _))| (b < a, a + b.abs_diff(8)));
-    best.map_or([HIGHLIGHT, HIGHLIGHT_ACTIVE], |((a, _), (b, _))| [tone(a), tone(b)])
+    best.map_or((HIGHLIGHT, HIGHLIGHT_ACTIVE), |((a, _), (b, _))| (tone(a), tone(b)))
 }
 
 /// The usual blue, stronger where needed, else as little white or black as it takes, so that a selection differs from
@@ -49,17 +52,16 @@ fn selection(paper: Rgb) -> (Color32, Stroke) {
     let usual = Tokens::dark().selection;
     let letters = letters(paper);
     let seen = |c: Color32| contrast(covered(paper, c), paper);
-    let reads = |c: &Color32| contrast(covered(letters, *c), covered(paper, *c)) >= READABLE;
+    let reads = |c: &Color32| contrast(covered(solid(letters), *c), covered(paper, *c)) >= READABLE;
     let least = contrast(covered(Rgb::WHITE, usual), Rgb::WHITE);
-    let [r, g, b, _] = usual.to_srgba_unmultiplied();
-    let blue = (usual.a() + 1..=MOST).map(|a| Color32::from_rgba_unmultiplied(r, g, b, a));
-    let grey = (1..=MOST).map(Color32::from_white_alpha).chain((1..=MOST).map(Color32::from_black_alpha));
+    let blue = (usual.a() + 1..=MOST).map(|a| usual.to_opaque().gamma_multiply_u8(a));
+    let grey = [Color32::WHITE, Color32::BLACK].into_iter().flat_map(|c| (1..=MOST).map(move |a| c.gamma_multiply_u8(a)));
     let all: Vec<Color32> = std::iter::once(usual).chain(blue).chain(grey).filter(reads).collect();
     if let Some(c) = all.iter().find(|c| seen(**c) >= least) {
         return (*c, Stroke::NONE);
     }
     let strongest = all.into_iter().max_by(|a, b| seen(*a).total_cmp(&seen(*b)));
-    (strongest.unwrap_or(Color32::TRANSPARENT), Stroke::new(1.0, Color32::from_rgb(letters.0, letters.1, letters.2)))
+    (strongest.unwrap_or(Color32::TRANSPARENT), Stroke::new(1.0, letters))
 }
 
 /// The most of the page a selection covers.
@@ -67,6 +69,10 @@ const MOST: u8 = 0xC0;
 
 /// The least contrast text is given on a page (WCAG AA), as in the engine.
 const READABLE: f32 = 4.5;
+
+fn solid(c: Color32) -> Rgb {
+    Rgb(c.r(), c.g(), c.b())
+}
 
 /// What `over` looks like laid over `under`, as the screen mixes them.
 fn covered(under: Rgb, over: Color32) -> Rgb {
@@ -104,8 +110,8 @@ fn is_dark(paper: Rgb) -> bool {
 }
 
 /// The colour ordinary text has on `paper`.
-fn letters(paper: Rgb) -> Rgb {
-    if is_dark(paper) { Rgb::WHITE } else { Rgb::BLACK }
+fn letters(paper: Rgb) -> Color32 {
+    if is_dark(paper) { Color32::WHITE } else { Color32::BLACK }
 }
 
 #[cfg(test)]

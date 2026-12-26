@@ -43,7 +43,7 @@ fn shadow(blur: u8, alpha: u8) -> Shadow {
 pub fn look() -> HostLook {
     let colours = palette();
     let light = colours.card == Color32::WHITE;
-    let [highlight, highlight_active] = crate::theme::marks().map_or([HIGHLIGHT, HIGHLIGHT_ACTIVE], |m| m.comments);
+    let (highlight, highlight_active) = crate::theme::marks().map_or((HIGHLIGHT, HIGHLIGHT_ACTIVE), |m| m.comments);
     let dialog = DialogLook {
         frame: Frame::NONE
             .fill(palette().card)

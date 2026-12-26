@@ -32,9 +32,10 @@ fn commented_text_is_seen_on_every_paper() {
     let mut bad = Vec::new();
     for p in papers() {
         let page = look(p);
-        let [plain, used] = on(p).comments.map(|c| page.ink_fill(Rgb(c.r(), c.g(), c.b())));
+        let (plain, used) = on(p).comments;
+        let (plain, used) = (page.ink_fill(solid(plain)), page.ink_fill(solid(used)));
         let far = [apart(plain, p), apart(used, p), apart(plain, used)];
-        let read = contrast(letters(p), plain).min(contrast(letters(p), used));
+        let read = contrast(solid(letters(p)), plain).min(contrast(solid(letters(p)), used));
         if far.iter().any(|d| *d < least) || read < 4.5 {
             bad.push((p, format!("{far:.3?} of {least:.3}, text {read:.2}")));
         }
@@ -48,8 +49,8 @@ fn a_selection_is_seen_and_read_on_every_paper() {
     let mut bad = Vec::new();
     for p in papers() {
         let (wash, edge) = on(p).selection;
-        let (paper, text) = (covered(p, wash), covered(letters(p), wash));
-        let lined = edge.width >= 1.0 && contrast(Rgb(edge.color.r(), edge.color.g(), edge.color.b()), p) >= 4.5;
+        let (paper, text) = (covered(p, wash), covered(solid(letters(p)), wash));
+        let lined = edge.width >= 1.0 && contrast(solid(edge.color), p) >= 4.5;
         let (seen, read) = (contrast(paper, p), contrast(text, paper));
         if (seen < least && !lined) || read < 4.5 {
             bad.push((p, format!("seen {seen:.2} of {least:.2}, line {lined}, text {read:.2}")));
@@ -66,8 +67,7 @@ fn text_of_every_colour_is_read_on_every_paper() {
     let mut bad = Vec::new();
     for p in papers() {
         let page = look(p);
-        let fill = on(p).comments[0];
-        let fill = Rgb(fill.r(), fill.g(), fill.b());
+        let fill = solid(on(p).comments.0);
         for c in stored {
             let (plain, noted) = (contrast(page.ink_text(c, None), p), contrast(page.ink_text(c, Some(fill)), page.ink_fill(fill)));
             let wanted = contrast(c, fill).min(4.5);

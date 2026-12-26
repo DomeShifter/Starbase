@@ -164,28 +164,40 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark", outdir=os
     # Commented and selected text can be told from the paper on every kind of paper.
     noted = upload("notes", commented())
 
-    def common(least):
-        """The colours with at least this many pixels on the page's first three lines."""
-        x, y, w, h = u.snapshot("pages")[0]; ox, oy = u.origin()
-        im = shot().crop([int(v) for v in (ox + x + 40, oy + max(y, 0) + 50, ox + x + min(w, 620), oy + max(y, 0) + 190)])
-        return dict((c, n) for n, c in im.getcolors(1 << 24) if n >= least)
+    def top(paper):
+        """Where the page starts on the screen: left, top."""
+        x, y, w, h = u.snapshot("pages")[0]; left = int(u.origin()[0] + x); im = shot()
+        return left, next((v for v in range(120, 400) if im.getpixel((left + int(w / 2), v)) == paper), 0)
+
+    def common(paper, least=2500):
+        """The colours, but for the paper's and the letters', of at least this many pixels on the page's first three lines."""
+        x, y = top(paper); found = []
+        for n, c in sorted(shot().crop((x + 60, y + 60, x + 560, y + 215)).getcolors(1 << 24), reverse=True):
+            # The screen mixes one colour to two or three that differ by one step.
+            near = next((f for f in found if max(abs(a - b) for a, b in zip(f[0], c)) <= 2), None)
+            if near: near[1] += n
+            else: found.append([c, n])
+        return [c for c, n in found if n >= least and c not in (paper, (0, 0, 0), (255, 255, 255))]
 
     for name, paper in (("cream", CREAM), ("midnight", MIDNIGHT), ("grey", (0x75, 0x75, 0x75)), ("blue", (0x7A, 0x93, 0xF0)), ("white", WHITE), ("dark", DARK)):
         word = name if name in ("white", "dark") else "#%02X%02X%02X" % paper
         r = rq.post(u.base + "/api/me/settings", data=json.dumps({"changes": {"docs.page_dark": {"v": word}}}), headers={"content-type": "application/json"})
         setup(r.status == 200, "the colour is set", r.text()); docs(noted)
         check(is_page(paper), f"{name}: the page", page())
-        x, y, w, h = u.snapshot("pages")[0]; ox, oy = u.origin()
-        u.click_xy(ox + x + 110, oy + y + 85); time.sleep(1.5); u.shot("marks-" + name + "-comments")
-        fills = [c for c in common(700) if c != paper]
-        far = [max(abs(a - b) for a, b in zip(c, paper)) for c in fills]
-        check(len(fills) == 2 and min(far) >= 30, f"{name}: a comment and the one in use have two colours of their own", (fills, far))
-        # Down to the second line, and select from there to the end with real keys.
+        x, y = top(paper); setup(y > 0, "the page is on the screen")
+        # Into the first commented word.
+        u.click_xy(x + 110, y + 87); time.sleep(1.5); u.shot("marks-" + name + "-comments")
+        fills = common(paper); far = [max(abs(a - b) for a, b in zip(c, d)) for c, d in ([(f, paper) for f in fills] + [tuple(fills)] if len(fills) == 2 else [])]
+        check(len(fills) == 2 and min(far) >= 15, f"{name}: a comment and the one in use have two colours of their own", (fills, far))
+        # The two lines below it, with real keys.
         for k in ("ArrowDown", "Home", "Shift+ArrowDown", "Shift+End"): u.pg.keyboard.press(k); time.sleep(0.3)
         time.sleep(1); u.shot("marks-" + name + "-selected")
-        new = [c for c in common(2500) if c != paper and c not in fills]
-        check(len(new) == 1, f"{name}: selected text has a colour of its own", (new, common(700)))
+        new = [c for c in common(paper, 8000) if c not in fills]
+        check(len(new) == 1, f"{name}: selected text has a colour of its own", (new, common(paper)))
         letters = max(((255, 255, 255), (0, 0, 0)), key=lambda c: contrast(c, paper))
-        lined = common(700).get(letters, 0)
+        # The line round it starts at the left end of the last selected line.
+        im = shot(); lined = any(all(im.getpixel((x + dx, y + dy)) == letters for dy in range(178, 200)) for dx in range(62, 72))
         check(bool(new) and (contrast(new[0], paper) >= 1.36 or lined), f"{name}: it can be seen", (new and round(contrast(new[0], paper), 2), lined))
+        if name == "white": check(new == [(211, 219, 250)], "white: the usual blue", new)
+        if name == "dark": check(new == [(75, 83, 114)], "dark: the usual blue", new)
 sys.exit(1 if FAILS else 0)

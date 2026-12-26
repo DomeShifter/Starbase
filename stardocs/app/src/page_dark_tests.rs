@@ -232,9 +232,9 @@ fn comments_and_the_selection_follow_the_paper() {
     // The test window keeps the light theme's; a dark one has the dark one's.
     let usual = wordcraft_ui_egui::theme::Tokens::get(&h.ctx).selection;
     let cream = crate::paper_marks::on(wordcraft_doc::Rgb(0xFA, 0xF0, 0xDC));
-    assert_ne!(cream.comments, [HIGHLIGHT, HIGHLIGHT_ACTIVE], "Cream needs others");
+    assert_ne!(cream.comments, (HIGHLIGHT, HIGHLIGHT_ACTIVE), "Cream needs others");
     let (seen, over, round) = drawn_marks(&mut h, PageDark::Colour([0xFA, 0xF0, 0xDC]));
-    assert_eq!(seen, [cream.comments[0]], "commented text on Cream");
+    assert_eq!(seen, [cream.comments.0], "commented text on Cream");
     assert_eq!((over, round), (vec![cream.selection.0], 0), "one line of selected text on Cream");
     let (_, over, round) = drawn_marks(&mut h, PageDark::Colour([0x75; 3]));
     assert_eq!((over.len(), round), (1, 4), "a middle grey has a line round the selection");

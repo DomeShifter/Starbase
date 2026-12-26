@@ -31,7 +31,7 @@ pub(crate) struct Palette {
 use starbase_design::current::docs as d;
 
 /// A design-crate colour (`0xRRGGBB`) as an egui colour (all look values live in crates/design).
-const fn rgb(colour: u32) -> Color32 {
+pub(crate) const fn rgb(colour: u32) -> Color32 {
     let [r, g, b] = starbase_design::parts(colour);
     Color32::from_rgb(r, g, b)
 }
