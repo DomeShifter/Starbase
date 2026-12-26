@@ -435,7 +435,7 @@ fn from_before(t: Ix, ids: &[i64]) -> Ix {
 fn an_old_yes_counts_only_on_a_face_given_by_hand() {
     let t = open();
     let (s, x, y) = (t.face("s", 0.1, SAM), t.face("x", 0.1, ADA), t.face("y", 0.1, SAM));
-    let (c, m) = (t.face("c", 0.1, ADA), t.face("m", 0.1, SAMISH));
+    let (c, m) = (t.face("c", 0.1, ADA), t.face("m", 0.1, [0.0, 0.0, 0.0, 1.0]));
     let (sam, ada) = (t.person("Sam", &[s], &[x, m]), t.person("Ada", &[c], &[]));
     let t = from_before(t, &[s, x, y, m]);
     assert_eq!((t.state(s).ok, t.state(x).ok, t.state(m).ok), (true, false, false));
