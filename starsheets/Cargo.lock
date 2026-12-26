@@ -9329,6 +9329,7 @@ dependencies = [
  "egui_kittest",
  "gridcraft-chart",
  "gridcraft-engine",
+ "gridcraft-functions",
  "gridcraft-ui-egui",
  "image",
  "js-sys",

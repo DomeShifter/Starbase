@@ -20,6 +20,8 @@ starbase-cmdsearch = { path = "../crates/cmdsearch" }
 # The server's reply shapes (card 347): the file list is read through them.
 starbase-api = { path = "../crates/api" }
 gridcraft-chart = { workspace = true }
+# How many parts each function takes (calcpreview.rs).
+gridcraft-functions = { workspace = true }
 # SVG loader for the toolbar icons (resvg).
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { workspace = true }
