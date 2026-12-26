@@ -163,6 +163,22 @@ fn a_selected_part_and_a_formula_without_a_function() {
     assert_eq!(line2(&h), "Selected part: 40", "A1");
 }
 
+/// "A1," is no part with an answer of its own, and a new part begins behind it.
+#[test]
+fn a_selection_that_ends_after_a_comma_explains_the_next_part() {
+    let mut h = typing("D5", false, "=SUM(A1,A2)");
+    h.state_mut().0.editor.as_mut().unwrap().enter_mode = false;
+    for (modifiers, times) in [(Modifiers::NONE, 3), (Modifiers::SHIFT, 3)] {
+        for _ in 0..times {
+            h.key_press_modifiers(modifiers, Key::ArrowLeft);
+            h.run_steps(2);
+        }
+    }
+    let ed = h.state().0.editor.as_ref().unwrap();
+    assert_eq!((ed.anchor, ed.caret), (8, 5), "A1, is selected");
+    assert_eq!(line2(&h), "More numbers or ranges. Optional.");
+}
+
 /// The rule that protects the typing: a click on the box or its arrow changes nothing about it.
 #[test]
 fn a_click_on_the_box_or_its_arrow_leaves_the_typing_alone() {
