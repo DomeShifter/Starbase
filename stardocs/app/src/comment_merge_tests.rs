@@ -6,7 +6,7 @@ use wordcraft_engine::Session;
 use wordcraft_engine::doc::{Document, InlineObject, Path, Pos, StoryRef};
 use wordcraft_engine::io::{open_bytes, save_bytes};
 
-use super::{Taken, letters, mark, take_in};
+use super::{Taken, letters, mark, plain_words, take_in};
 use crate::comments_only::tests::{BODY, comment_on, saved, session, word_file};
 
 /// A file of these paragraphs, as our program writes it.
@@ -365,7 +365,7 @@ fn comment_merge_deleted_here() {
     let delete = |id: u32| move |s: &mut Session| drop(run(s, "review.deleteComment", json!({"id": id})));
     let reply = |s: &mut Session| drop(run(s, "review.reply", json!({"id": why, "text": "Really"})));
     // Nothing new there: it stays deleted.
-    let (s, t) = both(&start, delete(why), |s| drop(comment_on(s, "last", "New")));
+    let (s, t) = both(&start, delete(why), |s| _ = comment_on(s, "last", "New"));
     t.unwrap();
     assert_eq!(comments(&s.doc), ["New|last"]);
     // Answered there: the thread is back, on its words.
@@ -395,14 +395,14 @@ fn comment_merge_text_that_was_cut() {
         pick(s, "memory ");
         run(s, "edit.cut", json!({}));
     };
-    let (s, t) = both(&file(TEXT), cut, |s| drop(comment_on(s, "memory", "New")));
+    let (s, t) = both(&file(TEXT), cut, |s| _ = comment_on(s, "memory", "New"));
     assert_eq!(t.unwrap().no_place.len(), 1);
     assert_eq!(comments(&s.doc), ["New|no place"]);
     // A thread that was cut would be pasted without the new answer: refused.
     let (start, why, _) = with_thread();
     let (_, t) = both(&start, cut, |s| drop(run(s, "review.reply", json!({"id": why, "text": "Really"}))));
     assert_eq!(t, Err("a comment that was cut and may be pasted again".into()));
-    let (s, t) = both(&start, cut, |s| drop(comment_on(s, "last", "New")));
+    let (s, t) = both(&start, cut, |s| _ = comment_on(s, "last", "New"));
     t.unwrap();
     assert_eq!(comments(&s.doc), ["New|last"], "another thread is no matter");
 }
@@ -433,7 +433,7 @@ fn comment_merge_one_number_for_two_comments() {
     let id = u32::try_from(comment_on(&mut a, "memory", "Old")).unwrap();
     let start = saved(&mut a);
     // Deleted there, and its number given again to another one.
-    let other = bob(&bare, |s| drop(comment_on(s, "forget", "Other")));
+    let other = bob(&bare, |s| _ = comment_on(s, "forget", "Other"));
     let other = |date, author| {
         let d = open_bytes("t.docx", &other).unwrap();
         renamed(&other, *d.comments.keys().next().unwrap(), id, date, author)
@@ -455,7 +455,7 @@ fn comment_merge_one_number_for_two_comments() {
         if undone {
             s.undo();
         }
-        let theirs = bob(&bare, |s| drop(comment_on(s, "forget", "Other")));
+        let theirs = bob(&bare, |s| _ = comment_on(s, "forget", "Other"));
         let theirs = renamed(&theirs, 0, mine, None, None);
         assert!(take(&mut s, &bare, &theirs).unwrap_err().contains("the number"), "undone: {undone}");
     }
@@ -511,7 +511,7 @@ fn comment_merge_a_line_changed_in_many_places() {
         replace(s, "title", "name");
         replace(s, "in students", "of students");
     };
-    let (mut s, t) = both(&file(TEXT), mine, |s| drop(comment_on(s, "memory", "New")));
+    let (mut s, t) = both(&file(TEXT), mine, |s| _ = comment_on(s, "memory", "New"));
     assert_eq!(t, Ok(Taken::default()));
     assert!(states(&mut s).iter().all(|d| comments(d) == ["New|memory"]));
     // Deleted on the way: gone with its text, also after more was changed.
@@ -520,10 +520,79 @@ fn comment_merge_a_line_changed_in_many_places() {
         replace(s, "Sleep", "Good sleep");
         replace(s, "title", "name");
     };
-    let (mut s, t) = both(&file(TEXT), mine, |s| drop(comment_on(s, "memory", "New")));
+    let (mut s, t) = both(&file(TEXT), mine, |s| _ = comment_on(s, "memory", "New"));
     assert_eq!(t, Ok(Taken::default()));
     let had: Vec<usize> = states(&mut s).iter().map(|d| comments(d).len()).collect();
     assert_eq!((had.first(), had.last()), (Some(&1), Some(&0)));
+}
+
+/// Gone with its text, then lines beside it changed, so that the file alone doesn't tell any more.
+#[test]
+fn comment_merge_gone_stays_gone() {
+    let mine = |s: &mut Session| {
+        replace(s, "well", "");
+        replace(s, "One", "Two");
+    };
+    let (s, t) = both(&file("Start\nSleep well\nOne\nEnd"), mine, |s| _ = comment_on(s, "well", "New"));
+    assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), Vec::new()));
+}
+
+/// A suggested word: the marks beside it are no suggestion, or refusing it would take them.
+#[test]
+fn comment_merge_on_a_suggestion() {
+    let mut s = ada(&file(TEXT));
+    run(&mut s, "review.trackChanges", json!({"on": true}));
+    replace(&mut s, "alone", "zebra");
+    let start = saved(&mut s);
+    let (s, t) = both(&start, |_| {}, |s| _ = comment_on(s, "zebra", "New"));
+    t.unwrap();
+    assert_eq!(comments(&s.doc), ["New|zebra"]);
+    let p = s.doc.para(StoryRef::Body, &Path::top(0)).unwrap();
+    assert!(p.props_of_char(p.text.find("zebra").unwrap()).ins.is_some(), "it is a suggestion");
+    for (off, _) in p.objects_with_offsets().filter(|(_, o)| mark(o).is_some()) {
+        let props = p.props_of_char(off);
+        assert!(props.ins.is_none() && props.del.is_none(), "{props:?}");
+    }
+}
+
+/// What needs more of the file than its words isn't taken in half.
+#[test]
+fn comment_merge_a_picture_in_a_comment() {
+    let mut s = ada(&file(TEXT));
+    let id = u32::try_from(comment_on(&mut s, "memory", "Look")).unwrap();
+    assert!(plain_words(&s.doc, id).is_ok());
+    let media = s.doc.add_media(vec![1; 40], "png");
+    let image = InlineObject::Image {
+        media,
+        w: 50.0,
+        h: 50.0,
+        alt: String::new(),
+        float: Default::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    };
+    let part = StoryRef::Part(s.doc.comments[&id].part);
+    s.doc.insert_object(&s.doc.end_of(part), image, &Default::default()).unwrap();
+    assert_eq!(plain_words(&s.doc, id).unwrap_err(), "a comment with a picture, a list or a table");
+}
+
+/// The line went from the text to the header: no comment follows it there.
+#[test]
+fn comment_merge_never_into_a_header() {
+    const LINE: &str = "A line of text that is long enough";
+    let start = saved(&mut session(&word_file(&format!("<w:p><w:r><w:t>{LINE}</w:t></w:r></w:p>")), "Ada"));
+    let mine = |s: &mut Session| {
+        s.checkpoint("Move");
+        let header = *s.doc.shown_stories().iter().find(|t| s.doc.plain_text(**t).trim() == "On top").unwrap();
+        let top = Path::top(0);
+        s.doc.para_mut(header, &top).unwrap().delete(0, 6).unwrap();
+        s.doc.insert_text(&Pos { story: header, path: top.clone(), off: 0 }, LINE, &Default::default()).unwrap();
+        s.doc.para_mut(StoryRef::Body, &top).unwrap().delete(0, LINE.len()).unwrap();
+        s.touch();
+    };
+    let (s, t) = both(&start, mine, |s| _ = comment_on(s, "text", "New"));
+    assert_eq!((t.unwrap().no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]));
 }
 
 /// A picture is what the comment is on: never another one.
@@ -569,7 +638,7 @@ fn comment_merge_on_a_picture() {
 #[test]
 fn comment_merge_the_caret_stays() {
     let start = file("one two three\nfour");
-    let newer = bob(&start, |s| drop(comment_on(s, "two", "New")));
+    let newer = bob(&start, |s| _ = comment_on(s, "two", "New"));
     for at in 0..=13 {
         for to in [at, 13] {
             let mut s = ada(&start);
@@ -610,12 +679,11 @@ fn comment_merge_the_look_of_an_empty_line() {
     s.sel = wordcraft_engine::Selection::caret(Pos::body(1, 0));
     run(&mut s, "review.newComment", json!({"text": "Empty"}));
     let start = saved(&mut s);
-    let id = *s.doc.comments.keys().next().unwrap();
-    let (s, t) = both(&start, |_| {}, |s| drop(run(s, "review.deleteComment", json!({"id": id}))));
-    // Deleting it there may itself change the look of that line: then it isn't only comments.
-    if t.is_ok() {
-        assert_eq!(s.doc.para(StoryRef::Body, &Path::top(1)).unwrap().mark.bold, Some(true));
-    }
+    let newer = save_bytes("t.docx", &bare(&open_bytes("t.docx", &start).unwrap())).unwrap();
+    let mut s = ada(&start);
+    take(&mut s, &start, &newer).unwrap();
+    assert!(s.doc.comments.is_empty());
+    assert_eq!(s.doc.para(StoryRef::Body, &Path::top(1)).unwrap().mark.bold, Some(true));
 }
 
 /// Random numbers, the same each time.
@@ -699,8 +767,8 @@ fn comment_merge_random_writer_and_reader() {
                         run(&mut s, "text.delete", json!({}));
                     }
                 }
-                5 => drop((0..=d.roll(3)).map(|_| s.undo()).count()),
-                6 => drop((0..=d.roll(3)).map(|_| s.redo()).count()),
+                5 => (0..=d.roll(3)).for_each(|_| _ = s.undo()),
+                6 => (0..=d.roll(3)).for_each(|_| _ = s.redo()),
                 // The reader, always on the newest file: comments, answers, resolves, deletes.
                 7..=9 => {
                     let mut b = session(&server, "Bob");
