@@ -258,17 +258,20 @@ fn page_box_enter_never_reaches_the_page() {
     // Held down, it repeats: not in the page either, until it is let go.
     for (key, page) in [(Key::Enter, 4), (Key::Tab, 1)] {
         let mut h = five_pages();
+        let rev = h.state().app.session.rev();
         open_box(&mut h, 1);
         type_text(&mut h, "4");
         for _ in 0..4 {
             h.input_mut().events.push(press(key, Modifiers::NONE));
-            steps(&mut h, 1);
+            // A key repeats after a while, never in the very next frame.
+            steps(&mut h, 2);
         }
-        assert_eq!((body_text(&mut h), caret_page(&mut h)), (text.clone(), page), "{key:?}");
+        assert_eq!((h.state().app.session.rev(), caret_page(&mut h)), (rev, page), "{key:?}");
         h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
         steps(&mut h, 2);
         keys(&mut h, Modifiers::NONE, key);
-        assert_ne!(body_text(&mut h), text, "control: pressed again, {key:?} is the page's");
+        // (Tab at the start of a paragraph indents it.)
+        assert_ne!(h.state().app.session.rev(), rev, "control: pressed again, {key:?} is the page's");
     }
 }
 
@@ -334,9 +337,11 @@ fn page_box_ends_with_nothing_changed() {
     type_text(&mut h, "4");
     let page = h.state().app.canvas.page_rects[0];
     let at = page.min + vec2(page.width() / 2.0, 400.0);
-    together(&mut h, vec![Event::PointerMoved(at), press(Key::Z, Modifiers::COMMAND), mouse(at, true)]);
-    assert!(!shown(&h, BOX), "a click elsewhere closes it");
+    // Let go in the next frame: held for a second (four frames here) it would be no click.
+    h.input_mut().events.extend([Event::PointerMoved(at), press(Key::Z, Modifiers::COMMAND), mouse(at, true)]);
+    steps(&mut h, 1);
     together(&mut h, vec![mouse(at, false)]);
+    assert!(!shown(&h, BOX), "a click elsewhere closes it");
     let after = all(&mut h);
     assert_eq!((&after.0, after.1, after.3), (&before.0, before.1, before.3), "the text and the place on screen");
     type_text(&mut h, "X");
