@@ -299,7 +299,11 @@ pub(super) fn keep_up(c: &Connection, old: i64, new: i64) -> rusqlite::Result<()
         let before = k.clone();
         let numbers = k.faces.iter_mut().map(|f| &mut f.0).chain(k.no.iter_mut().map(|f| &mut f.0));
         let numbers = numbers.chain(k.face_not.iter_mut().map(|f| &mut f.0)).chain(k.open.iter_mut().map(|f| &mut f.0));
-        numbers.chain(k.stayed.iter_mut().flatten()).filter(|n| **n == old).for_each(|n| *n = new);
+        numbers.filter(|n| **n == old).for_each(|n| *n = new);
+        if let Some(s) = k.stayed.as_mut().filter(|s| s.contains(&old)) {
+            s.remove(&old);
+            s.insert(new);
+        }
         for f in k.fix.iter_mut().flat_map(|f| &mut f.faces).filter(|f| f.id == old && f.key == was) {
             (f.id, f.key) = (new, key.clone());
         }
@@ -312,7 +316,7 @@ pub(super) fn keep_up(c: &Connection, old: i64, new: i64) -> rusqlite::Result<()
 
 /// Notes that somebody asked to undo record `id`, whether that did anything, and the faces it left
 /// where they are.
-pub(super) fn mark_asked(c: &Connection, id: i64, undone: bool, stayed: &[i64]) -> rusqlite::Result<()> {
+pub(super) fn mark_asked(c: &Connection, id: i64, undone: bool, stayed: &HashSet<i64>) -> rusqlite::Result<()> {
     c.execute(
         "UPDATE merges SET undone = MAX(undone, ?2), kept = json_set(kept, '$.stayed', json(?3)) WHERE id = ?1",
         params![id, undone, serde_json::json!(stayed).to_string()],
@@ -377,10 +381,10 @@ pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix) -> rusqlite::
     let since = changed_since(c, id)?;
     let hand: Vec<(i64, i64)> = fix.faces.iter().filter(|f| f.was.auto == 0).filter_map(|f| Some((f.id, f.was.person?))).collect();
     let nobodys = unfounded(c, id, &hand)?;
-    let (mut back, mut stayed, mut yes) = (Vec::new(), Vec::new(), 0);
+    let (mut back, mut stayed, mut yes) = (Vec::new(), HashSet::new(), 0);
     let mut to = HashSet::new();
     for f in &fix.faces {
-        stayed.push(f.id);
+        stayed.insert(f.id);
         let Some((key, cur)) = state(c, f.id)? else { continue };
         if since.contains(&f.id) || !untouched(&key, &cur, f) {
             continue;
@@ -396,7 +400,7 @@ pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix) -> rusqlite::
             }
         }
         put_back(c, f)?;
-        stayed.pop();
+        stayed.remove(&f.id);
         back.push(f.id);
         to.extend(f.now.person);
     }

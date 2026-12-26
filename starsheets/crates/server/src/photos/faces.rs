@@ -892,7 +892,7 @@ pub struct Kept {
     /// Somebody asked to undo it: the faces that left where they are (all of them when it was
     /// refused). None: nobody asked, or a version before card 666 undid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stayed: Option<Vec<i64>>,
+    pub stayed: Option<HashSet<i64>>,
     /// Each moved face's decision before the merge (for its line; not stored in the record).
     #[serde(skip)]
     pub before: Vec<(i64, serde_json::Value)>,
@@ -1153,7 +1153,7 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
         });
     }
     let last: Option<i64> = c.query_row(&format!("SELECT MAX(id) FROM merges WHERE user = ?1 AND undone = 0 AND {A_MERGE}"), [user], |r| r.get(0))?;
-    let mut stayed: Vec<i64> = k.faces.iter().map(|f| f.0).collect();
+    let mut stayed: HashSet<i64> = k.faces.iter().map(|f| f.0).collect();
     if last != Some(id) {
         super::people_record::mark_asked(c, id, false, &stayed)?;
         return none(Undo::Newer);
@@ -1176,7 +1176,7 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
                 params![fid, person, auto, grp, suggest, hidden, p],
             )?;
             if n > 0 {
-                stayed.retain(|f| f != fid);
+                stayed.remove(fid);
                 c.execute("UPDATE face_confirmed SET person = ?2 WHERE face = ?1 AND person = ?3", params![fid, person, p])?;
             }
             back += n;

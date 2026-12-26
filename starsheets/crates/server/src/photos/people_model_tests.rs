@@ -157,9 +157,7 @@ fn story(t: &Ix, seed: u64, faults: &mut BTreeMap<String, String>, seen: &mut BT
         presses: Vec::new(),
         story: Vec::new(),
     };
-    for f in np..n {
-        w.looks[f] = rng(&mut r) % np;
-    }
+    w.looks[np..].iter_mut().for_each(|l| *l = rng(&mut r) % np);
     (0..n).for_each(|f| w.look(f));
     // Everybody has a face of their own; the others are with somebody by hand, as a guess, or nobody's.
     for f in 0..np {
