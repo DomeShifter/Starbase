@@ -584,6 +584,64 @@ fn s634_a_key_belongs_to_one_thing() {
     assert!(!has(&h, "Export\u{2026}") && h.state().win.is_open());
 }
 
+/// The Undo of the bar is for the change it tells of, whatever was done since.
+#[test]
+fn s634_the_bars_undo_is_for_its_own_change() {
+    let enter = vec![press(Key::Enter, Modifiers::NONE)];
+    let typing = || {
+        let mut h = open(&["alpha", "beta"]);
+        click(&mut h, "alpha");
+        hit(&mut h, Key::Delete);
+        click(&mut h, "Add a word");
+        typed(&mut h, "kita");
+        assert_eq!(bar(&h), "Removed \u{201c}alpha\u{201d}");
+        h
+    };
+    let mut h = typing();
+    let undo = mouse(&h, "Undo");
+    at_once(&mut h, [enter.clone(), undo.clone()].concat());
+    serve(&mut h);
+    assert_eq!(h.state().texts(), ["alpha", "beta", "kita"]);
+    let mut h = typing();
+    at_once(&mut h, [undo, enter].concat());
+    let line = h.state().win.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+    let texts = h.state().texts();
+    assert!(texts.starts_with(&["alpha".into(), "beta".into()]) && (line == "kita" || texts.len() == 3), "{texts:?} {line}");
+    // Ctrl+Z has reversed it already: the click doesn't go on to the change before.
+    let mut h = open(&["alpha", "beta", "gamma"]);
+    click(&mut h, "alpha");
+    hit(&mut h, Key::Delete);
+    hit(&mut h, Key::Delete);
+    let undo = mouse(&h, "Undo");
+    at_once(&mut h, [vec![press(Key::Z, Modifiers::COMMAND)], undo].concat());
+    assert_eq!(h.state().texts(), ["beta", "gamma"]);
+}
+
+/// "Remove" takes the words that are chosen when its turn comes.
+#[test]
+fn s634_remove_takes_what_is_chosen_by_then() {
+    let chosen = || {
+        let mut h = open(&["alpha", "beta", "delta", "gamma"]);
+        click(&mut h, "alpha");
+        click_with(&mut h, "beta", Modifiers::COMMAND);
+        h
+    };
+    let (space, all) = (vec![press(Key::Space, Modifiers::NONE)], vec![press(Key::A, Modifiers::COMMAND)]);
+    let mut h = chosen();
+    let remove = mouse(&h, "Remove");
+    at_once(&mut h, [space.clone(), remove.clone()].concat());
+    assert_eq!(h.state().texts(), ["beta", "delta", "gamma"], "Space took beta out of the choice");
+    let mut h = chosen();
+    at_once(&mut h, [remove.clone(), space].concat());
+    assert_eq!(h.state().texts(), ["delta", "gamma"]);
+    let mut h = chosen();
+    at_once(&mut h, [all.clone(), remove.clone()].concat());
+    assert!(h.state().texts().is_empty(), "all were chosen");
+    let mut h = chosen();
+    at_once(&mut h, [remove, all].concat());
+    assert_eq!((h.state().texts(), picked(&h)), (vec!["delta".to_string(), "gamma".into()], vec!["delta".to_string(), "gamma".into()]));
+}
+
 #[test]
 fn s634_a_double_click_on_a_bin_removes_one_word() {
     let mut h = open(&["alpha", "beta", "delta", "gamma"]);
