@@ -472,12 +472,15 @@ impl SettingsWindow {
 /// The Spelling section (drawn by the design crate, the same in Docs, card 574). Changes apply
 /// straight away (the words are kept on the server as you add them), so Cancel doesn't undo them.
 fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm) {
-    use crate::spelling::{self, Source};
+    use crate::spelling;
     use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, WordsKept, spelling_section};
     use starbase_spell::Language;
+    use starbase_spell::word_sync::{Book, Kept, old_words};
     spelling::request_words();
-    let (p, words, source, error, unread, unkept) =
-        spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone(), s.unread.is_some(), s.unkept));
+    let (p, words, kept) = spelling::with(|s| (s.prefs, s.book.texts(), s.book.kept()));
+    let named = spelling::with(|s| s.book.keeps());
+    let (unsent, no_dictionary) = spelling::with(|s| (s.book.error().map(str::to_string), s.error.clone()));
+    let damaged = spelling::with(|s| s.book.damaged());
     let parts = SpellingParts {
         look: house::house_look(),
         tick: house::checkbox,
@@ -486,33 +489,47 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
         },
         target: house::target,
     };
-    let kept = match source {
-        Source::Unasked | Source::Loading => WordsKept::Loading,
-        Source::Server => WordsKept::Account,
-        Source::Local if unkept => WordsKept::ThisVisit,
-        Source::Local if unread => WordsKept::BrowserMeanwhile,
-        Source::Local => WordsKept::ThisBrowser,
+    let kept = match kept {
+        Kept::Unasked | Kept::Loading => WordsKept::Loading,
+        Kept::Server => WordsKept::Account,
+        Kept::SignedOut if named => WordsKept::ThisBrowser,
+        Kept::SignedOut => WordsKept::ThisVisit,
+        // Words that wait here can be seen and added to.
+        Kept::Unread if !words.is_empty() => WordsKept::BrowserMeanwhile,
+        Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
     };
+    let can_retry = unsent.is_some();
+    let error = unsent.or(no_dictionary);
+    let old = if kept == WordsKept::Account { old_words(&spelling::Browser) } else { Vec::new() };
     let view = SpellingView {
         on: p.on,
         grammar: p.grammar,
-        us: p.lang == Language::EnUs,
+        languages: &Language::ALL.map(Language::name),
+        language: Language::ALL.iter().position(|l| *l == p.lang).unwrap_or_default(),
         words: &words,
         kept,
         error: error.as_deref(),
-        can_retry: false,
-        // spelling.rs sends one change at a time, in order.
+        can_retry,
+        damaged,
+        old: &old,
+        // The book sends one change at a time, in order.
         busy: false,
     };
     for act in spelling_section(ui, &parts, form, &view) {
         match act {
-            SpellingAct::Choices { on, grammar, us } => {
-                spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang: if us { Language::EnUs } else { Language::EnGb } });
+            SpellingAct::Choices { on, grammar, language } => {
+                let lang = Language::ALL.get(language).copied().unwrap_or_default();
+                spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang });
             }
             SpellingAct::Add(w) => spelling::add_word(&w),
-            SpellingAct::Remove(w) => spelling::remove_word(&w),
+            SpellingAct::Remove(w) => form.undo = spelling::remove_word(&w),
+            SpellingAct::Undo => form.undo.take().into_iter().for_each(spelling::undo),
             SpellingAct::Import(t) => spelling::import_text(&t),
-            SpellingAct::TryAgain => {}
+            SpellingAct::StartNew => spelling::book(Book::start_new),
+            SpellingAct::AddOld(l) => drop(spelling::book(|b| b.add_old(&l, &spelling::Browser))),
+            SpellingAct::ForgetOld(l) => starbase_spell::word_sync::forget_old(&l, &spelling::Browser),
+            SpellingAct::PutBackOld(l) => starbase_spell::word_sync::put_back_old(&l, &spelling::Browser),
+            SpellingAct::TryAgain => spelling::book(Book::ask_read),
         }
     }
 }

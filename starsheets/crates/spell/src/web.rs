@@ -4,6 +4,8 @@
 //! The answer-reading parts are plain functions so they are tested natively; only the actual
 //! `fetch` calls exist in the wasm build.
 
+use crate::own_words::{Did, from_parts};
+use crate::word_sync::{Answer, List};
 use crate::{Language, Speller};
 use serde_json::Value;
 
@@ -22,6 +24,10 @@ pub const OTHER_PERSON: u16 = 422;
 pub struct WordsError {
     pub status: u16,
     pub message: String,
+    /// Whose words the server was asked about, when it said so.
+    pub who: Option<String>,
+    /// The file is there but isn't a list of words: only a new dictionary helps.
+    pub damaged: bool,
 }
 
 impl WordsError {
@@ -35,9 +41,10 @@ impl WordsError {
     }
 
     /// No for good: the same request would be refused again. Not signed out, too slow, too early or too
-    /// often: those pass.
+    /// often: those pass. Nor 404 and 405: a server that was put back to an older version doesn't know the
+    /// call, and that says nothing about the word.
     pub fn refused(&self) -> bool {
-        (400..500).contains(&self.status) && !matches!(self.status, 401 | 408 | 425 | 429) && !self.other_person()
+        (400..500).contains(&self.status) && !matches!(self.status, 401 | 404 | 405 | 408 | 425 | 429) && !self.other_person()
     }
 
     /// What the person is told when a change of their words failed.
@@ -65,26 +72,21 @@ pub fn dict_url(lang: Language, ext: &str) -> String {
     format!("{DICT_BASE}/{DICT_HASH}/{}/spelling.{ext}", lang.dir())
 }
 
-/// Request body of "add one word" and "remove one word": a word is never part of an address, where some
-/// (`import`, `..`) mean something else.
-pub fn word_body(word: &str) -> String {
-    serde_json::json!({ "word": word }).to_string()
-}
-
-/// Request body of the import.
-pub fn import_body(words: &[String]) -> String {
-    serde_json::json!({ "words": words }).to_string()
-}
-
-/// The `words` list of a words-API answer, or the server's error text.
-pub fn parse_words(status: u16, body: &str) -> Result<Vec<String>, WordsError> {
+/// Reads a words-API answer: the list, or the server's error text.
+pub fn parse_answer(status: u16, body: &str) -> Answer {
     let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    if status != 200 {
-        let message = json["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("the words list answered {status}"));
-        return Err(WordsError { status, message });
+    let who = json["for"].as_str().map(str::to_string);
+    let error = |message: String| Err(WordsError { status, message, who: who.clone(), damaged: json["damaged"] == true });
+    if matches!(status, 404 | 405) {
+        return error("The server can't change your dictionary right now.".into());
     }
-    let list = json["words"].as_array().ok_or_else(|| WordsError { status, message: "the words list answer had no words".into() })?;
-    Ok(list.iter().filter_map(|w| w.as_str().map(str::to_lowercase)).collect())
+    if status != 200 {
+        return error(json["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("the words list answered {status}")));
+    }
+    match from_parts(&json["words"], json.get("more")) {
+        Some(words) => Ok(List { who, words, did: Did::from_json(&json["did"]), made: json["made"] == true }),
+        None => error("the words list answer had no words".into()),
+    }
 }
 
 /// Builds a [`Speller`] from the fetched file texts.
@@ -95,6 +97,7 @@ pub fn speller_from(lang: Language, aff: &str, dic: &str) -> Result<Speller, Str
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod net {
     use super::*;
+    use crate::word_sync::{Book, Op, Shelf, change_body};
     use wasm_bindgen::JsCast;
 
     async fn request(method: &str, url: &str, body: Option<String>) -> Result<(u16, String), String> {
@@ -122,21 +125,78 @@ mod net {
         Ok((resp.status(), text.as_string().unwrap_or_default(), resp.headers()))
     }
 
-    /// Sends one request of [`crate::word_sync`]. `other` = `starbase_design::page_person::other`: what is
-    /// said when the answer is about somebody else than the page's person; nothing of it is used then.
-    pub async fn send(op: &crate::word_sync::Op, other: fn(&web_sys::Headers) -> Option<String>) -> Result<Vec<String>, WordsError> {
-        use crate::word_sync::Op;
+    /// Sends one request of the [`Book`]. `other` = `starbase_design::page_person::other`: what is said when
+    /// the answer is about somebody else than the page's person; nothing of it is used then.
+    pub async fn send(op: &Op, other: fn(&web_sys::Headers) -> Option<String>) -> Answer {
         let (method, url, body) = match op {
             Op::Read => ("GET", WORDS_API.to_string(), None),
-            Op::Add(w) => ("POST", WORDS_API.to_string(), Some(word_body(w))),
-            Op::Import(l) => ("POST", format!("{WORDS_API}/import"), Some(import_body(l))),
-            Op::Remove(w) => ("POST", format!("{WORDS_API}/remove"), Some(word_body(w))),
+            Op::Change { who, change } => ("POST", format!("{WORDS_API}/change"), Some(change_body(who, change))),
+            Op::New { who } => ("POST", format!("{WORDS_API}/new"), Some(serde_json::json!({ "for": who }).to_string())),
         };
-        let (status, text, headers) = ask(method, &url, body).await.map_err(|message| WordsError { status: 0, message })?;
+        let failed = |status, message| WordsError { status, message, who: None, damaged: false };
+        let (status, text, headers) = ask(method, &url, body).await.map_err(|message| failed(0, message))?;
         match other(&headers).filter(|_| status != OTHER_PERSON) {
-            Some(message) => Err(WordsError { status: OTHER_PERSON, message }),
-            None => parse_words(status, &text),
+            Some(message) => Err(failed(OTHER_PERSON, message)),
+            None => parse_answer(status, &text),
         }
+    }
+
+    /// This browser's `localStorage`.
+    pub struct Browser;
+
+    impl Shelf for Browser {
+        fn get(&self, name: &str) -> Option<String> {
+            web_sys::window()?.local_storage().ok()??.get_item(name).ok()?
+        }
+
+        fn set(&self, name: &str, value: Option<&str>) -> bool {
+            let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else { return false };
+            match value {
+                Some(v) => s.set_item(name, v).is_ok(),
+                None => s.remove_item(name).is_ok(),
+            }
+        }
+    }
+
+    /// Runs a function on the app's one book.
+    pub type WithBook = fn(&mut dyn FnMut(&mut Book));
+
+    /// Whose page this is (`starbase_design::page_person`: `current`, `account` and `other`).
+    #[derive(Clone, Copy)]
+    pub struct Page {
+        pub current: fn() -> Option<String>,
+        pub account: fn() -> Option<String>,
+        pub other: fn(&web_sys::Headers) -> Option<String>,
+    }
+
+    impl Page {
+        fn tell(self, b: &mut Book) {
+            if let Some(who) = (self.current)() {
+                b.opened_by(&who, (self.account)().as_deref(), &Browser);
+            }
+        }
+    }
+
+    /// Sends what is waiting, one request at a time: an answer starts the next one. `with` runs a
+    /// function on the app's book; `answered` is called after each answer (to draw again).
+    pub fn pump(with: WithBook, answered: fn(), page: Page) {
+        let mut op = None;
+        with(&mut |b| {
+            page.tell(b);
+            op = b.next(&Browser);
+        });
+        let Some(op) = op else { return };
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut answer = Some(send(&op, page.other).await);
+            with(&mut |b| {
+                page.tell(b);
+                if let Some(a) = answer.take() {
+                    b.answered(a, &Browser);
+                }
+            });
+            answered();
+            pump(with, answered, page);
+        });
     }
 
     thread_local! {
@@ -186,7 +246,7 @@ mod net {
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{came_back, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, send};
+pub use net::{Browser, Page, came_back, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, pump, send};
 
 #[cfg(test)]
 mod tests {
@@ -202,16 +262,20 @@ mod tests {
 
     #[test]
     fn answers() {
-        assert_eq!(parse_words(200, r#"{"words":["a","b"]}"#).unwrap(), vec!["a", "b"]);
-        let e = parse_words(400, r#"{"error":"Your dictionary is full"}"#).unwrap_err();
-        assert_eq!((e.status, e.message.as_str()), (400, "Your dictionary is full"));
-        assert!(parse_words(401, "").unwrap_err().signed_out());
-        assert!(parse_words(200, "nope").is_err());
-        let no = |status| WordsError { status, message: String::new() }.refused();
-        assert!([400, 403, 404, 405, 409, 413].into_iter().all(no), "asking again changes nothing");
-        assert!(![0, 401, 408, 422, 425, 429, 500, 503].into_iter().any(no), "these pass, or nobody knows");
-        assert_eq!(word_body("x"), r#"{"word":"x"}"#);
-        assert_eq!(import_body(&["a".into()]), r#"{"words":["a"]}"#);
+        let l = parse_answer(200, r#"{"words":["a","kita"],"more":{"kita":{"as":"Kita"}},"for":"ann","did":{"added":[{"as":"Kita"}]}}"#).unwrap();
+        assert_eq!((l.who.as_deref(), l.words["kita"].text.as_str(), l.did.added.len()), (Some("ann"), "Kita", 1));
+        assert_eq!(parse_answer(200, r#"{"words":["a"]}"#).unwrap().words.len(), 1, "an older server's answer");
+        let e = parse_answer(503, r#"{"error":"Not now","for":"ann"}"#).unwrap_err();
+        assert_eq!((e.status, e.message.as_str(), e.who.as_deref()), (503, "Not now", Some("ann")));
+        assert!(!e.damaged && parse_answer(503, r#"{"error":"Damaged","damaged":true}"#).unwrap_err().damaged);
+        assert!(parse_answer(401, "").unwrap_err().signed_out());
+        let no = |status| WordsError { status, message: String::new(), who: None, damaged: false }.refused();
+        assert!([400, 403, 409, 413].into_iter().all(no), "asking again changes nothing");
+        assert!(![0, 401, 404, 405, 408, 422, 425, 429, 500, 503].into_iter().any(no), "these pass, or nobody knows");
+        assert!([404, 405].into_iter().all(|s| parse_answer(s, "").unwrap_err().message.starts_with("The server can't")));
+        let made = |body| parse_answer(200, body).unwrap().made;
+        assert!(made(r#"{"words":[],"made":true}"#) && !made(r#"{"words":["a"]}"#));
+        assert!(parse_answer(200, "nope").is_err() && parse_answer(200, r#"{"words":[7]}"#).is_err());
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub mod thesaurus;
 pub mod web;
 pub mod word_sync;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use craft_proof::affix::AffixDict;
@@ -62,6 +62,14 @@ impl Language {
         match self {
             Language::EnGb => "English (UK)",
             Language::EnUs => "English (US)",
+        }
+    }
+
+    /// The name written out, for the drop-downs in Settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::EnGb => "British English (UK)",
+            Language::EnUs => "American English (US)",
         }
     }
 
@@ -122,8 +130,8 @@ pub struct Speller {
     dict: AffixDict,
     /// Modern words (ours + craft-i18n's), lower case.
     extra: HashSet<String>,
-    /// The user's own words, lower case.
-    user: HashSet<String>,
+    /// The user's own words: by key ([`own_words::key`]), as they were typed.
+    user: HashMap<String, String>,
 }
 
 /// Lower-cased word lines of a list (`#` comments and blanks skipped).
@@ -136,7 +144,7 @@ impl Speller {
     pub fn from_hunspell(lang: Language, aff: &str, dic: &str) -> Result<Speller, String> {
         let dict = AffixDict::from_hunspell_english(aff, dic, &[])?;
         let extra = list_words(MODERN_WORDS).chain(list_words(CRAFT_EXTRA)).collect();
-        Ok(Speller { lang, dict, extra, user: HashSet::new() })
+        Ok(Speller { lang, dict, extra, user: HashMap::new() })
     }
 
     /// The built-in data for `lang` (feature `embed`, and tests).
@@ -159,20 +167,21 @@ impl Speller {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.user = words.into_iter().map(|w| w.as_ref().trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+        self.user.clear();
+        words.into_iter().for_each(|w| self.add_user_word(w.as_ref()));
     }
 
     /// Add one user word ("Add to dictionary").
     pub fn add_user_word(&mut self, word: &str) {
-        let w = word.trim().to_lowercase();
+        let w = own_words::key(word);
         if !w.is_empty() {
-            self.user.insert(w);
+            self.user.insert(w, word.trim().to_string());
         }
     }
 
     /// Is `w` (lower case) in the add-on or user lists, directly or as a simple inflection?
     fn in_lists(&self, w: &str) -> bool {
-        let has = |s: &str| self.extra.contains(s) || self.user.contains(s);
+        let has = |s: &str| self.extra.contains(s) || self.user.contains_key(s);
         if has(w) {
             return true;
         }
@@ -183,7 +192,7 @@ impl Speller {
 
     /// Is `word` spelt right, ignoring the skip rules?
     fn known(&self, word: &str) -> bool {
-        let w = word.replace('’', "'");
+        let w = own_words::plain(word);
         if self.dict.check(&w) || self.in_lists(&w.to_lowercase()) {
             return true;
         }
@@ -229,9 +238,9 @@ impl Speller {
         let mut near: Vec<(usize, &String)> = self
             .user
             .iter()
-            .chain(self.extra.iter())
-            .filter_map(|c| {
-                let d = distance(&lower, &c.chars().collect::<Vec<_>>(), 2);
+            .chain(self.extra.iter().map(|w| (w, w)))
+            .filter_map(|(k, c)| {
+                let d = distance(&lower, &k.chars().collect::<Vec<_>>(), 2);
                 (d <= 2).then_some((d, c))
             })
             .collect();
