@@ -316,20 +316,21 @@ fn undo(h: &mut H) {
     steps(h, 3);
 }
 
-/// The clock of the test window goes on by itself, a sixtieth of a second a frame.
+/// The clock of the test window goes on by itself, a quarter of a second a frame.
 fn pause(h: &mut H) {
-    steps(h, 60);
+    steps(h, 8);
 }
 
 fn press(h: &mut H, name: &str, times: usize) {
     let at = crate::shell::targets(&h.ctx)[name].clone();
     let pos = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    steps(h, 1);
     for _ in 0..times {
-        for pressed in [true, false] {
-            let button = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-            h.input_mut().events.extend([Event::PointerMoved(pos), button]);
-            steps(h, 1);
-        }
+        // Down and up in one frame: two of them are near enough for a double click.
+        let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([button(true), button(false)]);
+        steps(h, 1);
     }
     steps(h, 4);
 }

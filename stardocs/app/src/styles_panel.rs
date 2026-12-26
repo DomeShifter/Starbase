@@ -507,7 +507,7 @@ fn number(v: f32) -> String {
 /// "16 and 20", "Arial, Calibri and Roboto".
 fn joined(all: &[String]) -> String {
     match all {
-        [head @ .., a, b] if head.is_empty() => format!("{a} and {b}"),
+        [a, b] => format!("{a} and {b}"),
         [head @ .., last] if !head.is_empty() => format!("{} and {last}", head.join(", ")),
         _ => all.concat(),
     }
@@ -520,7 +520,8 @@ fn lower_first(s: &str) -> String {
 
 /// The differences in one line: "Size 20, not bold, red".
 pub fn reasons(all: &[Reason], length: &dyn Fn(f32) -> String) -> String {
-    let words: Vec<String> = all.iter().enumerate().map(|(i, r)| if i == 0 { one_reason(r, length) } else { lower_first(&one_reason(r, length)) }).collect();
+    let words: Vec<String> =
+        all.iter().enumerate().map(|(i, r)| if i == 0 { one_reason(r, length) } else { lower_first(&one_reason(r, length)) }).collect();
     words.join(", ")
 }
 

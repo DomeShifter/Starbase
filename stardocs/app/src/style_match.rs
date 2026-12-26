@@ -11,7 +11,7 @@ use wordcraft_doc::para::OBJ;
 use wordcraft_doc::props::{LineSpacing, Underline};
 use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
 use wordcraft_doc::styles::PartSet;
-use wordcraft_doc::{Align, CharProps, Document, ParaProps, Paragraph, Path, Rgb, Style, StyleKind, StyleSheet, StoryRef, TextColor};
+use wordcraft_doc::{Align, CharProps, Document, ParaProps, Paragraph, Path, Rgb, StoryRef, Style, StyleKind, StyleSheet, TextColor};
 
 /// The styles the panel is about, as (id, name) in a document of our own. A Word file in another language
 /// has the same names, but ids of its own.

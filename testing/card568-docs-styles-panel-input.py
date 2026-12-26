@@ -127,8 +127,8 @@ def one(br, theme, base, testn):
         check("Show goes to the heading, and typing goes behind it", s.wait_for(lambda: "On the day!" in (s.snapshot("text") or ""), 5), s.snapshot("text"))
         s.pg.keyboard.press("Control+z"); s.wait_for(fresh, 5)
 
-        click("styles:match0")
-        says("Make it match: one less", "2 of 5 look different from their style")
+        x, y = at("styles:match0"); s.pg.mouse.move(x, y); s.pg.wait_for_timeout(300); s.pg.mouse.dblclick(x, y); s.pg.wait_for_timeout(500)
+        says("Make it match, with a double click: only one less", "2 of 5 look different from their style")
         x = heading(fid, "Getting started")
         check("the saved heading has its style and nothing by hand", "berschrift1" in x and not re.search(r"<w:(jc|sz|color)\b", x), x)
         s.pg.keyboard.press("Control+z")
