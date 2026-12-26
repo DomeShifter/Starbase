@@ -47,7 +47,8 @@ impl AfterWindow {
 
     /// The page can't have the keyboard in the frame in which the window closes: egui still lets nothing under
     /// it have that, and the page's wish would be used up. It reads keys from the frame after it got them.
-    pub fn end(&mut self, app: &mut WordApp, ctx: &egui::Context, over: bool) {
+    /// `by_form`: the window that closed has taken its own typing out of this frame, what is left is the page's.
+    pub fn end(&mut self, app: &mut WordApp, ctx: &egui::Context, over: bool, by_form: bool) {
         let closed = std::mem::replace(&mut self.over, over) && !over;
         if over {
             // Opened again before the text had what was typed for it: that waits for the next closing.
@@ -69,7 +70,7 @@ impl AfterWindow {
             i.events = rest;
             typed
         });
-        self.late.extend(if closed { std::mem::take(&mut self.after) } else { typed });
+        self.late.extend(if closed && !by_form { std::mem::take(&mut self.after) } else { typed });
         // The page, or a box that had the keyboard before, reads them now; so does a window of WordCraft's.
         let read = !closed && (app.canvas.focused || ctx.text_edit_focused());
         if read || self.left == 0 || app.dialog.is_some() {

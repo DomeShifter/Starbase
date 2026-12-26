@@ -717,6 +717,8 @@ mod copy_out_tests;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+/// What a typed address becomes (Docs' Link window, links in notes), pure.
+pub mod link_address;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.
 pub mod lookalike_arrive;
 /// Card 368 S3b-A2: the three lead decisions of 17 Dec on the giver rule, table tests.
