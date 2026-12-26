@@ -916,11 +916,6 @@ pub fn card_frame() -> Frame {
     })
 }
 
-/// A small floating bubble (the calculation preview): 8 x 4 padding, 4 px corners.
-pub fn bubble_frame() -> Frame {
-    card_frame().inner_margin(Margin::symmetric(S as i8, XS as i8)).corner_radius(CornerRadius::same(FIELD_RADIUS))
-}
-
 /// The frame of a side panel (data validation, conditional formatting): 16 px all round.
 pub fn panel_frame() -> Frame {
     Frame::NONE.fill(theme::card()).inner_margin(Margin::same(L as i8)).stroke(Stroke::new(1.0, theme::divider()))

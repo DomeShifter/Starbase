@@ -414,6 +414,10 @@
         if (k.length === 1 && (e.shiftKey ? shifted : plain).indexOf(k) >= 0) e.preventDefault();
       }, true);
     })();
+    // F1 opens the help of the function being typed (formulabox.rs), not the browser's own help.
+    window.addEventListener('keydown', function (e) {
+      if (window.__ssFormulaHelp && e.key === 'F1' && !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)) e.preventDefault();
+    }, true);
     // Ctrl/Alt+Shift+digit shortcuts (Alt+Shift+5 strikethrough, Ctrl+Shift+5 percent, the
     // border keys): the browser names the key after the symbol Shift makes ("%", "£", "&"), which
     // the app's toolkit doesn't know, so the press was dropped and only the symbol was typed
