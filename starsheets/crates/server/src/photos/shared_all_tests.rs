@@ -427,6 +427,33 @@ async fn the_overview_says_when_someones_albums_cant_be_read() {
     keeps(&g, "sann");
 }
 
+/// The shares can't be read for a moment, whichever read of them: the whole overview, or `incomplete`, never
+/// just nothing.
+#[tokio::test]
+async fn the_overview_says_when_the_shares_cant_be_read() {
+    let w = world("shares").await;
+    let cards = |g: &Got| (g.json["folders"].as_array().map(Vec::len), g.json["albums"].as_array().map(Vec::len));
+    let whole = (Some(1), Some(1));
+    let g = get(&w.app, PAGE, Some("sbob"), &[]).await;
+    assert_eq!((cards(&g), &g.json["incomplete"]), (whole, &json!(false)), "control");
+    let file = w.app.store.meta().join("sharing.json");
+    let mut short = 0;
+    for ok in 0..20 {
+        crate::store::fail_read_anywhere(&file, ok);
+        let g = get(&w.app, PAGE, Some("sbob"), &[]).await;
+        let failed = crate::store::end_fail_anywhere(&file);
+        let said = g.status == 503 || g.json["incomplete"] == json!(true);
+        assert!(cards(&g) == whole || said, "read {ok}: {} {}", g.status, g.json);
+        short += usize::from(g.status == 200 && cards(&g) != whole);
+        if !failed {
+            break;
+        }
+    }
+    assert!(short > 0, "control: a failed read does leave something out");
+    let g = get(&w.app, PAGE, Some("sbob"), &[]).await;
+    assert_eq!((cards(&g), &g.json["incomplete"]), (whole, &json!(false)), "the next look");
+}
+
 /// The list of my drives never leaves one out without saying so, whichever read of its record fails.
 #[tokio::test]
 async fn the_list_of_drives_says_when_a_record_cant_be_read() {
