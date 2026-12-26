@@ -209,14 +209,14 @@ impl Plan {
             let mut before = before;
             for i in order {
                 let doc = docs.get(i).ok_or("no document")?;
-                let (new, step, lost) = work.step(doc, &reader.read(doc), before.as_deref(), if i == at { clipboard } else { "" })?;
+                let (new, step) = work.step(doc, &reader.read(doc), before.as_deref(), if i == at { clipboard } else { "" })?;
                 #[cfg(test)]
                 let new = tests::spoiled(new);
                 if !same_but_for_comments(doc, &new) {
                     return Err("more than the comments would change".into());
                 }
                 if i == at {
-                    no_place = lost;
+                    no_place = self.account(doc, &new, &step)?;
                 }
                 if let Some(o) = out.get_mut(i) {
                     *o = Some(new);
@@ -229,6 +229,29 @@ impl Plan {
         run(&mut { back }, first.clone())?;
         run(&mut { forth }, first)?;
         Ok((out.into_iter().flatten().collect(), no_place))
+    }
+
+    /// The new and changed comments of the newer file, and all they answer.
+    fn wanted(&self) -> BTreeSet<u32> {
+        self.added.union(&self.changed).flat_map(|id| upwards(*id, |id| self.newer.get(&id)?.parent)).collect()
+    }
+
+    /// Every comment that came in is at its words, or without a place (those are given back), or
+    /// its text was deleted in one of the steps. None is missing for another reason.
+    fn account(&self, old: &Document, new: &Document, step: &Step) -> Result<Vec<u32>, String> {
+        let placed = Reader::default().read(new).places();
+        let mut no_place = Vec::new();
+        for id in self.wanted() {
+            let c = self.newer.get(&id).ok_or("a comment that wasn't read")?;
+            if !has(new, c) {
+                if step.found.get(&self.root(id)) != Some(&Found::Gone) {
+                    return Err("a comment would be left out".into());
+                }
+            } else if c.parent.is_none() && !has(old, c) && !placed.contains_key(&id) {
+                no_place.push(id);
+            }
+        }
+        Ok(no_place)
     }
 }
 
@@ -274,7 +297,7 @@ struct Work<'a> {
 }
 
 impl Work<'_> {
-    fn step(&mut self, old: &Document, text: &Text, before: Option<&Step>, clipboard: &str) -> Result<(Document, Step, Vec<u32>), String> {
+    fn step(&mut self, old: &Document, text: &Text, before: Option<&Step>, clipboard: &str) -> Result<(Document, Step), String> {
         let plan = self.plan;
         let mut doc = old.clone();
         // Out: with all that only an undone step says in answer.
@@ -304,9 +327,8 @@ impl Work<'_> {
         }
         let mut found = BTreeMap::new();
         let mut put: Vec<(u32, Span)> = Vec::new();
-        let mut lost = Vec::new();
         let look = Look { newer: self.newer_text, places: self.places, text, before, direct: Default::default(), beside: Default::default() };
-        let wanted: BTreeSet<u32> = plan.added.union(&plan.changed).flat_map(|id| upwards(*id, |id| plan.newer.get(&id)?.parent)).collect();
+        let wanted = plan.wanted();
         let roots: BTreeSet<u32> = wanted.iter().map(|id| plan.root(*id)).collect();
         for root in roots {
             // Also those that need no mark in this step: the step beside it goes by them.
@@ -323,7 +345,7 @@ impl Work<'_> {
             // Where the thread was deleted all of it is back; where only an answer was, only what is
             // new, or has something new below it.
             let missing = plan.newer.iter().filter(|(id, c)| plan.root(**id) == root && !has(old, c) && (!there || wanted.contains(id)));
-            for (id, c) in missing {
+            for (id, _) in missing {
                 if doc.comments.contains_key(id) {
                     return Err(format!("two comments with the number {id}"));
                 }
@@ -331,16 +353,13 @@ impl Work<'_> {
                 let from = self.newer_doc.comments.get(id).ok_or("a comment that wasn't read")?;
                 doc.parts.insert(part, Part { kind: PartKind::Comment, blocks: plain_words(self.newer_doc, *id)?, ..Default::default() });
                 doc.comments.insert(*id, wordcraft_engine::doc::Comment { part, ..from.clone() });
-                match place(*id) {
-                    Found::At(span) => put.push((*id, span)),
-                    // An answer needs none of its own.
-                    _ if c.parent.is_none() => lost.push(*id),
-                    _ => {}
+                if let Found::At(span) = place(*id) {
+                    put.push((*id, span));
                 }
             }
         }
         self.marks(&mut doc, text, &gone, &put)?;
-        Ok((doc, Step { text: text.clone(), found }, lost))
+        Ok((doc, Step { text: text.clone(), found }))
     }
 
     /// Takes the marks of `gone` out of `doc` and puts in those of `put`.
@@ -631,7 +650,8 @@ impl Look<'_> {
             let search = Search::new(&old, &new);
             self.places.iter().map(|(id, s)| (*id, self.checked(self.newer, *s, search.find(*s)))).collect()
         });
-        let direct = direct.get(&id).copied().unwrap_or(Found::Unsure);
+        // Moved in one step and edited in another looks deleted from here: only a step beside can tell.
+        let direct = direct.get(&id).copied().filter(|f| *f != Found::Gone).unwrap_or(Found::Unsure);
         // Gone in the step beside it, and this one has its words no more often: still gone.
         let gone = self.before.filter(|b| direct == Found::Unsure && b.found.get(&id) == Some(&Found::Gone));
         let still = gone.is_some_and(|b| {
