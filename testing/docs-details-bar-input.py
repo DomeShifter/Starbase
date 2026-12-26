@@ -67,7 +67,7 @@ def page_number(s, tag, res):
     # A click on the page.
     open_box(); s.key("2"); p = s.snapshot("pages")[3]
     p = [p["x"], p["y"], p["w"], p["h"]] if isinstance(p, dict) else p
-    s.click_xy(p[0] + p[2] / 2, p[1] + 300); time.sleep(0.8)
+    s.click_xy(p[0] + p[2] / 2, 430); time.sleep(0.8)
     res["click-elsewhere"] = not is_open() and tops() == before and text() == start
     # Ctrl+F opens our search, not the browser's: what is typed next goes there.
     open_box(); s.key("2"); s.key("ctrl+f"); time.sleep(1); s.key("p"); time.sleep(0.8)
