@@ -31,13 +31,14 @@ type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
 
 #[test]
 fn comment_place_follows_its_text() {
-    let rows: [Row; 34] = [
+    let rows: [Row; 35] = [
         (
             "a blank line below, and more changed under that",
             &["Intro", "Two of [these words] are here", "", "Last line here", "End"],
             &["Intro", "Two of [these words] are there", "", "Last line here, too", "End"],
         ),
         ("untouched", &["One", "Two [words] here"], &["One", "Two [words] here"]),
+        ("only the end of a line", &["One", "Two words[", "]are here"], &["Zero", "One", "Two words[", "]are here"]),
         ("a paragraph put in above", &["One", "Two [words] here"], &["Zero", "One", "Two [words] here"]),
         ("moved", &["Two [words] here, not a short one", "One", "Three"], &["One", "Three", "Two [words] here, not a short one"]),
         ("changed before it", &["One", "Two [words] here"], &["One", "Twenty [words] here"]),
@@ -91,10 +92,11 @@ fn comment_place_follows_its_text() {
 
 #[test]
 fn comment_place_says_when_its_text_is_gone() {
-    let rows: [Row; 6] = [
+    let rows: [Row; 7] = [
         ("its paragraph deleted", &["One", "Two [words] here", "End"], &["One", "End"]),
         ("its words deleted", &["One", "Two [words] here"], &["One", "Two  here"]),
-        ("replaced", &["One", "Two [words] here"], &["One", "Two stuff here"]),
+        ("deleted with the words around it", &["One", "Two [words] here now"], &["One", "Two now"]),
+        ("its paragraph emptied", &["One", "[Two words here]", "End"], &["One", "", "End"]),
         ("everything deleted", &["Two [words] here"], &[""]),
         ("an empty cell's row deleted", &["Name", "[]", "Age"], &["Name", "Age"]),
         ("both its paragraphs deleted", &["A", "[Two", "Three]", "B"], &["A", "B"]),
@@ -108,7 +110,7 @@ fn comment_place_says_when_its_text_is_gone() {
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 34] = [
+    let rows: [Row; 40] = [
         (
             "a line below that is there twice, and more changed under that",
             &["Intro", "Two of [these words] are here", "Yes", "Last line here", "Yes", "End"],
@@ -182,6 +184,17 @@ fn comment_place_never_guesses() {
             &["A", "[The first line is the same as before", "The plan is bad and must be stopped.]", "B"],
             &["A", "The first line is the same as before", "The cat sat on the mat.", "B"],
         ),
+        // Something stands in its place: that may be its text, edited.
+        ("replaced", &["One", "Two [words] here"], &["One", "Two stuff here"]),
+        (
+            "one word replaced before, inside and after it",
+            &["A", "All participants met: two [participants in the group] slept, other participants read.", "B"],
+            &["A", "All people met: two people in the group slept, other people read.", "B"],
+        ),
+        ("its capitals changed", &["A", "Two of [these words] are here", "B"], &["A", "Two of THESE WORDS are here", "B"]),
+        ("deleted, and a word further on too", &["A", "Two of [these] words are here", "B"], &["A", "Two of words here", "B"]),
+        ("only the end of a line, and that line edited", &["A", "Two words[", "]are here", "B"], &["A", "Two more", "are here", "B"]),
+        ("only empty lines, one gone", &["A", "[", "]", "B"], &["A", "", "B"]),
         ("a paragraph's end inside one", &["A", "\u{2029}[words]"], &["A", "\u{2029}words"]),
         ("half of a joined emoji", &["A", "[\u{1F44D}\u{1F3FB}]", "B"], &["A", "\u{1F44D}\u{1F3FD}", "B"]),
     ];

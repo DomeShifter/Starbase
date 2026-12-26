@@ -210,6 +210,8 @@ impl Plan {
             for i in order {
                 let doc = docs.get(i).ok_or("no document")?;
                 let (new, step, lost) = work.step(doc, &reader.read(doc), before.as_deref(), if i == at { clipboard } else { "" })?;
+                #[cfg(test)]
+                let new = tests::spoiled(new);
                 if !same_but_for_comments(doc, &new) {
                     return Err("more than the comments would change".into());
                 }

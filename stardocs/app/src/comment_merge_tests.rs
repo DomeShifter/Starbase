@@ -33,6 +33,11 @@ fn run(s: &mut Session, id: &str, v: serde_json::Value) -> serde_json::Value {
 
 /// Selects `words` in the body, also over the comment marks between them.
 fn pick(s: &mut Session, words: &str) {
+    run(s, "caret.docStart", json!({})); // as a click does: what comes is a step of its own
+    pick_only(s, words);
+}
+
+fn pick_only(s: &mut Session, words: &str) {
     let found = s.doc.para_paths(StoryRef::Body).into_iter().find_map(|path| {
         let letters: Vec<(usize, char)> = letters(s.doc.para(StoryRef::Body, &path)?).collect();
         let text: String = letters.iter().map(|l| l.1).collect();
@@ -41,7 +46,6 @@ fn pick(s: &mut Session, words: &str) {
         let pos = |off| Pos { story: StoryRef::Body, path: path.clone(), off };
         Some(wordcraft_engine::Selection { anchor: pos(from), focus: pos(last + c.len_utf8()) })
     });
-    run(s, "caret.docStart", json!({})); // as a click does: what comes is a step of its own
     s.sel = found.unwrap_or_else(|| panic!("{words} isn't there"));
     s.pending = None;
 }
@@ -257,6 +261,73 @@ fn comment_merge_undo_and_redo_keep_the_comment() {
     assert!(seen(&again).0.contains("Many people forget"));
 }
 
+/// Selects `words` as a click and drag in the middle of typing: what comes stays in the same step.
+fn go_on(s: &mut Session, words: &str, new: &str) {
+    pick_only(s, words);
+    run(s, "text.insert", json!({ "text": new }));
+}
+
+/// Its words were edited in one step, before, inside and after them: that isn't deleted. It stays,
+/// and is reported; Undo has it at its words.
+#[test]
+fn comment_merge_edited_text_is_not_deleted() {
+    const PLAN: &str = "The first line stands here alone.\nAll participants met: two participants in the group slept, other participants read.\nThe last line of all.";
+    type Mine = fn(&mut Session);
+    let all: Mine = |s| assert_eq!(run(s, "edit.replaceAll", json!({"text": "participants", "with": "people"}))["replaced"], 3);
+    let case: Mine = |s| {
+        pick(s, "participants in the group");
+        run(s, "format.changeCase", json!({"mode": "upper"}));
+    };
+    let pasted: Mine = |s| {
+        let line = "All participants met: two participants in the group slept, other participants read.";
+        pick(s, line);
+        run(s, "edit.paste", json!({"text": "Everybody met. A few of those participating in this group were asleep, some had a book."}));
+    };
+    for (what, mine, now) in [("Replace All", all, "two people in the group"), ("Change Case", case, "PARTICIPANTS IN THE GROUP"), ("pasted over", pasted, "in this group")] {
+        let (mut s, t) = both(&file(PLAN), mine, |s| _ = comment_on(s, "participants in the group", "New"));
+        assert!(seen(&s.doc).0.contains(now), "{what}: {}", seen(&s.doc).0);
+        assert_eq!(s.undo_depth(), 1, "{what}: one step");
+        let lost = t.unwrap().no_place;
+        assert_eq!((lost.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]), "{what}");
+        let back = open_bytes("t.docx", &saved(&mut s)).unwrap();
+        assert_eq!(comments(&back), ["New|no place"], "{what}: the file keeps it");
+        s.undo();
+        assert_eq!(comments(&s.doc), ["New|participants in the group"], "{what}: Undo");
+    }
+}
+
+/// Saved in the middle of typing, and typed on: no step has the text of the file any more.
+#[test]
+fn comment_merge_saved_in_the_middle_of_typing() {
+    let mut s = ada(&file(TEXT));
+    pick(&mut s, "alone");
+    run(&mut s, "text.insert", json!({"text": "there"}));
+    let start = saved(&mut s);
+    let depth = s.undo_depth();
+    go_on(&mut s, "Sleep", "Much sleep");
+    go_on(&mut s, "memo", "good memo");
+    go_on(&mut s, "in stud", "of stud");
+    go_on(&mut s, "title", "name");
+    assert_eq!(s.undo_depth(), depth, "one step with what was typed before");
+    let newer = bob(&start, |s| _ = comment_on(s, "memory in", "New"));
+    let taken = take(&mut s, &start, &newer).unwrap();
+    assert_eq!((taken.no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]));
+}
+
+/// On the end of a line and nothing else: there are no words that can be deleted.
+#[test]
+fn comment_merge_on_the_end_of_a_line() {
+    let on_end = |s: &mut Session| {
+        let end = s.doc.para(StoryRef::Body, &Path::top(0)).unwrap().len();
+        s.sel = wordcraft_engine::Selection { anchor: Pos::body(0, end), focus: Pos::body(1, 0) };
+        run(s, "review.newComment", json!({"text": "Join these"}));
+    };
+    let (s, t) = both(&file(TEXT), |s| replace(s, "last", "final"), on_end);
+    assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), vec!["Join these|".to_string()]));
+    let (s, t) = both(&file(TEXT), |s| replace(s, "alone.", "with others"), on_end);
+    assert_eq!((t.unwrap().no_place.len(), comments(&s.doc)), (1, vec!["Join these|no place".to_string()]));
+}
+
 /// Undone to where the text isn't, then on: a comment whose place can't be told isn't lost.
 #[test]
 fn comment_merge_a_place_that_cant_be_told() {
@@ -357,6 +428,51 @@ fn comment_merge_deleted_there() {
     let mut s = session(&start, "Mal");
     take(&mut s, &start, &bob(&start, gone)).unwrap();
     assert_eq!(comments(&s.doc), nothing);
+}
+
+/// A comment made on this page and saved from it, then answered, resolved or deleted by Bob.
+#[test]
+fn comment_merge_my_own_comment_of_this_session() {
+    let with_mine = |hide: serde_json::Value| {
+        let mut s = ada(&file(TEXT));
+        if !hide.is_null() {
+            run(&mut s, "file.privacyOptions", hide);
+        }
+        let id = comment_on(&mut s, "memory", "Mine");
+        let start = saved(&mut s);
+        replace(&mut s, "alone", "x");
+        (s, start, id)
+    };
+    let does = |what: &str, start: &[u8], id: u64| {
+        bob(start, |s| match what {
+            "answer" => drop(run(s, "review.reply", json!({"id": id, "text": "Yes"}))),
+            "resolve" => drop(run(s, "review.resolveComment", json!({"id": id, "value": true}))),
+            "edit" => drop(run(s, "review.editComment", json!({"id": id, "text": "Other"}))),
+            "delete" => drop(run(s, "review.deleteComment", json!({ "id": id }))),
+            _ => _ = comment_on(s, "forget", "New"),
+        })
+    };
+    let rows: [(&str, &[&str]); 5] = [
+        ("answer", &["Mine|memory", "Yes|reply"]),
+        ("resolve", &["Mine|memory|resolved"]),
+        ("edit", &["Other|memory"]),
+        ("delete", &[]),
+        ("another", &["Mine|memory", "New|forget"]),
+    ];
+    for (what, wanted) in rows {
+        let (mut s, start, id) = with_mine(json!(null));
+        take(&mut s, &start, &does(what, &start, id)).unwrap();
+        assert_eq!(comments(&s.doc), wanted, "{what}");
+    }
+    // "Remove my name (or the date) when saving": the file says something else about this comment
+    // than the page, so what Bob did to it can't be told. Refused, never left out in silence.
+    for hide in [json!({"removePersonalInfo": true}), json!({"removeDateTime": true})] {
+        for (what, _) in rows {
+            let (mut s, start, id) = with_mine(hide.clone());
+            let taken = take(&mut s, &start, &does(what, &start, id));
+            assert_eq!(taken, Err("more than comments differs".into()), "{hide}: {what}");
+        }
+    }
 }
 
 #[test]
@@ -575,6 +691,78 @@ fn comment_merge_a_picture_in_a_comment() {
     let part = StoryRef::Part(s.doc.comments[&id].part);
     s.doc.insert_object(&s.doc.end_of(part), image, &Default::default()).unwrap();
     assert_eq!(plain_words(&s.doc, id).unwrap_err(), "a comment with a picture, a list or a table");
+}
+
+/// The same through the whole way: a list and a table the text has too, so that only comments differ.
+#[test]
+fn comment_merge_a_list_or_a_table_in_a_comment() {
+    let start = saved(&mut session(&word_file(BODY), "Ada"));
+    let with = |change: &dyn Fn(&mut Document, u32)| {
+        bob(&start, |s| {
+            let id = u32::try_from(comment_on(s, "site", "Look")).unwrap();
+            let part = s.doc.comments[&id].part;
+            change(&mut s.doc, part);
+        })
+    };
+    let list = with(&|d, part| {
+        let paths = d.para_paths(StoryRef::Body);
+        let numbering = paths.iter().find_map(|p| d.para(StoryRef::Body, p)?.props.numbering.clone());
+        assert!(numbering.is_some());
+        d.para_mut(StoryRef::Part(part), &Path::top(0)).unwrap().props.numbering = numbering;
+    });
+    let table = with(&|d, part| {
+        let table = d.body.iter().find(|b| b.as_para().is_none()).unwrap().clone();
+        d.parts.get_mut(&part).unwrap().blocks.insert(0, table);
+    });
+    for (what, newer) in [("a list", list), ("a table", table)] {
+        assert!(crate::comments_only::only_comments_differ(&start, &newer), "{what}: refused for another reason");
+        let mut s = ada(&start);
+        replace(&mut s, "Second", "Third");
+        assert_eq!(take(&mut s, &start, &newer), Err("a comment with a picture, a list or a table".into()), "{what}");
+    }
+    // The same way takes plain words.
+    let mut s = ada(&start);
+    take(&mut s, &start, &with(&|_, _| {})).unwrap();
+    assert_eq!(comments(&s.doc), ["Look|site"]);
+}
+
+thread_local!(static SPOIL: std::cell::Cell<Option<fn(&mut Document)>> = const { std::cell::Cell::new(None) });
+
+/// A mistake of the program, for the test of the check that comes after it.
+pub(super) fn spoiled(mut doc: Document) -> Document {
+    if let Some(spoil) = SPOIL.get() {
+        spoil(&mut doc);
+    }
+    doc
+}
+
+/// The last check: if more than the comments would change, nothing does.
+#[test]
+fn comment_merge_a_mistake_is_seen_before_anything_changes() {
+    let start = saved(&mut session(&word_file(BODY), "Ada"));
+    let newer = bob(&start, |s| _ = comment_on(s, "site", "New"));
+    fn first(d: &mut Document) -> &mut wordcraft_engine::doc::Paragraph {
+        d.para_mut(StoryRef::Body, &Path::top(0)).unwrap()
+    }
+    let spoils: [(&str, fn(&mut Document)); 4] = [
+        ("a letter", |d| drop(first(d).delete(0, 1).unwrap())),
+        ("a look", |d| first(d).runs.first_mut().unwrap().props.italic = Some(true)),
+        ("a paragraph", |d| drop(d.body.remove(1))),
+        ("the header", |d| {
+            let header = *d.shown_stories().iter().find(|t| d.plain_text(**t).trim() == "On top").unwrap();
+            d.para_mut(header, &Path::top(0)).unwrap().delete(0, 1).unwrap();
+        }),
+    ];
+    for (what, spoil) in spoils {
+        let mut s = ada(&start);
+        replace(&mut s, "Second", "Third");
+        SPOIL.set(Some(spoil));
+        let taken = take(&mut s, &start, &newer);
+        SPOIL.set(None);
+        assert_eq!(taken, Err("more than the comments would change".into()), "{what}");
+        take(&mut s, &start, &newer).unwrap();
+        assert_eq!(comments(&s.doc), ["New|site"], "{what}: without the mistake it is taken");
+    }
 }
 
 /// The line went from the text to the header: no comment follows it there.
