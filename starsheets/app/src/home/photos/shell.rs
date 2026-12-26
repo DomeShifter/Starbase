@@ -924,7 +924,11 @@ impl Home {
         // Not known yet: no number, never 0.
         let here = self.photos.enabled.is_some() && !(n == 0 && (self.photos.reading || self.photos.loading));
         match page {
-            Page::Drives if !all => self.photos.shared.drives.as_ref().map(|d| plural(d.len() as u64, "drive", "drives")),
+            // None listed and one couldn't be read: that isn't 0.
+            Page::Drives if !all => {
+                let known = self.photos.shared.drives.as_ref().filter(|d| !d.is_empty() || !self.photos.shared.drives_lost);
+                known.map(|d| plural(d.len() as u64, "drive", "drives"))
+            }
             Page::WithMe if !all => (n > 0).then(|| plural(n, "single photo", "single photos")),
             _ => here.then(|| library_count(n)),
         }
