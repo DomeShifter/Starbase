@@ -63,7 +63,8 @@ fn a_link_behind_struck_words_is_a_suggestion_of_its_own() {
 
 #[test]
 fn a_changed_text_is_a_suggestion_and_the_old_link_comes_back() {
-    for (all, words, goes) in [("review.acceptAll", "allotment", "https://example.net"), ("review.rejectAll", "shared garden", "https://example.com")] {
+    for (all, words, goes) in [("review.acceptAll", "allotment", "https://example.net"), ("review.rejectAll", "shared garden", "https://example.com")]
+    {
         let mut h = linked("https://example.com");
         run(&mut h, "review.trackChanges", json!({"value": true}));
         select(&mut h, (1, 9), (1, 9));
@@ -147,7 +148,9 @@ fn there(mut h: H, at: usize) {
     let saved = io::open_bytes("a.docx", &docx(&h)).unwrap();
     let main = h.state().app.session.doc.clone();
     for (doc, from) in [(main, "the page"), (saved, "the saved file")] {
-        for (all, words, goes) in [("review.acceptAll", "example.netshed", one("example.net", "https://example.net")), ("review.rejectAll", "Old shed", vec![])] {
+        for (all, words, goes) in
+            [("review.acceptAll", "example.netshed", one("example.net", "https://example.net")), ("review.rejectAll", "Old shed", vec![])]
+        {
             let mut s = Session::new(doc.clone());
             s.run(all, &json!({})).unwrap();
             s.sel = caret.clone();

@@ -81,6 +81,7 @@ class Doc:
     def text(self): return self.s.snapshot("text") or ""
     def link(self): return self.shell().get("link") or {}
     def targets(self): return self.s.snapshot("targets") or {}
+    def changes(self): return [(g["kind"], g["old"], g["new"]) for g in self.s.hook("review.trackedSuggestions") or []]
     def lines(self): return self.text().replace("\r", "").split("\n")
 
     def select(self, block, a, b):
@@ -132,6 +133,7 @@ class Doc:
 
 
 TEXT = "The shared garden shed has a key."
+LEFT = "The garden shed has a key."
 LINK = "example.com"
 
 
@@ -141,14 +143,16 @@ def suggested(d):
     d.select(1, *GONE)
     d.k.press("Delete")
     d.s.pg.wait_for_timeout(500)
-    d.s.need(d.lines()[1] == TEXT, "the deletion is a suggestion", d.lines()[1])
+    had = d.changes()  # The page's text leaves struck words out, so the suggestions are asked for.
+    d.s.need(had == [("delete", "shared ", "")] and d.lines()[1] == LEFT, "the deletion is a suggestion", (had, d.lines()[1]))
     d.select(1, GONE[1], GONE[1])
     d.s.need(d.open(), "Ctrl+K opens the Link window")
     d.type(LINK)
     d.k.press("Enter")
     d.s.pg.wait_for_timeout(800)
-    d.s.need(d.lines()[1] == TEXT.replace("shared ", "shared " + LINK), "the link is in", d.lines()[1])
     d.s.shot("link-behind-strike")
+    seen = d.lines()[1]
+    check("the link shows, not struck", seen == TEXT.replace("shared ", LINK), seen)
 
 
 def struck(xml): return "".join(re.findall(r"<w:delText(?: [^>]*)?>([^<]*)<", xml))
@@ -177,8 +181,8 @@ def undo(d):
     d.k.press("Control+z")
     d.s.pg.wait_for_timeout(700)
     links, paras, xml = d.saved()
-    check("u one Undo takes the link out", links == [] and d.lines()[1] == TEXT, (links, d.lines()[1]))
-    check("u the word is still struck", struck(xml) == "shared " and paras[1] == "The garden shed has a key.", (struck(xml), paras[1]))
+    check("u one Undo takes the link out", links == [] and d.lines()[1] == LEFT, (links, d.lines()[1]))
+    check("u the word is still struck", struck(xml) == "shared " and paras[1] == LEFT, (struck(xml), paras[1]))
 
 
 def stored(d):
