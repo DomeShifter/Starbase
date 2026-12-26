@@ -230,8 +230,12 @@ fn a_copy_of_a_shown_face_is_not_touched() {
     let copies: Vec<i64> = all(&lock).iter().filter(|f| f.thumb.starts_with("copy")).map(|f| f.id).collect();
     let q = at(&lock, &[&ids[..], &copies[..]].concat());
     assert!(q[0].2.is_some() && q.iter().all(|x| *x == q[0]), "the copies are in the same question: {q:?}");
+    // Without the group's number: that is the smallest face still in the question.
     let of = |r: Rows| {
-        (r.0.into_iter().filter(|f| copies.contains(&f.0)).collect::<Vec<_>>(), r.1.into_iter().filter(|n| copies.contains(&n.0)).collect::<Vec<_>>())
+        (
+            r.0.into_iter().filter(|f| copies.contains(&f.0)).map(|f| (f.0, f.1, f.2, f.4, f.5)).collect::<Vec<_>>(),
+            r.1.into_iter().filter(|n| copies.contains(&n.0)).collect::<Vec<_>>(),
+        )
     };
     let before = of(rows(&lock));
     assert_eq!(before.0.len(), 2);
