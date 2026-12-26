@@ -431,6 +431,8 @@ fn draw(ctx: &Context, look: &Look, open: &mut Open, place: &Found, may: bool) -
         pressed.send = buttons.get(1).is_some_and(|b| b.clicked());
     });
     target(ctx, "comment:window", out.rect);
+    let corner = egui::vec2(-1.0, 1.0) * (starbase_design::current::space::XL + house::ROUND_BUTTON / 2.0);
+    target(ctx, "comment:cross", egui::Rect::from_center_size(out.rect.right_top() + corner, egui::Vec2::ZERO));
     let beside = ctx.input(|i| i.pointer.any_released() && i.pointer.interact_pos().is_some_and(|p| !out.rect.contains(p)));
     (pressed, out.dismiss && !beside)
 }

@@ -209,8 +209,7 @@ fn esc_keeps_the_text() {
 #[test]
 fn the_cross_keeps_the_text() {
     let mut h = typed("half a thought");
-    h.get_by_label_contains("Close").click();
-    steps(&mut h, 4);
+    click(&mut h, "comment:cross");
     kept(&mut h);
 }
 

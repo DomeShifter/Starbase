@@ -27,8 +27,16 @@ def check(name, ok, detail=""):
 
 def fresh(s):
     s.pg.set_viewport_size({"width": 1200, "height": 600})
-    s.open("slides", path="/slides/?new=1&test"); time.sleep(4)
+    s.open("slides"); time.sleep(3)  # a new file each time (the old ?new=1 address leads to Drive now)
     s.hook("slide.new"); time.sleep(1)
+
+
+asked, leave = [], {"ok": True}
+
+
+def on_dialog(d):
+    asked.append(d.type)
+    d.accept() if leave["ok"] else d.dismiss()
 
 
 def tgts(s): return (s.snapshot() or {}).get("targets") or {}
@@ -72,6 +80,7 @@ def type_(s, t): s.pg.keyboard.type(t, delay=25); time.sleep(0.5)
 
 with U.Session(br, base=base, outdir="shots", theme="light") as s:
     s.sign_in("ada")
+    s.pg.on("dialog", on_dialog)
     fresh(s)
     toolbar(s)
     type_(s, "first line"); s.key("Enter"); type_(s, "second line")
@@ -103,16 +112,16 @@ with U.Session(br, base=base, outdir="shots", theme="light") as s:
         fresh(s)
         toolbar(s); type_(s, "not sent")
         s.shot(f"{br}-4-open-light")
-        x = tgts(s)["comment:window"]
-        s.pg.keyboard.press("Escape"); time.sleep(0.5)
+        s.click_text("comment:cross"); time.sleep(0.5)
+        check("4 the cross closes the window", win(s).get("open") is False and win(s).get("kept") == 1, win(s))
         # The deck itself is saved by now: only the comment can be the reason to ask.
         time.sleep(6)
-        asked = []
-        s.pg.once("dialog", lambda d: (asked.append(d.type), d.dismiss()))
+        asked.clear(); leave["ok"] = False
         try:
             s.pg.reload(timeout=4000)
         except Exception as e:  # the reload that was refused
             print("reload:", type(e).__name__, flush=True)
+        time.sleep(1); leave["ok"] = True
         check("4 the browser asks before the page is left", asked == ["beforeunload"], asked)
         toolbar(s)
         check("4 stayed: the text is back", win(s).get("text") == "not sent", win(s))
