@@ -6,7 +6,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use starbase_design::menus::{self, Seen};
 
-use crate::help_menu_tests::{Deck, WINDOWS, press, ready, ready_for, slides, steps};
+use crate::help_menu_tests::{Deck, WINDOWS, press, ready, slides, steps};
 use crate::shell::{Item, MENUS, menu_icon};
 use crate::shell_tests::{State, harness_on_server};
 
@@ -312,7 +312,7 @@ fn painted(h: &Deck) -> Vec<(Rect, Vec<(String, FontFamily)>)> {
             egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, out)),
             egui::Shape::Text(t) => {
                 let job = &t.galley.job;
-                let runs = job.sections.iter().map(|s| (job.text[s.byte_range.clone()].to_string(), s.format.font_id.family.clone())).collect();
+                let runs = job.sections.iter().map(|s| (job.text[s.byte_range.start.0..s.byte_range.end.0].to_string(), s.format.font_id.family.clone())).collect();
                 out.push((t.visual_bounding_rect(), runs));
             }
             _ => {}
@@ -380,17 +380,19 @@ fn the_rows_of_every_menu_are_in_the_house_face_and_as_wide_as_the_menu() {
     }
 }
 
-/// A theme's name can be in any script.
+/// A theme's name can hold signs the house face hasn't got (this harness has no Chinese font at all, so arrows).
 #[test]
-fn a_menus_width_and_words_take_a_name_in_another_script() {
+fn a_theme_with_a_sign_the_house_face_lacks_is_drawn_whole() {
     let mut h = ready();
-    h.state_mut().0.shell.set_themes(vec!["春の会議 2026".into(), "Bōc ❖ paper".into()]);
+    h.state_mut().0.shell.set_themes(vec!["↑ North 2026".into(), "Up ↓ down".into()]);
     open_menu(&mut h, &["Slide", "Change theme"]);
-    for name in ["春の会議 2026", "Bōc ❖ paper"] {
+    for (name, count) in [("↑ North 2026", 2), ("Up ↓ down", 3)] {
         let drawn = painted(&h);
         let (_, runs) = drawn.iter().find(|(_, runs)| whole(runs) == name).unwrap_or_else(|| panic!("{name} isn't drawn whole"));
-        assert_eq!(runs.len(), if name.starts_with('春') { 2 } else { 3 }, "{runs:?}");
-        assert!(runs.iter().any(|(_, f)| *f == FontFamily::Proportional) && runs.iter().any(|(_, f)| *f == house()), "{runs:?}");
+        assert_eq!(runs.len(), count, "{runs:?}");
+        for (run, family) in runs {
+            assert_eq!(*family == FontFamily::Proportional, "↑↓".contains(run.as_str()), "{runs:?}");
+        }
     }
 }
 

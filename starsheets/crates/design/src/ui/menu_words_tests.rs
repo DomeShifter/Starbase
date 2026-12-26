@@ -20,7 +20,7 @@ fn runs(ui: &Ui, words: &str) -> Vec<(String, egui::FontFamily)> {
     assert_eq!(g.job.text, words);
     assert!(g.job.sections.iter().all(|s| s.format.font_id.size == text::BODY && s.format.color == Color32::RED));
     assert!((g.size().x - menu_words_width(ui, words, text::BODY)).abs() < 0.01);
-    g.job.sections.iter().map(|s| (g.job.text[s.byte_range.clone()].to_string(), s.format.font_id.family.clone())).collect()
+    g.job.sections.iter().map(|s| (g.job.text[s.byte_range.start.0..s.byte_range.end.0].to_string(), s.format.font_id.family.clone())).collect()
 }
 
 #[test]
