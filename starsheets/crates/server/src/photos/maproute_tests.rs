@@ -12,14 +12,18 @@ use super::{
 };
 use crate::photos::mapdraw::{self, SIZES};
 use crate::photos::mapfile::{self, FORMAT, Known, MapFile, number};
+use crate::photos::mapget::Maps;
 use crate::photos::mappiece::{Kind, Piece};
-use crate::photos::maproute::{Kept, MOST_WAITING, Map, route};
+use crate::photos::maproute::{Kept, MOST_WAITING, MOST_WAITING_EACH, Map, Waiting, route};
 use crate::{Shared, auth, store::Store};
 use starbase_design::current::photos as ink;
 
-/// The map of the test server whose store is at this path (none unless a test sets one).
-static MAPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Map>>>> = LazyLock::new(Mutex::default);
-pub(in crate::photos) fn map_of(root: &Path) -> Option<Arc<Map>> {
+/// The maps of the test server whose store is at this path (none unless a test sets them).
+static MAPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Maps>>>> = LazyLock::new(Mutex::default);
+pub(super) fn set_maps(root: &Path, m: Arc<Maps>) {
+    MAPS.lock().unwrap().insert(root.to_path_buf(), m);
+}
+pub(in crate::photos) fn maps_of(root: &Path) -> Option<Arc<Maps>> {
     MAPS.lock().unwrap().get(root).cloned()
 }
 
@@ -45,7 +49,7 @@ fn gz(b: &[u8]) -> Vec<u8> {
 }
 
 /// One feature: its shape (1 point, 2 line, 3 area), what is said about it, its rings or lines.
-type Feature<'a> = (u64, &'a [(&'a str, &'a str)], &'a [&'a [[i64; 2]]]);
+pub(super) type Feature<'a> = (u64, &'a [(&'a str, &'a str)], &'a [&'a [[i64; 2]]]);
 
 fn geometry(shape: u64, parts: &[&[[i64; 2]]]) -> Vec<u8> {
     let (mut out, mut at) = (vec![], [0i64; 2]);
@@ -67,7 +71,7 @@ fn geometry(shape: u64, parts: &[&[[i64; 2]]]) -> Vec<u8> {
     out
 }
 
-fn layer(name: &str, extent: u64, features: &[Feature]) -> Vec<u8> {
+pub(super) fn layer(name: &str, extent: u64, features: &[Feature]) -> Vec<u8> {
     let (mut words, mut values, mut out) = (vec![], vec![], field(1, name.as_bytes()));
     for (shape, about, parts) in features {
         let mut tags = vec![];
@@ -112,7 +116,7 @@ fn pack(level: u8, root: &[u8], leaves: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 /// A file of whole pieces, each given with its place.
-fn map(level: u8, pieces: &[(u8, u32, u32, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn map(level: u8, pieces: &[(u8, u32, u32, Vec<u8>)]) -> Vec<u8> {
     let mut p: Vec<(u64, Vec<u8>)> = pieces.iter().map(|(z, x, y, b)| (number(*z, *x, *y), gz(b))).collect();
     p.sort();
     let (mut last, mut data, mut r) = (0, vec![], vec![]);
@@ -124,10 +128,21 @@ fn map(level: u8, pieces: &[(u8, u32, u32, Vec<u8>)]) -> Vec<u8> {
     pack(level, &gz(&rows(&r)), &[], &data)
 }
 
-fn listed(bytes: &[u8], level: u8) -> Known {
+pub(super) fn listed(bytes: &[u8], level: u8) -> Known {
     use sha2::Digest;
     let sha256: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-    Known { file: "m.pmtiles".into(), format: FORMAT, level, name: "Cities".into(), current: true, bytes: bytes.len() as u64, sha256 }
+    Known {
+        file: "m.pmtiles".into(),
+        format: FORMAT,
+        level,
+        name: "Cities".into(),
+        current: true,
+        bytes: bytes.len() as u64,
+        sha256: sha256.clone(),
+        release: "map-2026-12".into(),
+        part_bytes: 16 << 20,
+        parts: vec![sha256],
+    }
 }
 
 /// Reads made bytes without the checksum, as when a disk goes bad after the check.
@@ -137,10 +152,10 @@ fn opened(dir: &Path, bytes: &[u8]) -> Result<MapFile, mapfile::Bad> {
     MapFile::read(std::fs::File::open(p).unwrap(), &listed(bytes, 1))
 }
 
-const ALL: &[[i64; 2]] = &[[-64, -64], [4160, -64], [4160, 4160], [-64, 4160]];
+pub(super) const ALL: &[[i64; 2]] = &[[-64, -64], [4160, -64], [4160, 4160], [-64, 4160]];
 
 /// Land everywhere in the west; in the north-west also a lake, a road and three places.
-fn small() -> Vec<u8> {
+pub(super) fn small() -> Vec<u8> {
     let land = || layer("earth", 4096, &[(3, &[("kind", "earth")], &[ALL])]);
     let lake: &[[i64; 2]] = &[[1024, 1024], [2048, 1024], [2048, 2048], [1024, 2048]];
     let road: &[[i64; 2]] = &[[0, 3072], [4096, 3072]];
@@ -166,7 +181,7 @@ fn small() -> Vec<u8> {
     map(1, &[(0, 0, 0, land()), (1, 0, 0, full), (1, 0, 1, land())])
 }
 
-fn pixels(png: &[u8]) -> image::RgbImage {
+pub(super) fn pixels(png: &[u8]) -> image::RgbImage {
     image::load_from_memory(png).unwrap().to_rgb8()
 }
 fn rgb(c: u32) -> [u8; 3] {
@@ -428,7 +443,8 @@ fn server(what: &str, bytes: Option<&[u8]>) -> (Shared, Option<Arc<Map>>) {
         Arc::new(Map::new(MapFile::open(&dir.join("m.pmtiles"), &listed(b, 1)).unwrap()))
     });
     if let Some(m) = &m {
-        MAPS.lock().unwrap().insert(root, m.clone());
+        let base = Some((listed(bytes.unwrap(), 1), m.clone()));
+        set_maps(&root, Maps::with(&tmp(&format!("{what}-cache")), vec![], base, super::mapget_tests::nowhere()));
     }
     (Arc::new(crate::App::for_test(s).build()), m)
 }
@@ -449,7 +465,7 @@ async fn the_map_is_for_signed_in_people_and_says_what_it_is() {
         assert_eq!(ask(&app, "POST", &uri, ann, &[]).await.status, 405, "{uri}");
         // The route says no by itself too, not only the gate in front of every route.
         let parts: Vec<String> = uri.trim_start_matches("/api/").split('/').map(str::to_string).collect();
-        assert_eq!(route(&app, "GET", &parts, &HashMap::new(), None).await.status(), 401, "without the gate: {uri}");
+        assert_eq!(route(&app, "GET", &parts, &HashMap::new(), None, b"").await.status(), 401, "without the gate: {uri}");
     }
     for _ in 0..2 {
         let g = get(&app, &at("1/0/0.png?px=640"), ann, &[]).await;
@@ -508,6 +524,71 @@ async fn too_many_requests_are_told_to_come_back() {
     assert_eq!(get(&app, &uri(1), Some("ann"), &[]).await.status, 200);
 }
 
+/// One person can't fill every place: somebody else still gets one.
+#[test]
+fn one_person_leaves_places_for_the_others() {
+    let dir = tmp("map-fair");
+    let bytes = small();
+    std::fs::write(dir.join("m.pmtiles"), &bytes).unwrap();
+    let m = Map::new(MapFile::open(&dir.join("m.pmtiles"), &listed(&bytes, 1)).unwrap());
+    let ann: Vec<_> = (0..MOST_WAITING).filter_map(|_| Waiting::new(&m, "ann")).collect();
+    assert_eq!(ann.len(), MOST_WAITING_EACH);
+    let bob = Waiting::new(&m, "bob");
+    assert!(bob.is_some());
+    drop(ann);
+    assert!(Waiting::new(&m, "ann").is_some(), "given back");
+    drop(bob);
+    assert_eq!(m.waiting.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // Without accounts everybody is one person: only the common limit counts.
+    assert_eq!((0..2 * MOST_WAITING).filter_map(|_| Waiting::new(&m, "")).collect::<Vec<_>>().len(), MOST_WAITING);
+}
+
+/// Browsers keep a picture for good under its STYLE. This fails when anything about the drawing
+/// changes: raise `mapdraw::STYLE` then, and write the new number here.
+#[test]
+fn another_drawing_needs_another_style() {
+    let dir = tmp("map-style");
+    let f = opened(&dir, &small()).unwrap();
+    let kinds: &[(&str, &str, u64)] = &[
+        ("water", "lake", 3),
+        ("water", "river", 2),
+        ("landuse", "park", 3),
+        ("landuse", "glacier", 3),
+        ("boundaries", "country", 2),
+        ("boundaries", "region", 2),
+        ("roads", "highway", 2),
+        ("roads", "major_road", 2),
+        ("roads", "minor_road", 2),
+    ];
+    let every: Vec<u8> = std::iter::once(layer("earth", 4096, &[(3, &[("kind", "earth")], &[ALL])]))
+        .chain(kinds.iter().zip(1i64..).map(|((l, k, shape), i)| {
+            let at = i * 400;
+            let area: &[[i64; 2]] = &[[at, 300], [at + 300, 300], [at + 200, 3900], [at, 3500]];
+            layer(l, 4096, &[(*shape, &[("kind", k)], &[area])])
+        }))
+        .flatten()
+        .collect();
+    let every = Piece::read(&every).unwrap();
+    let west = Piece::read(&f.piece(1, 0, 0).unwrap().unwrap()).unwrap();
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for (p, level, z, x, y) in [
+        (None, 1, 1, 0, 0),
+        (Some(&west), 1, 1, 0, 0),
+        (Some(&every), 1, 1, 0, 0),
+        (Some(&every), 4, 4, 0, 0),
+        (Some(&every), 6, 6, 0, 0),
+        (Some(&every), 6, 8, 1, 1),
+        (Some(&every), 10, 13, 2, 2),
+    ] {
+        for px in SIZES {
+            h.update(pixels(&mapdraw::draw(p, level, z, x, y, px).unwrap()).as_raw());
+        }
+    }
+    let now: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    assert_eq!((mapdraw::STYLE, now.as_str()), (1, "00336154d7b3e05f"));
+}
+
 /// One damaged piece is refused; the rest of the map goes on.
 #[tokio::test]
 async fn a_damaged_piece_costs_only_itself() {
@@ -524,13 +605,19 @@ async fn a_damaged_piece_costs_only_itself() {
 #[test]
 fn nothing_writes_down_which_piece_was_asked_for() {
     let said = |src: &str| src.split("eprintln!(").skip(1).map(|s| s.split(");").next().unwrap().to_string()).collect::<Vec<_>>();
-    let all =
-        [include_str!("maproute.rs"), include_str!("mapfile.rs"), include_str!("mapdraw.rs"), include_str!("mappiece.rs"), include_str!("tiles.rs")];
+    let all = [
+        include_str!("mapget.rs"),
+        include_str!("maproute.rs"),
+        include_str!("mapfile.rs"),
+        include_str!("mapdraw.rs"),
+        include_str!("mappiece.rs"),
+        include_str!("tiles.rs"),
+    ];
     let lines: Vec<String> = all.iter().flat_map(|s| said(s)).collect();
     assert!(lines.len() >= 4, "the reader is blind: {lines:?}");
     for l in lines {
         assert!(
-            ["{why}", "{e}", "{{z}}", "dir.display()"].iter().any(|w| l.contains(w)),
+            ["{why}", "{e}", "({e})", "{{z}}", "dir.display()"].iter().any(|w| l.contains(w)),
             "a new line: check that it names no piece, then list it here: {l}"
         );
         assert!(!["{z}/", "{x}/", "{y}", "{s:?}", "{url}"].iter().any(|w| l.replace("{{y}}", "").contains(w)), "{l}");

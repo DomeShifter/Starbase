@@ -55,9 +55,10 @@ pub(crate) fn after_file(run: &Run) -> io::Result<()> {
     if slow > 0 {
         std::thread::sleep(Duration::from_millis(slow));
     }
-    // Paused: wait for the test (the cap only matters if a test forgets to resume).
-    let t = Instant::now();
-    while lock(&run.knobs).paused && !run.cancelled() && t.elapsed() < Duration::from_secs(120) {
+    // Paused: until the test says so, however long its checks take (a sweep over every route took
+    // more than the two minutes this once waited, and the move landed under it). A test that
+    // forgets to resume leaves a sleeping thread, and its own wait for the job gives up by itself.
+    while lock(&run.knobs).paused && !run.cancelled() {
         std::thread::sleep(Duration::from_millis(2));
     }
     if kill.is_some_and(|k| run.files_done.load(Relaxed) >= k) {

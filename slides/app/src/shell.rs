@@ -10,6 +10,7 @@ use std::rc::Rc;
 use deckcraft_ui_egui::{SlideApp, ViewMode};
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
+use starbase_design::menus;
 
 use crate::icons;
 use crate::theme::{Mode, Palette};
@@ -401,7 +402,15 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Ungroup", "arrange.ungroup", NO, "Ctrl+Shift+G"),
         ],
     ),
-    ("Help", &[Cmd("Search the menus", "app.palette", NO, "Alt+/"), Sep, Cmd(starbase_design::about::TITLE, "slides.about", NO, "")]),
+    (
+        "Help",
+        &[
+            Cmd(menus::SEARCH.name, "app.palette", NO, menus::SEARCH.keys),
+            Cmd(menus::SHORTCUTS.name, "slides.shortcuts", NO, menus::SHORTCUTS.keys),
+            Sep,
+            Cmd(menus::ABOUT.name, "slides.about", NO, menus::ABOUT.keys),
+        ],
+    ),
 ];
 
 /// What `format.state` reads: which presentation, its revision (every edit, undo and redo bumps it) and the selection.
@@ -447,8 +456,20 @@ pub struct Shell {
     new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
     /// The file the "Made … Open" bar offers (the browser blocked its tab).
     made_id: Option<String>,
-    /// Alt+/ was taken out of the raw input (see [`take_alt_slash`]): open the menu search.
+    /// Alt+/ was taken out of the raw input (see [`Self::help_keys`]): open the menu search.
     pub search_key: bool,
+    /// Ctrl+/ was: open the Keyboard shortcuts window.
+    shortcuts_key: bool,
+    /// Help › Keyboard shortcuts, the window every app shares.
+    pub(crate) shortcuts: starbase_design::ui::ShortcutsWindow,
+    /// An Esc for that window, kept from DeckCraft.
+    shortcuts_esc: bool,
+    /// What was typed after one of these keys in the same frame: it comes in the next one.
+    typed_after: Vec<egui::Event>,
+    /// Keeps the keys from the slides while a window of ours lies over them.
+    under: crate::under_window::UnderWindow,
+    /// Nothing may be changed now (a viewer, a file that is moving): the keys of `menu_keys` rest.
+    keys_rest: bool,
     /// The menu search itself, the box every app shares.
     search: starbase_cmdsearch::Palette,
     /// Help › About Starbase was chosen: the window opens this frame.
@@ -523,6 +544,7 @@ impl Shell {
             self.mode = if dark.get() { Mode::Dark } else { Mode::Light };
         }
         let pal = self.palette();
+        self.keys_rest = drive.is_some_and(|d| d.view_only());
         self.own_windows(app, &ctx);
         crate::theme::sync(app, pal.dark);
         starbase_design::ui::arrow_over_words(&ctx);
@@ -543,8 +565,14 @@ impl Shell {
             self.presenter.set(false);
         }
         if app.show.is_some() {
+            // Neither box opens over a show, nor when it ends.
+            self.search_key = false;
+            self.shortcuts_key = false;
+            self.shortcuts.open = false;
+            self.under = crate::under_window::UnderWindow::default();
             return;
         }
+        self.under.begin(app, &ctx, self.keys_rest);
         if !self.compact_loaded {
             self.compact_loaded = true;
             self.compact = starbase_design::browser::load_compact(COMPACT_APP).unwrap_or(false);
@@ -555,15 +583,21 @@ impl Shell {
         if let Some(on) = starbase_design::settings_view::compact_read() {
             self.compact = on;
         }
+        // Alt+/ opens the menu search and Ctrl+/ the shortcuts, as in Docs and Sheets, but never on top
+        // of another window.
+        let covered = self.covered(app, &ctx);
+        if std::mem::take(&mut self.search_key) && !covered {
+            self.run(app, drive, "app.palette", json!({}));
+        }
+        if std::mem::take(&mut self.shortcuts_key) && !covered {
+            self.run(app, drive, "slides.shortcuts", json!({}));
+        }
+        self.shortcuts_ui(&ctx, pal.dark);
         // Ctrl+Shift+F hides or shows the menus, as in Docs and Google Slides.
         let flip = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F);
         let about = starbase_design::about::is_open(&ctx);
         if !about && ctx.input_mut(|i| i.consume_shortcut(&flip)) {
             self.set_compact(!self.compact);
-        }
-        // Alt+/ opens the menu search, as in Docs and Sheets.
-        if std::mem::take(&mut self.search_key) && !about {
-            self.run(app, drive, "app.palette", json!({}));
         }
         egui::Panel::top("slides_head").frame(starbase_design::header::frame(pal.head, 6)).show(ui, |ui| {
             if !self.compact {
@@ -603,6 +637,7 @@ impl Shell {
         for (name, rect) in starbase_design::about::ui(&ctx, starbase_design::ui::Look::pick(pal.dark), "../") {
             target(&ctx, &name, rect);
         }
+        self.under.end(app, &ctx);
     }
 
     /// DeckCraft's own About (a box, and a page of its File view) and its own command list, which names
@@ -625,6 +660,55 @@ impl Shell {
         if app.palette.take().is_some() {
             self.search.open(starbase_cmdsearch::Mode::Search);
             ctx.request_discard("the shared menu search instead of DeckCraft's");
+        }
+    }
+
+    /// Whether a window lies over the slides (the menu search doesn't count: its own key works in it).
+    fn covered(&self, app: &SlideApp, ctx: &egui::Context) -> bool {
+        !self.search.is_open()
+            && (app.dialog.is_some() || self.shortcuts.open || starbase_design::about::is_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some())
+    }
+
+    /// Alt+/, Ctrl+/ and the shortcuts window's Esc, in `raw_input_hook`: DeckCraft reads the keys before
+    /// this window is drawn. What was typed after such a key in the same frame waits for the next frame, so
+    /// it lands where that key puts the keyboard.
+    pub fn help_keys(&mut self, app: &SlideApp, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+        if !self.typed_after.is_empty() {
+            let mut all = std::mem::take(&mut self.typed_after);
+            all.append(events);
+            *events = all;
+        }
+        if app.show.is_none() && !self.keys_rest && !ctx.text_edit_focused() {
+            crate::menu_keys::translate(events, app.session.active().is_some_and(|d| d.selection.text.is_some()));
+        }
+        let taken = if self.shortcuts.open && app.show.is_none() { take_esc(events).map(|at| (Help::Esc, at)) } else { None };
+        // Over another window, and in a show, the two keys do nothing.
+        let taken = match take_slash(events) {
+            Some((which, at)) if taken.is_none() && app.show.is_none() && !self.covered(app, ctx) => Some((which, at)),
+            _ => taken,
+        };
+        let Some((which, at)) = taken else { return };
+        match which {
+            Help::Search => self.search_key = true,
+            Help::Shortcuts => self.shortcuts_key = true,
+            Help::Esc => self.shortcuts_esc = true,
+        }
+        let (typed, rest): (Vec<_>, Vec<_>) = events.split_off(at.min(events.len())).into_iter().partition(starbase_design::ui::is_typing);
+        self.typed_after = typed;
+        events.extend(rest);
+        ctx.request_repaint();
+    }
+
+    /// Help › Keyboard shortcuts (Ctrl+/). Drawn before the slides, which get no keys while it is open.
+    fn shortcuts_ui(&mut self, ctx: &egui::Context, dark: bool) {
+        if std::mem::take(&mut self.shortcuts_esc) {
+            let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            ctx.input_mut(|i| i.events.push(esc));
+        }
+        let look = starbase_design::ui::Look::pick(dark);
+        let shown = self.shortcuts.ui(ctx, look, shortcut_groups, &|name, colour| icons::icon(name, colour));
+        for (name, rect) in &shown.targets {
+            target(ctx, name, *rect);
         }
     }
 
@@ -1305,6 +1389,7 @@ impl Shell {
     fn own(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) -> Result<Value, String> {
         match id {
             "about" => self.about = true,
+            "shortcuts" => self.shortcuts.open = true,
             "compact" => self.set_compact(!self.compact),
             "fullscreen" => starbase_design::browser::toggle_fullscreen(),
             "new" => match drive {
@@ -1521,6 +1606,7 @@ const READ_ONLY_OK: &[&str] = &[
     "slides.new",
     "app.exportDialog",
     "app.palette",
+    "slides.shortcuts",
     "slides.about",
     "edit.copy",
     "edit.selectAll",
@@ -1622,9 +1708,11 @@ fn menu_width(ui: &Ui, items: &[Item]) -> f32 {
 }
 
 /// The icon at the left of a menu entry, as in Docs and Sheets' menus (none: the column stays blank).
-fn menu_icon(id: &str, label: &str) -> Option<&'static str> {
+pub(crate) fn menu_icon(id: &str, label: &str) -> Option<&'static str> {
+    if let Some(shared) = menus::icon(label) {
+        return Some(shared);
+    }
     Some(match (id, label) {
-        ("slides.about", _) => "info",
         ("slides.new", _) => "note_add",
         ("slides.home", _) => "folder_open",
         ("slides.share", _) => "share",
@@ -1728,28 +1816,75 @@ pub(crate) fn should_guard_unload(dirty: bool, server_unsaved: bool) -> bool {
     dirty || server_unsaved
 }
 
-/// Takes Alt+/ (and the "/" the browser types before it) out of this pass's raw input. Done in
-/// `raw_input_hook`, before DeckCraft's slide editor sees the keys: after a click on the slide or
-/// thumbnail area the editor took them, so a check in `Shell::ui` never fired (card 52).
-pub fn take_alt_slash(events: &mut Vec<egui::Event>) -> bool {
-    let mut hit = false;
+/// The keys [`Shell::help_keys`] takes out of the raw input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Help {
+    Search,
+    Shortcuts,
+    Esc,
+}
+
+/// Takes the first Esc out of `events`; where it stood.
+fn take_esc(events: &mut Vec<egui::Event>) -> Option<usize> {
+    let esc = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, modifiers, .. } if *modifiers == egui::Modifiers::NONE);
+    let at = events.iter().position(esc)?;
+    events.remove(at);
+    Some(at)
+}
+
+/// Takes Alt+/ (and the "/" the browser types before it) and Ctrl+/ out of this pass's raw input: which
+/// was pressed first, and where it stood. Done in `raw_input_hook`, before DeckCraft's slide editor sees
+/// the keys: after a click on the slide or thumbnail area the editor took them, so a check in `Shell::ui`
+/// never fired (card 52). Ctrl+/ may have Shift with it: some keyboards have "/" on a shifted key.
+fn take_slash(events: &mut Vec<egui::Event>) -> Option<(Help, usize)> {
+    let mut hit = None;
     let mut i = 0;
     while i < events.len() {
-        let alt_slash = matches!(&events[i], egui::Event::Key { key: egui::Key::Slash, modifiers: m, .. } if m.alt && !m.ctrl && !m.command);
-        if alt_slash {
-            if matches!(&events[i], egui::Event::Key { pressed: true, .. }) {
-                hit = true;
-            }
-            events.remove(i);
-            if i > 0 && matches!(&events[i - 1], egui::Event::Text(t) if t == "/") {
-                events.remove(i - 1);
-                i -= 1;
-            }
-        } else {
+        let which = match &events[i] {
+            egui::Event::Key { key: egui::Key::Slash, modifiers: m, pressed, .. } => match (m.alt, m.ctrl || m.command) {
+                (true, false) => Some((Help::Search, *pressed)),
+                (false, true) => Some((Help::Shortcuts, *pressed)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((which, pressed)) = which else {
             i += 1;
+            continue;
+        };
+        events.remove(i);
+        if which == Help::Search && i > 0 && matches!(&events[i - 1], egui::Event::Text(t) if t == "/") {
+            events.remove(i - 1);
+            i -= 1;
+        }
+        if pressed && hit.is_none() {
+            hit = Some((which, i));
         }
     }
     hit
+}
+
+/// The shortcuts window's rows: every menu entry with keys, by menu; one in a sub-menu reads "Align and
+/// indent › Left".
+pub(crate) fn shortcut_groups() -> Vec<starbase_design::ui::ShortcutGroup> {
+    fn walk(items: &[Item], path: &str, out: &mut Vec<starbase_design::ui::Shortcut>) {
+        let named = |label: &str| if path.is_empty() { label.to_string() } else { format!("{path} › {label}") };
+        for item in items {
+            match item {
+                Cmd(label, _, _, keys) if !keys.is_empty() => out.push(starbase_design::ui::Shortcut::new(named(label), keys)),
+                Sub(label, inner) => walk(inner, &named(label), out),
+                _ => {}
+            }
+        }
+    }
+    MENUS
+        .iter()
+        .map(|(menu, items)| {
+            let mut rows = Vec::new();
+            walk(items, "", &mut rows);
+            starbase_design::ui::ShortcutGroup { title: (*menu).to_string(), rows }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1771,7 +1906,8 @@ pub fn menu_ids() -> Vec<&'static str> {
 }
 
 #[cfg(test)]
-mod alt_slash_tests {
+mod slash_tests {
+    use super::{Help, take_slash};
     use egui::{Event, Key, Modifiers};
 
     fn key(pressed: bool, m: Modifiers) -> Event {
@@ -1781,14 +1917,25 @@ mod alt_slash_tests {
     #[test]
     fn alt_slash_is_taken_with_its_text() {
         let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::ALT), key(false, Modifiers::ALT)];
-        assert!(super::take_alt_slash(&mut ev));
+        assert_eq!(take_slash(&mut ev), Some((Help::Search, 0)));
         assert!(ev.is_empty());
+    }
+
+    #[test]
+    fn ctrl_slash_is_taken_with_shift_but_not_with_alt() {
+        for m in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+            let mut ev = vec![Event::Text("a".into()), key(true, m), Event::Text("b".into()), key(false, m)];
+            assert_eq!(take_slash(&mut ev), Some((Help::Shortcuts, 1)), "{m:?}");
+            assert_eq!(ev, [Event::Text("a".into()), Event::Text("b".into())]);
+        }
+        let mut ev = vec![key(true, Modifiers::CTRL | Modifiers::ALT)];
+        assert_eq!((take_slash(&mut ev), ev.len()), (None, 1));
     }
 
     #[test]
     fn plain_slash_is_left_alone() {
         let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::NONE)];
-        assert!(!super::take_alt_slash(&mut ev));
+        assert_eq!(take_slash(&mut ev), None);
         assert_eq!(ev.len(), 2);
     }
 }

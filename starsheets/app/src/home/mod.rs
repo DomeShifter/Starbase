@@ -99,6 +99,8 @@ mod musicbar;
 mod newfile;
 mod notes;
 #[cfg(test)]
+mod page_dark_tests;
+#[cfg(test)]
 mod page_keys_tests;
 mod photo_edit;
 #[cfg(test)]
@@ -863,6 +865,8 @@ fn preview_look(name: &str, dark: bool) -> PreviewLook {
     match items::file_kind(name) {
         _ if !dark => PreviewLook::AsIs,
         "doc" if crate::store::is_slides(name) => PreviewLook::AsIs,
+        // This person's documents have white pages (card 638): so have their previews.
+        "doc" if !starbase_design::page_dark::dark_pages(dark) => PreviewLook::AsIs,
         "doc" => PreviewLook::DarkCopy,
         "sheet" => PreviewLook::Recolour,
         _ if items::is_board(name) => PreviewLook::Recolour,
@@ -2419,6 +2423,11 @@ impl Home {
                 }
                 Reply::Thumb(id, version, img) => {
                     self.fetching = self.fetching.saturating_sub(1);
+                    // Asked for before the look or the version changed: the picture that is wanted now
+                    // comes by itself, and may have come first.
+                    if self.thumbs.get(&id).is_none_or(|(wanted, _)| *wanted != version) {
+                        continue;
+                    }
                     let t = match img {
                         Some(img) => Thumb::Ready(ctx.load_texture(format!("thumb-{id}"), img, egui::TextureOptions::LINEAR)),
                         None => Thumb::None,

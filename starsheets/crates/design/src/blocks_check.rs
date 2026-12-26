@@ -416,3 +416,135 @@ fn one_drop_down_arrow() {
         bad.join("\n")
     );
 }
+
+/// Card 639: files that still have a Keyboard shortcuts list of their own. The list may only get shorter.
+/// `cmdsearch` draws Drive's; there the keys of the photo grid count on that box.
+const OWN_SHORTCUTS: [&str; 2] = ["starsheets/app/src/home/photo_edit/mod.rs", "starsheets/crates/cmdsearch/src/lib.rs"];
+
+/// The window's title written out, instead of `menus::SHORTCUTS.name`. A row in an app's menu table
+/// (`Cmd("…")`) is that app's own menu check's business.
+fn writes_shortcuts_itself(src: &str) -> bool {
+    // Written out, as `menus` isn't there without egui; `menus_tests` holds the two together.
+    let title = "\"Keyboard shortcuts\"";
+    working_code(src).into_iter().any(|l| l.contains(title) && !l.contains(&format!("Cmd({title}")))
+}
+
+#[test]
+fn one_keyboard_shortcuts_window() {
+    assert!(writes_shortcuts_itself("    house::dialog(ctx, \"mine\", 592.0, \"Keyboard shortcuts\", None, |ui| {"));
+    assert!(!writes_shortcuts_itself("/// \"Keyboard shortcuts\"\nc(\"help.shortcuts\", \"Help › Keyboard shortcuts\", \"Ctrl+/\"),"));
+    assert!(!writes_shortcuts_itself("Cmd(\"Keyboard shortcuts\", \"x.shortcuts\", NO, \"Ctrl+/\"),"));
+    assert!(!writes_shortcuts_itself("fn a() {}\n#[cfg(test)]\nmod tests {\n    has(\"Keyboard shortcuts\");\n}\n"), "a file's own tests");
+    let root = repo_root();
+    let mut files = Vec::new();
+    for dir in APP_DIRS.into_iter().chain(["starsheets/crates/cmdsearch/src"]) {
+        rust_files(&root.join(dir), &mut files);
+    }
+    let mut own: Vec<String> = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        if !rel.ends_with("tests.rs") && writes_shortcuts_itself(&std::fs::read_to_string(&f).unwrap_or_default()) {
+            own.push(rel);
+        }
+    }
+    assert_eq!(
+        own, OWN_SHORTCUTS,
+        "use starbase_design::ui::ShortcutsWindow and menus::SHORTCUTS; a file that no longer has its own goes off the list"
+    );
+}
+
+/// Card 639: public pieces of `ui` that nothing but tests calls, with what is to become of them. A shared
+/// piece that no app uses is how the apps came to draw their own: make the app use it in the same change.
+/// The list may only get shorter; a new piece may go on it only with the number of the card that will use it.
+const NO_CALLER: [(&str, &str); 12] = [
+    ("back_bounds", "tells the tests how far a stack of photos reaches"),
+    ("binned_page", "for the editors, when the open file is in the Bin"),
+    ("changed_tint", "older than this list"),
+    ("confirm_dialog", "older than this list: the apps use the one that also says where its buttons are"),
+    ("day_heading", "older than this list"),
+    ("dialog_footer_left", "older than this list"),
+    ("editor_fill", "tells the tests the message bar's colour"),
+    ("info_card", "older than this list"),
+    ("info_row", "older than this list"),
+    ("last_char", "tells the tests where a text was cut"),
+    ("secs_day_words_at", "older than this list"),
+    ("split_footer", "older than this list"),
+];
+
+/// The code lines of `src` without comments, `mod` and `pub use` lines (they name a piece without using
+/// it) and test modules.
+fn working_code(src: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut in_tests, mut before) = (false, "");
+    for line in src.lines() {
+        if in_tests {
+            in_tests = !line.starts_with('}');
+        } else if before == "#[cfg(test)]" && line.starts_with("mod ") && line.trim_end().ends_with('{') {
+            in_tests = true;
+        } else if !["//", "mod ", "pub mod ", "pub use "].iter().any(|p| line.trim_start().starts_with(p)) {
+            out.push(line);
+        }
+        before = line;
+    }
+    out
+}
+
+fn words(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty())
+}
+
+/// The name of the public function a line starts.
+fn public_fn(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("pub ")?;
+    words(rest.strip_prefix("const ").unwrap_or(rest).strip_prefix("fn ")?).next()
+}
+
+/// The public functions of the files called `ui…` that no working code names, from `(file, source)`.
+fn without_caller(files: &[(String, String)]) -> Vec<String> {
+    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut made: BTreeMap<&str, usize> = BTreeMap::new();
+    for (rel, src) in files {
+        for line in working_code(src) {
+            words(line).for_each(|w| *named.entry(w).or_default() += 1);
+            if let Some(name) = public_fn(line).filter(|_| rel.starts_with("starsheets/crates/design/src/ui")) {
+                *made.entry(name).or_default() += 1;
+            }
+        }
+    }
+    made.into_iter().filter(|(name, n)| named.get(name).is_none_or(|m| m <= n)).map(|(name, _)| name.to_string()).collect()
+}
+
+#[test]
+fn a_piece_without_a_caller_is_seen() {
+    let ui = |s: &str| ("starsheets/crates/design/src/ui/x.rs".to_string(), s.to_string());
+    let app = |s: &str| ("stardocs/app/src/x.rs".to_string(), s.to_string());
+    let piece = "/// [`thing`] is nice\npub fn thing(ui: &mut Ui) {\n}\n#[cfg(test)]\nmod tests {\n    thing(ui);\n}\n";
+    assert_eq!(without_caller(&[ui(piece), ui("pub use x::thing;"), app("// thing(ui)")]), ["thing"]);
+    assert!(without_caller(&[ui(piece), app("ui::thing(ui);")]).is_empty());
+    assert!(without_caller(&[ui(&format!("{piece}fn more() {{\n    thing(ui);\n}}"))]).is_empty(), "code after the tests counts");
+}
+
+#[test]
+fn every_shared_piece_has_a_caller() {
+    let root = repo_root();
+    let mut paths = Vec::new();
+    for dir in APP_DIRS.into_iter().chain(["starsheets/crates"]) {
+        rust_files(&root.join(dir), &mut paths);
+    }
+    let mut files = Vec::new();
+    for f in paths {
+        let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        // `pointer_check.rs` holds the tests' own helpers.
+        if !rel.ends_with("tests.rs") && !rel.contains("/tests/") && !rel.ends_with("blocks_check.rs") && !rel.ends_with("ui/pointer_check.rs") {
+            files.push((rel, std::fs::read_to_string(&f).unwrap_or_default()));
+        }
+    }
+    assert!(files.len() > 400, "only {} files found: the check is not looking in the right place", files.len());
+    let known: Vec<&str> = NO_CALLER.iter().map(|(n, _)| *n).collect();
+    assert_eq!(
+        without_caller(&files),
+        known,
+        "left: the shared pieces nothing calls; right: the known ones (NO_CALLER). A new one: let an app use it in this change. \
+         One that has a caller now, or is gone: take it off the list."
+    );
+}

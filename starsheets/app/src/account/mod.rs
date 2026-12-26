@@ -292,6 +292,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "photosScan": ctx
             .data(|d| d.get_temp::<(String, bool, Option<f32>)>(egui::Id::unique(PHOTOS_SCAN_SAID)))
             .map(|(said, running, _)| json!({"said": said, "running": running})),
+        "mapDetail": MAP_DETAIL_STATE.with(|s| s.borrow().clone()),
         "photosForget": PHOTOS_FORGET_STATE.with(|s| s.borrow().clone()),
         "settingsDialog": SETTINGS_DIALOG.with(|s| s.borrow().clone()),
         "next": crate::continueto::from_address(),
@@ -735,6 +736,8 @@ thread_local! {
     static PHOTOS_LOOK_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
     /// Settings > Photos delete dialogs (card 147): `{"ask": null|{"kind", "everyone"}, "said"}`.
     static PHOTOS_FORGET_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
+    /// Settings > Photos "Map detail" (card 45), for the test hook.
+    static MAP_DETAIL_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
     /// The test hook's view of Where files are kept / first-time setup: the folder chosen,
     /// "use" or "move", and the open picker's snapshot (null when closed).
     static STORAGE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
@@ -825,6 +828,8 @@ pub struct Account {
     face_settings: Option<Json>,
     /// "Scan for new photos now" (card 127): runs here, so it works without Photos open.
     photos_scan: crate::home::PhotosScan,
+    /// Settings > Photos "Map detail" (card 45).
+    map_detail: crate::mapdetail::MapDetail,
     /// Settings was opened from Photos People's off page: scroll to Face recognition once it is drawn.
     scroll_faces: bool,
     tag_settings: Option<Json>,
@@ -2823,6 +2828,9 @@ impl Account {
         house::gap(ui);
         self.scan_now_ui(ui, ctx);
         house::section_gap(ui);
+        self.map_detail.ui(ui, &crate::store::Backend::default(), "settings:map-detail");
+        MAP_DETAIL_STATE.with(|s| *s.borrow_mut() = self.map_detail.test_state());
+        house::section_gap(ui);
         house::caps(ui, "AI");
         house::note(ui, "Both run on this server and are off until you turn them on.");
         house::gap(ui);
@@ -3005,12 +3013,17 @@ impl Account {
             call(&self.inbox, ctx, Method::Post, "api/photos/faces/models", Some(json!({})), |_| Reply::FaceModels);
         }
         if busy {
-            house::note(ui, "Downloading face models…");
+            match crate::aitags::download_progress(state) {
+                Some((done, words)) => drop(crate::mapdetail::progress(ui, done, &words)),
+                None => house::note(ui, "Downloading face models…"),
+            }
             if ctx.input(|i| i.time) - self.backups.polled > 2.0 {
                 self.backups.polled = ctx.input(|i| i.time);
                 call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        } else if let Some(err) = state["download"]["error"].as_str().filter(|e| !e.is_empty()) {
+            crate::mapdetail::problem(ui, starbase_design::ui::MessageTone::Problem, &format!("The download failed: {err}"));
         }
     }
 
