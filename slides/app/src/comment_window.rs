@@ -448,7 +448,6 @@ impl Shell {
                 app.ui.pane = Some("comments".into());
                 if by_key {
                     let up = self.typed_after.iter().any(|e| matches!(e, Event::Key { key: Key::Enter, pressed: false, .. }));
-                    self.typed_after.retain(|e| !is_send(e));
                     self.comment.held = !up;
                     self.comment.pause = ctx.input(|i| i.time) + PAUSE;
                     self.comment.page.pause.set(true);
