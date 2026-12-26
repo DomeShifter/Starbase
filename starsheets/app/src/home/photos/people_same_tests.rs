@@ -431,6 +431,41 @@ fn the_whole_photo_opens_and_one_escape_goes_one_step_back() {
     assert!(sheet(&d).is_null());
 }
 
+/// The whole photo comes while the mouse button is down on "Untick": the click still counts.
+#[test]
+fn a_photo_that_comes_during_the_click_does_not_eat_it() {
+    let s = server(5);
+    let photo = format!("api/photos/thumb/{:016x}", 1004);
+    s.on_fn(Method::Get, &format!("{photo}/*"), |_| Reply::Hold);
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    pictures_here(&mut d, 5);
+    press(&mut d, "people:sheet-photo:4");
+    d.frames(10);
+    d.expect_text("Getting the photo…");
+    let pos = at(&d, "people:sheet-flip");
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    // However many frames the picture takes here: it isn't a long press.
+    d.h.ctx.options_mut(|o| o.input_options.max_click_duration = f64::MAX);
+    d.h.event(egui::Event::PointerMoved(pos));
+    d.h.step();
+    d.h.event(button(true));
+    d.h.step();
+    assert!(s.answer_held(&photo, |_| Reply::Bytes(200, portrait(4, 480, 320))) > 0);
+    for _ in 0..400 {
+        if d.count_text("Getting the photo…") == 0 {
+            break;
+        }
+        d.h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.expect_no_text("Getting the photo…");
+    d.h.event(button(false));
+    d.h.step();
+    d.frames(2);
+    assert_eq!(sheet(&d)["off"], 1, "unticked");
+}
+
 /// A face whose picture the server can't give is not answered: it stays a question.
 #[test]
 fn a_face_without_a_picture_is_not_sent() {
