@@ -35,17 +35,13 @@ fn window(find: &str, with: &str, commands: &[(&str, Json)]) -> Window {
     let mut f = FindReplace::default();
     f.strip.open(true);
     (f.strip.find, f.strip.with) = (find.into(), with.into());
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 800.0))
-        .allow_missing_glyphs()
-        .with_accessibility_check(false)
-        .build_ui_state(
-            |ui, (app, f): &mut (SheetApp, FindReplace)| {
-                f.ui(app, ui, None);
-                f.after_page(app, &ui.ctx().clone());
-            },
-            (app, f),
-        );
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui, (app, f): &mut (SheetApp, FindReplace)| {
+            f.ui(app, ui, None);
+            f.after_page(app, &ui.ctx().clone());
+        },
+        (app, f),
+    );
     h.run_steps(3);
     h
 }
