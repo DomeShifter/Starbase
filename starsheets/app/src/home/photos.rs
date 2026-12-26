@@ -59,6 +59,8 @@ pub(crate) mod scan;
 mod scrub;
 pub(super) mod search;
 mod share;
+#[cfg(test)]
+mod shared_pages_tests;
 mod sharedpage;
 pub(super) mod shell;
 #[cfg(test)]
@@ -2256,7 +2258,7 @@ impl PhotoMode {
                 if !self.in_library() && matches!(act, Act::AddTo | Act::Lock) {
                     continue;
                 }
-                if !self.may(act) {
+                if !self.offers(act) {
                     continue;
                 }
                 if house::menu_row(ui, Some(icon), label, "", true) {

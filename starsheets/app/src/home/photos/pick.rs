@@ -384,6 +384,12 @@ impl PhotoMode {
             && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
     }
 
+    /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded (card 586).
+    pub(super) fn offers(&self, act: Act) -> bool {
+        let ids = &self.alb.selected;
+        self.may(act) && !(act == Act::Download && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
+    }
+
     /// Runs `act` on `ids` (square `at` for Open).
     pub(in crate::home) fn act(&mut self, ctx: &egui::Context, store: &Backend, act: Act, ids: Vec<String>, at: Option<usize>) {
         if !self.may(act) {

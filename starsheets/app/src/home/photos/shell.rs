@@ -1029,7 +1029,8 @@ impl Home {
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
         // Without a number of its own (someone else's folder), the folder list says whether it has any.
         let subfolders = page.is_some()
-            || counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current))) || (!counted && !self.folder_children(&current).is_empty());
+            || counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current)))
+            || (!counted && !self.folder_children(&current).is_empty());
         // Card 312 P3: by months, the tiles shown are every month's rows (most not here yet).
         let shown = if self.photos.months.on { self.photos.months.list.iter().map(|m| m.1).sum::<u64>() as usize } else { self.photos.pics.len() };
         let count = if let Some(p) = page {

@@ -323,7 +323,9 @@ impl PhotoMode {
         self.missing_line(ui, store);
         if none {
             let (title, hint) = match page {
-                Page::WithMe => ("No pictures are shared with you yet", "When someone shares a picture, a folder or an album with you, it shows here."),
+                Page::WithMe => {
+                    ("No pictures are shared with you yet", "When someone shares a picture, a folder or an album with you, it shows here.")
+                }
                 Page::Drives => ("No pictures in your shared drives yet", "Pictures in the shared drives you are in show here."),
             };
             house::empty_state(ui, Some("photo_library"), title, hint, None);
@@ -557,8 +559,10 @@ mod tests {
     fn full_page() -> Harness<'static, Home> {
         page(|p| {
             p.take_shared(Ok(answer()));
-            p.take_list(&json!({"enabled": true, "photos": [{"id": "p1", "name": "Beach.jpg", "folder": "", "size": 1, "modified": 1, "state": "ready",
-                "media": "image/jpeg", "width": 400, "height": 300, "v": "t1", "role": "view", "owner": "sam", "owner_name": "Sam"}], "waiting": 0}));
+            p.take_list(
+                &json!({"enabled": true, "photos": [{"id": "p1", "name": "Beach.jpg", "folder": "", "size": 1, "modified": 1, "state": "ready",
+                "media": "image/jpeg", "width": 400, "height": 300, "v": "t1", "role": "view", "owner": "sam", "owner_name": "Sam"}], "waiting": 0}),
+            );
         })
     }
 
