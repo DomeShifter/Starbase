@@ -137,6 +137,36 @@ fn an_open_question_is_left_alone_by_a_plan_made_before() {
     assert_eq!(at(&lock, &ids), before);
 }
 
+/// A scan worked out its plan, then somebody says "not Sam" to a face the plan gives to Sam (or
+/// offers to him): the plan, written afterwards, changes nothing about that face and Sam.
+#[test]
+fn a_plan_made_before_a_no_does_not_undo_the_no() {
+    for joins in [true, false] {
+        let (lock, sam, ids) = asked(5);
+        hold(&lock.lock().unwrap(), M, ids[0], sam).unwrap();
+        let person = joins.then_some(sam);
+        let plan: faces::Plan = ids.iter().map(|id| (*id, person, (!joins).then_some(sam), None)).collect();
+        assert_eq!(answer(&lock, sam, &ids, &[]).unwrap().not, 5);
+        faces::apply(&lock, &plan).unwrap();
+        assert!(at(&lock, &ids).iter().all(|f| f.0.is_none()), "nobody is Sam's: {:?}", at(&lock, &ids));
+        assert!(at(&lock, &ids).iter().all(|f| f.1.is_none()), "nobody is offered to Sam: {:?}", at(&lock, &ids));
+    }
+}
+
+/// The same plan still moves the faces nobody answered, and may give a refused face to another.
+#[test]
+fn a_plan_made_before_a_no_still_works_for_the_others() {
+    let (lock, sam, ids) = asked(5);
+    lock.lock().map(|ix| keep(&ix, "tom", emb(-1.0, 0.0, 20, 0.1))).unwrap();
+    let tom_face = all(&lock).iter().find(|f| f.thumb == "tom").unwrap().id;
+    let tom = faces::name(&lock.lock().unwrap(), Who::Loose(tom_face), "ada", "Tom").unwrap();
+    lock.lock().unwrap().conn().execute("INSERT INTO face_not(face, person) VALUES(?1, ?2)", [ids[0], sam]).unwrap();
+    let plan: faces::Plan = vec![(ids[0], Some(tom), None, None), (ids[1], Some(sam), None, None), (ids[2], None, None, None)];
+    faces::apply(&lock, &plan).unwrap();
+    let now = at(&lock, &ids);
+    assert_eq!((now[0].0, now[1].0, now[2]), (Some(tom), Some(sam), (None, None, None)));
+}
+
 #[test]
 fn undo_of_a_batch_brings_back_its_yes_and_its_no() {
     let (lock, sam, ids) = asked(8);
@@ -320,6 +350,67 @@ async fn a_yes_without_the_faces_is_refused_for_a_big_group() {
     let m = no.json["merge"].as_i64().expect("a record to undo");
     assert_eq!(post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await.status, 200);
     assert_eq!(get(&app, "/api/photos/people", Some("ada"), &[]).await.json["questions"][0]["faces"], 5);
+}
+
+/// A page opened before card 650 sends no list: its Yes is only taken for a face alone, also when
+/// the group is small. Its card may have shown one face of these three.
+#[tokio::test]
+async fn a_yes_without_the_faces_is_refused_for_every_group() {
+    let (app, sam, p, ids, _) = world("same-old-yes-small", 3).await;
+    let same = format!("/api/photos/people/{sam}/same");
+    for left in [3, 2] {
+        let r = post(&app, &same, "ada", json!({"face": ids[3 - left], "yes": true})).await;
+        assert_eq!((r.status, persons(&app, &ids[3 - left..])), (409, vec![None; left]), "{}", r.json);
+        // One face less in the group: named by its list, as today's page does.
+        let r = post(&app, &same, "ada", json!({"shown": [ids[3 - left]], "yes": [ids[3 - left]]})).await;
+        assert_eq!((r.status, r.json["added"].clone()), (200, json!(1)), "{}", r.json);
+    }
+    let r = post(&app, &same, "ada", json!({"face": ids[2], "yes": true})).await;
+    assert_eq!((r.status, persons(&app, &ids)), (200, vec![Some(p); 3]), "a face alone: {}", r.json);
+}
+
+/// What the window sends when faces are unticked in the second batch, the first is undone and
+/// added again: the unticked ones are "not Sam", through every regroup.
+#[tokio::test]
+async fn two_batches_with_an_undo_between_add_only_the_ticked() {
+    let (app, sam, p, ids, _) = world("same-undo-between", 6).await;
+    let same = format!("/api/photos/people/{sam}/same");
+    assert_eq!(post(&app, &format!("{same}/open"), "ada", json!({"face": ids[0]})).await.status, 200);
+    let first = json!({"shown": ids[..3], "yes": ids[..3]});
+    let m = post(&app, &same, "ada", first.clone()).await.json["merge"].as_i64().unwrap();
+    let undo = format!("/api/photos/people/merges/{m}/undo");
+    assert_eq!(post(&app, &undo, "ada", json!({})).await.status, 200);
+    // Sent again because the answer got lost: the window reads these words (people_same.rs).
+    let again = post(&app, &undo, "ada", json!({})).await;
+    assert_eq!((again.status, &again.json["error"]), (409, &json!("Can't undo: it was undone already.")));
+    assert_eq!(persons(&app, &ids), vec![None; 6]);
+    assert_eq!(post(&app, &same, "ada", first).await.json["added"], 3);
+    let r = post(&app, &same, "ada", json!({"shown": ids[3..], "yes": [ids[4]]})).await;
+    assert_eq!((r.json["added"].clone(), r.json["not"].clone()), (json!(1), json!(2)), "{}", r.json);
+    let ph = service(&app.store).unwrap();
+    let model = ph.with_db(|ix| ix.conn().query_row("SELECT model FROM faces LIMIT 1", [], |r| r.get::<_, String>(0))).unwrap();
+    for _ in 0..2 {
+        faces::regroup(ph.db_lock(), &model).unwrap();
+        assert_eq!(persons(&app, &ids), [Some(p), Some(p), Some(p), None, Some(p), None]);
+    }
+    let not: Vec<(i64, i64)> = ph
+        .with_db(|ix| {
+            ix.conn()
+                .prepare("SELECT face, person FROM face_not ORDER BY face")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    assert_eq!(not, [(ids[3], p), (ids[5], p)]);
+}
+
+/// The card showed three faces and the group has more by now: that is no "already answered".
+#[tokio::test]
+async fn a_card_whose_group_grew_is_told_to_look_at_all() {
+    let (app, sam, _, ids, _) = world("same-grew", 5).await;
+    let r = post(&app, &format!("/api/photos/people/{sam}/same"), "ada", json!({"shown": ids[..3], "yes": ids[..3]})).await;
+    assert_eq!(r.status, 409, "{}", r.json);
+    assert_eq!(persons(&app, &ids), vec![None; 5]);
 }
 
 #[tokio::test]

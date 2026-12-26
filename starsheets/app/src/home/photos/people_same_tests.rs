@@ -432,6 +432,248 @@ fn a_face_without_a_picture_is_not_sent() {
     assert_eq!(sent(&d), [json!({"shown": [1000, 1001, 1002, 1004], "yes": [1000, 1001, 1002, 1004]})]);
 }
 
+/// Faces unticked in the second batch, then Undo of the first, Add again: the second batch still
+/// has them unticked, and Add leaves them out.
+#[test]
+fn faces_unticked_in_the_next_batch_stay_unticked_through_an_undo() {
+    let mut d = people(&server(65));
+    press(&mut d, "people:same-look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    pictures_in(&mut d);
+    for i in [1, 3] {
+        press(&mut d, &format!("people:sheet-face:{i}"));
+    }
+    press(&mut d, "people:sheet-undo");
+    assert_eq!((sheet(&d)["start"].clone(), sheet(&d)["off"].clone()), (json!(0), json!(0)));
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    assert_eq!((sheet(&d)["start"].clone(), sheet(&d)["off"].clone()), (json!(60), json!(2)), "still unticked");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d).last().unwrap(), &json!({"shown": [1060, 1061, 1062, 1063, 1064], "yes": [1060, 1062, 1064]}));
+}
+
+/// "Untick all" and "Tick all" are about the batch on screen, not about the others.
+#[test]
+fn tick_all_leaves_the_other_batches_alone() {
+    let mut d = people(&server(65));
+    press(&mut d, "people:same-look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-face:1");
+    press(&mut d, "people:sheet-undo");
+    press(&mut d, "people:sheet-all");
+    assert_eq!(sheet(&d)["off"], 60);
+    press(&mut d, "people:sheet-all");
+    assert_eq!(sheet(&d)["off"], 0);
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    assert_eq!((sheet(&d)["start"].clone(), sheet(&d)["off"].clone()), (json!(60), json!(1)));
+}
+
+/// Back at a batch after Undo, and on to the next one again: each has to be looked at again.
+#[test]
+fn a_batch_you_come_back_to_must_be_looked_at_again() {
+    let mut d = people(&server(65));
+    press(&mut d, "people:same-look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    pictures_in(&mut d);
+    assert_eq!(sheet(&d)["shown"], 5);
+    press(&mut d, "people:sheet-undo");
+    assert_eq!((sheet(&d)["start"].clone(), sheet(&d)["shown"].clone()), (json!(0), json!(0)));
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d).len(), 1, "not before a second look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    assert_eq!((sheet(&d)["start"].clone(), sheet(&d)["shown"].clone()), (json!(60), json!(0)));
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d).len(), 2);
+}
+
+/// The second batch's answer got lost; Undo of the first works, so the second was never saved:
+/// the ticks can be changed again.
+#[test]
+fn an_undo_after_a_lost_answer_frees_the_ticks() {
+    let s = server(65);
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(502, json!({"error": "No answer."})));
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-go");
+    d.expect_text("The ticks can't change until you press the button again");
+    press(&mut d, "people:sheet-undo");
+    assert_eq!(sheet(&d)["start"], 0);
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-face:1");
+    assert_eq!(sheet(&d)["off"], 1);
+}
+
+/// Two questions with a Yes each (faces 1000 and 2000, both maybe Sam).
+fn two_cards() -> Rc<FakeServer> {
+    let s = server(1);
+    let sam = json!({"id": "p1", "name": "Sam", "count": 214, "face": LAST, "cover": {"id": format!("{LAST:016x}"), "v": "1"}, "box": [0.38, 0.28, 0.24, 0.46]});
+    let q = |n: u32| {
+        let mut a = face(n);
+        a["grp"] = json!(n);
+        json!({"face": n, "person": "p1", "name": "Sam", "count": 1, "faces": 1, "a": a, "b": face(LAST), "more": []})
+    };
+    s.on(
+        Method::Get,
+        "api/photos/people",
+        json!({"on": true, "people": [sam], "groups": [], "groups_total": 0, "questions_total": 2, "ignored": [], "notfaces": [], "questions": [q(1000), q(2000)]}),
+    );
+    s
+}
+
+/// Two quick clicks on Yes (or No): the next card slides under the pointer, and the second click
+/// must not answer it. After a second it can be answered.
+#[test]
+fn two_quick_clicks_on_a_card_answer_one_question() {
+    for word in ["yes", "no"] {
+        let mut d = people(&two_cards());
+        let at = at(&d, &format!("people:same-{word}"));
+        d.click_at(at);
+        d.click_at(at);
+        d.frames(3);
+        assert_eq!(sent(&d).len(), 1, "{word}: one question answered");
+        d.frames(14);
+        d.click_at(at);
+        d.frames(3);
+        assert_eq!(sent(&d).len(), 2, "{word}: a second later the next one can be");
+    }
+}
+
+/// A face unticked and Add pressed within one drawn frame: the face is left out.
+#[test]
+fn an_untick_and_add_in_one_frame_leaves_the_face_out() {
+    let mut d = people(&server(5));
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    let go = at(&d, "people:sheet-go");
+    let button = |pressed| egui::Event::PointerButton { pos: go, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    d.h.event(egui::Event::PointerMoved(go));
+    d.h.step();
+    d.h.event(button(true));
+    d.h.step();
+    d.h.get_by_label("Face 2").focus();
+    d.h.step();
+    d.h.event(egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    d.h.event(button(false));
+    d.h.step();
+    d.frames(3);
+    assert_eq!(sent(&d), [json!({"shown": [1000, 1001, 1002, 1003, 1004], "yes": [1000, 1002, 1003, 1004]})]);
+}
+
+#[test]
+fn closing_while_it_is_not_known_says_so() {
+    let s = server(5);
+    s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(502, json!({"error": "No answer."})));
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-go");
+    press(&mut d, "people:sheet-close");
+    assert!(sheet(&d).is_null());
+    d.expect_text("It isn't known whether the last faces were saved.");
+}
+
+/// The Undo's answer got lost: the line doesn't go on saying "Added". Pressed again, the server
+/// says it was undone already, and that counts as undone.
+#[test]
+fn a_lost_undo_is_not_called_added() {
+    let s = server(65);
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    s.on(Method::Post, "api/photos/people/merges/7/undo", json!({"ok": true}));
+    s.on_fn(Method::Post, "api/photos/people/merges/7/undo", |_| Reply::Json(502, json!({"error": "No answer."})));
+    press(&mut d, "people:sheet-undo");
+    assert_eq!(sheet(&d)["last"], "The last faces may be undone already.");
+    s.on_fn(Method::Post, "api/photos/people/merges/7/undo", |_| Reply::Json(409, json!({"error": "Can't undo: it was undone already."})));
+    press(&mut d, "people:sheet-undo");
+    assert_eq!((sheet(&d)["start"].clone(), sheet(&d)["last"].clone(), sheet(&d)["error"].clone()), (json!(0), Value::Null, Value::Null));
+}
+
+/// Sent with four of five faces (a picture was missing), no answer; meanwhile the fifth picture
+/// came. Pressing again sends the same four: the fifth was never part of it and stays a question.
+#[test]
+fn pressing_again_sends_the_same_faces() {
+    let s = server(5);
+    s.on_fn(Method::Get, "api/photos/people/face/1003/*", |_| Reply::Hold);
+    s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(502, json!({"error": "No answer."})));
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    d.frames(160);
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d).len(), 1);
+    s.answer_held("api/photos/people/face/1003", |_| Reply::Bytes(200, portrait(1003, 160, 160)));
+    pictures_in(&mut d);
+    assert_eq!(sheet(&d)["shown"], 5, "the fifth is there now");
+    press(&mut d, "people:sheet-go");
+    assert_eq!(sent(&d).len(), 2);
+    assert_eq!(sent(&d)[1], sent(&d)[0]);
+}
+
+/// The faces could not be had: the window doesn't stay on "Getting the faces…".
+#[test]
+fn a_failed_opening_closes_the_window_and_says_why() {
+    let s = server(5);
+    s.on_fn(Method::Post, "api/photos/people/p1/same/open", |_| Reply::Json(500, json!({"error": "couldn't read the faces"})));
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    assert!(sheet(&d).is_null());
+    d.expect_text("couldn't read the faces");
+}
+
+/// The face's own picture can't be had: the blurred cut-out from the photo is not enough for Yes.
+#[test]
+fn yes_does_not_wake_on_a_stand_in() {
+    let s = server(3);
+    s.on_fn(Method::Get, "api/photos/people/face/1002/*", |_| Reply::Json(404, json!({"error": "gone"})));
+    let d = people(&s);
+    assert!(!enabled(&d, "Yes"));
+    assert!(enabled(&d, "No"));
+}
+
+#[test]
+fn the_card_says_what_the_server_did_when_some_were_left_alone() {
+    let s = server(3);
+    s.on(Method::Post, "api/photos/people/p1/same", json!({"merge": 7, "added": 2, "not": 0, "left": 1, "remaining": 0}));
+    let mut d = people(&s);
+    press(&mut d, "people:same-yes");
+    d.expect_text("Added 2 to Sam. 1 was left alone: it was answered meanwhile.");
+}
+
+/// The group grew past three meanwhile: the question is not taken as answered, the list is read
+/// again and has "Look at all".
+#[test]
+fn a_group_that_grew_is_asked_again() {
+    let s = server(3);
+    s.on_fn(Method::Post, "api/photos/people/p1/same", |_| Reply::Json(409, json!({"error": "There are 5 faces in this group."})));
+    let mut d = people(&s);
+    let reads = d.server.sent(Method::Get, "api/photos/people").len();
+    press(&mut d, "people:same-yes");
+    d.expect_text("There are 5 faces in this group.");
+    assert_eq!(d.count_text("No"), 1, "still asked");
+    assert!(d.server.sent(Method::Get, "api/photos/people").len() > reads, "the list was read again");
+}
+
+#[test]
+fn the_hint_follows_untick_all() {
+    let mut d = people(&server(5));
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    d.expect_text("Click a face to untick it: it is kept as not Sam. The least alike come first.");
+    press(&mut d, "people:sheet-all");
+    d.expect_text("Click a face to tick it: the others are kept as not Sam. The least alike come first.");
+}
+
 /// Pictures of the card and the window for a person to look at, in
 /// `~/.cache/starbase-shots/s650a/`, wide and narrow (Photos is always dark).
 #[test]
