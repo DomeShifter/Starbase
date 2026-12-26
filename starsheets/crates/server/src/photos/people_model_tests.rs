@@ -38,6 +38,8 @@ struct Word {
 }
 
 struct Press {
+    /// What it was called, for the story ("merge", "confirm").
+    act: String,
     user: &'static str,
     send: Option<String>,
     record: i64,
@@ -188,9 +190,10 @@ fn story(t: &Ix, seed: u64, faults: &mut BTreeMap<String, String>, seen: &mut BT
         };
         let what = rng(&mut r) % 16;
         let mut pushed = |w: &mut World, act: &str, send: Option<String>, record: i64| {
-            *seen.entry(act.to_string()).or_default() += 1;
+            let kind = act.split(' ').next().unwrap().to_string();
+            *seen.entry(kind.clone()).or_default() += 1;
             w.story.push(format!("{step}: {user} {act} face {f} of {:?}", st.person));
-            w.presses.push(Press { user, send, record });
+            w.presses.push(Press { act: kind, user, send, record });
         };
         // What was done by something else than a word: what it is called.
         let done: String = match what {
@@ -290,11 +293,8 @@ fn story(t: &Ix, seed: u64, faults: &mut BTreeMap<String, String>, seen: &mut BT
             if let Some(why) = w.wrong(f, &before[f], &now[f]) {
                 let undone = done.strip_prefix("undo of press ").and_then(|s| s.split(' ').next()).and_then(|k| k.parse::<usize>().ok());
                 // Which kind of press it was, so that each kind of fault is told once.
-                let of = undone.map_or(String::new(), |k| {
-                    let said = w.words[f].iter().find(|x| x.press == Some(k)).map_or("about others".into(), |x| format!("{:?}", x.says));
-                    format!(" ({})", said.split('(').next().unwrap())
-                });
-                let how = format!("seed {seed} face {f}: {:#?}\n  {:?}\n  to {:?}\n  words {:?}", w.story, before[f], now[f], w.words[f]);
+                let of = undone.map_or(String::new(), |k| format!(" of {}", w.presses[k].act));
+                let how = format!("seed {seed} face {f}: {:?}\n  {:?}\n  to {:?}\n  words {:?}", w.story, before[f], now[f], w.words[f]);
                 faults.entry(format!("{why}: {kind}{of}")).or_insert(how);
                 return; // What follows from a fault is no news.
             }
@@ -327,8 +327,8 @@ fn nobody_gets_a_face_without_a_standing_word() {
     }
     let kinds: BTreeSet<&String> = faults.keys().collect();
     let told = faults.values().map(String::as_str).collect::<Vec<_>>().join("\n\n");
-    assert!(faults.is_empty(), "{} kinds of fault: {kinds:#?}\n{told}", faults.len());
-    for what in ["grouping", "photo edit", "rebuild", "undone", "refused", "batch yes", "batch no", "remove", "move", "ignore", "notface", "confirm"]
+    assert!(faults.is_empty(), "{told}\n\n{} kinds of fault: {kinds:#?}", faults.len());
+    for what in ["grouping", "photo edit", "rebuild", "undone", "refused", "merge", "batch", "remove", "move", "ignore", "notface", "confirm"]
     {
         assert!(seen.get(what).is_some_and(|n| *n > 300), "{what} happened too seldom to prove anything: {seen:?}");
     }
