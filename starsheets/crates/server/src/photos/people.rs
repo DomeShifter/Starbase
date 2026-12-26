@@ -697,14 +697,11 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
         }
         "confirm" | "unconfirm" => {
             // Card 255: "Yes, this is Sam" (and its Undo): faces of this person I may see. Any other id is refused.
-            let mut list = face_ids(b, MAX_REMOVE)?;
             if b["all"].as_bool() == Some(true) && act == "confirm" {
-                // "Confirm all N": every face of this person I may see that is still under the sure line.
-                let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
-                let (_, sure) = super::people_page::sure_of(&s, &model, who, &mine).map_err(db_err)?;
-                list = mine.iter().map(|f| f.id).filter(|id| sure.get(id).is_some_and(|v| *v < super::people_page::SURE_LINE)).collect();
-                list.sort_unstable();
+                // Card 651: "Confirm all" is gone, as it confirmed faces nobody had looked at. An old open page may still ask.
+                return Err(error(400, "Reload this page to confirm faces."));
             }
+            let list = face_ids(b, MAX_REMOVE)?;
             if list.is_empty() {
                 return Err(error(400, "Which face?"));
             }

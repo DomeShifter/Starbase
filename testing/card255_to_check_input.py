@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-input check of card 255: on a person's page the "N to check" button (target people:to-check) always shows
-something: the Faces tab shows ONLY the N faces to check (bar: N faces to check, Show all, Confirm all N), the N carry
-an amber mark in the normal list, and Yes this is / Not a face / Confirm all (with Undo) take the count to 0.
+something: the Faces tab shows ONLY the N faces to check (bar: N faces to check, Show all), the N carry
+an amber mark in the normal list, and Yes this is / Not a face (with Undo) take the count to 0; there is no Confirm all (card 651).
 Usage: card255_to_check_input.py URL [--browser chromium|firefox]   (no --remote; runs through ship_and_run)
 Seed first (as bob): starbase-seed-people.sh URL, then name a person that has faces under the sure line (to_check > 0).
 Per width 1280, 960 (dark), for the first named person with to_check > 0, from (a) the Photos tab and (b) a Faces tab
@@ -133,7 +133,7 @@ def main():
                     q = s.wait_for(lambda: pg().get("check") and pg().get("held") and pg(), 15) or {}
                     rec(f"{tag}: Faces tab, only the faces to check", q.get("tab") == "faces" and q.get("check") and q.get("total") == n, q)
                     rec(f"{tag}: least sure first, top of the grid", q.get("sort") == "sure" and (q.get("offset") or 0) < 1, q)
-                    rec(f"{tag}: the bar is shown", "people:check-bar" in tg() and "people:check-all" in tg() and "people:confirm-all" in tg(), sorted(k for k in tg() if k.startswith("people:c")))
+                    rec(f"{tag}: the bar is shown", "people:check-bar" in tg() and "people:check-all" in tg() and "people:confirm-all" not in tg(), sorted(k for k in tg() if k.startswith("people:c")))
                     s.shot(f"{tag}-to-check")
                     # 2. Show all: every face again, the N marked (pixel check on one mark).
                     click("people:check-all")
@@ -150,7 +150,7 @@ def main():
                     s.wait_for(lambda: pg().get("check"), 10)
                     s.key("Escape")
                     rec(f"{tag}: Esc shows all", s.wait_for(lambda: not pg().get("check"), 10))
-                    # 4. Confirm one by right-click, two by selection, Not a face one, Confirm all the rest.
+                    # 4. Confirm one by right-click, two by selection, Not a face one, then the rest a screen at a time.
                     click("people:to-check")
                     s.wait_for(lambda: pg().get("check") and pg().get("held"), 15)
                     fx = tg()["face:0"]
@@ -172,6 +172,8 @@ def main():
                         s.shot(f"{tag}-before-notface")
                         click("people:face-select:0")
                         sel = (pp().get("selected") or [])
+                        click("people:select-more")
+                        s.wait_for(lambda: "people:notface-selected" in tg(), 5)
                         click("people:notface-selected")
                         q = s.wait_for(lambda: pg().get("to_check") == n - 4 and pg(), 15) or {}
                         srv = s.ctx.request.get(s.base + f"/api/photos/people/{pid}").json().get("to_check")
@@ -184,10 +186,17 @@ def main():
                     rec(f"{tag}: Undo brings the count back", q.get("to_check") == left + 1, q)
                     if "people:check-bar" not in tg():
                         click("people:to-check")
-                    s.wait_for(lambda: "people:confirm-all" in tg(), 10)
-                    click("people:confirm-all")
+                    for _ in range(9):
+                        if not s.wait_for(lambda: pg().get("check") and pg().get("held") and "people:face-select:0" in tg(), 10):
+                            break
+                        click("people:face-select:0")
+                        click("people:select-more")
+                        s.wait_for(lambda: "people:select-shown" in tg(), 5)
+                        click("people:select-shown")
+                        click("people:confirm-selected")
+                        time.sleep(1.5)
                     q = s.wait_for(lambda: pg().get("to_check") == 0 and pg(), 15) or {}
-                    rec(f"{tag}: Confirm all clears it", q.get("to_check") == 0 and not q.get("check") and "people:to-check" not in tg() and "people:check-bar" not in tg(), q)
+                    rec(f"{tag}: the last Yes ends the view", q.get("to_check") == 0 and not q.get("check") and "people:to-check" not in tg() and "people:check-bar" not in tg(), q)
                     s.shot(f"{tag}-confirmed-all")
                     click("message-bar:action")
                     q = s.wait_for(lambda: (pg().get("to_check") or 0) > 0 and pg(), 15) or {}

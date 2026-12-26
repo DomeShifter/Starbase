@@ -465,62 +465,265 @@ fn faces_ticked(d: &mut Driver, places: &[usize]) {
     assert_eq!(d.home().photos.alb.ppl.selected.len(), places.len());
 }
 
-#[test]
-fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin() {
-    ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on("p1");
+/// Ann's page with `n` faces, 1000 and up, one in each picture.
+fn many_faces(n: usize) -> (Rc<World>, Driver) {
+    let pic = |i: usize| -> Pic { (&*format!("m{i:03}").leak(), vec![1000 + i as i64].leak()) };
+    page_with("p1", (0..n).map(pic).collect(), Vec::new())
 }
 
-#[test]
-fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_without_a_name() {
-    ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on("g7");
+/// The ticked faces.
+fn picked_faces(d: &Driver) -> Vec<i64> {
+    d.home().photos.alb.ppl.selected.iter().copied().collect()
 }
 
-fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin_on(key: &'static str) {
-    let (w, mut d) = page_of(key);
-    faces_ticked(&mut d, &[0, 1, 2]); // two in a, one in b
-    let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
-    assert!(x("people:hide-selected") < x("people:faces-pictures"), "the face actions come first");
-    let rect = |label: &str| d.h.get_by_label(label).rect();
-    let not = if key == "p1" { "Not Ann…" } else { "Not this person…" };
-    assert!(!rect("3 faces selected").intersects(rect(not)), "the count is not under the buttons");
-    press(&mut d, "people:faces-pictures");
-    says(&d, "2 PICTURES");
-    for label in ["Add to album", "Favourite", "Download", "Share"] {
-        says(&d, label);
+/// A row of the bar's three-dots menu.
+fn more(d: &mut Driver, row: &str) {
+    if on_screen(d, "people:select-more") {
+        press(d, "people:select-more");
     }
-    d.expect_no_text("Move to bin");
-    press(&mut d, "people:pics-download");
-    let zip = w.server.sent(Method::Post, "api/zip");
-    assert_eq!(zip.iter().map(|r| String::from_utf8(r.body.clone().unwrap()).unwrap()).collect::<Vec<_>>(), ["files=a%2Cb&check=1"]);
-    press(&mut d, "people:faces-pictures");
-    press(&mut d, "people:pics-favourite");
-    assert_eq!(starred(&d), ["a", "b"]);
-    press(&mut d, "people:faces-pictures");
-    press(&mut d, "people:pics-add-to-album");
-    let dialog = |d: &Driver| d.home().photos.pick.test_state()["dialog"]["ids"].clone();
-    assert_eq!(dialog(&d), json!(["a", "b"]));
-    d.key(egui::Key::Escape);
-    d.key(egui::Key::Escape);
-    assert_eq!(dialog(&d), Value::Null, "Esc closes the dialog");
-    assert_eq!(d.home().photos.alb.ppl.selected.len(), 3, "and only the dialog: the faces stay ticked");
-    d.key(egui::Key::Escape);
-    assert!(d.home().photos.alb.ppl.selected.is_empty(), "the next Esc is the faces' own");
-    assert!(binned(&w).is_empty());
+    press(d, row);
+}
+
+/// The faces of [`many_faces`] at least half on screen (only those are a place to click).
+fn faces_in_view(d: &Driver) -> Vec<i64> {
+    let t = house::targets(&d.h.ctx);
+    let mut v: Vec<i64> = t.as_object().unwrap().keys().filter_map(|k| k.strip_prefix("face:")?.parse::<i64>().ok()).map(|i| 1000 + i).collect();
+    v.sort();
+    v
+}
+
+fn wheel(d: &mut Driver, name: &str, dy: f32) {
+    let c = house::targets(&d.h.ctx)[name].clone();
+    d.h.event(egui::Event::PointerMoved(egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32)));
+    d.h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, dy),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    d.frames(30);
 }
 
 #[test]
-fn faces_with_a_picture_that_is_not_listed_offer_nothing_rather_than_a_part() {
+fn select_all_on_screen_takes_only_the_faces_you_can_see() {
+    let (_, mut d) = many_faces(150);
+    faces_ticked(&mut d, &[0]);
+    let seen = faces_in_view(&d);
+    assert!(seen.len() > 10 && seen.len() < 100, "set-up: a part of them is on screen: {}", seen.len());
+    more(&mut d, "people:select-shown");
+    assert_eq!(picked_faces(&d), seen, "no face below the screen");
+    // Scrolled down by a part of a row: what is on screen now comes with it, nothing in between that was never seen.
+    press(&mut d, "people:select-cancel");
+    press(&mut d, "people:select-faces");
+    wheel(&mut d, "people:faces-grid", -470.0);
+    let seen = faces_in_view(&d);
+    assert!(seen[0] > 1000 && *seen.last().unwrap() < 1149, "set-up: in the middle: {seen:?}");
+    more(&mut d, "people:select-shown");
+    assert_eq!(picked_faces(&d), seen, "no face above or below the screen");
+}
+
+/// The bar on the page of `key`, with `not` and `yes` as its first buttons. (One home screen a test, see page_keys_tests.rs.)
+fn bar_is_focused(key: &'static str, not: &str, yes: &str) {
+    let (_, mut d) = page_of(key);
+    faces_ticked(&mut d, &[0]);
+    says(&d, "1 face selected");
+    let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
+    let places = BAR.map(x);
+    assert!(places.is_sorted(), "{places:?}");
+    says(&d, not);
+    says(&d, yes);
+    for gone in ["Their pictures", "Next 100", "Hide", "Not a face", "Select all shown"] {
+        assert_eq!(d.count_text(gone), 0, "{gone} is not on the bar");
+    }
+}
+
+#[test]
+fn the_faces_bar_is_only_about_whose_faces_they_are() {
+    bar_is_focused("p1", "Not Ann…", "Yes, this is Ann");
+}
+
+#[test]
+fn the_faces_bar_of_a_group_without_a_name() {
+    bar_is_focused("g7", "Not this person…", "Yes, this is this person");
+}
+
+/// The pointer rests on `name` until its tooltip shows.
+fn hover(d: &mut Driver, name: &str) {
+    let c = house::targets(&d.h.ctx)[name].clone();
+    d.h.event(egui::Event::PointerMoved(egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32)));
+    d.frames(60);
+}
+
+const BAR: [&str; 4] = ["people:remove-selected", "people:confirm-selected", "people:select-more", "people:select-cancel"];
+const DOTS: [&str; 3] = ["people:notface-selected", "people:hide-selected", "people:select-shown"];
+
+/// Every button and row says `want` (bar, then menu) when the pointer rests on it.
+fn tips_are(d: &mut Driver, want: [&str; 7]) {
+    for (name, tip) in BAR.iter().zip(want) {
+        // Off the button before: two greyed buttons say the same.
+        d.h.event(egui::Event::PointerMoved(egui::pos2(2.0, 2.0)));
+        d.frames(60);
+        assert!(!painted(d, tip), "{name}: not before the pointer is on it");
+        hover(d, name);
+        assert!(painted(d, tip), "{name} should say {tip:?}");
+    }
+    press(d, "people:select-more");
+    for (name, tip) in DOTS.iter().zip(&want[4..]) {
+        hover(d, name);
+        assert!(painted(d, tip), "{name} should say {tip:?}");
+    }
+    d.key(egui::Key::Escape);
+    d.frames(3);
+}
+
+#[test]
+fn every_button_says_what_it_will_do() {
+    let (_, mut d) = page_of("p1");
+    faces_ticked(&mut d, &[]);
+    let none = "Select one or more faces first.";
+    let dots = "More choices: not a face, hide, select all on screen.";
+    tips_are(&mut d, [none, none, dots, "Stops selecting. Nothing changes.", none, none, "Selects all the faces you can see now."]);
+    press(&mut d, "people:face-select:0");
+    tips_are(
+        &mut d,
+        [
+            "Takes this face off Ann. You can say who it is.",
+            "Confirms that this is Ann. Starbase stops asking about this face.",
+            dots,
+            "Clears the selection. Nothing changes.",
+            "For a pattern, an object or a bad crop. Takes it off Ann, and Starbase won't treat it as a face again.",
+            "Takes this face off Ann and puts it in Hidden people, at the bottom of People. Starbase won't suggest who it is. The photo stays.",
+            "Also selects the other faces you can see now.",
+        ],
+    );
+    press(&mut d, "people:face-select:1");
+    tips_are(
+        &mut d,
+        [
+            "Takes these faces off Ann. You can say who they are.",
+            "Confirms that these are all Ann. Starbase stops asking about these faces.",
+            dots,
+            "Clears the selection. Nothing changes.",
+            "For patterns, objects or bad crops. Takes them off Ann, and Starbase won't treat them as faces again.",
+            "Takes these faces off Ann and puts them in Hidden people, at the bottom of People. Starbase won't suggest who they are. The photos stay.",
+            "Also selects the other faces you can see now.",
+        ],
+    );
+}
+
+/// The labels in the open menu, from the top (a row's name is its label and its explanation).
+fn rows(d: &Driver, labels: &[&str]) -> Vec<String> {
+    let mut v: Vec<(i64, String)> =
+        labels.iter().flat_map(|l| d.h.query_all_by_label_contains(l).map(|n| (n.rect().top() as i64, l.to_string())).collect::<Vec<_>>()).collect();
+    v.sort();
+    v.dedup_by(|a, b| a.1 == b.1);
+    v.into_iter().map(|r| r.1).collect()
+}
+
+#[test]
+fn the_dots_and_a_right_click_say_the_same_in_the_same_order() {
+    let (_, mut d) = page_of("p1");
+    faces_ticked(&mut d, &[0]);
+    let both = ["Not a face", "Hide this person (a stranger)"];
+    let notes = ["A pattern, an object or a bad crop.", "Goes to Hidden people."];
+    press(&mut d, "people:select-more");
+    assert_eq!(rows(&d, &[both[0], both[1], "Select all on screen"]), [both[0], both[1], "Select all on screen"]);
+    // Without a mouse there is no tooltip: the menu itself explains each row.
+    for n in [notes[0], notes[1], "Only what you can see now."] {
+        assert!(painted(&d, n), "{n}");
+    }
+    d.key(egui::Key::Escape);
+    d.frames(3);
+    let c = house::targets(&d.h.ctx)["face:3"].clone();
+    let at = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+    d.h.event(egui::Event::PointerMoved(at));
+    d.h.step();
+    for pressed in [true, false] {
+        d.h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        d.h.step();
+    }
+    d.frames(3);
+    assert_eq!(rows(&d, &both), both);
+    for n in notes {
+        assert!(painted(&d, n), "{n}");
+    }
+}
+
+/// The faces a fix was asked for at `act`.
+fn fixed(w: &World, act: &str) -> Vec<Value> {
+    w.server.sent(Method::Post, &format!("api/photos/people/p1/{act}")).iter().map(|r| body(r)["faces"].clone()).collect()
+}
+
+/// The row `row` asks for `act` with exactly the ticked faces.
+fn acts_on_the_ticked(row: &str, act: &str) {
     let (w, mut d) = page_of("p1");
-    w.unlisted.set("b");
+    w.server.on(Method::Post, &format!("api/photos/people/p1/{act}"), json!({"id": "p1", "changed": 2}));
+    faces_ticked(&mut d, &[1, 3]);
+    more(&mut d, row);
+    assert_eq!(fixed(&w, act), [json!([12, 14])]);
+    assert!(picked_faces(&d).is_empty());
+    // Nothing ticked: the row is off.
+    press(&mut d, "people:select-faces");
+    more(&mut d, row);
+    assert_eq!(fixed(&w, act).len(), 1);
+}
+
+#[test]
+fn not_a_face_acts_on_exactly_the_ticked_faces() {
+    acts_on_the_ticked("people:notface-selected", "notface");
+}
+
+#[test]
+fn hide_acts_on_exactly_the_ticked_faces() {
+    acts_on_the_ticked("people:hide-selected", "ignore");
+}
+
+#[test]
+fn escape_closes_the_dots_then_the_selection_and_leaves_the_faces_to_check() {
+    let (w, mut d) = page_of("p1");
+    w.to_check.set(2);
     let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
     d.home_mut().photos.people_changed(&ctx, &store, Some("p1".into()));
     d.frames(4);
-    assert_eq!(listed(&d), ["a", "c", "d"]);
-    faces_ticked(&mut d, &[0, 2]); // a and b
-    press(&mut d, "people:faces-pictures");
-    assert!(on_screen(&d, "people:faces-pictures"));
-    d.expect_no_text("Download");
-    d.expect_no_text("Add to album");
+    press(&mut d, "people:to-check");
+    d.frames(4);
+    press(&mut d, "people:face-select:0");
+    let check = |d: &Driver| d.home().photos.alb.ppl.pages.check;
+    press(&mut d, "people:select-more");
+    d.key(egui::Key::Escape);
+    d.frames(3);
+    assert!(!on_screen(&d, "people:hide-selected"), "the menu is closed");
+    assert_eq!(picked_faces(&d).len(), 1, "and only the menu");
+    d.key(egui::Key::Escape);
+    d.frames(3);
+    assert!(picked_faces(&d).is_empty());
+    assert!(check(&d), "still the faces to check");
+    d.key(egui::Key::Escape);
+    d.frames(3);
+    assert!(!check(&d), "the third one shows all faces");
+}
+
+#[test]
+fn the_dots_open_from_the_keyboard() {
+    let (_, mut d) = page_of("p1");
+    faces_ticked(&mut d, &[0]);
+    d.h.get_by_label("More choices").focus();
+    d.frames(2);
+    d.key(egui::Key::Enter);
+    d.frames(3);
+    assert!(on_screen(&d, "people:hide-selected"));
+    assert_eq!(picked_faces(&d).len(), 1);
+}
+
+#[test]
+fn faces_nobody_looked_at_cannot_be_confirmed_in_one_press() {
+    let mut d = with_faces_to_check();
+    press(&mut d, "people:to-check");
+    d.frames(4);
+    assert!(on_screen(&d, "people:check-all"), "Show all is there");
+    assert!(!on_screen(&d, "people:confirm-all"));
+    d.expect_no_text("Confirm all");
 }
 
 #[test]
@@ -797,14 +1000,6 @@ fn with_faces_to_check() -> Driver {
 fn n_to_check_leaves_no_picture_ticked() {
     let mut d = with_faces_to_check();
     press(&mut d, "people:to-check");
-    assert_eq!(ticked(&d), [""; 0]);
-}
-
-#[test]
-fn check_faces_in_the_menu_leaves_no_picture_ticked() {
-    let mut d = with_faces_to_check();
-    press(&mut d, "people:more");
-    press(&mut d, "people:menu-not");
     assert_eq!(ticked(&d), [""; 0]);
 }
 

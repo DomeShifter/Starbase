@@ -8,7 +8,7 @@ open Fix240 > Faces: Select; tick 3 faces; shift-click a 7th (range); Cancel; ti
 tick 1 > Not a face (count -1); tick 2 > "Not Fix240…" > empty name > Remove (count -2, faces go to Not named yet);
 tick 2 > "Not Fix240…" > type a name > Remove (count -2, that person now exists); right-click a face >
 Use as profile picture (the person's cover changes); Photos tab: select 1 picture > "Fix240 isn't in these…" > Remove
-(pictures -1); ⋮ > Check faces (Faces tab, least sure first). Smoke: wheel-scroll the grid, type into the title.
+(pictures -1); ⋮ has no Check faces any more (card 651). Smoke: wheel-scroll the grid, type into the title.
 Shots <browser>-<w>-{select,dialog,cover,photos-bar,check}.png. Exit 1 on any FAIL."""
 import json, os, subprocess, sys, time
 
@@ -64,12 +64,21 @@ def main():
             return s.pg.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(target)},{json.dumps(kw)}))")
 
         s.sign_in("bob")
-        if person_id() is None:
-            groups = sorted(people().get("groups") or [], key=lambda g: -(g.get("count") or 0))
-            if rec("seed: a big group to name", groups and (groups[0].get("count") or 0) >= 20, [g.get("count") for g in groups][:6]):
-                s.ctx.request.post(s.base + f"/api/photos/people/{groups[0]['id']}/name", data=json.dumps({"name": WHO}), headers=J)
-        s.open("drive", tab="photos")
-        time.sleep(6)
+        def big_person():
+            # The seed's groups are small: all of them joined make one big person (again after a run in another browser took faces off).
+            lst = people()
+            all_ = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda g: -(g.get("count") or 0))
+            big = person_id() or (all_ and all_[0]["id"])
+            rest = [g["id"] for g in all_ if g["id"] != big]
+            if (faces_total() or 0) < 18 and rest:
+                r = s.ctx.request.post(s.base + "/api/photos/people/merge", data=json.dumps({"ids": rest, "into": big}), headers=J)
+                big = r.json().get("person") or big if r.ok else big
+            if person_id() is None and big:
+                s.ctx.request.post(s.base + f"/api/photos/people/{big}/name", data=json.dumps({"name": WHO}), headers=J)
+            gone = [x["face"] for k in ("notfaces", "ignored") for x in (lst.get(k) or [])]
+            if gone:  # what an earlier run marked "not a face" or hid comes back
+                s.ctx.request.post(s.base + f"/api/photos/people/{person_id()}/take", data=json.dumps({"faces": gone}), headers=J)
+            rec("seed: a person with many faces", (faces_total() or 0) >= 18, (faces_total(), [g.get("count") for g in all_]))
 
         def open_faces():
             if "people:back" in tg():
@@ -96,9 +105,12 @@ def main():
             return rec(tag, got is not None and before - got == want, (before, got))
 
         for w in widths:
-            s.pg.set_viewport_size({"width": w, "height": 800})
+            s.pg.set_viewport_size({"width": w, "height": 520})  # (low, so that some twenty faces scroll)
             time.sleep(1.5)
             tag = f"{br}-{w}"
+            big_person()
+            s.open("drive", tab="photos")  # afresh: the Undo message of the width before covers faces in a low window
+            time.sleep(6)
             try:
                 open_faces()
                 n0 = faces_total() or 0
@@ -126,6 +138,8 @@ def main():
                 rec(f"{tag}: Cancel clears", not sel(), sel())
                 # Hide 2, then Undo.
                 tick(0, 1)
+                click("people:select-more")
+                s.wait_for(lambda: "people:hide-selected" in tg(), 5)
                 click("people:hide-selected")
                 rec(f"{tag}: Undo bar", s.wait_for(lambda: "message-bar:action" in tg(), 10), pp().get("fix"))
                 total_changes(n0, 2, f"{tag}: Hide takes 2 faces off")
@@ -135,6 +149,8 @@ def main():
                 # Not a face (1).
                 n1 = faces_total()
                 tick(0)
+                click("people:select-more")
+                s.wait_for(lambda: "people:notface-selected" in tg(), 5)
                 click("people:notface-selected")
                 total_changes(n1, 1, f"{tag}: Not a face takes 1 off")
                 # Not Fix240… with the name box empty: to Not named yet.
@@ -188,13 +204,12 @@ def main():
                 click("people:remove-yes")
                 ph1 = s.wait_for(lambda: (lambda t: t if t and t < ph0 else None)(api(f"/api/photos/people/{pid}").get("photos_total")), 30)
                 rec(f"{tag}: a picture left {WHO}", ph1, (ph0, ph1))
-                # ⋮ > Check faces: Faces tab, least sure first.
+                # Card 651: ⋮ keeps Rename and Hide; "N to check" is the one way to the faces to check.
                 click("people:more")
-                s.wait_for(lambda: "people:menu-not" in tg(), 5)
-                click("people:menu-not")
-                pc = s.wait_for(lambda: pg().get("tab") == "faces" and pg(), 20) or {}
-                rec(f"{tag}: Check faces opens Faces, least sure first", pc.get("sort") == "sure", pc)
-                s.shot(f"{tag}-check")
+                rec(f"{tag}: the page's menu", s.wait_for(lambda: "people:menu-hide" in tg(), 5) and "people:menu-rename" in tg() and "people:menu-not" not in tg(), sorted(k for k in tg() if "menu-" in k))
+                s.shot(f"{tag}-page-menu")
+                s.key("Escape")
+                s.wait_for(lambda: "people:menu-hide" not in tg(), 5)
                 # Smoke: type into the title (Escape cancels).
                 click("people:title")
                 s.pg.keyboard.type("x", delay=40)
