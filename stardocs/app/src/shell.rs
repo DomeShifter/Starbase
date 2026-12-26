@@ -203,6 +203,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("See version history", "stardocs.versionHistory", NO, "Ctrl+Alt+Shift+H"),
                 ],
             ),
+            Cmd("Document details", "stardocs.details", NO, ""),
             Sep,
             Cmd("Move to bin", "stardocs.bin", NO, ""),
             Cmd("Settings", "stardocs.settings", NO, ""),
@@ -678,6 +679,7 @@ pub struct Shell {
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
     pub(crate) link_window: crate::link_window::LinkWindow,
+    pub(crate) details: crate::details::Details,
     /// The account's English, for paper and units, while a window with lengths is open.
     pub(crate) region: crate::account_region::Waiting,
     /// Alt+/: the shared command search (crates/cmdsearch).
@@ -749,6 +751,8 @@ struct Flags {
     page_border: bool,
     /// Asks for File › Page setup.
     page_setup: bool,
+    /// Asks for File › Document details.
+    details: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
@@ -1054,7 +1058,10 @@ pub(crate) fn for_editors(id: &str) -> bool {
 
 /// [`greyed`], and what the person's own rights to the file leave out.
 fn row_greyed(app: &WordApp, link: Option<&Link>, id: &str) -> bool {
-    greyed(app, id) || for_editors(id) && link.is_some_and(|l| l.view_only() || l.comment_only())
+    greyed(app, id)
+        || for_editors(id) && link.is_some_and(|l| l.view_only() || l.comment_only())
+        // The page isn't the file.
+        || id == "stardocs.details" && link.is_some_and(Link::previewing)
 }
 
 /// Whether a menu command is greyed out, as Docs greys what doesn't apply where the caret is:
@@ -1208,6 +1215,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.borders", _) => flags.borders = true,
         ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.pageSetup", _) => flags.page_setup = true,
+        ("stardocs.details", _) => flags.details = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app),
@@ -1626,6 +1634,7 @@ impl Shell {
             "history": self.history.snapshot(),
             "spelling": self.spelling.state(app),
             "link": self.link_window.state(),
+            "details": self.details.state(),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1891,6 +1900,11 @@ impl Shell {
         self.page_setup.ui(app, ui.ctx());
         self.link_window.instead_of_wordcrafts(app, ui.ctx());
         self.link_window.ui(app, ui.ctx(), self.history.open);
+        let may = !link.is_some_and(|l| l.view_only() || l.comment_only() || l.previewing());
+        if std::mem::take(&mut self.flags.details) {
+            self.details.open(app, may);
+        }
+        self.details.ui(app, ui.ctx(), may);
         if spelling_has_it {
             // The window that closed asked for it on the page.
             app.canvas.want_focus = false;
@@ -1909,7 +1923,7 @@ impl Shell {
             target(ui.ctx(), &name, rect);
         }
         let over = self.window_over(ui.ctx());
-        self.after_window.end(app, ui.ctx(), over, self.link_window.just_closed());
+        self.after_window.end(app, ui.ctx(), over, self.link_window.just_closed() || self.details.just_closed());
         self.flags.sync(before);
     }
 
@@ -2231,12 +2245,13 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup, Link, Keyboard shortcuts or About is open: a window that covers the document.
+    /// Settings, Borders and shading, Page setup, Link, Document details, Keyboard shortcuts or About is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.settings.is_open()
             || self.borders.is_open()
             || self.page_setup.is_open()
             || self.link_window.is_open()
+            || self.details.is_open()
             || self.shortcuts.open
             || starbase_design::about::is_open(ctx)
     }

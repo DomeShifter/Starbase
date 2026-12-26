@@ -38,6 +38,7 @@ mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
+mod details;
 mod download;
 mod emoji;
 mod find_row;
