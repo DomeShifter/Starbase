@@ -74,8 +74,8 @@ def main():
              "questions_total": 0, "ignored": [], "notfaces": []})
 
     def picture(route):
-        d = "".join(c for c in route.request.url.split("/thumb/")[1].split("?")[0].split("/", 1)[-1] if c.isdigit()) or "0"
-        route.fulfill(status=200, content_type="image/png", body=pngs[int(d) % len(pngs)])
+        d = route.request.url.split("?")[0].split("pic")[-1].split("/")[0]
+        route.fulfill(status=200, content_type="image/png", body=pngs[int(d if d.isdigit() else 0) % len(pngs)])
 
     def run(theme, w, touch=False):
         tag = f"{br}-{theme}-{w}" + ("-touch" if touch else "")
