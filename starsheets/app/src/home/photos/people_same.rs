@@ -784,7 +784,7 @@ impl PhotoMode {
         house::target(ctx, "people:sheet-whole", r);
         let size = if self.tex.has(&(f.id.clone(), LARGE)) { LARGE } else { SMALL };
         let look = theme::look();
-        if let Some(t) = self.tex.get(&(f.id.clone(), size), frame) {
+        let words = if let Some(t) = self.tex.get(&(f.id.clone(), size), frame) {
             let t_size = t.size_vec2();
             let fit = (r.width() / t_size.x).min(r.height() / t_size.y);
             let at = Rect::from_center_size(r.center(), t_size * fit);
@@ -793,10 +793,15 @@ impl PhotoMode {
             let [x, y, w, h] = f.bx;
             let face = Rect::from_min_size(at.min + vec2(x * at.width(), y * at.height()), vec2(w * at.width(), h * at.height()));
             p.rect_stroke(face.expand(4.0), house::PANEL_RADIUS, egui::Stroke::new(3.0, look.accent), egui::StrokeKind::Outside);
+            ""
+        } else if self.failed.contains(&(f.id.clone(), LARGE)) {
+            "This photo can't be shown."
         } else {
-            let words = if self.failed.contains(&(f.id.clone(), LARGE)) { "This photo can't be shown." } else { "Getting the photo…" };
-            ui.put(r, egui::Label::new(egui::RichText::new(words).size(house::NOTE).color(theme::text_dim())));
-        }
+            "Getting the photo…"
+        };
+        // Always there, also empty: egui numbers the buttons after it, and a photo that came
+        // between press and release ate the click on "Untick".
+        ui.put(r, egui::Label::new(egui::RichText::new(words).size(house::NOTE).color(theme::text_dim())));
         let on = !s.off.contains(&f.face);
         let note = if s.unsure { STILL.to_string() } else { s.ask.tick_note(on) };
         let flip = if on { "Untick" } else { "Tick" };

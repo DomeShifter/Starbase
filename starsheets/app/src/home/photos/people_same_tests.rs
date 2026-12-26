@@ -420,7 +420,6 @@ fn the_whole_photo_opens_and_one_escape_goes_one_step_back() {
     pictures_in(&mut d);
     press(&mut d, "people:sheet-photo:2");
     assert_eq!((sheet(&d)["photo"].clone(), sheet(&d)["off"].clone()), (json!(1002), json!(0)), "looking does not untick");
-    d.frames(10); // the window grows to the height of the photo
     press(&mut d, "people:sheet-flip");
     d.expect_text("Not ticked: this is not Sam");
     d.key(egui::Key::Escape);
