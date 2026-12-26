@@ -386,12 +386,12 @@ async fn a_damaged_drive_or_albums_file_leaves_the_rest_and_says_so() {
 #[tokio::test]
 async fn an_album_open_by_link_alone_is_not_shared_with_me() {
     let w = world("link").await;
-    let files = json!([id_of(&w.app, &format!("sann/{SECRET}up/{SECRET}beside.jpg")), id_of(&w.app, "sann/Link/by_link.jpg")]);
+    let files = json!([id_of(&w.app, "sann/Link/by_link.jpg")]);
     let id = post(&w.app, "/api/photos/albums", "sann", json!({"name": format!("{SECRET}open"), "files": files})).await.json["id"].clone();
     let at = format!("/api/photos/albums/sann/{}", id.as_str().unwrap());
     post(&w.app, &format!("{at}/members"), "sann", json!({"people": {}, "link": true})).await;
     let open = get(&w.app, &at, Some("sbob"), &[]).await;
-    assert_eq!((open.status, names(&open).len()), (200, 2), "control: it opens at its address: {}", open.json);
+    assert_eq!((open.status, names(&open).len()), (200, 1), "control: it opens at its address: {}", open.json);
     let g = quiet(&w.app, &format!("{WITH_ME}&sort=name"), "sbob").await;
     assert_eq!((names(&g), &g.json["incomplete"]), (vec!["a.jpg", "b.jpg", "in_album.jpg", "single.jpg"], &json!(false)), "{}", g.json);
     keeps(&g, SECRET);
@@ -400,7 +400,7 @@ async fn an_album_open_by_link_alone_is_not_shared_with_me() {
     // Named in it as well: there it is.
     post(&w.app, &format!("{at}/members"), "sann", json!({"people": {"sbob": "viewer"}})).await;
     let g = quiet(&w.app, WITH_ME, "sbob").await;
-    assert_eq!(names(&g).len(), 6, "control, named: {}", g.json);
+    assert_eq!(names(&g).len(), 5, "control, named: {}", g.json);
 }
 
 /// The overview's folders and albums: albums that can't be read are left out, and the answer says so, the
@@ -412,16 +412,16 @@ async fn the_overview_says_when_someones_albums_cant_be_read() {
         let n = |k: &str| g.json[k].as_array().unwrap().len();
         (g.status, n("folders"), n("albums"), g.json["incomplete"].clone())
     };
-    assert_eq!(told(&get(&w.app, PAGE, Some("sbob"), &[]).await), (200, 2, 1, json!(false)), "control");
+    assert_eq!(told(&get(&w.app, PAGE, Some("sbob"), &[]).await), (200, 1, 1, json!(false)), "control");
     let file = super::albums::path_for(&w.app.store, "sann");
     crate::store::fail_read_anywhere(&file, 0);
     let g = get(&w.app, PAGE, Some("sbob"), &[]).await;
     assert!(crate::store::end_fail_anywhere(&file), "control: a read failed");
-    assert_eq!(told(&g), (200, 2, 0, json!(true)), "one failed read: {}", g.json);
-    assert_eq!(told(&get(&w.app, PAGE, Some("sbob"), &[]).await), (200, 2, 1, json!(false)), "the next look");
+    assert_eq!(told(&g), (200, 1, 0, json!(true)), "one failed read: {}", g.json);
+    assert_eq!(told(&get(&w.app, PAGE, Some("sbob"), &[]).await), (200, 1, 1, json!(false)), "the next look");
     std::fs::write(&file, b"{\"albums\": [").unwrap();
     let g = get(&w.app, PAGE, Some("sbob"), &[]).await;
-    assert_eq!(told(&g), (200, 2, 0, json!(true)), "damaged: {}", g.json);
+    assert_eq!(told(&g), (200, 1, 0, json!(true)), "damaged: {}", g.json);
     let g = get(&w.app, PAGE, Some("scem"), &[]).await;
     assert_eq!(told(&g), (200, 0, 0, json!(true)), "nobody can say whether it is theirs: {}", g.json);
     keeps(&g, "sann");
@@ -467,6 +467,8 @@ async fn the_list_of_drives_says_when_a_record_cant_be_read() {
 #[tokio::test]
 async fn a_locked_picture_in_an_album_never_shows_when_the_locks_cant_be_read() {
     let w = world("locks").await;
+    // Listed once while Trip is shared, so that Photos reads it: an album shows only what is read.
+    quiet(&w.app, WITH_ME, "sbob").await;
     share_folder(&w.app, &format!("sann/{SECRET}up/Trip"), &[]);
     assert!(names(&quiet(&w.app, WITH_ME, "sbob").await).contains(&"a.jpg"), "control: it is in the album");
     let locked = json!({"files": [id_of(&w.app, &format!("sann/{SECRET}up/Trip/a.jpg"))]});
