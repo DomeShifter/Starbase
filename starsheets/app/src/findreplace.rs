@@ -796,7 +796,7 @@ fn judge_number(v: f64, code: &str, shown: &str, new: String, wb: &Workbook) -> 
     let format = gridcraft_engine::display::number_format(code);
     match plain_number(shown) {
         _ if format.is_date() => return Judged::Leave(Why::Date),
-        None if shown.contains([',', '%', '¢', '£', '¤', '¥', '$']) || shown.contains(|c| ('\u{20a0}'..='\u{20cf}').contains(&c)) => {
+        None if shown.contains([',', '%', '¢', '£', '¤', '¥', '$']) || shown.contains(|c| (0x20a0..=0x20cf).contains(&u32::from(c))) => {
             return Judged::Leave(Why::Mark);
         }
         None => return Judged::Leave(Why::Format),
