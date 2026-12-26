@@ -3,8 +3,11 @@
  1  open by the menu, type a title at once, Save, wait until it is saved, reload: still there, and only it changed
  2  one Undo takes it back, in the file too
  3  Escape and Cancel keep nothing; Save is grey with nothing changed; a click outside leaves what was typed
- 4  Author emptied: the line says where the name still is, and the file saved then is so
+ 4  Author emptied: the file saved then has none, and has who saved it
  5  somebody else's title comes while ours is typed: it says so, and Save saves ours
+ 7  another document comes in the very frame in which Enter and letters are typed: none of them goes into it
+ 8  the same with the Link window (this one can be run against a build without Document details, and fails there
+    if the letters go into the new document)
  6  somebody who may only look: the same window, no boxes, and the file stays as it was
 Against a build without the window every one must fail (the menu has no such row).
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5] [--pictures]. Needs starbase_ui.py (~/.claude/tools)."""
@@ -60,6 +63,7 @@ class Doc:
 
     def __init__(self, s, case, who="ada"):
         self.s, self.k = s, s.pg.keyboard
+        s.pg.add_init_script(HOLD)
         self.api = s.pw.request.new_context()
         a = self.api.post(base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=J)
         s.need(a.status == 200, "ada signed in", a.status)
@@ -191,6 +195,48 @@ def five(d):
     check("5 Save saves ours over it", core == {**CORE, "title": "Ours", "keywords": "tea"}, core)
 
 
+# Frames wait while __hold is set, so that what the page is told and what is typed meanwhile come in one.
+HOLD = """(() => { const raf = window.requestAnimationFrame.bind(window), kept = [];
+  window.__hold = false;
+  window.requestAnimationFrame = f => window.__hold ? kept.push(f) : raf(f);
+  window.__go = () => { window.__hold = false; const all = kept.splice(0); all.forEach(f => raf(f)); return all.length; }; })()"""
+
+
+def another_comes(d, n, is_open):
+    """A window is open and something is typed in it: a new document, Enter and letters, all in one frame."""
+    d.s.pg.evaluate("window.__hold = true")
+    d.s.pg.wait_for_timeout(200)
+    d.s.pg.evaluate(f"() => {{ window.__new = {d.s.hookname}.run('file.new', {{}}); }}")
+    d.k.press("Enter")
+    d.k.type("lost")
+    d.s.pg.wait_for_timeout(200)
+    held = d.s.pg.evaluate("window.__go()")
+    d.s.need(held > 0, "a frame was held back", held)
+    d.s.pg.wait_for_timeout(1500)
+    text = d.s.snapshot("text") or ""
+    d.s.need(PARAS[2] not in text, "the new document is there", text)
+    check(f"{n} the window is closed", not is_open())
+    check(f"{n} nothing typed for the window is in the new document", "lost" not in text, repr(text))
+    d.k.type("now here", delay=40)
+    d.s.pg.wait_for_timeout(700)
+    text = d.s.snapshot("text") or ""
+    check(f"{n} what is typed from then on is, and alone", text.strip() == "now here", repr(text))
+
+
+def seven(d):
+    d.open()
+    d.over("Autumn")
+    another_comes(d, 7, d.window)
+
+
+def eight(d):
+    link = lambda: d.shell().get("link")  # noqa: E731
+    d.k.press("Control+k")
+    d.s.need(d.s.wait_for(link, 10, 0.2), "the Link window is open")
+    d.type("example.com")
+    another_comes(d, 8, link)
+
+
 def six(d):
     d.open()
     d.s.shot("viewer")
@@ -229,7 +275,7 @@ if "--pictures" in args:
                     s.shot(f"{theme}-changed-meanwhile")
     sys.exit(0)
 
-for who, cases in (("ada", (("1", one), ("2", two), ("3", three), ("4", four), ("5", five))), ("bob", (("6", six),))):
+for who, cases in (("ada", (("1", one), ("2", two), ("3", three), ("4", four), ("5", five), ("7", seven), ("8", eight))), ("bob", (("6", six),))):
     if only and not any(n in only for n, _ in cases):
         continue
     with session("light", who) as s:
