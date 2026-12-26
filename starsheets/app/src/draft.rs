@@ -27,8 +27,10 @@ pub fn owner(account: Option<String>, named: bool, may_enter: bool) -> Option<Ow
 
 /// An account's id and a file's id have no slash.
 fn key(owner: &Owner, file: &str) -> String {
-    let _ = owner;
-    format!("starsheets_draft_{file}")
+    match owner {
+        Owner::Account(id) => format!("starsheets_draft/account/{id}/{file}"),
+        Owner::NoAccounts => format!("starsheets_draft/none/{file}"),
+    }
 }
 
 /// False: there was no room for it.
