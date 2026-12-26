@@ -326,8 +326,6 @@ impl Shell {
         let may = !drive.is_some_and(|d| d.view_only());
         let look = Look::pick(dark);
         let (pressed, dismiss) = draw(ctx, look, open, &place, may);
-        // The keys were the box's, also in the window's first frame, when DeckCraft doesn't know of it yet.
-        ctx.input_mut(|i| i.events.retain(|e| !from_keyboard(e)));
         if pressed.on_slide {
             open.draft.place.shape = None;
         }

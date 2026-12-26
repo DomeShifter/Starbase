@@ -14,7 +14,7 @@ if "--remote" not in args:
     sys.exit(U.ship_and_run(os.path.abspath(__file__), args, rd="/tmp/c645-in", pyname="p.py", shots_to=shots))
 base = next(a for a in args if a.startswith("http"))
 br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
-fails, ran = [], 0
+fails, ran, ours = [], 0, False
 
 
 def check(name, ok, detail=""):
@@ -133,19 +133,31 @@ with U.Session(br, base=base, outdir="shots", theme="light") as s:
         check("5 all letters typed right after Ctrl+Alt+M are in the box", win(s).get("text") == "typed at once", win(s))
         s.click_text("comment:cancel"); time.sleep(0.5)
 
-        n = tgts(s).get("chrome:toolbar")
-        s.click_xy(n[0] - 120, n[1] + 140); type_(s, "Title")
-        check("7 control: words go to the slide", dump(s).count("Title") >= 1)
+        r = s.hook("insert.textBox", text="Tea")
+        box = r.get("id") or (r.get("result") or {}).get("id") or (r.get("value") or {}).get("id")
+        check("7 control: a text box was made", box is not None, r)
+        s.hook("text.edit", id=box); time.sleep(0.5)
+        type_(s, "Title")
+        check("7 control: words go to the slide", dump(s).count("Title") == 1, dump(s)[:300])
         toolbar(s); type_(s, "note"); s.pg.keyboard.press("Control+Enter"); time.sleep(1)
         before = dump(s).count("Zebra")
         type_(s, "Zebra")
-        check("7 after sending, typing goes to the slide, once", dump(s).count("TitleZebra") == 1 and before == 0, dump(s)[:300])
+        check("7 after sending, typing goes to the slide, once", dump(s).count("Zebra") == 1 and before == 0 and comments(s) == ["note"], (dump(s)[:200], comments(s)))
         s.key("Escape"); s.key("Escape")
 
         s.pg.keyboard.press("Control+Enter"); time.sleep(1.5)
         check("6 with the window closed Ctrl+Enter starts the show", bool(s.snapshot("showing")))
         end_show(s)
-        s.ensure_theme(True)
-        fresh(s); toolbar(s); type_(s, "in the dark"); s.shot(f"{br}-open-dark")
+        ours = True
+if ours:
+    with U.Session(br, base=base, outdir="shots", theme="dark") as s:
+        s.sign_in("ada")
+        s.pg.on("dialog", on_dialog)
+        fresh(s)
+        s.hook("insert.textBox", text="Tea in the garden shed")
+        toolbar(s); type_(s, "in the dark")
+        check("dark: the line names the text box", win(s).get("object") == 'the text box "Tea in the garden shed"', win(s))
+        s.shot(f"{br}-open-dark")
+        s.key("Escape"); toolbar(s); s.shot(f"{br}-back-dark")
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)
