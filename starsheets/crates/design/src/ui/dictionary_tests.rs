@@ -389,7 +389,7 @@ fn s634_what_another_device_does_never_touches_what_is_typed_here() {
     let line = h.state().win.line.clone().unwrap();
     assert_eq!(line.text, "betasx");
     hit(&mut h, Key::Enter);
-    assert!(why(&h).contains("removed on another device"), "{}", why(&h));
+    assert!(why(&h).contains("not in your dictionary any more"), "{}", why(&h));
     assert_eq!(h.state().texts(), ["aaa", "alpha", "gamma"]);
     hit(&mut h, Key::Enter);
     serve(&mut h);

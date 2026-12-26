@@ -627,7 +627,7 @@ impl DictionaryWindow {
             if let Some(line) = &mut self.line {
                 line.of = LineOf::Gone(k.to_string(), was.to_string());
             }
-            return Err(format!("{} was removed on another device. Add this as a new word?", quoted(was)));
+            return Err(format!("{} is not in your dictionary any more. Add this as a new word?", quoted(was)));
         };
         let new = key(text);
         let other = book.words().get(&new).filter(|_| new != k).map(|e| e.text.clone());
