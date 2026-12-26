@@ -85,6 +85,16 @@ pub fn has(name: &str) -> bool {
     ICONS.iter().any(|(n, _)| *n == name)
 }
 
+/// Whether `name` is one of ours and its file is white, so that a tint gives exactly that colour.
+#[cfg(test)]
+pub fn is_white(name: &str) -> bool {
+    ICONS.iter().find(|(n, _)| *n == name).is_some_and(|(_, bytes)| {
+        let svg = String::from_utf8_lossy(bytes).to_lowercase();
+        let fills: Vec<&str> = svg.split("fill=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        !fills.is_empty() && fills.iter().all(|f| ["#ffffff", "#fff", "white", "none"].contains(f))
+    })
+}
+
 fn source(name: &str) -> Option<ImageSource<'static>> {
     ICONS
         .iter()

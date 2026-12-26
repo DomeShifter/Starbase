@@ -6,36 +6,13 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use starbase_design::menus;
 
-use crate::shell::{Item, MENUS, Shell, menu_icon};
+use crate::shell::Shell;
 use crate::shell_tests::{FakeDrive, State, harness_on_server};
 
-type Deck = Harness<'static, (State, FakeDrive)>;
-
-/// Shared rows Slides hasn't got, with the reason.
-const MISSING: &[(&str, &str)] = &[];
-
-#[test]
-fn the_help_menu_is_the_shared_one() {
-    let (_, items) = MENUS.iter().find(|(m, _)| *m == "Help").unwrap();
-    let rows: Vec<menus::Seen> = items
-        .iter()
-        .map(|i| match i {
-            Item::Cmd(name, id, _, keys) => menus::Seen::Row { name, icon: menu_icon(id, name), keys },
-            Item::Sep => menus::Seen::Line,
-            _ => panic!("a row this check doesn't know"),
-        })
-        .collect();
-    let missing: Vec<&str> = MISSING.iter().map(|(n, _)| *n).collect();
-    assert_eq!(menus::check("Help", &rows, &missing), Vec::<String>::new());
-    for row in &rows {
-        if let menus::Seen::Row { icon: Some(icon), .. } = row {
-            assert!(crate::icons::has(icon), "no icon file {icon}");
-        }
-    }
-}
+pub(crate) type Deck = Harness<'static, (State, FakeDrive)>;
 
 /// Frames with the input going first through our own keys and then DeckCraft's, as in the browser.
-fn steps(h: &mut Deck, n: usize) {
+pub(crate) fn steps(h: &mut Deck, n: usize) {
     for _ in 0..n {
         let mut raw = std::mem::take(h.input_mut());
         let ctx = h.ctx.clone();
@@ -47,7 +24,7 @@ fn steps(h: &mut Deck, n: usize) {
     }
 }
 
-fn press(h: &mut Deck, keys: &str) {
+pub(crate) fn press(h: &mut Deck, keys: &str) {
     let events = menus::press(keys).unwrap_or_else(|| panic!("no such key: {keys}"));
     h.input_mut().events.extend(events);
     steps(h, 4);
@@ -71,13 +48,13 @@ fn searching(h: &Deck) -> bool {
     starbase_cmdsearch::last_state(&h.ctx).open
 }
 
-fn slides(h: &Deck) -> String {
+pub(crate) fn slides(h: &Deck) -> String {
     let d = h.state().0.app.session.active().unwrap();
     format!("{:?} {:?}", d.doc.slides.iter().map(|s| (&s.shapes, s.hidden)).collect::<Vec<_>>(), d.selection)
 }
 
 /// An editor's deck with two slides and a shape picked on the second.
-fn ready() -> Deck {
+pub(crate) fn ready() -> Deck {
     let mut h = harness_on_server(false);
     let app = &mut h.state_mut().0.app;
     app.run("slide.new", json!({})).unwrap();
@@ -191,20 +168,23 @@ fn it_opens_from_the_menu_search_and_while_the_file_loads() {
 }
 
 /// Rows whose key can't be judged here, and why. Nothing in this card's tests presses them.
-const ELSEWHERE: &[(&str, &str)] = &[("View › Full screen (F11)", "the browser's own window")];
+const ELSEWHERE: &[(&str, &str)] =
+    &[("File › Open (Ctrl+O)", "web.rs takes it; the browser script presses it"), ("View › Full screen (F11)", "the browser's own window")];
 
-/// All that a key may change: the slides, what is selected, the view, the open windows and what was copied.
+/// All that a key may change: the slides, what is selected, the view, the open windows, what was copied, whether
+/// the menus are shown and how often Version history was opened.
 fn seen(h: &mut Deck) -> String {
     let format = h.state_mut().0.app.session.execute("format.state", &json!({})).unwrap_or_default();
     let app = &h.state().0.app;
     let copied = app.session.clipboard.shapes.len();
     let view = (serde_json::to_value(app.ui.view).unwrap_or_default(), app.ui.notes, app.show.is_some(), app.ui.zoom, app.backstage_open());
     let dialog = app.dialog.as_ref().map(|d| d.id.clone());
-    format!("{}{format}{view:?}{dialog:?}{copied}{}{}", slides(h), open(h), searching(h))
+    let bars = (shell(h).state(app, None)["compact"].clone(), h.state().1.histories.get());
+    format!("{}{format}{view:?}{dialog:?}{copied}{bars:?}{}{}", slides(h), open(h), searching(h))
 }
 
 /// `ready`, with words in two shapes on the slide, and picked what the row is for.
-fn ready_for(row: &str) -> Deck {
+pub(crate) fn ready_for(row: &str) -> Deck {
     let mut h = ready();
     let app = &mut h.state_mut().0.app;
     app.run("text.set", json!({"text": "Some words"})).unwrap();
@@ -280,9 +260,14 @@ fn the_browser_leaves_the_listed_keys_to_the_slides() {
             "↓" => "ArrowDown",
             other => other,
         };
-        let shift = keys.contains("Shift");
-        assert_eq!(crate::menu_keys::ours(name, code, true, false, shift), !theirs.contains(&keys.as_str()), "{keys}");
+        let (alt, shift) = (keys.contains("Alt"), keys.contains("Shift"));
+        assert_eq!(crate::menu_keys::ours(name, code, true, alt, shift), !theirs.contains(&keys.as_str()), "{keys}");
         assert!(!crate::menu_keys::ours(name, code, false, false, shift), "typing {name}");
+        // Ctrl+Alt is AltGr on many keyboards: it types € and @.
+        assert!(!crate::menu_keys::ours(name, code, true, true, false), "AltGr+{name}");
+    }
+    for key in ["e", "q", "x", "f", "m", "l"] {
+        assert!(!crate::menu_keys::ours(key, "", true, true, true), "AltGr+Shift+{key}");
     }
 }
 
@@ -299,6 +284,7 @@ fn a_key_does_what_its_row_does() {
         ("Bring forward", "arrange.bringForward", "Ctrl+↑"),
         ("Send backward", "arrange.sendBackward", "Ctrl+↓"),
         ("Send to back", "arrange.sendToBack", "Ctrl+Shift+↓"),
+        ("Strikethrough", "format.strikethrough", "Ctrl+Shift+X"),
         ("Group", "arrange.group", "Ctrl+G"),
         ("Ungroup", "arrange.ungroup", "Ctrl+Shift+G"),
     ] {
@@ -355,7 +341,7 @@ fn the_two_help_keys_do_what_their_rows_do() {
 }
 
 /// Our windows that can lie over the slides, and how each is opened.
-const WINDOWS: &[(&str, fn(&mut Deck))] = &[
+pub(crate) const WINDOWS: &[(&str, fn(&mut Deck))] = &[
     ("Share", |h| *h.state().1.window.borrow_mut() = Some(String::new())),
     ("New presentation", |h| h.state_mut().0.shell.open_new("ann/Home projects", "ann")),
     ("About", |h| starbase_design::about::open(&h.ctx)),

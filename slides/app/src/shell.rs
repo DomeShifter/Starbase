@@ -152,13 +152,13 @@ pub trait Drive {
 }
 
 /// A menu entry: a command (label, id, params as JSON text, shortcut shown), a sub-menu, a line,
-/// an on/off setting with a tick (label, id, params, what it reads: [`is_on`]), or the theme
+/// an on/off setting with a tick (label, id, params, shortcut shown, what it reads: [`is_on`]), or the theme
 /// list (filled from DeckCraft's `design.themes`).
 pub enum Item {
     Cmd(&'static str, &'static str, &'static str, &'static str),
     Sub(&'static str, &'static [Item]),
     Sep,
-    Check(&'static str, &'static str, &'static str, &'static str),
+    Check(&'static str, &'static str, &'static str, &'static str, &'static str),
     Themes,
     /// The desktop program's Open recent and Connect entries (nothing in the browser).
     Desktop,
@@ -220,19 +220,19 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Slideshow", "show.fromStart", NO, "Ctrl+Shift+Enter"),
             Cmd("Presenter view", "slides.presenter", NO, ""),
             Sep,
-            Check("Normal", "view.normal", NO, "normal"),
-            Check("Grid view", "view.sorter", NO, "sorter"),
+            Check("Normal", "view.normal", NO, "", "normal"),
+            Check("Grid view", "view.sorter", NO, "", "sorter"),
             Sep,
-            Check("Speaker notes", "view.notes", NO, "notes"),
-            Check("Comments", "view.pane", r#"{"pane":"comments","toggle":true}"#, "comments"),
-            Check("Ruler", "view.ruler", NO, "ruler"),
-            Check("Guides", "view.guides", NO, "guides"),
+            Check("Speaker notes", "view.notes", NO, "", "notes"),
+            Check("Comments", "view.pane", r#"{"pane":"comments","toggle":true}"#, "", "comments"),
+            Check("Ruler", "view.ruler", NO, "", "ruler"),
+            Check("Guides", "view.guides", NO, "", "guides"),
             Sep,
             Cmd("Zoom in", "view.zoomIn", NO, "Ctrl++"),
             Cmd("Zoom out", "view.zoomOut", NO, "Ctrl+-"),
             Cmd("Fit", "view.fit", NO, ""),
             Sep,
-            Check("Show the menus", "slides.compact", NO, "menus"),
+            Check("Show the menus", "slides.compact", NO, "", "menus"),
             Cmd("Full screen", "slides.fullscreen", NO, "F11"),
         ],
     ),
@@ -320,7 +320,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("New slide", "slide.new", NO, "Ctrl+M"),
             Cmd("Duplicate slide", "slide.duplicate", NO, ""),
             Cmd("Delete slide", "slide.delete", NO, ""),
-            Check("Skip slide", "slide.hide", NO, "hidden"),
+            Check("Skip slide", "slide.hide", NO, "", "hidden"),
             Sep,
             Sub(
                 "Apply layout",
@@ -732,6 +732,12 @@ impl Shell {
         }
     }
 
+    /// Other names in the list of themes (tests).
+    #[cfg(test)]
+    pub(crate) fn set_themes(&mut self, names: Vec<String>) {
+        self.themes = Some(names);
+    }
+
     /// Opens the New popup for a presentation, saving in `folder` (the open file's folder); `root`
     /// is the signed-in person's own folder.
     pub(crate) fn open_new(&mut self, folder: &str, root: &str) {
@@ -838,10 +844,10 @@ impl Shell {
                 }
                 starbase_design::header::Part::Menu(i) => {
                     let (title, items) = MENUS[i];
-                    Some(menu_bar_menu(ui, look, title, pal, |ui| self.menu_items(app, ui, drive, items, pal)))
+                    Some(menu_bar_menu(ui, look, title, pal, |ui| self.menu_items(app, ui, drive, title, items, pal)))
                 }
                 starbase_design::header::Part::MoreGroup(i) => {
-                    self.menu_items(app, ui, drive, MENUS[i].1, pal);
+                    self.menu_items(app, ui, drive, MENUS[i].0, MENUS[i].1, pal);
                     None
                 }
                 starbase_design::header::Part::BeforeShare => {
@@ -1213,10 +1219,14 @@ impl Shell {
             let items = slide_sub(sub);
             let b = starbase_design::ui::Dropdown::quiet(starbase_design::ui::Look::pick(pal.dark), label).height(28.0);
             let r = ui.add(b);
-            starbase_design::ui::menu_below(ui, &r, Some(menu_style(*pal)), |ui| self.menu_items(app, ui, drive, items, pal));
+            starbase_design::ui::menu_below(ui, &r, Some(menu_style(*pal)), |ui| {
+                self.menu_items(app, ui, drive, &format!("Slide › {sub}"), items, pal)
+            });
         }
     }
-    fn menu_items(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, items: &[Item], pal: &Palette) {
+
+    /// The rows of the menu or sub-menu at `path` ("Format › Text").
+    fn menu_items(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, path: &str, items: &[Item], pal: &Palette) {
         menu_look(ui, pal);
         let width = menu_width(ui, items);
         for item in items {
@@ -1228,28 +1238,29 @@ impl Shell {
                     // The desktop program opens files on this computer.
                     let (label, keys) =
                         if *id == "slides.home" && drive.is_some_and(|d| d.desktop()) { ("Open…", "Ctrl+O") } else { (*label, *keys) };
-                    let r = ui.add_enabled(enabled, row(menu_icon(id, label), label, keys, width, pal));
+                    let r = ui.add_enabled(enabled, row(menu_icon(path, id, label), label, keys, width, pal));
                     target(ui.ctx(), &format!("item:{label}"), r.rect);
                     if r.clicked() {
                         self.run(app, drive, id, params(p));
                         ui.close();
                     }
                 }
-                Check(label, id, p, key) => {
+                Check(label, id, p, keys, key) => {
                     let on = self.is_on(app, key);
                     let tick = on.then_some("check");
                     let enabled = self.allowed(app, drive, id);
-                    if ui.add_enabled(enabled, row(tick, label, "", width, pal)).clicked() {
+                    if ui.add_enabled(enabled, row(tick, label, keys, width, pal)).clicked() {
                         self.run(app, drive, id, params(p));
                         ui.close();
                     }
                 }
                 Sub(label, inner) => {
-                    let b = row(menu_icon("", label), label, "", width, pal).right_text(match icons::icon_px("arrow_right", 20.0, pal.keys) {
+                    let b = row(menu_icon(path, "", label), label, "", width, pal).right_text(match icons::icon_px("arrow_right", 20.0, pal.keys) {
                         Some(img) => egui::Atom::from(img),
                         None => egui::Atom::grow(),
                     });
-                    let _ = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| self.menu_items(app, ui, drive, inner, pal));
+                    let _ = egui::containers::menu::SubMenuButton::from_button(b)
+                        .ui(ui, |ui| self.menu_items(app, ui, drive, &format!("{path} › {label}"), inner, pal));
                 }
                 Sep => {
                     ui.add_space(8.0);
@@ -1522,7 +1533,7 @@ fn search_entries(app: &SlideApp) -> Vec<SearchEntry> {
         for item in items {
             match item {
                 Cmd(label, id, params, keys) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys }),
-                Check(label, id, params, _) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys: "" }),
+                Check(label, id, params, keys, _) => out.push(SearchEntry { label: format!("{path} › {label}"), id, params, keys }),
                 Sub(label, inner) => walk(inner, &format!("{path} › {label}"), out),
                 Sep | Themes | Desktop => {}
             }
@@ -1696,8 +1707,9 @@ fn menu_width(ui: &Ui, items: &[Item]) -> f32 {
     let widest = items
         .iter()
         .map(|i| match i {
-            Cmd(label, _, _, keys) => measure(label, 14.0) + if keys.is_empty() { 0.0 } else { 32.0 + measure(keys, 13.0) },
-            Check(label, ..) => measure(label, 14.0),
+            Cmd(label, _, _, keys) | Check(label, _, _, keys, _) => {
+                measure(label, 14.0) + if keys.is_empty() { 0.0 } else { 32.0 + measure(keys, 13.0) }
+            }
             Sub(label, _) => measure(label, 14.0) + ICON + ICON_GAP + 8.0,
             Sep | Themes | Desktop => 120.0,
         })
@@ -1706,8 +1718,8 @@ fn menu_width(ui: &Ui, items: &[Item]) -> f32 {
 }
 
 /// The icon at the left of a menu entry, as in Docs and Sheets' menus (none: the column stays blank).
-pub(crate) fn menu_icon(id: &str, label: &str) -> Option<&'static str> {
-    if let Some(shared) = menus::icon(label) {
+pub(crate) fn menu_icon(menu: &str, id: &str, label: &str) -> Option<&'static str> {
+    if let Some(shared) = menus::icon(menu, label).filter(|_| menu == "Help") {
         return Some(shared);
     }
     Some(match (id, label) {
@@ -1869,7 +1881,9 @@ pub(crate) fn shortcut_groups() -> Vec<starbase_design::ui::ShortcutGroup> {
         let named = |label: &str| if path.is_empty() { label.to_string() } else { format!("{path} › {label}") };
         for item in items {
             match item {
-                Cmd(label, _, _, keys) if !keys.is_empty() => out.push(starbase_design::ui::Shortcut::new(named(label), keys)),
+                Cmd(label, _, _, keys) | Check(label, _, _, keys, _) if !keys.is_empty() => {
+                    out.push(starbase_design::ui::Shortcut::new(named(label), keys))
+                }
                 Sub(label, inner) => walk(inner, &named(label), out),
                 _ => {}
             }

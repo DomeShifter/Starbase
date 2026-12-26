@@ -114,6 +114,8 @@ pub use shortcuts::*;
 pub mod character_picker;
 pub mod curve_box;
 pub mod date_rail;
+#[cfg(test)]
+mod menu_words_tests;
 pub mod mini_map;
 #[cfg(test)]
 mod pointer_check;
@@ -1479,18 +1481,73 @@ pub fn menu_row_danger(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
 /// Grey of a menu row's shortcut and submenu arrow.
 pub const MENU_KEYS: Color32 = Color32::from_rgb(0x80, 0x86, 0x8B);
 
+/// Gives the menu drawn in `ui` the design crate's own face (Roboto), whatever font the app installed. A
+/// sub-menu is a window of its own and needs it again. Rows then take their words from [`menu_words`].
+pub fn menu_face(ui: &mut Ui) {
+    let face = crate::header::font(ui.ctx(), text::BODY);
+    ui.style_mut().override_font_id = Some(face);
+}
+
+/// `words` at `size` in the face of this `ui`; a sign that face hasn't got (an arrow, a bullet, a name in
+/// Chinese) comes in the app's own font.
+pub fn menu_words(ui: &Ui, words: &str, size: f32, colour: Color32) -> egui::WidgetText {
+    let face = ui_font(ui.style(), size);
+    let plain = egui::FontId::proportional(size);
+    let runs = ui.ctx().fonts_mut(|f| {
+        let mut runs: Vec<(bool, String)> = Vec::new();
+        for c in words.chars() {
+            let has = f.has_glyph(&face, c);
+            match runs.last_mut() {
+                Some((same, run)) if *same == has => run.push(c),
+                _ => runs.push((has, c.to_string())),
+            }
+        }
+        runs
+    });
+    if runs.iter().all(|(has, _)| *has) {
+        return RichText::new(words).size(size).color(colour).into();
+    }
+    let mut job = egui::text::LayoutJob::default();
+    for (has, run) in runs {
+        let font_id = if has { face.clone() } else { plain.clone() };
+        job.append(&run, 0.0, egui::TextFormat { font_id, color: colour, valign: ui.text_valign(), ..Default::default() });
+    }
+    job.into()
+}
+
+/// How wide [`menu_words`] are.
+pub fn menu_words_width(ui: &Ui, words: &str, size: f32) -> f32 {
+    menu_words(ui, words, size, Color32::WHITE).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x
+}
+
+/// Text of a menu row: a plain text gets the row's size and `colour`, [`menu_words`] keep their own.
+fn row_words(words: impl Into<egui::WidgetText>, size: f32, colour: Color32) -> egui::WidgetText {
+    match words.into() {
+        egui::WidgetText::Text(t) => RichText::new(t).size(size).color(colour).into(),
+        own => own,
+    }
+}
+
+/// The size of the keys in a menu row.
+pub const MENU_KEYS_SIZE: f32 = 13.0;
+
 /// One menu row as a button, for menus drawn through a fork's host hook (GridCraft's and
-/// WordCraft's `MenuLook`) and the Sheets and Docs menus: `icon` (pass a transparent icon to keep
+/// WordCraft's `MenuLook`) and the Sheets and Slides menus: `icon` (pass a transparent icon to keep
 /// the label in line with iconed neighbours), the label in `colour`, and the shortcut grey at the
 /// right. 32 px tall; [`menu_style`] makes it fill the menu's width. The (maybe empty) shortcut's
 /// stretch keeps the label at the left.
-pub fn menu_row_button(icon: Option<egui::Image<'static>>, label: &str, keys: &str, colour: Color32) -> egui::Button<'static> {
-    let words = RichText::new(label.to_string()).size(text::BODY).color(colour);
+pub fn menu_row_button(
+    icon: Option<egui::Image<'static>>,
+    label: impl Into<egui::WidgetText>,
+    keys: impl Into<egui::WidgetText>,
+    colour: Color32,
+) -> egui::Button<'static> {
+    let words = row_words(label, text::BODY, colour);
     let b = match icon {
         Some(img) => egui::Button::image_and_text(img, words),
         None => egui::Button::new(words),
     };
-    let b = b.shortcut_text(RichText::new(keys.to_string()).size(13.0).color(MENU_KEYS));
+    let b = b.shortcut_text(row_words(keys, MENU_KEYS_SIZE, MENU_KEYS));
     b.frame_when_inactive(false).min_size(vec2(0.0, MENU_ROW_HEIGHT))
 }
 
@@ -1499,7 +1556,7 @@ pub fn menu_row_button(icon: Option<egui::Image<'static>>, label: &str, keys: &s
 /// at the right edge.
 pub fn menu_sub_button(
     icon: Option<egui::Image<'static>>,
-    label: &str,
+    label: impl Into<egui::WidgetText>,
     arrow: Option<egui::Image<'static>>,
     colour: Color32,
     width: f32,

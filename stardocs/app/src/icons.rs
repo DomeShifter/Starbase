@@ -257,7 +257,7 @@ pub fn context_entries() -> &'static [(&'static str, &'static str, &'static str)
 /// The Material Symbols name of the menu entry worded `label`, if Docs shows it with an icon: the one
 /// every app has for a shared row, else Docs' own.
 pub fn menu_icon_name(label: &str) -> Option<&'static str> {
-    starbase_design::menus::icon(label).or_else(|| MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n))
+    starbase_design::menus::icon("Help", label).or_else(|| MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n))
 }
 
 /// The icon called `name` at `px` pixels square, or none for an unknown name.

@@ -91,6 +91,8 @@ mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod menus_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod once_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod pasteprompt_tests;

@@ -215,6 +215,8 @@ pub(crate) struct FakeDrive {
     answer: RefCell<Option<Result<(String, String, bool), String>>>,
     /// A window with one box, as Share and the picture picker are in the browser (theirs is built for it alone).
     pub(crate) window: RefCell<Option<String>>,
+    /// How often Version history was opened.
+    pub(crate) histories: std::cell::Cell<u32>,
 }
 
 impl Drive for FakeDrive {
@@ -237,6 +239,12 @@ impl Drive for FakeDrive {
         self.moving
     }
     fn home(&self) {}
+    fn file_id(&self) -> Option<String> {
+        Some("f1".into())
+    }
+    fn history(&self) {
+        self.histories.set(self.histories.get() + 1);
+    }
     fn dialogs(&self, ctx: &egui::Context) {
         let mut open = self.window.borrow_mut();
         let Some(text) = open.as_mut() else { return };
@@ -286,6 +294,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 created: Default::default(),
                 answer: Default::default(),
                 window: Default::default(),
+                histories: Default::default(),
             },
         ),
     );
@@ -610,6 +619,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     created: Default::default(),
                     answer: Default::default(),
                     window: Default::default(),
+                    histories: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),

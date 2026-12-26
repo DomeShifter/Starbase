@@ -1480,7 +1480,7 @@ fn menu_icon(label: &str) -> Option<egui::Image<'static>> {
 
 /// The icon of the menu row worded `label`: the one every app has for a shared row, else Sheets' own.
 pub(crate) fn menu_icon_name(label: &str) -> Option<&'static str> {
-    let exact = menus::icon(label).or_else(|| MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n));
+    let exact = menus::icon("Help", label).or_else(|| MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n));
     // GridCraft's counted labels ("Insert 3 rows above", "Delete rows 3 - 5", patch 0015).
     exact.or_else(|| {
         if label.starts_with("Insert ") && (label.contains(" row") || label.contains(" column")) {
@@ -1993,7 +1993,7 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
                     (None, true) => icons::icon("add").map(|blank| blank.tint(egui::Color32::TRANSPARENT)),
                     (None, false) => None,
                 };
-                let b = starbase_design::ui::menu_sub_button(icon, label, icons::icon("arrow_right"), theme::text(), width);
+                let b = starbase_design::ui::menu_sub_button(icon, *label, icons::icon("arrow_right"), theme::text(), width);
                 let (r, _) = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
                     let width = menu_items_in(app, ui, sub, &format!("{path} › {label}"), menus);
                     // Data › Filter views also lists the sheet's views.
