@@ -100,7 +100,7 @@ fn the_page_and_the_toolbar_keep_their_fonts() {
 
 /// Until Docs takes the shared menus, only its Help menu does: the others keep their icons.
 #[test]
-fn the_other_menus_keep_their_icons() {
+fn the_docs_menus_keep_their_icons() {
     let none = ["Make a copy", "Share", "Version history", "Chart", "Show ruler", "Show the menus"];
     for (menu, rows) in menus::ALL.iter().filter(|(m, _)| *m != "Help") {
         for s in *rows {
