@@ -127,6 +127,28 @@ fn a_faulty_map_and_a_full_disk_are_explained() {
     assert_eq!(one(&s, 1).problem.unwrap().0, MessageTone::Problem);
 }
 
+/// The words follow what is really here: the map that is left, and a map from outside.
+#[test]
+fn the_words_say_which_map_is_left() {
+    let here = |used: bool| with(towns(), json!({"here": true, "in_use": used, "offer": null}));
+    let d = |rows: Json| answer(rows, Json::Null, 212 * GB)["detail"].clone();
+    assert_eq!(left_after(&d(json!([cities(false), here(true), villages()])), "t"), "The map goes back to Cities.");
+    // A server without the map that comes with Starbase shows the app's own.
+    assert_eq!(left_after(&d(json!([here(true), villages()])), "t"), "The map goes back to countries and the largest cities.");
+    // One that can't be used was never shown.
+    assert_eq!(left_after(&d(json!([cities(true), here(false), villages()])), "t"), "The map shown in Places stays the same.");
+
+    let outside = |rows: Json| {
+        let mut s = answer(rows, Json::Null, 212 * GB);
+        s["detail"]["outside"] = json!(true);
+        outside_words(&s)
+    };
+    let none = |r: Json| with(r, json!({"offer": null}));
+    assert!(outside(json!([cities(false), none(towns()), none(villages())])).contains("nothing to choose"));
+    let words = outside(json!([cities(false), here(false), none(villages())]));
+    assert!(words.contains("taken away below") && !words.contains("nothing to choose"), "{words}");
+}
+
 type Call = (Method, String, Option<Json>, Option<Done>);
 
 #[derive(Default)]

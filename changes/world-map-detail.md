@@ -1,6 +1,6 @@
 ### Added
 - Photos: "Map detail" in Settings > Photos, and a round button on the map in Places. The owner can download a larger map for everyone on the server: Towns or Villages. It says how much space each one needs and how much the server has, goes on when you leave the page, and carries on after a stop with what is already there. (Card "Photos: a detailed world map for everybody".)
-- Photos: a larger map can be removed again. The map goes back to Cities, which comes with Starbase; your pictures and their places stay.
+- Photos: a larger map can be removed again. The map goes back to the one that comes with Starbase (Cities); your pictures and their places stay.
 
 ### Changed
 - Photos: the downloads for face recognition and AI tags show the same thin progress line, and say so when a download failed.

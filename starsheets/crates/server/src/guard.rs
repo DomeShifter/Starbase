@@ -288,10 +288,13 @@ fn log_path(path: &str) -> &str {
     if map { "/api/photos" } else { path }
 }
 
-/// The address with its `%..` undone, however often that was done. `turn` hears of every turn (for the test).
+/// The address with its `%..` undone; None when it still changes after the last turn. Each turn reads
+/// the whole address, on a thread that answers everybody, so there are only a few. `turn` hears of
+/// every one (for the test).
 fn plain_address(path: &str, mut turn: impl FnMut()) -> Option<String> {
+    const TURNS: usize = 4;
     let mut plain = path.to_string();
-    loop {
+    for _ in 0..TURNS {
         turn();
         let next = percent_decode_str(&plain).decode_utf8_lossy().into_owned();
         if next == plain {
@@ -299,6 +302,7 @@ fn plain_address(path: &str, mut turn: impl FnMut()) -> Option<String> {
         }
         plain = next;
     }
+    None
 }
 
 /// Runs around every request (main.rs: router()).

@@ -221,6 +221,28 @@ fn foot(d: &Json) -> String {
     out + "Map data © OpenStreetMap"
 }
 
+/// With a map from outside Starbase: is there anything to do in the rows below?
+fn outside_words(state: &Json) -> &'static str {
+    let left = state["detail"]["rows"].as_array().into_iter().flatten().any(|r| !row(state, r).acts.is_empty());
+    if left {
+        "This server is set to use a map from outside Starbase. What was downloaded before isn't shown; it can be taken away below."
+    } else {
+        "This server is set to use a map from outside Starbase, so there is nothing to choose here."
+    }
+}
+
+/// Which map Places shows once the one with this id is removed.
+fn left_after(d: &Json, id: &str) -> String {
+    let find = |f: &dyn Fn(&Json) -> bool| d["rows"].as_array().into_iter().flatten().find(|r| f(r));
+    if find(&|r| r["id"] == id && r["in_use"] == true).is_none() {
+        return "The map shown in Places stays the same.".into();
+    }
+    match find(&|r| r["comes_with"] == true).and_then(|r| r["name"].as_str()) {
+        Some(n) => format!("The map goes back to {n}."),
+        None => "The map goes back to countries and the largest cities.".into(),
+    }
+}
+
 impl MapDetail {
     /// Whether the question "Remove…?" is open: Escape is its own then.
     pub fn asks(&self) -> bool {
@@ -313,7 +335,7 @@ impl MapDetail {
         let d = &state["detail"];
         if d["outside"] == true {
             ui.add_space(house::S);
-            house::note(ui, "This server is set to use a map from outside Starbase, so there is nothing to choose here.");
+            house::note(ui, outside_words(&state));
         }
         if d["owner"] != true {
             if d["outside"] != true {
@@ -341,7 +363,7 @@ impl MapDetail {
         line(ui);
         house::note(ui, &foot(d));
         if let Some((id, name, bytes)) = self.confirm.clone() {
-            let words = format!("Removes {} from this server. The map goes back to Cities. Your pictures and their places stay.", size_words(bytes));
+            let words = format!("Removes {} from this server. {} Your pictures and their places stay.", size_words(bytes), left_after(d, &id));
             match house::confirm(&ctx, &format!("{at}:remove-map"), &format!("Remove the {name} map?"), &words, "Remove") {
                 Confirm::Open => {}
                 Confirm::Cancel => self.confirm = None,

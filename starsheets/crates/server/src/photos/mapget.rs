@@ -513,12 +513,18 @@ impl Maps {
     fn finish(&self, k: &Known, file: &File) -> io::Result<()> {
         self.folder()?;
         let (path, part) = (self.file(k), self.part(k));
-        let (a, b) = (file.metadata()?, std::fs::symlink_metadata(&part)?);
-        if !b.is_file() || (a.dev(), a.ino()) != (b.dev(), b.ino()) {
-            return Err(io::Error::other("the file was replaced"));
-        }
         // Opened before it gets its name: a map we can't draw never takes the place of one we can.
         let map = MapFile::open_installed(&part, k).map_err(io::Error::other)?;
+        // Last of all: still the file that was checked, and whole (a second server on this folder may
+        // have cut it off since).
+        let (a, b) = (file.metadata()?, std::fs::symlink_metadata(&part)?);
+        if !b.is_file() || (a.dev(), a.ino()) != (b.dev(), b.ino()) || b.len() != k.bytes {
+            return Err(io::Error::other("the file was replaced"));
+        }
+        // A new name takes the place of whatever has it: a link there is somebody's and stays.
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+            return Err(io::Error::other("there is something else under its name"));
+        }
         std::fs::rename(&part, &path)?;
         crate::store::sync_dir(&self.dir);
         {
