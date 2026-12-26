@@ -26,6 +26,9 @@ pub enum Access {
 }
 
 impl Access {
+    /// What a newly ticked person starts with (card 541); it is raised by hand for those who need it.
+    const NEW_TICK: Access = Access::View;
+
     pub fn label(self) -> &'static str {
         match self {
             Access::Change => "Can change",
@@ -147,7 +150,7 @@ impl PeoplePicker {
         if let Some(a) = self.chosen.remove(username) {
             self.unticked.insert(username.into(), a);
         } else {
-            let a = self.unticked.remove(username).unwrap_or(Access::Change);
+            let a = self.unticked.remove(username).unwrap_or(Access::NEW_TICK);
             self.chosen.insert(username.into(), a);
         }
     }
@@ -162,7 +165,7 @@ impl PeoplePicker {
     }
 
     fn access_of(&self, username: &str) -> Access {
-        self.chosen.get(username).or_else(|| self.unticked.get(username)).copied().unwrap_or(Access::Change)
+        self.chosen.get(username).or_else(|| self.unticked.get(username)).copied().unwrap_or(Access::NEW_TICK)
     }
 
     /// What Done changes, by username: `Some(access)` = give (or change access), `None` = take off.
