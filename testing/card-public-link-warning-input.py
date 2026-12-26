@@ -19,10 +19,10 @@ B = "firefox" if os.environ.get("SBK_BROWSER") == "firefox" else "chromium"
 for theme in ("dark", "light"):
     with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=theme, outdir=os.environ.get("SBK_SHOTS", "shots")) as u:
         u.sign_in("ada")
-        files = {}  # new files for each look: a switch stays on
+        files = {}  # new files for each look (a switch stays on); light sorts first: a small window only draws the top rows
         for ext in WANT:
             if ext not in files:
-                files[ext] = unique_name("pubwarn-" + theme) + "." + ext
+                files[ext] = unique_name({"dark": "pubwarn-b", "light": "pubwarn-a"}[theme]) + "." + ext
                 r = u.ctx.request.post(u.base + f"/api/files?name={files[ext]}&as_is=1&folder=ada", data=b"test " + ext.encode())
                 setup(r.status < 300, "upload " + ext, r.status)
         # A small window first: the link part is below the edge, so scroll the list as a person does.
