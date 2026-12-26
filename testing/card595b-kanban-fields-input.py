@@ -226,6 +226,16 @@ def main():
                 click(p, "kanban:card-description"); p.keyboard.press("Control+End"); p.keyboard.type("ence"); click(p, "kanban:card-done"); saved(p)
                 need(one(api)["description"].strip() == "half a sentence" and tags(api, "Size") == ["Small"] and "Never" not in fields(api), f"{one(api)['description']!r} {fields(api)}")
 
+        def row_above():
+            """The row above the board: each button does its own thing, one of Archive and Bin at a time."""
+            api, p = new([STAGE])
+            click(p, "kanban:archive"); k = kb(p); need(k["archiveOpen"] and not k["binOpen"], "Archive did not open")
+            click(p, "kanban:bin"); k = kb(p); need(k["binOpen"] and not k["archiveOpen"], "Bin did not open instead")
+            click(p, "kanban:bin"); need(not kb(p)["binOpen"], "Bin did not close")
+            click(p, "kanban:board-menu"); click(p, "kanban:numbering"); saved(p); need(read(api)[0].get("numbering") is True, "Number cards")
+            ys = [at(p, n)[1] for n in ("kanban:board-name", "kanban:board-menu", "kanban:fields", "kanban:archive", "kanban:bin")]
+            need(max(ys) - min(ys) <= 1, f"not on one line: {ys}")
+
         def signed_out():
             """The sign-in ends with the list open: what is typed then is for the sign-in box, and makes no tag."""
             api = new([PLACE], people=())[0]; own = ctx("ada", "adapassword"); p = own.new_page(); pages.append(p)
@@ -262,7 +272,7 @@ def main():
 
         ran = 0
         for name, case in [("a board without fields", without), ("set up by ada, used by bob", set_up), ("tags on a card", on_a_card), ("rows move under the list", rows_move),
-                           ("both make a tag", both_make), ("a name half typed", half_typed), ("delete, restore, drag", delete), ("a long list", long_list), ("may only look", only_look), ("a field from a card", from_a_card),
+                           ("both make a tag", both_make), ("a name half typed", half_typed), ("delete, restore, drag", delete), ("a long list", long_list), ("may only look", only_look), ("a field from a card", from_a_card), ("the row above the board", row_above),
                            ("typed, then into the notes", typed_and_left), ("typed and Done", typed_and_done), ("signed out with the list open", signed_out)]:
             if only and not any(o in name for o in only): continue
             ran += 1; why = ""

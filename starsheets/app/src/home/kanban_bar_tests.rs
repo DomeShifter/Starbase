@@ -1,9 +1,9 @@
 //! Card 595: the row above a board, drawn with the app's own fonts.
 
-use egui::vec2;
+use egui::{Rect, vec2};
 use egui_kittest::Harness;
 
-use super::kanban_bar::{Bar, Click, middle_of_first_letter, show};
+use super::kanban_bar::{Bar, Click, show};
 use super::kanban_tags_tests::{click, seen, spot};
 use crate::theme;
 
@@ -27,6 +27,22 @@ fn row(width: f32, name: &str, editable: bool) -> Harness<'static, State> {
     super::driver::real_fonts(&h.ctx);
     h.run_steps(4);
     h
+}
+
+/// The middle of a drawn capital letter: a text's box can be centred while its letters are not.
+fn middle_of_first_letter(shapes: &[egui::epaint::ClippedShape], words: &str) -> Option<f32> {
+    fn find(shape: &egui::Shape, words: &str) -> Option<Rect> {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().find_map(|s| find(s, words)),
+            egui::Shape::Text(t) if t.galley.text().starts_with(words) => {
+                let row = t.galley.rows.first()?;
+                let glyph = row.glyphs.first()?;
+                Some(Rect::from_min_size(t.pos + row.pos.to_vec2() + glyph.pos.to_vec2() + glyph.uv_rect.offset, glyph.uv_rect.size))
+            }
+            _ => None,
+        }
+    }
+    shapes.iter().find_map(|s| find(&s.shape, words)).map(|r| r.center().y)
 }
 
 /// Name, dots, Fields, Archive and Bin have their middle on one line: the drawn letters, not only their boxes.

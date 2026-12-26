@@ -3,7 +3,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
-use egui::{Align, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder, vec2};
+use egui::{Align, Label, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use starbase_design::current::size;
 use starbase_design::ui as blocks;
 
@@ -109,21 +109,4 @@ fn dots(ui: &mut Ui, bar: &Bar) -> bool {
         }
     });
     clicked
-}
-
-/// The middle of a drawn capital letter: a text's box can be centred while its letters are not.
-#[cfg(test)]
-pub(super) fn middle_of_first_letter(shapes: &[egui::epaint::ClippedShape], words: &str) -> Option<f32> {
-    fn find(shape: &egui::Shape, words: &str) -> Option<Rect> {
-        match shape {
-            egui::Shape::Vec(all) => all.iter().find_map(|s| find(s, words)),
-            egui::Shape::Text(t) if t.galley.text().starts_with(words) => {
-                let row = t.galley.rows.first()?;
-                let glyph = row.glyphs.first()?;
-                Some(Rect::from_min_size(t.pos + row.pos.to_vec2() + glyph.pos.to_vec2() + glyph.uv_rect.offset, glyph.uv_rect.size))
-            }
-            _ => None,
-        }
-    }
-    shapes.iter().find_map(|s| find(&s.shape, words)).map(|r| r.center().y)
 }
