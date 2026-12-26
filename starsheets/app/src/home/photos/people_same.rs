@@ -27,9 +27,9 @@ const FACE: f32 = 88.0;
 const GAP: f32 = 10.0;
 const KNOWN: f32 = 56.0;
 /// Seconds a face must have been on screen, in total, to count as seen.
-const LOOK: f32 = 1.0;
+pub(super) const LOOK: f32 = 1.0;
 /// One drawn frame counts for at most this long: a stall isn't looking.
-const FRAME: f32 = 0.1;
+pub(super) const FRAME: f32 = 0.1;
 /// Seconds without any new picture before the ones still missing are left out of the batch.
 const PATIENCE: f32 = 10.0;
 /// The face beside its whole photo, at most.
@@ -38,6 +38,9 @@ const BIG: f32 = 256.0;
 const LINE: f32 = 24.0;
 /// The window's height without the grid: title, known faces, headings, lines, footer, margins.
 const AROUND: f32 = 420.0;
+/// While it isn't known whether a batch was saved.
+const STILL: &str = "The ticks can't change until you press the button again";
+const NOT_KNOWN: &str = "It isn't known whether the last faces were saved.";
 
 /// A refused or failed request: the HTTP status (0: no answer) and the words.
 type Refused = (u16, String);
@@ -77,8 +80,12 @@ impl Ask {
         }
     }
 
-    fn hint(&self) -> String {
+    /// Over the grid; `any`: a face of the batch is ticked.
+    fn hint(&self, any: bool) -> String {
         match self {
+            Ask::Question { name, .. } if !any => {
+                format!("Click a face to tick it: the others are kept as not {}. The least alike come first.", who_label(name))
+            }
             Ask::Question { name, .. } => format!("Click a face to untick it: it is kept as not {}. The least alike come first.", who_label(name)),
         }
     }
@@ -127,7 +134,6 @@ struct Saved {
     /// The record to undo (None: nothing was changed).
     merge: Option<i64>,
     start: usize,
-    off: HashSet<i64>,
 }
 
 /// The open window.
@@ -140,10 +146,13 @@ pub(super) struct Sheet {
     pub(super) faces: Option<Vec<FaceCard>>,
     /// The first face of the batch on screen.
     start: usize,
-    /// Faces of the batch that were unticked, and every face that was looked at in this
-    /// sitting (after an Undo a batch needn't be scrolled through again).
+    /// The unticked faces of every batch of this sitting: a batch keeps its ticks while another
+    /// one is undone or saved.
     pub(super) off: HashSet<i64>,
+    /// The faces that were looked at since their batch came on screen ([`Sheet::go_to`]).
     seen: HashSet<i64>,
+    /// How many times a batch came on screen: each starts at the top.
+    visits: usize,
     /// Seconds each face was on screen so far, and the time of the last frame.
     looked: HashMap<i64, f32>,
     clock: f64,
@@ -155,6 +164,10 @@ pub(super) struct Sheet {
     /// The last save got no clear answer: it may have been kept or not. The ticks stand still until
     /// that is known: a face unticked now could have been added already.
     unsure: bool,
+    /// What the last save sent (shown, ticked): pressing again while unsure sends the same.
+    sent: (Vec<i64>, Vec<i64>),
+    /// The last Undo got no clear answer.
+    undo_unsure: bool,
     /// A save or an undo is under way.
     busy: bool,
     error: Option<String>,
@@ -176,7 +189,7 @@ impl Sheets {
     pub fn test_state(&self) -> Json {
         let Some(s) = &self.sheet else { return Json::Null };
         json!({"faces": s.faces.as_ref().map(Vec::len), "start": s.start, "batch": s.batch().iter().map(|f| f.face).collect::<Vec<_>>(),
-            "off": s.off.len(), "shown": s.shown().len(), "here": s.here, "busy": s.busy, "error": s.error, "last": s.last.as_ref().map(|l| &l.words), "photo": s.photo.as_ref().map(|f| f.face)})
+            "off": s.batch().iter().filter(|f| s.off.contains(&f.face)).count(), "unsure": s.unsure, "shown": s.shown().len(), "here": s.here, "busy": s.busy, "error": s.error, "last": s.last.as_ref().map(|l| &l.words), "photo": s.photo.as_ref().map(|f| f.face)})
     }
 }
 
@@ -215,9 +228,27 @@ impl Sheet {
         self.shown().into_iter().filter(|f| !self.off.contains(f)).collect()
     }
 
-    pub(super) fn go_to(&mut self, start: usize, off: HashSet<i64>) {
+    /// What "Add" sends now: the faces shown and the ticked ones.
+    fn to_send(&self) -> (Vec<i64>, Vec<i64>) {
+        if self.unsure { self.sent.clone() } else { (self.shown(), self.ticked()) }
+    }
+
+    fn toggle(&mut self, face: i64) {
+        if !self.busy && !self.unsure && !self.off.remove(&face) {
+            self.off.insert(face);
+        }
+    }
+
+    /// To the batch that starts at `start`, with the ticks it had. It has to be looked at, also
+    /// when it was on screen before.
+    pub(super) fn go_to(&mut self, start: usize) {
         self.start = start;
-        self.off = off;
+        self.visits += 1;
+        let faces: Vec<i64> = self.batch().iter().map(|f| f.face).collect();
+        for f in &faces {
+            self.seen.remove(f);
+            self.looked.remove(f);
+        }
         (self.here, self.quiet, self.jump) = (0, 0.0, false);
         self.photo = None;
     }
@@ -226,14 +257,25 @@ impl Sheet {
 #[cfg(test)]
 impl Sheet {
     pub(super) fn saved_for_test(&mut self, words: &str) {
-        self.last = Some(Saved { words: words.into(), merge: Some(1), start: 180, off: HashSet::new() });
+        self.last = Some(Saved { words: words.into(), merge: Some(1), start: 180 });
         self.changed = true;
+    }
+
+    /// As after a save without an answer.
+    pub(super) fn unsure_for_test(&mut self) {
+        self.sent = (self.shown(), self.ticked());
+        (self.unsure, self.changed) = (true, true);
     }
 }
 
 /// The id of a face's own picture (the face cut out sharp, not the photo it is in).
-fn own_picture(f: &FaceCard) -> String {
+pub(super) fn own_picture(f: &FaceCard) -> String {
     format!("face/{}/{}", f.face, f.id)
+}
+
+/// No answer, or the server stumbled: what was asked may have been done.
+fn no_answer(code: u16) -> bool {
+    code == 0 || code >= 500
 }
 
 /// The words [`Ask::saved`] put with a batch's answer.
@@ -301,12 +343,15 @@ impl PhotoMode {
             start: 0,
             off: HashSet::new(),
             seen: HashSet::new(),
+            visits: 0,
             looked: HashMap::new(),
             clock: 0.0,
             here: 0,
             quiet: 0.0,
             jump: false,
             unsure: false,
+            sent: Default::default(),
+            undo_unsure: false,
             busy: false,
             error: None,
             last: None,
@@ -334,7 +379,11 @@ impl PhotoMode {
                 self.error = Some("That question was already answered.".into());
                 self.people_changed(ctx, store, None);
             }
-            Err((_, e)) => s.error = Some(e),
+            // The question is still on the page: opened again, it asks again.
+            Err((_, e)) => {
+                self.alb.ppl.sheets.sheet = None;
+                self.error = Some(e);
+            }
         }
     }
 
@@ -348,8 +397,8 @@ impl PhotoMode {
             // The window was closed before the answer: the bar at the bottom says what happened.
             match r {
                 Ok(v) => self.sheet_bar(ctx, store, v["merge"].as_i64(), words_of(&v), name),
-                Err((_, e)) => {
-                    self.error = Some(e);
+                Err((code, e)) => {
+                    self.error = Some(if no_answer(code) { format!("{e} {NOT_KNOWN}") } else { e });
                     self.people_changed(ctx, store, None);
                 }
             }
@@ -364,14 +413,15 @@ impl PhotoMode {
                     (true, false) => "These faces were answered meanwhile. Nothing was changed.".into(),
                     (true, true) => "These faces are answered already.".into(),
                 };
-                s.last = Some(Saved { words, merge: v["merge"].as_i64(), start: s.start, off: std::mem::take(&mut s.off) });
+                s.last = Some(Saved { words, merge: v["merge"].as_i64(), start: s.start });
+                s.undo_unsure = false;
                 s.changed = true;
                 self.sheet_next(ctx, store);
             }
             // No answer, or the server stumbled: the batch may be saved. Pressing again tells, as
             // the server then answers with what it kept.
             Err((code, e)) => {
-                if code == 0 || code >= 500 {
+                if no_answer(code) {
                     (s.unsure, s.changed) = (true, true);
                     s.error = Some(format!("{e} It isn't known whether these faces were saved: press the button again to see."));
                 } else {
@@ -391,12 +441,23 @@ impl PhotoMode {
         };
         s.busy = false;
         match r {
-            Ok(_) => {
-                if let Some(l) = s.last.take() {
-                    s.go_to(l.start, l.off);
+            Err((code, e)) if !(code == 409 && s.undo_unsure && e.contains("undone already")) => {
+                s.error = Some(e);
+                if no_answer(code) {
+                    s.undo_unsure = true;
+                    if let Some(l) = s.last.as_mut() {
+                        l.words = "The last faces may be undone already.".into();
+                    }
                 }
             }
-            Err((_, e)) => s.error = Some(e),
+            // Undone, now or by the Undo whose answer got lost. The server only undoes the latest
+            // batch, so one saved after it without an answer was not kept: the ticks are free.
+            _ => {
+                (s.unsure, s.undo_unsure) = (false, false);
+                if let Some(l) = s.last.take() {
+                    s.go_to(l.start);
+                }
+            }
         }
     }
 
@@ -405,7 +466,7 @@ impl PhotoMode {
         let Some(s) = self.alb.ppl.sheets.sheet.as_mut() else { return };
         let next = s.start + BATCH;
         if next < s.faces.as_ref().map_or(0, Vec::len) {
-            s.go_to(next, HashSet::new());
+            s.go_to(next);
         } else {
             self.sheet_close(ctx, store);
         }
@@ -413,8 +474,11 @@ impl PhotoMode {
 
     fn sheet_close(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(s) = self.alb.ppl.sheets.sheet.take() else { return };
+        let name = s.ask.name().to_string();
         match s.last {
-            Some(l) => self.sheet_bar(ctx, store, l.merge, l.words, s.ask.name().to_string()),
+            Some(l) if s.unsure => self.sheet_bar(ctx, store, l.merge, format!("{} {NOT_KNOWN}", l.words), name),
+            Some(l) => self.sheet_bar(ctx, store, l.merge, l.words, name),
+            None if s.unsure => self.sheet_bar(ctx, store, None, NOT_KNOWN.into(), name),
             None if s.changed => self.people_changed(ctx, store, None),
             None => {}
         }
@@ -447,9 +511,7 @@ impl PhotoMode {
                 s.error = None;
             }
             if s.faces.is_none() {
-                if s.error.is_none() {
-                    house::status_line(ui, house::Status::Loading, "Getting the faces…");
-                }
+                house::status_line(ui, house::Status::Loading, "Getting the faces…");
             } else if let Some(f) = s.photo.clone() {
                 act = self.sheet_photo(ui, ctx, store, &s, &f, height + KNOWN);
             } else {
@@ -464,15 +526,11 @@ impl PhotoMode {
         }
         let (opening, busy) = (s.opening, s.busy);
         match act {
-            Some(Do::Toggle(f)) if !busy && !s.unsure => {
-                if !s.off.remove(&f) {
-                    s.off.insert(f);
-                }
-            }
+            Some(Do::Toggle(f)) => s.toggle(f),
             Some(Do::Photo(f)) => s.photo = Some(f),
             Some(Do::Faces) => s.photo = None,
             Some(Do::Save) if !busy => {
-                let shown = s.shown();
+                let (shown, ticked) = s.to_send();
                 s.error = None;
                 if shown.is_empty() {
                     // Not one picture could be had: nothing to answer, on to the next.
@@ -481,7 +539,8 @@ impl PhotoMode {
                     return;
                 }
                 s.busy = true;
-                let (url, body) = s.ask.save(&shown, &s.ticked());
+                let (url, body) = s.ask.save(&shown, &ticked);
+                s.sent = (shown, ticked);
                 let (ask, name) = (s.ask.clone(), s.ask.name().to_string());
                 self.sheet_call(ctx, store, &url, &body, move |r| {
                     let r = r.map(|mut v| {
@@ -513,17 +572,23 @@ impl PhotoMode {
         let mut act = None;
         self.sheet_known(ui, ctx, store, s);
         let batch = s.batch().to_vec();
+        let any = batch.iter().any(|f| !s.off.contains(&f.face));
         ui.horizontal(|ui| {
             let h = house::group_heading(ui, &s.ask.heading(), &s.place());
             house::target(ctx, "people:sheet-place", h.rect);
-            let any = batch.iter().any(|f| !s.off.contains(&f.face));
             let r = ui.add_enabled(!s.busy && !s.unsure, house::link(if any { "Untick all" } else { "Tick all" }));
             house::target(ctx, "people:sheet-all", r.rect);
             if r.clicked() {
-                s.off = if any { batch.iter().map(|f| f.face).collect() } else { HashSet::new() };
+                for f in &batch {
+                    if any {
+                        s.off.insert(f.face)
+                    } else {
+                        s.off.remove(&f.face)
+                    };
+                }
             }
         });
-        house::note(ui, &s.ask.hint());
+        house::note(ui, &s.ask.hint(any));
         ui.add_space(house::S);
         let now = ctx.input(|i| i.time);
         let dt = ((now - s.clock) as f32).clamp(0.0, FRAME);
@@ -531,7 +596,7 @@ impl PhotoMode {
         s.quiet += dt;
         // Not seen yet: with a picture (how many of them out of sight), without one, without hope.
         let (mut unseen, mut away, mut waiting, mut lost, mut here) = (0, 0, 0, 0, 0);
-        egui::ScrollArea::vertical().id_salt(("people-sheet", s.opening, s.start)).max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("people-sheet", s.opening, s.visits)).max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             let width = (ui.available_width() - house::SCROLL_ROOM).max(FACE);
             let per = (((width + GAP) / (FACE + GAP)) as usize).max(1);
             let (_, all) = ui.allocate_space(vec2(width, batch.len().div_ceil(per) as f32 * (FACE + GAP)));
@@ -574,8 +639,11 @@ impl PhotoMode {
                         continue;
                     }
                 }
-                if let Some(d) = self.sheet_tile(ui, ctx, &p, s, i, f, rect) {
-                    act = Some(d);
+                match self.sheet_tile(ui, ctx, &p, s, i, f, rect) {
+                    // At once: "Add" may be pressed in this same frame.
+                    Some(Do::Toggle(f)) => s.toggle(f),
+                    Some(d) => act = Some(d),
+                    None => {}
                 }
             }
         });
@@ -608,10 +676,13 @@ impl PhotoMode {
                 }
             }
         });
-        let (shown, ticked) = (s.shown().len(), s.ticked().len());
-        let ready = shown + lost >= batch.len();
+        let (shown, ticked) = s.to_send();
+        let (shown, ticked) = (shown.len(), ticked.len());
+        let ready = s.unsure || shown + lost >= batch.len();
         let note = if s.busy {
             "Saving…".to_string()
+        } else if s.unsure {
+            STILL.to_string()
         } else if unseen > 0 {
             format!("{} not seen yet", starbase_design::ui::plural(unseen as u64, "face", "faces"))
         } else if !ready {
@@ -727,7 +798,8 @@ impl PhotoMode {
             ui.put(r, egui::Label::new(egui::RichText::new(words).size(house::NOTE).color(theme::text_dim())));
         }
         let on = !s.off.contains(&f.face);
-        let (note, flip) = (s.ask.tick_note(on), if on { "Untick" } else { "Tick" });
+        let note = if s.unsure { STILL.to_string() } else { s.ask.tick_note(on) };
+        let flip = if on { "Untick" } else { "Tick" };
         let (_, b) = starbase_design::ui::dialog_footer_note(ui, look, &note, &[flip, "Back to the faces"], true);
         house::target(ctx, "people:sheet-flip", b[0].rect);
         house::target(ctx, "people:sheet-back", b[1].rect);

@@ -57,7 +57,7 @@ with session(browser=a.browser) as s:
         if same: seen_any = True
         if same and all(all(c["drawn"]) for c in same) and all_in is None:
             all_in = ms() - t_open; print(f"{ms():6} ms all {len(same)} cards show both faces", flush=True)
-        if all_in is not None and answered < a.answer and len(same) > 1:
+        if all_in is not None and answered < a.answer and len(same) > 1 and all(all(c.get("awake", [1, 1])[1:]) for c in same):
             # Real click on the first card's Yes, then No (positions from the test hook, never guessed).
             tg = (call("starsheets.state()").get("ok") or {}).get("targets") or {}
             # A question about more than 3 faces has no Yes (card 650): the first card that has one.

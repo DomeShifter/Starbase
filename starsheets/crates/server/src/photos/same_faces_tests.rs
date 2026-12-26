@@ -340,7 +340,7 @@ async fn a_yes_without_the_faces_is_refused_for_a_big_group() {
     assert_eq!(persons(&app, &ids), vec![None; 5]);
     // The new answer without opening the question is no way round it.
     let r = post(&app, &format!("/api/photos/people/{sam}/same"), "ada", json!({"shown": ids, "yes": ids})).await;
-    assert_eq!(r.status, 404, "{}", r.json);
+    assert_eq!(r.status, 409, "{}", r.json);
     assert_eq!(persons(&app, &ids), vec![None; 5]);
     // No to the whole card still works.
     let no = post(&app, &format!("/api/photos/people/{sam}/same"), "ada", json!({"face": ids[0], "yes": false})).await;

@@ -1672,13 +1672,15 @@ fn apply_chunk(ix: &Index, rows: &[PlanRow], first: bool, last: bool) -> rusqlit
         if first {
             set_setting(ix, REGROUP_UNFINISHED, "1")?;
         }
-        // Not a face whose question was opened since the snapshot either.
+        // Not a face whose question was opened since the snapshot either, and never to (or offered
+        // to) a person somebody said it is not, also when that was said after the plan was made.
         super::same_faces::table(c)?;
         let held = super::same_faces::HELD;
         let mut st = c.prepare_cached(&format!(
             "UPDATE faces SET person = ?2, auto = ?3, suggest = ?4, grp = ?5 WHERE id = ?1 AND (person IS NULL OR auto = 1) AND hidden IN (0, 2)
                AND (person IS NOT ?2 OR auto IS NOT ?3 OR suggest IS NOT ?4 OR grp IS NOT ?5)
-               AND NOT (person IS NULL AND {held})"
+               AND NOT (person IS NULL AND {held})
+               AND NOT EXISTS (SELECT 1 FROM face_not no WHERE no.face = ?1 AND no.person IN (?2, ?4))"
         ))?;
         let mut n = 0;
         for (id, person, sug, grp) in rows {

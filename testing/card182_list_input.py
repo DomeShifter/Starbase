@@ -97,7 +97,7 @@ def main():
                 elif "people:same-yes" not in t:
                     rec(f"{w} a Same person? question to answer", False, "seed has no borderline face")
                 else:
-                    click("people:same-yes")
+                    wait(lambda: pp()["same"][0]["awake"][0], 15); click("people:same-yes")  # Yes sleeps until the card was there a second
                     rec(f"{w} Yes -> Merged · Undo", wait(lambda: (mg().get("note") or "").startswith("Merged") and mg().get("note_undo")), mg())
                     shot("yes")
                     click("message-bar:action")

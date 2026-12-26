@@ -296,7 +296,9 @@ pub(super) fn answer(s: &super::Photos, model: &str, me: &Option<auth::User>, vi
             let (n, m) = s.with_db(|ix| refuse(ix, user(me), p, &mine)).map_err(db_err)?;
             return Ok(json!({"id": null, "merge": m, "added": 0, "not": n, "left": 0, "remaining": 0}));
         }
-        if mine.len() > CARD {
+        // Such a page's card may have shown fewer faces than the group has: only a face alone is
+        // surely the one that was shown.
+        if mine.len() > 1 {
             let m = format!("There are {} faces in this group. Reload the page and look at all of them before you add them.", mine.len());
             return Err(error(409, &m));
         }
@@ -316,9 +318,26 @@ pub(super) fn answer(s: &super::Photos, model: &str, me: &Option<auth::User>, vi
             Some(b) => Ok::<_, rusqlite::Error>(Some(b)),
             None => answer_shown(ix, model, user(me), p, &shown, &yes, &seen),
         })
-        .map_err(db_err)?
-        .ok_or_else(gone)?;
+        .map_err(db_err)?;
+    let Some(r) = r else {
+        // Nothing was answered: because it was answered before, or because the group has more
+        // faces by now than the card showed.
+        let n = s.with_db(|ix| grown(ix, model, p, &shown, &seen)).map_err(db_err)?;
+        return Err(n.map_or_else(gone, |n| error(409, &format!("There are {n} faces in this group now. Look at all of them before you add them."))));
+    };
     Ok(json!({"id": null, "merge": r.merge, "added": r.added, "not": r.not, "left": r.left, "remaining": r.remaining}))
+}
+
+/// How many faces the question about one of `shown` has now, when that is more than a card shows.
+fn grown(ix: &Index, model: &str, p: i64, shown: &[i64], seen: &dyn Fn(&str) -> bool) -> rusqlite::Result<Option<usize>> {
+    for &id in shown {
+        let mut v = members(ix, model, id, p)?;
+        v.retain(|f| seen(&f.thumb));
+        if v.len() > CARD && v.iter().any(|f| f.id == id) && v.iter().any(|f| f.suggest == Some(p)) {
+            return Ok(Some(v.len()));
+        }
+    }
+    Ok(None)
 }
 
 /// The batch about `p` that `user` saved last, when it is about faces of `shown` and still stands:

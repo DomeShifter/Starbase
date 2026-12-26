@@ -679,7 +679,8 @@ fn the_hint_follows_untick_all() {
 #[test]
 fn window_pictures_for_the_look() {
     for (w, h) in [(1440.0, 900.0), (640.0, 900.0)] {
-        for (part, n, frames) in [("card", 32, 60), ("faces", 266, 200), ("photo", 32, 200), ("last", 266, 260), ("none", 266, 200), ("gone", 8, 200)]
+        for (part, n, frames) in
+            [("card", 3, 200), ("faces", 266, 200), ("photo", 32, 200), ("last", 266, 260), ("none", 266, 200), ("gone", 8, 200), ("unsure", 32, 200)]
         {
             let s = server(n);
             if part == "gone" {
@@ -708,10 +709,11 @@ fn window_pictures_for_the_look() {
                     match part {
                         "faces" if k == 60 => s.off.extend([1001, 1004, 1009]),
                         "none" if k == 60 => s.off.extend(1000..1060),
+                        "unsure" if k == 180 => s.unsure_for_test(),
                         "photo" if k == 60 => s.photo = s.faces.as_ref().map(|f| f[1].clone()),
                         // As after four saved batches.
                         "last" if k == 60 => {
-                            s.go_to(240, Default::default());
+                            s.go_to(240);
                             s.saved_for_test("Added 57 to Sam. 3 are not Sam.");
                         }
                         _ => {}

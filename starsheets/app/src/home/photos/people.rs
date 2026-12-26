@@ -160,6 +160,10 @@ pub(in crate::home) struct People {
     /// Test hook (card 208): per shown "Same person?" card last frame, the faces asked for, the
     /// faces held from before a list re-read, and whether each circle had a picture.
     same_seen: Vec<Json>,
+    /// Per place in the row of "Same person?" cards: which card is there, and for how long.
+    same_looks: Vec<CardLook>,
+    /// The time and the number of the frame that last drew those cards.
+    same_clock: (f64, u64),
     /// "See all" on Not named yet (more than two rows), and the folded Hidden people row.
     unnamed_all: bool,
     hidden_open: bool,
@@ -182,7 +186,45 @@ pub(in crate::home) struct People {
     marked_open: Option<Vec<i64>>,
 }
 
+/// A "Same person?" card at its place in the row. An answered card goes at once and the next one
+/// slides under the pointer: Yes and No sleep until a card has been there for [`same::LOOK`], so
+/// the second click of a double click doesn't answer a question nobody read.
+#[derive(Default)]
+struct CardLook {
+    card: (String, i64),
+    faces: Vec<i64>,
+    /// Seconds at this place, and seconds of it with every face's own picture.
+    there: f32,
+    seen: f32,
+}
+
 impl People {
+    /// Seconds since the cards were last drawn; all of them start again when something else was
+    /// on screen meanwhile (another tab, the window with all faces).
+    fn cards_drawn(&mut self, ctx: &egui::Context, n: usize) -> f32 {
+        let (now, frame) = (ctx.input(|i| i.time), ctx.cumulative_frame_nr());
+        let (was, last) = std::mem::replace(&mut self.same_clock, (now, frame));
+        if frame > last + 1 || self.sheets.sheet.is_some() {
+            self.same_looks.clear();
+        }
+        self.same_looks.resize_with(n, CardLook::default);
+        ((now - was) as f32).clamp(0.0, same::FRAME)
+    }
+
+    /// One frame of card `q` at place `k`: whether Yes and No are awake, and whether one of them
+    /// will wake by itself. `drawn`: every face has its own picture.
+    fn card_awake(&mut self, k: usize, q: &Question, drawn: bool, dt: f32) -> (bool, bool, bool) {
+        let l = &mut self.same_looks[k];
+        if l.card != q.card() || l.faces != q.on_card() {
+            *l = CardLook { card: q.card(), faces: q.on_card(), ..Default::default() };
+        } else {
+            l.there += dt;
+            l.seen += if drawn { dt } else { 0.0 };
+        }
+        let (yes, no) = (drawn && l.seen >= same::LOOK, l.there >= same::LOOK);
+        (yes, no, !no || (drawn && !yes))
+    }
+
     pub fn take(&mut self, v: &Json) {
         self.got = true;
         let (was, now) = (scan_count(&self.state).is_some(), scan_count(v).is_some());
@@ -1114,6 +1156,8 @@ impl PhotoMode {
         let (want, mut tallest) = (self.alb.ppl.same_h, 0.0_f32);
         let shown: Vec<&Question> = qs.iter().take(if all { qs.len() } else { cap }).collect();
         let mut seen = Vec::new();
+        let dt = self.alb.ppl.cards_drawn(ctx, shown.len());
+        let mut wakes = false;
         let cards = starbase_design::ui::question_cards(ui, &look, shown.len(), SAME_CARD_MIN, |ui, k| {
             let q = shown[k];
             ui.set_min_height(want);
@@ -1133,13 +1177,11 @@ impl PhotoMode {
                 let rad = SAME_FACE / 2.0;
                 let at = |i: usize| r.left_center() + vec2(rad + i as f32 * (SAME_FACE + house::XS), 0.0);
                 let la = self.same_face(ctx, store, &p, q, 0, at(0), rad);
-                let mut all_drawn = la && q.was[0].is_none();
                 for (i, m) in q.more.iter().enumerate() {
                     let sharp = self.face_drawn(ctx, store, &p, (&m.id, &m.v, m.bx), Some(m.face), at(i + 1), rad);
                     if !sharp {
                         p.circle_filled(at(i + 1), rad, theme::hover());
                     }
-                    all_drawn &= sharp;
                 }
                 if behind > 0 {
                     // The faces the card has no room for: "+29".
@@ -1148,9 +1190,14 @@ impl PhotoMode {
                     let font = egui::FontId::proportional(house::NOTE);
                     p.text(c, egui::Align2::CENTER_CENTER, format!("+{behind}"), font, theme::text());
                 }
+                // Each with its own picture, not the blurred cut-out from the photo.
+                let own = |f: &FaceCard| self.tex.has(&(same::own_picture(f), SMALL));
+                let all_drawn = q.was[0].is_none() && own(&q.a) && q.more.iter().all(own);
+                let (yes, no, soon) = self.alb.ppl.card_awake(k, q, all_drawn, dt);
+                wakes |= soon;
                 let lb = self.same_face(ctx, store, &p, q, 1, r.right_center() - vec2(rad, 0.0), rad);
                 seen.push(json!({"face": q.face, "a": q.a.face, "b": q.b.face, "more": q.more.iter().map(|m| m.face).collect::<Vec<_>>(),
-                    "held": q.was.iter().map(|w| w.as_ref().map(|f| f.face)).collect::<Vec<_>>(), "drawn": [la, lb]}));
+                    "held": q.was.iter().map(|w| w.as_ref().map(|f| f.face)).collect::<Vec<_>>(), "drawn": [la, lb], "awake": [yes, no]}));
                 ui.add_space(house::XS);
                 starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
                 ui.add_space(house::XS);
@@ -1159,9 +1206,10 @@ impl PhotoMode {
                     let look_all = format!("Look at all {}", q.faces);
                     for label in [if q.shows_all() { "Yes" } else { look_all.as_str() }, "No", "Skip"] {
                         let b = match label {
-                            "No" | "Skip" => ui.add(house::secondary(label)),
+                            "No" => ui.add_enabled(no, house::secondary(label)),
+                            "Skip" => ui.add(house::secondary(label)),
                             // No Yes to a face whose picture isn't on the card yet.
-                            "Yes" => ui.add_enabled(all_drawn, house::primary(label)),
+                            "Yes" => ui.add_enabled(yes, house::primary(label)),
                             _ => ui.add(house::primary(label)),
                         };
                         let word = if label == look_all { "look".to_string() } else { label.to_lowercase() };
@@ -1186,6 +1234,9 @@ impl PhotoMode {
             house::target(ctx, &format!("people:same-card:{k}"), card.rect);
         }
         self.alb.ppl.same_seen = seen;
+        if wakes {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(same::FRAME));
+        }
         if (tallest - want).abs() > 0.5 {
             self.alb.ppl.same_h = tallest;
             ctx.request_repaint();
@@ -1225,7 +1276,8 @@ impl PhotoMode {
     }
 
     /// Sends a "Same person?" answer. Yes joins, No is remembered, both with the Undo bar; a 404
-    /// ("already answered") counts as done, quietly; any other refusal brings the question back.
+    /// ("already answered") counts as done, quietly; any other refusal brings the question back
+    /// (a 409: the group has more faces by now, so the list is read again too).
     fn same_send(&mut self, ctx: &egui::Context, store: &Backend, q: &Question, yes: bool) {
         let (inbox, ctx2, face) = (self.library_inbox.clone(), ctx.clone(), q.face);
         let (words, name) = (format!("Merged {} into {}", pictures(q.count), who_label(&q.name)), q.name.clone());
@@ -1241,16 +1293,18 @@ impl PhotoMode {
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         match same_reply(s) {
-                            SameReply::Done if yes => Got::Merged(v, words, name),
+                            SameReply::Done if yes && v["left"].as_u64().unwrap_or(0) == 0 => Got::Merged(v, words, name),
                             SameReply::Done if !v["merge"].is_null() => {
                                 let words = same::saved_words(&v, &name);
                                 Got::Merged(v, words, name)
                             }
                             SameReply::Done | SameReply::AlreadyDone => Got::PersonIs(None),
-                            SameReply::Refused => Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string)),
+                            SameReply::Refused => {
+                                Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string), s == 409)
+                            }
                         }
                     }
-                    Err(e) => Got::SameRefused(face, e),
+                    Err(e) => Got::SameRefused(face, e, false),
                 };
                 PhotoMode::push(&inbox, &ctx2, g);
             }),

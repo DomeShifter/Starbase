@@ -408,8 +408,9 @@ pub(super) enum Got {
     PersonIs(Option<String>),
     /// A change shown at once was refused: the screen goes back, with this message (card 257).
     PeopleFailed(String, Option<(String, Json, &'static str)>),
-    /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words.
-    SameRefused(i64, String),
+    /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words,
+    /// and whether the question itself changed (the list is read again).
+    SameRefused(i64, String, bool),
     /// The window with all faces of a question (people_same.rs), by its opening: the faces, a
     /// batch saved (and the person's name), a batch undone; or the status and why not.
     SheetOpened(u64, Result<Json, (u16, String)>),
@@ -1313,8 +1314,11 @@ impl PhotoMode {
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
                 Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
-                Got::SameRefused(face, e) => {
+                Got::SameRefused(face, e, changed) => {
                     self.alb.ppl.answer_refused(face);
+                    if changed {
+                        self.people_changed(ctx, store, None);
+                    }
                     self.error = Some(e);
                 }
                 Got::SheetOpened(n, r) => self.sheet_opened(ctx, store, n, r),

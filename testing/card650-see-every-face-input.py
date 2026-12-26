@@ -10,6 +10,9 @@ each time the index is read: the server keeps it locked). The index is compared 
     offered, not added (that also proves the faces were compared again).
  4. The last ten: No on the card and its Undo; then "Untick all", "None of these is Sam", and Undo at the bottom:
     those ten are as before.
+ 5. Both batches in one sitting: two faces unticked in the second, its Add gets no answer (the request is stopped in
+    the browser), Undo of the first (the server's own answer) frees the ticks, the first is added again, and the second
+    still has its two unticked. Exactly the ticked faces are Sam's, exactly the others are "not Sam". Undone, all is as before.
 Run: SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card650-see-every-face-input.py
 Exit 1 on any FAIL, 3 (INVALID) when the test itself is broken."""
 import io, json, os, sqlite3, struct, subprocess, sys, time
@@ -115,6 +118,8 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         p.mouse.click(r[0], r[1])
         if twice: p.mouse.click(r[0], r[1])
         time.sleep(0.4)
+    def awake(place=0, which=1):  # a card's Yes [0] and No [1] sleep for a second when the card comes to its place
+        return wait(lambda: (ppl().get("same") or [{}] * (place + 1))[place].get("awake", [0, 0])[which], 20)
     def open_window():
         up(); click("people:same-look", 40)
         if not wait(lambda: sheet().get("batch"), 20): raise AssertionError(f"the window has no faces: {sheet()}")
@@ -179,7 +184,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         # The ten and the lone face are two questions: open the one with ten.
         k = wait(lambda: next((k for k in tg() if k.startswith("people:same-look:")), None), 40)
         if not k: raise AssertionError("no question with Look at all")
-        no_k = k.replace("look", "no"); click(no_k)
+        no_k = k.replace("look", "no"); awake(int(no_k.rsplit(":", 1)[1])); click(no_k)
         rec("No on the card says so", wait(lambda: "10 are not Sam." in str((ppl().get("merge") or {}).get("note"))), ppl().get("merge"))
         click("message-bar:action"); wait(lambda: (ppl().get("merge") or {}).get("note") == "Undone")
         k = wait(lambda: next((k for k in tg() if k.startswith("people:same-look:")), None), 20)
@@ -201,6 +206,45 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         diff = {i: (f2[i], f3[i]) for i in rest + first + known if f2[i] != f3[i]}
         rec("after that Undo the ten are as they were, the others too", not diff and n3 == n2, (diff, n3 ^ n2))
         rec("still nobody else added", f3[lone][0] is None, f3[lone])
+
+        # 5. From the start: take the 57 back first.
+        def undo_all():
+            with Index() as c: left = [r[0] for r in c.execute("SELECT id FROM merges WHERE undone = 0 ORDER BY id DESC")]
+            up()
+            for m in left:
+                r = api.post(f"{base}/api/photos/people/merges/{m}/undo", data="{}", headers={"content-type": "application/json"})
+                if not r.ok: invalid(f"undo of {m}: {r.status} {r.text()[:120]}")
+            time.sleep(4); return len(left)
+        undo_all(); f4, n4 = rows()
+        if n4 != n0 or any(f4[i][0] != f0[i][0] for i in listed): invalid("not back at the start")
+        open_window(); one = sheet()["batch"]
+        for i in (1, 2, 4): click(f"people:sheet-face:{i}")
+        if not through(): raise AssertionError("could not scroll through the batch")
+        click("people:sheet-go"); wait(lambda: sheet().get("start") == BATCH, 20); wait(lambda: sheet().get("here") == 10, 20)
+        two = sheet()["batch"]; click("people:sheet-face:1"); click("people:sheet-face:3")
+        through(); rec("two unticked in the second batch", sheet()["off"] == 2, sheet()["off"])
+        stopped = []
+        def stop(route): stopped.append(route.request.post_data); route.abort()
+        p.route("**/people/*/same", stop); click("people:sheet-go")
+        rec("no answer: the window says it isn't known", wait(lambda: sheet().get("unsure") and "isn't known" in str(sheet().get("error"))) and stopped, (stopped, sheet()))
+        s.shot(f"{B}-unsure")
+        click("people:sheet-face:5"); rec("the ticks stand still", sheet()["off"] == 2, sheet()["off"])
+        p.unroute("**/people/*/same"); click("people:sheet-undo")
+        rec("Undo goes back to the first batch, to be looked at again", wait(lambda: sheet().get("start") == 0 and sheet().get("off") == 3 and sheet()["shown"] < BATCH), sheet())
+        wait(lambda: sheet().get("here") == BATCH, 20); click("people:sheet-face:5"); more = sheet()["off"]; click("people:sheet-face:5")
+        rec("the ticks can be changed again", (more, sheet()["off"]) == (4, 3), (more, sheet()["off"]))
+        if not through(): raise AssertionError("could not scroll through the first batch again")
+        click("people:sheet-go"); wait(lambda: sheet().get("start") == BATCH, 20)
+        rec("the second batch still has its two unticked", sheet().get("batch") == two and sheet().get("off") == 2, sheet())
+        through(); click("people:sheet-go")
+        rec("saved to the end", wait(lambda: not sheet() and "Added 8 to Sam. 2 are not Sam." in str((ppl().get("merge") or {}).get("note"))), (sheet(), ppl().get("merge")))
+        time.sleep(5); f5, n5 = rows()
+        no5 = {one[1], one[2], one[4], two[1], two[3]}
+        now = {i for i in f5 if f5[i][0] is not None}
+        rec("exactly the ticked faces of both batches are Sam's", now == set(known) | (set(asked) - no5), sorted(now ^ (set(known) | (set(asked) - no5)))[:8])
+        rec("exactly the unticked of both batches are not Sam", n5 - n0 == {(i, sam) for i in no5} and n0 <= n5, n5 ^ n0)
+        rec("two batches to undo", undo_all() == 2); f6, n6 = rows()
+        rec("undone, every face is as it was", n6 == n0 and not [i for i in listed if f6[i][0] != f0[i][0]], n6 ^ n0)
     except (AssertionError, KeyError, TypeError) as e:
         s.shot(f"{B}-stopped"); rec("ran to the end", False, repr(e))
 print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
