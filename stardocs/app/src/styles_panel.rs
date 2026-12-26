@@ -292,14 +292,14 @@ impl Draw<'_> {
                     n => format!("Make all {n} match"),
                 };
                 let wide = vec2(ui.available_width(), 0.0);
-                self.button(ui, ui::primary_button(self.look, &label).min_size(wide), "styles:all", self.why, Act::All, act);
+                self.pressed(ui, ui::primary_button(self.look, &label).min_size(wide), "styles:all", self.why, Act::All, act);
             },
         );
     }
 
     /// A button that does one thing for one press: the second click of a double click would be for the row
     /// that has moved up under the pointer.
-    fn button(&self, ui: &mut Ui, pill: ui::Pill, name: &str, off: Option<&str>, does: Act, act: &mut Option<Act>) {
+    fn pressed(&self, ui: &mut Ui, pill: ui::Pill, name: &str, off: Option<&str>, does: Act, act: &mut Option<Act>) {
         let mut r = ui.add_enabled(off.is_none(), pill);
         if let Some(why) = off {
             r = r.on_disabled_hover_text(why);
@@ -399,10 +399,10 @@ impl Draw<'_> {
         ui.add_space(space::XS);
         ui.horizontal(|ui| {
             let small = vec2(0.0, 0.0);
-            self.button(ui, ui::text_button(self.look, "Show").min_size(small), &format!("styles:show{n}"), None, Act::Show(n), act);
+            self.pressed(ui, ui::text_button(self.look, "Show").min_size(small), &format!("styles:show{n}"), None, Act::Show(n), act);
             if self.refused.is_none() && !row.waiting {
                 let pill = ui::secondary_button(self.look, "Make it match").min_size(small);
-                self.button(ui, pill, &format!("styles:match{n}"), self.why, Act::Match(n), act);
+                self.pressed(ui, pill, &format!("styles:match{n}"), self.why, Act::Match(n), act);
             }
         });
         ui.add_space(space::M);
