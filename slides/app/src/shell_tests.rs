@@ -290,7 +290,7 @@ fn the_title_row_shows_the_server_name_without_pptx_and_the_save_state() {
 #[test]
 fn a_viewer_gets_a_greyed_toolbar() {
     let h = harness_on_server(true);
-    assert!(h.query_all_by_label("View only").next().is_some());
+    assert!(h.query_by_label("View only. You can read this file but not change it.").is_some(), "the chip says it, and what it means");
     let new_slide = h.get_by_label("New slide (Ctrl+M)");
     assert!(new_slide.accesskit_node().is_disabled(), "New slide is greyed for a viewer");
 }
@@ -319,14 +319,14 @@ fn a_presentation_in_a_moving_folder_shows_the_band_and_cannot_be_changed() {
 #[test]
 fn an_editor_made_a_viewer_while_open_goes_view_only_and_says_what_was_not_saved() {
     let mut h = harness_on_server(false);
-    assert!(h.query_all_by_label("View only").next().is_none(), "an editor first");
+    assert!(h.query_all_by_label_contains("View only").next().is_none(), "an editor first");
     assert!(!h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled());
     let d = &mut h.state_mut().1;
     d.view_only = true;
     d.reason = Some("You are a Viewer in Team".into());
     d.lost = Some(starbase_design::role_watch::NOT_SAVED.into());
     h.run_steps(3);
-    assert!(h.query_all_by_label("View only").next().is_some(), "the chip says View only");
+    assert!(h.query_by_label("View only. You are a Viewer in Team.").is_some(), "the chip says View only, and why");
     assert!(h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled(), "the toolbar is greyed");
     assert!(h.query_by_label(starbase_design::role_watch::NOT_SAVED).is_some(), "the not-saved line shows");
 }
