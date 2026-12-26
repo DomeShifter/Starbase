@@ -129,6 +129,11 @@ pub fn fit_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>, icon_co
 /// A menu row: an icon (Material Symbols name, or none), the label, and a grey shortcut at the
 /// right. Returns true when clicked.
 pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enabled: bool) -> bool {
+    menu_row_tip(ui, icon, label, keys, "", enabled)
+}
+
+/// [`menu_row`] with a tooltip that says what will happen (also on a greyed row; "": none).
+pub fn menu_row_tip(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, tip: &str, enabled: bool) -> bool {
     let look = look();
     let nav = nav_before(ui, enabled);
     let r = nav_scope(ui, nav.lit, |ui| match icon.map(crate::icons::icon) {
@@ -137,6 +142,7 @@ pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enable
         Some(None) => ui::menu_row(ui, &look, None, &format!("       {label}"), keys, enabled),
         None => ui::menu_row(ui, &look, None, label, keys, enabled),
     });
+    let r = if tip.is_empty() { r } else { r.on_hover_text(tip).on_disabled_hover_text(tip) };
     target(ui.ctx(), label, r.rect);
     nav_after(ui, &r, nav) || r.clicked()
 }
