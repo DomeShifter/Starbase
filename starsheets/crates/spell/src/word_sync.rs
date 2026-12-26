@@ -207,6 +207,8 @@ pub struct Book {
     version: u64,
     error: Option<String>,
     news: Option<String>,
+    /// What [`stop`](Self::stop) said last: that changes wait.
+    waits: String,
     /// Words refused for good, until the others that wait have had their answer: said together, with
     /// the last reason.
     refused: Vec<String>,
@@ -282,6 +284,12 @@ impl Book {
     /// Something that didn't reach the account, for the person, once.
     pub fn take_news(&mut self) -> Option<String> {
         self.news.take()
+    }
+
+    /// [`take_news`](Self::take_news) for a window that always shows [`error`](Self::error) and that changes
+    /// wait: only what it doesn't show already.
+    pub fn take_other_news(&mut self) -> Option<String> {
+        self.news.take().filter(|n| self.error.is_none() || *n != self.waits)
     }
 
     pub fn out(&self) -> Option<&Op> {
@@ -835,7 +843,8 @@ impl Book {
                 has(true, " Words you add are kept in this browser until then."),
                 has(false, " Keep this page open, so that your change can still be sent."),
             );
-            self.news = Some(format!("{why}{kept}{open}"));
+            self.waits = format!("{why}{kept}{open}");
+            self.news = Some(self.waits.clone());
         }
     }
 

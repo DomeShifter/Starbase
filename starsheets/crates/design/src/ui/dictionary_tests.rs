@@ -538,7 +538,10 @@ fn s634_a_change_that_failed_is_said_in_the_window() {
     hit(&mut h, Key::Delete);
     h.state_mut().fail(false);
     h.run_steps(3);
-    assert!(h.query_by_label_contains("Your last changes are waiting").is_some());
+    let line = h.get_by_label_contains("Your last changes are waiting").rect();
+    assert!(has(&h, "The server can't be reached. Your last changes are waiting to be sent: keep this page open."));
+    assert_eq!(bar(&h), "Removed \u{201c}alpha\u{201d}", "it is not said twice");
+    assert!(h.get_by_label("Undo").rect().bottom() < line.top(), "the bar leaves that line in sight");
     assert_eq!(h.state().texts(), ["beta"]);
     click(&mut h, "Undo");
     click(&mut h, "Try again");

@@ -193,6 +193,8 @@ pub struct DictionaryWindow {
     bar: Option<Message>,
     /// The changes made here that Undo can reverse, each with its words.
     undos: Vec<(u64, Vec<String>)>,
+    /// Where the list ends, from the top of the window: the bar with Undo is above that.
+    floor: f32,
     /// To be scrolled into view.
     show: Option<String>,
     /// The words that could be seen in the last frame.
@@ -223,6 +225,12 @@ fn count(n: usize) -> String {
     plural(n as u64, "word", "words")
 }
 
+/// What the server said, as a sentence.
+fn sentence(says: &str) -> String {
+    let mut rest = says.trim().trim_end_matches('.').chars();
+    rest.next().map(|c| c.to_uppercase().chain(rest).chain(['.']).collect()).unwrap_or_default()
+}
+
 /// A word in a sentence, not longer than a line.
 fn quoted(word: &str) -> String {
     let cut: String = word.chars().take(40).collect();
@@ -239,7 +247,9 @@ fn same_look(app: &Look) -> Look {
     let dark = app.dialog == Look::DARK.dialog;
     let ds = if dark { crate::deep_space::DARK } else { crate::deep_space::LIGHT };
     let rgb = crate::ui::rgb;
-    Look { edge: rgb(ds.outline), selected: rgb(ds.sel), danger: rgb(ds.error), ..*Look::pick(dark) }
+    let look = *Look::pick(dark);
+    let hover = rgb(if dark { ds.pill } else { ds.chrome });
+    Look { card: look.dialog, hover, edge: rgb(ds.outline), selected: rgb(ds.sel), danger: rgb(ds.error), ..look }
 }
 
 /// The words can't be shown or changed now.
@@ -256,7 +266,9 @@ pub fn dictionary_words(book: &Book) -> String {
         Kept::SomeoneElse => "Someone else is signed in now".into(),
         Kept::SignedOut if book.keeps() => format!("{}. You are not signed in any more", count(n)),
         Kept::SignedOut if n == 0 => "No words yet. You are not signed in".into(),
-        Kept::SignedOut => format!("{}, kept until you close this page: you are not signed in", count(n)),
+        Kept::SignedOut => {
+            format!("{}. You are not signed in, so {} lost when you close this page", count(n), if n == 1 { "it is" } else { "they are" })
+        }
         Kept::Server if n == 0 => "No words yet. Words you add are never marked, in any app".into(),
         Kept::Server if n == 1 => "1 word that is never marked, in any app".into(),
         Kept::Server => format!("{} that are never marked, in any app", count(n)),
@@ -305,7 +317,7 @@ impl DictionaryWindow {
         let parts = &DictionaryParts { look: &look, ..*parts };
         let now = ctx.input(|i| i.time);
         self.take_files(now, book, shelf);
-        if let Some(news) = book.take_news() {
+        if let Some(news) = book.take_other_news() {
             self.say_news(now, news);
         }
         self.keep_up(book);

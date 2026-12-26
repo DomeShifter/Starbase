@@ -199,7 +199,7 @@ def run(case, app):
             s.pg = first
             first.bring_to_front()
             rec("and the first one shows it", s.wait_for(lambda: sorted(state("first") or []) == ["Alpine", "Delta", "gamma"], 15), state())
-            D.undo(s)
+            s.key("ctrl+z")
             rec("its Undo brings back its own word alone", is_kept(["Alpine", "Delta", "beta", "gamma"]), kept())
 
         if case == "files":

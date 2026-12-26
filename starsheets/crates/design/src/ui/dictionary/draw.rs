@@ -21,6 +21,7 @@ impl DictionaryWindow {
         let shown = modal.show(ctx, |ui| {
             let (win, _) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::hover());
             (parts.target)(ctx, "dict:window", win);
+            self.floor = height;
             self.top(ui, parts, book, win, &mut acts);
             match (locked(book), book.words().is_empty() && self.line.as_ref().is_none_or(|l| l.word().is_none())) {
                 (true, _) => self.no_list(ui, parts, book, win, &mut acts),
@@ -186,6 +187,7 @@ impl DictionaryWindow {
         ui.painter().hline(win.x_range(), win.top() + LIST - 5.0, Stroke::new(1.0, crate::ui::rgb(ds.line)));
         let top = self.new_word(ui, parts, book, win, acts);
         let bottom = self.state(ui, parts, book, win, acts);
+        self.floor = bottom - win.top();
         if self.list.items.is_empty() {
             let found = word_lists::split(&self.find);
             let label = match found.words.as_slice() {
@@ -298,11 +300,15 @@ impl DictionaryWindow {
     /// One line at the bottom while the words are not on the account. Gives where the list ends.
     fn state(&self, ui: &mut Ui, parts: &DictionaryParts, book: &Book, win: Rect, acts: &mut Vec<Act>) -> f32 {
         let look = parts.look;
-        let waits = if book.pending() { " Your last changes are waiting to be sent." } else { "" };
+        let waits = match (book.pending(), book.unsent()) {
+            (false, _) => "",
+            (_, true) => " Your last changes are waiting to be sent: keep this page open.",
+            _ => " The words you added are waiting in this browser.",
+        };
         let says = match (book.kept(), book.error()) {
-            (Kept::SignedOut, _) if !book.keeps() => "Kept until you close this page: you are not signed in.".to_string(),
-            (Kept::SignedOut, why) => format!("{}{waits}", why.unwrap_or("You are not signed in any more.")),
-            (_, Some(why)) => format!("{why}{waits}"),
+            (Kept::SignedOut, _) if !book.keeps() => "You are not signed in, so these words are lost when you close this page.".to_string(),
+            (Kept::SignedOut, _) => format!("You are not signed in any more.{waits}"),
+            (_, Some(why)) => format!("{}{waits}", sentence(why)),
             _ => return win.bottom(),
         };
         let row = Rect::from_min_max(pos2(win.left() + PAD, win.bottom() - ROW - space::S), pos2(win.right() - PAD, win.bottom() - space::S));
@@ -335,8 +341,11 @@ impl DictionaryWindow {
         let tall = y_of(self.list.items.len()) + space::S + covered;
         // egui's fade at the lower edge would paint over the window's round corners.
         lui.spacing_mut().scroll.fade.strength = 0.0;
+        // So would the track of the scroll bar.
+        let window = std::mem::replace(&mut lui.visuals_mut().window_fill, Color32::TRANSPARENT);
         let scroll = egui::ScrollArea::vertical().id_salt("dictionary").auto_shrink([false, false]).animated(false);
         crate::ui::dialog_scroll(&mut lui, scroll, |ui| {
+            ui.visuals_mut().window_fill = window;
             let top = ui.max_rect().top();
             let clip = ui.clip_rect();
             ui.allocate_rect(Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), tall)), Sense::hover());
@@ -460,12 +469,14 @@ impl DictionaryWindow {
             return;
         };
         let width = WIDTH - 2.0 * PAD;
+        let floor = win.top() + self.floor;
         // As high as it was: long words take two lines.
         let last = ctx.data(|d| d.get_temp::<Rect>(bar_id())).map_or(BAR, |r| r.height());
-        let at = Rect::from_min_size(pos2(win.left() + PAD, win.bottom() - space::L - last), vec2(width, last));
+        let at = Rect::from_min_size(pos2(win.left() + PAD, floor - space::L - last), vec2(width, last));
         // The list ends above it: no half words below it, and nothing there can be clicked.
-        let strip = Rect::from_min_max(pos2(win.left(), at.top() - space::S), win.max);
-        let round = CornerRadius { sw: DIALOG_RADIUS, se: DIALOG_RADIUS, ..CornerRadius::ZERO };
+        let strip = Rect::from_min_max(pos2(win.left(), at.top() - space::S), pos2(win.right(), floor));
+        let r = if floor < win.bottom() { 0 } else { DIALOG_RADIUS };
+        let round = CornerRadius { sw: r, se: r, ..CornerRadius::ZERO };
         ui.painter().rect_filled(strip, round, parts.look.dialog);
         let under = ui.interact(strip, bar_id(), Sense::click());
         let mut bui = part(ui, "bar", at, Layout::top_down(Align::Min));
