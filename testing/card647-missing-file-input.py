@@ -12,8 +12,8 @@
   APP:vanish the file is deleted while it is open. WANTED: what is on the page stays (as before card 647).
   APP:whole  control: a file that is there opens without the page, and what is typed is saved.
   docs:kept  words this browser kept (saves failed), then the file is deleted. WANTED: they can be downloaded, and stay.
-  docs:account  a kept copy belongs to the account that typed it: two accounts, one after the other. WANTED: on the
-             page only its own. A copy of an earlier version, which names no account, is offered once the document is open.
+  docs:account  a kept copy belongs to the account that typed it. One that names no account is offered once the
+             document is open; one press on Discard takes one copy.
   sheets:typed  typed while the file is still on its way, which then turns out gone. WANTED: nothing sent.
   sheets:draft  a kept draft belongs to the person who typed it: two people, one tab.
   kanban:gone, notes:gone   WANTED: said, no other app or notebook in its place; the button leads on.
@@ -392,7 +392,7 @@ def account(r):
         what()
         as_(u, p)
 
-    new_account = lambda: r.js(r.rq.post(s.base + "/api/users", data=json.dumps({"username": u, "name": "Nia", "password": p}), headers=J), "an account")  # noqa: E731
+    new_account = lambda: r.js(r.rq.post(s.base + "/api/users", data=json.dumps({"username": u, "name": "Nia", "password": p}), headers=J), "accounts")  # noqa: E731
     share = lambda how: r.js(r.rq.post(f"{s.base}/api/files/{fid}/sharing", data=json.dumps({"people": {u: how}}), headers=J), "sharing")  # noqa: E731
     refused = lambda: s.need(r.rq.get(f"{s.base}/api/files/{fid}").status in (403, 404), "the server refuses the file")  # noqa: E731
 
@@ -406,18 +406,18 @@ def account(r):
     as_ada(lambda: share("remove"))
     refused()
     r.go(fid)
-    r.res["her own copy is on the page"] = r.has(PAGE) and r.has(KEPT, 10)
+    r.res["its own copy is on the page"] = r.has(PAGE) and r.has(KEPT, 10)
 
     def again():
-        r.js(r.rq.delete(f"{s.base}/api/users?username={u}"), "the account is removed")
+        r.js(r.rq.delete(f"{s.base}/api/users?username={u}"), "accounts")
         new_account()
     as_ada(again)
     refused()
     r.go(fid)
-    r.res["the later account: the page"] = r.has(PAGE)
-    r.res["the later account: no copy"] = r.lacks(KEPT)
+    r.res["another account: the page"] = r.has(PAGE)
+    r.res["another account: not its copy"] = r.lacks(KEPT)
     s.shot("docs-account")
-    s.need(s.pg.evaluate(COPIES) == 1, "the first one's copy is still in the browser")
+    s.need(s.pg.evaluate(COPIES) == 1, "the copy is still in the browser")
     s.pg.evaluate("""([u, f]) => { const k = Object.keys(localStorage).find(k => k.startsWith('starbase.unsent.')), v = localStorage.getItem(k);
         for (const old of [`starbase.unsent.docs/${u}/${f}/earlier`, `starbase.unsent.docs.${u}.${f}`]) localStorage.setItem(old, v); }""", [u, fid])
     r.go(fid)
@@ -428,13 +428,12 @@ def account(r):
     r.go(fid)
     r.res["they are offered once it is open"] = r.has(asks, 30) and PAGE not in r.targets()
     left = lambda: s.pg.evaluate("Object.keys(localStorage).filter(k => k.startsWith('starbase.unsent.'))")  # noqa: E731
-    for n in (2, 1):  # one question for each of the two; a press in the bar's first moment is not taken
-        for _ in range(4):
-            if len(left()) > n and r.has(asks, 5):
-                r.press(asks)
-                s.pg.wait_for_timeout(1500)
-    print("  left:", left(), flush=True)
-    r.res["the first account's copy is not offered"] = r.lacks(asks)
+    for n in (2, 1):  # one press for each of the two
+        s.need(r.has(asks, 15), "the question is there")
+        r.press(asks)
+        s.pg.wait_for_timeout(1500)
+        r.res[f"one press takes one: {n} left"] = len(left()) == n
+    r.res["a copy of another account is not offered"] = r.lacks(asks)
     r.res["and stays"] = len(left()) == 1 and "//account/" in left()[0]
 
 

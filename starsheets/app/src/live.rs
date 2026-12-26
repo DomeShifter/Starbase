@@ -251,13 +251,13 @@ impl Live {
             changed |= self.handle(app, notes, ev);
         }
         // At once as a rule; whose page it is may come a moment later.
+        // A box that is open comes first.
         if self.draft_due
+            && app.message.is_none()
             && let Some(owner) = draft_owner()
         {
             self.draft_due = false;
-            if let Some(text) = draft::restore(&TabStore, &owner, self.file.as_ref().map_or("", |(_, id)| id.as_str()), app) {
-                app.message = Some((crate::messages::NOT_ENTERED.into(), text));
-            }
+            restore_draft(app, &owner, self.file.as_ref().map_or("", |(_, id)| id.as_str()));
         }
         if self.queue.any_too_big()
             && let (typing_on, shown) = (typing_sheet(app), on_screen(app))
@@ -581,7 +581,7 @@ impl Live {
                 let mut stays = tried || !self.queue.is_empty();
                 if !stays && !draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app) {
                     stays = true;
-                    app.message = Some((NOT_RELOADED.into(), NOT_RELOADED_WHY.into()));
+                    arrived::say(app, NOT_RELOADED, NOT_RELOADED_WHY.into(), None);
                 }
                 if !stays {
                     if let Some(s) = &storage {
@@ -854,7 +854,14 @@ pub fn draft_owner() -> Option<Owner> {
 }
 
 const NOT_RELOADED: &str = "Reload when you're ready";
-const NOT_RELOADED_WHY: &str = "Starbase was updated. This browser has no room to keep the cell you're typing in, so the page did not reload by itself. Finish the cell, then reload the page.";
+const NOT_RELOADED_WHY: &str = "Starbase was updated. The cell you're typing in could not be kept for after a reload, so the page did not reload by itself. Finish the cell, then reload the page.";
+
+/// Opens the kept cell again with its text, after the file has loaded.
+fn restore_draft(app: &mut SheetApp, owner: &Owner, file: &str) {
+    if let Some(text) = draft::restore(&TabStore, owner, file, app) {
+        app.message = Some((crate::messages::NOT_ENTERED.into(), text));
+    }
+}
 
 /// Each sheet's scroll position in this window, by sheet name. GridCraft keeps scroll positions
 /// under the sheet's id, and a workbook that comes back from the server (an undo, another tab's
