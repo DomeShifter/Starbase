@@ -1504,6 +1504,12 @@ fn take_all(
                 sum[1] += 1;
                 sum[5] += 1;
             }
+            // The other way round: typed over, and another word typed after that in the same step, with the
+            // same last letters. It is on what came in its place, and on that word too.
+            (Some(is), false) if words().any(|w| more_than_deleted(then, now, w)) && is.split(' ').any(|p| over.iter().any(|o| o == p)) => {
+                sum[1] += 1;
+                sum[5] += 1;
+            }
             (None, false) if !keep => sum[3] += 1,
             other => panic!("{ctx}: {says}, put on {on}: {other:?}, left {left}, keep {keep}, in {text:?}"),
         }
