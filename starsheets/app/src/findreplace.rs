@@ -34,6 +34,9 @@ pub struct FindReplace {
     bar_focus: bool,
     bar_at: Option<usize>,
     bar_count: usize,
+    /// Somebody else has the file open.
+    #[cfg(test)]
+    others: bool,
 }
 
 /// One search, compiled once.
@@ -447,6 +450,10 @@ fn label_cell(ui: &mut egui::Ui, label: &str) {
         ui.label(RichText::new(label).size(house::BODY));
     });
 }
+
+#[cfg(test)]
+#[path = "findreplace_tests.rs"]
+mod replace_tests;
 
 #[cfg(test)]
 mod tests {
