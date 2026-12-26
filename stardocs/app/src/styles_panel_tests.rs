@@ -145,6 +145,20 @@ fn a_match_touches_only_what_was_named() {
     assert_eq!((p.props.page_break_before, p.props.space_before, p.props.space_before_auto), (Some(true), None, None));
 }
 
+/// An underlined, red heading with a link in it: the words lose their line and colour, the link keeps its own.
+#[test]
+fn a_link_keeps_its_line_and_colour_when_the_heading_loses_them() {
+    let mut p = heading("Heading1", "Getting started today");
+    all(&mut p, &|c| (c.underline, c.color) = (Some(Underline::Single), Some(RED)));
+    p.format(16, 21, &|c| c.link = Some("https://example.org/".into())).unwrap();
+    let mut doc = with(vec![p]);
+    assert_eq!(words(&doc), ["Underlined, red"]);
+    let rows = count_all(&doc).rows;
+    assert!(make_match(&mut doc, &rows));
+    let left: Vec<_> = first(&doc).run_ranges().map(|(_, c)| (c.underline, c.color)).collect();
+    assert_eq!(left, [(None, None), (Some(Underline::Single), Some(RED))]);
+}
+
 /// A character style that makes the difference goes, and the row names it; one that doesn't stays.
 #[test]
 fn a_character_style_goes_only_when_it_makes_the_difference() {
