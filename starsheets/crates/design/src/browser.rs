@@ -369,13 +369,14 @@ pub fn forget_all_unsent() {
     web::remove_prefixed(crate::save::UNSENT_PREFIX);
 }
 
-/// Lets the person pick one file; `got` has its name and what is in it. Call it inside a click. Nothing
+/// Lets the person pick one file; `got` has its name and what is in it, or why there is nothing: more than
+/// `max` bytes is not read at all. Call it inside a click. Nothing
 /// happens off the browser. (An `<input type=file>` of our own: the `rfd` crate's opened in Firefox and never
 /// gave the file.)
 #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
-pub fn pick_file(accept: &str, got: impl FnOnce(String, Vec<u8>) + 'static) {
+pub fn pick_file(accept: &str, max: usize, got: impl FnOnce(Result<(String, Vec<u8>), &'static str>) + 'static) {
     #[cfg(target_arch = "wasm32")]
-    files::pick(accept, got);
+    files::pick(accept, max, got);
 }
 
 /// Gives the person a file to keep: the browser downloads it.
@@ -399,7 +400,7 @@ mod files {
         Ok((window, document, body))
     }
 
-    pub fn pick(accept: &str, got: impl FnOnce(String, Vec<u8>) + 'static) {
+    pub fn pick(accept: &str, max: usize, got: impl FnOnce(Result<(String, Vec<u8>), &'static str>) + 'static) {
         let Ok((_, document, body)) = page() else { return };
         let Some(input) = document.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
         input.set_type("file");
@@ -412,10 +413,12 @@ mod files {
             // Firefox may say "cancel" before it hands over the file: only a file ends the waiting.
             let Some(file) = chosen.files().and_then(|f| f.get(0)) else { return };
             let Some(got) = got.take() else { return };
+            if file.size() > max as f64 {
+                return got(Err("The file is too large."));
+            }
             wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(bytes) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                    got(file.name(), js_sys::Uint8Array::new(&bytes).to_vec());
-                }
+                let read = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
+                got(read.map(|b| (file.name(), js_sys::Uint8Array::new(&b).to_vec())).map_err(|_| "The file could not be read."));
             });
         });
         for event in ["change", "cancel"] {

@@ -6,8 +6,10 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, in
  change   Double-click and F2; into a word that is there, and Undo; Escape leaves the word as it was; the account agrees.
  several  Click, Shift+click, Delete and Ctrl+Z; words out of sight are asked about; Find ends the choice.
  keys     None of the keys reaches the document; Escape closes one thing at a time.
+ order    A key and a click before the page can draw again: what came first is done first. A double-click on a bin removes one word.
  two      Two pages of one account change the list at the same time: both keep what they did.
  files    Export downloads the words; importing that file again adds nothing; another file adds, and Undo takes it back.
+          A file that is too large is not read, and one the browser can't read is said to be so.
  unread   The list can't be read: that is said, no word is changed, and Try again shows them.
  offline  Without a connection a word is added, changed and removed: that is said, closing asks, and all of it arrives by itself.
  signed   Signed out while the window is open: what is changed is kept and said, and arrives after signing in again.
@@ -28,7 +30,7 @@ import my_dictionary as D
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "find,change,several,keys,two,files,unread,offline,signed,long,big,pictures").split(",")
+CASES = (ARGS[0] if ARGS else "find,change,several,keys,order,two,files,unread,offline,signed,long,big,pictures").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 TWELVE = ["Ambleside", "egui", "Fenwick", "kanban", "NHS", "node", "Okonkwo", "Penrith", "psychoeducation", "starbase", "Szymborska", "Zotero"]
 res = []
@@ -169,6 +171,43 @@ def run(case, app):
             rec("then Settings", "spell:dictionary" not in s.snapshot("targets"))
             rec("none of it reached the document", text() == before, (before, text()))
 
+        if case == "order":
+            window(["alpha", "beta", "delta", "gamma"])
+            pg.evaluate("""() => { let frame = 0; const f = () => { frame++; requestAnimationFrame(f); }; f(); window.__at = {};
+                for (const e of ["keydown", "pointerup"]) window.addEventListener(e, () => window.__at[e] = frame, true); }""")
+
+            def together(target, *does):
+                """The pointer is on `target`; the page stands still while the key and the click come."""
+                x, y = s.snapshot("targets")[target][:2]
+                s._at(x, y, target)
+                time.sleep(0.4)
+                pg.evaluate("() => { window.__at = {}; setTimeout(() => { const t = performance.now(); while (performance.now() - t < 1500); }, 100); }")
+                time.sleep(0.4)
+                subprocess.run(["xdotool", *does], check=True)
+                time.sleep(2)
+                at = pg.evaluate("window.__at")
+                s.need("keydown" in at and at["keydown"] == at.get("pointerup"), "INVALID: the key and the click were not in one frame", at)
+
+            s.click_text("dict:row:alpha")
+            together("dict:row:gamma", "key", "Delete", "click", "1")
+            rec("Delete, then a click on another word: only the marked one goes", is_kept(["beta", "delta", "gamma"]) and state("mark") == "gamma", (kept(), state()))
+            s.click_text("dict:row:beta")
+            together("dict:row:gamma", "click", "1", "key", "Delete")
+            rec("a click, then Delete: the clicked one goes", is_kept(["beta", "delta"]), (kept(), state()))
+            s.click_text("dict:add")
+            typed("omega")
+            together("dict:cancel", "key", "Return", "click", "1")
+            rec("Enter, then a click on Cancel: the word is added", is_kept(["beta", "delta", "omega"]) and state("line") is None, (kept(), state()))
+            s.click_text("dict:add")
+            typed("sigma")
+            together("dict:cancel", "key", "Escape", "click", "1")
+            rec("Escape, then a click on Cancel: the line closes, the window stays", state("open") and state("line") is None, state())
+            time.sleep(1)
+            D.over(s, "beta")
+            s.double_click_text("dict:delete:beta")
+            time.sleep(1)
+            rec("a double-click on a bin removes one word", kept() == ["delta", "omega"], (kept(), state()))
+
         if case == "two":
             window(["alpha", "beta", "gamma"])
             with s.setup():
@@ -225,6 +264,18 @@ def run(case, app):
             s.shot(f"{BR}-{app}-import")
             D.undo(s)
             rec("Undo takes them back", is_kept(TWELVE), kept())
+            pg.evaluate("""() => { window.__reads = 0; const real = Blob.prototype.arrayBuffer;
+                Blob.prototype.arrayBuffer = function () { window.__reads++; return window.__broken ? Promise.reject(new Error("gone")) : real.call(this); }; }""")
+            load("large.txt", b"word " * (21 << 18))
+            rec("a file that is too large is said to be so, and not read", state("bar") == "Nothing was imported. The file is too large." and pg.evaluate("window.__reads") == 0,
+                (state(), pg.evaluate("window.__reads")))
+            pg.evaluate("window.__broken = true")
+            load("gone.txt", b"word")
+            rec("so is one that can't be read", state("bar") == "Nothing was imported. The file could not be read." and pg.evaluate("window.__reads") == 1,
+                (state(), pg.evaluate("window.__reads")))
+            pg.evaluate("window.__broken = false")
+            load("small.txt", b"Kowalska")
+            rec("and the next file is taken", is_kept(TWELVE + ["Kowalska"]) and pg.evaluate("window.__reads") == 2, (kept(), state()))
 
         if case == "unread":
             with s.setup():

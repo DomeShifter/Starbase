@@ -311,9 +311,23 @@ impl DictionaryWindow {
             (_, Some(why)) => format!("{}{waits}", sentence(why)),
             _ => return win.bottom(),
         };
-        let row = Rect::from_min_max(pos2(win.left() + PAD, win.bottom() - ROW - space::S), pos2(win.right() - PAD, win.bottom() - space::S));
+        let damaged = book.damaged();
+        let says = if damaged {
+            format!("The file with your words is damaged. Export your words before you start a new dictionary.{waits}")
+        } else {
+            says
+        };
+        // Those are up to four lines.
+        let high = if damaged { 2.0 * ROW } else { ROW };
+        let row = Rect::from_min_max(pos2(win.left() + PAD, win.bottom() - high - space::S), pos2(win.right() - PAD, win.bottom() - space::S));
         let mut sui = part(ui, "state", row, Layout::right_to_left(Align::Center));
-        if book.error().is_some() {
+        if damaged {
+            let r = sui.add(text_button(look, "Start a new dictionary"));
+            (parts.target)(ui.ctx(), "dict:start-new", r.rect);
+            if r.clicked() {
+                acts.push(Act::StartNew);
+            }
+        } else if book.error().is_some() {
             let r = sui.add(text_button(look, "Try again"));
             (parts.target)(ui.ctx(), "dict:retry", r.rect);
             if r.clicked() {
@@ -428,7 +442,13 @@ impl DictionaryWindow {
                     img.paint_at(ui, Rect::from_center_size(at.center(), vec2(18.0, 18.0)));
                 }
                 (parts.target)(ui.ctx(), &format!("dict:{name}:{says}"), b.rect);
-                if b.clicked() {
+                let now = ui.input(|i| i.time);
+                // The second click of a double-click is on the word that came up in the place of the removed one.
+                let again = name == "delete" && self.binned.is_some_and(|t| now - t < ui.options(|o| o.input_options.max_double_click_delay));
+                if b.clicked() && name == "delete" {
+                    self.binned = Some(now);
+                }
+                if b.clicked() && !again {
                     // It is under the pointer, so it is in sight.
                     self.seen.insert(k.clone());
                     acts.push(act);

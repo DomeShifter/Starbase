@@ -37,8 +37,8 @@ const TICKED: f32 = 28.0;
 const BAR: f32 = 48.0;
 const FULL: &str = "Your dictionary is full (5,000 words). Remove some first.";
 
-/// A file: its name and what is in it.
-type Picked = (String, Vec<u8>);
+/// A file: its name and what is in it, or why it could not be taken.
+type Picked = Result<(String, Vec<u8>), &'static str>;
 
 /// Files somebody picked, for the window that asked for them.
 #[derive(Clone, Default)]
@@ -47,11 +47,13 @@ pub struct Inbox(Rc<RefCell<Vec<Picked>>>);
 impl Inbox {
     /// Hands over a file: its name and what is in it.
     pub fn put(&self, name: &str, bytes: Vec<u8>) {
-        self.0.borrow_mut().push((name.to_string(), bytes));
+        self.0.borrow_mut().push(Ok((name.to_string(), bytes)));
     }
 
     /// The picked file could not be taken: `why`, as a sentence.
-    pub fn failed(&self, _why: &'static str) {}
+    pub fn failed(&self, why: &'static str) {
+        self.0.borrow_mut().push(Err(why));
+    }
 }
 
 /// How the window gets at files.
@@ -67,8 +69,11 @@ impl Default for Files {
     fn default() -> Self {
         Files {
             pick: |inbox, ctx| {
-                crate::browser::pick_file(".txt,.dic,text/plain", move |name, bytes| {
-                    inbox.put(&name, bytes);
+                crate::browser::pick_file(".txt,.dic,text/plain", word_lists::MAX_FILE, move |file| {
+                    match file {
+                        Ok((name, bytes)) => inbox.put(&name, bytes),
+                        Err(why) => inbox.failed(why),
+                    }
                     ctx.request_repaint();
                 });
             },
@@ -150,10 +155,29 @@ enum Do {
     Undo,
 }
 
+/// What was typed and clicked, in the order it came.
+#[derive(Debug)]
+enum Input {
+    Typing(Event),
+    /// The mouse button came up in this frame; what that asks for is known when the window is drawn.
+    Click,
+    /// What an earlier click asked for.
+    Acts(Vec<Act>),
+}
+
+/// The one thing of a frame's input that is done after drawing it.
+#[derive(Debug)]
+enum Step {
+    Key(Do),
+    Click,
+    Acts(Vec<Act>),
+}
+
 /// What somebody asked for in this frame.
 #[derive(Clone, Debug)]
 enum Act {
-    Key(Do),
+    /// The key, and where the keyboard was when it was pressed.
+    Key(Do, At),
     Close,
     Add,
     AddFound,
@@ -203,8 +227,10 @@ pub struct DictionaryWindow {
     /// The words that could be seen in the last frame.
     seen: BTreeSet<String>,
     at: At,
-    /// What was typed after a key that did something, in the same frame: for the next one.
-    later: Vec<Event>,
+    /// What was typed and clicked after something that is done first, in the same frame: for the next one.
+    later: Vec<Input>,
+    /// When a word's bin was clicked last.
+    binned: Option<f64>,
     inbox: Inbox,
     pub files: Files,
 }
@@ -326,9 +352,18 @@ impl DictionaryWindow {
         self.keep_up(book);
         // A menu or the question on top has the keys first.
         let covered = self.ask.is_some() || egui::Popup::is_any_open(ctx);
-        let key = if covered { None } else { self.take_key(ctx, locked(book)) };
+        let at = self.at;
+        let step = if covered { self.give_back(ctx) } else { self.take_step(ctx, locked(book)) };
         let mut acts = self.draw(ctx, parts, book, covered);
-        acts.extend(key.map(Act::Key));
+        // The click came after something that is not done yet.
+        if let Some(click) = self.later.iter_mut().find(|i| matches!(i, Input::Click)) {
+            *click = Input::Acts(std::mem::take(&mut acts));
+        }
+        match step {
+            Some(Step::Key(does)) => acts.push(Act::Key(does, at)),
+            Some(Step::Acts(earlier)) => acts.extend(earlier),
+            Some(Step::Click) | None => {}
+        }
         self.question(ctx, parts, book, shelf);
         ctx.input_mut(|i| i.events.retain(|e| !super::is_typing(e)));
         self.keyboard(ctx, covered);
@@ -336,7 +371,10 @@ impl DictionaryWindow {
             ctx.request_repaint();
         }
         for act in acts {
-            self.act(ctx, act, book, shelf);
+            // Closed, or a question on top: what comes after it was for a window that isn't there any more.
+            if self.open && self.ask.is_none() {
+                self.act(ctx, act, book, shelf);
+            }
         }
     }
 
@@ -359,32 +397,57 @@ impl DictionaryWindow {
 
     // ------------------------------------------------------------ the keyboard
 
-    /// Takes the first key that does something out of this frame's events. What was typed before it goes
-    /// where the keyboard is; what comes after it waits for the next frame, when its work is done.
-    fn take_key(&mut self, ctx: &Context, locked: bool) -> Option<Do> {
+    /// Takes the first key or click that does something out of this frame's events. What was typed before it
+    /// goes where the keyboard is; what comes after it waits for the next frame, when its work is done.
+    fn take_step(&mut self, ctx: &Context, locked: bool) -> Option<Step> {
         let (at, choosing) = (self.at, self.choosing);
-        let mut later = std::mem::take(&mut self.later);
-        let (mut key, mut rest) = (None, Vec::new());
+        let mut queue = std::mem::take(&mut self.later);
+        let (mut step, mut rest) = (None, Vec::new());
         ctx.input_mut(|i| {
-            later.append(&mut i.events);
-            for e in later {
-                if !super::is_typing(&e) {
-                    i.events.push(e);
-                } else if key.is_some() {
-                    rest.push(e);
-                } else if let Some(does) = what_it_does(&e, at, choosing, locked) {
-                    key = Some(does);
-                } else {
-                    i.events.push(e);
+            let up = |e: &Event| matches!(e, Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. });
+            let clicks = i.events.iter().filter(|e| up(e)).count();
+            let mut clicked = 0;
+            for e in std::mem::take(&mut i.events) {
+                if super::is_typing(&e) {
+                    // egui tells only the last click of a frame. A key after an earlier one was for a word nobody knows.
+                    let lost = clicked > 0 && clicked < clicks && matches!(at, At::List | At::Button);
+                    queue.extend((!lost).then_some(Input::Typing(e)));
+                    continue;
+                }
+                if up(&e) {
+                    clicked += 1;
+                    queue.extend((clicked == clicks).then_some(Input::Click));
+                }
+                i.events.push(e);
+            }
+            for input in queue {
+                match input {
+                    _ if step.is_some() => rest.push(input),
+                    Input::Typing(e) => match what_it_does(&e, at, choosing, locked) {
+                        Some(does) => step = Some(Step::Key(does)),
+                        None => i.events.push(e),
+                    },
+                    Input::Click => step = Some(Step::Click),
+                    Input::Acts(acts) => step = Some(Step::Acts(acts)),
                 }
             }
         });
         self.later = rest;
         // egui takes the keyboard away at an Escape; what was typed before it is still for the box.
-        if key.is_some() && ctx.memory(|m| m.focused()).is_none() {
+        if matches!(step, Some(Step::Key(_))) && ctx.memory(|m| m.focused()).is_none() {
             self.give_keyboard(ctx, at);
         }
-        key
+        step
+    }
+
+    /// A menu that opened meanwhile gets the keys that waited. A question doesn't: nobody has read it yet.
+    fn give_back(&mut self, ctx: &Context) -> Option<Step> {
+        let waited = std::mem::take(&mut self.later);
+        if self.ask.is_none() {
+            let typed = waited.into_iter().filter_map(|i| if let Input::Typing(e) = i { Some(e) } else { None });
+            ctx.input_mut(|i| drop(i.events.splice(0..0, typed)));
+        }
+        None
     }
 
     fn give_keyboard(&mut self, ctx: &Context, at: At) {
@@ -421,11 +484,11 @@ impl DictionaryWindow {
 
     fn act(&mut self, ctx: &Context, act: Act, book: &mut Book, shelf: &dyn Shelf) {
         let now = ctx.input(|i| i.time);
-        if locked(book) && !matches!(act, Act::Key(Do::Escape) | Act::Close | Act::TryAgain | Act::StartNew) {
+        if locked(book) && !matches!(act, Act::Key(Do::Escape, _) | Act::Close | Act::TryAgain | Act::StartNew) {
             return;
         }
         match act {
-            Act::Key(does) => self.key(ctx, does, book, shelf),
+            Act::Key(does, at) => self.key(ctx, does, at, book, shelf),
             Act::Close => self.open = false,
             Act::Add => {
                 if self.open_line(ctx, LineOf::Add) {
@@ -439,8 +502,8 @@ impl DictionaryWindow {
                     if let Err(why) = self.add_one(word, book, shelf) {
                         self.say(now, &why, false);
                     }
-                } else if self.add_many(now, &found, book, shelf) {
-                    self.find.clear();
+                } else if let Some(left) = self.add_many(now, &found, book, shelf) {
+                    self.find = left.join(" ");
                 }
             }
             Act::Save => self.save(ctx, book, shelf),
@@ -476,13 +539,13 @@ impl DictionaryWindow {
         }
     }
 
-    fn key(&mut self, ctx: &Context, does: Do, book: &mut Book, shelf: &dyn Shelf) {
+    fn key(&mut self, ctx: &Context, does: Do, at: At, book: &mut Book, shelf: &dyn Shelf) {
         let now = ctx.input(|i| i.time);
         let mark = self.mark.as_ref().and_then(|m| self.list.find(m));
         match does {
             Do::Nothing => {}
             Do::Enter => self.save(ctx, book, shelf),
-            Do::Escape if self.at == At::Find => self.give_keyboard(ctx, At::List),
+            Do::Escape if at == At::Find => self.give_keyboard(ctx, At::List),
             Do::Escape if self.line.is_some() => self.close_line(ctx),
             Do::Escape if self.choosing => self.end_choice(),
             Do::Escape => self.open = false,
@@ -616,7 +679,13 @@ impl DictionaryWindow {
             }
             (LineOf::Add, []) => Some(Entry::new(text).check().err().unwrap_or("That isn't a word.").to_string()),
             (LineOf::Add, _) => {
-                if !self.add_many(now, &found, book, shelf) {
+                let Some(left) = self.add_many(now, &found, book, shelf) else {
+                    return self.give_keyboard(ctx, At::Line);
+                };
+                if let (Some(line), false) = (&mut self.line, left.is_empty()) {
+                    let these = if left.len() == 1 { "This word was".into() } else { format!("These {} were", count(left.len())) };
+                    line.text = left.join(" ");
+                    line.why = Some(format!("Your dictionary is full ({}). {these} not added.", count(MAX_WORDS)));
                     return self.give_keyboard(ctx, At::Line);
                 }
                 None
@@ -663,7 +732,7 @@ impl DictionaryWindow {
             };
             self.undos.push((id, vec![there.clone()]));
             let says = match other {
-                Some(other) => format!("{} was there already, so {} and it are one word now", quoted(&other), quoted(&there)),
+                Some(other) => format!("{} was in your dictionary already, so {} was removed", quoted(&other), quoted(&there)),
                 None => format!("Changed {} to {}", quoted(&there), quoted(text)),
             };
             self.say(now, &says, true);
@@ -686,12 +755,14 @@ impl DictionaryWindow {
         Ok(())
     }
 
-    /// Adds what fits of a text or a file, and says what became of the rest. `false`: nothing was added.
-    fn add_many(&mut self, now: f64, found: &Found, book: &mut Book, shelf: &dyn Shelf) -> bool {
-        let new: Vec<Entry> = found.words.iter().filter(|w| !book.words().contains_key(&key(w))).map(|w| Entry::new(w)).collect();
+    /// Adds what fits of a text or a file, the first words first, and says what became of the rest. Gives the
+    /// words that did not fit; `None`: nothing was added.
+    fn add_many(&mut self, now: f64, found: &Found, book: &mut Book, shelf: &dyn Shelf) -> Option<Vec<String>> {
+        let mut new: Vec<Entry> = found.words.iter().filter(|w| !book.words().contains_key(&key(w))).map(|w| Entry::new(w)).collect();
         let had = found.words.len() - new.len();
         let added = new.len().min(MAX_WORDS.saturating_sub(book.words().len()));
-        let left = found.unfit + new.len() - added;
+        let full: Vec<String> = new.split_off(added).into_iter().map(|e| e.text).collect();
+        let left = found.unfit + full.len();
         let id = book.add(&new, shelf);
         // What the book says about it is in the words below.
         book.take_news();
@@ -703,14 +774,14 @@ impl DictionaryWindow {
         if left > 0 {
             says += &format!(" {} left out.", were(left));
         }
-        if new.len() > added {
+        if !full.is_empty() {
             says += &format!(" Your dictionary is full ({} words).", thousands(MAX_WORDS as u64));
         }
         if let Some(id) = id {
             self.undos.push((id, new.iter().map(|e| e.text.clone()).collect()));
         }
         self.say(now, &says, id.is_some());
-        id.is_some()
+        id.map(|_| full)
     }
 
     /// Scrolls to a word and marks it; nobody clicked it, so it is no start for Shift+click.
@@ -723,12 +794,12 @@ impl DictionaryWindow {
 
     fn take_files(&mut self, now: f64, book: &mut Book, shelf: &dyn Shelf) {
         let files = std::mem::take(&mut *self.inbox.0.borrow_mut());
-        for (name, bytes) in files {
+        for file in files {
             if locked(book) {
                 self.say(now, "Nothing was imported: your dictionary can't be changed now.", false);
                 continue;
             }
-            match word_lists::from_file(&name, &bytes) {
+            match file.and_then(|(name, bytes)| word_lists::from_file(&name, &bytes)) {
                 Ok(found) => {
                     self.add_many(now, &found, book, shelf);
                 }

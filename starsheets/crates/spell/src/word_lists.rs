@@ -9,7 +9,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use crate::own_words::{Entry, key};
 
 /// The largest file that is read.
-const MAX_FILE: usize = 20 << 20;
+pub const MAX_FILE: usize = 20 << 20;
 
 /// What a text held.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

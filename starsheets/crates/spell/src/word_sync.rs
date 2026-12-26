@@ -187,6 +187,8 @@ pub struct Book {
     known: bool,
     /// By word.
     wishes: BTreeMap<String, Wish>,
+    /// What waited in this browser when [`hold_shelf`](Self::hold_shelf) looked last; `None` = look again.
+    held: Option<Option<String>>,
     out: Option<Op>,
     /// The change that is out: [`Wish::by`], and its words, each with what [`Wish::sent`] was before.
     sending: (u64, Vec<(String, bool)>),
@@ -502,6 +504,7 @@ impl Book {
 
     /// Keeps these wishes in this browser too. Only what is just to be added can be kept there.
     fn shelve(&mut self, keys: &[String], shelf: &dyn Shelf) {
+        self.held = None;
         let add: Vec<Entry> = keys.iter().filter_map(|k| self.wishes.get(k)?.want.clone()).collect();
         let put = self.put(&add, shelf);
         let waited = self.waits_here(shelf);
@@ -578,9 +581,20 @@ impl Book {
         if !self.wishes.values().any(|w| w.stored && !w.tried) {
             return;
         }
-        let Some(there) = self.account.as_deref().and_then(|a| waiting(shelf, a)) else { return };
+        let Some(account) = self.account.as_deref() else { return };
+        // It is asked in every frame, and reading out thousands of words takes long.
+        let text = shelf.get(&shelf_name(account));
+        if self.held.as_ref() == Some(&text) {
+            return;
+        }
+        let there = waiting(shelf, account);
+        self.held = Some(text);
+        let Some(there) = there else { return };
         let gone = |(k, w): &(&String, &Wish)| !w.tried && w.stored && !there.contains_key(*k);
         let gone: Vec<String> = self.wishes.iter().filter(gone).map(|(k, _)| k.clone()).collect();
+        if gone.is_empty() {
+            return;
+        }
         self.sending.1.iter_mut().filter(|(k, _)| gone.contains(k)).for_each(|(_, before)| *before = true);
         for k in &gone {
             if let Some(w) = self.wishes.get_mut(k) {
