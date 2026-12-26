@@ -23,11 +23,15 @@ mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
 mod dialog_scroll;
+#[cfg(feature = "settings")]
+mod page_dark;
 mod setting_rows;
 mod settings_frame;
 mod settings_window;
 mod spelling_section;
 pub use dialog_scroll::*;
+#[cfg(feature = "settings")]
+pub use page_dark::*;
 pub use setting_rows::*;
 pub use settings_frame::*;
 pub use settings_window::*;
@@ -37,7 +41,9 @@ pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;
 pub use fold_row::*;
 pub mod find_step;
-pub use find_step::{FindStepLook, FindStepOut, find_step_row};
+pub use find_step::{FindStepLook, FindStepOut, MATCH_TIPS, find_step_row};
+mod proof_panel;
+pub use proof_panel::*;
 mod selection_bar;
 pub use selection_bar::*;
 mod view_bar;
@@ -2510,9 +2516,12 @@ pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: 
     response
 }
 
-/// A red wavy line along the bottom edge of `rect`: a misspelt word (the same in Sheets, Docs, the
-/// Kanban card fields and the notes editor).
-pub fn wavy_underline(painter: &egui::Painter, rect: Rect) {
+/// The wave under a misspelt word on a page or in a field.
+pub const WAVE_SPELLING: Color32 = Color32::from_rgb(217, 48, 37);
+
+/// A wavy line in `colour` along the bottom edge of `rect`: a misspelt word is [`WAVE_SPELLING`] (the same
+/// in Sheets, Docs, the Kanban card fields and the notes editor).
+pub fn wavy_underline(painter: &egui::Painter, rect: Rect, colour: Color32) {
     let y = rect.max.y - 1.0;
     let step = 2.5;
     let mut points = Vec::new();
@@ -2525,7 +2534,7 @@ pub fn wavy_underline(painter: &egui::Painter, rect: Rect) {
     }
     points.push(egui::Pos2::new(rect.max.x, if up { y - 1.5 } else { y }));
     if points.len() >= 2 {
-        painter.add(egui::Shape::line(points, egui::Stroke::new(1.2, Color32::from_rgb(217, 48, 37))));
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.2, colour)));
     }
 }
 

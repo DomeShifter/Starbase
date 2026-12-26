@@ -1,6 +1,7 @@
 //! The find row shared by Sheets' Ctrl+F bar and Docs' Navigation pane (card 353 C): the count
 //! ("3 of 12", "No results") and the up and down arrows. One drawing, so the two apps cannot drift;
-//! each passes its own icons and sizes (the look it had before) and acts on the answer.
+//! each passes its own icons and sizes (the look it had before) and acts on the answer. The Spelling and
+//! grammar panel (card 621) steps through the mistakes with it.
 
 use super::*;
 
@@ -15,6 +16,8 @@ pub struct FindStepLook {
     pub radius: u8,
     /// Size of the count text.
     pub text_size: f32,
+    /// The arrows at the right edge of the row instead of beside the count.
+    pub spread: bool,
 }
 
 type Vec2 = egui::Vec2;
@@ -29,9 +32,13 @@ pub struct FindStepOut {
     pub next: Response,
 }
 
+/// The arrows' names in a search.
+pub const MATCH_TIPS: [&str; 2] = ["Previous match", "Next match"];
+
 /// The count `text` and the two arrows, left to right, in the row `ui` is laying out. With
 /// `can_step` false (no matches, or a pattern that is not valid) both arrows are greyed and do
-/// nothing, so a click or a press can never step a list that is empty.
+/// nothing, so a click or a press can never step a list that is empty. `tips` name the two arrows
+/// ([`MATCH_TIPS`] where a search is stepped through).
 pub fn find_step_row(
     ui: &mut Ui,
     look: &Look,
@@ -39,8 +46,12 @@ pub fn find_step_row(
     text: &str,
     can_step: bool,
     icons: [Option<egui::Image<'static>>; 2],
+    tips: [&str; 2],
 ) -> FindStepOut {
     ui.label(RichText::new(text).size(style.text_size).color(look.dim));
+    if style.spread {
+        ui.add_space((ui.available_width() - 2.0 * style.button.x - ui.spacing().item_spacing.x).max(0.0));
+    }
     let [up, down] = icons;
     let arrow = |ui: &mut Ui, icon: Option<egui::Image<'static>>, tip: &str| {
         let b = match icon {
@@ -55,8 +66,8 @@ pub fn find_step_row(
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
         r
     };
-    let prev = arrow(ui, up, "Previous match");
-    let next = arrow(ui, down, "Next match");
+    let prev = arrow(ui, up, tips[0]);
+    let next = arrow(ui, down, tips[1]);
     let step = if can_step {
         if prev.clicked() {
             Some(-1)
@@ -80,8 +91,8 @@ mod tests {
     fn row(can_step: bool) -> Harness<'static, Option<i64>> {
         Harness::builder().with_size(vec2(300.0, 60.0)).build_ui_state(
             move |ui, st: &mut Option<i64>| {
-                let style = FindStepLook { button: vec2(28.0, 24.0), icon: 18.0, radius: 3, text_size: 13.0 };
-                let out = find_step_row(ui, &Look::LIGHT, style, "No results", can_step, [None, None]);
+                let style = FindStepLook { button: vec2(28.0, 24.0), icon: 18.0, radius: 3, text_size: 13.0, spread: false };
+                let out = find_step_row(ui, &Look::LIGHT, style, "No results", can_step, [None, None], MATCH_TIPS);
                 if out.step.is_some() {
                     *st = out.step;
                 }

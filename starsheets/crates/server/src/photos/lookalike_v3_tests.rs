@@ -174,6 +174,9 @@ pub(super) async fn app_with_bytes(
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    // Card 335: `settle` does not wait for the look-alike worker, and while one pair of a picture waits for
+    // its check (with anybody's picture, seen or not) that picture is a version of its own: kept.
+    super::lookalike_cache_tests::worker_done(&app).await;
     (app, thumbs)
 }
 
@@ -305,6 +308,20 @@ pub(super) async fn group(app: &Shared, user: &str, name: &str) -> (serde_json::
     let by: HashMap<String, serde_json::Value> =
         g0["photos"].as_array().into_iter().flatten().map(|p| (p["name"].as_str().unwrap_or("").to_string(), p.clone())).collect();
     (g0, by)
+}
+
+/// Card 335: `app_with` hands over a library whose look-alike worker is done: with a pair still waiting,
+/// `lookalike_fill_gone_tests::s2_a_giver_turned_to_view_only...` failed now and then.
+#[tokio::test]
+async fn app_with_leaves_the_look_alike_worker_nothing_to_do() {
+    for n in 0..3 {
+        let f = [("zoe/Z/z.jpg", (40, 30)), ("ben/T/a.jpg", (80, 60)), ("ben/T/e.jpg", (72, 54))];
+        let (app, _) = app_with(&format!("lookalike-idle-{n}"), &["zoe", "ben"], &f).await;
+        let svc = service(&app.store).unwrap();
+        assert!(!svc.lookalike_step(), "round {n}: the worker still had something to do");
+        let count = |sql: &str| svc.with_db(|ix| ix.conn().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap());
+        assert!(count("SELECT COUNT(*) FROM lookalike_pair") > 0, "control: these pictures do look alike, and the worker found it");
+    }
 }
 
 /// James's group (11 Dec): A and B look the same, C is A with its colours changed and D is a

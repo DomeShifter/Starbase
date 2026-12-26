@@ -10,6 +10,7 @@ ordinary `.xlsx` and `.docx` in a dataset, so TrueNAS snapshots and replication 
 | Dataset | For | Preset |
 |---|---|---|
 | `starbase` | your files | Apps |
+| `starbase-cache` | previews of your photos, downloaded maps and models: no backup or snapshots needed | Apps |
 | `starbase-backups` (optional, ideally on another pool) | Starbase's own backups | Apps |
 
 The *Apps* preset gives the `apps` user (number 568) write access; the app below runs as that user.
@@ -28,6 +29,7 @@ services:
       - "8080:8080"
     volumes:
       - /mnt/tank/starbase:/data
+      - /mnt/tank/starbase-cache:/cache
       # - /mnt/tank/starbase-backups:/backups
     environment:
       LOCATION: "the NAS"

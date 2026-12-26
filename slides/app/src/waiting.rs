@@ -38,11 +38,11 @@ pub fn works_without(id: &str) -> bool {
             | "slides.fullscreen"
             | "slides.theme"
             | "slides.about"
+            | "slides.shortcuts"
     )
 }
 
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
-fn from_keyboard(e: &Event) -> bool {
+pub(crate) fn from_keyboard(e: &Event) -> bool {
     matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut | Event::Ime(_))
 }
 
