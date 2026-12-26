@@ -150,6 +150,8 @@ pub const KEYS: &[(&str, &str)] = &[
     (DOCS_STYLES_KEY, "docs.my_styles"),
     ("stardocs.synonyms", "docs.synonyms_off"),
     (DOCS_FLAGS_KEY, "docs.flags"),
+    // Card 626: Docs' last used special characters.
+    ("stardocs.recentCharacters", "docs.recent_characters"),
     // Slice 7a: Sheets' default formats (the JSON Settings > This spreadsheet has always written);
     // James (10 Dec): the account's apply to new sheets only, see `formats_read`.
     (FORMATS_KEY, "sheets.formats"),

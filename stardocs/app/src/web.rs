@@ -85,7 +85,10 @@ pub fn start() {
                     }
                     // The browser's locale picks the new document's paper, the units and the
                     // decimal separator (#838).
-                    let region = wordcraft_ui_egui::i18n::system_region();
+                    let mut region = wordcraft_ui_egui::i18n::system_region();
+                    // An English browser's paper and units are those of the account's English (card 630).
+                    let spelling = starbase_design::settings_view::spell_text();
+                    crate::account_region::set(&mut region, &starbase_design::settings_view::spell_parts(spelling.as_deref()).1);
                     // In host mode the parent sends the document to edit; no sample meanwhile.
                     let sample = app_bridge.is_none() && query().contains("sample");
                     let mut doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::blank_document(&region) };
@@ -334,17 +337,18 @@ impl WebShell {
         }
         self.words_focused = focused;
         let answer = self.words_inbox.borrow_mut().take();
-        let Some(op) = crate::words::step(&mut self.words, answer) else { return };
+        // What failed is tried again by itself, at once when the connection is back.
+        let wake = ctx.clone();
+        let back = starbase_spell::web::came_back(move || wake.request_repaint());
+        if let Some(left) = self.words.due(ctx.input(|i| i.time), back).filter(|left| *left > 0.0) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        let op = crate::words::step(&mut self.words, answer, starbase_design::page_person::account().is_some());
+        crate::words::tell(ctx);
+        let Some(op) = op else { return };
         let (slot, ctx) = (self.words_inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            use crate::words::Op;
-            use starbase_spell::web;
-            let answer = match &op {
-                Op::Read => web::list().await,
-                Op::Add(w) => web::add(w).await,
-                Op::Import(l) => web::import(l).await,
-                Op::Remove(w) => web::remove(w).await,
-            };
+            let answer = starbase_spell::web::send(&op, starbase_design::page_person::other).await;
             if let Err(e) = &answer {
                 log::warn!("spelling words: {op:?}: {e}");
             }
@@ -374,6 +378,7 @@ impl eframe::App for WebShell {
         if let Some(account) = picked.or_else(starbase_design::settings_view::spell_read) {
             let p = starbase_design::settings_view::spell_parts(account.as_deref());
             if SPELL.with(|s| s.borrow().as_ref() != Some(&p)) {
+                self.shell.region.want(&p.1);
                 self.grammar = use_spell(&mut self.app, account.as_deref());
             }
         }
@@ -391,6 +396,7 @@ impl eframe::App for WebShell {
         // Grammar is asked only for a document this person can change (signed in, not view-only).
         let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
         self.grammar.tick(ctx, editable);
+        self.shell.before_engine(&mut self.app, ctx, self.link.as_ref());
         // Card 458: the keys by which the engine would put another document on the page do what our
         // own menu does.
         let mac = ctx.os().is_mac();
@@ -707,7 +713,9 @@ fn guard_unload(dirty: Rc<Cell<bool>>, saves: AsyncSaves) -> Result<(), String> 
     let on_unload = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
         // A save still in the browser's picker hasn't written anything yet, nor has one still on
         // its way to the Starbase server (or one that failed there).
-        if !starbase_design::crash::reloading() && crate::shell::should_guard_unload(dirty.get(), saves.pending() > 0, crate::server::unsaved()) {
+        if !starbase_design::crash::reloading()
+            && crate::shell::should_guard_unload(dirty.get() || crate::words::info().unsent, saves.pending() > 0, crate::server::unsaved())
+        {
             e.prevent_default();
             // Older browsers ask only when `returnValue` is set.
             e.set_return_value("unsaved changes");
@@ -771,7 +779,7 @@ fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool)
     match (alt, shift) {
         (false, false) => {
             matches!(key.as_str(), "b" | "i" | "u" | "k" | "h" | "d" | "e" | "l" | "r" | "j" | "g" | "f" | "y" | "m" | "s" | "p" | "o")
-                || matches!(code, "Backslash" | "BracketLeft" | "BracketRight")
+                || matches!(code, "Backslash" | "BracketLeft" | "BracketRight" | "Period" | "Comma")
         }
         (false, true) => matches!(key.as_str(), "x" | "z") || matches!(code, "Digit7" | "Digit8" | "Digit9" | "Period" | "Comma"),
         (true, false) => matches!(code, "Digit0" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6"),

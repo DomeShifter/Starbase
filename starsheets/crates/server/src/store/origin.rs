@@ -11,13 +11,15 @@ const STAMP: &str = "<Application>WordCraft</Application>";
 /// The most of `docProps/app.xml` that is read (Word's is about a kilobyte).
 const STAMP_WITHIN: u64 = 256 * 1024;
 
-/// The blank document and the letter, CV and meeting-notes templates handed out until card 499
-/// (SHA-256): documents made from them and not saved since are ours too.
-const EARLIER_OWN: [&str; 4] = [
+/// The blank document and the letter, CV and meeting-notes templates handed out until card 499, and the
+/// American blank document until card 631 (SHA-256): documents made from them and not saved since are
+/// ours too.
+const EARLIER_OWN: [&str; 5] = [
     "e6dc445260734acee939648f52410e45e233c5038fdc31f8199229f0984dea49",
     "b904dfba18b0105754d3cfe9bfa5a8ff0649e3d7fee923f6c0e6a6a54fa3fa01",
     "ab6bb28e24503624375ddc3398bb6625a7990696005f3ed24ae5d4c371e3f39c",
     "5a70a9c9ac235d0dd4570548a2404e1fe28948f32549db372bf0ae24520dccd8",
+    "01d6ccbcba2e132cb1690ab65b67d82e3fa2470b2060631e98e1ddc4eb7e92f8",
 ];
 /// No blank document or template of ours is bigger than this: a bigger file is not read for it.
 const OWN_AT_MOST: u64 = 64 * 1024;

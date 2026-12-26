@@ -18,6 +18,13 @@ Starbase Sheets is built on GridCraft: see starsheets/NOTICE.
 Bundled assets: Material Symbols icons (stardocs/app/icons) and the Arimo fonts (stardocs/app/fonts),
 both Apache License 2.0; see the README in each folder.
 
+Arrows and mathematical signs in Docs (stardocs/app/fonts/office/StarbaseSymbols-Regular.ttf): cut from
+Noto Sans Math, Copyright 2022 Google LLC, and Noto Sans Symbols 2, Copyright 2022 The Noto Project Authors
+(https://github.com/notofonts/symbols), SIL Open Font License 1.1.
+
+Names and search words of the special characters (starsheets/crates/design/src/ui/character_picker): from the
+Unicode Character Database and the Unicode CLDR, Copyright Unicode, Inc., Unicode License v3 (LICENSE-UNICODE.txt there).
+
 The ArtCraft, WordCraft and DeckCraft names and logos are trademarks of the ArtCraft Team and are not used by
 Starbase.
 
