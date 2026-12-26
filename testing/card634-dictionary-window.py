@@ -186,7 +186,8 @@ def run(case, app):
                 subprocess.run(["xdotool", *does], check=True)
                 time.sleep(2)
                 at = pg.evaluate("window.__at")
-                s.need("keydown" in at and at["keydown"] == at.get("pointerup"), "INVALID: the key and the click were not in one frame", at)
+                # Every press and release ends a frame in a browser, so the release may count as the next one.
+                s.need("keydown" in at and abs(at.get("pointerup", -9) - at["keydown"]) <= 1, "INVALID: the key and the click were not together", at)
 
             s.click_text("dict:row:alpha")
             together("dict:row:gamma", "key", "Delete", "click", "1")
