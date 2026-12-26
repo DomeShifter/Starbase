@@ -29,6 +29,34 @@ const LOADING: u8 = 1;
 const READY: u8 = 2;
 const FAILED: u8 = 3;
 static STATUS: AtomicU8 = AtomicU8::new(BUILT_IN);
+/// The languages whose dictionary could not be fetched.
+static FAILED_ONES: RwLock<Vec<Language>> = RwLock::new(Vec::new());
+
+/// Whether words of a language can be checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dictionary {
+    Ready,
+    Loading,
+    Failed,
+    /// Starbase has none for it.
+    None,
+}
+
+/// Is there a dictionary for `lang`? The one place that knows which languages can be checked and where
+/// each one's words come from: a language more is a change here, not in what asks.
+pub fn dictionary_for(lang: ProofLang) -> Dictionary {
+    if !lang.is_english() || STATUS.load(Ordering::Relaxed) == BUILT_IN {
+        return if lang.is_proofed() { Dictionary::Ready } else { Dictionary::None };
+    }
+    let want = language_of(lang);
+    if LOADED.read().unwrap_or_else(PoisonError::into_inner).spellers.iter().any(|s| s.language() == want) {
+        Dictionary::Ready
+    } else if FAILED_ONES.read().unwrap_or_else(PoisonError::into_inner).contains(&want) {
+        Dictionary::Failed
+    } else {
+        Dictionary::Loading
+    }
+}
 
 /// Where the dictionaries are: `builtin` (not handed to this module), `loading`, `ready` (at
 /// least one language is there) or `failed` (none could be fetched: no spelling marks).
@@ -73,6 +101,7 @@ pub fn install(speller: Speller) {
 /// A language could not be fetched. With no dictionary at all English stays unmarked.
 pub fn failed(lang: Language, why: &str) {
     log::warn!("spelling: the {} dictionary did not load ({why}); its words are not checked", lang.code());
+    FAILED_ONES.write().unwrap_or_else(PoisonError::into_inner).push(lang);
     let _ = STATUS.compare_exchange(LOADING, FAILED, Ordering::Relaxed, Ordering::Relaxed);
 }
 
