@@ -194,3 +194,65 @@ fn the_colour_menus_show_what_everyone_else_sees() {
         }
     }
 }
+
+/// What the last frames drew: the colours of new page pictures, and the shapes over a selection.
+fn drawn_marks(h: &mut Harness<'static, Win>, choice: PageDark) -> (std::collections::HashSet<[u8; 3]>, Vec<(egui::Color32, egui::Stroke)>) {
+    choose(choice);
+    let mut colours = std::collections::HashSet::new();
+    for _ in 0..3 {
+        steps(h, 1);
+        for delta in h.output().textures_delta.set.iter().flat_map(|(_, d)| d.iter()) {
+            let egui::ImageData::Color(img) = &delta.image;
+            colours.extend(img.pixels.iter().map(|c| [c.r(), c.g(), c.b()]));
+        }
+    }
+    let (wash, _) = h.state().app.screen_selection.unwrap_or((wordcraft_ui_egui::theme::Tokens::get(&h.ctx).selection, egui::Stroke::NONE));
+    let over = h.output().shapes.iter().filter_map(|c| match &c.shape {
+        egui::Shape::Rect(r) if r.fill == wash => Some((r.fill, r.stroke)),
+        _ => None,
+    });
+    (colours, over.collect())
+}
+
+/// Commented and selected text on the page itself take the colours worked out for the paper; White, Dark, Read
+/// Mode, light mode and a document with a page colour of its own have the usual ones.
+#[test]
+fn comments_and_the_selection_follow_the_paper() {
+    use crate::looks::{HIGHLIGHT, HIGHLIGHT_ACTIVE};
+    let mut h = window(1400.0);
+    type_text(&mut h, "one two three");
+    for (word, note) in [("one", "first"), ("two", "second")] {
+        run(&mut h, "select.text", json!({ "text": word }));
+        run(&mut h, "review.newComment", json!({ "text": note }));
+    }
+    run(&mut h, "select.text", json!({ "text": "three" }));
+    in_dark_mode(&mut h, true);
+    let usual = wordcraft_ui_egui::theme::Tokens::dark().selection;
+    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+    let (own, (wash, edge)) = {
+        let m = crate::paper_marks::on(wordcraft_doc::Rgb(0xFA, 0xF0, 0xDC));
+        (m.comments, m.selection)
+    };
+    assert_ne!(own, [HIGHLIGHT, HIGHLIGHT_ACTIVE], "Cream needs others");
+    let (seen, over) = drawn_marks(&mut h, PageDark::Colour([0xFA, 0xF0, 0xDC]));
+    assert!(seen.contains(&rgb(own[0])) && !seen.contains(&rgb(HIGHLIGHT)), "commented text on Cream");
+    assert_eq!(over, [(wash, edge)], "one line of selected text on Cream");
+    let (_, over) = drawn_marks(&mut h, PageDark::Colour([0x75; 3]));
+    assert!(over.len() == 1 && over[0].1.width > 0.0, "a middle grey has a line round the selection: {over:?}");
+    let (seen, over) = drawn_marks(&mut h, PageDark::White);
+    assert!(seen.contains(&rgb(HIGHLIGHT)) && h.state().app.screen_selection.is_none(), "White as ever");
+    assert_eq!(over, [(usual, egui::Stroke::NONE)]);
+    let (_, over) = drawn_marks(&mut h, PageDark::Dark);
+    assert_eq!((crate::theme::marks(), over), (None, vec![(usual, egui::Stroke::NONE)]), "Dark as ever");
+    choose(PageDark::Colour([0xFA, 0xF0, 0xDC]));
+    steps(&mut h, 2);
+    assert!(crate::theme::marks().is_some());
+    run(&mut h, "design.pageColor", json!({ "color": "#102040" }));
+    steps(&mut h, 2);
+    assert!(crate::theme::marks().is_none() && h.state().app.screen_selection.is_none(), "a page colour of the document's own");
+    run(&mut h, "design.pageColor", json!({ "color": "none" }));
+    steps(&mut h, 2);
+    assert!(crate::theme::marks().is_some());
+    in_dark_mode(&mut h, false);
+    assert!(crate::theme::marks().is_none(), "light mode");
+}

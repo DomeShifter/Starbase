@@ -13,8 +13,8 @@ const BLUE: Color32 = Color32::from_rgb(0x0B, 0x57, 0xD0);
 /// Field outlines: Google's grey at rest, near-black under the pointer.
 pub const FIELD: Color32 = Color32::from_rgb(0x74, 0x77, 0x75);
 /// Behind commented text, and behind the selected comment's text (Google Docs' yellows).
-const HIGHLIGHT: Color32 = Color32::from_rgb(0xFE, 0xF2, 0xCD);
-const HIGHLIGHT_ACTIVE: Color32 = Color32::from_rgb(0xFC, 0xD6, 0x63);
+pub(crate) const HIGHLIGHT: Color32 = Color32::from_rgb(0xFE, 0xF2, 0xCD);
+pub(crate) const HIGHLIGHT_ACTIVE: Color32 = Color32::from_rgb(0xFC, 0xD6, 0x63);
 
 /// Gives WordCraft's dialogs and Comments pane our look.
 pub fn apply(app: &mut WordApp) {
@@ -43,6 +43,7 @@ fn shadow(blur: u8, alpha: u8) -> Shadow {
 pub fn look() -> HostLook {
     let colours = palette();
     let light = colours.card == Color32::WHITE;
+    let [highlight, highlight_active] = crate::theme::marks().map_or([HIGHLIGHT, HIGHLIGHT_ACTIVE], |m| m.comments);
     let dialog = DialogLook {
         frame: Frame::NONE
             .fill(palette().card)
@@ -87,8 +88,8 @@ pub fn look() -> HostLook {
         margin: Some(MarginLook {
             card_width: 280.0,
             gap: 20.0,
-            highlight: HIGHLIGHT,
-            highlight_active: HIGHLIGHT_ACTIVE,
+            highlight,
+            highlight_active,
             active_card: Frame::NONE
                 .fill(palette().card)
                 .corner_radius(CornerRadius::same(8))
