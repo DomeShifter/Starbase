@@ -225,8 +225,11 @@ fn undo_of_refusals_that_are_gone_changes_nothing() {
 fn a_copy_of_a_shown_face_is_not_touched() {
     let (lock, sam, ids) = asked(4);
     lock.lock().map(|ix| (0..2).for_each(|k| keep(&ix, &format!("copy{k}"), emb(0.5, 0.866, 2 + k, 0.2)))).unwrap();
+    faces::regroup(&lock, M).unwrap();
     hold(&lock.lock().unwrap(), M, ids[0], sam).unwrap();
     let copies: Vec<i64> = all(&lock).iter().filter(|f| f.thumb.starts_with("copy")).map(|f| f.id).collect();
+    let q = at(&lock, &[&ids[..], &copies[..]].concat());
+    assert!(q[0].2.is_some() && q.iter().all(|x| *x == q[0]), "the copies are in the same question: {q:?}");
     let of = |r: Rows| {
         (r.0.into_iter().filter(|f| copies.contains(&f.0)).collect::<Vec<_>>(), r.1.into_iter().filter(|n| copies.contains(&n.0)).collect::<Vec<_>>())
     };
