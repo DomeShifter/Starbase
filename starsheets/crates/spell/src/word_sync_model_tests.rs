@@ -407,7 +407,8 @@ fn play(seed: u64) -> Result<usize, (String, Vec<String>)> {
 #[test]
 fn m634_the_account_ends_with_the_last_wish_in_every_order() {
     let (mut steps, mut bad) = (0, vec![]);
-    for seed in 0..5000 {
+    // The last two are stories of a removal undone while nobody knew if an earlier one was done.
+    for seed in (0..5000).chain([24_386, 61_684]) {
         match play(seed) {
             Ok(n) => steps += n,
             Err((why, log)) => bad.push((log.len(), seed, why, log)),
