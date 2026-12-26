@@ -50,10 +50,7 @@ fn keyboard_shortcuts() {
     let groups: Vec<ShortcutGroup> = (0..6).map(|g| ShortcutGroup { title: format!("Group {g}"), rows: (0..8).map(row).collect() }).collect();
     let mut window = ShortcutsWindow::default();
     window.open = true;
-    stands_still(
-        "shortcuts",
-        &frames(move |ctx| named(&window.ui(ctx, &Look::DARK, || groups.clone(), &no_icon).targets, "shortcuts:close")),
-    );
+    stands_still("shortcuts", &frames(move |ctx| named(&window.ui(ctx, &Look::DARK, || groups.clone(), &no_icon).targets, "shortcuts:close")));
 }
 
 #[test]
