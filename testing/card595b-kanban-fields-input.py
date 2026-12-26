@@ -162,7 +162,10 @@ def main():
 
         def rows_move():
             api, p = new([PLACE]); click(p, "kanban:expand:0:0"); open_list(p, "kanban:field:Place")
+            # Arrows pressed before a slow page has the list open go nowhere.
+            need(wait(lambda: kb(p)["tagList"], 40), "the list did not open"); time.sleep(0.6)
             p.keyboard.press("ArrowDown"); time.sleep(0.2); p.keyboard.press("ArrowDown"); time.sleep(0.2)
+            time.sleep(0.6)
             put(api, lambda b: b["fields"][0]["options"][0].update(deleted="2026-01-01T00:00:00Z"))
             need(wait(lambda: not there(p, "kanban:tag-list:tag:Drive"), 60), "the change did not arrive with the list open")
             need(kb(p)["tagList"], "the list closed"); p.keyboard.press("Enter"); soon(lambda: names(api, "Place"), ["Docs"], "the lit tag")
