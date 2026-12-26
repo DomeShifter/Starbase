@@ -326,7 +326,8 @@ pub fn big_move_failure(kind: BigKind, name: &str, to: &str, message: &str, byte
     let (lead, stays) = if back {
         ("Can't undo: ".to_string(), format!(" {name} stays in {to}."))
     } else {
-        (format!("Couldn't {} {name}: ", if kind == BigKind::Copy { "copy" } else { "move" }), " Nothing was moved.".to_string())
+        let (does, done) = if kind == BigKind::Copy { ("copy", "copied") } else { ("move", "moved") };
+        (format!("Couldn't {does} {name}: "), format!(" Nothing was {done}."))
     };
     if message.starts_with("Not enough space") {
         // The server says "(5.2 GB needed, 1.1 GB free)": the free figure is part of the text.
@@ -342,7 +343,7 @@ pub fn big_move_failure(kind: BigKind, name: &str, to: &str, message: &str, byte
         let t = if back {
             format!("files in it kept changing while it was put back.{stays}")
         } else {
-            format!("files in it kept changing during the move.{stays}")
+            format!("files in it kept changing during the {}.{stays}", if kind == BigKind::Copy { "copy" } else { "move" })
         };
         return (format!("{lead}{t}"), !back);
     }

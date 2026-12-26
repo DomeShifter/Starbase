@@ -709,6 +709,10 @@ pub mod account;
 pub mod avatar_pic;
 pub mod fonts;
 pub use fonts::DEFAULT_FONT;
+/// Card 495: where a comment goes in changed text.
+pub mod comment_place;
+#[cfg(test)]
+mod comment_place_tests;
 /// Card 113: who may do what with comments; no egui, so the server can use it too.
 pub mod comment_rule;
 #[cfg(test)]
@@ -826,6 +830,9 @@ pub mod settings_sync;
 #[cfg(feature = "settings")]
 pub mod settings_view;
 pub mod thumb;
+/// Centimetres or inches (card 627); no egui.
+#[cfg(feature = "settings")]
+pub mod units;
 /// Card 546: what a page keeps in the browser while the server can't be reached; no egui.
 pub mod unsent;
 /// Which rows of a long list or grid are on screen (card 191).

@@ -13,15 +13,6 @@
 
 use crate::Role;
 
-/// Card 495: where a comment goes in changed text. Declared here and not in lib.rs only while card
-/// 349's open branch changes lib.rs; its line moves there with slice 1a3.
-#[path = "comment_place.rs"]
-#[allow(dead_code, reason = "card 495 slice 1b2 uses it")]
-pub mod comment_place;
-#[cfg(test)]
-#[path = "comment_place_tests.rs"]
-mod comment_place_tests;
-
 /// Something a person may try with a comment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {

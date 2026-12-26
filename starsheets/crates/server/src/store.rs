@@ -4765,7 +4765,16 @@ impl Store {
                     self.at_free_place(index, &new, |_, placed| {
                         self.make_top(&new, placed)?;
                         // Nothing gets locked meanwhile: this holds the store lock.
-                        Ok(transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?)
+                        transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?;
+                        // Nobody could tell of a picture whether it is locked: asked once more.
+                        if locks.unsure()
+                            && let Err(e) = locks.take_out(self, &self.full(&new))
+                        {
+                            remove_any(&self.full(&new));
+                            *placed = !matches!(probe(self.lstat(&new)), Probe::Absent);
+                            return Err(e.into());
+                        }
+                        Ok(())
                     })?;
                     return ok(match locks.own_left() {
                         0 => json!({"path": new}),
