@@ -209,8 +209,10 @@ fn kittest_card518_why_a_copy_failed_is_not_covered_by_an_earlier_count() {
     d.frames(12);
     d.expect_text("Pictures can't be shown right now.");
     d.expect_no_text(THREE);
-    d.home_mut().big.message = None;
+    // Its x closes the reason only.
+    d.click("\u{00D7}");
     d.frames(3);
+    d.expect_no_text("Pictures can't be shown right now.");
     d.expect_text(THREE);
 }
 

@@ -1,4 +1,5 @@
 # not filled: home activity
+# not filled: home bigMessage
 # not filled: home bin.names
 # not filled: home bin.of
 # not filled: home board_to_open
@@ -328,6 +329,7 @@ home batch.state
 home batch.total
 home batch.undo
 home batch.undoMoves
+home bigMessage
 home bigMove
 home bigMove.bar
 home bigMove.bytes
