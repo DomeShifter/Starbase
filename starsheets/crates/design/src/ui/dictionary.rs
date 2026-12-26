@@ -234,6 +234,14 @@ fn quoted_or_count(words: &[String]) -> String {
     if let [w] = words { quoted(w) } else { count(words.len()) }
 }
 
+/// The look of the window: the same in every app, whatever an app chose for its own lists. `app` says light or dark.
+fn same_look(app: &Look) -> Look {
+    let dark = app.dialog == Look::DARK.dialog;
+    let ds = if dark { crate::deep_space::DARK } else { crate::deep_space::LIGHT };
+    let rgb = crate::ui::rgb;
+    Look { edge: rgb(ds.outline), selected: rgb(ds.sel), danger: rgb(ds.error), ..*Look::pick(dark) }
+}
+
 /// The words can't be shown or changed now.
 fn locked(book: &Book) -> bool {
     !matches!(book.kept(), Kept::Server | Kept::SignedOut)
@@ -293,6 +301,8 @@ impl DictionaryWindow {
         }
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|d| d.insert_temp(open_id(), pass));
+        let look = same_look(parts.look);
+        let parts = &DictionaryParts { look: &look, ..*parts };
         let now = ctx.input(|i| i.time);
         self.take_files(now, book, shelf);
         if let Some(news) = book.take_news() {
