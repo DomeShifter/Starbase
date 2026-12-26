@@ -1113,3 +1113,33 @@ fn m634_a_new_spelling_that_failed_goes_on() {
     w.later(&mut b);
     same(&w, &b, &["WRLD"], "sent again");
 }
+
+/// A removal was done but its answer lost, and then refused. The word shows again until the list is read; an
+/// edit into it must not count on that.
+#[test]
+fn m634_an_edit_into_a_word_that_only_seems_there() {
+    let mut w = World::new(&["Fen", "Zed"]);
+    let mut b = w.page();
+    b.remove("zed", &w.mem);
+    w.fail(&mut b, 0, true);
+    b.due(0.0, false);
+    b.due(99.0, false);
+    w.fail(&mut b, 400, false);
+    assert_eq!((w.texts(), b.texts()), (vec!["Fen"], vec!["Fen".to_string(), "Zed".into()]));
+    b.edit("fen", "Zed", &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Zed"], "edited");
+}
+
+/// Another device added the word just before: Undo here leaves it.
+#[test]
+fn m634_undo_leaves_what_another_device_added_first() {
+    let mut w = World::new(&["Kept"]);
+    let mut b = w.page();
+    w.server.insert(key("Zed"), Entry::new("Zed"));
+    let id = b.add(&one("Zed"), &w.mem).unwrap();
+    w.run(&mut b);
+    b.undo(id, &w.mem);
+    w.run(&mut b);
+    same(&w, &b, &["Kept", "Zed"], "undone");
+}
