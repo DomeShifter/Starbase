@@ -410,6 +410,11 @@ pub(super) enum Got {
     PeopleFailed(String, Option<(String, Json, &'static str)>),
     /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words.
     SameRefused(i64, String),
+    /// The window with all faces of a question (people_same.rs), by its opening: the faces, a
+    /// batch saved (and the person's name), a batch undone; or the status and why not.
+    SheetOpened(u64, Result<Json, (u16, String)>),
+    SheetSaved(u64, String, Result<Json, (u16, String)>),
+    SheetUndone(u64, Result<Json, (u16, String)>),
     /// "This is also…" (people_merge.rs): the entries most like one (its id), a merge's answer
     /// (with the Undo bar's words and the kept one's name), an undo done.
     Alike(String, Json),
@@ -1312,6 +1317,9 @@ impl PhotoMode {
                     self.alb.ppl.answer_refused(face);
                     self.error = Some(e);
                 }
+                Got::SheetOpened(n, r) => self.sheet_opened(ctx, store, n, r),
+                Got::SheetSaved(n, name, r) => self.sheet_saved(ctx, store, n, name, r),
+                Got::SheetUndone(n, r) => self.sheet_undone(ctx, store, n, r),
                 Got::Alike(id, v) => self.take_alike(&id, &v),
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
                 Got::Unmerged => self.unmerged(ctx, store),

@@ -164,6 +164,7 @@ GET|POST	/api/photos/people	self	signin	n	run	my own people only
 GET	/api/photos/people/face/{x}/{file}	file	View	y	run	first slot is a face number, second is a FILE id (S3a2: was self)
 POST	/api/photos/people/merge	self	signin	n	census	ids must be mine: access_sweep_people_acts_by_a_stranger
 POST	/api/photos/people/faces/{x}	self	signin	y	census	ignore notface, faces must be mine: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/{person}/same/open	person	Owner	y	census	opening a question: access_sweep_people_acts_by_a_stranger
 POST	/api/photos/people/merges/{x}/undo	self	signin	y	census	merge number is per account: access_sweep_people_acts_by_a_stranger
 GET	/api/photos/people/{person}	person	Owner	y	run	my own person or group only (404 for anyone else)
 GET	/api/photos/people/{person}/faces	person	Owner	y	run	page of faces

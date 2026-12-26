@@ -41,6 +41,8 @@ pub(in crate::home) struct Question {
     pub b: FaceCard,
     /// Up to two more faces of the asked-about group (the card shows up to three).
     pub more: Vec<FaceCard>,
+    /// How many faces the question is about. Only a card that shows them all has a Yes (card 650).
+    pub faces: usize,
     /// The faces this card showed before a list re-read changed `a` / `b` (card 208: while face
     /// finding runs, the group's first face changes): drawn until the new face's picture is here,
     /// so a loaded face never turns into an empty circle.
@@ -52,6 +54,15 @@ impl Question {
     /// about, as the server's list() keys its questions.
     fn card(&self) -> (String, i64) {
         (self.person.clone(), self.a.grp.unwrap_or(-self.face))
+    }
+
+    /// The faces the card shows.
+    fn on_card(&self) -> Vec<i64> {
+        std::iter::once(&self.a).chain(&self.more).map(|f| f.face).collect()
+    }
+
+    fn shows_all(&self) -> bool {
+        self.faces == 1 + self.more.len()
     }
 }
 
@@ -80,6 +91,11 @@ mod merge;
 mod naming;
 #[path = "people_pictures.rs"]
 mod pictures;
+#[path = "people_same.rs"]
+mod same;
+#[cfg(test)]
+#[path = "people_same_tests.rs"]
+mod same_tests;
 #[path = "people_select.rs"]
 mod select;
 
@@ -106,6 +122,8 @@ pub(in crate::home) struct People {
     pub(super) text: String,
     /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
     pub merge: merge::Merge,
+    /// "Look at all 32": the window with every face of a question (card 650, people_same.rs).
+    pub sheets: same::Sheets,
     /// Changes shown before the server answers (card 257, people_instant.rs).
     pub instant: instant::Instant,
     /// When the list was last asked for again while models download (seconds, egui time).
@@ -197,6 +215,7 @@ impl People {
                     a: face_card(&q["a"])?,
                     b: face_card(&q["b"])?,
                     more: q["more"].as_array().into_iter().flatten().filter_map(face_card).collect(),
+                    faces: q["faces"].as_u64().unwrap_or(0) as usize,
                     was: [None, None],
                 })
             })
@@ -233,7 +252,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "restoring": self.state["restoring"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "instant": self.instant.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
+        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "restoring": self.state["restoring"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "instant": self.instant.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "sheet": self.sheets.test_state(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -776,6 +795,7 @@ impl PhotoMode {
         self.alb.share.ui(&ctx, store, &self.library_inbox);
         self.merge_ui(&ctx, store);
         self.exists_ui(&ctx, store);
+        self.sheet_ui(&ctx, store);
         if let Some(c) = self.alb.open.clone() {
             self.person_ui(ui, &ctx, store, &c);
             return;
@@ -1049,7 +1069,8 @@ impl PhotoMode {
 
     /// "Same person?" on the People list: cards with the group's face beside the person's,
     /// "Is this Sam?", how many pictures, filled Yes and outlined No. Yes joins them (with Undo
-    /// in the message bar), No is remembered (never asked again). Three cards (one on a narrow
+    /// in the message bar), No is remembered (never asked again). A group of more faces than the
+    /// card shows has "Look at all 32" instead of Yes (card 650, people_same.rs). Three cards (one on a narrow
     /// page), "See all" shows every one.
     fn same_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) {
         let qs = self.alb.ppl.asking();
@@ -1086,6 +1107,7 @@ impl PhotoMode {
         let look = house::house_look();
         let mut answer = None;
         let mut skip = None;
+        let mut look_at = None;
         // Tidy rows of equal cards, tops aligned: as many as fit, each wide enough that its words
         // never wrap a letter at a time (a 3rd card squeezed at the edge did), the rest on the
         // next row; every card as tall as the tallest one last frame.
@@ -1098,19 +1120,33 @@ impl PhotoMode {
             let inner = ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 // Up to three faces of the group (most first), a gap, then the person's face (card 224).
-                let n = 1 + q.more.len();
+                let behind = q.faces.saturating_sub(1 + q.more.len());
+                let n = 1 + q.more.len() + usize::from(behind > 0);
                 let row_w = n as f32 * SAME_FACE + (n - 1) as f32 * house::XS + house::M + SAME_FACE;
-                let (r, _) = ui.allocate_exact_size(vec2(row_w, SAME_FACE), Sense::hover());
+                let sense = if q.shows_all() { Sense::hover() } else { Sense::click() };
+                let (r, faces) = ui.allocate_exact_size(vec2(row_w, SAME_FACE), sense);
+                if faces.clicked() {
+                    look_at = Some(q.clone());
+                }
                 house::target(ctx, &format!("people:same-faces:{k}"), r);
                 let p = ui.painter_at(r);
                 let rad = SAME_FACE / 2.0;
                 let at = |i: usize| r.left_center() + vec2(rad + i as f32 * (SAME_FACE + house::XS), 0.0);
                 let la = self.same_face(ctx, store, &p, q, 0, at(0), rad);
+                let mut all_drawn = la && q.was[0].is_none();
                 for (i, m) in q.more.iter().enumerate() {
                     let sharp = self.face_drawn(ctx, store, &p, (&m.id, &m.v, m.bx), Some(m.face), at(i + 1), rad);
                     if !sharp {
                         p.circle_filled(at(i + 1), rad, theme::hover());
                     }
+                    all_drawn &= sharp;
+                }
+                if behind > 0 {
+                    // The faces the card has no room for: "+29".
+                    let c = at(n - 1);
+                    p.circle_filled(c, rad, theme::hover());
+                    let font = egui::FontId::proportional(house::NOTE);
+                    p.text(c, egui::Align2::CENTER_CENTER, format!("+{behind}"), font, theme::text());
                 }
                 let lb = self.same_face(ctx, store, &p, q, 1, r.right_center() - vec2(rad, 0.0), rad);
                 seen.push(json!({"face": q.face, "a": q.a.face, "b": q.b.face, "more": q.more.iter().map(|m| m.face).collect::<Vec<_>>(),
@@ -1120,9 +1156,16 @@ impl PhotoMode {
                 ui.add_space(house::XS);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = house::XS;
-                    for label in ["Yes", "No", "Skip"] {
-                        let b = if label == "Yes" { ui.add(house::primary(label)) } else { ui.add(house::secondary(label)) };
-                        let name = format!("people:same-{}", label.to_lowercase());
+                    let look_all = format!("Look at all {}", q.faces);
+                    for label in [if q.shows_all() { "Yes" } else { look_all.as_str() }, "No", "Skip"] {
+                        let b = match label {
+                            "No" | "Skip" => ui.add(house::secondary(label)),
+                            // No Yes to a face whose picture isn't on the card yet.
+                            "Yes" => ui.add_enabled(all_drawn, house::primary(label)),
+                            _ => ui.add(house::primary(label)),
+                        };
+                        let word = if label == look_all { "look".to_string() } else { label.to_lowercase() };
+                        let name = format!("people:same-{word}");
                         house::target(ctx, &format!("{name}:{k}"), b.rect);
                         if k == 0 {
                             house::target(ctx, &name, b.rect);
@@ -1130,6 +1173,7 @@ impl PhotoMode {
                         if b.clicked() {
                             match label {
                                 "Skip" => skip = Some(q.card()),
+                                l if l == look_all => look_at = Some(q.clone()),
                                 _ => answer = Some((q.clone(), label == "Yes")),
                             }
                         }
@@ -1148,6 +1192,9 @@ impl PhotoMode {
         }
         if let Some(card) = skip {
             self.alb.ppl.skipped.insert(card);
+        }
+        if let Some(q) = look_at {
+            self.sheet_open(ctx, store, &q);
         }
         if let Some((q, yes)) = answer {
             self.alb.ppl.answer_sent(&q);
@@ -1182,7 +1229,8 @@ impl PhotoMode {
     fn same_send(&mut self, ctx: &egui::Context, store: &Backend, q: &Question, yes: bool) {
         let (inbox, ctx2, face) = (self.library_inbox.clone(), ctx.clone(), q.face);
         let (words, name) = (format!("Merged {} into {}", pictures(q.count), who_label(&q.name)), q.name.clone());
-        let body = json!({"face": q.face, "yes": yes});
+        // Yes names the faces the card showed: the server adds those and no other.
+        let body = if yes { json!({"shown": q.on_card(), "yes": q.on_card()}) } else { json!({"face": q.face, "yes": false}) };
         store.call(
             ctx,
             Method::Post,
@@ -1708,7 +1756,7 @@ mod tests {
 
     fn question(face: i64) -> Question {
         let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None, sure: None };
-        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100), was: [None, None], more: vec![] }
+        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, faces: 1, a: fc(face), b: fc(100), was: [None, None], more: vec![] }
     }
 
     fn listed(faces: &[i64]) -> Json {

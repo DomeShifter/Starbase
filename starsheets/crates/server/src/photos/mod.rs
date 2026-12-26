@@ -100,6 +100,7 @@ pub mod raw;
 mod real_taken;
 pub mod removed;
 pub mod routes;
+pub(super) mod same_faces;
 mod scan_now;
 pub mod shared_albums;
 mod shared_page;
