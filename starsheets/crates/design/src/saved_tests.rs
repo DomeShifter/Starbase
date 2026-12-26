@@ -171,11 +171,11 @@ fn the_servers_facts_are_read() {
 /// a file's name; Kanban and Notes follow in their own change.)
 #[test]
 fn no_editor_words_it_itself() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let ours = ["just now\"", " ago\"", " ago (", "Can't save\"", "Comment only\"", "Signed out\"", "Saved on this computer\"", "fn ago("];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ours = ["just now\"", " min ago", " h ago", "Can't save\"", "Comment only\"", "Signed out\"", "Saved on this computer\"", "fn ago("];
     let mut found = Vec::new();
     let mut read = 0;
-    for app in ["stardocs/app/src", "slides/app/src", "starsheets/app/src"] {
+    for app in ["../stardocs/app/src", "../slides/app/src", "app/src"] {
         for entry in std::fs::read_dir(root.join(app)).expect(app).flatten() {
             let path = entry.path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();

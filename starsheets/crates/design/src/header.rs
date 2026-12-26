@@ -115,6 +115,8 @@ pub struct Out {
     pub search: bool,
     /// The chip's words ("Saved 2 min ago").
     pub chip: String,
+    /// What pointing at it says, a line each.
+    pub more: Vec<String>,
     pub menus_shown: usize,
     pub gap: f32,
     pub name_room: f32,
@@ -211,7 +213,9 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
             place_button(ui, look, place, &mut out);
         }
         ui.add_space(8.0);
-        save_chip(ui, look, bar, &words, &saved::hover(bar.save, now, offset), &mut out);
+        out.more = saved::hover(bar.save, now, offset);
+        let more = out.more.clone();
+        save_chip(ui, look, bar, &words, &more, &mut out);
     });
     out.chip = words;
 

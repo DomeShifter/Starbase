@@ -467,7 +467,7 @@ pub struct Shell {
     /// The top bar's save state and its word, for the test hook (card #51).
     bar: Option<(&'static str, &'static str)>,
     /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
-    header: Option<(String, usize, usize, f32)>,
+    header: Option<(String, Vec<String>, usize, usize, f32)>,
     /// DeckCraft's built-in themes, read once (`design.themes`).
     themes: Option<Vec<String>>,
     /// View › Presenter view asked for this show's presenter window: the browser build's
@@ -820,7 +820,7 @@ impl Shell {
         }
         target(ui.ctx(), "chrome:title-menus", rect);
         self.bar = Some((info.kind.word(), ""));
-        self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        self.header = Some((out.chip.clone(), out.more.clone(), out.menus_shown, MENUS.len(), out.gap));
         if slideshow {
             self.run(app, drive, "show.fromCurrent", json!({}));
         }
@@ -1410,7 +1410,7 @@ impl Shell {
             "picking": drive.is_some_and(|d| d.picking()),
             "saveIcon": drive.map(|d| save_info(app, d).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
-            "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
+            "header": self.header.as_ref().map(|(chip, more, shown, all, gap)| json!({"chip": chip, "more": more, "menus_shown": shown, "menus": all, "gap": gap})),
             "historyOpen": drive.is_some_and(|d| d.history_open()),
             "history": drive.map_or(Value::Null, |d| serde_json::from_str(&d.history_snapshot()).unwrap_or(Value::Null)),
             "shareNotice": drive.map_or(Value::Null, |d| serde_json::from_str(&d.notice_snapshot()).unwrap_or(Value::Null)),

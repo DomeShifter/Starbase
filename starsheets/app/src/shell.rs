@@ -1253,7 +1253,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     house::target(ui.ctx(), "chrome:title-menus", ui.min_rect());
     ui.ctx().data_mut(|m| {
         m.insert_temp(egui::Id::unique("starbase_bar_state"), (info.kind.word(), ""));
-        m.insert_temp(egui::Id::unique(HEADER_STATE), (out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        m.insert_temp(egui::Id::unique(HEADER_STATE), (out.chip.clone(), out.more.clone(), out.menus_shown, MENUS.len(), out.gap));
     });
     if out.history && info.history {
         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));

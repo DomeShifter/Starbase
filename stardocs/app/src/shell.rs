@@ -655,7 +655,7 @@ pub struct Shell {
     /// The top bar's save state and its word, for the test hook (card #51).
     bar: Option<(&'static str, &'static str)>,
     /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
-    header: Option<(String, usize, usize, f32)>,
+    header: Option<(String, Vec<String>, usize, usize, f32)>,
     share: crate::share::Share,
     /// File › New document (card 293 S8): the shared New popup, while it is open.
     new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
@@ -1588,7 +1588,7 @@ impl Shell {
             "unsent": link.and_then(Link::unsent_words),
             "saveIcon": link.map(|l| Self::save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
-            "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
+            "header": self.header.as_ref().map(|(chip, more, shown, all, gap)| json!({"chip": chip, "more": more, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
             // The line the save icon's hover card gives for a read-only file in a shared drive.
             "viewReason": link.and_then(Link::view_reason),
@@ -2836,7 +2836,7 @@ impl Shell {
             l.take_first_pick();
         }
         self.bar = Some((info.kind.word(), ""));
-        self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        self.header = Some((out.chip.clone(), out.more.clone(), out.menus_shown, MENUS.len(), out.gap));
         if out.retry
             && let Some(l) = link
         {
