@@ -188,7 +188,7 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
         if visible.width() <= 0.0 || visible.height() <= 0.0 {
             continue;
         }
-        starbase_design::ui::wavy_underline(&ui.painter_at(clip), rect);
+        starbase_design::ui::wavy_underline(&ui.painter_at(clip), rect, starbase_design::ui::WAVE_SPELLING);
         seen.push(Mark { field: name.to_string(), word: text[r.clone()].to_string(), rect: visible });
         house::target(ui.ctx(), &format!("kanban:spell:{name}:{}", seen.len() - 1), visible);
     }

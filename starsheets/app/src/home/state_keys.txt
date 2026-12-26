@@ -63,6 +63,7 @@
 # not filled: home photos.locked.asking
 # not filled: home photos.locked.error
 # not filled: home photos.map.controls
+# not filled: home photos.map.detail
 # not filled: home photos.map.fine.credit
 # not filled: home photos.map.fine.level
 # not filled: home photos.map.fine.names
@@ -223,6 +224,7 @@
 # not filled: photomode locked.asking
 # not filled: photomode locked.error
 # not filled: photomode map.controls
+# not filled: photomode map.detail
 # not filled: photomode map.fine.credit
 # not filled: photomode map.fine.level
 # not filled: photomode map.fine.names
@@ -579,6 +581,7 @@ home photos.looks
 home photos.map
 home photos.map.centre
 home photos.map.controls
+home photos.map.detail
 home photos.map.fine
 home photos.map.fine.asking
 home photos.map.fine.bytes
@@ -1146,6 +1149,7 @@ photomode looks
 photomode map
 photomode map.centre
 photomode map.controls
+photomode map.detail
 photomode map.fine
 photomode map.fine.asking
 photomode map.fine.bytes

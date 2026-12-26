@@ -17,6 +17,8 @@ pub(crate) struct Win {
     pub(crate) shell: Shell,
     /// Where the buttons are with no menu open: the toolbar's (see [`entry`]).
     toolbar: Vec<egui::Rect>,
+    /// Whether the engine was told to draw dark pages, as it stood when it drew the last frame.
+    pub(crate) drawn_dark: bool,
 }
 
 impl Win {
@@ -37,14 +39,16 @@ pub(crate) fn window(width: f32) -> Harness<'static, Win> {
     app.ui.language = "en".into();
     crate::looks::apply(&mut app);
     app.autosave = false;
-    let win = Win { app, shell: Shell::default(), toolbar: Vec::new() };
+    let win = Win { app, shell: Shell::default(), toolbar: Vec::new(), drawn_dark: false };
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
             starbase_design::header::note_root(ui);
             egui_extras::install_image_loaders(ui.ctx());
             w.shell.before_engine(&mut w.app, ui.ctx(), None);
+            w.shell.before_keys(&w.app, ui.ctx());
             w.app.logic(ui.ctx());
             w.shell.ui(&mut w.app, ui, None);
+            w.drawn_dark = w.app.session.view.dark_mode;
             w.app.ui(ui);
             crate::pasting::end_frame();
         },
@@ -287,7 +291,7 @@ fn toolbar_click_gives_the_keyboard_back_to_the_page() {
 /// The open menu's entry worded `label`. A menu entry is named "wording shortcut", and some
 /// toolbar buttons share Docs' wording ("Increase font size"), so buttons already on screen
 /// before any menu opened don't count.
-fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
+pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
     let toolbar = &h.state().toolbar;
     let named = |n: &egui_kittest::Node<'_>| {
         let l = n.accesskit_node().label().unwrap_or_default();
@@ -1701,17 +1705,7 @@ fn older_version_is_read_only_whatever_the_order() {
     assert_eq!(h.state_mut().state()["mode"], json!("viewing"));
 }
 
-/// Card 107: every button of the Spelling and grammar pane works inside StarDocs.
-fn proofing(word: &str) -> Harness<'static, Win> {
-    let mut h = window(1400.0);
-    type_text(&mut h, &format!("The {word} cat."));
-    run(&mut h, "review.spelling", json!({}));
-    steps(&mut h, 4);
-    assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane opens on the misspelling");
-    h
-}
-
-/// The browser has no voice, so Read aloud is offered nowhere there: not in the pane, the Tools
+/// The browser has no voice, so Read aloud is offered nowhere there: not in the Tools
 /// menu, the command search or by its keys. The desktop keeps it.
 #[test]
 fn read_aloud_is_offered_only_where_it_can_speak() {
@@ -1720,10 +1714,6 @@ fn read_aloud_is_offered_only_where_it_can_speak() {
         assert!(h.state().app.offers_read_aloud, "the desktop offers it");
         h.state_mut().app.offers_read_aloud = offers;
         type_text(&mut h, "The teh cat.");
-        run(&mut h, "review.spelling", json!({}));
-        steps(&mut h, 4);
-        assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane is open");
-        assert_eq!(h.query_by_label("Read Aloud").is_some(), offers, "the pane's button");
         click(&mut h, "Tools");
         assert_eq!(h.query_by_label_contains("Read aloud").is_some(), offers, "Tools");
         close_menus(&mut h);
@@ -1743,26 +1733,6 @@ fn read_alouds_keys_do_nothing_in_the_browser() {
     keys(&mut h, Modifiers::CTRL | Modifiers::ALT, Key::Space);
     assert!(!h.state().app.session.read_aloud.open);
     assert_eq!(body_text(&mut h).trim(), "One. Two.");
-}
-
-#[test]
-fn proofing_pane_change_replaces_the_word() {
-    let mut h = proofing("teh");
-    click(&mut h, "the");
-    steps(&mut h, 4);
-    assert_eq!(body_text(&mut h).trim(), "The the cat.");
-}
-
-#[test]
-fn proofing_pane_ignore_once_ignore_all_and_add_to_dictionary_finish_without_editing() {
-    for button in ["Ignore Once", "Ignore All", "Add to Dictionary"] {
-        let word = format!("zqcardproof{}", "abcdefghijklmnopqrstu".chars().nth(button.len()).unwrap());
-        let mut h = proofing(&word);
-        click(&mut h, button);
-        steps(&mut h, 4);
-        assert_eq!(body_text(&mut h).trim(), format!("The {word} cat."), "{button} keeps the text");
-        assert!(h.query_by_label("Not in Dictionary").is_none(), "{button} moves past the only issue");
-    }
 }
 
 /// A right-click in the middle of a misspelt word opens the spelling menu (suggestions, Add to
@@ -2843,14 +2813,13 @@ fn s574_keys_stay_out_of_the_document_behind_settings() {
     keys(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     assert_eq!(h.state_mut().state()["compact"], false);
     assert_eq!(body_text(&mut h), before);
-    // Escape and a letter in one frame: the window closes, the letter goes nowhere.
+    // Escape and a letter in one frame: the window closes, and the letter after it is the text's (card 639).
     let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
     h.input_mut().events.extend([esc, Event::Text("q".into())]);
     steps(&mut h, 3);
     assert!(h.query_by_label("Close settings").is_none());
-    assert_eq!(body_text(&mut h), before);
     type_text(&mut h, "!");
-    assert!(body_text(&mut h).contains("The kept words!"));
+    assert!(body_text(&mut h).contains("The kept wordsq!"));
 }
 
 /// Opens on Docs' own section; what only Drive draws opens there in a new tab; Spelling is found

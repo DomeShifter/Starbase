@@ -45,12 +45,15 @@ fn bens(j: &Value) -> Vec<String> {
 
 /// (1) Page requests with nothing changed in between work the set out once per person, two people
 /// asking in turn (the set is kept per person: one key for everyone makes them push each other
-/// out). Other tests in the same process move the visibility count (one count per process) and
-/// fill the remembered-answer cache (64 accounts shared by every test's server folder: a full
-/// cache drops this test's answers, CI s345g-chain11 runs 13/16/18), so a round in which either
-/// happened is asked again; a round in which neither happened must build nothing.
+/// out). In a process of its own (card 335): other tests move the visibility count (one count per
+/// process) and fill the remembered-answer cache (64 accounts shared by every test's server folder),
+/// so that for 120 s no round was quiet. What can still move by itself (a time limit) has the round
+/// asked again; a round in which nothing moved must build nothing.
 #[tokio::test]
 async fn page_requests_of_two_people_build_each_allowed_set_once() {
+    if !crate::testapp::alone(module_path!(), "page_requests_of_two_people_build_each_allowed_set_once") {
+        return;
+    }
     let (app, _) = two("lk-allowed-once").await;
     let (ada, ben) = (owner(&app.store.root, "ada"), owner(&app.store.root, "ben"));
     // Positive controls: each person's page shows what it should.

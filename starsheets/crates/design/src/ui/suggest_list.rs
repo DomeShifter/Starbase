@@ -117,11 +117,6 @@ pub fn list_layer(id: &str) -> egui::Id {
     egui::Id::unique(("starbase_suggest_list", id))
 }
 
-/// The list's height for these rows.
-pub fn list_height(rows: &[SuggestRow]) -> f32 {
-    2.0 * PAD_Y + rows.iter().map(row_height).sum::<f32>()
-}
-
 /// The line above the row that stays, with the space around it.
 const LINE: f32 = 9.0;
 
@@ -311,7 +306,7 @@ mod tests {
             SuggestRow { label: "a".into(), ..Default::default() },
             SuggestRow { label: "b".into(), detail: Some("2".into()), ..Default::default() },
         ];
-        assert_eq!(list_height(&rows), 2.0 * PAD_Y + ROW_PLAIN + ROW);
+        assert_eq!((row_height(&rows[0]), row_height(&rows[1])), (ROW_PLAIN, ROW));
     }
 
     type Seen = std::rc::Rc<std::cell::RefCell<(Vec<SuggestRow>, Vec<String>, Option<SuggestOut>)>>;

@@ -227,7 +227,7 @@ pub fn misspelt(note: &Note, hook: &SpellHook, blocks: Range<usize>) -> Vec<(usi
 
 /// A red wavy line under `rect`'s bottom edge (the same in Sheets, Docs and the notes).
 pub fn wavy(painter: &egui::Painter, rect: Rect) {
-    crate::ui::wavy_underline(painter, rect);
+    crate::ui::wavy_underline(painter, rect, crate::ui::WAVE_SPELLING);
 }
 
 /// The open right-click menu on a misspelt word.

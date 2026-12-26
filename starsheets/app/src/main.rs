@@ -132,6 +132,8 @@ mod input;
 // `?test` click-by-label: AccessKit labels as test-hook targets (label_targets.rs).
 #[cfg(test)]
 mod about_tests;
+#[cfg(test)]
+mod help_menu_tests;
 mod label_targets;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]
@@ -141,6 +143,7 @@ mod liveline;
 mod localstore;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod localstore_names_tests;
+mod mapdetail;
 #[cfg(test)]
 mod menu_claims_tests;
 mod menu_help;
