@@ -1,4 +1,4 @@
-//! Card 638: the pages are dark in dark mode unless this person chose white ones. It is only how the
+//! Card 638: the pages are dark in dark mode unless this person chose white ones or a colour. It is only how the
 //! page looks here: nothing of it reaches the document, a file or a copy.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
@@ -16,6 +16,11 @@ use crate::shell_tests::{Win, click, click_target, keys, run, steps, type_text, 
 fn in_dark_mode(h: &mut Harness<'static, Win>, dark: bool) {
     crate::theme::set_browser_dark(&mut h.state_mut().app, dark);
     steps(h, 2);
+}
+
+/// The paper of a colour of this person's own.
+fn paper(h: &Harness<'static, Win>) -> Option<wordcraft_doc::Rgb> {
+    h.state().app.screen_paper
 }
 
 fn dark_page(h: &Harness<'static, Win>) -> bool {
@@ -47,6 +52,50 @@ fn the_view_row_opens_the_choice_and_it_applies_at_once() {
     assert!(dark_page(&h), "and it stays");
 }
 
+const MIDNIGHT: [u8; 3] = [0x14, 0x21, 0x3D];
+
+#[test]
+fn a_colour_is_chosen_in_settings_and_applies_at_once() {
+    use wordcraft_doc::Rgb;
+    let mut h = window(1200.0);
+    type_text(&mut h, "Words");
+    in_dark_mode(&mut h, true);
+    click(&mut h, "View");
+    click(&mut h, ROW);
+    let (edited, rev) = (h.state().app.session.dirty, h.state().app.session.rev());
+    click_target(&mut h, "settings:page-colour");
+    assert_eq!((dark_page(&h), paper(&h)), (false, Some(Rgb(0xFA, 0xF0, 0xDC))), "the first colour, Cream");
+    click_target(&mut h, "settings:page-midnight");
+    assert_eq!((chosen(), dark_page(&h), paper(&h)), (PageDark::Colour(MIDNIGHT), true, Some(Rgb(0x14, 0x21, 0x3D))));
+    click_target(&mut h, "settings:page-colour");
+    assert_eq!(chosen(), PageDark::Colour(MIDNIGHT), "the part that is on already changes nothing");
+    // Escape closes only the colours; the choice stays as it was.
+    click_target(&mut h, "settings:page-other");
+    assert!(h.query_by_label("Custom colour").is_some());
+    keys(&mut h, Modifiers::NONE, Key::Escape);
+    steps(&mut h, 2);
+    assert!(h.query_by_label("Custom colour").is_none());
+    assert!(h.query_by_label("Page colour in dark mode").is_some(), "Settings is still open");
+    assert_eq!(chosen(), PageDark::Colour(MIDNIGHT));
+    // Choose keeps what the window shows; it starts with the colour in use.
+    click_target(&mut h, "settings:page-other");
+    click_target(&mut h, "settings:page-mix-choose");
+    assert!(h.query_by_label("Custom colour").is_none());
+    assert_eq!(chosen(), PageDark::Colour(MIDNIGHT));
+    // Settings closed under the colours: they don't come back with it.
+    click_target(&mut h, "settings:page-other");
+    click_target(&mut h, "settings:page-mix-cancel");
+    click_target(&mut h, "settings:page-white");
+    assert_eq!((chosen(), dark_page(&h), paper(&h)), (PageDark::White, false, None));
+    assert_eq!((h.state().app.session.dirty, h.state().app.session.rev()), (edited, rev), "the document isn't changed");
+    // A colour of one's own stands beside the six, chosen.
+    choose(PageDark::Colour([0x40, 0x10, 0x60]));
+    steps(&mut h, 2);
+    assert!(h.query_by_label("Your own colour").is_some());
+    in_dark_mode(&mut h, false);
+    assert_eq!((dark_page(&h), paper(&h)), (false, None), "light mode has white pages");
+}
+
 #[test]
 fn light_mode_has_white_pages_and_says_so() {
     let mut h = window(1200.0);
@@ -64,7 +113,8 @@ fn light_mode_has_white_pages_and_says_so() {
 /// Another file or an earlier version is a new session, with a view of its own.
 #[test]
 fn another_document_has_the_right_page_in_its_first_frame() {
-    for (choice, dark) in [(PageDark::Dark, true), (PageDark::White, false)] {
+    let cream = PageDark::Colour([0xFA, 0xF0, 0xDC]);
+    for (choice, dark) in [(PageDark::Dark, true), (PageDark::White, false), (PageDark::Colour(MIDNIGHT), true), (cream, false)] {
         let mut h = window(1400.0);
         choose(choice);
         in_dark_mode(&mut h, true);
@@ -73,6 +123,7 @@ fn another_document_has_the_right_page_in_its_first_frame() {
         h.state_mut().app.session = next;
         steps(&mut h, 1);
         assert_eq!((h.state().drawn_dark, dark_page(&h)), (dark, dark), "{choice:?}");
+        assert_eq!(paper(&h).map(|c| PageDark::Colour([c.0, c.1, c.2])).unwrap_or(if dark { PageDark::Dark } else { PageDark::White }), choice);
     }
 }
 
@@ -107,7 +158,7 @@ fn files_prints_and_copies_are_the_same_with_dark_and_white_pages() {
     let mut all = |h: &mut Harness<'static, Win>, choice: PageDark| {
         choose(choice);
         in_dark_mode(h, true);
-        assert_eq!(dark_page(h), choice == PageDark::Dark);
+        assert_eq!(dark_page(h), starbase_design::page_dark::dark_pages(true));
         run(h, "edit.copy", json!({}));
         steps(h, 1);
         let s = &h.state().app.session;
@@ -117,8 +168,10 @@ fn files_prints_and_copies_are_the_same_with_dark_and_white_pages() {
         (files, page, copies.borrow_mut().pop().expect("a copy"))
     };
     // A file may hold the second it was made in: a real difference is there every time.
-    let same = (0..4).any(|_| all(&mut h, PageDark::Dark) == all(&mut h, PageDark::White));
-    assert!(same, "the choice reached a file or a copy");
+    for other in [PageDark::Dark, PageDark::Colour(MIDNIGHT), PageDark::Colour([0xCC, 0xE8, 0xCF])] {
+        let same = (0..4).any(|_| all(&mut h, other) == all(&mut h, PageDark::White));
+        assert!(same, "{other:?} reached a file or a copy");
+    }
     let (_, _, (_, html)) = all(&mut h, PageDark::Dark);
     assert!(html.expect("formatted").to_uppercase().contains("0000FF"), "the stored blue is what is copied");
 }
@@ -128,7 +181,9 @@ fn files_prints_and_copies_are_the_same_with_dark_and_white_pages() {
 fn the_colour_menus_show_what_everyone_else_sees() {
     let mut h = window(1400.0);
     type_text(&mut h, "Words");
-    for (dark, choice, shown) in [(false, PageDark::Dark, false), (true, PageDark::White, false), (true, PageDark::Dark, true)] {
+    let (midnight, cream) = (PageDark::Colour(MIDNIGHT), PageDark::Colour([0xFA, 0xF0, 0xDC]));
+    let all = [(false, PageDark::Dark, false), (true, PageDark::White, false), (true, PageDark::Dark, true)];
+    for (dark, choice, shown) in all.into_iter().chain([(true, midnight, true), (true, cream, true), (false, cream, false)]) {
         choose(choice);
         in_dark_mode(&mut h, dark);
         for menu in ["Text colour", "Highlight colour"] {

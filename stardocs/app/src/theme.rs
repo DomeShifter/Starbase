@@ -105,10 +105,11 @@ pub(crate) fn set_browser_dark(app: &mut WordApp, dark: bool) {
     }
 }
 
-/// Card 638: the pages are drawn dark in dark mode unless this person chose white ones. Set in every
+/// Card 638: in dark mode the pages are dark, or white or the colour this person chose. Set in every
 /// frame before the page is drawn: another file or version on the page brings a view of its own.
 pub(crate) fn page_colour(app: &mut WordApp) {
     app.session.view.dark_mode = starbase_design::page_dark::dark_pages(is_dark());
+    app.screen_paper = starbase_design::page_dark::paper(is_dark()).map(|[r, g, b]| wordcraft_doc::Rgb(r, g, b));
 }
 
 /// Tooltips: dark grey with white text, 4 px corners (Google's look, as StarSheets has).

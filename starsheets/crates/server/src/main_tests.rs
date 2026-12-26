@@ -1474,6 +1474,45 @@ async fn documents_picture_round_trip() {
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 638: Drive repaints the light and the dark picture together, so `exact=1` gives only the
+/// asked look of exactly the asked version, never what stands in for it otherwise.
+#[tokio::test]
+async fn an_exact_picture_is_never_another_version_or_look() {
+    let app = app(false);
+    std::fs::write(app.store.root.join("Letter.docx"), b"doc").unwrap();
+    let id = app.store.synced_index().unwrap().keys().next().unwrap().clone();
+    let full = app.store.full("Letter.docx");
+    let ip = address();
+    let url = format!("/api/files/{id}/thumb");
+    let pic = |h: u32| tiny_skia::Pixmap::new(thumbs::WIDTH, h).unwrap().encode_png().unwrap();
+    let get = async |q: String| {
+        let g = send(&app, &ip, "GET", &format!("{url}?{q}"), "", &[], vec![]).await;
+        (g.status == 200).then_some(g.bytes)
+    };
+    let put = async |q: String, png: Vec<u8>| send(&app, &ip, "PUT", &format!("{url}?{q}"), "", &[], png).await.status;
+    let v = app.store.version_of(&full).unwrap();
+    let (light, dark) = (pic(40), pic(41));
+    assert_eq!(put(format!("version={v}"), light.clone()).await, 200);
+    assert_eq!(get(format!("exact=1&version={v}")).await, Some(light.clone()));
+    assert_eq!(get(format!("exact=1&version={v}&dark=1")).await, None, "the light one doesn't stand in for the dark one");
+    assert_eq!(get("dark=1".into()).await, Some(light.clone()), "as it does for everybody else");
+    assert_eq!(put(format!("version={v}&dark=1"), dark.clone()).await, 200);
+    assert_eq!(get(format!("exact=1&version={v}&dark=1")).await, Some(dark.clone()));
+    assert_eq!((get("exact=1".into()).await, get("exact=1&version=0-0".into()).await), (None, None));
+    // Saved: the light picture of the new version is there, the dark one is still the old version's.
+    std::fs::write(&full, b"a longer document").unwrap();
+    let v2 = app.store.version_of(&full).unwrap();
+    let light2 = pic(42);
+    assert_eq!(put(format!("version={v2}"), light2.clone()).await, 200);
+    assert_eq!(get(format!("exact=1&version={v2}")).await, Some(light2.clone()));
+    assert_eq!(get(format!("exact=1&version={v2}&dark=1")).await, None);
+    for look in ["", "&dark=1"] {
+        assert_eq!(get(format!("exact=1&version={v}{look}")).await, None, "a list read before the save: the old version is gone");
+    }
+    assert_eq!(get("dark=1".into()).await, Some(light2), "without exact this version's light one stands in, as before");
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
 /// Card 235: the server draws a Kanban board's picture (columns and card titles), new for
 /// each saved version, as it does a spreadsheet's.
 #[tokio::test]

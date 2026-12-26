@@ -596,25 +596,12 @@ impl Open {
     /// The Custom colour window over this one.
     fn mix(&mut self, ctx: &Context, look: &Look, acts: &mut Vec<Act>) {
         let Some((background, mut c)) = self.custom else { return };
-        let out = ui::pick_dialog(ctx, look, "borders_colour", 280.0, "Custom colour", "", |ui| {
-            // egui's own control, in egui's own letters: ours have no sign for its Copy button.
-            ui.scope(|ui| {
-                ui.reset_style();
-                egui::widgets::color_picker::color_picker_color32(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque);
-            });
-            ui::shared_style(ui);
-            let buttons = ui::dialog_footer(ui, look, &["Cancel", "Choose"], true);
-            target(ui.ctx(), "borders:mix:cancel", buttons[0].rect);
-            target(ui.ctx(), "borders:mix:choose", buttons[1].rect);
-            (buttons[0].clicked(), buttons[1].clicked())
-        });
-        let (cancel, choose) = out.inner;
-        self.custom = Some((background, c));
-        if choose || ctx.input(|i| i.key_pressed(egui::Key::Enter)) && ctx.memory(|m| m.focused()).is_none() {
+        let out = ui::custom_colour(ctx, look, "borders_colour", &mut c);
+        target(ctx, "borders:mix:cancel", out.cancel);
+        target(ctx, "borders:mix:choose", out.choose);
+        self.custom = out.done.is_none().then_some((background, c));
+        if out.done == Some(true) {
             acts.push(Act::Colour(background, Paint::Is(Rgb(c.r(), c.g(), c.b()))));
-            self.custom = None;
-        } else if cancel || out.dismiss {
-            self.custom = None;
         }
     }
 }
