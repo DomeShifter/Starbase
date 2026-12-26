@@ -553,19 +553,26 @@ fn three_cards() -> Rc<FakeServer> {
 /// Two quick clicks on Yes (or No): the next card slides under the pointer, and the second click
 /// must not answer it. After a second it can be answered.
 #[test]
-fn two_quick_clicks_on_a_card_answer_one_question() {
-    for word in ["yes", "no"] {
-        let mut d = people(&three_cards());
-        let at = at(&d, &format!("people:same-{word}"));
-        d.click_at(at);
-        d.click_at(at);
-        d.frames(3);
-        assert_eq!(sent(&d).len(), 1, "{word}: one question answered");
-        d.frames(14);
-        d.click_at(at);
-        d.frames(3);
-        assert_eq!(sent(&d).len(), 2, "{word}: a second later the next one can be");
-    }
+fn two_quick_clicks_on_yes_answer_one_question() {
+    one_answer_at_a_time("yes");
+}
+
+#[test]
+fn two_quick_clicks_on_no_answer_one_question() {
+    one_answer_at_a_time("no");
+}
+
+fn one_answer_at_a_time(word: &str) {
+    let mut d = people(&three_cards());
+    let at = at(&d, &format!("people:same-{word}"));
+    d.click_at(at);
+    d.click_at(at);
+    d.frames(3);
+    assert_eq!(sent(&d).len(), 1, "{word}: one question answered");
+    d.frames(14);
+    d.click_at(at);
+    d.frames(3);
+    assert_eq!(sent(&d).len(), 2, "{word}: a second later the next one can be");
 }
 
 /// A click that closes the window with all faces must not answer the card behind it either.
