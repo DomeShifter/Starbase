@@ -27,10 +27,13 @@ pub(crate) fn facts(app: &App, me: Option<&User>, file: &str, at: i64) -> Value 
     json!({ "at": at, "by": name, "you": you })
 }
 
-/// The facts of `file` right after a save, for its answer (`last_save`). Not under the store lock: the list
-/// of changes may have to be read again.
+/// The facts of `file` right after a save, for its answer (`last_save`). Call it without the
+/// store lock: only the look-up takes it (that may write the index); the list of changes is read after it.
 pub(crate) fn after_save(app: &App, me: Option<&User>, file: &str) -> Option<Value> {
-    let path = Access::path_for(&app.store, app.auth, me, file)?;
+    let path = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        Access::path_for(&app.store, app.auth, me, file)
+    }?;
     let at = written(&app.store.full(&path))?;
     Some(facts(app, me, file, at))
 }

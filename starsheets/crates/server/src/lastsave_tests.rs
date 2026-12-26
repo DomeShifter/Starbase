@@ -92,3 +92,27 @@ fn who_changed_a_file_is_read_once_until_something_changes() {
     assert_eq!((who("f2").as_deref(), who("f1").as_deref()), (Some("eve"), Some("bob")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Looking a file up may write the index (a file moved outside Starbase is searched for): that waits for whoever
+/// holds the store lock, or it would put an older index over theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_look_up_after_a_save_waits_for_the_store_lock() {
+    let (app, ip, boss) = owned().await;
+    let made = send(&app, &ip, "POST", "/api/files?name=Moved.docx", &boss, &[SAME], b"one".to_vec()).await;
+    assert!(made.status < 300, "{:?}", made.json);
+    let id = made.json["id"].as_str().unwrap().to_string();
+    let index = || std::fs::read(app.store.index_path()).unwrap_or_default();
+    let (said, answer) = std::sync::mpsc::channel();
+    let before = {
+        let _g = app.lock.lock().unwrap();
+        let from = app.store.full(&app.store.path_of(&id).unwrap().unwrap());
+        std::fs::rename(&from, from.with_file_name("Elsewhere.docx")).unwrap();
+        let (before, app2) = (index(), app.clone());
+        std::thread::spawn(move || said.send(lastsave::after_save(&app2, None, &id)));
+        assert!(answer.recv_timeout(Duration::from_millis(700)).is_err(), "looked up while somebody else held the lock");
+        assert_eq!(index(), before, "the index was written while somebody else held the lock");
+        before
+    };
+    let _ = answer.recv_timeout(Duration::from_secs(20)).expect("it goes on once the lock is free");
+    assert_ne!(index(), before, "this look-up writes the index, or the test proves nothing");
+}
