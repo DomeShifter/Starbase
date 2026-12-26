@@ -560,7 +560,7 @@ fn s634_a_long_afternoon_loses_nothing() {
             let word = if rnd(2) == 0 { format!("p{n}") } else { format!("P{n}") };
             let there = mine.iter().find(|w| key(w) == format!("p{m}")).cloned();
             let step = rnd(10);
-            log.push(format!("{step} {word} {there:?}"));
+            log.push(format!("{step} {word} {}", there.as_deref().unwrap_or("-")));
             match step {
                 0 | 1 => {
                     click(&mut h, "Add a word");
@@ -632,14 +632,14 @@ fn s634_a_long_afternoon_loses_nothing() {
             }
             h.run_steps(2);
             let here: BTreeSet<String> = h.state().texts().into_iter().filter(|w| key(w).starts_with('p')).collect();
-            assert_eq!(here, mine, "seed {seed}: {log:#?}");
+            assert_eq!(here, mine, "seed {seed}: {}", log.join("; "));
         }
         h.state_mut().answer();
         h.state_mut().book.ask_read();
         serve(&mut h);
         let all: BTreeSet<String> = mine.union(&theirs).cloned().collect();
         let server: BTreeSet<String> = h.state().server.values().map(|e| e.text.clone()).collect();
-        assert_eq!(server, all, "seed {seed}: {log:#?}");
+        assert_eq!(server, all, "seed {seed}: {}", log.join("; "));
         assert_eq!(h.state().leaked, [], "seed {seed}");
     }
 }
