@@ -177,7 +177,7 @@ fn a_note_number_in_a_heading_is_left_alone() {
     use wordcraft_doc::para::{InlineObject, OBJ};
     let mut p = heading("Heading1", "Getting started");
     let small = CharProps { size: Some(7.0), ..Default::default() };
-    p.insert_object(15, InlineObject::NoteRef { kind: wordcraft_doc::NoteKind::Footnote, id: 1, custom: String::new() }, &small).unwrap();
+    p.insert_object(15, InlineObject::NoteRef { kind: wordcraft_doc::para::NoteKind::Footnote, id: 1, custom: String::new() }, &small).unwrap();
     assert!(p.text.ends_with(OBJ));
     let mut doc = with(vec![p]);
     assert!(count_all(&doc).rows.is_empty());
@@ -248,7 +248,7 @@ fn a_heading_style_is_known_by_its_name() {
 #[test]
 fn a_heading_in_a_tables_first_row_is_judged_as_the_page_draws_it() {
     let mut h = window(1400.0);
-    run(&mut h, "table.insert", json!({"rows": 2, "cols": 2}));
+    run(&mut h, "insert.table", json!({"rows": 2, "cols": 2}));
     let mut doc = h.state().app.session.doc.clone();
     let styled = doc.styles.styles.iter().filter_map(|s| Some((s.id.clone(), doc.styles.table_style(&s.id)?)));
     let bold = |s: &wordcraft_doc::styles::TableStyleProps| s.part(wordcraft_doc::styles::TablePart::FirstRow).chr.bold == Some(true);
@@ -298,7 +298,7 @@ fn three() -> Document {
 fn opened(doc: Document) -> H {
     let mut h = window(1400.0);
     put(&mut h, doc);
-    run(&mut h, "stardocs.styles", json!({}));
+    crate::styles_panel::ask(&h.ctx);
     steps(&mut h, 4);
     h
 }
@@ -444,7 +444,7 @@ fn spelling_and_styles_give_way_to_each_other() {
     keys(&mut h, Modifiers::NONE, Key::F7);
     steps(&mut h, 4);
     assert_eq!(panel(&mut h), json!({"open": false}));
-    run(&mut h, "stardocs.styles", json!({}));
+    crate::styles_panel::ask(&h.ctx);
     steps(&mut h, 3);
     assert_eq!(panel(&mut h)["open"], true);
     assert_eq!(h.state_mut().state()["spelling"]["open"], false);
