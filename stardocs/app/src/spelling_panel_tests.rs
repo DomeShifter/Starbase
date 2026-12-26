@@ -856,6 +856,28 @@ fn page_setup_closes_special_characters_and_drops_a_slow_search() {
     assert_eq!((h.state().shell.page_setup.is_open(), &h.state().app.session.sel), (true, &sel));
 }
 
+/// The other windows (here the list of shortcuts, with no box typed in, as Share is): F7 does nothing behind them
+/// either, and the keyboard comes back to the panel.
+#[test]
+fn f7_does_nothing_behind_any_window_over_the_panel() {
+    let mut h = open("See teh cat.");
+    type_text(&mut h, "te");
+    keys(&mut h, Modifiers::COMMAND, Key::Slash);
+    steps(&mut h, 2);
+    let shortcuts = |h: &mut H| h.state_mut().state()["dialogs"]["shortcuts"].clone();
+    assert_eq!(shortcuts(&mut h), true);
+    h.ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
+    f7(&mut h);
+    type_text(&mut h, "x");
+    let p = panel(&mut h);
+    assert_eq!((&p["keyboard"], &p["typed"]), (&json!(false), &json!("te")), "the panel behind it got nothing");
+    press(&mut h, Key::Escape);
+    let p = panel(&mut h);
+    assert_eq!((shortcuts(&mut h), &p["open"], &p["keyboard"]), (json!(false), &json!(true), &json!(true)), "Esc closes the window alone");
+    type_text(&mut h, "a");
+    assert_eq!((panel(&mut h)["open"].clone(), text(&mut h)), (json!(true), "See teh cat.".into()));
+}
+
 /// Superscript and subscript have keys of Docs' own: typed in a box, or on a row of the panel, they leave the
 /// document alone.
 #[test]

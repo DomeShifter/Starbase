@@ -1952,7 +1952,7 @@ impl Shell {
     /// Before the app reads its keys (each host calls it first): while the spelling panel has the keyboard, a
     /// letter must not reach the text. Not while Print covers them both: its keys are its own.
     pub fn before_keys(&mut self, app: &WordApp, ctx: &egui::Context) {
-        if self.covered(ctx) {
+        if self.window_over(ctx) {
             // F7 works from anywhere, so it would open the panel behind the window.
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::F7, .. })));
         } else if !self.palette.is_open() && !printing(app) {
@@ -2014,8 +2014,9 @@ impl Shell {
                 }
             }
         }
-        let covered = self.covered(ui.ctx());
-        let back = self.spelling.back_from_window(app, ui.ctx(), covered);
+        // An emoji goes in the text, and typing goes on behind it.
+        let over = self.window_over(ui.ctx()) && !self.emoji.open;
+        let back = self.spelling.back_from_window(app, ui.ctx(), over);
         self.spelling.ui(app, ui, refused);
         back && self.spelling.is_open()
     }
