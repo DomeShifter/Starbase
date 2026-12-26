@@ -2477,7 +2477,8 @@ fn star_paint(ui: &Ui, painter: &egui::Painter, rect: Rect, on: bool, hot: bool)
 fn decode(bytes: Vec<u8>, max: u32, k: Key, inbox: Arc<Mutex<Vec<Got>>>, ctx: egui::Context) {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move {
-        let img = decode_web(bytes, max).await;
+        let map = k.0.starts_with("map/");
+        let img = decode_web_as(bytes, max, map).await;
         PhotoMode::push(&inbox, &ctx, Got::Image(k, img));
     });
     #[cfg(not(target_arch = "wasm32"))]
@@ -2535,6 +2536,13 @@ pub(super) fn best_format() -> Option<bool> {
 /// the pixels come back through a canvas.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
+    decode_web_as(bytes, max, false).await
+}
+
+/// `in_memory`: the canvas is not on the graphics card. Reading pixels back from there makes the page
+/// wait for everything being drawn: 28 ms for each picture of the world map while zooming, against 2.
+#[cfg(target_arch = "wasm32")]
+async fn decode_web_as(bytes: Vec<u8>, max: u32, in_memory: bool) -> Option<egui::ColorImage> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     let w = web_sys::window()?;
@@ -2557,7 +2565,9 @@ pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
         (bw, bh) = (nw, nh);
     }
     let canvas = web_sys::OffscreenCanvas::new(bw, bh).ok()?;
-    let cx: web_sys::OffscreenCanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+    let how = js_sys::Object::new();
+    js_sys::Reflect::set(&how, &"willReadFrequently".into(), &in_memory.into()).ok()?;
+    let cx: web_sys::OffscreenCanvasRenderingContext2d = canvas.get_context_with_context_options("2d", &how).ok()??.dyn_into().ok()?;
     cx.draw_image_with_image_bitmap(&bmp, 0.0, 0.0).ok()?;
     bmp.close();
     let data = cx.get_image_data(0.0, 0.0, bw as f64, bh as f64).ok()?;

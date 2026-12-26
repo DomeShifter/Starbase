@@ -33,7 +33,8 @@ def run(s, b):
     s.click_text("photos:menu:view:places")
     if not check(s.wait_for(lambda: m().get("loaded") and m().get("stacks"), 60), f"{b}: pictures on the map"):
         return
-    check(s.wait_for(full, 20), f"{b}: every piece of the view is there ({f().get('shown')} of {f().get('wanted')})")
+    if not check(s.wait_for(full, 20), f"{b}: every piece of the view is there ({f().get('shown')} of {f().get('wanted')})"):
+        return
     s.shot(f"{b}-1-places")
 
     def apart(where):
