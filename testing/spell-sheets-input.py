@@ -3,7 +3,7 @@
 
 Run against an isolated Starbase test server:  python3 testing/spell-sheets-input.py --testn <n>
 Needs accounts ada and bob (the test server's seed users). Reads the hook's `spell` state
-(on, lang, loaded, source, words, migrated, marked = words underlined in the cell being typed).
+(on, lang, loaded, source, words, marked = words underlined in the cell being typed).
 """
 import argparse
 import subprocess
@@ -53,7 +53,7 @@ def close_settings(s):
 def check(browser, testn):
     with Session(browser, testn=testn, outdir="shots") as s:
         s.sign_in("ada")
-        # Old browser-only list (must move to the account once, then be deleted from localStorage).
+        # A browser list from before, without an account's name on it: left as it is (card 632).
         s.open("sheets")
         # Re-runnable: start from an empty word list (earlier runs leave words on the account).
         s.pg.evaluate("fetch('/api/words').then(r=>r.json()).then(j=>Promise.all((j.words||[]).map(w=>fetch('/api/words/'+encodeURIComponent(w),{method:'DELETE'}))))")
@@ -65,10 +65,9 @@ def check(browser, testn):
         type_in_cell(s, "colour wrld London")
         waitfor(s, lambda: s.snapshot("spell.loaded") == "en-GB" and s.snapshot("spell.source") == "Server", "UK dictionary + words loaded")
         waitfor(s, lambda: marked(s) == ["wrld"], "only wrld marked (colour right in UK, London skipped)")
-        # 8. old localStorage list migrated (after the 200), and gone from the browser.
-        waitfor(s, lambda: s.snapshot("spell.migrated") is True, "old list migrated")
-        assert {"zebrafishx", "kanbanx"} <= set(s.snapshot("spell.words")), s.snapshot("spell.words")
-        assert s.pg.evaluate("localStorage.getItem('starsheets_words')") is None
+        # 8. The list without a name stays in the browser and is not taken for the account's.
+        assert not {"zebrafishx", "kanbanx"} & set(s.snapshot("spell.words")), s.snapshot("spell.words")
+        assert s.pg.evaluate("localStorage.getItem('starsheets_words')") == "zebrafishx\nkanbanx"
 
         # 4. Suggestion: click the marked word, pick "world"; then Add to dictionary for another word.
         stop_edit(s)
