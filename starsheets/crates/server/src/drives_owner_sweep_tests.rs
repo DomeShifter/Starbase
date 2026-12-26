@@ -212,11 +212,13 @@ fn answered(r: &Got) -> bool {
 }
 
 /// Numbers that move by themselves, so two answers a moment apart need not be alike: (route, the
-/// number's name, what it is). None says anything about folders; the rest of the answer is compared.
+/// number's name with what it is in, what it is). None says anything about folders; the rest of the
+/// answer is compared.
 const MOVING: &[(&str, &str, &str)] = &[
     ("/api/bin-purge", "now", "the time in seconds"),
     ("/api/me/settings", "now", "the time in milliseconds"),
     ("/api/usage", "free", "free space on the disk every test (and every build) writes to"),
+    ("/api/photos/map", "detail/free", "the same free space"),
 ];
 
 /// Everything of a reply that must not change: all of it but the numbers of `MOVING`.
@@ -225,7 +227,9 @@ fn whole(pattern: &str, r: &Got) -> (u16, Vec<u8>, Vec<String>) {
     heads.sort();
     let mut bytes = r.bytes.clone();
     for (_, name, _) in MOVING.iter().filter(|(route, _, _)| *route == pattern) {
-        let number = r.json[*name].as_u64().unwrap_or_else(|| panic!("no {name:?} in {pattern}: {}", r.json));
+        let number = r.json.pointer(&format!("/{name}")).and_then(Value::as_u64);
+        let number = number.unwrap_or_else(|| panic!("no {name:?} in {pattern}: {}", r.json));
+        let name = name.rsplit('/').next().unwrap_or(name);
         let (part, text) = (format!("\"{name}\":{number}"), String::from_utf8(bytes).unwrap());
         assert_eq!(text.matches(&part).count(), 1, "{part} once in {text}");
         bytes = text.replace(&part, "").into_bytes();
