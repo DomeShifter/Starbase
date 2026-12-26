@@ -974,8 +974,9 @@ impl Dice {
     }
 }
 
-/// Whether a comment put on `word` is on it now. Where a line was edited in two places in one step it
-/// can be on a part of its word, or also on what was typed right beside it: no text tells which.
+/// Whether a comment put on `word` is on it now. On a part of it where its line was edited in two
+/// places since the file; also on the word typed before it when both begin with the same letter:
+/// "w" + "iktclbm w" + "rmfupfr" reads the same as a word typed in front.
 fn is_on(on: &str, word: &str) -> bool {
     !on.is_empty() && (word.contains(on) || on.contains(word))
 }
