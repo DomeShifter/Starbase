@@ -28,6 +28,8 @@ struct Page {
     /// Two of the cards and dialogs that are drawn over the bar.
     notes: crate::notes::Notes,
     find: crate::findreplace::FindReplace,
+    /// Two boxes in a dialog, when shown.
+    dialog: Option<[String; 2]>,
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
 }
@@ -59,6 +61,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         marker: None,
         notes: Default::default(),
         find: Default::default(),
+        dialog: None,
         spell: Default::default(),
         edit_menu: Default::default(),
     };
@@ -89,6 +92,13 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.notes.intercept(&mut p.app, &ctx);
                 p.notes.ui(&mut p.app, ui);
                 p.find.intercept(&mut p.app);
+                if let Some([one, two]) = &mut p.dialog {
+                    crate::house::dialog(&ctx, "test_dialog", 460.0, "Two boxes", None, |ui| {
+                        crate::house::text_box(ui, "one", one, "");
+                        crate::house::text_box(ui, "two", two, "");
+                        ui.add_space(270.0);
+                    });
+                }
                 p.spell.ui(&mut p.app, &ctx);
                 p.edit_menu.ui(&mut p.app, &ctx);
                 p.arrived.ui(&mut p.app, &ctx, None);
@@ -442,8 +452,10 @@ fn both_fields_of_a_dialog_over_the_bar_can_be_typed_in() {
             arrives(&h, LATE);
         }
         h.run_steps(3);
-        push(&mut h, Key::H, Modifiers::COMMAND);
+        h.state_mut().dialog = Some(Default::default());
         h.run_steps(3);
+        let first = fields(&h)[0].0.center();
+        click(&mut h, first);
         type_text(&mut h, "old");
         let second = fields(&h)[1].0.center();
         if with {

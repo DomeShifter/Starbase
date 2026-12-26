@@ -93,17 +93,15 @@ fn every_key_has_one_owner_however_the_frames_fall() {
         } else {
             keys().into_iter().for_each(|k| frame(&mut h, vec![k]));
         }
-        h.run_steps(3);
+        h.run_steps(4);
         let p = h.state();
         assert!(!p.bar.open);
         assert_eq!(p.page, "pq<Enter>", "together: {together}");
-        if !together {
-            assert_eq!((p.bar.find.as_str(), p.bar.with.as_str()), ("cats", "dog"));
-        }
+        assert_eq!((p.bar.find.as_str(), p.bar.with.as_str()), ("cats", "dog"), "together: {together}");
+        assert_eq!(p.asked.iter().map(|a| a.step).sum::<i32>(), 1, "together: {together}");
     }
 }
 
-/// The two halves a browser does send together, without the Escape.
 #[test]
 fn letters_before_ctrl_f_stay_on_the_page() {
     let mut h = strip();

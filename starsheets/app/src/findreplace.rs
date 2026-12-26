@@ -315,7 +315,9 @@ impl FindReplace {
         let ctx = ui.ctx().clone();
         let doc = app.session.active().map(|d| d.uid);
         if self.doc != doc {
-            self.close(&ctx);
+            if self.doc.is_some() {
+                self.close(&ctx);
+            }
             (self.doc, self.shown) = (doc, None);
         }
         // Delete the word before: no app uses it, and a browser closes the tab.

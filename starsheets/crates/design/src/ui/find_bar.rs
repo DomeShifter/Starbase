@@ -56,6 +56,9 @@ pub struct FindBar {
     covered: bool,
     /// This frame's keys of each box; the page's own stay in the input.
     lanes: [Vec<Event>; 3],
+    /// Keys that wait for the next frame, because what came before them has to be done first: letters for
+    /// the page before a Ctrl+F, words and steps before an Escape.
+    held: Vec<Event>,
     /// Escape closed the strip and is still down: its repeats are nobody's.
     escape_down: bool,
 }
@@ -203,6 +206,7 @@ impl FindBar {
         let ctx = ui.ctx();
         let mut asked = FindAsked::default();
         self.lanes = Default::default();
+        let held = std::mem::take(&mut self.held);
         self.covered = with.covered || !ctx.memory(|m| m.is_above_modal_layer(ui.layer_id()));
         if self.covered {
             self.holds = None;
@@ -221,25 +225,39 @@ impl FindBar {
         // the focus before anybody has seen the key: then the box had it.
         let focused = ctx.memory(|m| m.focused());
         let moved = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape | Key::Tab, pressed: true, .. })));
-        let mut at = boxed(focused).or(self.holds.filter(|_| focused.is_none() && moved)).filter(|_| self.open);
-        let began = at;
+        let mut at = boxed(focused).or(self.holds.filter(|_| focused.is_none() && moved)).or(self.wants).filter(|_| self.open);
         if at.is_some() {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
+        eprintln!("keys focused {focused:?} box {:?} holds {:?} at {at:?} ev {:?}", boxed(focused), self.holds, ctx.input(|i| i.events.clone()));
         let menu = egui::Popup::is_any_open(ctx);
         let replaces = with.can_replace;
         let mut page: Vec<Event> = vec![];
         let mut keyed_page = false;
-        let events = ctx.input_mut(|i| std::mem::take(&mut i.events));
+        let ctrl_h = with.ctrl_h.map(|n| n + held.len());
+        let mut events = held;
+        events.append(&mut ctx.input_mut(|i| std::mem::take(&mut i.events)));
         let count = events.len();
         let marked = events.into_iter().map(Some).enumerate().flat_map(|(n, e)| {
-            let h = (with.ctrl_h == Some(n)).then_some(None);
+            let h = (ctrl_h == Some(n)).then_some(None);
             h.into_iter().chain([e])
         });
         // Taken out behind the last event that is left.
-        let late = with.ctrl_h.filter(|n| *n >= count).map(|_| None);
+        let late = ctrl_h.filter(|n| *n >= count).map(|_| None);
+        let ctrl_h_key = Event::Key { key: Key::H, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL };
         for e in marked.chain(late) {
+            if !self.held.is_empty() {
+                match e {
+                    Some(e) if !is_key(&e) => page.push(e),
+                    e => self.held.push(e.unwrap_or_else(|| ctrl_h_key.clone())),
+                }
+                continue;
+            }
             let Some(e) = e else {
+                if keyed_page {
+                    self.held.push(ctrl_h_key.clone());
+                    continue;
+                }
                 self.opened(&mut asked, &mut at, replaces);
                 continue;
             };
@@ -253,6 +271,11 @@ impl FindBar {
                     self.escape_down = false;
                 }
                 match key {
+                    // The page has its letters first.
+                    Key::F | Key::H | Key::F3 if keyed_page && *pressed && (*key == Key::F3 || command) => {
+                        self.held.push(e);
+                        continue;
+                    }
                     Key::F | Key::H if command => {
                         if *pressed && !*repeat {
                             self.opened(&mut asked, &mut at, *key == Key::H && replaces);
@@ -288,9 +311,12 @@ impl FindBar {
                             page.push(e);
                             continue;
                         }
+                        Key::Escape if asked != FindAsked::default() || self.lanes.iter().any(|l| !l.is_empty()) => {
+                            self.held.push(e);
+                            continue;
+                        }
                         Key::Escape => {
                             (self.open, self.escape_down, asked.handed_over) = (false, true, true);
-                            asked.step = 0;
                             at = None;
                             continue;
                         }
@@ -321,6 +347,9 @@ impl FindBar {
         }
         ctx.input_mut(|i| i.events = page);
         self.later = None;
+        if !self.held.is_empty() {
+            ctx.request_repaint();
+        }
         if !self.open {
             self.lanes = Default::default();
             if asked.handed_over {
@@ -331,10 +360,6 @@ impl FindBar {
         asked.handed_over = false;
         if at.is_some() {
             self.wants = at;
-        }
-        // What was typed on the page before the strip got the keyboard is still the page's.
-        if began.is_none() && keyed_page {
-            self.later = self.wants.take();
         }
         asked
     }
@@ -364,6 +389,7 @@ impl FindBar {
         let mut out = FindBarOut::default();
         let covered = self.covered;
         let before = ctx.memory(|m| m.focused());
+        eprintln!("show wants {:?} before {:?} clicked {}", self.wants, boxed(before), ctx.input(|i| i.pointer.primary_pressed()));
         let wants = self.wants.take().filter(|_| !covered);
         let mut lanes = std::mem::take(&mut self.lanes);
         let mut boxes = FindBoxes { lanes: &mut lanes, wants, changed: [false; 3], drawn: [false; 3] };
@@ -401,8 +427,6 @@ impl FindBar {
         let focused = boxed(ctx.memory(|m| m.focused()));
         if on_strip && focused.is_none() {
             self.wants = Some(self.last_box(parts.can_replace));
-        } else if clicked.is_some() && !on_strip {
-            self.later = None;
         }
         if let Some(n) = self.wants.take() {
             let typed_on_page = ctx.input(|i| i.events.iter().any(is_key));
@@ -411,12 +435,6 @@ impl FindBar {
             } else {
                 ctx.memory_mut(|m| m.request_focus(find_box_id(n)));
             }
-        } else if self.later.is_some() && focused.is_some() {
-            // The page first, with the keyboard where it was.
-            ctx.memory_mut(|m| match before {
-                Some(id) => m.request_focus(id),
-                None => (0..BOX_NAMES.len()).for_each(|n| m.surrender_focus(find_box_id(n))),
-            });
         }
         if close {
             self.close(&ctx);
