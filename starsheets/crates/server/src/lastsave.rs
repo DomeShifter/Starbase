@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::auth::{self, User};
+use crate::sharing::Access;
 use crate::store::Store;
 use crate::{App, spaces};
 
@@ -28,7 +29,8 @@ pub(crate) fn facts(app: &App, me: Option<&User>, file: &str, at: i64) -> Value 
 
 /// The facts of `file` right after a save, for its answer (`last_save`).
 pub(crate) fn after_save(app: &App, me: Option<&User>, file: &str) -> Option<Value> {
-    let at = app.store.path_of(file).ok().flatten().and_then(|path| written(&app.store.full(&path)))?;
+    let path = Access::path_for(&app.store, app.auth, me, file)?;
+    let at = written(&app.store.full(&path))?;
     Some(facts(app, me, file, at))
 }
 
