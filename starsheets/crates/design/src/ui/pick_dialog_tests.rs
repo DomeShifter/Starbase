@@ -34,6 +34,8 @@ struct Page {
     first: String,
     /// Clicks that reached the page beside its box.
     on_page: usize,
+    /// Presses that a page would see that reads the mouse itself, as a canvas does.
+    presses: usize,
 }
 
 type Win = Harness<'static, Page>;
@@ -69,6 +71,7 @@ fn page(set: impl FnOnce(&mut Page)) -> Win {
         list_shown: false,
         first: String::new(),
         on_page: 0,
+        presses: 0,
     };
     set(&mut p);
     let mut h = Harness::builder().with_size(vec2(1200.0, 600.0)).build_ui_state(draw, p);
@@ -79,6 +82,9 @@ fn page(set: impl FnOnce(&mut Page)) -> Win {
 
 fn draw(ui: &mut Ui, p: &mut Page) {
     let ctx = ui.ctx().clone();
+    if !p.open && ctx.input(|i| i.pointer.any_pressed()) {
+        p.presses += 1;
+    }
     if p.open {
         let mut form = std::mem::take(&mut p.form);
         let o = FormOptions {
@@ -409,7 +415,7 @@ fn clicks_and_letters_of_one_frame_keep_their_order() {
         at_once(&mut h, [&clicks(one)[..], &[text("a")], &clicks(other), &[text("b")]].concat());
         steps(&mut h, 8);
         assert_eq!((has(&h), ends(&h)), (is("", "", "ab"), &[end][..]), "{end:?}, letters, another button");
-        assert_eq!(h.state().on_page, 0, "{end:?}");
+        assert_eq!((h.state().on_page, h.state().presses), (0, 0), "{end:?}");
         assert!(!h.ctx.input(|i| i.pointer.any_down()), "{end:?}: no button is left down");
         click(&mut h, other);
         assert_eq!(h.state().on_page, 1, "the page has the mouse again");
