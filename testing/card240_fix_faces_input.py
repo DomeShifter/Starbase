@@ -64,10 +64,17 @@ def main():
             return s.pg.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(target)},{json.dumps(kw)}))")
 
         s.sign_in("bob")
-        if person_id() is None:
-            groups = sorted(people().get("groups") or [], key=lambda g: -(g.get("count") or 0))
-            if rec("seed: a big group to name", groups and (groups[0].get("count") or 0) >= 20, [g.get("count") for g in groups][:6]):
-                s.ctx.request.post(s.base + f"/api/photos/people/{groups[0]['id']}/name", data=json.dumps({"name": WHO}), headers=J)
+        # The seed's groups are small: all of them joined make one big person (again after a run in another browser took faces off).
+        lst = people()
+        all_ = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda g: -(g.get("count") or 0))
+        big = person_id() or (all_ and all_[0]["id"])
+        rest = [g["id"] for g in all_ if g["id"] != big]
+        if (faces_total() or 0) < 18 and rest:
+            r = s.ctx.request.post(s.base + "/api/photos/people/merge", data=json.dumps({"ids": rest, "into": big}), headers=J)
+            big = r.json().get("person") or big if r.ok else big
+        if person_id() is None and big:
+            s.ctx.request.post(s.base + f"/api/photos/people/{big}/name", data=json.dumps({"name": WHO}), headers=J)
+        rec("seed: a person with many faces", (faces_total() or 0) >= 18, (faces_total(), [g.get("count") for g in all_]))
         s.open("drive", tab="photos")
         time.sleep(6)
 
@@ -96,7 +103,7 @@ def main():
             return rec(tag, got is not None and before - got == want, (before, got))
 
         for w in widths:
-            s.pg.set_viewport_size({"width": w, "height": 800})
+            s.pg.set_viewport_size({"width": w, "height": 520})  # (low, so that some twenty faces scroll)
             time.sleep(1.5)
             tag = f"{br}-{w}"
             try:
