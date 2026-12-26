@@ -673,4 +673,4 @@ fn element(e: &BytesStart) -> Result<El, String> {
 
 #[cfg(test)]
 #[path = "comments_only_tests.rs"]
-mod tests;
+pub(crate) mod tests;
