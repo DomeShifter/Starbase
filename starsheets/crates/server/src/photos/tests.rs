@@ -849,6 +849,8 @@ mod settle_scan_tests;
 mod shared_albums_kept_tests;
 #[path = "shared_albums_tests.rs"]
 mod shared_albums_tests;
+#[path = "shared_all_tests.rs"]
+mod shared_all_tests;
 #[path = "shared_page_paging_tests.rs"]
 mod shared_page_paging_tests;
 #[path = "shared_page_tests.rs"]

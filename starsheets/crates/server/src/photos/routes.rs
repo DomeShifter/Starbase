@@ -275,6 +275,9 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     if !["taken", "name", "modified"].contains(&sort.as_str()) {
         return error(400, "sort is taken, name or modified");
     }
+    if q.contains_key("shared") {
+        return super::shared_all::route(app, q, &sort, desc, me).await;
+    }
     if q.get("all").is_some_and(|v| v == "1" || v == "true") {
         // Card 312 P3: the timeline asks its months first, then each month as it scrolls into view.
         let tz = q.get("tz").and_then(|t| t.parse::<i64>().ok()).unwrap_or(0).clamp(-14 * 3600, 14 * 3600);
@@ -379,14 +382,8 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         .into_iter()
         .filter_map(|r| {
             let id = ids.get(&r.path)?;
-            let modified = r.mtime_ns.div_euclid(1_000_000_000);
-            let key = match sort.as_str() {
-                "name" => r.name.to_lowercase(),
-                "modified" => format!("{modified:020}"),
-                _ => r.meta.taken.clone().map(|t| t.chars().take(19).collect()).unwrap_or_else(|| iso(modified)),
-            };
             let v = photo_json(&r, id, places);
-            Some((format!("{key}\u{0}{}", r.path), v))
+            Some((sort_key(&sort, &r), v))
         })
         .collect();
     items.sort_by(|a, b| a.0.cmp(&b.0));
@@ -407,9 +404,21 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     )
 }
 
+/// What a listing sorts a picture by (`taken`, `name` or `modified`), then its path.
+pub(super) fn sort_key(sort: &str, r: &super::index::Row) -> String {
+    let modified = r.mtime_ns.div_euclid(1_000_000_000);
+    let key = match sort {
+        "name" => r.name.to_lowercase(),
+        "modified" => format!("{modified:020}"),
+        _ => r.meta.taken.clone().map(|t| t.chars().take(19).collect()).unwrap_or_else(|| iso(modified)),
+    };
+    format!("{key}\u{0}{}", r.path)
+}
+
 /// Stacks a camera RAW file with the JPEG of the same base name in the same folder
 /// (IMG_0001.CR2 + IMG_0001.JPG): the RAW leaves the list and rides on the JPEG as `stack`
-/// (id, name, size, media, v, state). A RAW with no JPEG beside it stays a picture of its own.
+/// (id, name, size, media, v, state). A RAW with no JPEG beside it stays a picture of its own, and
+/// so does one reached through a shared album: its folder isn't told, so "beside it" isn't known.
 pub(super) fn stack_raw_pairs(photos: Vec<Value>) -> Vec<Value> {
     let key = |p: &Value| {
         let name = p["name"].as_str().unwrap_or("");
@@ -418,14 +427,14 @@ pub(super) fn stack_raw_pairs(photos: Vec<Value>) -> Vec<Value> {
     };
     let mut jpegs: HashMap<(String, String), usize> = HashMap::new();
     for (i, p) in photos.iter().enumerate() {
-        if p["media"] == "image/jpeg" {
+        if p["media"] == "image/jpeg" && p["album"].is_null() {
             jpegs.entry(key(p)).or_insert(i);
         }
     }
     let mut stacks: HashMap<usize, Vec<Value>> = HashMap::new();
     let mut hidden = HashSet::new();
     for (i, p) in photos.iter().enumerate() {
-        if p["media"] != "image/x-raw" {
+        if p["media"] != "image/x-raw" || !p["album"].is_null() {
             continue;
         }
         if let Some(&j) = jpegs.get(&key(p)) {

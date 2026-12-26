@@ -248,6 +248,25 @@ pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
         .collect()
 }
 
+/// [`mine`], in the order of their ids, or the error when it can't be told which drives those are:
+/// for an answer that must not leave a drive out without saying so (card 586).
+pub(crate) fn try_mine(store: &Store, me: &str) -> io::Result<Vec<(String, Value, Role)>> {
+    let retired = retired(store).ok_or_else(|| io::Error::other("the list of removed accounts can't be read"))?;
+    let owner = crate::sharing::server_owner(store);
+    let mut out = Vec::new();
+    for e in fs::read_dir(&store.root)? {
+        let name = e?.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_prefix('+')) else { continue };
+        if let Some(rec) = try_load(store, id)?
+            && let Some(role) = role_in(&rec, &retired, &owner, me)
+        {
+            out.push((id.to_string(), rec, role));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
 /// Space (`+<id>`) → my access there, for `sharing::Access` (D11).
 pub(crate) fn access_roles(store: &Store, me: &str) -> HashMap<String, crate::sharing::Role> {
     mine(store, me).into_iter().map(|(id, _, r)| (format!("+{id}"), r.access())).collect()
