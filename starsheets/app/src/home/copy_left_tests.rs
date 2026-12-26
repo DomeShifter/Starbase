@@ -204,6 +204,8 @@ fn kittest_card518_a_folder_pasted_in_photos_says_it() {
         d.home_mut().set_clipboard(&ctx, vec![it], false);
         d.home_mut().photo_paste_from = d.home().clipboard.clone();
         s.with_photos(true);
+        // As web.rs does; without them egui draws a mark the app's fonts lack.
+        egui_extras::install_image_loaders(&ctx);
         d.home_mut().photos.set_on(&store, true);
         d.home_mut().photo_paste_own(&ctx, "ada/Other".into(), "mine");
         d.frames(14);
