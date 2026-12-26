@@ -887,7 +887,8 @@ fn preview_look(name: &str, dark: bool) -> PreviewLook {
 /// `None`: they aren't two pictures of the same page.
 fn on_paper(light: &egui::ColorImage, dark: &egui::ColorImage, to: page_dark::Rgb) -> Option<egui::ColorImage> {
     let rgb = |c: &egui::Color32| [c.r(), c.g(), c.b()];
-    let one = |(l, d): (&egui::Color32, &egui::Color32)| page_dark::repaint(rgb(l), rgb(d), to);
+    let repaint = page_dark::repainter(to);
+    let one = |(l, d): (&egui::Color32, &egui::Color32)| repaint(rgb(l), rgb(d));
     (light.size == dark.size)
         .then(|| egui::ColorImage::from_rgb(light.size, &light.pixels.iter().zip(&dark.pixels).flat_map(one).collect::<Vec<u8>>()))
 }

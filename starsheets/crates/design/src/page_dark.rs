@@ -113,19 +113,21 @@ pub fn is_dark(c: Rgb) -> bool {
 /// The grey of the usual dark page, which the dark preview picture is drawn on.
 const DARK_PAPER: i32 = 51;
 
-/// One pixel of a preview on the paper `to`, from the same pixel of the `light` and the `dark`
-/// picture of one version. Where the two are equal it belongs to a picture, or is a colour that
-/// stays on every page: it is kept.
-pub fn repaint(light: Rgb, dark: Rgb, to: Rgb) -> Rgb {
-    if light == dark {
-        return light;
-    }
+/// Repaints a preview for the paper `to`: made once per picture, then asked for each pixel, from the
+/// same pixel of the light and the dark picture of one version. Where the two are equal it belongs
+/// to a picture, or is a colour that stays on every page: it is kept.
+pub fn repainter(to: Rgb) -> impl Fn(Rgb, Rgb) -> Rgb {
     let turned = is_dark(to);
-    std::array::from_fn(|i| {
-        let p = i32::from(to[i]);
-        let v = if turned { p + (i32::from(dark[i]) - DARK_PAPER) * (255 - p) / (255 - DARK_PAPER) } else { i32::from(light[i]) * p / 255 };
-        v.clamp(0, 255) as u8
-    })
+    move |light, dark| {
+        if light == dark {
+            return light;
+        }
+        std::array::from_fn(|i| {
+            let p = i32::from(to[i]);
+            let v = if turned { p + (i32::from(dark[i]) - DARK_PAPER) * (255 - p) / (255 - DARK_PAPER) } else { i32::from(light[i]) * p / 255 };
+            v.clamp(0, 255) as u8
+        })
+    }
 }
 
 #[cfg(test)]
@@ -134,6 +136,10 @@ mod tests {
 
     const CREAM: Rgb = COLOURS[0].1;
     const MIDNIGHT: Rgb = COLOURS[4].1;
+
+    fn repaint(light: Rgb, dark: Rgb, to: Rgb) -> Rgb {
+        repainter(to)(light, dark)
+    }
 
     #[test]
     fn dark_unless_another_was_chosen_and_never_in_light_mode() {
