@@ -23,6 +23,7 @@ mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
 mod dialog_scroll;
+mod dictionary;
 #[cfg(feature = "settings")]
 mod page_dark;
 mod setting_rows;
@@ -30,6 +31,7 @@ mod settings_frame;
 mod settings_window;
 mod spelling_section;
 pub use dialog_scroll::*;
+pub use dictionary::*;
 #[cfg(feature = "settings")]
 pub use page_dark::*;
 pub use setting_rows::*;

@@ -288,6 +288,17 @@ impl Book {
         self.out.as_ref()
     }
 
+    /// Some change is still on its way to the account.
+    pub fn pending(&self) -> bool {
+        !self.wishes.is_empty()
+    }
+
+    /// The word was added here just now: the day it gets isn't known yet, and that is not an old word
+    /// without one.
+    pub fn is_new(&self, key: &str) -> bool {
+        self.wishes.get(key).and_then(|w| w.want.as_ref()).is_some_and(|e| !e.extra.contains_key("added"))
+    }
+
     /// The account's file is damaged: only [`start_new`](Self::start_new) helps.
     pub fn damaged(&self) -> bool {
         self.damaged
@@ -363,8 +374,14 @@ impl Book {
     }
 
     pub fn remove(&mut self, word: &str, shelf: &dyn Shelf) -> Option<u64> {
-        let there = self.shown.get(&key(word))?.text.clone();
-        Some(self.act(&Change { remove: vec![Take::Word(there)], add: vec![] }, shelf))
+        self.remove_all(&[word.to_string()], shelf)
+    }
+
+    /// Removes several words in one change, so one [`undo`](Self::undo) brings all of them back.
+    pub fn remove_all(&mut self, words: &[String], shelf: &dyn Shelf) -> Option<u64> {
+        let there = words.iter().filter_map(|w| self.shown.get(&key(w)));
+        let remove: Vec<Take> = there.map(|e| Take::Word(e.text.clone())).collect();
+        (!remove.is_empty()).then(|| self.act(&Change { remove, add: vec![] }, shelf))
     }
 
     /// Spells a word differently, in one request: there is no moment without the word. If the new
@@ -425,6 +442,10 @@ impl Book {
         let (removed, added) = (by_key(&did.removed), by_key(&did.added));
         let waits = |k: &String| self.wishes.get(k).is_some_and(|w| w.want.is_some());
         let waited = removed.keys().filter(|k| waits(k)).cloned().collect();
+        if self.local && did.left_out > 0 {
+            // The server says it for an account.
+            self.full(did.left_out);
+        }
         if !self.local {
             for t in change.remove.iter().filter(|t| removed.contains_key(&t.key())) {
                 self.set(t.key(), None, Some(t), id);

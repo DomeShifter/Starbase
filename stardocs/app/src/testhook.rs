@@ -278,6 +278,7 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
             "userWords": wordcraft_engine::proof::user_dictionary(),
             "generation": wordcraft_engine::proof::dictionary_generation(),
             "myWords": crate::words::info().words,
+            "myDictionary": crate::words::dictionary_state(),
             "load": match crate::words::info().kept {
                 starbase_spell::word_sync::Kept::Server => "ok",
                 starbase_spell::word_sync::Kept::SignedOut => "signed-out",
