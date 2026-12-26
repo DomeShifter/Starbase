@@ -312,11 +312,8 @@ impl DictionaryWindow {
             _ => return win.bottom(),
         };
         let damaged = book.damaged();
-        let says = if damaged {
-            format!("The file with your words is damaged. Export your words before you start a new dictionary.{waits}")
-        } else {
-            says
-        };
+        let says =
+            if damaged { format!("The file with your words is damaged. Export your words before you start a new dictionary.{waits}") } else { says };
         // Those are up to four lines.
         let high = if damaged { 2.0 * ROW } else { ROW };
         let row = Rect::from_min_max(pos2(win.left() + PAD, win.bottom() - high - space::S), pos2(win.right() - PAD, win.bottom() - space::S));
