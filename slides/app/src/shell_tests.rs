@@ -764,7 +764,7 @@ fn format_cache_is_not_rebuilt_while_nothing_changes() {
 }
 
 /// Card 342's numbers: `format.state` read every frame by both toolbars (old) against the cache (new), on a 300-slide deck.
-/// It also fails if the cache stops being cheaper than reading the engine.
+/// The times are printed only: on a busy machine they say little. What must hold is counted: reads without a change ask the engine once at most.
 #[test]
 fn bench_format_reading() {
     let mut h = harness();
@@ -783,6 +783,7 @@ fn bench_format_reading() {
         }
     }
     let old = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let before = s.shell.fmt.builds;
     let t = std::time::Instant::now();
     for _ in 0..n {
         for _ in 0..2 {
@@ -792,7 +793,7 @@ fn bench_format_reading() {
     let new = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
     let line = format!("BENCH slides toolbars, 300 slides: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", s.shell.fmt.builds);
     println!("{line}");
-    assert!(new * 2.0 < old, "{line}");
+    assert!(s.shell.fmt.builds <= before + 1, "{} reads of an unchanged deck asked the engine again: {line}", n * 2);
 }
 
 /// The slide list's bar shows wherever the pointer is, once the slides don't fit, and covers no slide.

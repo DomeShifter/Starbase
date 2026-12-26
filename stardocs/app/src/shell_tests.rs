@@ -2193,16 +2193,21 @@ fn toolbar_follows_a_switch_to_another_document() {
 fn toolbar_is_not_rebuilt_while_nothing_changes() {
     let mut h = window(1400.0);
     type_text(&mut h, "steady");
+    // Fonts that another test of this program adds are a real change; read here, so that one just before the count is allowed too.
+    let fonts = crate::bundled_fonts::epoch();
     steps(&mut h, 4);
     let before = h.state().shell.fmt.builds;
     steps(&mut h, 30);
-    assert_eq!(h.state().shell.fmt.builds, before, "30 idle frames read format.state again");
+    let added = crate::bundled_fonts::epoch() - fonts;
+    let again = h.state().shell.fmt.builds - before;
+    assert!(u64::from(again) <= added, "30 idle frames read format.state again {again} times ({added} fonts added)");
     run(&mut h, "select.all", json!({}));
     assert!(h.state().shell.fmt.builds > before, "a new selection is read again");
 }
 
 /// Card 342's numbers: the toolbar's per-frame cost on a large document with everything selected, read the old way
-/// (two JSON round trips) and through the cache. Run: cargo test bench_toolbar_reading
+/// (two JSON round trips) and through the cache. The times are printed only: on a busy machine they say little. What must hold is
+/// counted: reads without a change ask the engine once. Run: cargo test bench_toolbar_reading
 #[test]
 fn bench_toolbar_reading() {
     let mut h = window(1400.0);
@@ -2220,6 +2225,8 @@ fn bench_toolbar_reading() {
     }
     let old = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
     let mut cache = crate::shell::FormatCache::default();
+    // Fonts that another test of this program adds meanwhile are a real change: read again, once each.
+    let fonts = crate::bundled_fonts::epoch();
     let t = std::time::Instant::now();
     for _ in 0..n {
         let _ = cache.current(app);
@@ -2228,7 +2235,11 @@ fn bench_toolbar_reading() {
     let chars = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len();
     let line = format!("BENCH docs toolbar, {chars} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", cache.builds);
     println!("{line}");
-    assert!(new * 2.0 < old, "{line}");
+    let added = crate::bundled_fonts::epoch() - fonts;
+    assert!(
+        cache.builds >= 1 && u64::from(cache.builds) <= 1 + added,
+        "{n} reads of an unchanged document asked the engine again ({added} fonts added): {line}"
+    );
 }
 
 /// Card 142 slice 7b (James: default styles apply to NEW documents only): an open document's words
@@ -2654,7 +2665,7 @@ fn s574_file_settings_opens_over_the_document() {
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
 fn serve(sync: &mut crate::words::Sync, server: &mut Vec<String>) {
     let mut answer = None;
-    while let Some(op) = crate::words::step(sync, answer.take()) {
+    while let Some(op) = crate::words::step(sync, answer.take(), true) {
         use crate::words::Op;
         match op {
             Op::Read => {}
@@ -2730,6 +2741,58 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     assert!(server.contains(&"qznew".into()));
     assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
     crate::words::forget("qznew");
+    s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(&mut h);
+}
+
+/// Card 632: called by the test above (WordCraft's word list is one per process).
+fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut Harness<'static, Win>) {
+    use crate::words::{Op, step, take_news};
+    let unread = || Some(Err(starbase_spell::web::WordsError { status: 503, message: "Your dictionary can't be read".into() }));
+    let ctx = h.ctx.clone();
+    let news = || {
+        crate::words::tell(&ctx);
+        starbase_design::ui::message_bar::current(&ctx).filter(|m| m.owner == "words").map(|m| m.text)
+    };
+    // Other tests may add words to the one list meanwhile, so nothing here counts on being alone.
+    let mut sync = crate::words::Sync::default();
+    crate::words::update_info(|i| i.load = "pending".into());
+    crate::words::ask_read();
+    assert_eq!(step(&mut sync, None, true), Some(Op::Read));
+    assert_eq!(step(&mut sync, unread(), true), None);
+    take_news();
+    wordcraft_engine::proof::add_word("qzlater");
+    assert_eq!(step(&mut sync, None, true), None, "nothing is sent over a list nobody could read");
+    assert_eq!(news().as_deref(), Some("Your dictionary can't be read"));
+    // Read again, now it works: the word goes up. A change that fails after that is said too.
+    crate::words::ask_read();
+    assert_eq!(step(&mut sync, None, true), Some(Op::Read));
+    match step(&mut sync, Some(Ok(vec![])), true) {
+        Some(Op::Add(w)) => assert_eq!(w, "qzlater"),
+        Some(Op::Import(l)) => assert!(l.contains(&"qzlater".to_string()), "{l:?}"),
+        other => panic!("the word goes up: {other:?}"),
+    }
+    step(&mut sync, unread(), true);
+    assert_eq!(take_news().as_deref(), Some("Your dictionary can't be read"));
+    assert!(crate::words::mine().contains("qzlater"), "the word stays in this document's list");
+    // Another account answers a look at the list: said, once, and the words here stay.
+    let other = || Some(Err(starbase_spell::web::WordsError { status: starbase_spell::web::OTHER_PERSON, message: "Not yours".into() }));
+    for said in [Some("Not yours"), None] {
+        crate::words::ask_read();
+        assert_eq!(step(&mut sync, None, true), Some(Op::Read));
+        assert_eq!(step(&mut sync, other(), true), None);
+        assert_eq!(take_news().as_deref(), said);
+        assert!(crate::words::mine().contains("qzlater") && crate::words::info().unsent);
+    }
+    // Nobody signed in: the words belong to no account and stay on the page.
+    let mut sync = crate::words::Sync::default();
+    crate::words::ask_read();
+    step(&mut sync, None, false);
+    let out = || Some(Err(starbase_spell::web::WordsError { status: 401, message: "please sign in".into() }));
+    assert_eq!(step(&mut sync, out(), false), None);
+    assert!(crate::words::info().unsent, "closing the page asks first");
+    crate::words::ask_read();
+    assert_eq!(step(&mut sync, None, true), None);
+    crate::words::forget("qzlater");
 }
 
 /// Keys pressed over the window never reach the document, in the frame it opens and closes too.

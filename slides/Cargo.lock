@@ -4797,6 +4797,7 @@ name = "starbase-cmdsearch"
 version = "0.5.0"
 dependencies = [
  "egui",
+ "starbase-design",
 ]
 
 [[package]]

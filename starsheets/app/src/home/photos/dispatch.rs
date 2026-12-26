@@ -49,7 +49,6 @@ impl Default for Dispatch {
 }
 
 impl Dispatch {
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn set_limit(&self, n: usize) {
         self.limit.set(n.max(1));
     }
@@ -108,6 +107,9 @@ impl Dispatch {
                         me.freed_ms.set(Some(stats::now_ms()));
                     }
                     match a {
+                        Ok((200, bytes)) if k.1 == super::finemap::NAMES => PhotoMode::push(&inbox, &ctx2, Got::MapNames(k, bytes)),
+                        // The server has another world map now (card 45).
+                        Ok((409, _)) if k.0.starts_with("map/") => PhotoMode::push(&inbox, &ctx2, Got::MapOld(k)),
                         Ok((200, bytes)) => decode(bytes, max, k, inbox, ctx2),
                         Ok((202, _)) => PhotoMode::push(&inbox, &ctx2, Got::NotYet(k)),
                         _ => PhotoMode::push(&inbox, &ctx2, Got::Image(k, None)),

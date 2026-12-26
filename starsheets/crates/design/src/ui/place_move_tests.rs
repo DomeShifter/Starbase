@@ -17,8 +17,10 @@ fn files() -> Json {
     })
 }
 
+type Targets = std::rc::Rc<Cell2<Vec<(String, egui::Rect)>>>;
+
 /// The header's folder icon and the dialog, as the shell wires them (shell.rs title_and_menus).
-fn app(saved: bool) -> (Harness<'static, ()>, std::rc::Rc<Cell2<Vec<(String, egui::Rect)>>>, std::rc::Rc<Cell<bool>>) {
+fn app(saved: bool) -> (Harness<'static, ()>, Targets, std::rc::Rc<Cell<bool>>) {
     let targets = std::rc::Rc::new(Cell2::new(Vec::new()));
     let saved_flag = std::rc::Rc::new(Cell::new(saved));
     let (t, f) = (targets.clone(), saved_flag.clone());
@@ -32,7 +34,7 @@ fn app(saved: bool) -> (Harness<'static, ()>, std::rc::Rc<Cell2<Vec<(String, egu
             click();
         }
         super::ui(ui.ctx(), f.get(), &host());
-        let mut all = out.targets.iter().map(|(n, r)| (n.to_string(), *r)).collect::<Vec<_>>();
+        let all = out.targets.iter().map(|(n, r)| (n.to_string(), *r)).collect::<Vec<_>>();
         t.set(all);
     });
     (h, targets, saved_flag)

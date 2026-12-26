@@ -301,7 +301,7 @@ fn two_accounts_never_share_a_file() {
     // One of two that share a file is removed: the file is the other one's too.
     write(&s.meta().join("people/bob.words.json"), "{\"words\": [\"solstice\"]}");
     assert!(spaces::remove_account(&s, "bob.words").is_ok());
-    assert_eq!(crate::words::list(&s, "bob"), ["solstice"]);
+    assert_eq!(crate::words::list(&s, "bob").unwrap(), ["solstice"]);
 }
 
 /// Looking for a free name ends at the first list that can't be read: every name would be refused.

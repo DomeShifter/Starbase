@@ -41,6 +41,26 @@ pub fn explain(e: &CellError) -> &'static str {
     }
 }
 
+/// The same in a few words, for a formula still being typed ("Answer so far: can't divide by
+/// zero"). None for a word that isn't known: it is usually a name only half typed.
+pub fn in_short(e: &CellError) -> Option<&'static str> {
+    Some(match e {
+        CellError::Name => return None,
+        CellError::Div0 => "can't divide by zero",
+        CellError::Value => "a value of the wrong kind",
+        CellError::Ref => "a cell that isn't there",
+        CellError::NA => "not found",
+        CellError::Num => "a number that isn't possible",
+        CellError::Null => "the ranges don't cross",
+        CellError::Spill => "not enough free cells",
+        CellError::Calc => "nothing to show",
+        CellError::Circ => "uses its own cell",
+        CellError::GettingData | CellError::Busy => "still working",
+        CellError::Parse => "can't be read yet",
+        CellError::Python | CellError::Timeout | CellError::Blocked => "the code gave no answer",
+    })
+}
+
 /// Cells (on the same sheet) named in a formula's text, in order, without repeats.
 fn cells_in(formula: &str) -> Vec<CellRef> {
     let mut out = Vec::new();

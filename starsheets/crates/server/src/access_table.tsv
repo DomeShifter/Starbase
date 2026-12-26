@@ -156,6 +156,8 @@ POST	/api/photos/albums/{x}/{album}/settings	album	Manager	y	run	Manager, and th
 POST	/api/photos/albums/{x}/{album}/star	album	View	y	run	Viewer: my own star
 GET	/api/photos/places	self	signin	n	census	
 GET	/api/photos/events	self	signin	n	census	
+GET	/api/photos/map	self	signin	n	census	which world map this server has (card 45)
+GET	/api/photos/map/{x}/{x}/{x}/{x}	self	signin	n	census	the same map for everybody signed in; which piece somebody asks for is never logged
 GET	/api/photos/tiles/{x}/{x}/{x}	none	none	n	census	map tiles, no user data
 GET	/api/photos/shared	self	signin	n	census	
 GET|POST	/api/photos/people	self	signin	n	run	my own people only

@@ -398,8 +398,8 @@ impl Home {
         let Some(mut name) = self.drv.new_drive.take() else { return };
         let (mut close, mut create, mut cancel) = (false, false, false);
         house::dialog(ctx, "new_shared_drive", 420.0, NEW_DRIVE, Some(&mut close), |ui| {
-            let f = ui.add(house::field(&mut name, 15.0).hint_text("Name").desired_width(f32::INFINITY));
-            f.request_focus();
+            let f = ui.add(house::field(&mut name, 15.0).hint_text("Name").desired_width(f32::INFINITY).return_key(None));
+            starbase_design::ui::keep_keys(ui, &f, egui::Rect::EVERYTHING, false);
             house::target(ui.ctx(), "drive:new:name", f.rect);
             ui.add_space(house::S);
             house::note(ui, "You'll be its Manager. You can add people next.");

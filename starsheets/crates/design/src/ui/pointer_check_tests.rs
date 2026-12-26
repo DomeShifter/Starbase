@@ -58,7 +58,7 @@ fn pointer_check_allows_words_meant_to_be_copied() {
 fn pointer_check_sees_a_page_shining_through_a_button() {
     let said = check(
         |ui| {
-            let page = ui.interact(ui.max_rect(), ui.id().with("page"), Sense::click_and_drag());
+            let page = ui.interact(ui.max_rect(), ui.scope_id().with("page"), Sense::click_and_drag());
             let _ = ui.button("Comment");
             if page.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
