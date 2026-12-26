@@ -71,9 +71,32 @@ fn another_document_has_the_right_page_in_its_first_frame() {
         let mut next = wordcraft_engine::Session::new(wordcraft_engine::sample::sample_document());
         next.view.dark_mode = !dark;
         h.state_mut().app.session = next;
-        steps(&mut h, 1);
-        assert_eq!(dark_page(&h), dark, "{choice:?}");
+        // The papers of the page pictures drawn from here on: never one of the other colour first.
+        let mut drawn = Vec::new();
+        for _ in 0..12 {
+            steps(&mut h, 1);
+            assert_eq!(dark_page(&h), dark, "{choice:?}");
+            drawn.extend(papers(&h));
+        }
+        assert!(!drawn.is_empty(), "{choice:?}: a page was drawn");
+        assert!(drawn.iter().all(|d| *d == dark), "{choice:?}: dark papers {drawn:?}");
     }
+}
+
+/// Of each picture handed to the screen in the last frame that is mostly paper: whether it is dark.
+fn papers(h: &Harness<'static, Win>) -> Vec<bool> {
+    let grey = egui::Color32::from_gray(wordcraft_render::DARK_PAPER);
+    let sent = &h.output().textures_delta.set;
+    let paper = |image: &egui::ColorImage| {
+        let of = |c| image.pixels.iter().filter(|p| **p == c).count() * 2 > image.pixels.len();
+        if of(grey) { Some(true) } else { of(egui::Color32::WHITE).then_some(false) }
+    };
+    sent.iter()
+        .filter_map(|(_, delta)| {
+            let egui::ImageData::Color(image) = &delta.image;
+            (image.size[0] >= 64 && image.size[1] >= 64).then(|| paper(image)).flatten()
+        })
+        .collect()
 }
 
 #[test]

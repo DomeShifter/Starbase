@@ -3,6 +3,7 @@
 
 use serde_json::json;
 use starbase_design::page_dark::{PageDark, choose};
+use starbase_design::scheme::Scheme;
 
 use super::Thumb;
 use super::driver::{Driver, FakeServer, Reply};
@@ -48,13 +49,13 @@ fn shown(d: &Driver) -> Option<usize> {
 fn dark_asks_for_the_dark_picture_and_white_for_the_light_one() {
     let (s, mut d) = drive();
     assert_eq!(asked(&s), [false], "light mode");
-    crate::theme::set_photo_dark(true);
+    crate::theme::set_scheme(Scheme::Dark);
     d.frames(3);
     assert_eq!(asked(&s), [false, true], "dark mode");
     choose(PageDark::White);
     d.frames(3);
     assert_eq!(asked(&s), [false, true, false], "white pages in dark mode");
-    crate::theme::set_photo_dark(false);
+    crate::theme::set_scheme(Scheme::Light);
     d.frames(3);
     assert_eq!(asked(&s).len(), 3, "light mode has the same one");
 }
@@ -66,7 +67,7 @@ fn a_late_picture_of_the_other_look_is_dropped() {
     s.on_fn(Method::Get, THUMB, |r| if r.query("dark").is_some() { Reply::Hold } else { Reply::Bytes(200, png(9)) });
     d.frames(2);
     assert_eq!(shown(&d), Some(9), "light mode");
-    crate::theme::set_photo_dark(true);
+    crate::theme::set_scheme(Scheme::Dark);
     d.frames(2);
     choose(PageDark::White);
     d.frames(3);
@@ -80,5 +81,5 @@ fn a_late_picture_of_the_other_look_is_dropped() {
     s.answer_held(THUMB, |_| Reply::Bytes(200, png(6)));
     d.frames(3);
     assert_eq!(shown(&d), Some(6));
-    crate::theme::set_photo_dark(false);
+    crate::theme::set_scheme(Scheme::Light);
 }
