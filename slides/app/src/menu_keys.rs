@@ -45,11 +45,12 @@ pub fn translate(events: &mut [Event], editing_words: bool) {
 /// them), and so do its zoom and the keys no page can keep. Letters go by what is typed, signs by the key's place.
 #[cfg(any(target_arch = "wasm32", test))]
 pub fn ours(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> bool {
-    if !command || alt {
-        return false;
-    }
-    let letters = if shift { "elrjgz" } else { "abdfghikmopsuyz" };
     let key = key.to_ascii_lowercase();
+    // Ctrl+Alt is AltGr on many keyboards, where it types letters: only Version history's key is ours.
+    if !command || alt {
+        return command && shift && key == "h";
+    }
+    let letters = if shift { "efgjlrxz" } else { "abdfghikmopsuyz" };
     (key.len() == 1 && letters.contains(&key))
         || matches!(code, "Slash" | "Space" | "ArrowUp" | "ArrowDown")
         || (shift && matches!(code, "Period" | "Comma" | "Enter"))
