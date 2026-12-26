@@ -212,12 +212,17 @@ pub fn undo_sent(ix: &Index, user: &str, sends: &[String]) -> rusqlite::Result<U
 }
 
 /// The faces that records after `id`, by anybody and not undone, changed: somebody decided about
-/// them since, even where they look the same again.
+/// them since, even where they look the same again. Also those an Undo left as the record had made them.
 pub(super) fn changed_since(c: &Connection, id: i64) -> rusqlite::Result<HashSet<i64>> {
     let mut out = HashSet::new();
-    let mut st = c.prepare("SELECT kept FROM merges WHERE id > ?1 AND undone = 0")?;
-    for r in st.query_map([id], |r| r.get::<_, String>(0))? {
-        let k = faces::kept(&r?)?;
+    let mut st = c.prepare("SELECT undone, kept FROM merges WHERE id > ?1 AND (undone = 0 OR instr(kept, '\"stayed\":[') > 0)")?;
+    for r in st.query_map([id], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?)))? {
+        let (undone, json) = r?;
+        let k = faces::kept(&json)?;
+        if undone {
+            out.extend(k.stayed.into_iter().flatten());
+            continue;
+        }
         out.extend(k.faces.iter().map(|f| f.0));
         out.extend(k.no.iter().map(|f| f.0));
         out.extend(k.fix.iter().flat_map(|f| &f.faces).map(|f| f.id));

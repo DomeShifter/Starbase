@@ -719,6 +719,25 @@ fn undo_of_a_merge_keeps_a_not_said_since_beside_the_one_it_moved() {
     assert_eq!((t.state(z).person, t.state(z).not), (None, vec![sam, bo, cy]));
 }
 
+/// A Yes to two faces, undone for one of them only: for the other it still stands, so Undo of the
+/// merge before it leaves that face, and doesn't turn "Yes, Bo" into "Yes, Sam".
+#[test]
+fn undo_of_a_merge_leaves_a_face_whose_yes_stayed() {
+    let t = open();
+    let (a, c, g) = (t.face("a", 0.1, SAM), t.face("c", 0.1, ADA), t.face("g", 0.1, ADA));
+    let (sam, bo) = (t.person("Sam", &[a], &[]), t.person("Bo", &[c], &[g]));
+    let m = t.merge("ada", sam, bo);
+    let (d, theo) = (t.face("d", 0.1, ADA), t.person("Theo", &[], &[]));
+    t.with(|ix| faces::merge_many(ix, "ada", &[Who::Loose(d)], Who::Person(theo)));
+    let last = t.with(|ix| ix.conn().query_row("SELECT MAX(id) FROM merges", [], |r| r.get(0)));
+    t.act("bob", bo, "confirm", "yes", &[a, g]);
+    assert_eq!(t.undo_record("ada", m).0, Undo::Newer);
+    assert_eq!(t.undo("bob", "yes"), (1, 1, 0), "nothing but this Yes says that a is Bo");
+    assert_eq!(t.undo_record("ada", last).0, Undo::Done(theo));
+    assert_eq!(t.undo_record("ada", m), (Undo::Changed, 0, 0));
+    assert_eq!((t.state(a).person, t.state(a).ok), (Some(bo), true));
+}
+
 /// The same for a "None of these is Bo": Undo leaves a later "not Bo" about one of them alone.
 #[test]
 fn undo_of_a_batch_keeps_a_not_said_since() {
@@ -754,6 +773,8 @@ struct Press {
     undone: bool,
     /// Somebody pressed its Undo, whether that did anything.
     asked: bool,
+    /// The faces an Undo that did something left as the press had made them.
+    stayed: HashSet<i64>,
 }
 
 fn same(a: &State, b: &State) -> bool {
@@ -763,13 +784,15 @@ fn same(a: &State, b: &State) -> bool {
 /// Whether Undo of press `k` may put face `id` (now `now`) back.
 fn may_go_back(t: &Ix, first: &State, all: &[Press], k: usize, id: i64, now: &State) -> bool {
     let Some((was, after)) = all[k].faces.get(&id) else { return false };
-    let decided_since = all[k + 1..].iter().any(|q| !q.undone && q.about.contains(&id));
+    let decided_since = all[k + 1..].iter().any(|q| if q.undone { &q.stayed } else { &q.about }.contains(&id));
     // Given by hand: by the newest earlier press about it that nobody asked to undo (or before all).
     let word = all[..k].iter().rev().find(|q| !q.asked && q.about.contains(&id)).map(|q| q.faces.get(&id).and_then(|f| f.1.person));
     let word = word.unwrap_or(first.person.filter(|_| first.auto == 0));
     let taken_back = was.person.is_some() && was.auto == 0 && word != was.person;
     let there = all[k].send.is_none() || was.person.is_none_or(|p| t.exists(p));
-    !decided_since && !taken_back && there && same(now, after)
+    // "Not Theo" became "not Sam" since, with a merge of Theo into Sam: Undo gives Sam no such face.
+    let not_since = all[k].send.is_some() && was.person.is_some_and(|p| now.not.contains(&p) && !after.not.contains(&p));
+    !decided_since && !taken_back && !not_since && there && same(now, after)
 }
 
 /// The machine searches: two people press anything in any order (also merges, moves and "Is this
@@ -839,6 +862,7 @@ fn any_order_of_presses_undoes_exactly_its_own() {
                 }
                 if done {
                     all[k].undone = true;
+                    all[k].stayed = all[k].faces.keys().copied().filter(|i| !back.contains(i)).collect();
                 }
                 continue;
             }
@@ -887,7 +911,7 @@ fn any_order_of_presses_undoes_exactly_its_own() {
                 .filter(|i| send.is_some() || after[i].person == Some(into))
                 .map(|i| (*i, (before[i].clone(), after[i].clone())))
                 .collect();
-            all.push(Press { user, send, record, into, faces, about, undone: false, asked: false });
+            all.push(Press { user, send, record, into, faces, about, undone: false, asked: false, stayed: HashSet::new() });
         }
     }
     for act in ["merge", "batch", "move", "remove", "ignore", "notface", "confirm", "undone", "nothing to undo"] {
