@@ -77,13 +77,20 @@ pub fn details_window(ctx: &Context, look: &Look, form: &mut PickForm, mut w: De
     let options =
         FormOptions { id: "details", width: WIDTH, title: w.title, line: w.line, cross: true, outside_closes: false, enter: true, fill: None };
     let opening = form.is_opening();
-    let out = form.show(ctx, look, &options, &mut w, |ui, w| w.body(ui, look, opening), |w| {
-        if w.can_change() {
-            FormButtons { main: Some(("Save", !w.wait && w.fields.iter().any(DetailField::differs))), others: vec![("Cancel", true)], left: None }
-        } else {
-            FormButtons { main: Some(("Close", !w.wait)), ..FormButtons::default() }
-        }
-    });
+    let out = form.show(
+        ctx,
+        look,
+        &options,
+        &mut w,
+        |ui, w| w.body(ui, look, opening),
+        |w| {
+            if w.can_change() {
+                FormButtons { main: Some(("Save", !w.wait && w.fields.iter().any(DetailField::differs))), others: vec![("Cancel", true)], left: None }
+            } else {
+                FormButtons { main: Some(("Close", !w.wait)), ..FormButtons::default() }
+            }
+        },
+    );
     DetailsOut { end: out.end.filter(|e| *e != FormEnd::Outside), rect: out.rect, places: out.places, fields: out.inner }
 }
 

@@ -28,8 +28,12 @@ const AUTHOR: usize = 1;
 
 /// The fields in the order of the window: the command's name for it, ours, and where the document has it.
 type Known = (&'static str, &'static str, fn(&CoreProps) -> &str);
-const FIELDS: [Known; 4] =
-    [("title", "Title", |c| &c.title), ("author", "Author", |c| &c.creator), ("subject", "Subject", |c| &c.subject), ("keywords", "Keywords", |c| &c.keywords)];
+const FIELDS: [Known; 4] = [
+    ("title", "Title", |c| &c.title),
+    ("author", "Author", |c| &c.creator),
+    ("subject", "Subject", |c| &c.subject),
+    ("keywords", "Keywords", |c| &c.keywords),
+];
 
 #[derive(Default)]
 pub struct Details {
