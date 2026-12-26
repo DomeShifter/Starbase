@@ -62,7 +62,7 @@ fn clicking_download_reports_it() {
 #[test]
 fn the_bar_is_the_header_height_and_text_is_at_least_12() {
     assert_eq!(HEIGHT, header::HEIGHT);
-    assert!(BADGE_TEXT >= 12.0 && NOTE_TEXT >= 12.0);
+    const { assert!(BADGE_TEXT >= 12.0 && NOTE_TEXT >= 12.0) };
 }
 
 #[test]

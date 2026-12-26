@@ -721,7 +721,8 @@ mod tests {
     fn ticking_turns_row_two_into_the_selection_bar_at_the_same_height() {
         // A narrow window wraps row 2 onto two lines: the bar keeps that height too, and the
         // wrapped row is two button rows plus one gap, with no empty band below it.
-        for (width, wraps) in [(300.0, true)] {
+        {
+            let (width, wraps) = (300.0, true);
             let (plain, sel) = (head_with(false, width), head_with(true, width));
             assert_eq!(plain.wrapped, wraps, "width {width}");
             let (a, b) = (target(&plain, "toolbar").unwrap(), target(&sel, "toolbar").unwrap());

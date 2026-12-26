@@ -388,3 +388,35 @@ fn each_version_shows_its_person_colour_dot() {
     let nobody = VersionRow { who: "Someone".into(), ..rows[0].clone() };
     assert_eq!(nobody.who_dot(), None);
 }
+
+/// Focus on opening, letters while typing, let go under a window, and back afterwards.
+#[test]
+fn the_version_name_leaves_the_keyboard_to_a_window_on_top_and_gets_it_back() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let mut st = state();
+    st.naming = Some((8, String::new()));
+    let (mut above, mut asked) = (String::new(), false);
+    let mut seen = Vec::new();
+    for i in 0..24 {
+        let covered = (8..16).contains(&i);
+        let ev = if i % 8 > 4 { vec![egui::Event::Text("x".into())] } else { vec![] };
+        frame_ui(&ctx, ev, |ui| {
+            let out = version_history(&ui.ctx().clone(), &Look::DARK, area(), &rows, &mut st);
+            if covered {
+                egui::Modal::new(egui::Id::unique("above")).show(ui.ctx(), |ui| {
+                    let r = ui.text_edit_singleline(&mut above);
+                    if !std::mem::replace(&mut asked, true) {
+                        r.request_focus();
+                    }
+                });
+            }
+            out
+        });
+        if i % 8 == 7 {
+            seen.push((st.naming.as_ref().map(|n| n.1.clone()).unwrap_or_default(), above.clone()));
+        }
+    }
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(seen, [s("xxx", ""), s("xxx", "xxx"), s("xxxxxx", "xxx")]);
+}

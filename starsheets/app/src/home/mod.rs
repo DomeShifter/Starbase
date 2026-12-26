@@ -71,6 +71,9 @@ mod kanban_bin;
 mod kanban_columns_tests;
 #[cfg(test)]
 mod kanban_fields_tests;
+mod kanban_fields_window;
+#[cfg(test)]
+mod kanban_fields_window_tests;
 mod kanban_model;
 mod kanban_open;
 #[cfg(test)]
@@ -81,6 +84,10 @@ mod kanban_other_person_tests;
 mod kanban_random_tests;
 mod kanban_save;
 mod kanban_spell;
+#[cfg(test)]
+mod kanban_tags_tests;
+mod kanban_tags_ui;
+pub(crate) use kanban_tags_ui::TAG_LIST;
 #[cfg(test)]
 mod legacy_docs_tests;
 mod listing;
@@ -2667,6 +2674,7 @@ impl Home {
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        starbase_design::browser::install_lost_key_up();
         // Card 570: the photo grid's keys pressed before this frame's click act before it, on the page as it was.
         if self.photo_folder().is_some() && self.photos.keys_first(&ctx, &self.store) {
             self.photo_outs(&ctx);

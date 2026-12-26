@@ -3038,6 +3038,7 @@ impl Account {
     /// "Create an account" link.
     fn sign_in_dom(&mut self, ctx: &egui::Context) {
         let want = self.dialog == Dialog::SignIn;
+        starbase_design::ui::cover_page(ctx, want);
         let Some(w) = web_sys::window() else { return };
         if want != self.dom_sign_in {
             self.dom_sign_in = want;

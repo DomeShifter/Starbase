@@ -839,9 +839,10 @@ pub const TIP_HOVER: Color32 = rgb(d::house::TIP_HOVER);
 pub const TIP_SIDE: f32 = S;
 
 pub fn style_tooltips(ctx: &egui::Context) {
-    // The shared bars keep their own colours (card 293 S8: the "Made" bar went mid grey here in dark mode).
-    let layers: Vec<egui::LayerId> =
-        ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Tooltip && !starbase_design::ui::message_bar::is_bar_layer(l.id)).collect());
+    // The shared bars keep their own colours (card 293 S8: the "Made" bar went mid grey here in dark mode),
+    // and so does the list of tags on a Kanban card, where the colours say something (card 595).
+    let own = |id| starbase_design::ui::message_bar::is_bar_layer(id) || id == ui::suggest_list::list_layer(crate::home::TAG_LIST);
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Tooltip && !own(l.id)).collect());
     if layers.is_empty() {
         return;
     }
