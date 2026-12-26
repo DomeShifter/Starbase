@@ -234,9 +234,11 @@ def signedout(s, app, res, _):
     s.ctx.request.post(s.base + "/api/logout", data="{}", headers=J)
     s.ctx.clear_cookies()
     w = word()
-    if app == "sheets":  # its connection is made again
+    if app == "sheets":  # typed while the network was away; the sign-in box would come before the typing otherwise
+        s.ctx.set_offline(True)
         s.pg.evaluate("__lines.forEach(l => l.close())")
     f.type(w)
+    s.ctx.set_offline(False)
     res["signed out"] = bool(f.gets("Signed out", 60))
     res["advice"] = f.says("Sign in again", "Keep this tab open")
     res["no Retry"] = not f.retry()
@@ -256,6 +258,7 @@ def bin(s, app, res, _):
     res["no Retry"] = not f.retry()
     s.shot(f"{s.br}-bin-{app}")
     if app != "sheets":  # a spreadsheet's page stays closed
+        s.pg.wait_for_timeout(13000)  # the page asks every 10 s what it may do: read-only from then on
         r = f.ada.post(f"{s.base}/api/bin/restore?{urllib.parse.urlencode({'name': r.json()['bin']})}")
         s.need(r.status < 300, "restored", (r.status, r.text()[:200]))
         res["restored"] = bool(f.gets("View only", 30)) and f.says("This file is back. Load this page again")
