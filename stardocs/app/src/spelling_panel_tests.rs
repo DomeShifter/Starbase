@@ -294,7 +294,7 @@ fn ignore_and_add_leave_the_text_as_it_is() {
         }
         // The page takes an added word over into the account's book, where it waits until it is sent.
         let text = text(&mut h);
-        crate::words::step(None, || text);
+        crate::words::step(None, || text.clone());
         assert_eq!(crate::words::info().words.contains(&word), button == "Add to dictionary", "{button}");
         assert_eq!(panel(&mut h)["view"]["is"], "finished", "{button}");
         assert_eq!(panel(&mut h)["view"]["ignored"], u8::from(button == "Ignore all"));

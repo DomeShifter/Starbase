@@ -23,6 +23,9 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
  back     Sheets: a word that can't be sent is removed and put back with Undo, also while the word itself is still on its
           way: it waits in the browser, is there after a reload, closing asks nothing, and it goes up.
           Put back while its removal is on its way: closing asks until that is answered.
+ panel    Docs, the Spelling and grammar panel (F7), its button "Add to dictionary": the word goes to the account as typed,
+          its mark is gone and the text is the same; Sheets, open in another tab all the time, has it when somebody goes
+          back to that tab; Slides has it too.
  slideadd Slides: a word added from the menu of the text while it can't be sent waits under the account's id, and goes up
           as it was typed when the deck is opened again.
  slides   Slides: a dictionary that can't be read is said to be so, never empty; mended, the words are there.
@@ -38,7 +41,7 @@ from starbase_ui import Session, dig, set_theme
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,anew,noid,old,back,lost,damaged,slides,slideadd").split(",")
+CASES = (ARGS[0] if ARGS else "sheets,docs,reload,account,anew,noid,old,back,panel,lost,damaged,slides,slideadd").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 PORT = re.search(r":31(\d\d)\b", os.environ.get("SBK_BASE", ""))
 BOX = f"sstest{int(PORT[1])}" if PORT else "no-test-server"
@@ -341,6 +344,49 @@ def run(case):
                 late[0].continue_()
             rec("then it is on the account again, and closing asks nothing",
                 s.wait_for(lambda: not asks() and up(second.lower()) == second, 40) and second in here(), words())
+            return
+
+        if case == "panel":
+            panel = lambda: s.snapshot("shell.spelling.view") or {}
+            with s.setup():
+                sheets, docs = pg, s.ctx.new_page()
+                s.open("sheets")
+                assert s.wait_for(lambda: spell("source") == "Server", 30), s.snapshot("spell")
+                s.pg = docs
+                s.open("docs")
+                assert s.wait_for(lambda: spell("dictionary") == "ready" and spell("load") == "ok", 40), s.snapshot("spell")
+                s.hook("text.insert", text=f"The {typed} cat. A {typed} dog.")
+                s.hook("caret.docStart")
+                s.click_xy(640, 700, name="the page")
+                s.hook("caret.docStart")
+                text = s.snapshot("text")
+                assert text.count(typed) == 2, text
+                s.key("F7")
+                assert s.wait_for(lambda: panel().get("words") == typed, 20), s.snapshot("shell.spelling")
+                assert typed in spell("misspelled"), spell("misspelled")
+                assert words()["words"] == [], words()
+            s.shot(f"{BR}-panel-before")
+            s.click_text("spelling:add")
+            rec("the panel's Add to dictionary: the account has it as typed",
+                s.wait_for(lambda: ((words().get("more") or {}).get(w) or {}).get("as") == typed, 20), words())
+            rec("both marks are gone, nothing is left to look at",
+                s.wait_for(lambda: panel().get("is") == "finished" and typed not in spell("misspelled"), 15), (s.snapshot("shell.spelling"), spell("misspelled")))
+            rec("the text is the same", s.snapshot("text") == text, s.snapshot("text"))
+            rec("Docs lists it as typed", (spell("myWords") or []) == [typed], spell("myWords"))
+            s.shot(f"{BR}-panel-after")
+            with s.setup():
+                s.pg, s.hookname = sheets, "starsheets"
+                # Playwright's pages always believe they have the focus: it is taken away and given back with a real click.
+                sheets.bring_to_front()
+                sheets.evaluate("document.activeElement && document.activeElement.blur()")
+                time.sleep(1)
+                before = spell("words")
+                s.click_xy(*CELL)
+            print(f"Sheets before the click: {before}", flush=True)
+            rec("Sheets in the other tab has it, without a reload", s.wait_for(lambda: spell("words") == [typed], 15), s.snapshot("spell"))
+            with s.setup():
+                s.open("slides")
+            rec("Slides has it", s.wait_for(lambda: s.snapshot("spelling.myWords") == [typed], 40), s.snapshot("spelling"))
             return
 
         if case == "slideadd":
