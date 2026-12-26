@@ -383,7 +383,14 @@ fn pictures_left_behind_are_freed() {
         most = most.max(r.pm.map.fine.bytes);
     }
     assert!(most <= (32 + 16) << 20, "{} MB", most >> 20);
-    // Not looked at for a while: nothing is kept.
+    // A tab hidden for a while: the map is there at once.
+    let held = r.pm.map.fine.bytes;
+    r.t += 30.0;
+    r.frame();
+    assert!(held > 0 && r.pm.map.fine.bytes == held, "{held} {}", r.pm.map.fine.bytes);
+    // Another page, and the map not looked at for a while: nothing is kept.
+    r.draw(|_, _, _| {});
+    assert_eq!(r.pm.map.fine.bytes, held);
     r.t += 30.0;
     r.draw(|_, _, _| {});
     assert_eq!(r.pm.map.fine.bytes, 0);

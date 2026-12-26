@@ -303,5 +303,6 @@ pub fn best(dir: &Path, known: &[Known]) -> Option<MapFile> {
             Err(why) => eprintln!("the world map {} can't be used, {why}", k.file),
         }
     }
+    eprintln!("no detailed world map in {}: Photos shows the built-in outline", dir.display());
     None
 }

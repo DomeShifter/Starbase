@@ -188,6 +188,8 @@ pub(super) struct FineMap {
     px: u32,
     frame: u64,
     drawn_at: f64,
+    /// The frame that drew the map last.
+    drawn_frame: u64,
     /// Raised when names arrive: they are placed again.
     news: u64,
     placed: Vec<Placed>,
@@ -278,7 +280,9 @@ impl FineMap {
         for k in self.disp().clear() {
             self.asking.remove(&k);
         }
-        if now - self.drawn_at > IDLE && !(self.tex.is_empty() && self.names.is_empty()) {
+        // A tab that was hidden had no frames: the map is still what the last frame showed, so it stays.
+        let left = self.drawn_frame + 1 < self.frame;
+        if left && now - self.drawn_at > IDLE && !(self.tex.is_empty() && self.names.is_empty()) {
             self.drop_all();
         }
     }
@@ -363,6 +367,7 @@ impl FineMap {
         let Some(info) = self.info.clone() else { return false };
         let now = ctx.input(|i| i.time);
         self.drawn_at = now;
+        self.drawn_frame = self.frame;
         self.retry_at.retain(|_, t| *t > now);
         let px = if look.ppp > 1.25 { 640 } else { 512 };
         if px != self.px {
