@@ -38,11 +38,16 @@ fn pick(s: &mut Session, words: &str) {
 }
 
 fn pick_only(s: &mut Session, words: &str) {
+    pick_part(s, words, 0..words.chars().count());
+}
+
+/// Selects these letters of `words`.
+fn pick_part(s: &mut Session, words: &str, part: std::ops::Range<usize>) {
     let found = s.doc.para_paths(StoryRef::Body).into_iter().find_map(|path| {
         let letters: Vec<(usize, char)> = letters(s.doc.para(StoryRef::Body, &path)?).collect();
         let text: String = letters.iter().map(|l| l.1).collect();
         let first = text[..text.find(words)?].chars().count();
-        let (from, (last, c)) = (letters[first].0, letters[first + words.chars().count() - 1]);
+        let (from, (last, c)) = (letters[first + part.start].0, letters[first + part.end - 1]);
         let pos = |off| Pos { story: StoryRef::Body, path: path.clone(), off };
         Some(wordcraft_engine::Selection { anchor: pos(from), focus: pos(last + c.len_utf8()) })
     });
@@ -495,6 +500,26 @@ fn comment_merge_goes_only_with_deleted_words() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Typed right before it, a word with the same first letter: it isn't in the comment.
+#[test]
+fn comment_merge_a_word_with_the_same_first_letter() {
+    let typed = |s: &mut Session| {
+        s.sel = wordcraft_engine::Selection::caret(Pos::body(2, 0));
+        run(s, "text.insert", json!({"text": "Plainly "}));
+        replace(s, "sleep", "are awake");
+    };
+    let theirs = |s: &mut Session| _ = comment_on(s, "People forget", "New");
+    let (mut s, t) = both(&file(TEXT), typed, theirs);
+    assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), vec!["New|People forget".to_string()]));
+    assert!(states(&mut s).iter().all(|d| comments(d) == ["New|People forget"]));
+    let deleted = |s: &mut Session| {
+        typed(s);
+        replace(s, "People forget", "");
+    };
+    let (s, t) = both(&file(TEXT), deleted, theirs);
+    assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), Vec::new()));
 }
 
 /// On the end of a line and nothing else: there are no words that can be deleted.
@@ -1088,33 +1113,123 @@ impl Dice {
     }
 }
 
-/// Whether a comment put on `word` is on it now. On a part of it where its line was edited in two
-/// places since the file; also on the word typed before it when both begin with the same letter:
-/// "w" + "iktclbm w" + "rmfupfr" reads the same as a word typed in front.
-fn is_on(on: &str, word: &str) -> bool {
-    !on.is_empty() && (word.contains(on) || on.contains(word))
+/// What the writer did to one word, by his own account: the test's, not the program's.
+#[derive(Clone, Debug)]
+struct Word {
+    /// How it reads now (nothing: it isn't there).
+    now: String,
+    /// What he did: its number, whether it was more than deleting, whether the word was whole after.
+    log: Vec<(usize, bool, bool)>,
+    /// What he typed over it, or over a part of it.
+    over: Vec<String>,
 }
 
-/// Takes `newer` in and looks at every comment that came in: at its words, named as without a place,
-/// or its text is really deleted. Nothing else. Gives back how many came, and how many of each.
-fn take_all(s: &mut Session, start: &[u8], newer: &[u8], said_on: &std::collections::BTreeMap<u32, String>, ctx: &str) -> [i32; 4] {
+/// The words he did something to, in one state of the document.
+type Words = std::collections::BTreeMap<String, Word>;
+
+/// His account of every state, by the number of undo steps before it.
+#[derive(Default)]
+struct Account {
+    states: Vec<Words>,
+    ops: usize,
+}
+
+impl Account {
+    fn here(&self, s: &Session) -> Words {
+        self.states.get(s.undo_depth()).cloned().unwrap_or_default()
+    }
+
+    /// The state he is in now; what was undone before is no more.
+    fn write(&mut self, s: &Session, words: &Words) {
+        self.states.truncate(s.undo_depth() + 1);
+        self.states.resize(s.undo_depth() + 1, words.clone());
+        self.states[s.undo_depth()] = words.clone();
+    }
+
+    /// All that read `old` read `new` now.
+    fn did(&mut self, words: &mut Words, old: &str, new: &str, more_than_deleted: bool) {
+        self.ops += 1;
+        words.entry(old.to_string()).or_insert_with(|| Word { now: old.to_string(), log: Vec::new(), over: Vec::new() });
+        for (key, w) in words.iter_mut().filter(|(_, w)| w.now == old) {
+            w.now = new.to_string();
+            w.log.push((self.ops, more_than_deleted, key == new));
+        }
+    }
+
+    /// A word that is there because he typed it over another one, or what is left of it.
+    fn typed_over(&mut self, words: &mut Words, new: &str) {
+        for w in words.values_mut().filter(|w| w.log.last().is_some_and(|e| e.0 == self.ops)) {
+            w.over.push(new.to_string());
+        }
+        words.insert(new.to_string(), Word { now: new.to_string(), log: vec![(self.ops, true, true)], over: Vec::new() });
+    }
+}
+
+/// Whether more was done to the word than deleting it, on the way from one state to another (back to
+/// the state they share, and on from there), since it was last whole.
+fn more_than_deleted(from: &Words, to: &Words, word: &str) -> bool {
+    let log = |w: &Words| w.get(word).map(|w| w.log.clone()).unwrap_or_default();
+    let (back, on) = (log(from), log(to));
+    let shared = back.iter().zip(&on).take_while(|(a, b)| a == b).count();
+    let first = back.first().or(on.first());
+    let whole = if shared > 0 { back[shared - 1].2 } else { !first.is_some_and(|e| e.1 && e.2) };
+    let since = on[shared..].iter().rposition(|e| e.2).map(|i| shared + i + 1);
+    on[since.unwrap_or(shared)..].iter().any(|e| e.1) || (since.is_none() && !whole && back[shared..].iter().any(|e| e.1))
+}
+
+/// Whether a comment put on `words` is on them now, or on three letters or more of them, and on
+/// nothing but them and what was typed over them.
+fn is_on(on: &str, words: &str, over: &[String]) -> bool {
+    let long = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3).map(str::to_string).collect::<Vec<_>>();
+    let shared = |a: &str, b: &str| a.contains(b) || b.contains(a) || a[..3] == b[..3] || a[a.len() - 3..] == b[b.len() - 3..];
+    let known: Vec<String> = long(words).into_iter().chain(over.iter().cloned()).collect();
+    !long(on).is_empty() && long(on).iter().all(|a| known.iter().any(|b| shared(a, b)))
+}
+
+/// What came in, at its words, without a place, gone, and those without a place that might have gone.
+type Sum = [i32; 5];
+
+/// Takes `newer` in (its text is the state `then`, the writer's is `now`) and looks at every comment
+/// that came in: at its words, named as without a place, or gone. Gone only if the writer did nothing
+/// but delete its words, and none is left.
+fn take_all(
+    s: &mut Session,
+    start: &[u8],
+    newer: &[u8],
+    said_on: &std::collections::BTreeMap<u32, String>,
+    then: &Words,
+    now: &Words,
+    ctx: &str,
+) -> Sum {
     if !s.cut_comments().is_empty() {
         copy_one(s); // else it may be refused: a copy, nothing lost
     }
     let old = s.doc.comments.clone();
     let taken = take(s, start, newer).unwrap_or_else(|e| panic!("{ctx}: {e}"));
     let (from, to) = (open_bytes("t.docx", start).unwrap(), open_bytes("t.docx", newer).unwrap());
-    let (now, lines) = (unedited(&seen(&s.doc).0), comments(&s.doc));
-    let mut sum = [0; 4];
+    let (text, lines) = (seen(&s.doc).0, comments(&s.doc));
+    let mut sum = [0; 5];
     for (id, c) in to.comments.iter().filter(|(id, c)| c.parent.is_none() && !from.comments.contains_key(id) && !old.contains_key(id)) {
         sum[0] += 1;
-        let (says, word) = (to.plain_text(StoryRef::Part(c.part)), &said_on[id]);
-        let on = lines.iter().find(|l| l.split('|').next() == Some(&says)).map(|l| unedited(l.split('|').nth(1).unwrap()));
-        match (on.as_deref(), taken.no_place.contains(id)) {
-            (Some("no place"), true) => sum[2] += 1,
-            (Some(on), false) if is_on(on, word) => sum[1] += 1,
-            (None, false) if !tokens(&now).contains(word) => sum[3] += 1,
-            other => panic!("{ctx}: {says}, put on {word}: {other:?} in {now:?}"),
+        let (says, on) = (to.plain_text(StoryRef::Part(c.part)), said_on[id].as_str());
+        let words = || on.split(' ');
+        let read = |w: &str| now.get(w).map_or(w.to_string(), |w| w.now.clone());
+        let left = words().any(|w| !read(w).is_empty() && text.contains(&read(w)));
+        let keep = left || words().any(|w| more_than_deleted(then, now, w));
+        let over: Vec<String> = words().filter_map(|w| now.get(w)).flat_map(|w| w.over.clone()).collect();
+        let is = lines.iter().find(|l| l.split('|').next() == Some(&says)).map(|l| l.split('|').nth(1).unwrap());
+        match (is, taken.no_place.contains(id)) {
+            (Some("no place"), true) => {
+                sum[2] += 1;
+                sum[4] += i32::from(!keep);
+            }
+            (Some(is), false)
+                if is_on(&unedited(is), &unedited(on), &over) || words().any(|w| !is.trim().is_empty() && read(w).contains(is.trim())) =>
+            {
+                sum[1] += 1
+            }
+            (None, false) if !keep => sum[3] += 1,
+            other => panic!("{ctx}: {says}, put on {on}: {other:?}, left {left}, keep {keep}, in {text:?}"),
         }
     }
     sum
@@ -1165,12 +1280,13 @@ struct Meant {
 fn comment_merge_random_writer_and_reader() {
     let rounds = std::env::var("COMMENT_MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
     let (mut placed, mut unplaced, mut with_text, mut merges) = (0, 0, 0, 0);
-    let (mut came, mut at_words, mut no_place, mut deleted_text) = (0, 0, 0, 0);
-    let mut add = |n: [i32; 4]| {
+    let (mut came, mut at_words, mut no_place, mut deleted_text, mut in_doubt) = (0, 0, 0, 0, 0);
+    let mut add = |n: Sum| {
         came += n[0];
         at_words += n[1];
         no_place += n[2];
         deleted_text += n[3];
+        in_doubt += n[4];
     };
     for seed in 0..rounds {
         let mut d = Dice(seed * 7919 + 1);
@@ -1189,9 +1305,18 @@ fn comment_merge_random_writer_and_reader() {
         // What each comment was put on, also of those deleted since.
         let mut said_on: std::collections::BTreeMap<u32, String> = Default::default();
         let mut fetched: Option<Vec<u8>> = None;
+        // His account, also of the text on the server; what is left to delete; what he typed over.
+        let mut account = Account::default();
+        let mut on_server = Words::new();
+        let mut rest: Vec<(String, std::ops::Range<usize>)> = Vec::new();
+        let mut typed_over: std::collections::BTreeSet<String> = Default::default();
         for step in 0..40 {
             let ctx = format!("seed {seed}, step {step}");
-            match d.roll(15) {
+            let mut words = account.here(&s);
+            let text = seen(&s.doc).0;
+            // What reads the same elsewhere can't be picked.
+            let all: Vec<String> = tokens(&text).into_iter().filter(|w| text.matches(w.as_str()).count() == 1).collect();
+            match d.roll(18) {
                 // The writer: types, deletes, splits a line, undoes, redoes.
                 0..=2 => {
                     let paths = s.doc.para_paths(StoryRef::Body);
@@ -1204,16 +1329,19 @@ fn comment_merge_random_writer_and_reader() {
                     s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off });
                     let text = if off == 0 { format!("{} ", fresh(1)) } else { format!(" {}", fresh(1)) };
                     run(&mut s, "text.insert", json!({ "text": text }));
+                    account.write(&s, &words);
                     if d.roll(3) == 0 {
                         run(&mut s, "text.newParagraph", json!({}));
+                        account.write(&s, &words);
                     }
                 }
                 3 | 4 => {
-                    let all = tokens(&seen(&s.doc).0);
                     if all.len() > 3 {
                         let w = &all[d.roll(all.len())];
                         pick(&mut s, w);
                         run(&mut s, "text.delete", json!({}));
+                        account.did(&mut words, w, "", false);
+                        account.write(&s, &words);
                     }
                 }
                 5 => (0..=d.roll(3)).for_each(|_| _ = s.undo()),
@@ -1244,11 +1372,19 @@ fn comment_merge_random_writer_and_reader() {
                         }
                         _ => {
                             let all = tokens(&seen(&b.doc).0);
-                            let w = all[d.roll(all.len())].clone();
+                            let mut w = all[d.roll(all.len())].clone();
+                            // On two words now and then.
+                            let next = all.iter().map(|n| format!("{w} {n}")).find(|two| seen(&b.doc).0.contains(two.as_str()));
+                            if let Some(two) = next.filter(|_| d.roll(2) == 0) {
+                                w = two;
+                            }
                             pick(&mut b, &w);
                             let new = run(&mut b, "review.newComment", json!({ "text": says }))["id"].as_u64().unwrap();
-                            said_on.insert(new as u32, unedited(&w));
-                            meant.insert(new as u32, Meant { says, on: vec![unedited(&w)], parent: None, resolved: false });
+                            said_on.insert(new as u32, w.clone());
+                            meant.insert(
+                                new as u32,
+                                Meant { says, on: unedited(&w).split(' ').map(str::to_string).collect(), parent: None, resolved: false },
+                            );
                         }
                     }
                     server = saved(&mut b);
@@ -1258,36 +1394,107 @@ fn comment_merge_random_writer_and_reader() {
                     if server == start {
                         server = saved(&mut s);
                         start = server.clone();
+                        on_server = words;
                     } else {
                         fetched = Some(server.clone());
                     }
                 }
                 // The writer edits a word inside, often in the step of what was typed before.
                 12 => {
-                    let all = tokens(&seen(&s.doc).0);
                     if let Some(w) = (!all.is_empty()).then(|| &all[d.roll(all.len())]) {
-                        let first = w[..=d.roll(w.len() - 1)].to_string();
+                        let at = 1 + d.roll(w.len() - 1);
                         // At a caret: typed over as a whole, the word would take its comment along.
                         if d.roll(2) == 0 {
                             run(&mut s, "caret.docStart", json!({}));
                         }
-                        pick_only(&mut s, &first);
+                        pick_part(&mut s, w, 0..at);
                         s.sel = wordcraft_engine::Selection::caret(s.sel.focus.clone());
                         run(&mut s, "text.insert", json!({"text": "X"}));
+                        account.did(&mut words, w, &format!("{}X{}", &w[..at], &w[at..]), true);
+                        account.write(&s, &words);
+                    }
+                }
+                // He types over a word, or a part of it; or deletes only a part.
+                15 | 16 => {
+                    if let Some(w) = (all.len() > 3).then(|| &all[d.roll(all.len())]).filter(|w| w.len() >= 6) {
+                        let at = 3 + d.roll(w.len() - 5);
+                        let (part, other) = if d.roll(2) == 0 { (0..at, at..w.len()) } else { (at..w.len(), 0..at) };
+                        match d.roll(3) {
+                            0 => {
+                                pick_part(&mut s, w, part.clone());
+                                run(&mut s, "text.delete", json!({}));
+                                let new = w[other.clone()].to_string();
+                                account.did(&mut words, w, &new, false);
+                                rest.push((new, 0..other.len()));
+                            }
+                            1 => {
+                                let new = fresh(1);
+                                pick(&mut s, w);
+                                run(&mut s, "text.insert", json!({ "text": new }));
+                                typed_over.extend(words.iter().filter(|(_, x)| x.now == *w).map(|(k, _)| unedited(k)).chain([unedited(w)]));
+                                account.did(&mut words, w, "", true);
+                                account.typed_over(&mut words, &new);
+                                // What stands beside it may have been in the same comment.
+                                let i = all.iter().position(|x| x == w).unwrap();
+                                rest.extend(all.get(i + 1).map(|n| (n.clone(), 0..n.len())));
+                            }
+                            _ => {
+                                let typed = fresh(1);
+                                pick(&mut s, "w"); // a step of its own
+                                pick_part(&mut s, w, part.clone());
+                                run(&mut s, "text.insert", json!({ "text": typed }));
+                                let (new, left) = if part.start == 0 {
+                                    (format!("{typed}{}", &w[other]), typed.len()..typed.len() + w.len() - at)
+                                } else {
+                                    (format!("{}{typed}", &w[..at]), 0..at)
+                                };
+                                typed_over.extend(words.iter().filter(|(_, x)| x.now == *w).map(|(k, _)| unedited(k)).chain([unedited(w)]));
+                                account.did(&mut words, w, &new, true);
+                                account.typed_over(&mut words, &new);
+                                rest.push((new, left));
+                            }
+                        }
+                        account.write(&s, &words);
+                    }
+                }
+                // Then he deletes the rest.
+                17 => {
+                    if let Some((w, left)) = rest.pop().filter(|(w, _)| text.matches(w.as_str()).count() == 1) {
+                        pick(&mut s, &w);
+                        pick_part(&mut s, &w, left.clone());
+                        run(&mut s, "text.delete", json!({}));
+                        let stays = format!("{}{}", &w[..left.start], &w[left.end..]);
+                        // Of the word itself some is left; of what it was made from, nothing.
+                        account.did(&mut words, &w, "", false);
+                        if !stays.is_empty() {
+                            words.get_mut(&w).unwrap().now = stays.clone();
+                            account.typed_over(&mut words, &stays);
+                        }
+                        account.write(&s, &words);
                     }
                 }
                 // He moves a word to the end of another line, and may copy another one after that.
                 13 => {
-                    let all = tokens(&seen(&s.doc).0);
                     if all.len() > 3 {
-                        pick(&mut s, &all[d.roll(all.len())]);
+                        let w = &all[d.roll(all.len())];
+                        pick(&mut s, w);
                         run(&mut s, "edit.cut", json!({}));
+                        let was = words.clone();
+                        account.did(&mut words, w, "", false);
+                        account.write(&s, &words);
                         let paths = s.doc.para_paths(StoryRef::Body);
                         let path = paths[d.roll(paths.len())].clone();
                         let off = s.doc.para(StoryRef::Body, &path).unwrap().len();
                         s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off });
                         run(&mut s, "text.insert", json!({"text": " "}));
+                        account.write(&s, &words);
                         run(&mut s, "edit.paste", json!({}));
+                        account.ops += 1;
+                        for (key, x) in words.iter_mut().filter(|(k, _)| was.get(*k).map_or(*k == w, |x| x.now == *w)) {
+                            x.now = w.clone();
+                            x.log.push((account.ops, true, key == w));
+                        }
+                        account.write(&s, &words);
                         if d.roll(2) == 0 {
                             copy_one(&mut s);
                         }
@@ -1297,7 +1504,7 @@ fn comment_merge_random_writer_and_reader() {
                 _ => {
                     if let Some(newer) = fetched.take() {
                         for _ in 0..=d.roll(2) {
-                            add(take_all(&mut s, &start, &newer, &said_on, &ctx));
+                            add(take_all(&mut s, &start, &newer, &said_on, &on_server, &words, &ctx));
                             start = newer.clone();
                             merges += 1;
                         }
@@ -1315,7 +1522,8 @@ fn comment_merge_random_writer_and_reader() {
         // It settles: refused, fetched, taken in, saved.
         let text = seen(&s.doc).0;
         if server != start {
-            add(take_all(&mut s, &start, &server, &said_on, &format!("seed {seed}, at the end")));
+            let words = account.here(&s);
+            add(take_all(&mut s, &start, &server, &said_on, &on_server, &words, &format!("seed {seed}, at the end")));
             merges += 1;
         }
         let last = saved(&mut s);
@@ -1330,7 +1538,8 @@ fn comment_merge_random_writer_and_reader() {
                 }
                 r
             };
-            let words_left = tokens(&text).iter().any(|t| meant[&root].on.contains(t));
+            // All of them: what is half moved and half deleted the editor itself takes for deleted.
+            let words_left = !meant[&root].on.is_empty() && meant[&root].on.iter().all(|w| text.contains(w.as_str()));
             let Some(c) = end.comments.get(id) else {
                 assert!(!words_left, "seed {seed}: lost: {m:?}, {:?}", comments(&end));
                 with_text += 1;
@@ -1344,9 +1553,9 @@ fn comment_merge_random_writer_and_reader() {
             if on == "no place" {
                 unplaced += 1;
             } else if m.parent.is_none() {
-                // A word put in place of another can have letters of it, never all.
+                // Typed over, the editor itself puts the comment on the new word.
                 assert!(
-                    is_on(on, &m.on[0]) || (!words_left && !tokens(&text).iter().any(|t| on.contains(t.as_str()))),
+                    is_on(on, &m.on.join(" "), &[]) || m.on.iter().any(|w| typed_over.contains(w)) || !words_left,
                     "seed {seed}: {m:?} is on {on}"
                 );
                 placed += 1;
@@ -1360,7 +1569,9 @@ fn comment_merge_random_writer_and_reader() {
         while s.undo_depth() < depth && s.redo() {}
         assert!(s.doc == now, "seed {seed}: undo and redo");
     }
-    println!("{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted");
+    println!(
+        "{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted; {in_doubt} without a place might have gone"
+    );
     assert_eq!(came, at_words + no_place + deleted_text);
     assert!(at_words > 0 && no_place > 0 && deleted_text > 0, "the test looks at too little");
     println!("{merges} times taken in: {placed} at their words, {unplaced} without a place, {with_text} gone with their text");
