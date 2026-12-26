@@ -89,6 +89,7 @@ fn dots(ui: &mut Ui, bar: &Bar) -> bool {
     };
     // Out of sight while saving, but its room stays: the buttons after it don't move.
     let more = ui.add_visible(!bar.saving, button);
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !bar.saving, "More"));
     let mut clicked = false;
     if bar.saving {
         return clicked;
