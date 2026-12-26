@@ -700,6 +700,28 @@ impl Link {
         self.state.borrow().saved.clone()
     }
 
+    /// The server's facts about the last save: none for a file here.
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn facts(&self) -> starbase_design::saved::Facts {
+        Default::default()
+    }
+
+    /// Never offline ([`Self::offline_words`]).
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn keeping(&self, _typing: bool) -> Option<starbase_design::unsent::Keeping> {
+        None
+    }
+
+    /// The next save of what is on the page tries again; no failed one is kept.
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn can_retry(&self) -> bool {
+        false
+    }
+
+    /// See [`Self::can_retry`].
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn retry_save(&self) {}
+
     /// File › Download › Word: save, and save a copy where the person chooses.
     pub fn download_next(&self) {
         self.state.borrow_mut().download_next = true;

@@ -6,6 +6,7 @@
 use egui::{Align, Button, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::saved::{Info, Kind, LastSave};
 
 use crate::{house, icons, theme};
 
@@ -1170,7 +1171,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
     let look = theme::look();
     let info = save_info(ui.ctx(), dirty);
-    let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
+    let viewer = info.kind == Kind::ViewOnly;
     #[cfg(target_arch = "wasm32")]
     // Greyed, never hidden, for viewers and commenters (share_rule, James 2026-11-30).
     let share = Some(starbase_design::share_rule::button(starbase_design::share_rule::role_from(viewer, false), crate::share::can_share()));
@@ -1236,7 +1237,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     if out.place {
         crate::placemove::click();
     }
-    crate::placemove::ui(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved);
+    crate::placemove::ui(ui.ctx(), matches!(info.kind, Kind::Saved | Kind::New));
     #[cfg(target_arch = "wasm32")]
     crate::account::header_done(ui.ctx(), &out.account);
     if let Some(slug) = out.switch {
@@ -1285,8 +1286,12 @@ pub enum SaveState {
     Connecting,
     /// Live editing: not connected, with changes waiting to be sent.
     Offline,
-    /// Not saved, or no access any more.
+    /// The same, because the person is signed out.
+    SignedOut,
+    /// The server couldn't save it.
     Problem,
+    /// Live editing: in the Bin, or not shared with this person any more.
+    Gone,
     /// The file is being read and calculated: nothing is written, so the bar must not say
     /// "Saving…" (a slow sheet showed it for 6 s on every open).
     Opening,
@@ -1347,37 +1352,45 @@ pub fn save_status(ctx: &egui::Context, dirty: bool) -> SaveStatus {
     set.unwrap_or_else(|| if dirty { SaveStatus::new(SaveState::Problem, "Not saved") } else { SaveStatus::new(SaveState::Saved, "Saved") })
 }
 
-/// What the save-state icon shows: the [`SaveStatus`] with when and who (files.rs, native.rs).
-pub fn save_info(ctx: &egui::Context, dirty: bool) -> starbase_savestate::SaveInfo {
-    use starbase_savestate::{SaveInfo, SaveKind};
-    let get = |key: &str| ctx.data(|m| m.get_temp::<String>(egui::Id::unique(key))).unwrap_or_default();
+/// The facts for the text beside the name: the [`SaveStatus`] with when and who (files.rs, native.rs).
+pub fn save_info(ctx: &egui::Context, dirty: bool) -> Info {
     let set = ctx.data(|m| m.get_temp::<SaveStatus>(egui::Id::unique(SAVE_STATUS)));
+    let last = ctx.data(|m| m.get_temp::<Option<LastSave>>(egui::Id::unique(LAST_SAVE))).flatten();
     let local = set.as_ref().is_some_and(|s| s.text.contains("this computer"));
-    let (kind, detail) = match set {
-        None if dirty => (SaveKind::Unsaved, String::new()),
-        None => (SaveKind::Saved, String::new()),
+    let mut info = Info { last, local, history: !local, ..Info::default() };
+    info.kind = match set {
+        None if dirty => Kind::Unsaved,
+        None => Kind::New,
         Some(s) => match s.state {
-            SaveState::Saved => (SaveKind::Saved, get("starsheets_last_edit")),
-            SaveState::Saving => (SaveKind::Saving, String::new()),
+            SaveState::Saved => Kind::Saved,
+            SaveState::Saving => Kind::Saving,
             // Inside a shared drive the line says why ("View only: you are a Viewer in Team").
-            SaveState::ViewOnly => match starbase_design::drive_reason::why_line(&s.text) {
-                Some(why) => (SaveKind::ViewOnly, why),
-                None => (SaveKind::ViewOnly, get("starsheets_last_edit")),
-            },
+            SaveState::ViewOnly => {
+                info.why = starbase_design::drive_reason::why_line(&s.text).unwrap_or_default();
+                Kind::ViewOnly
+            }
             // Nothing waiting to be sent: the file on the server is up to date while the live
             // link (re)connects, so the chip says Saved (as Docs does), not Offline.
-            SaveState::Connecting => (SaveKind::Saved, get("starsheets_last_edit")),
-            SaveState::Offline => (SaveKind::Offline, String::new()),
-            SaveState::Opening => (SaveKind::Opening, String::new()),
-            SaveState::Problem => (SaveKind::Problem, s.text.trim_start_matches("Not saved").trim_start_matches(':').trim().to_string()),
+            SaveState::Connecting => Kind::Saved,
+            SaveState::Offline => {
+                info.keeping = Some(starbase_design::unsent::Keeping::Nothing);
+                Kind::Offline
+            }
+            SaveState::SignedOut => Kind::SignedOut,
+            SaveState::Opening => Kind::Opening,
+            SaveState::Gone => Kind::Gone,
+            SaveState::Problem => {
+                info.said = starbase_design::saved::plain(&s.text).to_string();
+                Kind::Problem
+            }
         },
     };
-    let when = Some(get(SAVE_WHEN)).filter(|w| !w.is_empty());
-    SaveInfo { kind, when, version: None, detail, local, history: !local }
+    info.history &= info.kind != Kind::New;
+    info
 }
 
-/// The egui memory key holding when the file was last saved, in words.
-pub const SAVE_WHEN: &str = "starsheets_save_when";
+/// The egui memory key holding the file's last save (`Option<LastSave>`).
+pub const LAST_SAVE: &str = "starsheets_last_save";
 
 /// The Material Symbols icon Sheets shows beside a menu item (docs/sheets-menus.md).
 pub const MENU_ICONS: &[(&str, &str)] = &[

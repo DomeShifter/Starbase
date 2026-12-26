@@ -1347,3 +1347,42 @@ fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     assert!(copies <= 1, "at most the one new id for the moved file: {ix:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Card 640: whoever opens a spreadsheet hears when the FILE was last saved, not when its room was
+/// opened, and nobody's name for a change made outside Starbase.
+#[test]
+fn joining_gives_the_files_own_time() {
+    let (app, file, dir) = app();
+    let old = std::time::SystemTime::now() - Duration::from_secs(9 * 86_400);
+    std::fs::File::options().write(true).open(dir.join("t.csv")).unwrap().set_modified(old).unwrap();
+    let day = 86_400;
+    crate::spaces::note_changed(&app.store, &file, "ada").unwrap();
+    let welcome = |name: &str| {
+        let (out, rx) = unbounded_channel();
+        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None });
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
+        match next(&mut t) {
+            ToClient::Welcome { saved_at, last_edit, .. } => (saved_at.unwrap(), last_edit.map(|e| e.by)),
+            m => panic!("expected welcome, got {m:?}"),
+        }
+    };
+    let at = old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    assert_eq!(welcome("a"), (at, Some("ada".to_string())), "noted since: that change is the newest known");
+    leave(&app, &file, "a");
+    // Written again later by something else: a day after the change that was noted.
+    let outside = std::time::SystemTime::now() + Duration::from_secs(day);
+    std::fs::File::options().write(true).open(dir.join("t.csv")).unwrap().set_modified(outside).unwrap();
+    let changed = crate::store::now() as i64 + 3600;
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (at, by) = welcome("b");
+        leave(&app, &file, "b");
+        if at > changed {
+            assert_eq!(by, None);
+            break;
+        }
+        assert!(Instant::now() < end, "the room never noticed the newer file");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

@@ -102,6 +102,9 @@ mod imports;
 mod kanbanbin;
 mod kanbanfields;
 mod kept_by_name;
+mod lastsave;
+#[cfg(test)]
+mod lastsave_tests;
 #[cfg(test)]
 mod legacy_save_tests;
 #[cfg(test)]
@@ -1350,6 +1353,34 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     blocking(&app, move |a| spaces::note_changed(&a.store, &id, &who)).await;
                 }
             }
+            // When it was last saved and by whom (card 640), after the change was noted above.
+            let asked_file = match (&r, m2.as_str(), p2.as_slice()) {
+                (Ok(Reply::File { .. }), "GET", [f, id]) if f == "files" => Some(id.clone()),
+                _ => None,
+            };
+            let last_save = match (&r, asked_file) {
+                (Ok(Reply::File { modified, .. }), Some(id)) => {
+                    let (a2, u, at) = (app.clone(), me.clone(), *modified);
+                    crate::lockstat::spawn_blocking(move || lastsave::facts(&a2, u.as_ref(), &id, at)).await.ok()
+                }
+                _ => None,
+            };
+            let saved_file = match (&r, m2.as_str(), p2.as_slice()) {
+                (Ok(Reply::Json(_, 200)), "PUT", [f, id]) if f == "files" => Some(id.clone()),
+                (Ok(Reply::Json(v, 200 | 201)), "POST", [f] | [f, _, _]) if f == "files" && p2.get(2).is_none_or(|w| w == "docx") => {
+                    v.get("id").and_then(Value::as_str).map(str::to_string)
+                }
+                _ => None,
+            };
+            if let (Some(id), Ok(Reply::Json(v, _))) = (saved_file, &mut r) {
+                let (u, mut answer) = (me.clone(), std::mem::take(v));
+                *v = blocking(&app, move |a| {
+                    lastsave::add(a, u.as_ref(), &id, &mut answer);
+                    answer
+                })
+                .await
+                .unwrap_or_default();
+            }
             // Sharing changed, or something moved (ownership follows the folder): open live rooms
             // check everyone's access again now, rather than at their next 30-second check.
             if r.is_ok()
@@ -1404,7 +1435,14 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             if server_failure && let Some(k) = &cache_key {
                 listcache::failed(k);
             }
-            reply(r)
+            let mut answer = reply(r);
+            if let Some(facts) = last_save
+                && answer.status() == 200
+                && let Ok(text) = header::HeaderValue::from_str(&respond::ascii(&facts.to_string()))
+            {
+                answer.headers_mut().insert("X-Last-Save", text);
+            }
+            answer
         }
         Err(_) => error(500, "server error"),
     }

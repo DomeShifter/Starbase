@@ -26,8 +26,8 @@ pub struct LiveStatus {
     pub status: SaveStatus,
     pub unsaved: bool,
     pub saved_at: Option<i64>,
-    /// Who changed the file last and when (to-do 3 row 8: the save symbol's hover text).
-    pub last_edit: Option<sync::LastEdit>,
+    /// Who made the change that was saved then (the save symbol's hover text).
+    pub saved_by: Option<sync::LastEdit>,
 }
 
 thread_local! {
@@ -121,6 +121,10 @@ pub struct Live {
     you: String,
     /// The file's last change: from the server on joining, then every change seen here.
     last_edit: Option<sync::LastEdit>,
+    /// `last_edit` as it was at `saved_at`: what is typed since then is not saved yet.
+    saved_by: Option<sync::LastEdit>,
+    /// How often the browser said the network is back (`starbase_design::saved`).
+    back: u32,
     places: std::collections::HashMap<String, (usize, gridcraft_engine::selection::Selection, f64)>,
     sent_place: Option<(usize, gridcraft_engine::selection::Selection)>,
     sent_place_at: f64,
@@ -159,6 +163,8 @@ impl Default for Live {
             people: Vec::new(),
             you: String::new(),
             last_edit: None,
+            saved_by: None,
+            back: 0,
             places: std::collections::HashMap::new(),
             sent_place: None,
             sent_place_at: 0.0,
@@ -219,13 +225,19 @@ impl Live {
             app.session.read_only = true;
             let status = LiveStatus {
                 doc,
-                status: SaveStatus::new(SaveState::Problem, "No access"),
+                status: SaveStatus::new(SaveState::Gone, "No access"),
                 unsaved: false,
                 saved_at: self.saved_at,
-                last_edit: self.last_edit.clone(),
+                saved_by: self.saved_by.clone(),
             };
             STATUS.with(|s| *s.borrow_mut() = Some(status));
             return;
+        }
+        // The network is back: no waiting out the pause.
+        let woken = ctx.clone();
+        let back = starbase_design::saved::times_back_online(move || woken.request_repaint());
+        if std::mem::replace(&mut self.back, back) != back {
+            self.retry_at = 0.0;
         }
         if self.ws.is_none() && now_ms() >= self.retry_at {
             self.connect(ctx);
@@ -302,7 +314,12 @@ impl Live {
             self.moving.reason(),
             self.save_problem.as_deref(),
         );
-        let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, last_edit: self.last_edit.clone() };
+        let state = match state {
+            SaveState::Offline if crate::account::signed_out() => SaveState::SignedOut,
+            SaveState::Saving | SaveState::Saved | SaveState::Problem if self.binned => SaveState::Gone,
+            state => state,
+        };
+        let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, saved_by: self.saved_by.clone() };
         STATUS.with(|s| *s.borrow_mut() = Some(status));
         // Once connected the edits have been sent (Welcome sends everything pending).
         self.new_file &= !self.joined && !self.queue.is_empty();
@@ -363,7 +380,7 @@ impl Live {
 
     fn message(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, m: ToClient) -> bool {
         match m {
-            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem } => {
+            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem, saved_at } => {
                 self.have = None;
                 self.said_other = None;
                 // The server's name for this connection: Applied with it is our own change.
@@ -389,6 +406,9 @@ impl Live {
                         }
                     }
                 };
+                // With something unsaved the last edit is newer than the last save.
+                self.saved_by = last_edit.clone().filter(|_| !dirty);
+                self.saved_at = saved_at.or(self.saved_at);
                 self.last_edit = last_edit;
                 // A viewer's tab can't change the file (GridCraft refuses edits, patch 0042).
                 self.can_edit = can_edit;
@@ -464,6 +484,8 @@ impl Live {
                 let current = app.session.active().map(|d| d.wb.clone());
                 if let Ok(wb) = sync::workbook_from_parts(&workbook, &spills, current.as_deref()) {
                     self.server_dirty = true;
+                    // Perhaps changed outside Starbase, by nobody we know.
+                    self.last_edit = None;
                     let typing_on = typing_sheet(app);
                     let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
                     self.act(app, typing_on, &heard);
@@ -483,6 +505,7 @@ impl Live {
                 self.server_dirty = false;
                 self.save_problem = None;
                 self.saved_at = Some(at);
+                self.saved_by = self.last_edit.clone();
                 arrived::save_works(app);
                 false
             }

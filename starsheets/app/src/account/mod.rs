@@ -51,6 +51,7 @@ thread_local! {
     /// Set when the live connection keeps failing to reconnect: look whether the sign-in ended.
     static CHECK: RefCell<bool> = const { RefCell::new(false) };
     /// Card 424: a save waits for the page's person to sign in again (said each frame it does).
+    static BOX_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A write was refused: somebody else is signed in now (files.rs `fetch`, live.rs).
     static OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -85,6 +86,11 @@ pub fn me() -> Option<Me> {
 /// A request needed sign-in: show the sign-in box.
 pub fn ask_sign_in() {
     SIGN_IN.with(|s| *s.borrow_mut() = true);
+}
+
+/// The page's person is signed out: the sign-in box is open, or about to be.
+pub fn signed_out() -> bool {
+    SIGN_IN.with(|s| *s.borrow()) || BOX_OPEN.with(std::cell::Cell::get)
 }
 
 /// Card 424: a save here waits for a sign-in (call it each frame it does): the account looks whether
@@ -1438,6 +1444,7 @@ impl Account {
         } else if SIGN_IN.with(|s| std::mem::take(&mut *s.borrow_mut())) && !leaving && !matches!(self.dialog, Dialog::Setup | Dialog::SignUp) {
             self.open(Dialog::SignIn);
         }
+        BOX_OPEN.with(|b| b.set(matches!(self.dialog, Dialog::SignIn)));
     }
 
     /// Card 424: while the sign-in box covers the page, or a save waits for a sign-in, looks every few

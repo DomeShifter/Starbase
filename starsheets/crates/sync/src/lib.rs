@@ -164,6 +164,9 @@ pub enum ToClient {
         dirty: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         save_problem: Option<String>,
+        /// When the file was last saved (Unix seconds), by the server's clock (card 640).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_at: Option<i64>,
     },
     /// A change everyone applies (also the sender's acknowledgement).
     Applied { seq: u64, client: String, cseq: u64, change: Change },

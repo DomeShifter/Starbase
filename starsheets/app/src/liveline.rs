@@ -106,7 +106,7 @@ mod tests {
         let (state, text) = line(VIEWER, false);
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::shell::SAVE_STATUS), crate::shell::SaveStatus::new(state, text)));
         let info = crate::shell::save_info(&ctx, false);
-        assert_eq!((info.kind, info.detail.as_str()), (starbase_savestate::SaveKind::ViewOnly, "You are a Viewer in Team b303s8c"));
+        assert_eq!((info.kind, info.why.as_str()), (starbase_design::saved::Kind::ViewOnly, "You are a Viewer in Team b303s8c"));
     }
 
     /// Board card: after "Couldn't save", opening or reloading the sheet said "Saved".

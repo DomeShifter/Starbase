@@ -218,6 +218,7 @@ pub(crate) async fn put(
             for (what, list) in more.into_iter().filter(|(_, list)| *list != json!({}) && *list != json!([])) {
                 answer[what] = list;
             }
+            crate::lastsave::add(a, Some(&me), &file, &mut answer);
             send_json(&answer, 200)
         };
         let Some(merged) = merged else {

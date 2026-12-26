@@ -32,6 +32,7 @@ pub(crate) use starbase_design::browser_file::{api, fetch, sign_out};
 use starbase_design::browser_file::{enc, go_home, header, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return};
 use starbase_design::save::Reply;
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
+use starbase_design::saved::{Facts, LastSave};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -108,6 +109,7 @@ struct Opened {
     name: String,
     folder: String,
     version: String,
+    last: Option<LastSave>,
     bytes: Vec<u8>,
     /// [`State::cycle`] and [`State::version`] when the read began.
     cycle: u64,
@@ -143,6 +145,8 @@ struct State {
     /// The saves: on its way, the newest waiting, one failed (card 329: [`Saves`]).
     saves: Saves,
     saved: Saved,
+    /// When the file was last saved and by whom, and why a save was not taken.
+    facts: Facts,
     /// Messages for the status line, and the newest one for the title row.
     news: Vec<String>,
     notice: Option<(String, f64)>,
@@ -248,7 +252,13 @@ impl Link {
             let got =
                 got.and_then(|r| if starbase_design::page_person::answered_other(&r.1) { Err("answered to somebody else".into()) } else { Ok(r) });
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
-            link.state.borrow_mut().watch.answered(now(), ok);
+            {
+                let mut s = link.state.borrow_mut();
+                s.watch.answered(now(), ok);
+                if ok {
+                    s.facts.gone = !matches!(got, Ok((200, ..)));
+                }
+            }
             // Card 303: taken away from this presentation while it is open: read-only, and said so.
             // The view_only read is its own statement: a borrow inside an `if let` chain lives
             // through the block, and the borrow_mut below would panic (frozen app).
@@ -407,7 +417,8 @@ impl Link {
                 let folder = header(&headers, "X-Folder").map(|n| serde_json::from_str::<String>(&n).unwrap_or(n)).unwrap_or_default();
                 set_title(&name, "Slides");
                 let version = header(&headers, "ETag").unwrap_or_default();
-                self.state.borrow_mut().opened.push(Opened { name, folder, version, bytes, cycle, base });
+                let last = LastSave::from_header(header(&headers, starbase_design::saved::HEADER).as_deref());
+                self.state.borrow_mut().opened.push(Opened { name, folder, version, last, bytes, cycle, base });
             }
             Ok((401, ..)) => self.signed_out(cycle),
             // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
@@ -642,6 +653,7 @@ impl Link {
             }
             s.name = o.name.clone();
             s.folder = o.folder.clone();
+            s.facts.opened(o.last.clone());
         }
         self.set_page(Page::Live);
         if let Some(id) = self.id() {
@@ -750,7 +762,10 @@ impl Link {
             let mut s = self.state.borrow_mut();
             // A kept save waits for the end of a folder move, and for the way back to the file.
             let blocked = s.view_only || s.moving || matches!(s.page, Page::Returning { .. });
-            let due = s.saves.due(t / 1000.0, blocked);
+            // The network is back: a kept save doesn't wait out its pause.
+            let woken = ctx.clone();
+            let back = s.facts.back_online(starbase_design::saved::times_back_online(move || woken.request_repaint()));
+            let due = s.saves.due(if back { f64::INFINITY } else { t / 1000.0 }, blocked);
             let aside = s.saves.take_aside(t / 1000.0);
             if due.is_some() {
                 s.saved = Saved::Saving;
@@ -937,7 +952,8 @@ impl Link {
             // Perhaps a folder move: asked at once, so the page says so.
             self.state.borrow_mut().watch.now();
         }
-        let step = next(answer, &said, self.restoring());
+        let step = next(answer.clone(), &said, self.restoring());
+        self.state.borrow_mut().facts.answered(&answer, &step, &said, false);
         if step.says_place() {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             let State { id, folder, .. } = &mut *self.state.borrow_mut();
@@ -1001,6 +1017,7 @@ impl Link {
         if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
             s.version = ver.to_string();
         }
+        s.facts.last = LastSave::from_answer(&v);
         if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
             s.name = name.to_string();
         }
@@ -1099,6 +1116,30 @@ impl crate::shell::Drive for Link {
 
     fn saved(&self) -> Saved {
         self.state.borrow().saved.clone()
+    }
+
+    fn facts(&self) -> Facts {
+        self.state.borrow().facts.clone()
+    }
+
+    fn can_retry(&self) -> bool {
+        let s = self.state.borrow();
+        s.saves.kept().is_some() && !s.saves.refused() && may_save(s.page, s.view_only, s.moving)
+    }
+
+    fn retry_save(&self) {
+        let save = {
+            let mut s = self.state.borrow_mut();
+            let blocked = !may_save(s.page, s.view_only, s.moving);
+            let save = s.saves.due(f64::INFINITY, blocked);
+            if save.is_some() {
+                s.saved = Saved::Saving;
+            }
+            save
+        };
+        if let Some(save) = save {
+            self.send_all(save);
+        }
     }
 
     fn notice(&self) -> Option<String> {

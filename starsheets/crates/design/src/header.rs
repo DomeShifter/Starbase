@@ -19,9 +19,9 @@
 //! `bar:account`, `header:left`, `header:right`.
 
 use egui::{Align, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
-use starbase_savestate::{SaveInfo, SaveKind};
 
 use crate::headerfit;
+use crate::saved::{self, Clock, Info, Kind};
 use crate::topbar::{self, ICON_BOX};
 use crate::ui::Look;
 
@@ -47,7 +47,7 @@ pub const NAME_TEXT: f32 = 18.0;
 
 /// What the header shows.
 pub struct Bar<'a> {
-    pub save: &'a SaveInfo,
+    pub save: &'a Info,
     pub dark: bool,
     pub page: Color32,
     /// `Some(open)` shows the comments button (Docs, Slides); `None` hides it (Sheets).
@@ -131,19 +131,26 @@ impl Out {
     }
 }
 
-/// The chip's icon, words and colour for a save state.
-pub fn chip_words(info: &SaveInfo, since_saved: f64) -> (&'static str, String) {
-    match info.kind {
-        SaveKind::Saved => {
-            let when = info.when.clone().unwrap_or_else(|| starbase_savestate::ago_text(since_saved));
-            ("clock", if info.local { "Saved on this computer".into() } else { format!("Saved {when}") })
-        }
-        SaveKind::Unsaved | SaveKind::Saving => ("clock", "Saving…".into()),
-        SaveKind::Offline => ("plug", "Offline".into()),
-        SaveKind::Problem => ("warning", "Can't save".into()),
-        SaveKind::ViewOnly => ("eye", "View only".into()),
-        SaveKind::Opening => ("clock", "Opening…".into()),
+/// The chip's icon for a save state; its words are [`saved::chip`].
+pub fn chip_icon(kind: Kind) -> &'static str {
+    match kind {
+        Kind::New | Kind::Opening | Kind::Unsaved | Kind::Saving | Kind::Saved => "clock",
+        Kind::Offline => "plug",
+        Kind::SignedOut | Kind::Problem | Kind::Refused | Kind::Gone => "warning",
+        Kind::ViewOnly | Kind::CommentOnly => "eye",
     }
+}
+
+const CLOCK_KEY: &str = "starbase_header_clock";
+
+/// Tests: the clock the chip reads in `ctx`, instead of this computer's.
+#[doc(hidden)]
+pub fn set_clock(ctx: &egui::Context, clock: Clock) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CLOCK_KEY), clock));
+}
+
+fn clock_of(ctx: &egui::Context) -> Clock {
+    ctx.data(|d| d.get_temp(egui::Id::unique(CLOCK_KEY))).unwrap_or_else(Clock::here)
 }
 
 /// The whole header. Call it inside the header panel; `titles` are the menu titles in order.
@@ -181,9 +188,13 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
     out.at("header:left", left);
 
     // Line 1: name, then the chip (fixed width, never truncated).
-    let since = saved_for(ui, bar.save.kind);
-    let (icon, words) = chip_words(bar.save, since);
-    let chip_w = chip_width(ui, &words, bar.save.kind == SaveKind::Problem);
+    let (now, offset) = clock_of(ui.ctx()).for_info(bar.save);
+    let words = saved::chip(bar.save, now, offset);
+    if bar.save.kind == Kind::Saved {
+        // Keeps "just now" / "1 min ago" moving.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(15));
+    }
+    let chip_w = chip_width(ui, &words, bar.save.can_retry());
     let place_w = if bar.place.is_some() { PLACE_GAP + PLACE_BOX } else { 0.0 };
     out.name_room = (width - chip_w - 8.0 - place_w).max(headerfit::NAME_MIN.min(width));
     let line1 = Rect::from_min_size(left.min, vec2(width, LINE));
@@ -200,7 +211,7 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
             place_button(ui, look, place, &mut out);
         }
         ui.add_space(8.0);
-        save_chip(ui, look, bar, icon, &words, &mut out);
+        save_chip(ui, look, bar, &words, &saved::hover(bar.save, now, offset), &mut out);
     });
     out.chip = words;
 
@@ -269,7 +280,7 @@ pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool, before: Opt
         ui.scope_builder(UiBuilder::new().max_rect(root), |ui| {
             egui::Panel::top("ref").show_separator_line(false).frame(frame(Color32::WHITE, 0)).show(ui, |ui| {
                 place(ui, |ui| {
-                    let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                    let info = Info::new(Kind::Saved);
                     let me = me.then(|| crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() });
                     let bar =
                         Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me, place: None };
@@ -332,24 +343,6 @@ pub fn compare(got: &[(String, Rect)], want: &[(String, Rect)]) -> Vec<String> {
         }
     }
     bad
-}
-
-/// How long the save state has been what it is (for "Saved 2 min ago").
-fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
-    let now = ui.input(|i| i.time);
-    let id = egui::Id::unique("starbase_header_saved_at");
-    let since = ui.ctx().data_mut(|d| {
-        let at = d.get_temp_mut_or_insert_with(id, || (kind, now));
-        if at.0 != kind {
-            *at = (kind, now);
-        }
-        now - at.1
-    });
-    if kind == SaveKind::Saved {
-        // Keep "just now" / "1 min ago" moving.
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(15));
-    }
-    since
 }
 
 /// One top-level menu of the menu bar (File, Edit, View…), the same in every app (card 155 follow-up,
@@ -442,7 +435,7 @@ fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font(ui.ctx(), size), Color32::WHITE).size().x
 }
 
-/// The chip's width: icon + words + padding (+ "Retry" for a save problem).
+/// The chip's width: icon + words + padding (+ "Retry" where it shows).
 fn chip_width(ui: &Ui, words: &str, retry: bool) -> f32 {
     let base = 10.0 + 16.0 + 6.0 + text_width(ui, words, 13.0) + 12.0;
     if retry { base + 8.0 + text_width(ui, "Retry", 13.0) + 16.0 } else { base }
@@ -480,28 +473,26 @@ pub fn folder(p: &egui::Painter, r: Rect, c: Color32) {
 }
 
 /// The save chip: soft rounded background at rest, underline + darker on hover; a click opens
-/// version history (Can't save: Retry beside it).
-fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: &mut Out) {
+/// version history. Pointing at it shows `more`, a line each ([`saved::hover`]); Retry stands beside it
+/// where it can help ([`Info::can_retry`]).
+fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, words: &str, more: &[String], out: &mut Out) {
     let pal = topbar::save_palette(bar.dark, look, bar.page);
     let colour = match bar.save.kind {
-        SaveKind::Offline => pal.ochre,
-        SaveKind::Problem => pal.red,
+        Kind::Offline | Kind::SignedOut => pal.ochre,
+        Kind::Problem | Kind::Refused | Kind::Gone => pal.red,
         _ => look.dim,
     };
     let w = 10.0 + 16.0 + 6.0 + text_width(ui, words, 13.0) + 12.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
     let clickable = bar.save.history;
     let r = ui.interact(rect, ui.scope_id().with("header_chip"), if clickable { Sense::click() } else { Sense::hover() });
-    let said = match bar.save.kind {
-        SaveKind::Saved | SaveKind::Unsaved | SaveKind::Saving => format!("Version history, {}", words.to_lowercase()),
-        _ => words.to_string(),
-    };
+    let said = format!("{words}. {}", more.join(" "));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &said));
     let hot = clickable && (r.hovered() || r.has_focus());
     let fill = if hot { look.selected } else { look.hover };
     ui.painter().rect_filled(rect, 12.0, fill);
     let icon_rect = Rect::from_center_size(Pos2::new(rect.min.x + 10.0 + 8.0, rect.center().y), vec2(16.0, 16.0));
-    match icon {
+    match chip_icon(bar.save.kind) {
         "plug" => plug(ui.painter(), icon_rect, colour),
         "warning" => warning(ui.painter(), icon_rect, colour),
         "eye" => eye(ui.painter(), icon_rect, colour),
@@ -515,13 +506,13 @@ fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: 
         let y = rect.center().y + 8.0;
         ui.painter().line_segment([Pos2::new(text_pos.x, y), Pos2::new(text_pos.x + tw, y)], Stroke::new(1.0, colour));
     }
-    let r = r.on_hover_text(said.clone());
+    let r = r.on_hover_text(more.join("\n"));
     if clickable && r.clicked() {
         out.history = true;
     }
     out.at("bar:save", rect);
     out.at("bar:history", rect);
-    if bar.save.kind == SaveKind::Problem {
+    if bar.save.can_retry() {
         ui.add_space(8.0);
         let retry = ui.add(egui::Button::new(RichText::new("Retry").font(font(ui.ctx(), 13.0)).color(pal.red)).min_size(vec2(32.0, 24.0)));
         out.retry = retry.clicked();
@@ -916,7 +907,7 @@ pub fn probe_share(share: Option<Share>) -> ShareProbe {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
         let mut f = ctx.run_ui(input, |ui| {
             egui::Panel::top("probe").exact_size(HEIGHT).show(ui, |ui| {
-                let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                let info = Info::new(Kind::Saved);
                 let bar = Bar {
                     save: &info,
                     dark: false,
@@ -952,23 +943,45 @@ pub fn probe_share(share: Option<Share>) -> ShareProbe {
 mod tests {
     use super::*;
 
+    /// The chip is drawn from the facts: every state's words, on the clock of the server's last save, and
+    /// Retry only with a failed save that can be sent.
     #[test]
-    fn every_save_state_has_its_chip() {
-        let cases = [
-            (SaveKind::Saved, "clock", "Saved just now"),
-            (SaveKind::Saving, "clock", "Saving…"),
-            (SaveKind::Unsaved, "clock", "Saving…"),
-            (SaveKind::Offline, "plug", "Offline"),
-            (SaveKind::Problem, "warning", "Can't save"),
-            (SaveKind::ViewOnly, "eye", "View only"),
-            (SaveKind::Opening, "clock", "Opening…"),
-        ];
-        for (kind, icon, words) in cases {
-            let info = SaveInfo { kind, ..Default::default() };
-            assert_eq!(chip_words(&info, 3.0), (icon, words.to_string()), "{kind:?}");
+    fn the_chip_shows_the_facts_and_retry_only_where_it_helps() {
+        let ctx = egui::Context::default();
+        let now = 1_797_000_000;
+        set_clock(&ctx, Clock { now, offset_min: Some(0) });
+        let draw = |info: &Info| {
+            let mut got = Out::default();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            let mut f = ctx.run_ui(input, |ui| {
+                let bar = Bar {
+                    save: info,
+                    dark: false,
+                    page: Color32::WHITE,
+                    comments: None,
+                    share: None,
+                    search: false,
+                    app: "sheets",
+                    me: None,
+                    place: None,
+                };
+                got = two_line(ui, &Look::LIGHT, &bar, &["File"], &mut |ui, part| match part {
+                    Part::Menu(_) => Some(ui.label("File")),
+                    _ => None,
+                });
+            });
+            f.textures_delta.clear();
+            got
+        };
+        for kind in Kind::ALL {
+            let info = Info { retry: true, last: saved::LastSave::new(now - 300, saved::By::You), ..Info::new(kind) };
+            let got = draw(&info);
+            assert_eq!(got.chip, saved::chip(&info, now, 0), "{kind:?}");
+            assert_eq!(got.targets.iter().any(|t| t.0 == "bar:retry"), kind == Kind::Problem, "{kind:?}");
         }
-        let info = SaveInfo { kind: SaveKind::Saved, when: Some("2 min ago".into()), ..Default::default() };
-        assert_eq!(chip_words(&info, 0.0).1, "Saved 2 min ago");
+        let old = Info { last: saved::LastSave::new(now - 300, saved::By::You), ..Info::new(Kind::Saved) };
+        assert_eq!(draw(&old).chip, "Saved 5 min ago", "the first frame counts from the save, not from opening");
+        assert!(!draw(&Info::new(Kind::Problem)).targets.iter().any(|t| t.0 == "bar:retry"), "nothing to send: no Retry");
     }
 
     /// Runs the header in a headless egui frame `w` wide with a long name and 8 menus.
@@ -1024,7 +1037,7 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), events, ..Default::default() };
         let mut frame = ctx.run_ui(input, |ui| {
             egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
-                let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                let info = Info::new(Kind::Saved);
                 let me = crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() };
                 let bar = Bar {
                     save: &info,

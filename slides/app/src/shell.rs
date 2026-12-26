@@ -10,6 +10,7 @@ use std::rc::Rc;
 use deckcraft_ui_egui::{SlideApp, ViewMode};
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
+use starbase_design::saved::{Facts, Info, Kind};
 
 use crate::icons;
 use crate::theme::{Mode, Palette};
@@ -37,6 +38,16 @@ pub trait Drive {
     /// The file's name on the server ("Plan.pptx"); empty until it is known.
     fn name(&self) -> String;
     fn saved(&self) -> Saved;
+    /// When the file was last saved and by whom, and what stands in the way of saving.
+    fn facts(&self) -> Facts {
+        Facts::default()
+    }
+    /// A failed save is kept and can be sent now ([`Drive::retry_save`]).
+    fn can_retry(&self) -> bool {
+        false
+    }
+    /// Retry beside "Can't save": the kept save is sent now.
+    fn retry_save(&self) {}
     /// A message from the last little while, for the title row.
     fn notice(&self) -> Option<String>;
     /// The signed-in person may only look at this presentation.
@@ -709,11 +720,8 @@ impl Shell {
     /// menus, comments, Share, Slideshow and your avatar (rightmost, as in Sheets and Docs).
     fn title_and_menus(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         let look = starbase_design::ui::Look::pick(pal.dark);
-        let info = drive.map_or_else(
-            || starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() },
-            |d| save_info(app, d),
-        );
-        let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
+        let info = drive.map_or_else(|| Info::new(Kind::Offline), |d| save_info(app, d));
+        let viewer = matches!(info.kind, Kind::ViewOnly | Kind::Gone);
         let share = drive.filter(|d| !d.desktop()).map(|d| share_state(viewer, d.can_change(), d.file_id().is_some()));
         // Your avatar (the header draws it, card "One shared app header").
         let me = drive.and_then(|d| d.me());
@@ -800,7 +808,7 @@ impl Shell {
             starbase_design::ui::place_move::click();
         }
         let tint = |n: &str, c: egui::Color32| crate::icons::icon(n, c);
-        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved, look, &tint, &target);
+        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), info.kind == Kind::Saved, look, &tint, &target);
         for (name, rect) in &out.targets {
             target(ui.ctx(), name, *rect);
         }
@@ -828,6 +836,9 @@ impl Shell {
             }
             if out.share {
                 d.share();
+            }
+            if out.retry {
+                d.retry_save();
             }
         }
     }
@@ -1462,21 +1473,34 @@ fn search_entries(app: &SlideApp) -> Vec<SearchEntry> {
     out
 }
 
-/// What the save-state icon shows for this presentation.
-fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
-    use starbase_savestate::{SaveInfo, SaveKind};
+/// The facts for the text beside the name.
+fn save_info(app: &SlideApp, d: &dyn Drive) -> Info {
     let dirty = app.session.documents().iter().any(|doc| doc.is_dirty());
-    let (kind, detail) = match d.saved() {
-        _ if matches!(d.no_file(), Some(NoFile::Opening { slow: true })) => (SaveKind::Opening, String::new()),
-        _ if d.view_only() => (SaveKind::ViewOnly, d.view_reason().unwrap_or_default()),
-        Saved::Failed(why) => (SaveKind::Problem, why),
-        Saved::Saving => (SaveKind::Saving, String::new()),
-        _ if dirty => (SaveKind::Unsaved, String::new()),
-        Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
+    let facts = d.facts();
+    let mut info = Info { last: facts.last.clone(), local: d.saved_text().contains("this computer"), retry: d.can_retry(), ..Info::default() };
+    info.kind = match d.saved() {
+        _ if matches!(d.no_file(), Some(NoFile::Opening { slow: true })) => Kind::Opening,
+        _ if facts.gone => Kind::Gone,
+        _ if d.view_only() => {
+            info.why = d.view_reason().unwrap_or_default();
+            Kind::ViewOnly
+        }
+        Saved::Failed(why) => {
+            let (kind, said) = facts.failed(&why);
+            info.said = said;
+            if kind == Kind::Offline {
+                // Slides keeps no copy in the browser.
+                info.keeping = Some(starbase_design::unsent::Keeping::Nothing);
+            }
+            kind
+        }
+        Saved::Saving => Kind::Saving,
+        _ if dirty => Kind::Unsaved,
+        Saved::Done | Saved::Nothing => Kind::Saved,
     };
     // Version history lives on the server (the same rule as its menu entry).
-    let history = d.file_id().is_some() && !d.desktop();
-    SaveInfo { kind, when: None, version: None, detail, local: d.saved_text().contains("this computer"), history }
+    info.history = d.file_id().is_some() && !d.desktop();
+    info
 }
 
 /// The toolbar's groups, left to right (names for the test hook).
