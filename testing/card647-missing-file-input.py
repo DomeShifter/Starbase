@@ -427,12 +427,15 @@ def account(r):
     as_ada(lambda: share("edit"))
     r.go(fid)
     r.res["they are offered once it is open"] = r.has(asks, 30) and PAGE not in r.targets()
-    for _ in range(2):
-        if r.has(asks, 10):
-            r.press(asks)
-        s.pg.wait_for_timeout(1500)
+    left = lambda: s.pg.evaluate("Object.keys(localStorage).filter(k => k.startsWith('starbase.unsent.'))")  # noqa: E731
+    for n in (2, 1):  # one question for each of the two; a press in the bar's first moment is not taken
+        for _ in range(4):
+            if len(left()) > n and r.has(asks, 5):
+                r.press(asks)
+                s.pg.wait_for_timeout(1500)
+    print("  left:", left(), flush=True)
     r.res["the first account's copy is not offered"] = r.lacks(asks)
-    r.res["and stays"] = s.pg.evaluate(COPIES) == 1
+    r.res["and stays"] = len(left()) == 1 and "//account/" in left()[0]
 
 
 def typed(r):
