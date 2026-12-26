@@ -529,7 +529,10 @@ fn nothing_writes_down_which_piece_was_asked_for() {
     let lines: Vec<String> = all.iter().flat_map(|s| said(s)).collect();
     assert!(lines.len() >= 4, "the reader is blind: {lines:?}");
     for l in lines {
-        assert!(["{why}", "{e}", "{{z}}", "dir.display()"].iter().any(|w| l.contains(w)), "a new line: check that it names no piece, then list it here: {l}");
+        assert!(
+            ["{why}", "{e}", "{{z}}", "dir.display()"].iter().any(|w| l.contains(w)),
+            "a new line: check that it names no piece, then list it here: {l}"
+        );
         assert!(!["{z}/", "{x}/", "{y}", "{s:?}", "{url}"].iter().any(|w| l.replace("{{y}}", "").contains(w)), "{l}");
     }
 }
