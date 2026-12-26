@@ -5,6 +5,8 @@
 
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
+use starbase_design::current::text::BODY;
+use starbase_design::ui::{MENU_KEYS_SIZE, menu_words};
 use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
 use crate::{icons, theme::palette as chrome_palette};
@@ -3197,15 +3199,12 @@ fn has_icons(items: &[Item]) -> bool {
 
 /// A menu row: the icon column (an icon, a tick, or the same space blank), the label, and the
 /// shortcut in grey at the right.
-pub(crate) fn menu_row(icon: Option<&str>, column: bool, label: &str, keys: &str, width: f32) -> Button<'static> {
-    let b = row_start(icon, column, label);
+pub(crate) fn menu_row(ui: &Ui, icon: Option<&str>, column: bool, label: &str, keys: &str, width: f32) -> Button<'static> {
+    let b = row_start(ui, icon, column, label);
     // The shortcut's stretch keeps the label at the left; without one an empty growing space
     // does (an empty shortcut text would add a space to the entry's name).
-    let b = if keys.is_empty() {
-        b.right_text(egui::Atom::grow())
-    } else {
-        b.shortcut_text(RichText::new(keys.to_string()).size(13.0).color(chrome_palette().meta))
-    };
+    let b =
+        if keys.is_empty() { b.right_text(egui::Atom::grow()) } else { b.shortcut_text(menu_words(ui, keys, MENU_KEYS_SIZE, chrome_palette().meta)) };
     b.min_size(vec2(width, ROW))
 }
 
@@ -3213,8 +3212,8 @@ pub(crate) fn menu_row(icon: Option<&str>, column: bool, label: &str, keys: &str
 /// still named just by its wording). One stretch only before the arrow: with a second (an empty
 /// shortcut's) the space was shared and each arrow stopped at its own distance from the label,
 /// so a menu's arrows stood in two columns.
-fn sub_row(icon: Option<&str>, column: bool, label: &str, width: f32) -> Button<'static> {
-    let b = row_start(icon, column, label);
+fn sub_row(ui: &Ui, icon: Option<&str>, column: bool, label: &str, width: f32) -> Button<'static> {
+    let b = row_start(ui, icon, column, label);
     let b = match icons::icon_px("arrow_right", ICON) {
         Some(arrow) => b.right_text(arrow),
         None => b.right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(chrome_palette().meta))),
@@ -3223,8 +3222,8 @@ fn sub_row(icon: Option<&str>, column: bool, label: &str, width: f32) -> Button<
 }
 
 /// A menu row's icon column (an icon, a tick, or the same space blank) and label.
-fn row_start(icon: Option<&str>, column: bool, label: &str) -> Button<'static> {
-    let text = RichText::new(label.to_string()).size(14.0).color(chrome_palette().text);
+fn row_start(ui: &Ui, icon: Option<&str>, column: bool, label: &str) -> Button<'static> {
+    let text = menu_words(ui, label, BODY, chrome_palette().text);
     match icon.and_then(|n| icons::icon_px(n, ICON)) {
         Some(img) if column => Button::image_and_text(img, text),
         // Keeps the label lined up with its iconed neighbours.
@@ -3239,13 +3238,13 @@ fn row_start(icon: Option<&str>, column: bool, label: &str) -> Button<'static> {
 /// How wide a menu is: its longest label plus shortcut, the icon column and the padding (at
 /// least 240 px, as Docs' shortest menus).
 fn menu_width(app: &mut WordApp, ui: &Ui, flags: &Flags, items: &[Item], column: bool) -> f32 {
-    let measure = |t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(size), chrome_palette().text).size().x;
+    let measure = |t: &str, size: f32| starbase_design::ui::menu_words_width(ui, t, size);
     let widest = items
         .iter()
         .map(|i| {
             let (label, keys) = wording(app, flags, i);
-            let keys = if keys.is_empty() { 0.0 } else { 32.0 + measure(keys, 13.0) };
-            measure(label, 14.0) + keys + if matches!(i, Sub(..)) { ICON + ICON_GAP + 8.0 } else { 0.0 }
+            let keys = if keys.is_empty() { 0.0 } else { 32.0 + measure(keys, MENU_KEYS_SIZE) };
+            measure(label, BODY) + keys + if matches!(i, Sub(..)) { ICON + ICON_GAP + 8.0 } else { 0.0 }
         })
         .fold(0.0_f32, f32::max);
     (widest + 2.0 * ROW_INSET + if column { ICON + ICON_GAP } else { 0.0 } + 8.0).max(240.0).ceil()
@@ -3261,6 +3260,7 @@ fn menu_sep(ui: &mut Ui, width: f32) {
 
 fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item], link: Option<&Link>) {
     menu_look(ui);
+    starbase_design::ui::menu_face(ui);
     let items = offered(app, items);
     let column = has_icons(items);
     // Every row takes the menu's full width, so the arrows and shortcuts stand in one column at
@@ -3276,7 +3276,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
         let (label, keys) = wording(app, flags, item);
         match item {
             Cmd(_, id, p, _) => {
-                let b = menu_row(icons::menu_icon_name(label), column, label, keys, width);
+                let b = menu_row(ui, icons::menu_icon_name(label), column, label, keys, width);
                 let r = ui.add_enabled(!row_greyed(app, link, id), b);
                 target(ui.ctx(), label, r.rect);
                 if r.clicked() {
@@ -3299,7 +3299,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             Toggle(_, id, key, _) => {
                 // A tick in the icon column when it is on, as Docs' View menu shows.
                 let tick = is_on(app, flags, key).then_some("check");
-                let r = ui.add_enabled(!row_greyed(app, link, id), menu_row(tick, column, label, keys, width));
+                let r = ui.add_enabled(!row_greyed(app, link, id), menu_row(ui, tick, column, label, keys, width));
                 target(ui.ctx(), label, r.rect);
                 if r.clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, json!({}));
@@ -3307,7 +3307,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
                 }
             }
             Flip(_, _, id, _) => {
-                if ui.add_enabled(!greyed(app, id), menu_row(None, column, label, "", width)).clicked() {
+                if ui.add_enabled(!greyed(app, id), menu_row(ui, None, column, label, "", width)).clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, json!({}));
                     ui.close();
                 }
@@ -3316,7 +3316,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
                 let p = params(p);
                 let on = crate::line_spacing::is_chosen(app, ui.ctx(), &p);
                 let enabled = !greyed(app, id);
-                let r = ui.add_enabled(enabled, menu_row(on.then_some("check"), column, label, "", width));
+                let r = ui.add_enabled(enabled, menu_row(ui, on.then_some("check"), column, label, "", width));
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label));
                 target(ui.ctx(), &format!("spacing:{label}"), r.rect);
                 if r.clicked() {
@@ -3342,7 +3342,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
                 ui.add_space(4.0);
             }
             Sub(_, sub) => {
-                let b = sub_row(icons::menu_icon_name(label), column, label, width);
+                let b = sub_row(ui, icons::menu_icon_name(label), column, label, width);
                 let mut b = egui::containers::menu::SubMenuButton::from_button(b);
                 if sub.iter().any(|i| matches!(i, CustomSpacing)) {
                     // Its rows close the menu themselves; a click in the field must not.
@@ -3370,7 +3370,7 @@ fn server_menu(ui: &mut Ui, link: &Link, width: f32, column: bool) {
         Some(url) => format!("Disconnect from {}", url.split_once("://").map_or(url.as_str(), |(_, h)| h)),
         None => "Connect to a server…".to_string(),
     };
-    if ui.add(menu_row(None, column, &label, "", width)).clicked() {
+    if ui.add(menu_row(ui, None, column, &label, "", width)).clicked() {
         link.ask_connect(server.is_none());
         ui.close();
     }
@@ -3380,16 +3380,17 @@ fn server_menu(ui: &mut Ui, link: &Link, width: f32, column: bool) {
 #[cfg(not(target_arch = "wasm32"))]
 fn recent_menu(ui: &mut Ui, link: &Link, width: f32, column: bool) {
     let recent = link.recent();
-    let b = sub_row(None, column, "Open recent", width);
+    let b = sub_row(ui, None, column, "Open recent", width);
     if recent.is_empty() {
         ui.add_enabled(false, b);
         return;
     }
     egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
         menu_look(ui);
+        starbase_design::ui::menu_face(ui);
         for path in recent {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let row = menu_row(None, false, &name, "", width.max(280.0));
+            let row = menu_row(ui, None, false, &name, "", width.max(280.0));
             if ui.add(row).on_hover_text(path.display().to_string()).clicked() {
                 link.open_path(path);
                 ui.close();
