@@ -1186,8 +1186,9 @@ fn is_on(on: &str, words: &str, over: &[String]) -> bool {
     !long(on).is_empty() && long(on).iter().all(|a| known.iter().any(|b| shared(a, b)))
 }
 
-/// What came in, at its words, without a place, gone, and those without a place that might have gone.
-type Sum = [i32; 5];
+/// What came in, at its words, without a place, gone; those without a place that might have gone, and
+/// those also on a word typed before theirs.
+type Sum = [i32; 6];
 
 /// Takes `newer` in (its text is the state `then`, the writer's is `now`) and looks at every comment
 /// that came in: at its words, named as without a place, or gone. Gone only if the writer did nothing
@@ -1208,7 +1209,7 @@ fn take_all(
     let taken = take(s, start, newer).unwrap_or_else(|e| panic!("{ctx}: {e}"));
     let (from, to) = (open_bytes("t.docx", start).unwrap(), open_bytes("t.docx", newer).unwrap());
     let (text, lines) = (seen(&s.doc).0, comments(&s.doc));
-    let mut sum = [0; 5];
+    let mut sum = [0; 6];
     for (id, c) in to.comments.iter().filter(|(id, c)| c.parent.is_none() && !from.comments.contains_key(id) && !old.contains_key(id)) {
         sum[0] += 1;
         let (says, on) = (to.plain_text(StoryRef::Part(c.part)), said_on[id].as_str());
@@ -1227,6 +1228,19 @@ fn take_all(
                 if is_on(&unedited(is), &unedited(on), &over) || words().any(|w| !is.trim().is_empty() && read(w).contains(is.trim())) =>
             {
                 sum[1] += 1
+            }
+            // Its word was edited and another one typed before it in one step. With the same first letter
+            // that reads as if all of it was typed over: "w" + "iktclbm w" + "ords". Its own may be deleted
+            // after that.
+            (Some(is), false)
+                if words().any(|w| more_than_deleted(then, now, w))
+                    && is[..1] == on[..1]
+                    && is
+                        .split_once(' ')
+                        .is_some_and(|(_, after)| is_on(&unedited(after), &unedited(on), &over) || (after.trim().is_empty() && !left)) =>
+            {
+                sum[1] += 1;
+                sum[5] += 1;
             }
             (None, false) if !keep => sum[3] += 1,
             other => panic!("{ctx}: {says}, put on {on}: {other:?}, left {left}, keep {keep}, in {text:?}"),
@@ -1280,13 +1294,14 @@ struct Meant {
 fn comment_merge_random_writer_and_reader() {
     let rounds = std::env::var("COMMENT_MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
     let (mut placed, mut unplaced, mut with_text, mut merges) = (0, 0, 0, 0);
-    let (mut came, mut at_words, mut no_place, mut deleted_text, mut in_doubt) = (0, 0, 0, 0, 0);
+    let (mut came, mut at_words, mut no_place, mut deleted_text, mut in_doubt, mut wide) = (0, 0, 0, 0, 0, 0);
     let mut add = |n: Sum| {
         came += n[0];
         at_words += n[1];
         no_place += n[2];
         deleted_text += n[3];
         in_doubt += n[4];
+        wide += n[5];
     };
     for seed in 0..rounds {
         let mut d = Dice(seed * 7919 + 1);
@@ -1305,11 +1320,11 @@ fn comment_merge_random_writer_and_reader() {
         // What each comment was put on, also of those deleted since.
         let mut said_on: std::collections::BTreeMap<u32, String> = Default::default();
         let mut fetched: Option<Vec<u8>> = None;
-        // His account, also of the text on the server; what is left to delete; what he typed over.
+        // His account, also of the text on the server; what is left to delete; what he moved or typed over.
         let mut account = Account::default();
         let mut on_server = Words::new();
         let mut rest: Vec<(String, std::ops::Range<usize>)> = Vec::new();
-        let mut typed_over: std::collections::BTreeSet<String> = Default::default();
+        let mut moved: std::collections::BTreeSet<String> = Default::default();
         for step in 0..40 {
             let ctx = format!("seed {seed}, step {step}");
             let mut words = account.here(&s);
@@ -1431,7 +1446,7 @@ fn comment_merge_random_writer_and_reader() {
                                 let new = fresh(1);
                                 pick(&mut s, w);
                                 run(&mut s, "text.insert", json!({ "text": new }));
-                                typed_over.extend(words.iter().filter(|(_, x)| x.now == *w).map(|(k, _)| unedited(k)).chain([unedited(w)]));
+                                moved.extend(words.iter().filter(|(_, x)| x.now == *w).map(|(k, _)| unedited(k)).chain([unedited(w)]));
                                 account.did(&mut words, w, "", true);
                                 account.typed_over(&mut words, &new);
                                 // What stands beside it may have been in the same comment.
@@ -1448,7 +1463,7 @@ fn comment_merge_random_writer_and_reader() {
                                 } else {
                                     (format!("{}{typed}", &w[..at]), 0..at)
                                 };
-                                typed_over.extend(words.iter().filter(|(_, x)| x.now == *w).map(|(k, _)| unedited(k)).chain([unedited(w)]));
+                                moved.extend(words.iter().filter(|(_, x)| x.now == *w).map(|(k, _)| unedited(k)).chain([unedited(w)]));
                                 account.did(&mut words, w, &new, true);
                                 account.typed_over(&mut words, &new);
                                 rest.push((new, left));
@@ -1480,6 +1495,7 @@ fn comment_merge_random_writer_and_reader() {
                         pick(&mut s, w);
                         run(&mut s, "edit.cut", json!({}));
                         let was = words.clone();
+                        moved.extend(words.iter().filter(|(_, x)| x.now == *w).map(|(k, _)| unedited(k)).chain([unedited(w)]));
                         account.did(&mut words, w, "", false);
                         account.write(&s, &words);
                         let paths = s.doc.para_paths(StoryRef::Body);
@@ -1553,11 +1569,8 @@ fn comment_merge_random_writer_and_reader() {
             if on == "no place" {
                 unplaced += 1;
             } else if m.parent.is_none() {
-                // Typed over, the editor itself puts the comment on the new word.
-                assert!(
-                    is_on(on, &m.on.join(" "), &[]) || m.on.iter().any(|w| typed_over.contains(w)) || !words_left,
-                    "seed {seed}: {m:?} is on {on}"
-                );
+                // Typed over or moved, the editor itself says what the comment is on then.
+                assert!(is_on(on, &m.on.join(" "), &[]) || m.on.iter().any(|w| moved.contains(w)) || !words_left, "seed {seed}: {m:?} is on {on}");
                 placed += 1;
             }
         }
@@ -1570,9 +1583,10 @@ fn comment_merge_random_writer_and_reader() {
         assert!(s.doc == now, "seed {seed}: undo and redo");
     }
     println!(
-        "{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted; {in_doubt} without a place might have gone"
+        "{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted; {in_doubt} without a place might have gone, {wide} are also on a word before theirs"
     );
     assert_eq!(came, at_words + no_place + deleted_text);
+    assert!(wide * 50 <= at_words && in_doubt <= deleted_text, "too much doubt");
     assert!(at_words > 0 && no_place > 0 && deleted_text > 0, "the test looks at too little");
     println!("{merges} times taken in: {placed} at their words, {unplaced} without a place, {with_text} gone with their text");
     assert!(placed > rounds as i32 && merges > rounds as i32, "the test looks at too little");
@@ -1598,11 +1612,23 @@ fn comment_merge_how_long_it_takes() {
         let began = std::time::Instant::now();
         let taken = take_in(&mut s, &start, &newer).unwrap();
         println!(
-            "{what}: {:?} for {} steps, file {} KB, {taken:?}, {} in it",
+            "test SPEED {what}: {:?} for {} steps, file {} KB, {taken:?}, {} in it",
             began.elapsed(),
             s.undo_depth(),
             start.len() / 1024,
             s.doc.comments.len()
         );
     }
+    // 200 comments whose words were deleted one by one, and 300 quiet steps after that.
+    let mut s = ada(&start);
+    for i in 0..200 {
+        replace(&mut s, &format!("\u{2009}{}. This is", i * 5), "");
+    }
+    for i in 0..300 {
+        replace(&mut s, &format!("\u{2009}{}. This", i * 3 + 1 + usize::from((i * 3 + 1) % 5 == 0)), "Now");
+    }
+    let newer = bob(&start, |s| (0..200).for_each(|i| _ = comment_on(s, &format!("\u{2009}{}. This is", i * 5), "New")));
+    let began = std::time::Instant::now();
+    let taken = take_in(&mut s, &start, &newer).unwrap();
+    println!("test SPEED 200 deleted: {:?} for {} steps, {taken:?}, {} in it", began.elapsed(), s.undo_depth(), s.doc.comments.len());
 }

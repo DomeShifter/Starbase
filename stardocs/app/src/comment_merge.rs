@@ -649,13 +649,30 @@ impl Look<'_> {
         let Some(place) = self.places.get(&id) else { return (Found::Unsure, None) };
         let at = self.place(id);
         let words = self.newer.pieces(*place);
-        let fate = match at {
-            Found::At(left) if self.text.pieces(left) == words => Some(Fate { left, taken: Vec::new() }),
-            _ => self.fate(id, &words),
-        };
-        let none_left = |f: &Fate| !f.taken.is_empty() && self.text.pieces(f.left).iter().all(|w| w.trim().is_empty());
+        if words.iter().all(|w| w.trim().is_empty()) {
+            return (at, None); // on no words: there is nothing that can be deleted
+        }
+        if let Found::At(left) = at
+            && self.text.pieces(left) == words
+        {
+            return (at, Some(Fate { left, taken: Vec::new() }));
+        }
+        let fate = self.fate(id, &words);
+        // The words stand whole somewhere, and this is another place.
+        let at = if fate.as_ref().is_some_and(|f| f.taken.is_empty()) { Found::Unsure } else { at };
+        let none_left = |f: &Fate| self.text.pieces(f.left).iter().all(|w| w.trim().is_empty());
         let gone = !matches!(at, Found::At(_)) && fate.as_ref().is_some_and(none_left);
         (if gone { Found::Gone } else { at }, fate)
+    }
+
+    /// Where the words at `span` of the step beside it are, if they are whole and there as often.
+    fn whole(&self, span: Span) -> Option<Span> {
+        let b = self.before?;
+        let words = b.text.pieces(span);
+        let to = self.change.get_or_init(|| Change::new(&b.text, &self.text)).follow(&Fate { left: span, taken: Vec::new() })?;
+        let same =
+            !words.is_empty() && self.text.pieces(to.left) == words && words.iter().all(|w| count(&b.text.paras, w) == count(&self.text.paras, w));
+        (same && self.checked(&b.text, span, Found::At(to.left)) == Found::At(to.left)).then_some(to.left)
     }
 
     fn fate(&self, id: u32, words: &[String]) -> Option<Fate> {
@@ -678,7 +695,7 @@ impl Look<'_> {
             Found::At(span) => Some((b, *span)),
             _ => None,
         });
-        if let Some(span) = beside.and_then(|(b, span)| self.untouched(&b.text, span)) {
+        if let Some(span) = beside.and_then(|(b, span)| self.untouched(&b.text, span).or_else(|| self.whole(span))) {
             return Found::At(span);
         }
         // From one step to the next there is little to compare; the file can be far away.
