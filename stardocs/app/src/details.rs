@@ -39,7 +39,7 @@ const FIELDS: [Known; 4] = [
 pub struct Details {
     open: Option<Open>,
     form: PickForm,
-    /// It closed in this frame: what is typed now is for the page.
+    /// Its own key or button closed it in this frame: what is typed after that is for the page.
     closed: bool,
     /// How often it was opened.
     openings: u64,
@@ -112,7 +112,7 @@ impl Details {
         self.open.is_some()
     }
 
-    /// Whether the window closed in this frame. What it left of the frame's typing is the page's.
+    /// Whether a key or button of its own closed it in this frame: what it left of the typing is the page's.
     pub fn just_closed(&self) -> bool {
         self.closed
     }
@@ -133,8 +133,10 @@ impl Details {
         self.closed = false;
         let Some(o) = &mut self.open else { return self.form.settle(ctx) };
         if o.document != app.session.document_id() {
-            // What was typed was meant for the document before.
-            return self.close(ctx);
+            // What was typed was meant for the window, also in this frame.
+            self.close(ctx);
+            self.closed = false;
+            return;
         }
         let news = o.follow(app, may);
         let numbers = o.numbers(app);

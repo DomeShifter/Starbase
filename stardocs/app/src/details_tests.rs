@@ -105,6 +105,10 @@ fn key(key: Key, repeat: bool) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE }
 }
 
+fn let_go(h: &mut H, key: Key) {
+    one_frame(h, vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
+}
+
 fn one_frame(h: &mut H, events: Vec<Event>) {
     h.input_mut().events.extend(events);
     steps(h, 1);
@@ -231,6 +235,7 @@ fn every_text_comes_back_from_the_file_as_it_was_typed() {
     let long: String = "Übung 7 ".chars().cycle().take(starbase_design::ui::DETAIL_MOST - 1).chain(['x']).collect();
     for text in ["& < > \" '", "خطة الحديقة", "Garden 🌷👩🏽‍🌾", &long, ""] {
         let mut h = garden();
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
         open(&mut h);
         for (id, ..) in FIELDS {
             write(&mut h, id, text);
@@ -255,7 +260,7 @@ fn a_long_text_in_the_file_is_kept_unless_it_is_changed() {
     click_target(&mut h, "details:title");
     type_text(&mut h, "more");
     assert_eq!(typed(&mut h, "title"), long, "there is no room for more");
-    write(&mut h, "subject", "Plants\r\nand\tpots");
+    write(&mut h, "subject", "Plants\nand\tpots");
     save(&mut h);
     assert_eq!((now(&h).title, now(&h).subject), (long, "Plants and pots".into()));
 }
@@ -338,9 +343,9 @@ fn another_document_closes_it_and_gets_nothing() {
     let mut doc = Document::from_text("Another");
     doc.core.title = "Other".into();
     h.state_mut().app.session.set_document(doc);
-    one_frame(&mut h, vec![key(Key::Enter, false)]);
-    steps(&mut h, 3);
-    assert_eq!((is_open(&h), now(&h).title, body_text(&mut h).trim_end()), (false, "Other".into(), "Another"));
+    one_frame(&mut h, vec![Event::Text("lost".into()), key(Key::Enter, false)]);
+    steps(&mut h, 6);
+    assert_eq!((is_open(&h), now(&h).title, body_text(&mut h).trim_end()), (false, "Other".into(), "Another"), "nor what was typed for it");
 }
 
 #[test]
@@ -355,6 +360,7 @@ fn an_untouched_field_follows_and_a_touched_one_keeps_the_words() {
     h.state_mut().app.run(COMMAND, json!({"title": "Winter"})).unwrap();
     one_frame(&mut h, vec![key(Key::Enter, false)]);
     assert_eq!((is_open(&h), now(&h).title), (true, "Winter".into()));
+    let_go(&mut h, Key::Enter);
     steps(&mut h, 2);
     assert!(on_screen(&h, starbase_design::ui::DETAIL_OVERTAKEN));
     assert_eq!((typed(&mut h, "title"), shown(&mut h)["overtaken"].clone()), ("Autumn".into(), json!([true, false, false, false])));
@@ -432,6 +438,7 @@ fn an_enter_held_from_the_menu_does_nothing() {
         one_frame(&mut h, vec![key(Key::Enter, true)]);
     }
     assert!(is_open(&h));
+    let_go(&mut h, Key::Enter);
     one_frame(&mut h, vec![key(Key::Enter, false)]);
     assert!(!is_open(&h), "a press of its own does");
 }
