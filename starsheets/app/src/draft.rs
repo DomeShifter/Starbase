@@ -28,9 +28,8 @@ pub fn words(store: &dyn Store, owner: &Owner, file: &str) -> Option<String> {
 /// The kept draft, once: the file is on the page and takes it with `open`. It goes from the store only
 /// after that, and stays there when `open` says that it could not.
 pub fn give_back(store: &dyn Store, owner: &Owner, file: &str, open: impl FnOnce(&Json) -> bool) {
-    if let Some(v) = read(store, owner, file) {
+    if read(store, owner, file).is_some_and(|v| open(&v)) {
         store.remove(&key(owner, file));
-        open(&v);
     }
 }
 

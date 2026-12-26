@@ -83,9 +83,6 @@ pub struct Whose {
 impl Whose {
     /// What the key of every copy that is surely this account's starts with.
     fn own(&self) -> Option<String> {
-        if cfg!(all()) {
-            return self.named();
-        }
         let whose = match self.owner.as_ref()? {
             Owner::Account(id) => format!("account/{id}"),
             Owner::NoAccounts => "none".to_string(),
