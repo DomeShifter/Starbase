@@ -89,7 +89,7 @@ fn a_letter_right_after_the_key_is_the_search_boxs() {
     assert_eq!(book(&h), before);
 }
 
-/// James's picture: the list lay on top of Insert function.
+/// A user's picture: the list lay on top of Insert function.
 #[test]
 fn neither_help_key_opens_anything_over_a_window() {
     for keys in [menus::SHORTCUTS.keys, menus::SEARCH.keys] {

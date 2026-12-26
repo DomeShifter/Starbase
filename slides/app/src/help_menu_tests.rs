@@ -353,3 +353,123 @@ fn the_two_help_keys_do_what_their_rows_do() {
         assert!(open(&a) != searching(&a), "{}", row.name);
     }
 }
+
+/// Our windows that can lie over the slides, and how each is opened.
+const WINDOWS: &[(&str, fn(&mut Deck))] = &[
+    ("Share", |h| *h.state().1.window.borrow_mut() = Some(String::new())),
+    ("New presentation", |h| h.state_mut().0.shell.open_new("ann/Home projects", "ann")),
+    ("About", |h| starbase_design::about::open(&h.ctx)),
+    ("Keyboard shortcuts", |h| press(h, menus::SHORTCUTS.keys)),
+    ("Search the menus", |h| press(h, menus::SEARCH.keys)),
+];
+
+/// Two shapes picked, and `name` open over them.
+fn under(name: &str) -> Deck {
+    let mut h = ready_for("Group");
+    WINDOWS.iter().find(|(n, _)| *n == name).unwrap().1(&mut h);
+    steps(&mut h, 4);
+    assert!(over(&h), "control: {name} is open");
+    h
+}
+
+fn over(h: &Deck) -> bool {
+    h.ctx.memory(|m| m.top_modal_layer()).is_some()
+}
+
+/// No box has the keyboard, as after a click beside it.
+fn no_box(h: &Deck) {
+    h.ctx.memory_mut(|m| m.focused().inspect(|id| m.surrender_focus(*id)));
+}
+
+const STRAY: [&str; 8] = ["Ctrl+M", "Ctrl+G", "Ctrl+Shift+L", "Ctrl+↑", "Ctrl+D", "Ctrl+X", "Ctrl+V", "Delete"];
+
+#[test]
+fn the_slides_get_no_keys_under_any_window_of_ours() {
+    for (name, _) in WINDOWS {
+        let mut h = under(name);
+        let before = slides(&h);
+        for keys in STRAY {
+            no_box(&h);
+            press(&mut h, keys);
+            assert_eq!(slides(&h), before, "{keys} under {name}");
+        }
+        no_box(&h);
+        type_text(&mut h, "z");
+        assert_eq!(slides(&h), before, "a letter under {name}");
+        assert!(over(&h), "{name} is still there");
+        for _ in 0..3 {
+            if over(&h) {
+                press(&mut h, "Escape");
+            }
+        }
+        assert!(!over(&h), "Escape closes {name}");
+        assert_eq!(slides(&h), before, "closing {name}");
+        press(&mut h, "Ctrl+M");
+        assert_ne!(slides(&h), before, "control: the keys work again after {name}");
+    }
+}
+
+/// Somebody fast: a key in the frame of the Escape, or in the one after it, is the slides', and once.
+#[test]
+fn a_key_right_after_a_window_closes_is_the_slides() {
+    for (name, _) in WINDOWS {
+        for together in [true, false] {
+            let mut h = under(name);
+            let count = |h: &Deck| h.state().0.app.session.active().unwrap().doc.slides.len();
+            let before = count(&h);
+            let mut events = menus::press("Escape").unwrap();
+            if together {
+                events.extend(menus::press("Ctrl+M").unwrap());
+            }
+            h.input_mut().events.extend(events);
+            steps(&mut h, 1);
+            if !together {
+                h.input_mut().events.extend(menus::press("Ctrl+M").unwrap());
+            }
+            steps(&mut h, 6);
+            assert!(!over(&h), "{name}");
+            assert_eq!(count(&h), before + 1, "{name}, in one frame: {together}");
+        }
+    }
+}
+
+#[test]
+fn a_box_in_a_window_gets_what_is_typed_and_the_slides_do_not() {
+    let mut h = under("Share");
+    let before = slides(&h);
+    h.get_by_label("Add people").focus();
+    steps(&mut h, 2);
+    type_text(&mut h, "bob");
+    press(&mut h, "Ctrl+V");
+    press(&mut h, "Backspace");
+    assert_eq!(h.state().1.window.borrow().as_deref(), Some("bobpaste"));
+    // A letter and the Escape after it in one frame: the letter was the window's.
+    let mut events = vec![Event::Text("z".into())];
+    events.extend(menus::press("Escape").unwrap());
+    h.input_mut().events.extend(events);
+    steps(&mut h, 6);
+    press(&mut h, "Escape");
+    assert!(!over(&h));
+    assert_eq!(slides(&h), before);
+}
+
+/// The Print page hides the slides, so no key may change them there.
+#[test]
+fn the_print_page_gets_no_keys_that_change_the_slides() {
+    let mut h = ready_for("Group");
+    press(&mut h, "Ctrl+P");
+    assert!(h.state().0.app.backstage_open(), "control: the Print page is open");
+    let before = slides(&h);
+    for keys in STRAY {
+        no_box(&h);
+        press(&mut h, keys);
+        assert_eq!(slides(&h), before, "{keys}");
+    }
+    type_text(&mut h, "z");
+    assert_eq!(slides(&h), before, "a letter");
+    assert!(h.state().0.app.backstage_open(), "the page is still there");
+    press(&mut h, "Escape");
+    assert!(!h.state().0.app.backstage_open(), "Escape goes back");
+    press(&mut h, "Ctrl+M");
+    assert_ne!(slides(&h), before, "control: the key works again");
+}

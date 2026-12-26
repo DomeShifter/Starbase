@@ -2155,6 +2155,21 @@ impl Shell {
             || self.custom.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn over(&self) -> bool {
+        self.ctx.as_ref().is_some_and(|c| self.window_over(c))
+    }
+
+    /// Opens a window that no menu row opens.
+    #[cfg(test)]
+    pub(crate) fn open_window(&mut self, name: &str) {
+        match name {
+            "Custom colour" => self.custom = Some(Color32::RED),
+            "New document" => self.open_new("ann/Home projects", "ann"),
+            _ => {}
+        }
+    }
+
     /// A window, a panel with lengths, an open menu or Print is on the screen.
     pub(crate) fn busy(&self, app: &WordApp, ctx: &egui::Context) -> bool {
         let v = &app.session.view;

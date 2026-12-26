@@ -205,3 +205,109 @@ fn the_two_help_keys_do_what_their_rows_do() {
         assert_ne!(state(&mut a), before, "{}", row.name);
     }
 }
+
+/// The windows of ours that no menu row opens.
+const NO_ROW: [&str; 2] = ["Custom colour", "New document"];
+/// Rows this file doesn't run: they write a file or leave the document.
+const NOT_RUN: [&str; 4] = ["stardocs.download", "stardocs.makeCopy", "stardocs.bin", "file."];
+/// Must be among what the menus open, or the search for windows is blind.
+const KNOWN: [&str; 10] = [
+    "Settings",
+    "Borders and shading",
+    "Page border",
+    "Page setup",
+    "Emoji",
+    "Name current version",
+    "Restart numbering",
+    "Word count",
+    menus::SHORTCUTS.name,
+    menus::ABOUT.name,
+];
+
+fn all_rows(items: &'static [Item], out: &mut Vec<(&'static str, &'static str, &'static str)>) {
+    for i in items {
+        match i {
+            Item::Cmd(name, id, params, _) if !NOT_RUN.iter().any(|n| id.starts_with(n)) => out.push((name, id, params)),
+            Item::Sub(_, inner) => all_rows(inner, out),
+            _ => {}
+        }
+    }
+}
+
+/// "Kept" in a numbered list, and `row` opened over it. None when that opens no window of ours.
+fn opened(row: (&str, &str, &str)) -> Option<Harness<'static, Win>> {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Kept");
+    crate::shell_tests::run(&mut h, "para.numbering", json!({}));
+    let win = h.state_mut();
+    if NO_ROW.contains(&row.0) {
+        win.shell.open_window(row.0);
+    } else {
+        win.shell.row(&mut win.app, row.1, serde_json::from_str(row.2).unwrap());
+    }
+    steps(&mut h, 4);
+    let modal = h.ctx.memory(|m| m.top_modal_layer()).is_some();
+    // The menu search isn't a window over the text; it gives the keyboard back itself.
+    let ours = modal && h.state().app.dialog.is_none() && !h.state().shell.searching();
+    ours.then_some(h)
+}
+
+/// Every window the menus open, so a new one is tried by itself.
+#[test]
+fn what_is_typed_right_after_any_window_closes_is_all_in_the_text() {
+    let mut rows = Vec::new();
+    MENUS.iter().for_each(|(_, items)| all_rows(items, &mut rows));
+    rows.extend(NO_ROW.map(|n| (n, "", "")));
+    let (mut found, mut bad) = (Vec::new(), Vec::new());
+    for row in rows {
+        let Some(mut h) = opened(row) else { continue };
+        found.push(row.0);
+        let known = h.state().shell.over();
+        type_text(&mut h, "w");
+        // How many Escapes it takes: the first may only leave a box.
+        let mut needed = 0;
+        while needed < 5 && h.ctx.memory(|m| m.top_modal_layer()).is_some() {
+            keys(&mut h, Modifiers::NONE, Key::Escape);
+            needed += 1;
+        }
+        let mut h = opened(row).unwrap();
+        type_text(&mut h, "w");
+        for _ in 1..needed {
+            keys(&mut h, Modifiers::NONE, Key::Escape);
+        }
+        // A letter for the window, the Escape and a letter for the text, all in one frame.
+        let mut events = vec![Event::Text("w".into())];
+        events.extend(menus::press("Escape").unwrap());
+        events.push(Event::Text("a".into()));
+        h.input_mut().events.extend(events);
+        steps(&mut h, 1);
+        for letter in ["b", "c", "d", "e", "f", "g", "h"] {
+            h.input_mut().events.push(Event::Text(letter.into()));
+            steps(&mut h, 1);
+        }
+        steps(&mut h, 3);
+        let now = text(&mut h);
+        if !known || h.state().shell.over() || !now.ends_with("Keptabcdefgh") {
+            bad.push(format!("{}: known {known}, {needed} Escapes, text {now:?}", row.0));
+        }
+    }
+    for name in KNOWN.into_iter().chain(NO_ROW) {
+        assert!(found.contains(&name), "{name} did not open: {found:?}");
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
+
+/// Closed by Enter in its box: what came before it was the window's, what comes after it is the text's.
+#[test]
+fn enter_closes_a_window_and_the_next_letter_is_the_texts() {
+    let mut h = opened(("Restart numbering", "stardocs.restartNumbering", "{}")).unwrap();
+    let mut events = vec![Event::Text("2".into())];
+    events.extend(menus::press("Enter").unwrap());
+    events.push(Event::Text("a".into()));
+    h.input_mut().events.extend(events);
+    steps(&mut h, 1);
+    h.input_mut().events.push(Event::Text("b".into()));
+    steps(&mut h, 8);
+    assert!(!h.state().shell.over());
+    assert!(text(&mut h).ends_with("Keptab"), "{:?}", text(&mut h));
+}

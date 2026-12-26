@@ -213,6 +213,8 @@ pub(crate) struct FakeDrive {
     /// What the New popup asked to make (card 293 S9), and the answer the fake gives back.
     created: RefCell<Vec<starbase_design::ui::new_dialog::NewAsk>>,
     answer: RefCell<Option<Result<(String, String, bool), String>>>,
+    /// A window with one box, as Share and the picture picker are in the browser (theirs is built for it alone).
+    pub(crate) window: RefCell<Option<String>>,
 }
 
 impl Drive for FakeDrive {
@@ -235,6 +237,17 @@ impl Drive for FakeDrive {
         self.moving
     }
     fn home(&self) {}
+    fn dialogs(&self, ctx: &egui::Context) {
+        let mut open = self.window.borrow_mut();
+        let Some(text) = open.as_mut() else { return };
+        let shown = egui::Modal::new(egui::Id::unique("fake_share")).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(text));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Add people"));
+        });
+        if shown.should_close() {
+            *open = None;
+        }
+    }
     fn new_place(&self) -> Option<(String, String)> {
         Some(("ann/Home projects".into(), "ann".into()))
     }
@@ -272,6 +285,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 picked: Default::default(),
                 created: Default::default(),
                 answer: Default::default(),
+                window: Default::default(),
             },
         ),
     );

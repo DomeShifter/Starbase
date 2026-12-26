@@ -417,8 +417,9 @@ fn one_drop_down_arrow() {
     );
 }
 
-/// Card 639: app files that still have a Keyboard shortcuts list of their own. The list may only get shorter.
-const OWN_SHORTCUTS: [&str; 1] = ["starsheets/app/src/home/photo_edit/mod.rs"];
+/// Card 639: files that still have a Keyboard shortcuts list of their own. The list may only get shorter.
+/// `cmdsearch` draws Drive's; there the keys of the photo grid count on that box.
+const OWN_SHORTCUTS: [&str; 2] = ["starsheets/app/src/home/photo_edit/mod.rs", "starsheets/crates/cmdsearch/src/lib.rs"];
 
 /// The window's title written out, instead of `menus::SHORTCUTS.name`. A row in an app's menu table
 /// (`Cmd("…")`) is that app's own menu check's business.
@@ -436,7 +437,7 @@ fn one_keyboard_shortcuts_window() {
     assert!(!writes_shortcuts_itself("fn a() {}\n#[cfg(test)]\nmod tests {\n    has(\"Keyboard shortcuts\");\n}\n"), "a file's own tests");
     let root = repo_root();
     let mut files = Vec::new();
-    for dir in APP_DIRS {
+    for dir in APP_DIRS.into_iter().chain(["starsheets/crates/cmdsearch/src"]) {
         rust_files(&root.join(dir), &mut files);
     }
     let mut own: Vec<String> = Vec::new();
