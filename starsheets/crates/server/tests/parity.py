@@ -219,6 +219,8 @@ ALLOWED_EXTRA = [
     ("DELETE", "/api/files/", "original", "Photos' Undo: where the file was, to put it back from the bin"),
     ("DELETE", "/api/folders", "original", "Photos' Undo: where the folder was, to put it back from the bin"),
     ("PUT", "/api/files/", "folder", "card 349: where the file is now, for the conflicted copy"),
+    ("POST", "/api/files", "last_save", "card 640: when the file was last saved and by whom"),
+    ("PUT", "/api/files/", "last_save", "card 640: when the file was last saved and by whom"),
 ]
 
 # Card 148 step 1: each Bin row also says which space it is in, a paging cursor, who deleted
