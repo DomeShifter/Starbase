@@ -148,9 +148,12 @@ pub(super) fn pass(a: &App, me: &Option<auth::User>, album: &str, file: &str) ->
     Sight::new(a, owner, me.as_ref()).of(&al, file).map(|s| (s.1, al))
 }
 
+/// An album shared with me: its card and the pictures in it.
+pub(super) type SharedAlbum = (Value, Vec<Seen>);
+
 /// The albums other people shared with me: a card (no count or cover yet) and the pictures in it,
 /// each with whether I may know where it was taken (the album's switch, as in [`open`]).
-pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Vec<Seen>)> {
+pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<SharedAlbum> {
     let Some(me) = me.as_ref().filter(|_| a.auth) else { return Vec::new() };
     shared_by(a, me, auth::users(&a.store), false).0
 }
@@ -158,7 +161,7 @@ pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Ve
 /// [`shared_with_me`] for an answer that must not be short without saying so (card 586): the owners whose
 /// albums can't be read just now are left out whole, and the second value says that there were any. The
 /// error when nothing can be told at all.
-pub(super) fn try_shared_with_me(a: &App, me: &auth::User) -> Result<(Vec<(Value, Vec<Seen>)>, bool), super::library::Unreadable> {
+pub(super) fn try_shared_with_me(a: &App, me: &auth::User) -> Result<(Vec<SharedAlbum>, bool), super::library::Unreadable> {
     let failed = failed_reads::count_here();
     let users = auth::users(&a.store);
     if failed_reads::count_here() != failed {
@@ -169,7 +172,7 @@ pub(super) fn try_shared_with_me(a: &App, me: &auth::User) -> Result<(Vec<(Value
 
 /// The albums `users` shared with me. `strict`: an owner is left out whole when a read failed while
 /// their pictures were worked out, and the second value says so.
-fn shared_by(a: &App, me: &auth::User, users: Vec<auth::User>, strict: bool) -> (Vec<(Value, Vec<Seen>)>, bool) {
+fn shared_by(a: &App, me: &auth::User, users: Vec<auth::User>, strict: bool) -> (Vec<SharedAlbum>, bool) {
     let (mut out, mut lost) = (Vec::new(), false);
     for u in users.into_iter().filter(|u| u.username != me.username) {
         let mut sight = Sight::new(a, &u.username, Some(me));
