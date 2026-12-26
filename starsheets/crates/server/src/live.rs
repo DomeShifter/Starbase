@@ -38,6 +38,13 @@ const DISK_CHECK: Duration = Duration::from_secs(3);
 const DISK_CHECK: Duration = Duration::from_millis(200);
 /// A room with nobody in it closes after this (once saved).
 const EMPTY_FOR: Duration = Duration::from_secs(10);
+/// How long [`Rooms::live_workbook`] waits for a busy room.
+#[cfg(not(test))]
+const ROOM_ANSWERS_IN: Duration = Duration::from_secs(5);
+/// Tests read the open file through the same question: with thousands of tests at once a room can take
+/// longer than 5 s to get its turn, so here only a room that hangs gives no answer.
+#[cfg(test)]
+const ROOM_ANSWERS_IN: Duration = Duration::from_secs(60);
 /// Every this many changes everyone gets a fingerprint of the whole file to check.
 const CHECK_EVERY: u64 = 25;
 /// Changes kept for undo.
@@ -188,7 +195,7 @@ impl Rooms {
     pub fn live_workbook(&self, file: &str) -> Option<Arc<Workbook>> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file)?.send(RoomMsg::Workbook { reply: tx }).ok()?;
-        rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+        rx.recv_timeout(ROOM_ANSWERS_IN).ok().flatten()
     }
 
     /// Someone allowed `file` to import from `source`: its open room reads those imports again

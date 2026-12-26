@@ -367,15 +367,29 @@ impl Limiter {
         (tokens + now.saturating_duration_since(at).as_secs_f64() / b.every.as_secs_f64()).min(b.burst)
     }
 
+    /// Tests only: tries without a name (`login-user:`) are counted per test thread. Every table and
+    /// sweep that posts something other than a sign-in to `/api/login` takes one, thousands of tests
+    /// share this process, and nobody can give an empty name a word of its own.
+    #[cfg(test)]
+    fn counted_as(key: &str) -> std::borrow::Cow<'_, str> {
+        if key.ends_with(':') { format!("{key}{:?}", std::thread::current().id()).into() } else { key.into() }
+    }
+
+    #[cfg(not(test))]
+    fn counted_as(key: &str) -> std::borrow::Cow<'_, str> {
+        key.into()
+    }
+
     /// Whether a try would be allowed now (takes nothing).
     pub fn can(&self, key: &str, b: Bucket) -> bool {
         let map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        Self::level(&map, key, b, self.now_for(key)) >= 1.0
+        Self::level(&map, &Self::counted_as(key), b, self.now_for(key)) >= 1.0
     }
 
     /// Takes a try; false (and nothing taken) when there are none left.
     pub fn take(&self, key: &str, b: Bucket) -> bool {
         let now = self.now_for(key);
+        let key = &*Self::counted_as(key);
         let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() > 10_000 {
             // Forget buckets nobody has used for an hour (every bucket here is full again by then).

@@ -159,3 +159,22 @@ async fn a_sweep_over_every_route_refuses_a_shared_username() {
     let (app, _, own) = owned_as(&fresh_user("sweeper")).await;
     assert!(all_routes(&app, &own).len() > 200, "a name of its own");
 }
+
+/// Sign-ins without a name: any number of tests that post one leave this test its own tries, and within
+/// one test they still run out (card 335: a status table got 429 for 401 when other tests had used them up).
+#[tokio::test]
+async fn tries_without_a_name_are_not_shared_between_tests() {
+    use crate::guard::{LIMITS, LOGIN_USER};
+    let used_up = || {
+        let n = (0..100).take_while(|_| LIMITS.take("login-user:", LOGIN_USER)).count();
+        // Ten, less the one this test may have used itself (more if a slow machine refills one).
+        assert!((9..100).contains(&n), "they run out: {n}");
+    };
+    std::thread::spawn(used_up).join().expect("another test");
+    let (app, _, _) = owned().await;
+    let nameless =
+        async || super::tests::post(&app, &super::accounts_handover_tests::fresh_ip(), "/api/login", "", serde_json::json!({"a": 1})).await.status;
+    assert_eq!(nameless().await, 401, "another test's tries are not mine");
+    used_up();
+    assert_eq!(nameless().await, 429, "the limit itself still holds for a sign-in without a name");
+}

@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 
 use serde_json::json;
 
-use crate::accounts_handover_tests::{METHODS, WORDS, fresh_ip, sign_in_boss};
+use crate::accounts_handover_tests::{METHODS, WORDS, fresh_ip, same_table, sign_in_boss};
 use crate::tests::{app, cookie_of, owned, post, send};
 use crate::user_once_tests::account;
 
@@ -321,7 +321,7 @@ async fn member_status_table_is_unchanged() {
     // Positive control: every word and shape, and a real member answer (who-am-I says 200).
     assert_eq!(got.lines().count(), WORDS.len() * 2, "{got}");
     assert!(got.lines().any(|l| l.starts_with("me ") && l.contains("bare") && l.contains("member 404 200")), "{got}");
-    assert_eq!(got, MEMBER, "\n--- the table now ---\n{got}");
+    same_table(&got, MEMBER);
 }
 
 /// HEAD and OPTIONS answer the same as before the tidy, in every state.
@@ -331,7 +331,7 @@ async fn head_and_options_status_table_is_unchanged() {
     assert_eq!(got.lines().count(), WORDS.len() * 2, "{got}");
     // Positive control: the server info answers HEAD for a signed-out person.
     assert!(got.lines().any(|l| l.starts_with("info ") && l.contains("bare") && l.contains("out ")), "{got}");
-    assert_eq!(got, HEAD_OPTIONS, "\n--- the table now ---\n{got}");
+    same_table(&got, HEAD_OPTIONS);
 }
 
 /// Writes with a body (JSON, broken JSON, not JSON) answer the same as before the tidy.
@@ -341,5 +341,5 @@ async fn account_body_status_table_is_unchanged() {
     assert_eq!(got.lines().count(), WORDS.len(), "{got}");
     // Positive control: signing in with a JSON body that is not a login is answered, not skipped.
     assert!(got.lines().any(|l| l.starts_with("login ")), "{got}");
-    assert_eq!(got, BODIES_PINNED, "\n--- the table now ---\n{got}");
+    same_table(&got, BODIES_PINNED);
 }
