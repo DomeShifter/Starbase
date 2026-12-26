@@ -5,7 +5,7 @@ Usage: card182_list_input.py URL [--browser chromium|firefox] [--widths 1280,640
 Per width 1280 and 640: Drive > Photos > People (photos:menu:view:people).
 List: meta line (people:meta) reads "N people · M not named yet"; headings in order Same person? (people:same-heading,
 only when the seed has a question) above Named (people:named-heading) above Not named yet (people:groups-heading);
-no Skip button (no people:same-skip target). Same person?: Yes (people:same-yes; a group of more than
+Skip (people:same-skip) beside No since card 224. Same person?: Yes (people:same-yes; a group of more than
 three faces: people:same-look, every batch of the window scrolled through and added) -> message bar "Merged … · Undo",
 question gone; Undo (message-bar:action) -> "Merge undone", entry count back. A missing question = FAIL (say so).
 Hide: right-click card person:<last> -> Hide (people:ctx-ignore) -> folded row people:hidden-row shows; click it
@@ -74,7 +74,7 @@ def main():
                 rec(f"{w} meta line", "not named yet" in (pp().get("meta") or "") or "people" in (pp().get("meta") or ""), pp().get("meta"))
                 ys = [t[k][1] for k in ("people:same-heading", "people:named-heading", "people:groups-heading") if k in t]
                 rec(f"{w} heading order", ys == sorted(ys) and len(ys) >= 2, ys)
-                rec(f"{w} no Skip", not any(k.startswith("people:same-skip") for k in t))
+                rec(f"{w} Skip beside No (card 224)", ("people:same-skip" in t) == ("people:same-no" in t), sorted(k for k in t if "same" in k))
                 before = count()
                 if "people:same-look" in t:  # card 650: no Yes on a bigger group, the window shows every face first
                     click("people:same-look")
