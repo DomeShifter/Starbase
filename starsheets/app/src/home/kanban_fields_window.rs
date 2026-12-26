@@ -26,6 +26,8 @@ const FRONT_X: f32 = 347.0;
 const FRONT_W: f32 = 76.0;
 /// The colour window.
 const LOOK_W: f32 = 264.0;
+/// Under the title: people come here from one card.
+const WHOLE_BOARD: &str = "Fields are for the whole board: every card gets them.";
 
 /// A name being typed.
 struct Draft {
@@ -67,6 +69,24 @@ pub(super) struct FieldsWindow {
     said: String,
 }
 
+/// "Fields" above the board; true when it is clicked. Not there for somebody who may only look.
+pub(super) fn button(ui: &mut Ui, editable: bool) -> bool {
+    editable && {
+        let r = ui.add(house::quiet_with(Some("tune"), "Fields", false));
+        house::target(ui.ctx(), "kanban:fields", r.rect);
+        r.clicked()
+    }
+}
+
+/// "+ Add a field" under the fields of an open card, by the same rule.
+pub(super) fn add_row(ui: &mut Ui, editable: bool) -> bool {
+    editable && {
+        let r = ui.add(house::quiet("+ Add a field"));
+        house::target(ui.ctx(), "kanban:add-field", r.rect);
+        r.clicked()
+    }
+}
+
 /// What a frame of the window did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Out {
@@ -75,7 +95,7 @@ pub(super) struct Out {
 }
 
 impl FieldsWindow {
-    /// Opened by "+ Add field" on a card: straight to the new field's name.
+    /// Opened by "+ Add a field" on a card: straight to the new field's name.
     pub(super) fn new_field() -> Self {
         Self { new: Some(NewField { name: String::new(), multi: false, fresh: true }), ..Self::default() }
     }
@@ -95,7 +115,7 @@ impl FieldsWindow {
         if self.ask.is_none() && !egui::Popup::is_any_open(ctx) {
             self.escape(ctx);
         }
-        let shown = blocks::pick_dialog(ctx, theme::look(), "kanban-fields", WIDTH, "Fields", "", |ui| {
+        let shown = blocks::pick_dialog(ctx, theme::look(), "kanban-fields", WIDTH, "Fields", WHOLE_BOARD, |ui| {
             house::form_style(ui);
             crate::input::note_modal(ctx);
             if self.deleted {
@@ -221,7 +241,7 @@ impl FieldsWindow {
             }
             line(ui, head.bottom());
             ui.add_space(-ui.spacing().item_spacing.y);
-            let most = (ui.ctx().content_rect().height() - if adding { 500.0 } else { 260.0 }).max(FIELD_ROW * 2.0);
+            let most = (ui.ctx().content_rect().height() - if adding { 525.0 } else { 285.0 }).max(FIELD_ROW * 2.0);
             let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).id_salt("kanban-fields");
             blocks::dialog_scroll(ui, area, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -505,7 +525,7 @@ impl FieldsWindow {
         let look = theme::look();
         ui.label(RichText::new("Deleted").font(starbase_design::header::bold(ui.ctx(), text::BODY)).color(look.text));
         house::note(ui, "Cards keep what was filled in. It shows again when you bring it back.");
-        let most = (ui.ctx().content_rect().height() - 280.0).max(160.0);
+        let most = (ui.ctx().content_rect().height() - 305.0).max(160.0);
         let area = egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).id_salt("kanban-fields-deleted");
         let base = ui.scope_id().with("deleted");
         blocks::dialog_scroll(ui, area, |ui| {
