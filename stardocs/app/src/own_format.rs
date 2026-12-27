@@ -76,13 +76,14 @@ mod tests {
         const THEIRS: &str = "<meta:generator>LibreOffice/24.8.4.2$Linux_X86_64 LibreOffice_project/480</meta:generator>";
         let parts = |file: &[u8]| -> Vec<(String, Vec<u8>)> {
             let mut zip = zip::ZipArchive::new(Cursor::new(file)).unwrap();
+            let count = zip.len();
             let read = |i| {
                 let mut part = zip.by_index(i).unwrap();
                 let mut bytes = Vec::new();
                 part.read_to_end(&mut bytes).unwrap();
                 (part.name().to_string(), bytes)
             };
-            (0..zip.len()).map(read).collect()
+            (0..count).map(read).collect()
         };
         let said = |file: &[u8]| String::from_utf8(parts(file).into_iter().find(|(name, _)| name == "meta.xml").unwrap().1).unwrap();
         let new = odt();
