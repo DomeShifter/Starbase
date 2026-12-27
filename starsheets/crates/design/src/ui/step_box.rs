@@ -95,7 +95,7 @@ pub fn step_box(ui: &mut Ui, look: &Look, id: Id, b: &StepBox<'_>) -> StepBoxOut
         ui.spacing_mut().item_spacing.x = space::XS;
         let minus = sign_button(ui, look, b.steps[0], false, next(false).is_some());
         let mut typed = draft.as_ref().map_or_else(|| shown.clone(), |d| d.text.clone());
-        let r = number_field(ui, look, id, &mut typed, NumberField { name: b.name, width: 44.0, chars: 6, ink: look.text });
+        let r = number_field(ui, look, id, &mut typed, NumberField { name: b.name, width: 44.0, chars: 6, ink: look.text, right: 0.0 });
         let plus = sign_button(ui, look, b.steps[1], true, next(true).is_some());
         if r.changed() {
             refused = false;
