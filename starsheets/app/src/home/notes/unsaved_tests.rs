@@ -883,3 +883,20 @@ fn notes_without_an_answer_an_undo_right_after_the_delete_holds() {
         all_well(&mut n, &mut s);
     }
 }
+
+/// Somebody else's words in a note deleted here are the only thing the page doesn't have: still somebody else's.
+#[test]
+fn notes_without_an_answer_a_deleted_notes_other_words_alone_are_a_change() {
+    let (mut n, mut s) = page();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    delete(&mut n, "a");
+    theirs_stay(&mut n, &mut s, "deleted");
+    // Typed and taken back: the save carries what the server has in every other note.
+    type_in(&mut n, "b", "six");
+    theirs_stay(&mut n, &mut s, "saved");
+    assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")), "{:?}", n.problem());
+    undo(&mut n, "a");
+    type_in(&mut n, "b", "typed");
+    n.retry = true;
+    theirs_stay(&mut n, &mut s, "undone");
+}
