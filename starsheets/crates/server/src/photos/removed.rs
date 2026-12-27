@@ -45,6 +45,7 @@ fn any(ix: &Index, user: &str) -> rusqlite::Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM merges WHERE user = ?1)",
         "SELECT EXISTS(SELECT 1 FROM merges, json_each(merges.kept, '$.names') j WHERE json_valid(merges.kept) AND json_extract(j.value, '$[1]') = ?1)",
         "SELECT EXISTS(SELECT 1 FROM merges, json_each(merges.kept, '$.took') j WHERE json_valid(merges.kept) AND j.value = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM merges, json_each(merges.kept, '$.others') j WHERE json_valid(merges.kept) AND json_extract(j.value, '$[1]') = ?1)",
     ] {
         if c.query_row(sql, [user], |r| r.get(0))? {
             return Ok(true);
@@ -77,6 +78,7 @@ fn forget(ix: &Index, user: &str) -> rusqlite::Result<()> {
             (*u, *name) = (nobody(user), String::new());
         }
         k.took.iter_mut().filter(|u| *u == user).for_each(|u| *u = nobody(user));
+        k.others.iter_mut().for_each(|o| o.retain(|(_, u)| u != user));
         if k != before {
             let kept = serde_json::to_string(&k).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             c.execute("UPDATE merges SET kept = ?2 WHERE id = ?1", params![id, kept])?;
