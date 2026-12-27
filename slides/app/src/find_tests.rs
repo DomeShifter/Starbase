@@ -463,7 +463,9 @@ fn a_word_that_grew_is_not_replaced_before_the_next_count() {
     h.input_mut().events.push(Event::PointerMoved(at));
     steps(&mut h, 2);
     let slide = slide(&h);
-    change(&mut h, |d| Arc::make_mut(&mut d.slides[slide]).shapes.last_mut().unwrap().text = Some(TextBody::from_text(["cats and dog", "a cats"][slide])));
+    change(&mut h, |d| {
+        Arc::make_mut(&mut d.slides[slide]).shapes.last_mut().unwrap().text = Some(TextBody::from_text(["cats and dog", "a cats"][slide]))
+    });
     let before = all(&h);
     for pressed in [true, false] {
         let button = egui::PointerButton::Primary;
@@ -482,6 +484,83 @@ fn a_word_that_grew_is_not_replaced_before_the_next_count() {
     }
     steps(&mut h, 2);
     assert_ne!(all(&h), before, "control: one click in one frame is a click");
+}
+
+/// The bar is open on the notes "cat house qzwrld", its box has the keyboard.
+fn beside_the_dictionary() -> Deck {
+    use crate::word_menu_tests::english;
+    english();
+    let mut h = cats();
+    crate::spelling::add_for_tests("Qzslide");
+    run(&mut h, "slide.notes", json!({"text": "cat house qzwrld"}));
+    press(&mut h, &["Ctrl+F", "\"cat"]);
+    if !h.state().0.app.ui.notes {
+        h.state_mut().0.app.ui.notes = true;
+        steps(&mut h, 4);
+    }
+    h
+}
+
+fn find_words(h: &Deck) -> String {
+    let s = &h.state().0;
+    s.shell.find.state(&s.app)["find"].as_str().unwrap().to_string()
+}
+
+fn notes(h: &Deck) -> String {
+    h.state().0.app.session.active().unwrap().doc.slides[0].notes_text()
+}
+
+/// The right-click menu on a word while the bar is open: Escape closes the menu and not the bar too, "My
+/// dictionary" has its own keys, and after it the keyboard is in the text again.
+#[test]
+fn the_word_menu_and_the_dictionary_beside_the_open_bar() {
+    use crate::word_menu_tests::{OPEN, click, esc, has, menu_with};
+    let mut h = beside_the_dictionary();
+    let before = all(&h);
+    assert!(menu_with(&mut h, OPEN));
+    esc(&mut h);
+    assert!(!has(&h, OPEN) && open(&h), "the menu only");
+    assert!(menu_with(&mut h, OPEN));
+    click(&mut h, OPEN);
+    assert!(crate::spelling::dictionary_open());
+    press(&mut h, &["\"qzs", "Ctrl+F", "F3"]);
+    assert_eq!(crate::spelling::state()["window"]["find"], "qzs");
+    press(&mut h, &["Escape", "Escape"]);
+    assert!(!crate::spelling::dictionary_open() && open(&h), "the window only");
+    assert_eq!((find_words(&h).as_str(), all(&h)), ("cat", before));
+    press(&mut h, &["\"Z"]);
+    assert_eq!((find_words(&h).as_str(), notes(&h).matches('Z').count()), ("cat", 1), "typed in the notes: {}", notes(&h));
+    press(&mut h, &["Ctrl+F", "\"house"]);
+    assert_eq!(find_words(&h), "house");
+    press(&mut h, &["Escape"]);
+    assert!(!open(&h));
+}
+
+/// The message after "Add to dictionary" is clicked while the bar has the keyboard: the bar keeps it, as a text
+/// does, and has it again after "My dictionary". Otherwise the next Enter would add a slide.
+#[test]
+fn a_click_on_the_message_leaves_the_keyboard_in_the_bar() {
+    use crate::word_menu_tests::{click, menu_with};
+    let mut h = beside_the_dictionary();
+    assert!(menu_with(&mut h, "Add to dictionary"));
+    click(&mut h, "Add to dictionary");
+    press(&mut h, &["Ctrl+F", "\"ca"]);
+    click(&mut h, "My dictionary");
+    assert!(crate::spelling::dictionary_open());
+    press(&mut h, &["Escape", "Escape"]);
+    assert!(!crate::spelling::dictionary_open() && open(&h));
+    let before = all(&h);
+    press(&mut h, &["\"t"]);
+    assert_eq!((find_words(&h).as_str(), all(&h) == before), ("cat", true), "typed on in the bar");
+    let was = count(&h);
+    press(&mut h, &["Enter"]);
+    assert!(count(&h) != was && all(&h) == before, "the next match, no new slide: {}", count(&h));
+    assert!(menu_with(&mut h, crate::word_menu_tests::REMOVE_ADDED));
+    click(&mut h, crate::word_menu_tests::REMOVE_ADDED);
+    press(&mut h, &["Ctrl+F", "\"ca"]);
+    click(&mut h, "Undo");
+    press(&mut h, &["\"t"]);
+    assert_eq!((find_words(&h).as_str(), all(&h) == before), ("cat", true), "after Undo too");
 }
 
 /// A deck with many slides: the letters wait for a pause, so that typing doesn't stand still.

@@ -12,9 +12,10 @@ use crate::spelling;
 type Deck = Harness<'static, (State, FakeDrive)>;
 
 const REMOVE: &str = "Remove \u{201c}Qzslide\u{201d} from dictionary";
-const OPEN: &str = "My dictionary\u{2026}";
+pub(crate) const REMOVE_ADDED: &str = "Remove \u{201c}qzwrld\u{201d} from dictionary";
+pub(crate) const OPEN: &str = "My dictionary\u{2026}";
 
-fn has(h: &Deck, label: &str) -> bool {
+pub(crate) fn has(h: &Deck, label: &str) -> bool {
     h.query_by(|n| n.label().is_some_and(|l| l.trim_end() == label)).is_some()
 }
 
@@ -23,13 +24,13 @@ fn says(h: &Deck, text: &str) -> bool {
     starbase_design::ui::message_bar::current(&h.ctx).is_some_and(|m| m.text == text)
 }
 
-fn click(h: &mut Deck, label: &str) {
+pub(crate) fn click(h: &mut Deck, label: &str) {
     // A row is named by its words and its (empty) shortcut, hence the space at the end.
     h.get_by(|n| n.label().is_some_and(|l| l.trim_end() == label)).click();
     h.run_steps(4);
 }
 
-fn esc(h: &mut Deck) {
+pub(crate) fn esc(h: &mut Deck) {
     for pressed in [true, false] {
         h.event(Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
     }
@@ -37,7 +38,7 @@ fn esc(h: &mut Deck) {
 }
 
 /// Right-clicks across the notes until the menu is about a word that has the row `label`.
-fn menu_with(h: &mut Deck, label: &str) -> bool {
+pub(crate) fn menu_with(h: &mut Deck, label: &str) -> bool {
     let notes = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).next().expect("the notes").rect();
     for dx in (6..260).step_by(12) {
         let pos = pos2(notes.left() + dx as f32, notes.top() + 9.0);
@@ -54,13 +55,17 @@ fn menu_with(h: &mut Deck, label: &str) -> bool {
     false
 }
 
-#[test]
-fn s634_the_dictionary_from_the_notes_of_a_slide() {
+pub(crate) fn english() {
     spelling::install_language(
         Language::EnGb,
         include_bytes!("../../../starsheets/crates/spell/data/en-gb/spelling.aff"),
         include_bytes!("../../../starsheets/crates/spell/data/en-gb/spelling.dic"),
     );
+}
+
+#[test]
+fn s634_the_dictionary_from_the_notes_of_a_slide() {
+    english();
     let mut h = harness_on_server(false);
     spelling::add_for_tests("Qzslide");
     let app = &mut h.state_mut().0.app;
