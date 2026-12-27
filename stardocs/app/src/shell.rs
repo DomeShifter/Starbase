@@ -198,6 +198,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("OpenDocument format (.odt)", "stardocs.downloadAs", r#"{"ext":"odt"}"#, ""),
                     Cmd("Rich Text Format (.rtf)", "stardocs.downloadAs", r#"{"ext":"rtf"}"#, ""),
                     Cmd("PDF document (.pdf)", "file.exportPdf", NO, ""),
+                    Cmd("PDF, without names", "stardocs.withoutNames", r#"{"ext":"pdf"}"#, ""),
                     Cmd("Plain text (.txt)", "stardocs.downloadAs", r#"{"ext":"txt"}"#, ""),
                     Cmd("Web page (.html)", "stardocs.downloadAs", r#"{"ext":"html"}"#, ""),
                     Cmd("Markdown (.md)", "stardocs.downloadAs", r#"{"ext":"md"}"#, ""),
@@ -766,8 +767,8 @@ struct Flags {
     page_setup: bool,
     /// Asks for File › Document details.
     details: bool,
-    /// Asks for File › Download › Word, without names.
-    without_names: bool,
+    /// Asks for File › Download › Word (or PDF), without names.
+    without_names: Option<crate::without_names_window::Format>,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Save as template, or for a new document from the open template (card 629).
@@ -1250,7 +1251,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.pageSetup", _) => flags.page_setup = true,
         ("stardocs.details", _) => flags.details = true,
-        ("stardocs.withoutNames", _) => flags.without_names = true,
+        ("stardocs.withoutNames", _) => flags.without_names = Some(crate::without_names_window::Format::of(&p)),
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app, ctx),
@@ -2039,8 +2040,8 @@ impl Shell {
             self.details.open(app, may);
         }
         self.details.ui(app, ui.ctx(), may);
-        if std::mem::take(&mut self.flags.without_names) {
-            self.without_names.open(app);
+        if let Some(format) = self.flags.without_names.take() {
+            self.without_names.open(app, format);
         }
         self.without_names.ui(app, ui.ctx(), link);
         if spelling_has_it {
@@ -2420,7 +2421,7 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup, Link, Document details, Word without names, Keyboard shortcuts or About
+    /// Settings, Borders and shading, Page setup, Link, Document details, Without names, Keyboard shortcuts or About
     /// is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.settings.is_open()

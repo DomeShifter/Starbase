@@ -10,7 +10,8 @@ use starbase_design::ui::message_bar;
 
 use crate::bundled_fonts::EmojiFont;
 use crate::pdf_wait::PdfWait;
-use crate::shell_tests::{Win, run, steps, type_text, window};
+use crate::shell_tests::{Win, click_target, menu, run, steps, type_text, window};
+use crate::without_names::pdf_tests::{all_of, names_in};
 
 struct Bench {
     h: Harness<'static, Win>,
@@ -148,6 +149,57 @@ fn a_document_without_emoji_does_not_wait_after_one_that_had_some() {
     b.frames(2);
     assert_eq!(b.saved.borrow().len(), 1);
     assert_eq!(b.bar(), "");
+}
+
+/// Card 628: the PDF without names waits too, and what comes after the wait is that one, never the ordinary export.
+#[test]
+fn a_pdf_without_names_waits_and_comes_without_names() {
+    // Asked for alone, and with an ordinary one before or after it: each gives its own file.
+    for (before, after) in [(false, false), (true, false), (false, true)] {
+        let mut b = bench("Hi \u{1F600}", EmojiFont::Coming);
+        b.h.state_mut().app.session.doc.core.creator = "ZqCreator".into();
+        let got = crate::shell_tests::catch_downloads(&mut b.h);
+        if before {
+            run(&mut b.h, "file.exportPdf", json!({}));
+        }
+        menu(&mut b.h, &["File", "Download", "PDF, without names"]);
+        for _ in 0..2 {
+            b.frames(2);
+            if b.h.state().shell.without_names.is_open() {
+                click_target(&mut b.h, "nameless:download");
+            }
+        }
+        if after {
+            run(&mut b.h, "file.exportPdf", json!({}));
+        }
+        b.frames(3);
+        assert!(got.borrow().is_empty() && !b.h.state().shell.without_names.is_open());
+        assert!(b.bar().contains("Preparing the PDF…"), "{}", b.bar());
+        b.font.set(EmojiFont::Here);
+        b.frames(4);
+        let named: Vec<bool> = got.borrow().iter().map(|(_, pdf)| !names_in(&all_of(pdf)).is_empty()).collect();
+        assert_eq!(named, if before || after { vec![true, false] } else { vec![false] });
+        assert_eq!(b.bar(), "");
+    }
+}
+
+#[test]
+fn when_the_waiting_one_cannot_be_made_it_says_so() {
+    let mut b = bench("", EmojiFont::Coming);
+    let mut doc = crate::without_names::tests::unreadable();
+    let line = wordcraft_doc::Document::from_text("Hi \u{1F600}");
+    doc.body.extend(line.body.iter().cloned());
+    b.h.state_mut().app.session.set_document(doc);
+    let got = crate::shell_tests::catch_downloads(&mut b.h);
+    steps(&mut b.h, 3);
+    menu(&mut b.h, &["File", "Download", "PDF, without names"]);
+    b.frames(2);
+    click_target(&mut b.h, "nameless:download");
+    b.frames(2);
+    b.font.set(LOST);
+    b.frames(3);
+    assert!(got.borrow().is_empty());
+    assert_eq!(b.bar(), crate::without_names::NOT_MADE);
 }
 
 #[test]

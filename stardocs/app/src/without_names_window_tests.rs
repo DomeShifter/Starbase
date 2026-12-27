@@ -1,4 +1,4 @@
-//! Card 628: File > Download > Word, without names, driven as a person does.
+//! Card 628: File > Download > Word (and PDF), without names, driven as a person does.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "tests")]
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
@@ -7,6 +7,7 @@ use egui_kittest::kittest::{By, Queryable};
 
 use super::*;
 use crate::shell_tests::{Win, catch_downloads, click_target, keys, menu, run, steps, window};
+use crate::without_names::pdf_tests::{all_of, names_in};
 use crate::without_names::tests::{everything, opened, unreadable};
 
 type H = Harness<'static, Win>;
@@ -19,9 +20,14 @@ fn with(doc: Document) -> H {
 }
 
 fn open(h: &mut H) {
-    menu(h, &["File", "Download", "Word, without names"]);
+    open_for(h, Format::Word);
+}
+
+fn open_for(h: &mut H, format: Format) {
+    menu(h, &["File", "Download", format.title()]);
     steps(h, 3);
     assert!(is_open(h));
+    assert_eq!(h.state().shell.without_names.state()["pdf"], format == Format::Pdf);
 }
 
 fn is_open(h: &H) -> bool {
@@ -76,6 +82,56 @@ fn download_gives_one_file_without_names_and_leaves_the_document_alone() {
     assert!(all.iter().any(|(_, t)| t.contains("kxbody")));
 }
 
+/// The same for the PDF. The document has a comment and suggestions; Print shows them or not.
+#[test]
+fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
+    for markup in [false, true] {
+        let mut h = with(opened());
+        h.state_mut().app.session.prefs.print_markup = markup;
+        let got = catch_downloads(&mut h);
+        let mark = |h: &H| {
+            let s = &h.state().app.session;
+            (s.rev(), s.undo_mark(), s.dirty, s.doc.core.clone(), s.doc.settings.clone(), s.doc.comments.len(), s.doc.revisions.clone())
+        };
+        let before = mark(&h);
+        open_for(&mut h, Format::Pdf);
+        let title = h.state().app.title_stem();
+        assert!(on_screen(&h, &format!("File name: {title}.pdf")));
+        assert!(!on_screen(&h, FILES) && !on_screen(&h, UNSEEN) && on_screen(&h, UNSEEN_PDF), "a PDF holds less");
+        assert_eq!((on_screen(&h, SEEN), on_screen(&h, SEEN_PDF)), (markup, !markup));
+        let says = |words: &str| h.query_all(By::new().label_contains(words)).next().is_some();
+        assert_eq!((says("they say \"Author\""), says("as in the ordinary PDF. The text is as if")), (markup, !markup));
+        click_target(&mut h, "nameless:download");
+        steps(&mut h, 3);
+        assert!(!is_open(&h) && mark(&h) == before, "the document is as it was");
+        // The ordinary one, for comparison: its author is found by the same search.
+        run(&mut h, "file.exportPdf", json!({}));
+        let files = got.borrow();
+        let [(name, bytes), (other, ordinary)] = files.as_slice() else { panic!("{} files", files.len()) };
+        assert_eq!((name, other), (&format!("{title}.pdf"), &format!("{title}.pdf")));
+        assert_eq!(names_in(&all_of(bytes)), Vec::<String>::new());
+        assert!(!names_in(&all_of(ordinary)).is_empty());
+        let text = |pdf: &[u8]| all_of(pdf)[0].1.clone();
+        assert!(text(bytes).contains("KxBody"));
+        assert_eq!(text(bytes).contains("KxCommentWords"), markup);
+        assert_eq!(text(bytes), text(ordinary).replace("ZqCreator & Son", "").replace("ZqComment", "Author").replace("ZqReply", "Author"));
+    }
+}
+
+#[test]
+fn the_pdf_of_a_document_with_nobody_in_it() {
+    let mut h = with(Document::from_text("Tea."));
+    let got = catch_downloads(&mut h);
+    open_for(&mut h, Format::Pdf);
+    assert!(h.query_all(By::new().label_contains("ordinary PDF")).next().is_none());
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(!is_open(&h) && got.borrow().len() == 1 && got.borrow()[0].1.starts_with(b"%PDF"));
+    let said = |comments, suggestions, others| Counted { comments, suggestions, others, files: false }.not_shown();
+    assert_eq!(said(0, 0, false), None);
+    assert_eq!(said(2, 0, false).unwrap(), "2 comments, as in the ordinary PDF");
+    assert_eq!(said(1, 0, true).unwrap(), "1 comment and suggestions, as in the ordinary PDF. The text is as if the suggestions were accepted");
+}
+
 #[test]
 fn enter_downloads_and_the_other_ways_out_do_not() {
     let mut h = with(Document::from_text("Tea and pots."));
@@ -103,10 +159,10 @@ fn enter_downloads_and_the_other_ways_out_do_not() {
 /// the page's, as with the other windows.)
 #[test]
 fn two_presses_give_one_file() {
-    for click_first in [false, true] {
+    for (click_first, format) in [(false, Format::Word), (true, Format::Word), (false, Format::Pdf), (true, Format::Pdf)] {
         let mut h = with(Document::from_text("Tea and pots."));
         let got = catch_downloads(&mut h);
-        open(&mut h);
+        open_for(&mut h, format);
         let at = place(&h, "nameless:download");
         let mut both = click(at).to_vec();
         both.insert(if click_first { 3 } else { 0 }, enter());
@@ -181,15 +237,17 @@ fn another_document_closes_it_without_a_file() {
 
 #[test]
 fn when_it_cannot_be_made_there_is_no_file_and_it_says_so() {
-    let mut h = with(unreadable());
-    let got = catch_downloads(&mut h);
-    open(&mut h);
-    click_target(&mut h, "nameless:download");
-    steps(&mut h, 2);
-    assert!(is_open(&h) && got.borrow().is_empty());
-    assert!(on_screen(&h, crate::without_names::NOT_MADE));
-    keys(&mut h, Modifiers::NONE, Key::Escape);
-    assert!(!is_open(&h));
+    for format in [Format::Word, Format::Pdf] {
+        let mut h = with(unreadable());
+        let got = catch_downloads(&mut h);
+        open_for(&mut h, format);
+        click_target(&mut h, "nameless:download");
+        steps(&mut h, 2);
+        assert!(is_open(&h) && got.borrow().is_empty());
+        assert!(on_screen(&h, crate::without_names::NOT_MADE));
+        keys(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(!is_open(&h));
+    }
 }
 
 /// The browser refuses: it says why, and doesn't try again by itself.
@@ -211,7 +269,7 @@ fn a_refused_download_is_said_once() {
 
 #[test]
 fn everything_is_in_view_in_a_small_window() {
-    for dark in [false, true] {
+    for (dark, format) in [(false, Format::Word), (true, Format::Word), (true, Format::Pdf)] {
         for zoom in [1.0, 1.5] {
             let mut h = with(opened());
             crate::theme::set_browser_dark(&mut h.state_mut().app, dark);
@@ -219,7 +277,7 @@ fn everything_is_in_view_in_a_small_window() {
             h.ctx.set_zoom_factor(zoom);
             steps(&mut h, 6);
             let w = h.state_mut();
-            w.shell.without_names.open(&w.app);
+            w.shell.without_names.open(&w.app, format);
             steps(&mut h, 4);
             let room = h.ctx.content_rect();
             for b in ["nameless:cancel", "nameless:download"] {

@@ -8,6 +8,7 @@ use serde_json::Value;
 use wordcraft_ui_egui::{PdfAsk, WordApp};
 
 use crate::bundled_fonts::EmojiFont;
+use crate::without_names_window::{HELD, make_pdf};
 
 /// Seconds a PDF waits.
 const LONGEST: f64 = 10.0;
@@ -22,9 +23,10 @@ struct Held {
     since: Option<f64>,
 }
 
-/// The PDF that waits: one, so a second press doesn't make a second file.
+/// The PDF that waits: one, so a second press doesn't make a second file. One without names (card 628) waits beside
+/// it: neither may come instead of the other, their files have the same name.
 #[derive(Clone, Default)]
-pub struct PdfWait(Rc<RefCell<Option<Held>>>);
+pub struct PdfWait(Rc<RefCell<Vec<Held>>>);
 
 impl PdfWait {
     /// For [`wordcraft_ui_egui::Services::hold_pdf`]: keeps the command when the document has an emoji
@@ -32,8 +34,10 @@ impl PdfWait {
     pub fn hold(&self, ask: PdfAsk<'_>, font: EmojiFont) -> bool {
         let hold = ask.emoji && font != EmojiFont::Here;
         if hold {
-            let since = self.0.borrow().as_ref().and_then(|h| h.since);
-            *self.0.borrow_mut() = Some(Held { document: ask.document, id: ask.id.to_string(), params: ask.params.clone(), since });
+            let mut held = self.0.borrow_mut();
+            let since = held.iter().find_map(|h| h.since);
+            held.retain(|h| h.document == ask.document && (h.id == HELD) != (ask.id == HELD));
+            held.push(Held { document: ask.document, id: ask.id.to_string(), params: ask.params.clone(), since });
         }
         hold
     }
@@ -45,9 +49,9 @@ impl PdfWait {
         let now = ctx.input(|i| i.time);
         let since = {
             let mut held = self.0.borrow_mut();
-            let Some(h) = held.as_mut() else { return };
+            let Some(h) = held.first_mut() else { return };
             if h.document != app.session.document_id() {
-                *held = None;
+                held.clear();
                 message_bar::say(ctx, BAR, "The document on the page changed, so no PDF was made", None);
                 return;
             }
@@ -65,15 +69,30 @@ impl PdfWait {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.min(0.5)));
             return;
         }
-        let Some(h) = self.0.borrow_mut().take() else { return };
         message_bar::clear(ctx, BAR);
+        let mut held = self.0.take();
+        // Last, so that a "nothing was downloaded" stays to be read.
+        held.sort_by_key(|h| h.id == HELD);
+        for h in held {
+            Self::make(app, ctx, h, font);
+        }
+    }
+
+    fn make(app: &mut WordApp, ctx: &egui::Context, h: Held, font: EmojiFont) {
+        use starbase_design::ui::message_bar;
         let colour = font == EmojiFont::Here;
         if !colour {
             wordcraft_fonts::FontDb::global().set_color_emoji_missing(true);
         }
         let print = is_print(&h.id);
-        if let Err(e) = app.run_held_pdf(&h.id, h.params) {
+        let nameless = h.id == HELD;
+        let made = if nameless { make_pdf(app, &h.params) } else { app.run_held_pdf(&h.id, h.params).map(drop) };
+        if let Err(e) = made {
             log::warn!("{}: {e}", h.id);
+            if nameless {
+                // Its window is closed by now.
+                message_bar::say(ctx, BAR, &e, None);
+            }
             app.status(e);
         } else if !colour {
             let what = if print { "they print" } else { "they are" };

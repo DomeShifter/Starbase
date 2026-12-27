@@ -65,6 +65,11 @@ starbase-spell = { path = "../../starsheets/crates/spell", features = ["pretend"
 egui_kittest = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
 sha2 = { workspace = true }
+# Reads a finished PDF back: its packed parts and its page text (without_names_pdf_tests.rs). All are in the build already.
+miniz_oxide = { workspace = true }
+hayro-syntax = "0.7.2"
+hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
+hayro-cmap = "0.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The account's own spelling words: /api/words client shared with Sheets (words.rs).

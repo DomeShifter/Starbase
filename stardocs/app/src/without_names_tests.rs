@@ -64,7 +64,12 @@ fn body() -> String {
             run("here"),
             run("link")
         ),
-        format!(r#"<w:fldSimple w:instr=" QUOTE KxField ">{}</w:fldSimple>"#, run("field")),
+        format!(
+            r#"<w:fldSimple w:instr=" QUOTE KxField ">{}</w:fldSimple><w:hyperlink w:anchor="KxBookmark">{}</w:hyperlink>"#,
+            run("field"),
+            run("inside")
+        ),
+        r#"<w:fldSimple w:instr=" AUTHOR "/>"#.into(),
         format!(r#"<w:permStart w:id="40" w:ed="ZqEditor"/>{}<w:permEnd w:id="40"/>{control}"#, run("free")),
         format!(r#"<w:pPr><w:pStyle w:val="Own"/></w:pPr>{picture}{object}<w:r><w:footnoteReference w:id="2"/></w:r>"#),
     ];
@@ -156,7 +161,7 @@ fn file_with(inside: &str, bytes: &[u8]) -> Vec<u8> {
         ("word/settings.xml", story("settings", settings)),
         ("word/_rels/settings.xml.rels", rels(&[rel("rTpl", "attachedTemplate", "file:///C:/Users/ZqTemplatePath/own.dotx", external)])),
         ("word/styles.xml", story("styles", r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Own"><w:name w:val="KxStyle"/><w:basedOn w:val="Normal"/></w:style>"#)),
-        ("word/footnotes.xml", story("footnotes", &format!(r#"<w:footnote w:id="2"><w:p>{}{}</w:p></w:footnote>"#, run("KxNote"), change("ins", 21, "ZqNoteChange", &run("new"))))),
+        ("word/footnotes.xml", story("footnotes", &format!(r#"<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r>{}{}</w:p></w:footnote>"#, run("KxNote"), change("ins", 21, "ZqNoteChange", &run("new"))))),
         ("word/header1.xml", margin("hdr", 22, "ZqHeaderChange", "KxHeader")),
         ("word/footer1.xml", margin("ftr", 23, "ZqFooterChange", "KxFooter")),
         ("word/glossary/document.xml", story("glossaryDocument", &quick)),
@@ -187,7 +192,7 @@ pub(crate) fn unreadable() -> Document {
     io::open_bytes("names.docx", &file_with("ZqBudget.xml", b"\xFF\xFE<\0a\0/\0>\0")).unwrap()
 }
 
-fn ordinary(doc: &Document) -> Vec<u8> {
+pub(crate) fn ordinary(doc: &Document) -> Vec<u8> {
     io::save_bytes_with("a.docx", doc, None, &ExportOptions::default()).unwrap()
 }
 

@@ -1,7 +1,8 @@
-//! Card 628: a Word copy of a document without the names it carries where nobody looks for them. Two steps, and then
-//! a check: [`clean`] empties a copy of the document in memory, the engine writes that as a .docx, and [`package`]
+//! Card 628: a copy of a document, Word or PDF, without the names it carries where nobody looks for them. Two steps,
+//! and then a check: [`clean`] empties a copy of the document in memory, the engine writes that as a .docx, and [`package`]
 //! goes through the written parts for what the engine passes on as it found it. [`check`] reads the finished file
-//! again; a file that fails it is not given to anybody.
+//! again; a file that fails it is not given to anybody. The PDF is
+//! the ordinary export of the document after the same [`clean`], and is made only when the Word copy passes.
 //!
 //! What stays in the copy on purpose stands in the window (without_names_window.rs): change both together.
 
@@ -57,17 +58,33 @@ const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 
 /// `doc` as a .docx without the names that the window says are left out. `doc` itself is only read.
 pub fn without_names(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>, String> {
+    word_copy(doc, opts).map_err(not_made)
+}
+
+/// The same as a PDF. Printed from memory, not from the Word copy: written and read back, footnotes made since the
+/// document was opened stand a little lower or higher, and the pages could differ from the ordinary PDF's.
+pub fn pdf_without_names(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>, String> {
     let made = || {
+        word_copy(doc, opts)?;
         let mut copy = doc.clone();
         clean(&mut copy);
-        let bytes = package(&io::save_bytes_with("copy.docx", &copy, None, opts)?)?;
-        check(&bytes)?;
-        Ok(bytes)
+        nobody_in(&copy)?;
+        io::save_bytes_with("copy.pdf", &copy, None, opts)
     };
-    made().map_err(|e: String| {
-        log::warn!("no copy without names: {e}");
-        NOT_MADE.into()
-    })
+    made().map_err(not_made)
+}
+
+fn not_made(why: String) -> String {
+    log::warn!("no copy without names: {why}");
+    NOT_MADE.into()
+}
+
+fn word_copy(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>, String> {
+    let mut copy = doc.clone();
+    clean(&mut copy);
+    let bytes = package(&io::save_bytes_with("copy.docx", &copy, None, opts)?)?;
+    check(&bytes)?;
+    Ok(bytes)
 }
 
 /// The part that the engine has in its model.
@@ -85,8 +102,10 @@ fn clean(doc: &mut Document) {
     for key in KEPT_BY_ENGINE {
         doc.passthrough.remove(key);
     }
-    // While writing only: comments and tracked changes get "Author". [`package`] takes the mark out again, or
-    // whoever goes on with the copy would lose their names at every save.
+    doc.comments.values_mut().for_each(|c| c.author = SOMEBODY.into());
+    doc.revisions.iter_mut().for_each(|r| r.author = SOMEBODY.into());
+    // While writing only: the engine writes "Author" and "A" wherever a file must name somebody. [`package`] takes the
+    // mark out again, or whoever goes on with the copy would lose their names at every save.
     doc.settings.remove_personal_info = true;
 }
 
@@ -421,14 +440,19 @@ fn check(bytes: &[u8]) -> Result<(), String> {
         return Err(format!("{name} is still there"));
     }
     let doc = io::open_bytes("copy.docx", bytes)?;
+    nobody_in(&doc)?;
+    if doc.settings.remove_personal_info { Err("the mark is left on".into()) } else { Ok(()) }
+}
+
+/// Whether the engine's model of a cleaned document names anybody where the window says it doesn't.
+fn nobody_in(doc: &Document) -> Result<(), String> {
     let c = &doc.core;
     let emptied = [&c.creator, &c.last_modified_by, &c.description, &c.category].iter().all(|t| t.is_empty());
     let nobody = doc.comments.values().map(|c| &c.author).chain(doc.revisions.iter().map(|r| &r.author)).all(|a| a == SOMEBODY);
     let rest = doc.custom_props.is_empty() && doc.glossary.is_empty() && doc.settings.attached_template.is_none();
-    match (emptied && rest, nobody, doc.settings.remove_personal_info) {
-        (false, ..) => Err("properties are left".into()),
-        (_, false, _) => Err("an author is left".into()),
-        (.., true) => Err("the mark is left on".into()),
+    match (emptied && rest, nobody) {
+        (false, _) => Err("properties are left".into()),
+        (_, false) => Err("an author is left".into()),
         _ => Ok(()),
     }
 }
@@ -436,3 +460,7 @@ fn check(bytes: &[u8]) -> Result<(), String> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "without_names_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "without_names_pdf_tests.rs"]
+pub(crate) mod pdf_tests;
