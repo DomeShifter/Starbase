@@ -22,6 +22,24 @@ pub(crate) fn file_moved(store: &Store, from: &str, to: &str) {
     photos::file_moved(store, from, to);
 }
 
+/// A new picture or video lies at `path`: it gets its row in the photo index, so that it is listed at
+/// once. Called under the store lock.
+pub(crate) fn picture_came(store: &Store, path: &str) {
+    photos::picture_came(store, path);
+}
+
+/// Pictures are about to go to `folder` in My files: under "all of My files" (card 170) Photos is
+/// switched on for it, as opening it would, so that they show in the Library straight away (card 181 V1).
+pub(crate) fn pictures_go_to(store: &Store, user: &crate::auth::User, folder: &str) {
+    if crate::mounts::photos_whole_space(store, user, folder)
+        && let Some(svc) = photos::service(store)
+        && !svc.covers_own(folder)
+    {
+        // A switch made only for a share is not hers: hers takes it over (card 292).
+        let _ = svc.enable(folder, &user.username);
+    }
+}
+
 /// A folder moved or got another name: the rows inside it, and everyone's Photos folders in it,
 /// follow. Called under the store lock.
 pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {

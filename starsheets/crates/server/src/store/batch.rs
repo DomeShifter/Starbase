@@ -23,10 +23,14 @@
 //! cut-off chunk from `pending` ([`Store::recover_batches`]).
 //!
 //! Slice 4: `{"op": "move", …}` moves many files (see `batch_move.rs`).
+//!
+//! Card 586: `{"op": "copy", …}` copies pictures others shared (see `batch_copy.rs`).
 
 use super::*;
 use std::collections::HashSet;
 
+#[path = "batch_copy.rs"]
+mod copies;
 #[path = "batch_move.rs"]
 pub(crate) mod moves;
 
@@ -61,11 +65,11 @@ fn read_at(id: &str) -> Option<i64> {
 pub(crate) fn prune_closed(all: &mut Map<String, Value>) -> bool {
     let now = now() as i64;
     let before = all.len();
-    all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > now - KEEP_CLOSED);
+    all.retain(|_, r| open(r) || r["ended"].as_i64().unwrap_or(0) > now - KEEP_CLOSED);
     let mut changed = all.len() != before;
     for (id, r) in all.iter_mut() {
         let read = read_at(id).is_some_and(|t| t <= now - KEEP_DETAIL);
-        if s(r, "state") != "running" && (read || r["ended"].as_i64().unwrap_or(0) <= now - KEEP_UNREAD) {
+        if !open(r) && (read || r["ended"].as_i64().unwrap_or(0) <= now - KEEP_UNREAD) {
             changed |= slim(r);
             // Slimmed: its read time is no longer needed (READ_AT stays as small as the open jobs).
             READ_AT.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
@@ -75,7 +79,7 @@ pub(crate) fn prune_closed(all: &mut Map<String, Value>) -> bool {
 }
 /// A closed job's record without its per-item detail: the counts its status needs stay
 /// (`total`, `ok`, `failed_n`) and so do the refused items (`failed`, reason per item: the bar's
-/// "show which" list). Returns whether anything went.
+/// "show which" list) and a copy job's open question (`there`). Returns whether anything went.
 pub(crate) fn slim(rec: &mut Value) -> bool {
     let Some(o) = rec.as_object_mut() else { return false };
     let len = |v: Option<&Value>| v.map_or(0, |v| v.as_array().map(Vec::len).or(v.as_object().map(Map::len)).unwrap_or(0));
@@ -84,8 +88,13 @@ pub(crate) fn slim(rec: &mut Value) -> bool {
         o.insert("total".into(), json!(total));
         o.insert("ok".into(), json!(ok));
         o.insert("failed_n".into(), json!(failed));
+        if o.contains_key("locked") {
+            let locked = len(o.get("locked"));
+            o.insert("locked_n".into(), json!(locked));
+        }
     }
-    let bulky: Vec<String> = o.iter().filter(|(k, v)| *k != "failed" && (v.is_array() || v.is_object())).map(|(k, _)| k.clone()).collect();
+    let bulky: Vec<String> =
+        o.iter().filter(|(k, v)| !["failed", "there"].contains(&k.as_str()) && (v.is_array() || v.is_object())).map(|(k, _)| k.clone()).collect();
     for k in &bulky {
         o.remove(k);
     }
@@ -151,6 +160,11 @@ fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
     rec[k].as_str().unwrap_or("")
 }
 
+/// Whether the job isn't over yet.
+fn open(rec: &Value) -> bool {
+    ["running", copies::COPYING].contains(&s(rec, "state"))
+}
+
 fn ids_of(rec: &Value, key: &str) -> Vec<String> {
     rec[key].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
@@ -199,7 +213,7 @@ impl Store {
         let path = self.batches_path();
         let mut all = self.try_load_json(&path)?;
         let before = all.len();
-        all.retain(|_, r| s(r, "who") != who || s(r, "state") == "running");
+        all.retain(|_, r| s(r, "who") != who || open(r));
         if all.len() == before { Ok(()) } else { self.save_json_unrelated(&path, &Value::Object(all)) }
     }
 
@@ -269,6 +283,11 @@ impl Store {
             rec.as_object_mut().map(|o| o.remove("pending"));
             late.and(self.save_batch(id, &rec)).map_err(|e| failed_reads::landed(&e))?;
             return Ok(true);
+        }
+        if s(&rec, "op") != "bin" {
+            // Never anything else than what was asked: a job this version doesn't know does nothing.
+            self.close_batch(id, rec, "failed", "This version of Starbase doesn't know this job. Nothing was changed.")?;
+            return Ok(false);
         }
         // A chunk cut off by a stop: its items already in the Bin are this job's work, and their
         // Activity entry was not written yet (it is written after the chunk's record).
@@ -539,6 +558,8 @@ impl Store {
         #[cfg(test)]
         let stop_after = STOP_AFTER.with(std::cell::Cell::get);
         std::thread::spawn(move || {
+            let copies = store.batches().get(&id).is_some_and(|r| s(r, "state") == copies::COPYING);
+            let mut round = copies::Round::default();
             #[cfg(test)]
             let mut left = stop_after;
             loop {
@@ -549,7 +570,9 @@ impl Store {
                     }
                     left = left.map(|n| n - 1);
                 }
-                let step = {
+                let step = if copies {
+                    store.copy_step(&id, &mut round)
+                } else {
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
                     let step = store.batch_step(&id);
                     // Card 177: the job runs after its request is answered, so the kept file lists
@@ -562,8 +585,9 @@ impl Store {
                     eprintln!("batch {id}: stopped: {e}");
                     // Card 514: in a hold of its own: the step's still refuses a list that couldn't be read in it.
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(rec) = store.batch_rec(&id) {
-                        let _ = store.close_batch(&id, rec, "failed", &format!("Something went wrong: {}.", e.to_string().trim_end_matches('.')));
+                    if let Some(mut rec) = store.batch_rec(&id) {
+                        let why = copies::words(e, &mut rec);
+                        let _ = store.close_batch(&id, rec, "failed", &why);
                     }
                 }
                 if !matches!(step, Ok(true)) {
@@ -636,10 +660,17 @@ impl Store {
             let _ = self.save_json_unrelated(&self.batches_path(), &Value::Object(all.clone()));
         }
         for (id, mut rec) in all {
-            if s(&rec, "state") != "running" {
+            if !open(&rec) {
                 continue;
             }
-            if rec["chunk"] == json!(true) && s(&rec, "op") == "move" {
+            if s(&rec, "state") == copies::COPYING {
+                if rec["pending"].is_object()
+                    && let Err(e) = self.recover_copy_chunk(&mut rec).and_then(|()| self.save_batch(&id, &rec))
+                {
+                    eprintln!("batch {id}: what was copied can't be told, left as it is: {e}");
+                    continue;
+                }
+            } else if rec["chunk"] == json!(true) && s(&rec, "op") == "move" {
                 if let Err(e) = self.recover_move_chunk(&mut rec) {
                     eprintln!("batch {id}: couldn't finish a cut-off chunk: {e}");
                 }
@@ -682,7 +713,7 @@ impl Store {
                 rec.as_object_mut().map(|o| o.remove("pending"));
                 rec["chunk"] = json!(false);
                 let _ = self.save_batch(&id, &rec);
-            } else if rec["chunk"] == json!(true) {
+            } else if rec["chunk"] == json!(true) && s(&rec, "op") == "bin" {
                 let ids = ids_of(&rec, "ids");
                 let next = rec["next"].as_u64().unwrap_or(0) as usize;
                 let chunk: BTreeSet<&str> = ids.iter().skip(next).take(BIN_CHUNK).map(String::as_str).collect();
@@ -723,9 +754,11 @@ impl Store {
                 done_results.push(r);
             }
         }
-        json!({
-            "job": id, "op": rec["op"], "state": rec["state"], "total": n("total", ids.len()),
-            "done": n("ok", results.len()) + n("failed_n", failed.len()), "binned": n("ok", results.len()),
+        let state = if open(rec) { "running" } else { s(rec, "state") };
+        let besides = copies::count(rec, "there") + copies::count(rec, "locked");
+        let mut v = json!({
+            "job": id, "op": rec["op"], "state": state, "total": n("total", ids.len()),
+            "done": n("ok", results.len()) + n("failed_n", failed.len()) + besides, "binned": n("ok", results.len()),
             "restored": n("ok", results.len()), "moved": n("ok", results.len()),
             "failed": if ids.is_empty() {
                 failed.iter().map(|(f, why)| json!({key: f, "why": why})).collect::<Vec<_>>()
@@ -733,14 +766,20 @@ impl Store {
                 ids.iter().filter_map(|f| Some(json!({key: f, "why": failed.get(f)?}))).collect::<Vec<_>>()
             },
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
-        })
+        });
+        if s(rec, "op") == "copy" {
+            copies::status(rec, &mut v);
+        }
+        v
     }
 
     /// [`Self::batch_status`] for the person whose job it is: an item that lies in, came from or
     /// was to go to a shared drive they are not in now (taken out since) is not named.
     fn batch_shown(&self, view: &crate::driveview::DriveView, id: &str, rec: &Value) -> Value {
         let mut v = self.batch_status(id, rec);
-        v["results"].as_array_mut().into_iter().flatten().for_each(|r| view.job_row(r));
+        for rows in ["results", "there"] {
+            v.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten().for_each(|r| view.job_row(r));
+        }
         let failed = v["failed"].as_array_mut().filter(|f| !f.is_empty());
         if let Some(failed) = failed {
             let index = self.raw_index();
@@ -785,7 +824,7 @@ impl Store {
     }
 
     /// POST files/batch (start), GET files/batch (the caller's jobs), GET files/batch/<id>,
-    /// POST files/batch/<id>/cancel. `who` and `refused` are set by gate.rs from the sign-in and
+    /// POST files/batch/<id>/cancel, POST files/batch/<id>/there (a copy job's question). `who` and `refused` are set by gate.rs from the sign-in and
     /// its one permission check (never from the caller's own query).
     pub(crate) fn route_batch(&self, method: &str, p: &[String], by: &Caller, body: &[u8]) -> R<Reply> {
         let who = by.who.as_str();
@@ -799,8 +838,11 @@ impl Store {
                 if s(&v, "op") == "move" {
                     return self.start_move(by, &v);
                 }
+                if s(&v, "op") == "copy" {
+                    return self.start_copy(by, &v);
+                }
                 if s(&v, "op") != "bin" {
-                    return Err(Bad::new(400, "\"op\" is \"bin\", \"move\" or \"restore\""));
+                    return Err(Bad::new(400, "\"op\" is \"bin\", \"copy\", \"move\" or \"restore\""));
                 }
                 let ids = ids_of(&v, "ids");
                 if ids.is_empty() {
@@ -820,7 +862,7 @@ impl Store {
             ([id], "GET") => {
                 let all = self.batches();
                 let r = all.get(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
-                if s(r, "state") != "running" {
+                if !open(r) {
                     // The watching tab now holds what it needs (refused list, Undo items).
                     mark_read(id, now() as i64);
                 }
@@ -828,12 +870,17 @@ impl Store {
             }
             ([id, c], "POST") if c == "cancel" => {
                 let mut r = self.batch_rec(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
-                if s(&r, "state") != "running" {
+                if !open(&r) {
                     return Err(Bad::new(409, "It has already finished."));
                 }
                 r["cancel"] = json!(true);
                 self.save_batch(id, &r)?;
+                super::transfer::cancel_run(id);
                 ok(json!({"ok": true}))
+            }
+            ([id, c], "POST") if c == "there" => {
+                let r = self.batch_rec(id.as_str()).filter(|r| s(r, "who") == who && s(r, "op") == "copy");
+                self.answer_there(id, r.ok_or_else(|| Bad::new(404, "no such job"))?, body)
             }
             _ => Err(Bad::new(404, "not found")),
         }
