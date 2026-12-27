@@ -497,3 +497,56 @@ fn the_keyboard_on_the_switch_or_the_x_is_the_searchs() {
         assert_eq!((h.state().p.query(), h.state().left.as_str()), ("uk", ""), "{label}");
     }
 }
+
+/// The mouse goes down at `at`, moves by `by` and comes up there, each in its own frame.
+fn press_move_release(h: &mut H, at: egui::Pos2, by: egui::Vec2) {
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for e in [Event::PointerMoved(at), button(at, true), Event::PointerMoved(at + by), button(at + by, false)] {
+        frame(h, vec![e]);
+    }
+    frame(h, vec![]);
+}
+
+fn top_button(h: &H, label: &str) -> Rect {
+    h.get(By::new().role(egui::accesskit::Role::Button).label(label)).rect()
+}
+
+#[test]
+fn a_click_that_slips_still_switches_and_the_panel_stays() {
+    // 0: the same without movement.
+    for slip in [0.0, 2.0] {
+        for edge in [false, true] {
+            let mut h = emoji_window();
+            let panel = h.state().p.rect();
+            for (label, half) in [("Special characters", Half::Characters), ("Emoji", Half::Emoji)] {
+                let b = top_button(&h, label);
+                // Also just inside the edge, where the free part of the row is near.
+                let at = if edge { pos2(b.right() - 3.0, b.center().y) } else { b.center() };
+                press_move_release(&mut h, at, vec2(slip, 0.0));
+                assert_eq!((h.state().p.half(), h.state().p.rect()), (half, panel), "{label}, moved by {slip}, at the edge: {edge}");
+            }
+            frame(&mut h, vec![text("s")]);
+            assert_eq!((h.state().p.query(), h.state().left.as_str()), ("s", ""), "the letter goes into the search");
+        }
+    }
+}
+
+#[test]
+fn a_click_that_slips_on_the_x_still_closes() {
+    for slip in [0.0, 2.0] {
+        let mut h = emoji_window();
+        let at = top_button(&h, "Close").center();
+        press_move_release(&mut h, at, vec2(slip, 0.0));
+        assert!(!h.state().p.is_open(), "moved by {slip}");
+    }
+}
+
+#[test]
+fn a_press_beside_the_buttons_moves_the_panel() {
+    let mut h = emoji_window();
+    let panel = h.state().p.rect().expect("open");
+    let free = (top_button(&h, "Special characters").right() + top_button(&h, "Close").left()) / 2.0;
+    press_move_release(&mut h, pos2(free, top_button(&h, "Close").center().y), vec2(40.0, 30.0));
+    assert_eq!(h.state().p.rect(), Some(panel.translate(vec2(40.0, 30.0))));
+    assert_eq!(h.state().p.half(), Half::Emoji);
+}
