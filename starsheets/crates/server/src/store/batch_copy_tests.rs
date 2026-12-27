@@ -384,3 +384,41 @@ fn hidden_files_lie_on_the_disk_of_the_folder() {
         assert_eq!(names(&store, "bob/Disk/Copies"), ["p000.jpg", "p001.jpg"]);
     }
 }
+
+/// Cancel ends the comparing of two big files, not only the copying.
+#[test]
+fn cancel_ends_the_comparing_of_two_files() {
+    let dir = crate::testapp::temp_folder("starsheets-same-bytes");
+    fs::write(dir.join("a"), vec![7u8; 1 << 20]).unwrap();
+    let open = || fs::File::open(dir.join("a")).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let stop_at = |n: usize| {
+        let asked = &asked;
+        move || {
+            asked.set(asked.get() + 1);
+            asked.get() >= n
+        }
+    };
+    assert!(same_bytes(&mut open(), &mut open(), &stop_at(usize::MAX)).unwrap(), "control: the same");
+    assert!(asked.replace(0) >= 16, "asked all the way");
+    assert!(!same_bytes(&mut open(), &mut open(), &stop_at(3)).unwrap());
+    assert_eq!(asked.get(), 3, "and stopped at once");
+}
+
+/// What a page is told while a copy begins and ends beside it: never that it stopped.
+#[test]
+fn a_copy_is_only_called_stopped_when_it_is() {
+    let (store, ids) = world(1);
+    let id = planted(&store, &ids);
+    let read = rec(&store, &id);
+    let state = |r: &Value| store.batch_status(&id, r)["state"].clone();
+    assert_eq!(state(&read), "failed", "control: no thread");
+    {
+        let _starting = Alive::new(&store, STARTING);
+        assert_eq!(state(&read), "running", "recorded, its thread not there yet");
+    }
+    assert_eq!(state(&read), "failed");
+    // It ended between the reading of the record and the look for its thread.
+    run(&store, &id);
+    assert_eq!(state(&read), "done");
+}

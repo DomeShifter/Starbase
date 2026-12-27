@@ -586,3 +586,16 @@ async fn copies_show_in_photos_in_a_folder_it_never_looked_at() {
     let all = w.ok("bob", "GET", "/api/photos?all=1", Value::Null).await;
     assert!(all.to_string().contains(&copy_ids(&v)[0]), "{all}");
 }
+
+/// A page that opens later learns where the copies went, also after the folder got another name.
+#[tokio::test]
+async fn the_status_names_the_folder_as_it_is_now() {
+    let w = world("folder-now").await;
+    let v = w.copied(&w.ids(&["ann/Trip/a.jpg"])).await;
+    assert_eq!((&v["copied"], &v["folder"]), (&json!(1), &json!("bob/Copies")), "{v}");
+    let job = v["job"].as_str().unwrap();
+    w.ok("bob", "POST", "/api/folders/rename?path=bob/Copies&name=Holiday", Value::Null).await;
+    assert_eq!(w.status("bob", job).await["folder"], "bob/Holiday");
+    let list = w.ok("bob", "GET", "/api/files/batch", Value::Null).await;
+    assert_eq!(list[0]["folder"], "bob/Holiday", "{list}");
+}

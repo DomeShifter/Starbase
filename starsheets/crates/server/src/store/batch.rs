@@ -557,7 +557,10 @@ impl Store {
         let id = id.to_string();
         #[cfg(test)]
         let stop_after = STOP_AFTER.with(std::cell::Cell::get);
+        let copy = self.batches().get(&id).is_some_and(|r| s(r, "state") == copies::COPYING);
+        let alive = copy.then(|| copies::Alive::new(self, &id));
         std::thread::spawn(move || {
+            let alive = alive;
             let copies = store.batches().get(&id).is_some_and(|r| s(r, "state") == copies::COPYING);
             let mut round = copies::Round::default();
             #[cfg(test)]
@@ -604,6 +607,7 @@ impl Store {
                 let waiting = store.batches().get(&id).is_some_and(|r| r["waiting"] == json!(true));
                 std::thread::sleep(if waiting { moves::WAIT_FOR_TRANSFER } else { BETWEEN_CHUNKS });
             }
+            drop(alive);
             let big = store.batches().get(&id).is_some_and(|r| ids_of(r, "ids").len() >= BIG_JOB);
             if big {
                 give_back_memory();
@@ -659,6 +663,9 @@ impl Store {
         if prune_closed(&mut all) {
             let _ = self.save_json_unrelated(&self.batches_path(), &Value::Object(all.clone()));
         }
+        // Every copy that goes on is known before the first one starts: one person's go in turn.
+        let copying = all.iter().filter(|(_, r)| s(r, "state") == copies::COPYING);
+        let mut alive: HashMap<String, copies::Alive> = copying.map(|(id, _)| (id.clone(), copies::Alive::new(self, id))).collect();
         for (id, mut rec) in all {
             if !open(&rec) {
                 continue;
@@ -668,6 +675,7 @@ impl Store {
                     && let Err(e) = self.recover_copy_chunk(&mut rec).and_then(|()| self.save_batch(&id, &rec))
                 {
                     eprintln!("batch {id}: what was copied can't be told, left as it is: {e}");
+                    alive.remove(&id);
                     continue;
                 }
             } else if rec["chunk"] == json!(true) && s(&rec, "op") == "move" {
@@ -738,6 +746,12 @@ impl Store {
     }
 
     fn batch_status(&self, id: &str, rec: &Value) -> Value {
+        // A copy without a thread may have ended after `rec` was read. Its end is saved before the thread goes,
+        // so read again now, an open one really has none.
+        let copying = |r: &Value| s(r, "state") == copies::COPYING;
+        let again = (copying(rec) && !copies::alive(self, id)).then(|| self.batch_rec(id)).flatten();
+        let dead = again.as_ref().is_some_and(copying);
+        let rec = again.as_ref().unwrap_or(rec);
         let ids = ids_of(rec, "ids");
         let none = Map::new();
         let failed = rec["failed"].as_object().unwrap_or(&none);
@@ -769,6 +783,11 @@ impl Store {
         });
         if s(rec, "op") == "copy" {
             copies::status(rec, &mut v);
+            v["folder"] = json!(self.copy_folder_now(rec));
+            if dead {
+                v["state"] = json!("failed");
+                v["message"] = json!(copies::DEAD);
+            }
         }
         v
     }
@@ -874,6 +893,10 @@ impl Store {
                     return Err(Bad::new(409, "It has already finished."));
                 }
                 r["cancel"] = json!(true);
+                if s(&r, "state") == copies::COPYING && !copies::alive(self, id) {
+                    self.cancel_dead(id, r)?;
+                    return ok(json!({"ok": true}));
+                }
                 self.save_batch(id, &r)?;
                 super::transfer::cancel_run(id);
                 ok(json!({"ok": true}))
