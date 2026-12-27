@@ -4,8 +4,10 @@
 //! copy)", as ever. No browser and no clock here; `server.rs` fetches and saves.
 //!
 //! In a long document this holds the page up for a moment, so it waits for a pause in typing. Nothing
-//! else waits for it: the refused save counts as on its way until then.
+//! else waits for it: the refused save counts as on its way until then, and this browser keeps its words
+//! ([`may_wait`]): a tab in the background never comes to that pause, and may be closed there.
 
+use starbase_design::save::Reply;
 use wordcraft_engine::Session;
 use wordcraft_engine::doc::Document;
 
@@ -54,21 +56,26 @@ pub enum Turn {
 /// Whether a save may wait on the page for its turn. `kept`: this browser holds its words too.
 /// `hidden`: the page draws nothing, so nobody goes on with it until it is shown again.
 pub fn may_wait(kept: bool, hidden: bool) -> bool {
-    let _ = (kept, hidden);
-    true
+    kept || !hidden
 }
 
 /// The version of the newer file that came. `other`: the server answered somebody else than this page's
 /// person, and says so. `Err`: not to be used; the save is tried again.
 pub fn version_of(etag: Option<String>, other: Option<String>) -> Result<String, String> {
-    let _ = other;
-    Ok(etag.unwrap_or_default())
+    match (other, etag) {
+        (Some(why), _) => Err(why),
+        (None, Some(version)) if !version.is_empty() => Ok(version),
+        (None, _) => Err("the server didn't say which version of the file it is".into()),
+    }
 }
 
 /// What becomes of the refused save once the comments are on the page. `bytes`: the page as it is now.
 pub fn joined(bytes: &Result<Vec<u8>, String>) -> Answer {
-    let _ = bytes;
-    Answer::Joined
+    match bytes {
+        Ok(_) => Answer::Joined,
+        // It and the one that waits are still the only ones with her words.
+        Err(why) => Answer::TryAgain(Reply::Failed(why.clone())),
+    }
 }
 
 /// What the person is doing, times in seconds.
@@ -129,6 +136,11 @@ impl Joins {
         } else {
             Turn::Wait
         }
+    }
+
+    /// A newer file came and isn't on the page yet.
+    pub fn waiting(&self) -> bool {
+        self.newer.is_some()
     }
 
     pub fn take(&mut self) -> Option<Newer> {

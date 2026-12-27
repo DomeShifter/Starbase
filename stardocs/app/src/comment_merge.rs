@@ -5,7 +5,7 @@
 //!
 //! Three sides, comment by comment (the same number, date and author): `start` (the file as last
 //! read or stored), `newer` (the file now) and the page. What only one side changed is taken; words
-//! changed on both sides stay the page's. A comment whose text was deleted here goes with that text
+//! of one comment changed on both sides are such a doubt. A comment whose text was deleted here goes with that text
 //! and is there again in the steps that have it (James, 23 Dec): only if nothing else was done to
 //! its words ([`Fate`]), and nothing of them was put elsewhere ([`Step::elsewhere`]). One whose place can't be told stays, without a place. All or nothing: any
 //! doubt is an error, and nothing has changed.
@@ -93,7 +93,7 @@ struct Plan {
     added: BTreeSet<u32>,
     /// Other words in the newer file.
     changed: BTreeSet<u32>,
-    /// Of those: here they were changed too, so they are taken only where a step has the old ones.
+    /// Of those: here they were changed too, to the same. Taken only where a step has the old ones.
     kept_words: BTreeSet<u32>,
     /// Resolved or opened again in the newer file.
     resolved: BTreeSet<u32>,
@@ -162,6 +162,11 @@ impl Plan {
         let here: HashMap<BlocksKey, &Blocks> = here.map(|b| (key(b), b)).collect();
         plan.words = as_written(page, &here.into_values().collect::<Vec<_>>())?;
         plan.kept_words = plan.changed.iter().copied().filter(|id| page.comments.contains_key(id) && !plan.has_old_words(page, *id)).collect();
+        // Saved, one side's words would replace the other's, and nobody would hear of it.
+        let here = |id: u32| words_of(page, id).and_then(|b| plan.words.get(&key(b)));
+        if plan.kept_words.iter().any(|id| here(*id) != plan.newer.get(id).map(|c| &c.whole)) {
+            return Err("a comment was changed on both sides".into());
+        }
         // What was deleted there stays here if its words were changed here, if somebody answers it
         // here, or if it was made here and is still being written; with all it answers itself.
         let mut stays = BTreeSet::new();

@@ -64,6 +64,11 @@ impl Saves {
         self.run.busy()
     }
 
+    /// The save that waits for the one on its way: it has all of that one, and what was typed since.
+    pub fn waiting(&self) -> Option<&Save> {
+        self.run.waiting()
+    }
+
     /// The save that failed and is kept.
     pub fn kept(&self) -> Option<&Save> {
         self.run.kept().or(self.refused.as_ref())

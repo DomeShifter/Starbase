@@ -1743,8 +1743,8 @@ impl Link {
             }
             // A newer save replaces one that failed; one on its way makes it wait.
             let save = Save { bytes, base: s.version.clone(), made: s.kept.made(at_ms) };
-            // The next try may hang: kept before it is sent.
-            if s.kept.offline() {
+            // The next try may hang, and behind a newer file it waits: kept before it is sent.
+            if s.kept.offline() || s.joins.waiting() {
                 s.keep(&save);
             }
             s.saves.queue(save)
@@ -1901,9 +1901,13 @@ impl Link {
         Some(Answer::TryAgain(Reply::Failed(why)))
     }
 
-    /// Whether `save`, which was refused, may wait until the page can go on with it.
-    fn waits(&self, _save: &Save) -> bool {
-        may_wait(false, hidden())
+    /// Whether `save`, which was refused, may wait until the page can go on with it. The newest words are
+    /// kept in this browser first: the page may be gone before that.
+    fn waits(&self, save: &Save) -> bool {
+        let mut s = self.state.borrow_mut();
+        let newest = s.saves.waiting().cloned();
+        let kept = s.keep(newest.as_ref().unwrap_or(save));
+        may_wait(kept, hidden())
     }
 
     fn save_signed_out(&self) -> Answer {
@@ -2205,8 +2209,8 @@ impl State {
         self.saves.put_aside(restored);
     }
 
-    /// Keeps `save` in this browser.
-    fn keep(&mut self, save: &Save) {
+    /// Keeps `save` in this browser. False: it isn't there (no room, or nobody known).
+    fn keep(&mut self, save: &Save) -> bool {
         let u = Unsent {
             at: save.made.at(),
             version: save.base.clone(),
@@ -2215,7 +2219,7 @@ impl State {
             comments_only: self.mode == Mode::Comment,
         };
         let whose = self.whose();
-        self.kept.keep(&Browser, whose.as_ref(), &u, save.made);
+        self.kept.keep(&Browser, whose.as_ref(), &u, save.made)
     }
 }
 
