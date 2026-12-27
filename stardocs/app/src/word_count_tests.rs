@@ -504,6 +504,7 @@ fn page_box_moves_nothing() {
     assert_eq!(left(&h), before);
     let boxed = h.get_by_label(BOX).rect();
     assert!(item.contains_rect(boxed.shrink2(vec2(0.0, 4.0))), "{item:?} {boxed:?}");
+    assert!(item.right() - boxed.right() > 32.0, "there is room for \"of 5\": {item:?} {boxed:?}");
     type_text(&mut h, "123456");
     assert_eq!(left(&h), before);
     let at = item.left_center() + vec2(12.0, 0.0);
