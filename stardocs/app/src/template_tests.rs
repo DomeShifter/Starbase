@@ -125,5 +125,5 @@ fn the_name_has_the_keyboard_after_the_strip_button() {
     assert!(!h.state().app.canvas.focused, "the page has it");
     h.event(egui::Event::Text("Z".into()));
     steps(&mut h, 3);
-    assert!(h.query_by_value("Z").is_some(), "the letter replaces the name");
+    assert!(h.query_all_by_value("Z").next().is_some(), "the letter replaces the name");
 }
