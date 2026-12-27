@@ -693,7 +693,7 @@ impl Shell {
             target(&ctx, &name, rect);
         }
         if self.sign_out.ui(&ctx, starbase_design::ui::Look::pick(pal.dark), target) {
-            sign_out(&ctx, true);
+            leave(&ctx, true);
         }
         self.under.end(app, &ctx);
     }
@@ -701,7 +701,7 @@ impl Shell {
     /// Sign out in the account menu: a half-written comment is asked about first (card 583).
     pub(crate) fn sign_out_chosen(&mut self, ctx: &egui::Context) {
         if self.sign_out.chosen() {
-            sign_out(ctx, false);
+            leave(ctx, false);
         }
     }
 
@@ -1677,11 +1677,11 @@ pub(crate) fn unsaved_here(app: &SlideApp) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-use crate::server::sign_out;
+use crate::server::sign_out as leave;
 
 /// Off the browser nobody is signed in; the tests read what was asked for.
 #[cfg(not(target_arch = "wasm32"))]
-fn sign_out(ctx: &egui::Context, words_may_go: bool) {
+fn leave(ctx: &egui::Context, words_may_go: bool) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("slides_sign_out"), words_may_go));
 }
 
