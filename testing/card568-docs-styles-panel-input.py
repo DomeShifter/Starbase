@@ -85,7 +85,7 @@ def one(br, theme, base, testn):
             s.pg.screenshot(path=f"shots/styles-{name}-{tag}.png")
 
         def upload(what, body):
-            name = s.unique(what) + ".docx"
+            name = s.unique(f"{what}-{tag}") + ".docx"
             r = s.ctx.request.post(s.base + f"/api/files?name={name}&folder=ada&as_is=1", data=docx(body), headers={"content-type": "application/octet-stream"})
             s.need(r.ok, "upload", r.status)
             return [f["id"] for f in s.ctx.request.get(s.base + "/api/files").json()["files"] if f["name"] == name][0]
