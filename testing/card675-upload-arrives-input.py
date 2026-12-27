@@ -133,6 +133,13 @@ def main(browser, theme):
             q = parse_qs(urlparse(route.request.url).query)
             if route.request.method != "POST" or q.get("name") != ["Secret"]:
                 return route.continue_()
+            # The files of folders made before are on their way already: only Secret is to be refused.
+            seen, since = None, time.time()
+            while time.time() - since < 2:
+                now = listing(ada, s.base, team)
+                if now != seen:
+                    seen, since = now, time.time()
+                time.sleep(0.2)
             right("view")
             answer = route.fetch()
             right("edit")
