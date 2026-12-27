@@ -2039,7 +2039,7 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
                 let r = ui.add_enabled_ui(on, |ui| {
                     // A setting has its tick where another row has its icon.
                     let icon = ticked(ui.ctx(), id).map_or_else(|| row_icon(path, label), |on| on.then_some("check"));
-                    let row = starbase_design::ui::menu_row_button(icon_slot(icon, with_icons), &text, keys, theme::text());
+                    let row = starbase_design::ui::menu_row_button(icon_slot(icon, with_icons), &text, *keys, theme::text());
                     ui.add_sized([width, 32.0], row)
                 });
                 let r = r.inner;

@@ -721,7 +721,7 @@ impl Home {
     pub(super) fn say_binned(&mut self, ctx: &egui::Context) {
         let Some(b) = self.binned.take() else { return };
         let text = b.note();
-        let step = (!b.bin.is_empty()).then(|| Step::Binned { bin: b.bin, original: b.original, id: b.id, space: b.space });
+        let step = (!b.bin.is_empty()).then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id, space: b.space });
         let serial = self.undo.record("Moved to bin".into(), step.into_iter().collect());
         self.undo.note = Some(Note { text, serial, until: bar_until(ctx.input(|i| i.time), serial.is_some()), left_out: 0 });
         ctx.request_repaint();
@@ -845,7 +845,7 @@ mod tests {
         assert_eq!(req(folder("", "me/X", "me/Y")), "api/folders/rename?path=me%2FY&name=X&exact=1");
         assert_eq!(Step::Made { path: "me/N".into() }.undo_request(), (Method::Delete, "api/folders?path=me%2FN&if_empty=1".into(), None));
         assert_eq!(
-            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into(), id: "f1".into() }),
+            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into(), id: "f1".into(), space: String::new() }),
             "api/bin/restore?name=a.xlsx&expect=me%2FA%2Fa.xlsx&exact=1"
         );
     }
