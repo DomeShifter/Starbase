@@ -858,7 +858,7 @@ mod pointer_tests;
 #[test]
 fn the_same_slides_print_as_the_same_pages() {
     let mut session = Session::new();
-    session.execute("file.new", json!({})).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
     let doc = &session.active().unwrap().doc;
     let pages = || starbase_design::browser_print::pages(&deckcraft_engine::cmd::file::save_bytes(doc, "pdf").unwrap());
     let first = pages();
