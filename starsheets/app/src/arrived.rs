@@ -30,6 +30,8 @@ struct Arrived {
 }
 
 thread_local! {
+    /// How many messages said that a change was not taken. Only counts up (Move to bin compares).
+    static REFUSALS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static WAITING: RefCell<Vec<Arrived>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -49,6 +51,7 @@ fn clock() -> String {
 }
 
 fn add(app: &SheetApp, title: &str, text: String, place: Option<String>, not_saved: bool) {
+    count_refusal(title);
     let (doc, file) = file(app);
     WAITING.with_borrow_mut(|all| {
         // The same words about the same cells, or saving that still fails: one message, counted.
@@ -82,9 +85,26 @@ pub fn refused(app: &SheetApp, why: &str, text: String, place: Option<String>) {
         m.place = None;
         true
     });
-    if !added {
+    if added {
+        count_refusal(NOT_SAVED);
+    } else {
         say(app, NOT_SAVED, text, place);
     }
+}
+
+/// Titles of messages about something typed that is not in the file.
+const LOST: [&str; 2] = [NOT_SAVED, starsheets_sync::queue::CHECK_LAST];
+
+fn count_refusal(title: &str) {
+    if LOST.contains(&title) {
+        REFUSALS.set(REFUSALS.get() + 1);
+    }
+}
+
+/// How often something typed was refused since the page was opened.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn refusals() -> u32 {
+    REFUSALS.get()
 }
 
 const NOT_SAVED: &str = "Change not saved";
@@ -92,7 +112,7 @@ const NOT_SAVED: &str = "Change not saved";
 /// Whether a message about changes that are not in the file still waits: what was typed is nowhere
 /// else any more, so leaving the page asks first.
 pub fn unread_changes() -> bool {
-    WAITING.with_borrow(|all| all.iter().any(|m| [NOT_SAVED, starsheets_sync::queue::CHECK_LAST].contains(&m.title.as_str())))
+    WAITING.with_borrow(|all| all.iter().any(|m| LOST.contains(&m.title.as_str())))
 }
 
 /// The open spreadsheet couldn't be saved.

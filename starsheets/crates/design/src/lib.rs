@@ -765,6 +765,9 @@ pub mod shot;
 pub mod status_bar;
 /// Taken dates and places as the detail rules read them (earlier, same moment, how exact).
 pub mod taken;
+/// Card 679: Move to bin from inside an open file: ask, save what was typed, then the bin.
+#[cfg(feature = "egui")]
+pub mod to_bin;
 #[cfg(feature = "egui")]
 pub mod toolbar;
 #[cfg(feature = "egui")]

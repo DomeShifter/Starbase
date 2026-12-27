@@ -13,11 +13,8 @@ use crate::shell_tests::{State, harness_on_server};
 const FIVE: [&str; 5] = ["File", "Edit", "View", "Insert", "Format"];
 
 /// Shared rows Slides hasn't got: menu, row, and why.
-const MISSING: &[(&str, &str, &str)] = &[
-    ("File", menus::MAKE_COPY.name, "delivery 5 of card 639"),
-    ("File", menus::BIN.name, "delivery 5 of card 639"),
-    ("File", menus::SETTINGS.name, "delivery 5 of card 639"),
-];
+const MISSING: &[(&str, &str, &str)] =
+    &[("File", menus::MAKE_COPY.name, "delivery 5 of card 639"), ("File", menus::SETTINGS.name, "delivery 5 of card 639")];
 
 /// Every menu and sub-menu, by its path.
 fn all_menus() -> Vec<(String, &'static [Item])> {
@@ -172,7 +169,8 @@ const NEW_KEYS: [(&str, &str); 5] = [
 ];
 
 /// Rows that weren't there before. The capitals had only a key, which is the Find bar's now (card 645).
-const ADDED: [(&str, &str, &str, &str); 3] = [
+const ADDED: [(&str, &str, &str, &str); 4] = [
+    ("File › Move to bin", "slides.bin", "{}", ""),
     ("Format › Text › Capitalisation › lowercase", "format.case", r#"{"mode":"lower"}"#, ""),
     ("Format › Text › Capitalisation › UPPERCASE", "format.case", r#"{"mode":"upper"}"#, ""),
     ("Format › Text › Capitalisation › Title Case", "format.case", r#"{"mode":"title"}"#, ""),
