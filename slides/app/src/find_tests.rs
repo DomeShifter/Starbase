@@ -551,10 +551,11 @@ fn the_word_menu_and_the_dictionary_beside_the_open_bar() {
         assert_eq!((crate::spelling::dictionary_open(), open(&h)), (false, bar), "the window only");
         assert_eq!((find_words(&h).as_str(), all(&h)), ("cat", before));
         press(&mut h, &["\"Z"]);
-        let typed = notes(&h).matches('Z').count();
-        assert_eq!((find_words(&h).as_str(), typed), ("cat", 1), "bar {bar}: typed in the notes: {}", notes(&h));
+        assert_eq!(find_words(&h), "cat");
         press(&mut h, &["Ctrl+F", "\"house"]);
         assert_eq!(find_words(&h), "house");
+        // The notes keep a draft until the keyboard leaves them, so they are read only now.
+        assert_eq!(notes(&h).matches('Z').count(), 1, "bar {bar}: typed in the notes: {}", notes(&h));
         press(&mut h, &["Escape"]);
         assert!(!open(&h));
     }
