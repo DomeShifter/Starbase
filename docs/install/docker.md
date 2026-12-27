@@ -287,15 +287,18 @@ server a new, empty backups folder, as in step 4.
    )
    ```
 
-   After a stop, delete `RESTORED` before you try again: it may hold half a backup.
-4. Make a new, empty backups folder and start Starbase with the same `docker run` as in the Quick start,
-   with the new folder in front of `:/backups`:
+   If it stops during or after the restore, delete `RESTORED` before you try again: it may hold half a
+   backup. If it says that `RESTORED` is *already there*, the block did not make it: look what is in it
+   first, or choose another place.
+4. In the same terminal, make a new, empty backups folder that Starbase can write in (use your own path):
 
    ```sh
    sudo mkdir -p /mnt/backup-disk/starbase-backups-new
-   sudo chown 1000:1000 /mnt/backup-disk/starbase-backups-new
+   sudo chown "$OWNER" /mnt/backup-disk/starbase-backups-new
    ```
 
+   Then start Starbase the way your install guide does (Unraid, TrueNAS: in the app's settings), with
+   the `DATA` folder as `/data` and this new folder as `/backups`.
    The log says `Sign-in is on (N accounts)`; sign in with your old username and password.
 5. The backup settings and recovery key are not part of the backup, so set backups up again:
    avatar › Settings… › Backups › **Set up backups**. You get a new recovery key: keep it, and keep the
@@ -303,8 +306,8 @@ server a new, empty backups folder, as in step 4.
 6. When all your files are there, delete the `RESTORED` folder: it holds everyone's files.
 
 To go on in the old folder all the same, first copy that whole folder to another place. Then use it as
-the `/backups` folder, give it to user 1000 (`sudo chown -R 1000:1000 <folder>`), and in step 5 tick **That
-folder has backups from before: use my recovery key** and type the old key.
+the `/backups` folder, give it to Starbase's user (`sudo chown -R "$OWNER" <folder>`), and in step 5 tick
+**That folder has backups from before** and type the old key.
 
 (Don't set up a fresh owner on an empty server and use Restore in the app for this: accounts and
 shared drives don't come back that way.)

@@ -56,6 +56,8 @@ with it, then add other people from your avatar › People. Starbase Docs is at 
   container and your files stay in the dataset. Then in the app: avatar › Settings… › Backups › **Set up
   backups**. The first one runs straight away, then daily at the hour you pick (in the `TZ` time
   zone). They are encrypted; keep the recovery key somewhere off the NAS.
+- On a new server, don't use the old server's backups dataset: Starbase would delete some of the backups
+  in it. Read [Rebuild from a backup](docker.md#server-lost-rebuild-from-a-backup) first.
 - Restoring, and rebuilding on a new server from a backup: [Docker guide, Backups](docker.md#backups).
   Run `restic` from the TrueNAS shell or another machine that can reach the backups dataset; the
   restored data folder must belong to user 568 (`chown -R 568:568 …`).

@@ -54,9 +54,10 @@ your own, another person's (they come back beside their folder, or into yours, n
 if they have no account here) or everyone's. Accounts and versions come back only the restic way.
 
 The backups are a [restic](https://restic.net) repository, so if the server itself is lost, any
-restic or rustic program can get everything back, with the recovery key as the password:
-`restic -r /path/to/backups restore latest --target /somewhere` gives a folder `starbase` holding
-the whole files folder (accounts and versions too). Point a new server's `/data` at it.
+restic or rustic program can get everything back, accounts and versions too, with the recovery key as
+the password. Follow
+[Rebuild from a backup](../../docs/install/docker.md#server-lost-rebuild-from-a-backup), and don't
+connect the new server to the old backups folder before you have read it.
 
 ## By hand
 
