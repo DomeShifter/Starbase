@@ -433,41 +433,43 @@ fn a_letter_after_a_move_in_the_same_frame_starts_the_word() {
 
 // ---- the rule itself ----
 
+/// Our own entries that enter the cell being typed in.
+const ENTERS: &[&str] = &[
+    "panel:alternatingColours",
+    "panel:chart",
+    "panel:comment",
+    "panel:copy",
+    "panel:customcurrency",
+    "panel:customdate",
+    "panel:customnumber",
+    "panel:dropdown",
+    "panel:filterViewNew",
+    "panel:filterViewSave",
+    "panel:imageInCell",
+    "panel:imageOverCells",
+    "panel:insertBelow",
+    "panel:insertRight",
+    "panel:moveColumnLeft",
+    "panel:moveColumnRight",
+    "panel:moveRowDown",
+    "panel:moveRowUp",
+    "panel:note",
+    "panel:protect",
+    "panel:randomise",
+    "panel:smartFill",
+    "panel:sortSheet",
+    "panel:sparkline",
+    "panel:trimWhitespace",
+    "panel:unhideSheets",
+    "ui:dataValidation",
+    "ui:manageRules",
+    "ui:nameManager",
+];
+
 /// Every entry of the menus and the toolbar says what it does with a cell being typed in. The engine enters it for a
 /// command it doesn't know; our own entries stand in one of two lists, so a new one is thought about.
 #[test]
 fn every_entry_says_what_it_does_with_the_open_cell() {
-    const ENTERS: &[&str] = &[
-        "panel:alternatingColours",
-        "panel:chart",
-        "panel:comment",
-        "panel:copy",
-        "panel:customcurrency",
-        "panel:customdate",
-        "panel:customnumber",
-        "panel:dropdown",
-        "panel:filterViewNew",
-        "panel:filterViewSave",
-        "panel:imageInCell",
-        "panel:imageOverCells",
-        "panel:insertBelow",
-        "panel:insertRight",
-        "panel:moveColumnLeft",
-        "panel:moveColumnRight",
-        "panel:moveRowDown",
-        "panel:moveRowUp",
-        "panel:note",
-        "panel:protect",
-        "panel:randomise",
-        "panel:smartFill",
-        "panel:sortSheet",
-        "panel:sparkline",
-        "panel:trimWhitespace",
-        "panel:unhideSheets",
-        "ui:dataValidation",
-        "ui:manageRules",
-        "ui:nameManager",
-    ];
     for id in crate::shell::entry_ids() {
         if id.starts_with("panel:") || id.starts_with("ui:") {
             let lists = [ENTERS, crate::shell::KEEPS_OPEN_CELL].iter().filter(|l| l.contains(&id)).count();
@@ -482,5 +484,19 @@ fn our_entries_that_keep_the_cell_open_move_no_cells() {
         let mut h = typing("B5", "ab");
         choose(&mut h, id, json!({}));
         assert_eq!((book(&h).as_str(), open(&h).as_deref()), ("B1=d B2=c B3=b B4=a", Some("ab")), "{id}");
+    }
+}
+
+/// A chart, a note or a rule is made for what the cells hold: what is being typed is one of them. Half a formula: the
+/// panel stays away.
+#[test]
+fn our_entries_that_need_the_cells_enter_the_text_first() {
+    for id in ENTERS {
+        let mut h = typing("B5", "typed");
+        choose(&mut h, id, json!({}));
+        assert!(open(&h).is_none() && book(&h).contains("=typed"), "{id}: {:?}, {}", open(&h), book(&h));
+        let mut h = typing("B5", "=ABS(1,2)");
+        choose(&mut h, id, json!({}));
+        assert_eq!((book(&h).as_str(), open(&h).as_deref()), ("B1=d B2=c B3=b B4=a", Some("=ABS(1,2)")), "{id}");
     }
 }
