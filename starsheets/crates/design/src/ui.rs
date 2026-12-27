@@ -27,6 +27,7 @@ mod in_order;
 mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
+mod beside_text;
 #[cfg(feature = "settings")]
 mod custom_colour;
 mod details_window;
@@ -39,7 +40,6 @@ mod settings_window;
 mod spelling_section;
 #[cfg(feature = "settings")]
 mod units;
-mod beside_text;
 pub mod word_menu;
 #[cfg(feature = "settings")]
 pub use custom_colour::*;
