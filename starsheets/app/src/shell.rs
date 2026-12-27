@@ -1748,6 +1748,28 @@ pub fn run_entry(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
     run_entry_with(app, ctx, id, json!({}));
 }
 
+/// Our own entries that leave a cell being typed in as it is: they open a window that reads no cells, or change how
+/// the page looks. Any other `panel:` or `ui:` entry enters it first; the engine's commands have their own list
+/// (`gridcraft_ui_egui::open_cell_rule`).
+pub const KEEPS_OPEN_CELL: &[&str] = &[
+    ABOUT,
+    RENAME,
+    SHARE,
+    VERSIONS,
+    "panel:bin",
+    "panel:compact",
+    "panel:details",
+    "panel:freeze",
+    "panel:fullscreen",
+    "panel:new",
+    "panel:open",
+    "panel:searchMenus",
+    "panel:settings",
+    "panel:shortcuts",
+    "panel:smartFillToggle",
+    "ui:find",
+];
+
 /// `run_entry` with the parameters a menu entry carries (Freeze 2 rows, Sort sheet Z to A…).
 pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
     // Print and the downloads would hand out the empty spreadsheet that stands there (card 648). Opening one is
@@ -1756,7 +1778,14 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
     if id.starts_with("file.") && !matches!(id, "file.open" | "file.new") && crate::notopen::stands_in(ctx) {
         return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
     }
-    if matches!(id, "file.print" | "file.exportPdf") && !enters_draft(app) {
+    // A print may wait for a font (pdf_wait.rs): what it prints is entered at the press.
+    if matches!(id, "file.print" | "file.exportPdf") && app.settle_drafts().is_err() {
+        return;
+    }
+    // Our own entries follow the rule of the engine's commands (card 674): what is being typed is entered first. When
+    // it can't be, GridCraft has said why, and nothing else happens.
+    let ours = id.starts_with("panel:") || id.starts_with("ui:") || crate::merge::handles(id);
+    if ours && !KEEPS_OPEN_CELL.contains(&id) && app.enter_open_cell().is_err() {
         return;
     }
     if crate::menuactions::handles(id) {
@@ -1792,7 +1821,9 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
         _ => {}
     }
     if !id.starts_with("panel:") && !id.starts_with("ui:") && !matches!(id, "edit.copy" | "edit.cut" | "edit.paste") {
-        return app.run_or_alert(id, params);
+        app.run_or_alert(id, params);
+        // Undo and Redo are the open cell's own: it does them in the next frame.
+        return ctx.request_repaint();
     }
     let request = match id {
         "panel:customcurrency" => Some(crate::currency::REQUEST),
@@ -1856,28 +1887,7 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 
 /// A press on a toolbar button, or on its row in the "..." menu.
 fn run_tool(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
-    if id == "panel:chart" {
-        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
-    } else if id.starts_with("file.") {
-        run_entry_with(app, ctx, id, params);
-    } else {
-        app.run_or_alert(id, params);
-    }
-}
-
-/// Enters the cell or the text box being typed in, as every File command does; `false`: it was refused, and stays
-/// open with the reason. A print may wait for a font (pdf_wait.rs): what it prints is entered at the press.
-fn enters_draft(app: &mut SheetApp) -> bool {
-    if !app.commit_edit(0, 0, false, false) {
-        return false;
-    }
-    match app.commit_text_box_edit() {
-        Ok(()) => true,
-        Err(e) => {
-            app.message = Some(("Text box".into(), e));
-            false
-        }
-    }
+    run_entry_with(app, ctx, id, params);
 }
 
 /// Ctrl+P does what File > Print does wherever the keyboard is. The grid's own key is deaf while a cell or a box is

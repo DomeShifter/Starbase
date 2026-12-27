@@ -368,7 +368,7 @@ impl eframe::App for WebShell {
             }
         });
         crate::spelling::guard_unload(crate::unload_guard::should_guard(
-            self.app.editor.is_some() || self.notes.typed(),
+            self.app.editor.is_some() || self.app.held_editor.is_some() || self.notes.typed(),
             dirty || crate::arrived::unread_changes(),
         ));
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
@@ -671,7 +671,10 @@ fn take_menu_paste(app: &mut gridcraft_ui_egui::SheetApp) {
                 if let Some(w) = web_sys::window() {
                     let _ = js_sys::Reflect::set(&w, &"__ssPasteHtml".into(), &html.map_or(JsValue::NULL, |h| JsValue::from_str(&h)));
                 }
-                app.paste_external(text.replace("\r\n", "\n"));
+                // Another cell is open or selected by now: Ctrl+V pastes where the person means.
+                if !app.paste_answer(text.replace("\r\n", "\n")) {
+                    starbase_clipboard::show_prompt();
+                }
             }
             // Refused or empty: Ctrl+V can still paste it.
             None => starbase_clipboard::show_prompt(),

@@ -21,6 +21,7 @@ pub fn last_copy() -> Option<String> {
     starbase_clipboard::own_copy()
 }
 
+use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::SheetApp;
 
 use crate::house;
@@ -35,6 +36,8 @@ pub struct EditMenu {
     escape: bool,
     /// Text read from the clipboard for Paste, inserted on the frame it arrives.
     pasted: Rc<RefCell<Option<String>>>,
+    /// The cell Paste was chosen in: an answer that comes when another one is open is not pasted.
+    asked: Option<(u64, CellRef)>,
     /// The selection (anchor, caret) as the right button went down. egui's text box moves the
     /// caret to the pointer on ANY press (egui text_cursor_state.rs: `any_pressed`), which
     /// cleared the selection before the menu could cut or copy it (to-do 3 row 14, James's
@@ -120,7 +123,11 @@ impl EditMenu {
             return;
         }
         if let Some(text) = self.pasted.borrow_mut().take() {
-            insert(app, &text);
+            if self.asked == app.editor.as_ref().map(|e| (e.sheet_uid, e.cell)) {
+                insert(app, &text);
+            } else {
+                starbase_clipboard::show_prompt();
+            }
         }
         let (right, left, at) = ctx.input(|i| (i.pointer.secondary_clicked(), i.pointer.primary_clicked(), i.pointer.interact_pos()));
         let on_menu = at.zip(self.rect).is_some_and(|(p, r)| r.contains(p));
@@ -182,7 +189,10 @@ impl EditMenu {
                 ctx.copy_text(chosen);
                 e.keep_selection = true;
             }
-            2 => self.paste(ctx),
+            2 => {
+                self.asked = app.editor.as_ref().map(|e| (e.sheet_uid, e.cell));
+                self.paste(ctx);
+            }
             _ => {
                 e.anchor = 0;
                 e.caret = e.text.chars().count();

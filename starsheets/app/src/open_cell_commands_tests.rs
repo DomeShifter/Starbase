@@ -2,6 +2,7 @@
 //! toolbar, a right-click, a header, "+", or a key that shares its frame with a letter.
 
 use super::*;
+use starsheets_sync::{self as sync, queue::Queue};
 
 const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
 
@@ -78,6 +79,44 @@ fn click_spot(h: &mut Sheets, name: &str) {
     let at = spot(h, name).unwrap_or_else(|| panic!("{name} is on the screen")).center();
     click(h, at);
     h.run_steps(3);
+}
+
+/// This tab and another person's, both with the file open (as `Room` in open_cell_moves_tests.rs).
+struct Two {
+    mine: Queue,
+    other: (gridcraft_engine::Session, Queue),
+}
+
+fn joined(h: &mut Sheets) -> Two {
+    let app = &mut h.state_mut().app;
+    let file = sync::workbook_json(&app.session.active().unwrap().wb);
+    let join = |s: &mut gridcraft_engine::Session| {
+        let mut q = Queue::default();
+        q.welcome(s, 1, std::sync::Arc::new(sync::workbook_from_json(&file, None).unwrap()), &Default::default());
+        s.sync_log = Some(vec![]);
+        q
+    };
+    let mut other = gridcraft_engine::Session::new();
+    other.execute("file.new", json!({})).unwrap();
+    let q = join(&mut other);
+    let mine = join(&mut app.session);
+    h.run_steps(2);
+    Two { mine, other: (other, q) }
+}
+
+/// The other person's command arrives here, as live.rs takes it in.
+fn by_somebody_else(h: &mut Sheets, two: &mut Two, id: &str, params: serde_json::Value) {
+    let (other, q) = &mut two.other;
+    other.execute(id, params).unwrap();
+    let step = other.sync_log.replace(vec![]).unwrap().remove(0);
+    let sent = q.step(other, (step, 1), true).send.remove(0);
+    let sync::ToServer::Change { change, .. } = sent else { panic!("{sent:?}") };
+    let app = &mut h.state_mut().app;
+    let shown = app.session.active().unwrap().wb.clone();
+    let heard = two.mine.applied(&mut app.session, 2, false, 0, &change);
+    crate::opencell::arrived(app, Some(&shown), Some(&change), &heard);
+    app.after_engine();
+    h.run_steps(2);
 }
 
 fn key(key: Key, modifiers: Modifiers) -> Event {
@@ -174,18 +213,13 @@ fn half_a_formula_stays_open_and_the_command_waits() {
     }
 }
 
+/// Closed brackets wait for no reference: a header or its menu can't point into this formula, so the press does nothing.
 #[test]
 fn half_a_formula_keeps_its_cell_at_a_header_menu() {
-    let mut h = typing("B5", "=A1*2+");
-    let end = h.state().app.editor.as_ref().unwrap().text.len();
-    assert_eq!(end, 6);
-    // A press on a cell or a header points at it while the formula waits for one; closed brackets can't.
-    let mut h2 = typing("B5", "=SUM(1,2)*(");
-    let at = row_header(&h2, "B1");
-    right_click(&mut h2, at);
-    assert_eq!(book(&h2), "B1=d B2=c B3=b B4=a");
-    assert!(open(&h2).is_some_and(|t| t.starts_with("=SUM(1,2)*(")), "{:?}", open(&h2));
-    drop(h);
+    let mut h = typing("B5", "=SUM(1,2)*(3");
+    let at = row_header(&h, "B1");
+    right_click(&mut h, at);
+    assert_eq!((book(&h).as_str(), open(&h).as_deref()), ("B1=d B2=c B3=b B4=a", Some("=SUM(1,2)*(3")));
 }
 
 /// Bold and zoom belong to the cell, not to its text: typing goes on.
@@ -207,7 +241,7 @@ fn formatting_leaves_the_cell_open() {
 fn a_function_goes_into_the_open_formula() {
     for (typed, after) in [("=A1+", "=A1+SUM()"), ("=", "=SUM()")] {
         let mut h = typing("C5", typed);
-        click_spot(&mut h, "Functions");
+        click_spot(&mut h, "toolbar:Functions");
         click_label(&mut h, "SUM");
         assert_eq!(open(&h).as_deref(), Some(after));
         type_text(&mut h, "B1");
@@ -216,21 +250,19 @@ fn a_function_goes_into_the_open_formula() {
     }
 }
 
-/// SUM with words or a number open: they are entered, and never replaced.
+/// SUM with words or a number open: they are entered, the function goes nowhere, and a box says what to do.
 #[test]
 fn a_function_never_replaces_what_was_typed() {
-    let mut h = typing("C1", "42");
-    choose(&mut h, "formulas.autoSum", json!({"function": "SUM"}));
-    assert_eq!(cell(&h, "C1"), "42");
-    assert!(open(&h).is_none_or(|t| t.starts_with("=SUM(")), "{:?}", open(&h));
-    // The cell below is taken: it stays as it is too.
-    let mut h = page();
-    put(&mut h, "C2", "below");
-    select(&mut h, "C1");
-    type_text(&mut h, "42");
-    choose(&mut h, "formulas.autoSum", json!({"function": "SUM"}));
-    press(&mut h, Key::Escape);
-    assert_eq!((cell(&h, "C1").as_str(), cell(&h, "C2").as_str()), ("42", "below"));
+    for id in ["formulas.autoSum", "ui:insertFunction"] {
+        let mut h = page();
+        put(&mut h, "C2", "below");
+        select(&mut h, "C1");
+        type_text(&mut h, "42");
+        choose(&mut h, id, json!({}));
+        assert_eq!((book(&h).as_str(), open(&h)), ("C1=42 C2=below", None), "{id}");
+        assert!(h.query_by_label_contains("Choose an empty cell").is_some(), "{id}: it says so");
+        assert!(h.state().app.dialog.is_none(), "{id}");
+    }
 }
 
 // ---- 4: "Heads up!" ----
@@ -273,6 +305,32 @@ fn heads_up_keeps_the_letters_around_the_answer() {
     assert_eq!(open(&h).as_deref(), Some("12345"));
 }
 
+/// Somebody else inserts a row above while it asks: the letters go with the row. With the row gone, they are kept
+/// in a box instead of landing in the row that took its place.
+#[test]
+fn heads_up_follows_its_row() {
+    for (id, params, after) in [("home.insertRows", json!({"row": 1, "count": 1}), Some("C6")), ("home.deleteRows", json!({"row": 5, "count": 1}), None)] {
+        let mut h = warned();
+        put(&mut h, "D5", "mark");
+        let mut two = joined(&mut h);
+        select(&mut h, "C5");
+        type_text(&mut h, "125");
+        h.run_steps(3);
+        assert!(h.query_by_label("Heads up!").is_some(), "control: it asks");
+        by_somebody_else(&mut h, &mut two, id, params);
+        click_label(&mut h, "Edit anyway");
+        press(&mut h, Key::Enter);
+        h.run_steps(3);
+        match after {
+            Some(at) => assert_eq!((cell(&h, at).as_str(), cell(&h, "D6").as_str()), ("125", "mark"), "{id}"),
+            None => {
+                assert!(!book(&h).contains("125"), "{id}: {}", book(&h));
+                assert!(h.query_by_label_contains("125").is_some(), "{id}: a box shows what was typed");
+            }
+        }
+    }
+}
+
 #[test]
 fn heads_up_cancel_leaves_the_cell_as_it_was() {
     let mut h = warned();
@@ -289,16 +347,43 @@ fn heads_up_cancel_leaves_the_cell_as_it_was() {
 
 // ---- 5: Undo ----
 
+/// Undo and Redo with an open cell are Ctrl+Z and Ctrl+Y in its box. The sheet's own steps wait until it is closed.
 #[test]
-fn undo_takes_back_the_open_typing_only() {
-    let mut h = typing("B5", "abc");
-    click_spot(&mut h, "toolbar:undo");
-    assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B2=c B3=b B4=a", None), "the button");
-    click_spot(&mut h, "toolbar:undo");
-    assert_eq!(book(&h), "B1=d B2=c B3=b", "the next press goes back an entry");
-    let mut h = typing("B5", "abc");
+fn undo_and_redo_stay_in_the_open_cell() {
+    for button in [true, false] {
+        let mut h = typing("B5", "");
+        for c in ["a", "b", "c"] {
+            type_text(&mut h, c);
+        }
+        let mut go = |h: &mut Sheets, what: &str| match button {
+            true => click_spot(h, &format!("toolbar:{what}")),
+            false => choose(h, &format!("edit.{what}"), json!({})),
+        };
+        go(&mut h, "undo");
+        let less = open(&h).expect("the cell stays open");
+        assert!(less.len() < 3 && "abc".starts_with(&less), "{less}");
+        go(&mut h, "redo");
+        assert_eq!(open(&h).as_deref(), Some("abc"));
+        for _ in 0..6 {
+            go(&mut h, "undo");
+        }
+        assert_eq!(book(&h), "B1=d B2=c B3=b B4=a", "the entries before it stay");
+        press(&mut h, Key::Escape);
+        h.run_steps(2);
+        go(&mut h, "undo");
+        assert_eq!(book(&h), "B1=d B2=c B3=b", "with the cell closed it is the sheet's again");
+    }
+}
+
+/// Opened with F2 and nothing typed: there is nothing to take back, and an older entry isn't taken instead.
+#[test]
+fn undo_with_nothing_typed_takes_nothing_back() {
+    let mut h = typing("B4", "");
+    press(&mut h, Key::F2);
+    h.run_steps(2);
+    assert_eq!(open(&h).as_deref(), Some("a"), "control: it is open");
     choose(&mut h, "edit.undo", json!({}));
-    assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B2=c B3=b B4=a", None), "the menu");
+    assert_eq!((book(&h).as_str(), open(&h).as_deref()), ("B1=d B2=c B3=b B4=a", Some("a")));
 }
 
 // ---- 6: "+" ----
@@ -343,5 +428,60 @@ fn a_letter_after_a_move_in_the_same_frame_starts_the_word() {
         type_text(&mut h, "7y");
         press(&mut h, Key::Enter);
         assert_eq!(book(&h), after, "in one frame: {together}");
+    }
+}
+
+// ---- the rule itself ----
+
+/// Every entry of the menus and the toolbar says what it does with a cell being typed in. The engine enters it for a
+/// command it doesn't know; our own entries stand in one of two lists, so a new one is thought about.
+#[test]
+fn every_entry_says_what_it_does_with_the_open_cell() {
+    const ENTERS: &[&str] = &[
+        "panel:alternatingColours",
+        "panel:chart",
+        "panel:comment",
+        "panel:copy",
+        "panel:customcurrency",
+        "panel:customdate",
+        "panel:customnumber",
+        "panel:dropdown",
+        "panel:filterViewNew",
+        "panel:filterViewSave",
+        "panel:imageInCell",
+        "panel:imageOverCells",
+        "panel:insertBelow",
+        "panel:insertRight",
+        "panel:moveColumnLeft",
+        "panel:moveColumnRight",
+        "panel:moveRowDown",
+        "panel:moveRowUp",
+        "panel:note",
+        "panel:protect",
+        "panel:randomise",
+        "panel:smartFill",
+        "panel:sortSheet",
+        "panel:sparkline",
+        "panel:trimWhitespace",
+        "panel:unhideSheets",
+        "ui:dataValidation",
+        "ui:insertFunction",
+        "ui:manageRules",
+        "ui:nameManager",
+    ];
+    for id in crate::shell::entry_ids() {
+        if id.starts_with("panel:") || id.starts_with("ui:") {
+            let lists = [ENTERS, crate::shell::KEEPS_OPEN_CELL].iter().filter(|l| l.contains(&id)).count();
+            assert_eq!(lists, 1, "{id}: say whether it enters the cell being typed in or keeps it open");
+        }
+    }
+}
+
+#[test]
+fn our_entries_that_keep_the_cell_open_move_no_cells() {
+    for id in crate::shell::KEEPS_OPEN_CELL {
+        let mut h = typing("B5", "ab");
+        choose(&mut h, id, json!({}));
+        assert_eq!((book(&h).as_str(), open(&h).as_deref()), ("B1=d B2=c B3=b B4=a", Some("ab")), "{id}");
     }
 }
