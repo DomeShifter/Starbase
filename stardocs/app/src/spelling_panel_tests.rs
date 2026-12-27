@@ -338,15 +338,15 @@ fn an_empty_document_has_nothing_to_check() {
     assert_eq!(panel(&mut h)["open"], false);
 }
 
-/// The old pane stays away, and its AutoCorrect has a row of its own in Tools.
+/// The old pane stays away; its AutoCorrect is a row in Tools, which opens Settings (card 627).
 #[test]
-fn tools_has_the_autocorrect_window() {
+fn tools_has_autocorrect() {
     let mut h = open("The teh cat.");
     assert!(h.query_by_label("Not in Dictionary").is_none() && h.query_by_label("Proofing").is_none());
     press(&mut h, Key::Escape);
     click(&mut h, "Tools");
     click(&mut h, "AutoCorrect…");
-    assert!(h.state().app.dialog.is_some());
+    assert!(h.state().shell.settings.is_open() && h.state().app.dialog.is_none());
 }
 
 /// How long the count takes in a very long document. It prints what a frame costs at most.
@@ -459,8 +459,7 @@ fn a_slow_search_leaves_the_keyboard_to_the_find_box_opened_meanwhile() {
 fn a_slow_search_leaves_the_keyboard_to_a_window_opened_meanwhile() {
     let mut h = searching();
     let sel = h.state().app.session.sel.clone();
-    click(&mut h, "Tools");
-    click(&mut h, "AutoCorrect…");
+    crate::shell_tests::run(&mut h, "tools.autocorrect", json!({}));
     assert!(h.state().app.dialog.is_some());
     let had = h.ctx.memory(|m| m.focused());
     searched(&mut h);

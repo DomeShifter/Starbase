@@ -1401,3 +1401,75 @@ fn faces_that_changed_meanwhile_are_counted_in_the_bar() {
     assert!(painted(&d, "Nothing was changed. 1 had changed meanwhile and was left alone."));
     assert!(!on_screen(&d, "message-bar:action"));
 }
+
+/// Hide in the page's menu when the server left `theirs` faces to another account; the page after it.
+fn hidden_with_left(theirs: usize) -> Driver {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, "api/photos/people/faces/ignore", json!({"changed": 0, "left": theirs, "theirs": theirs, "record": null}));
+    press(&mut d, "people:more");
+    press(&mut d, "people:menu-hide");
+    d.frames(6);
+    assert_eq!(w.server.sent(Method::Post, "api/photos/people/faces/ignore").len(), 1);
+    d
+}
+
+// One page per test: a second one in the same test draws its first frame without fonts.
+#[test]
+fn hide_says_nothing_when_nothing_was_left() {
+    assert!(!painted(&hidden_with_left(0), "someone else"));
+}
+
+#[test]
+fn hide_says_one_was_left_for_someone_else() {
+    says(&hidden_with_left(1), "1 was left as it is: someone else has named it.");
+}
+
+#[test]
+fn hide_says_what_was_left_for_someone_else() {
+    says(&hidden_with_left(5), "5 were left as they are: someone else has named them.");
+}
+
+/// "Not a face" in a card's right-click menu is about the whole person: what the server left is said
+/// in the words of Hide.
+#[test]
+fn not_a_face_on_a_card_says_what_was_left_for_someone_else() {
+    let (w, mut d) = two_people();
+    w.server.on(Method::Post, "api/photos/people/p1/notface", json!({"id": "p1", "changed": 0, "left": 3, "theirs": 3, "record": null}));
+    press(&mut d, "people:back");
+    d.frames(4);
+    let c = house::targets(&d.h.ctx)["person:0"].clone();
+    let at = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+    d.h.event(egui::Event::PointerMoved(at));
+    d.h.step();
+    for pressed in [true, false] {
+        d.h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        d.h.step();
+    }
+    d.frames(3);
+    press(&mut d, "people:ctx-notface");
+    d.frames(6);
+    let sent = w.server.sent(Method::Post, "api/photos/people/p1/notface");
+    assert_eq!(sent.iter().map(body).collect::<Vec<_>>(), [json!({})]);
+    says(&d, "3 were left as they are: someone else has named them.");
+}
+
+/// Hide for several people in the list: one message with the sum of all the answers.
+#[test]
+fn hide_for_several_people_says_the_sum_once() {
+    let (w, mut d) = two_people();
+    for (key, n) in [("p1", 4), ("p2", 2)] {
+        w.server.on(
+            Method::Post,
+            &format!("api/photos/people/{key}/ignore"),
+            json!({"id": key, "changed": 0, "left": n, "theirs": n, "record": null}),
+        );
+    }
+    press(&mut d, "people:back");
+    d.frames(4);
+    press(&mut d, "people:select");
+    press(&mut d, "person:0");
+    press(&mut d, "person:1");
+    press(&mut d, "people:select-hide");
+    d.frames(6);
+    says(&d, "6 were left as they are: someone else has named them.");
+}

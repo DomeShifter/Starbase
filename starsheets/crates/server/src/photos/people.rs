@@ -574,7 +574,8 @@ fn mark_faces(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
             if !ids.iter().all(|id| shown.contains(id) || done.contains(id)) {
                 return Ok(None);
             }
-            let r = people_record::recorded(ix, &Action { user: user(&me), person: 0, act, send: &send }, &ids, |_| faces::mark(ix, &ids, st))?;
+            let by = Action { user: user(&me), person: 0, act, send: &send, whole: false };
+            let r = people_record::recorded(ix, &by, &ids, |_, ids| faces::mark(ix, ids, st))?;
             tx.commit()?;
             Ok::<_, rusqlite::Error>(Some(r))
         })
@@ -583,7 +584,7 @@ fn mark_faces(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
     s.ml.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     s.ml.poke();
     undone_before(r.undone)?;
-    Ok(json!({"changed": r.faces.len(), "record": r.record}))
+    Ok(json!({"changed": r.faces.len(), "left": r.theirs, "theirs": r.theirs, "record": r.record}))
 }
 
 /// The "Ignored" and "Not faces" lists: undo, group again, or give to a person. Every face must
@@ -660,8 +661,10 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 return Err(error(400, "That's the same group."));
             }
             faces_of(a, &s, &me, into)?;
-            let (p, m) = s.with_db(|ix| faces::merge_many(ix, user(&me), &[who], into)).map_err(db_err)?;
-            json!({"id": Who::Person(p).key(), "merge": m})
+            let Some(m) = s.with_db(|ix| faces::merge_told(ix, user(&me), &[who], into)).map_err(db_err)? else {
+                return Err(error(409, super::people_merge::TWO));
+            };
+            json!({"id": Who::Person(m.person).key(), "merge": m.record, "left": m.apart, "theirs": m.apart})
         }
         "ignore" | "notface" => {
             // No faces named: the whole person or group (the faces I may see) in one go, so it
@@ -680,16 +683,19 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                     } else {
                         named.iter().filter(|id| mine.contains(id) && here.contains(id)).copied().collect()
                     };
-                    let r = people_record::recorded(ix, &Action { user: user(&me), person: from, act, send: &send }, &list, |_| {
-                        faces::mark(ix, &list, st)
-                    })?;
+                    let by = Action { user: user(&me), person: from, act, send: &send, whole: named.is_empty() };
+                    let r = people_record::recorded(ix, &by, &list, |_, list| faces::mark(ix, list, st))?;
                     tx.commit()?;
                     Ok::<_, rusqlite::Error>((r, named.len().saturating_sub(list.len())))
                 })
                 .map_err(db_err)?;
             undone_before(r.undone)?;
-            let left = if r.record.is_some() { named.len().saturating_sub(r.faces.len()) } else { left };
-            json!({"id": who.key(), "changed": r.faces.len(), "left": left, "record": r.record})
+            let left = match (named.is_empty(), r.record) {
+                (true, _) => r.theirs,
+                (_, Some(_)) => named.len().saturating_sub(r.faces.len()),
+                _ => left + r.theirs,
+            };
+            json!({"id": who.key(), "changed": r.faces.len(), "left": left, "theirs": r.theirs, "record": r.record})
         }
         "remove" => {
             use super::people_page::MoveTo;
@@ -711,8 +717,13 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 undone_before(undone)?;
                 let ids: Vec<i64> = k.fix.iter().flat_map(|f| &f.faces).map(|f| f.id).collect();
                 let to = k.fix.iter().flat_map(|f| &f.faces).find_map(|f| f.now.person);
-                let left = face_ids(b, MAX_REMOVE)?.len().saturating_sub(ids.len());
-                return Ok(json!({"id": who.key(), "changed": ids.len(), "faces": ids, "left": left, "record": record,
+                // Counted again from the faces asked about that are still here.
+                let from = if let Who::Person(p) = who { p } else { 0 };
+                let rest: HashSet<i64> = mine.iter().map(|f| f.id).filter(|i| list.contains(i) && !ids.contains(i)).collect();
+                let rest: Vec<i64> = rest.into_iter().collect();
+                let theirs = s.with_db(|ix| super::others::theirs(ix.conn(), user(&me), from, true, &rest)).map_err(db_err)?.len();
+                let left = face_ids(b, MAX_REMOVE)?.len().saturating_sub(ids.len()).max(theirs);
+                return Ok(json!({"id": who.key(), "changed": ids.len(), "faces": ids, "left": left, "theirs": theirs, "record": record,
                                  "moved_to": to.map(|p| Who::Person(p).key())}));
             }
             if list.is_empty() {
@@ -745,7 +756,7 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
             let (r, left) = s.with_db(|ix| super::people_page::remove_and_move(ix, who, &list, to.as_ref(), user(&me), &send)).map_err(db_err)?;
             undone_before(r.undone)?;
             let left = if r.record.is_some() { asked.saturating_sub(r.faces.len()) } else { left + asked - list.len() };
-            json!({"id": who.key(), "changed": r.faces.len(), "faces": r.faces, "left": left, "record": r.record,
+            json!({"id": who.key(), "changed": r.faces.len(), "faces": r.faces, "left": left, "theirs": r.theirs, "record": r.record,
                    "moved_to": r.to.map(|p| Who::Person(p).key())})
         }
         // Undo is by record now (card 666). A page opened before that sent the faces themselves here,
@@ -768,9 +779,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
             list.retain(|id| mine.contains(id));
             let (r, here) = s
                 .with_db(|ix| {
-                    let r = people_record::recorded(ix, &Action { user: user(&me), person: p, act, send: &send }, &list, |_| {
-                        faces::confirm(ix, p, &list)
-                    })?;
+                    let by = Action { user: user(&me), person: p, act, send: &send, whole: false };
+                    let r = people_record::recorded(ix, &by, &list, |_, list| faces::confirm(ix, p, list))?;
                     let here: HashSet<i64> = faces::ids_of(ix.conn(), who)?.into_iter().collect();
                     Ok::<_, rusqlite::Error>((r, list.iter().filter(|id| here.contains(id)).count()))
                 })

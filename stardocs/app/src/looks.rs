@@ -99,7 +99,7 @@ pub fn look() -> HostLook {
             icon_color: palette().text_dim,
         }),
     };
-    HostLook { dialog: Some(dialog), comments: Some(comments) }
+    HostLook { dialog: Some(dialog), comments: Some(comments), autocorrect_list: true }
 }
 
 /// Our own dialogs (Name version, Keyboard shortcuts) in the same look as WordCraft's under
