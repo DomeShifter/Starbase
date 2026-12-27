@@ -397,8 +397,9 @@ fn move_to_bin_enters_the_typed_cell_first() {
     types(&mut app, 0, "B2", "last word");
     assert!(crate::shell::settle_for_bin(&mut app, false));
     assert_eq!(being_typed(&app), None);
-    let shown = app.session.execute("cell.get", json!({"cell": "B2"})).unwrap();
-    assert!(shown.to_string().contains("last word"), "{shown}");
+    let cell = gridcraft_engine::core::CellRef::parse("B2").unwrap();
+    let entered = app.session.active().unwrap().wb.sheets[0].cell(cell).map(|c| c.input_text());
+    assert_eq!(entered.as_deref(), Some("last word"));
     assert!(crate::shell::settle_for_bin(&mut app, false), "nothing is being typed");
     assert_eq!(app.message, None);
 }
