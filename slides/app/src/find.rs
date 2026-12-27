@@ -137,6 +137,7 @@ impl Find {
         self.opened(app, true);
     }
 
+    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.strip.open
     }
