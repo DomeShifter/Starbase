@@ -204,11 +204,11 @@ fn any_order_answers_every_press_and_keeps_at_most_one_pdf() {
 
 #[test]
 fn the_message_stays_until_it_is_answered_and_its_button_says_open() {
-    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(1.0).build_ui(|ui| {
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(0.5).build_ui(|ui| {
         message_bar::show_editor(&ui.ctx().clone());
     });
     say_blocked(&h.ctx);
-    h.run_steps(60);
+    h.run_steps(130);
     assert!(shown(&h.ctx));
     assert!(h.query_by_label(BLOCKED).is_some());
     h.get_by_label(OPEN).click();

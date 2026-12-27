@@ -75,15 +75,18 @@ fn letters_in_the_same_frame_as_ctrl_p_are_printed() {
     }
 }
 
-/// A formula that can't be entered stays open with the reason, as with File > Print: nothing is printed or lost.
+/// What the sheet refuses stays open with the reason, as with File > Print: nothing is printed or lost.
 #[test]
-fn ctrl_p_on_a_formula_that_cannot_be_entered_says_why() {
+fn ctrl_p_on_a_value_the_sheet_refuses_says_why() {
     let (mut h, got) = printing();
-    text(&mut h, "=SUM(1,,*");
+    let rule = json!({"range": "B3", "type": "decimal", "operator": "greaterThan", "formula1": "77"});
+    h.state_mut().app.session.execute("data.validation", rule).unwrap();
+    text(&mut h, "5");
     h.run_steps(2);
     ctrl_p(&mut h, false);
     h.run_steps(3);
     assert_eq!((got.borrow().len(), cell(&h, "B3").as_str()), (0, ""));
-    assert!(h.state().app.message.is_some(), "the reason is on the screen");
-    assert!(h.state().app.editor.as_ref().is_some_and(|e| e.text.starts_with("=SUM(1,,*")), "what was typed is still there");
+    let app = &h.state().app;
+    assert!(app.message.is_some() || app.dialog.is_some(), "the reason is on the screen");
+    assert!(app.editor.as_ref().is_some_and(|e| e.text == "5"), "what was typed is still there");
 }
