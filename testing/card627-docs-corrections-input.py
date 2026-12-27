@@ -23,9 +23,15 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
     first = u.ctx
     text = lambda: (u.snapshot("text") or "")
     has = lambda t: t in (u.snapshot("targets") or {})
-    account = lambda: (u.ctx.request.get(u.base + "/api/info").json()["settings"].get("corrections") or {}).get("v")
+    NAMES = "on quotes sentences words dashes fractions links lists two_capitals caps_lock days raised lines emphasis full_stop".split()
+
+    def account():
+        """The choices on the account, each under a name of its own."""
+        kept = u.ctx.request.get(u.base + "/api/info").json()["settings"]
+        return {n[len("corrections."):]: e["v"] for n, e in kept.items() if n.startswith("corrections.") and e["v"] is not None}
+
     # Longer than the wait before a choice is sent, and the answer.
-    kept = lambda name, want: u.wait_for(lambda: (account() or {}).get(name) == want, 15)
+    kept = lambda name, want: u.wait_for(lambda: account().get(name) == want, 15)
 
     def docs(path=None):
         u.open("docs", path=path) if path else u.open("docs")
@@ -52,6 +58,12 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
 
     u.sign_in("ada"); docs(); u.click_xy(640, 420); time.sleep(.5)
 
+    def set_all(to):
+        """The account's choices are `to` and nothing else."""
+        changes = {"corrections." + n: {"v": to.get(n)} for n in NAMES}
+        r = u.ctx.request.post(u.base + "/api/me/settings", data=json.dumps({"for": u.user, "changes": changes}), headers={"content-type": "application/json"})
+        setup(r.status == 200 and account() == to, "the account's choices are set", r.status)
+
     # What was typed comes back with one Undo.
     typ("First"); got = line('Say "'); setup(got == "Say “", "a quote is curled", got)
     u.pg.keyboard.press("Control+z"); time.sleep(.5)
@@ -61,14 +73,22 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
     lines = len(got); u.pg.keyboard.press("Control+z"); time.sleep(.5); got = text().split("\n")
     check(any(l.endswith("ake teh") for l in got) and len(got) == lines, "Ctrl+Z after Enter gives back the word, the new line stays", got)
 
+    # What stays as it was typed.
+    got = line("My MSc and BSc. THe end ").rstrip(); check(got == "My MSc and BSc. The end", "degrees keep their two capitals", got)
+    got = line("We sat there. he ").rstrip(); setup(got == "We sat there. He", "a sentence gets its capital", got)
+    for _ in range(3): u.pg.keyboard.press("Backspace"); time.sleep(.1)
+    typ("he left "); got = text().rstrip().split("\n")[-1]
+    check(got == "We sat there. he left", "a word made small again with Backspace stays small", got)
+    got = line("Red a--b ").rstrip(); setup(got == "Red a—b", "two hyphens become a dash", got)
+    u.pg.keyboard.press("Control+z"); time.sleep(.5); typ("c d "); got = text().rstrip().split("\n")[-1]
+    check(got == "Red a--b c d", "after Undo the two hyphens further back stay", got)
+
     settings(); u.shot("settings")
     if not has("settings:corrections-on"):
         check(False, "Tools > AutoCorrect opens Settings at Correct while I type", sorted(u.snapshot("targets") or {})[:20]); sys.exit(1)
     check(True, "Tools > AutoCorrect opens Settings at Correct while I type")
     was = text(); typ("abc"); check(text() == was, "nothing typed in Settings reaches the page")
-    # As at first (the other browser's run used this account too).
-    r = u.ctx.request.post(u.base + "/api/me/settings", data=json.dumps({"for": u.user, "changes": {"corrections": {"v": None}}}), headers={"content-type": "application/json"})
-    setup(r.status == 200, "the account forgets the choice", r.status); docs(here()); u.click_xy(640, 420)
+    set_all({}); docs(here()); u.click_xy(640, 420)  # As at first: the other browser's run used this account too.
 
     got = line(TYPED); check(got == CORRECTED, "at first everything is corrected", got)
     settings(); click("more"); u.pg.mouse.wheel(0, 900); time.sleep(.8); u.shot("settings-more")
@@ -96,6 +116,30 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
         try: r.continue_()
         except Exception as e: print("already let go:", str(e)[:80], flush=True)
     check(kept("dashes", False) and account().get("quotes") is False, "the click reaches the account and the other choice stays", account())
+
+    # Two tabs that are both open already: each changes another tick, and neither brings the other one back.
+    set_all({}); docs(here()); one = u.pg; two = u.ctx.new_page(); u.pg = two; docs(here()); u.click_xy(640, 420)
+    u.pg = one; one.bring_to_front(); settings(); click("fractions"); close(); setup(kept("fractions", False), "the first tab's tick is kept", account())
+    u.pg = two; two.route("**/api/info*", lambda r: r.abort())  # It doesn't hear of the first one's choice.
+    two.bring_to_front(); settings(); click("words"); close(); setup(kept("words", False), "the second tab's tick is kept", account())
+    check(account() == {"fractions": False, "words": False}, "two tabs: both ticks stay", account())
+    two.close(); u.pg = one; one.bring_to_front()
+
+    # The account's settings can't be read, and a save fails: the choice counts, and the row says that it waits.
+    WAITS = "could not be saved to your account yet"
+    set_all({}); docs(here()); u.click_xy(640, 420); settings(); u.shot("settings-usual"); usual = u.snapshot("targets")["settings:corrections-quotes"]; close()
+
+    def unread(r):
+        answer = r.fetch(); body = answer.json(); body["settings"] = None; r.fulfill(response=answer, json=body)
+    u.pg.route("**/api/info*", unread); u.pg.route("**/api/me/settings", lambda r: r.fulfill(status=503, json={"error": "damaged"}))
+    docs(here()); u.click_xy(640, 420); settings(); at = u.snapshot("targets")["settings:corrections-quotes"]
+    check(at == usual, "nothing is said while nothing waits", (usual, at))
+    click("quotes"); time.sleep(1.5); u.shot("settings-unread"); at = u.snapshot("targets")["settings:corrections-quotes"]
+    check(at != usual, "a line says that the choice waits (" + WAITS + ")", (usual, at)); close(); u.click_xy(640, 420)
+    got = line(TYPED); check(got == CORRECTED.replace("“Hi”", '"Hi"'), "the choice counts on this page", got)
+    check(account() == {}, "control: nothing reached the account", account())
+    u.pg.unroute("**/api/info*"); u.pg.unroute("**/api/me/settings"); docs(here())
+    check(kept("quotes", False), "it reaches the account when that can be read again", account())
 
     u.sign_in("bob"); docs(); u.click_xy(640, 420)
     typ("First"); got = line(TYPED); check(got == CORRECTED, "another account has its own", got)
