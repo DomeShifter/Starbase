@@ -554,11 +554,14 @@ fn after_posting_a_reply_the_keyboard_is_back_on_the_page() {
     // Open the reply box and type a reply, as a person does.
     h.get(By::new().role(Role::MultilineTextInput).label("Reply")).click();
     steps(&mut h, 3);
+    assert!(h.state().app.replies_typed().is_empty(), "an empty box is no reply");
     type_text(&mut h, "My reply");
+    assert_eq!(h.state().app.replies_typed(), [root], "card 495: the page knows it is being answered");
     h.get(By::new().role(Role::Button).label("Reply")).click();
     steps(&mut h, 3);
     steps(&mut h, 4);
     assert_eq!(h.state().app.session.doc.comments.len(), 2, "the reply was posted");
+    assert!(h.state().app.replies_typed().is_empty(), "and is not being typed any more");
     h.state_mut().app.run("caret.docStart", json!({})).unwrap();
     steps(&mut h, 2);
     for _ in 0..3 {
