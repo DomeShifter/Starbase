@@ -227,11 +227,11 @@ mod tests {
         starbase_spell::pretend::set(3);
         let (on, lang) = read_prefs(Some(r#"{"lang":"qx-QX"}"#));
         assert_eq!((on, lang.code()), (true, "qx-QX"));
-        let english = spell::dictionary("en-US").is_some();
         install_language(lang, starbase_spell::pretend::FILES.0, starbase_spell::pretend::FILES.1);
         let own = |w| spell::dictionary("qx-QX").map(|d| spell::is_correct(&d, w));
         assert_eq!((own("stra\u{df}e"), own("haus"), own("the")), (Some(true), Some(true), Some(false)), "its own dictionary");
-        assert_eq!(spell::dictionary("en-US").is_some(), english, "English text has no part in it");
+        // Other tests here may put English in at any moment: ask for the word, not for whether English is there.
+        assert!(spell::dictionary("en-US").is_none_or(|d| !spell::is_correct(&d, "stra\u{df}e")), "English text has no part in it");
     }
 
     /// A list that can't be read is not an empty one: the word waits, is said, and goes up later.

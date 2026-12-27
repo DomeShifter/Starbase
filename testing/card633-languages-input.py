@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Card 633, languages from one table: what a person sees of it, with a real mouse and keyboard. SBK_BROWSER = chromium or firefox.
 
- french   A Word file in French: the bar below says "Spelling: French ..., not checked", nothing is marked, the menu says that the
+ french   A Word file in French: the bar below says "Spelling: French ..., not checked", its spelling is not checked, the menu says that the
           document keeps its language; typed in, saved and opened again it is still French inside the file. Then English (US) is
           chosen in the menu for a selection, and Ctrl+Z brings French back.
  aussie   A Word file in Australian English is said to be checked with English (UK), "color" is marked, and the file stays en-AU.

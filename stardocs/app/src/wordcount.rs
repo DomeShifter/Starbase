@@ -400,6 +400,8 @@ impl WordCount {
         let usual = app.session.prefs.default_language.as_deref().and_then(Language::from_code).unwrap_or_default();
         let checked = caret_checked(app);
         let lang = if let Checked::By(l) = checked { Some(l) } else { None };
+        // The row with the tick is the text's own language: en-AU is checked as English (UK), but isn't it.
+        let own = wordcraft_engine::packs::caret_language(&app.session).and_then(|t| Language::from_code(&t));
         let notes = app.session.prefs.count_notes;
         let mut open_count = false;
         let mut set_lang = None;
@@ -426,7 +428,7 @@ impl WordCount {
                         ui.label(egui::RichText::new("Spelling language for this document").strong());
                         if let Checked::NoDictionary(name) = &checked {
                             let words =
-                                format!("This text is in {name}. There is no dictionary for it, so nothing is marked. It keeps its language.");
+                                format!("This text is in {name}. There is no dictionary for it, so its spelling isn't checked. It keeps its language.");
                             ui.set_max_width(300.0);
                             // Not the menu's own layout: that stretches text to both edges.
                             let left = egui::Layout::top_down(egui::Align::Min);
@@ -437,7 +439,7 @@ impl WordCount {
                             ui.add_enabled_ui(may_edit, |ui| {
                                 let house = Look::pick(crate::theme::is_dark());
                                 let name = |l: &Language| if *l == usual { format!("{} (your usual)", l.label()) } else { l.label().to_owned() };
-                                let rows = Language::all().iter().map(|l| MenuChoice::new(&name(l), "", lang == Some(*l))).collect();
+                                let rows = Language::all().iter().map(|l| MenuChoice::new(&name(l), "", own == Some(*l))).collect();
                                 for (l, item) in Language::all().iter().zip(starbase_design::ui::menu_choices(ui, house, rows)) {
                                     let item =
                                         if may_edit { item } else { item.on_disabled_hover_text("You can view this document but not change it") };

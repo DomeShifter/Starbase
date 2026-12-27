@@ -104,6 +104,14 @@ fn s633_a_region_without_a_dictionary_names_the_one_that_checks_it() {
     run(&mut h, "review.language", json!({"lang": "en-AU", "default": true}));
     assert!(h.query_by_label("Spelling: English (UK)").is_some());
     assert_eq!(tag(&h).as_deref(), Some("en-AU"), "the document keeps its own");
+    // The British row would change the document, so it has no tick until it is chosen.
+    let ticked = |h: &Harness<'static, Win>| h.get_by_label_contains("(your usual)").accesskit_node().toggled();
+    click_target(&mut h, "details bar: language");
+    assert_eq!(ticked(&h), Some(egui::accesskit::Toggled::False));
+    click_target(&mut h, "details bar language: English (UK)");
+    assert_eq!(tag(&h).as_deref(), Some("en-GB"));
+    click_target(&mut h, "details bar: language");
+    assert_eq!(ticked(&h), Some(egui::accesskit::Toggled::True));
 }
 
 /// Text in a language of the table without a list of synonyms gets no English ones.
