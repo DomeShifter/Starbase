@@ -449,10 +449,10 @@ fn template_cards_show_their_preview_pictures() {
 #[test]
 fn clash_hint_uses_the_cleaned_name() {
     let taken = vec!["a-b.docx".to_string(), "Untitled document.docx".to_string()];
-    assert_eq!(clash_name(NewKind::Document, "a:b", &taken).as_deref(), Some("a-b (2)"));
-    assert_eq!(clash_name(NewKind::Document, "  A?B ", &["a-b.docx".to_string()]).as_deref(), Some("A-B (2)"));
-    assert_eq!(clash_name(NewKind::Document, "..", &taken).as_deref(), Some("Untitled document (2)"), "dots mean the default name");
-    assert_eq!(clash_name(NewKind::Document, "fresh", &taken), None);
+    assert_eq!(clash_name(NewKind::Document, ".docx", "a:b", &taken).as_deref(), Some("a-b (2)"));
+    assert_eq!(clash_name(NewKind::Document, ".docx", "  A?B ", &["a-b.docx".to_string()]).as_deref(), Some("A-B (2)"));
+    assert_eq!(clash_name(NewKind::Document, ".docx", "..", &taken).as_deref(), Some("Untitled document (2)"), "dots mean the default name");
+    assert_eq!(clash_name(NewKind::Document, ".docx", "fresh", &taken), None);
 }
 
 // Review fix 1 (popup side): "." and ".." are not an error, the file gets the default name.
@@ -577,4 +577,71 @@ fn the_popup_uses_the_shared_naming_rules() {
         assert_eq!(kind.ending(), names::ending(kind.api()).unwrap(), "{kind:?}: one ending");
         assert_eq!(kind.default_name(), names::default_stem(kind.api()), "{kind:?}: one default name");
     }
+}
+
+// Card 629: the same popup for a template of somebody's own.
+
+fn as_purpose(purpose: Purpose, name: &str, look: &'static Look) -> Harness<'static, T> {
+    let mut h = wide(NewKind::Document, look);
+    h.state_mut().s = NewState::new(NewKind::Document, "", "Home projects", "0123456789abcdef").with_purpose(purpose, name);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn save_as_template_has_its_own_words_and_no_cards() {
+    for look in LOOKS {
+        let mut h = as_purpose(Purpose::SaveTemplate { key: "file:a b".into() }, "Club letter", look);
+        h.get_by_label("Save as template");
+        h.get_by_label(TEMPLATE_LINE);
+        assert!(h.query_by_label("Start from").is_none());
+        assert!(h.query_by_label("Create").is_none());
+        assert!(h.state().card_ids.is_empty());
+        h.state_mut().taken = vec!["Club letter.docx".into()];
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("a second one").is_none(), "a document of that name is no clash");
+        h.state_mut().taken = vec!["club letter.dotx".into()];
+        h.run_steps(2);
+        h.get_by_label_contains("Save makes a second one called “Club letter (2)”.");
+        h.get_by_label("Save").click();
+        h.run_steps(2);
+        let asks = h.state().creates();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(
+            asks[0].query(),
+            "api/new?kind=doc&name=Club%20letter&folder=Home%20projects&template=file%3Aa%20b&as=template&token=0123456789abcdef"
+        );
+    }
+}
+
+#[test]
+fn a_file_from_a_template_shows_that_one_card() {
+    for look in LOOKS {
+        let mut h = as_purpose(Purpose::From(Choice::new("file:t1", "Club letter", "2 days ago")), "Club letter", look);
+        h.get_by_label("New document");
+        h.get_by_label("Template");
+        assert_eq!(h.state().card_ids.len(), 1, "no Blank and none of ours");
+        type_text(&mut h, "Invitation");
+        h.get_by_label("Create").click();
+        h.run_steps(2);
+        let asks = h.state().creates();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(
+            (asks[0].name.as_str(), asks[0].template.as_str(), asks[0].as_template),
+            ("Invitation", "file:t1", false),
+            "the name was selected: typing replaced it"
+        );
+    }
+}
+
+#[test]
+fn a_very_long_template_name_stays_on_its_card() {
+    let long = "Committee and allotment ".repeat(12);
+    let mut h = as_purpose(Purpose::From(Choice::new("file:t1", &long, "2 days ago")), &long, &Look::LIGHT);
+    let card = h.state().target(&format!("new:card:{long}"));
+    let blank = wide(NewKind::Document, &Look::LIGHT).state().target("new:card:Blank");
+    assert_eq!(card.size(), blank.size(), "as large as every card");
+    let dialog = h.state().target("new:dialog");
+    assert!(dialog.contains_rect(card), "{card:?} in {dialog:?}");
+    h.run_steps(1);
 }
