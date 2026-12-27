@@ -192,6 +192,20 @@ fn a_pdf_without_names_waits_and_comes_without_names() {
 }
 
 #[test]
+fn what_is_true_of_both_is_said_once() {
+    let mut b = bench("Hi \u{1F600}", EmojiFont::Coming);
+    run(&mut b.h, "file.exportPdf", json!({}));
+    menu(&mut b.h, &["File", "Download", "PDF, without names"]);
+    b.frames(2);
+    click_target(&mut b.h, "nameless:download");
+    b.frames(2);
+    b.font.set(LOST);
+    b.frames(3);
+    assert_eq!(b.saved.borrow().len(), 2);
+    assert_eq!(b.bar(), "Couldn't load the colour emoji, so they are in black and white in the PDF");
+}
+
+#[test]
 fn when_the_waiting_one_cannot_be_made_it_says_so() {
     let mut b = bench("", EmojiFont::Coming);
     let mut doc = crate::without_names::tests::unreadable();

@@ -307,3 +307,22 @@ fn a_name_left_in_memory_is_noticed() {
     d.para_mut(StoryRef::Body, &path).unwrap().insert_object(3, field, &Default::default()).unwrap();
     assert!(nobody_in(&d).is_err());
 }
+
+/// A form box that begins in a field and ends after it: its mark can't be taken out, so the field never gets empty.
+#[test]
+fn a_field_that_cannot_be_emptied_gives_no_copy_and_no_endless_wait() {
+    let mut d = Document::from_text("Zq end");
+    let p = d.para_mut(StoryRef::Body, &wordcraft_doc::Path::top(0)).unwrap();
+    let mark = wordcraft_doc::para::OBJ.len_utf8();
+    let start = InlineObject::FieldStart { instr: "AUTHOR".into(), locked: false, dirty: false };
+    let marks = [(0, start), (mark, InlineObject::ControlStart { control: Default::default() }), (2 * mark + 2, InlineObject::FieldEnd)];
+    for (at, o) in marks {
+        p.insert_object(at, o, &Default::default()).unwrap();
+    }
+    let end = p.len();
+    p.insert_object(end, InlineObject::ControlEnd, &Default::default()).unwrap();
+    empty_fields(&mut d, StoryRef::Body);
+    assert!(!d.plain_text(StoryRef::Body).contains("Zq"));
+    assert_eq!(long_fields(&d, StoryRef::Body).len(), 1, "the mark is still in it");
+    assert!(nobody_in(&d).is_err());
+}

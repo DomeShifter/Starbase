@@ -72,7 +72,9 @@ impl PdfWait {
         message_bar::clear(ctx, BAR);
         let mut said: Vec<String> = Vec::new();
         for h in self.0.take() {
-            said.extend(Self::make(app, h, font));
+            // The same about both is said once.
+            let line = Self::make(app, h, font).filter(|l| !said.contains(l));
+            said.extend(line);
         }
         // All in one message: a second one would take the place of the first.
         if let [first, _, ..] = said.as_mut_slice()

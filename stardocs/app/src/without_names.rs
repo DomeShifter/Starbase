@@ -490,11 +490,14 @@ fn long_fields(doc: &Document, story: StoryRef) -> Vec<(Pos, Pos)> {
 
 /// Whatever can't be emptied is found by [`nobody_in`], and then there is no copy.
 fn empty_fields(doc: &mut Document, story: StoryRef) {
-    // One at a time: a field inside another goes with it.
-    while let Some((from, to)) = long_fields(doc, story).into_iter().next() {
-        if doc.delete_range(&from, &to).is_err() {
+    // One at a time: a field inside another goes with it. A form box that reaches out of the field leaves its mark
+    // in it, so the field never gets empty: the same place twice ends it.
+    let mut before = None;
+    while let Some(range) = long_fields(doc, story).into_iter().next() {
+        if before.as_ref() == Some(&range) || doc.delete_range(&range.0, &range.1).is_err() {
             break;
         }
+        before = Some(range);
     }
     for path in doc.para_paths(story) {
         if doc.para(story, &path).is_none_or(|p| !p.objects.iter().any(filled_field)) {

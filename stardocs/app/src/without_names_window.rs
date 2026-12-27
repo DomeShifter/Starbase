@@ -18,11 +18,14 @@ const LINE: &str = "A copy to hand in. The document here stays as it is, names i
 const OUT: &str = "Left out";
 const PROPERTIES: &str = "Description, category, company, the file's own properties, and hidden data from other programs";
 /// Only when the document has such fields.
-const FIELDS: &str = "The text of fields that show one of these: they are empty in the copy";
+const FIELDS: &str = "The text of fields that show the author, who saved it last, the user, the company, the manager, the description or the category: they are empty in the copy";
 const STILL: &str = "Still in it: check these yourself";
 const SEEN: &str = "Names you can see: in the text, in comments, in pictures and in the file name";
 const UNSEEN: &str = "Names you can't see at once: in hidden text and unused headers and footers, in links, fields, sources, bookmarks, styles, lists and form boxes, in the names and descriptions of pictures, shapes and tables, and in what pictures carry inside";
-/// The same two for a PDF, which holds less: comments only when they are printed, and nothing that isn't on a page.
+/// In both formats: a box is tied to a property, but what it shows is text on the page.
+const BOXES: &str =
+    "What boxes on a cover page show, also the author's and the company's, and what other fields show, such as those of the file's own properties";
+/// The first two for a PDF, which holds less: comments only when they are printed, and nothing that isn't on a page.
 const SEEN_PDF: &str = "Names you can see: in the text, in pictures and in the file name";
 const UNSEEN_PDF: &str = "Names you can't see at once: in links and the bookmarks they lead to, in the descriptions of pictures and shapes, and in what pictures carry inside";
 const FILES: &str = "Names in the files inside it, such as a chart's table";
@@ -196,7 +199,7 @@ impl Open {
         ui.add_space(space::S);
         heading(ui, STILL);
         let word = self.format == Format::Word;
-        let mut still = vec![if on_page { SEEN } else { SEEN_PDF }, if word { UNSEEN } else { UNSEEN_PDF }];
+        let mut still = vec![if on_page { SEEN } else { SEEN_PDF }, BOXES, if word { UNSEEN } else { UNSEEN_PDF }];
         still.extend((word && self.counted.files).then_some(FILES));
         still.extend([TITLES, DATES]);
         points(ui, &still);

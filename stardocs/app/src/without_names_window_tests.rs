@@ -97,6 +97,7 @@ fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
         open_for(&mut h, Format::Pdf);
         let title = h.state().app.title_stem();
         assert!(on_screen(&h, &format!("File name: {title} without names.pdf")) && on_screen(&h, FIELDS));
+        assert!(on_screen(&h, BOXES), "the field of a property of the file's own keeps its text (KxProject)");
         assert!(!on_screen(&h, FILES) && !on_screen(&h, UNSEEN) && on_screen(&h, UNSEEN_PDF), "a PDF holds less");
         assert_eq!((on_screen(&h, SEEN), on_screen(&h, SEEN_PDF)), (markup, !markup));
         let says = |words: &str| h.query_all(By::new().label_contains(words)).next().is_some();
@@ -112,7 +113,7 @@ fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
         assert_eq!(names_in(&all_of(bytes)), Vec::<String>::new());
         assert!(!names_in(&all_of(ordinary)).is_empty());
         let text = |pdf: &[u8]| all_of(pdf)[0].1.clone();
-        assert!(text(bytes).contains("KxBody"));
+        assert!(text(bytes).contains("KxBody") && text(bytes).contains("KxProject"));
         assert_eq!(text(bytes).contains("KxCommentWords"), markup);
         let mut rest = text(ordinary).replace("ZqCreator & Son", "").replace("ZqComment", "Author").replace("ZqReply", "Author");
         for shown in ["Author", "Saver", "Company", "Manager", "User", "Head"] {
@@ -128,7 +129,7 @@ fn the_pdf_of_a_document_with_nobody_in_it() {
     let got = catch_downloads(&mut h);
     open_for(&mut h, Format::Pdf);
     assert!(h.query_all(By::new().label_contains("ordinary PDF")).next().is_none());
-    assert!(!on_screen(&h, FIELDS));
+    assert!(!on_screen(&h, FIELDS) && on_screen(&h, BOXES));
     keys(&mut h, Modifiers::NONE, Key::Enter);
     assert!(!is_open(&h) && got.borrow().len() == 1 && got.borrow()[0].1.starts_with(b"%PDF"));
     let said = |comments, suggestions, others| Counted { comments, suggestions, others, ..Default::default() }.not_shown();
