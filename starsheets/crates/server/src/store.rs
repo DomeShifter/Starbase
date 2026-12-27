@@ -788,6 +788,8 @@ mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
 mod origin;
+#[cfg(test)]
+mod path_of_tests;
 pub(crate) mod purge;
 #[cfg(test)]
 pub(crate) mod purge_lock_tests;
@@ -3565,7 +3567,8 @@ impl Store {
     ///
     /// Call it under the store lock, also for a look: that listing saves the ids. Without the lock it
     /// ran into a delete's own save (answered 404 with the file in the Bin) and wrote over the id a
-    /// file made meanwhile had just been given.
+    /// file made meanwhile had just been given. So without it (card 640) nothing is listed or saved:
+    /// the index is read once more (the file may just have moved in Starbase), and that is all.
     pub fn path_of(&self, id: &str) -> io::Result<Option<String>> {
         // A held id never resolves, and costs no walk (card 177 r3).
         if self.held('f', id) {
@@ -3576,8 +3579,50 @@ impl Store {
         {
             return Ok(Some(path.clone()));
         }
-        let found = self.synced_index()?.get(id).filter(|p| self.safe_file(p).is_some()).cloned();
+        let index = if !failed_reads::lock_held() { self.load_index() } else { self.synced_index()? };
+        let found = index.get(id).filter(|p| self.safe_file(p).is_some()).cloned();
         Ok(found.filter(|_| !self.held('f', id)))
+    }
+
+    /// Whether file `id` is in a Bin (alone or in a folder). A Bin list that can't be read: false, "not known".
+    pub(crate) fn in_bin(&self, id: &str) -> bool {
+        let has = |item: &Value| item.get("files").and_then(Value::as_object).is_some_and(|m| m.values().any(|v| v == id));
+        self.try_load_json(&self.bin_index_path()).is_ok_and(|bins| bins.values().any(has))
+    }
+
+    /// The folder for a copy of file `path`, which is not there now (card 640): its own, or the nearest above that
+    /// still shows something. An empty one may be a network folder that dropped out, whose ids are held while
+    /// it is empty ([`Self::held_missing`]): a file put there would end that. Never above the server folder
+    /// or the account it belongs to.
+    pub(crate) fn folder_left(&self, path: &str) -> Option<String> {
+        let top = share_of(path).unwrap_or_else(|| if self.spaces { space_of(path).to_string() } else { String::new() });
+        for folder in ancestors(path) {
+            let real = self.lstat(folder).is_ok_and(|m| m.is_dir());
+            if real && fs::read_dir(self.full(folder)).is_ok_and(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.'))) {
+                return Some(folder.to_string());
+            }
+            if folder == top {
+                return None;
+            }
+        }
+        (!self.spaces).then(String::new)
+    }
+
+    /// `account`'s own top folder, for a copy (card 640); it can't be shared as a whole (gate.rs). None: not a
+    /// folder, or it shows nothing while files in it are known, as when a network folder dropped out.
+    pub(crate) fn own_top(&self, account: &str) -> Option<String> {
+        if account.is_empty() || account.contains('/') || !self.lstat(account).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        let mut shown = fs::read_dir(self.full(account)).ok()?.flatten();
+        let shows = shown.any(|e| !e.file_name().to_string_lossy().starts_with('.'));
+        (shows || !self.load_index().values().any(|p| space_of(p) == account)).then(|| account.to_string())
+    }
+
+    /// Where file `id` is by the index alone: nothing is listed, so a file moved by hand is not found.
+    pub(crate) fn known_place(&self, id: &str) -> Option<String> {
+        let path = self.load_index().get(id).filter(|p| self.safe_file(p).is_some()).cloned()?;
+        (!self.held('f', id)).then_some(path)
     }
 
     /// The index ({id: path}), in line with the folder tree: new files get ids, gone ones drop.
@@ -4389,7 +4434,14 @@ impl Store {
             // (photo.jpg stays photo.jpg); otherwise a name that isn't a spreadsheet or document
             // gets .xlsx, as before.
             let cleaned = clean_name(qs(q, "name"));
-            let (stem, ext) = if qs(q, "as_is") == Some("1") { split_existing(&cleaned) } else { split_name(&cleaned) };
+            let (stem, ext) = if qs(q, "as_is") == Some("1") {
+                split_existing(&cleaned)
+            } else if starbase_templates::kinds::holds_one_sheet(&cleaned) && starbase_templates::kinds::other_spreadsheet(&cleaned, body) {
+                // Card 667: a workbook that a page saves as "Copy of Sales.csv" is an .xlsx.
+                (cleaned, ".xlsx".to_string())
+            } else {
+                split_name(&cleaned)
+            };
             let name = self.reserve_name(&folder, &stem, &ext, None)?;
             let path = join(&folder, &name);
             let fid = self.new_file(index, &path, body)?;
@@ -4455,9 +4507,27 @@ impl Store {
                         ));
                     }
                     Some("*") => {}
-                    // Where the file is now, too: the page's copy goes beside it.
+                    // Where the file is now, too: the page's copy goes beside it. A file that Starbase only shows
+                    // (a .tsv, .txt or .html) is read with its version in quotes (preview.rs), so a page that
+                    // opened one by its address hears this too, and never writes over it (card 667).
                     Some(want) if want != seen => return changed(),
                     Some(_) => {}
+                }
+                // Card 667: nor another kind of file over a spreadsheet that is what its name says (a page from
+                // before the repair sends an .xlsx for a .csv when live editing can't connect). A file that already
+                // has the wrong ending may stay so. Asked after the version: a page that is behind makes a copy.
+                if starbase_templates::kinds::other_spreadsheet(&path, body)
+                    && !starbase_templates::kinds::other_spreadsheet(&path, &fs::read(&fpath)?)
+                {
+                    let ext = split_existing(&base_of(&path)).1.to_lowercase();
+                    if replace {
+                        let why = format!("What you chose isn't a {ext} file, so it can't replace this one: upload it as a new file");
+                        return Ok(Reply::Json(json!({"error": why, "name": base_of(&path)}), 422));
+                    }
+                    // A page's save hears what it hears when the file changed: also a page from before the repair
+                    // then keeps what it sent as an .xlsx copy beside it, instead of sending it again and again.
+                    let why = format!("this would turn the {ext} file into another kind of file: save it as a copy");
+                    return Ok(Reply::Json(json!({"error": why, "name": base_of(&path), "folder": parent_of(&path)}), 409));
                 }
                 // Kanban and Notes autosaves keep no version each (one put over it on purpose does, below).
                 // Other writes keep their existing history policy.

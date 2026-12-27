@@ -1106,7 +1106,12 @@ fn a_truly_deleted_folder_still_drops_its_ids() {
     let c = id_at(&files, "Other/c.xlsx").unwrap();
     let deep = id_at(&folders, "Work/Deep").unwrap();
     fs::remove_dir_all(dir.join("Work")).unwrap();
-    assert_eq!(store.path_of(&a).unwrap(), None, "a deleted file is not served");
+    {
+        // As a request does it: only a look-up under the store lock lists the folders again (card 640).
+        let lock = crate::lockstat::TimedMutex::new();
+        let _g = lock.lock().unwrap();
+        assert_eq!(store.path_of(&a).unwrap(), None, "a deleted file is not served");
+    }
     let saved = store.load_index();
     assert!(!saved.contains_key(&a), "deleted file's id dropped");
     assert!(id_at(&saved, "Work/Deep/b.xlsx").is_none(), "deleted file's id dropped (deep)");

@@ -8,7 +8,7 @@ use serde_json::json;
 use starsheets_sync::ToServer;
 
 use super::super::COPY_FAILS;
-use super::super::tests::{Tab, edit, join_as, leave, take_applied};
+use super::super::tests::{Tab, edit, holds, join_as, leave, next, ods_file, take_applied};
 use super::*;
 use crate::App;
 use crate::store::Store;
@@ -19,6 +19,7 @@ const LONG: Duration = Duration::from_secs(60);
 fn app(files: &[&str]) -> (Shared, Vec<String>, PathBuf) {
     let dir = crate::testapp::temp_folder("starsheets-stop");
     for f in files {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
         std::fs::write(dir.join(f), "a,b\n1,2\n").unwrap();
     }
     let store = Store { root: dir.clone(), keep: 3, spaces: false };
@@ -144,6 +145,26 @@ fn a_file_that_cannot_be_saved_at_the_stop_is_kept_as_a_copy() {
     assert!(told(&rest(&mut a), "are kept in"));
 }
 
+/// Card 667: a .csv with a second sheet is not saved at the stop either: all sheets go into one copy.
+#[test]
+fn a_csv_with_two_sheets_is_kept_as_one_copy_at_the_stop() {
+    let (app, ids, dir) = app(&["t.csv"]);
+    let was = read(&dir, "t.csv");
+    let mut a = open(&app, &ids[0], "a");
+    typed(&app, &ids[0], &mut a, "C1", "first");
+    edit(&app, &ids[0], &mut a, "home.insertSheet", json!({"name": "Two"}));
+    take_applied(&mut a);
+    typed(&app, &ids[0], &mut a, "A1", "second");
+    assert_eq!(app.rooms.stop(&app, LONG), Stopped { copied: 1, ..Stopped::default() });
+    assert_eq!(read(&dir, "t.csv"), was);
+    let copies = copies(&dir);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let name = copies[0].file_name().unwrap().to_string_lossy();
+    let held = super::super::tests::one_sheet::sheets(&dir, &name);
+    assert!(held.len() == 2 && held[0].1.contains("first") && held[1].1 == "second", "{held:?}");
+    assert!(told(&rest(&mut a), "holds one sheet"));
+}
+
 /// Nobody can tell who may still have it open: what was taken before is still said to be kept.
 #[test]
 fn what_became_of_the_last_changes_is_said_although_rights_cannot_be_read() {
@@ -173,6 +194,85 @@ fn changes_that_can_go_nowhere_are_said_to_be_lost() {
     let all = rest(&mut a);
     assert!(told(&all, "couldn't be saved. Please check"), "{all:?}");
     assert!(!all.iter().any(|m| matches!(m, ToClient::Saved { .. })), "never shown as saved");
+}
+
+/// Card 640: moved away by hand, for good, with changes not saved yet: they are kept where the file was. Also
+/// when the page had been told before that the file is gone.
+#[test]
+fn changes_to_a_file_moved_away_by_hand_are_kept_at_the_stop() {
+    for (name, seen) in [("t.csv", false), ("t.csv", true), ("t.ods", false), ("t.ods", true)] {
+        let (app, ids, dir) = app(&["Old/keep.csv", "New/n.csv", "t.csv"]);
+        let (from, to) = (format!("Old/{name}"), format!("New/{name}"));
+        std::fs::write(dir.join(&from), if name.ends_with(".ods") { ods_file() } else { b"a,b\n1,2\n".to_vec() }).unwrap();
+        let id = app.store.synced_index().unwrap().into_iter().find(|(_, p)| *p == from).unwrap().0;
+        assert!(!ids.contains(&id));
+        let mut a = open(&app, &id, "a");
+        let before = std::fs::read(dir.join(&from)).unwrap();
+        typed(&app, &id, &mut a, "C1", "kept");
+        std::fs::rename(dir.join(&from), dir.join(&to)).unwrap();
+        while seen && !matches!(next(&mut a), ToClient::Moved { binned: true, .. }) {}
+        assert_eq!(app.rooms.stop(&app, LONG), Stopped { copied: 1, ..Stopped::default() }, "{name}, seen: {seen}");
+        let kept = copies(&dir.join("Old"));
+        assert_eq!(kept.len(), 1, "{name}");
+        assert!(holds("copy.xlsx", &std::fs::read(&kept[0]).unwrap(), "kept"), "{name}: what was typed");
+        assert_eq!(std::fs::read(dir.join(&to)).unwrap(), before, "{name}: the moved file stays as it is");
+        assert!(!dir.join(&from).exists(), "{name}: nothing at its old place");
+        assert!(told(&rest(&mut a), "in the same folder"));
+    }
+}
+
+/// Its whole folder went and left the one above empty: that may be a network folder that dropped out, whose
+/// ids are held for as long as it stays empty. So the copy goes above it.
+#[test]
+fn a_copy_at_the_stop_never_goes_into_a_folder_left_empty() {
+    let (app, ids, dir) = app(&["Up/Old/t.csv", "keep.csv"]);
+    let mut a = open(&app, &ids[0], "a");
+    typed(&app, &ids[0], &mut a, "C1", "kept");
+    std::fs::rename(dir.join("Up/Old"), dir.with_extension("away")).unwrap();
+    assert_eq!(app.rooms.stop(&app, LONG), Stopped { copied: 1, ..Stopped::default() });
+    assert_eq!(copies(&dir).len(), 1);
+    assert_eq!(std::fs::read_dir(dir.join("Up")).unwrap().count(), 0, "still empty");
+    assert!(told(&rest(&mut a), "in a folder above it"));
+    std::fs::rename(dir.with_extension("away"), dir.join("Up/Old")).unwrap();
+    assert_eq!(app.store.synced_index().unwrap().get(&ids[0]).map(String::as_str), Some("Up/Old/t.csv"), "its id is back");
+}
+
+/// In the Bin: as before, no copy appears where somebody deleted the file.
+#[test]
+fn changes_to_a_file_in_the_bin_leave_no_copy_at_the_stop() {
+    let (app, ids, dir) = app(&["t.csv", "keep.csv"]);
+    let mut a = open(&app, &ids[0], "a");
+    typed(&app, &ids[0], &mut a, "C1", "gone");
+    {
+        let _g = app.lock.lock().unwrap();
+        crate::listcache::changed();
+        app.store.route_said("DELETE", &["files".into(), ids[0].clone()], &Default::default(), None, b"").unwrap();
+    }
+    assert_eq!(app.rooms.stop(&app, LONG), Stopped { lost: 1, ..Stopped::default() });
+    assert!(copies(&dir).is_empty());
+    assert!(told(&rest(&mut a), "couldn't be saved. Please check"));
+}
+
+/// Nor when it was seen in the Bin and has since been deleted for good.
+#[test]
+fn changes_to_a_file_deleted_for_good_leave_no_copy_at_the_stop() {
+    let (app, ids, dir) = app(&["t.csv", "keep.csv"]);
+    let mut a = open(&app, &ids[0], "a");
+    typed(&app, &ids[0], &mut a, "C1", "gone");
+    {
+        let _g = app.lock.lock().unwrap();
+        crate::listcache::changed();
+        app.store.route_said("DELETE", &["files".into(), ids[0].clone()], &Default::default(), None, b"").unwrap();
+    }
+    while !matches!(next(&mut a), ToClient::Moved { binned: true, .. }) {}
+    {
+        let _g = app.lock.lock().unwrap();
+        assert!(app.store.in_bin(&ids[0]));
+        std::fs::write(dir.join(".starsheets/bin.json"), "{}").unwrap();
+        assert!(!app.store.in_bin(&ids[0]), "nothing says any more that it was in the Bin");
+    }
+    assert_eq!(app.rooms.stop(&app, LONG), Stopped { lost: 1, ..Stopped::default() });
+    assert!(copies(&dir).is_empty());
 }
 
 /// Changed in Excel in the last seconds: their version stays, ours goes into a copy, as ever.

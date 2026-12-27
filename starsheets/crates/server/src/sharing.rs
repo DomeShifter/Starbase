@@ -1202,6 +1202,19 @@ impl Access {
         self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false)
     }
 
+    /// What I may do with `file` by where it was last seen (`path`), for a file that is not there now, so in no
+    /// list (card 640): by its folder's shares as they are now, or its own.
+    pub fn role_where_it_was(&self, file: &str, path: &str) -> Role {
+        if self.hidden.contains(file) {
+            return Role::None;
+        }
+        let there = self.folder_role(&crate::store::parent_of(path));
+        if self.user.is_none() || self.in_drive(path) || self.unseen_drive(path).is_some() {
+            return there;
+        }
+        there.max(self.role_from(self.files.get(file).cloned().into_iter(), false))
+    }
+
     /// Whether a file shows in my lists: mine, or shared with me by name (itself or a folder it's
     /// in). A file opened only through its link isn't listed, as in Drive.
     pub fn file_listed(&self, file: &str) -> bool {
