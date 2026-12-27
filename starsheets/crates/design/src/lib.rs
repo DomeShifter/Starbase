@@ -764,6 +764,8 @@ pub mod status_bar;
 /// Taken dates and places as the detail rules read them (earlier, same moment, how exact).
 pub mod taken;
 #[cfg(feature = "egui")]
+pub mod toolbar;
+#[cfg(feature = "egui")]
 pub mod topbar;
 /// "Is the person typing?": every app asks it before Escape closes anything (card 167).
 #[cfg(feature = "egui")]

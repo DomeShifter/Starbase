@@ -30,6 +30,8 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "format_indent_decrease",
     "format_indent_increase",
     "format_clear",
+    "format_paint",
+    "format_size",
     "format_color_text",
     "format_color_fill",
     "ink_highlighter",
