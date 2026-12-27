@@ -208,7 +208,7 @@ pub fn emoji_pictures() -> Pictures {
 fn pictures_of(font: EmojiFont, failed: bool) -> Pictures {
     match font {
         EmojiFont::Here => Pictures::Here,
-        EmojiFont::Coming if failed => Pictures::Coming,
+        EmojiFont::Coming if failed => Pictures::Again,
         EmojiFont::NotAsked | EmojiFont::Coming => Pictures::Coming,
         EmojiFont::Missing { .. } => Pictures::Missing,
     }

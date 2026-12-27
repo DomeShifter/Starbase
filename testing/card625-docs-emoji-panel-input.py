@@ -148,6 +148,79 @@ def more(s):
     check("300 pages: Undo takes it back", line().rstrip() == "Last", line()[-40:])
 
 
+def place(s, t):
+    at = tile(s, t)
+    return at and (round(at[0], 1), round(at[1], 1))
+
+
+def tabs(s):
+    """Tab goes between the search and the list; Escape gives the page its keyboard back from everywhere."""
+    for half in ("Emoji", "Special characters"):
+        doc(s, "Hi")
+        for n in range(6):
+            open_menu(s, half)
+            kept = []
+            for _ in range(n):
+                s.key("Tab", settle=0.3); kept.append(panel(s).get("keyboard"))
+            s.key("Escape", settle=0.4); closed = panel(s).get("open") is False
+            typ(str(n), 0.4)
+            check(f"{half}: Tab {n} times, Escape, and the next letter is in the text",
+                  all(k is True for k in kept) and closed and text(s) == "Hi" + "".join(map(str, range(n + 1))), (kept, closed, text(s)))
+    open_menu(s); s.key("Tab", settle=0.3)
+    first = panel(s).get("marked")
+    s.key("Right", settle=0.3); second = panel(s).get("marked"); s.key("Tab", settle=0.3); back = panel(s).get("marked")
+    check("Tab marks the first of the list, the arrows walk on, Tab goes back", first and second and first != second and back is None, (first, second, back))
+    typ("uk"); one(s); s.key("Tab", settle=0.3); s.key("Return")
+    check("Tab after a search, then Enter, picks the find", text(s).endswith("🇬🇧"), text(s))
+
+
+def toned(s):
+    """Emoji in a skin tone, code by code, in the saved file. The tone is Medium light since the checks above."""
+    doc(s, "a")
+    check("the tone is still Medium light", panel(s).get("tone") == 2, panel(s).get("tone"))
+    want = "a"
+    for name, codes in (("thumbs up", [0x1F44D, 0x1F3FC]), ("victory hand", [0x270C, 0x1F3FC]),
+                        ("people holding hands", [0x1F9D1, 0x1F3FC, 0x200D, 0x1F91D, 0x200D, 0x1F9D1, 0x1F3FC]), ("party popper", [0x1F389])):
+        open_menu(s); typ(name); one(s); s.key("Return")
+        want += "".join(map(chr, codes))
+    s.shot(f"toned-{s.br}")
+    codes = lambda t: [f"{ord(c):X}" for c in t]
+    check("the text has them code by code", codes(text(s)) == codes(want), codes(text(s)))
+    fid, xml = saved(s)
+    got = word_text(s, fid)
+    check("and the saved file too", codes(got) == codes(want), codes(got))
+
+
+def retry(s):
+    """The font fails, is fetched again by itself, fails once more and then comes: no emoji moves on the screen."""
+    held, seen_urls = [], []
+
+    def answer(route):
+        seen_urls.append(1)
+        route.abort() if len(seen_urls) == 1 else held.append(route)
+
+    s.ctx.route("**/NotoColorEmoji*", answer)
+    try:
+        doc(s, "a")
+        open_menu(s, "Special characters")
+        check("Special characters alone ask for no emoji font", not seen_urls and panel(s).get("font") == "Coming", (seen_urls, panel(s).get("font")))
+        typ("star")
+        check("a search there that finds emoji does, and a refusal is said", s.wait_for(lambda: panel(s).get("font") == "Missing", 20), panel(s).get("font"))
+        time.sleep(0.4); s.shot(f"characters-missing-{s.br}")
+        at = {"Missing": place(s, "⭐")}
+        for state, act in (("Again", None), ("Missing again", "abort"), ("Again twice", None), ("Here", "continue_")):
+            if act:
+                getattr(held.pop(), act)()
+            s.need(s.wait_for(lambda: panel(s).get("font") == state.split()[0] and (act or held), 30, 0.1), f"the font is: {state}", panel(s).get("font"))
+            time.sleep(0.4); at[state] = place(s, "⭐")
+            if state == "Again":
+                s.shot(f"characters-again-{s.br}")
+        check("no emoji moved before, during and after the tries", at["Missing"] and len(set(at.values())) == 1, at)
+        s.shot(f"characters-come-{s.br}")
+    finally:
+        s.ctx.unroute("**/NotoColorEmoji*")
+
+
 def checks(s):
     s.pg.on("request", lambda r: asked.append(r.url) if "NotoColorEmoji" in r.url else None)
     with s.setup():
@@ -155,6 +228,15 @@ def checks(s):
         doc(s, "Hi ")
         s.need(text(s).startswith("Hi"), "typing reaches the page", text(s))
     check("a text without emoji asks for no emoji font", not asked, asked)
+    open_menu(s, "Special characters"); time.sleep(0.5)
+    check("nor do the special characters by themselves", not asked, asked)
+    typ("star")
+    check("a search in Special characters that finds emoji fetches it", s.wait_for(lambda: panel(s).get("font") == "Here", 20) and len(asked) == 1, (panel(s).get("font"), asked))
+    s.wait_for(lambda: panel(s).get("waiting") is False, 20); time.sleep(0.5)
+    check("both halves' stars are there", tile(s, "★") and tile(s, "⭐"), panel(s).get("tiles"))
+    s.shot(f"characters-star-{s.br}")
+    s.key("Escape", settle=0.3); s.key("Escape", settle=0.3)
+    asked.clear(); doc(s, "Hi ")
 
     open_menu(s)
     p = panel(s)
@@ -257,6 +339,9 @@ def checks(s):
         b.ctx.close()
 
     more(s)
+    tabs(s)
+    toned(s)
+    retry(s)
 
     # The font can't be had.
     s.ctx.route("**/NotoColorEmoji*", lambda route: route.abort())

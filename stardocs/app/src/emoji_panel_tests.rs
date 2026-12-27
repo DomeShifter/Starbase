@@ -258,8 +258,7 @@ fn alone_the_emoji_font_is_asked_for() {
 #[test]
 fn a_search_in_special_characters_asks_for_the_emoji_font() {
     let me = std::env::current_exe().unwrap();
-    let out =
-        std::process::Command::new(me).args(["--exact", "emoji_panel_tests::alone_the_emoji_font_is_asked_for", "--ignored"]).output().unwrap();
+    let out = std::process::Command::new(me).args(["--exact", "emoji_panel_tests::alone_the_emoji_font_is_asked_for", "--ignored"]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }

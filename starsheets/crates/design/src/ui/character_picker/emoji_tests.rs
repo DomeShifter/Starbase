@@ -443,12 +443,13 @@ fn tab_goes_between_the_search_and_the_list_and_nowhere_else() {
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(Picker::box_id()));
     };
     let mut h = emoji_window();
+    let first = h.state().p.listed()[0];
     for m in [Modifiers::NONE, Modifiers::SHIFT] {
         assert_eq!(h.state().p.marked(), None);
         tab(&mut h, m);
-        assert_eq!(h.state().p.marked(), Some("😀"), "the first of the list");
+        assert_eq!(h.state().p.marked(), Some(first), "the first of the list");
         frame(&mut h, vec![key(Key::ArrowRight, Modifiers::NONE)]);
-        assert_ne!(h.state().p.marked(), Some("😀"), "the arrows walk on");
+        assert_ne!(h.state().p.marked(), Some(first), "the arrows walk on");
         tab(&mut h, m);
         assert_eq!(h.state().p.marked(), None, "back in the box");
     }

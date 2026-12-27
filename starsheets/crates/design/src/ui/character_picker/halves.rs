@@ -1,5 +1,5 @@
 //! What the character picker has besides its one list (card 625): the switch between its two halves,
-//! the skin tone, and what stands above the emoji when their pictures can't be had.
+//! the skin tone, and what stands under the emoji when their pictures can't be had.
 use egui::{CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::{Answer, EMOJI_GLYPH, Half, Host, Keyboard, Picker, TILE};
@@ -38,11 +38,17 @@ impl Picker {
             self.tones = false;
             (self.over, self.shown) = (None, None);
         }
-        if picked.is_some() || parts.iter().any(egui::Response::clicked) {
-            self.keyboard = Keyboard::Box;
-            self.fresh = true;
-            ui.ctx().memory_mut(|m| m.request_focus(Self::box_id()));
+        if picked.is_some() || parts.iter().any(|r| r.clicked() || r.has_focus()) {
+            self.to_box(ui.ctx());
         }
+    }
+
+    /// The search box has the keyboard. Also when Tab came from elsewhere on the page to a button of the panel:
+    /// there it would be neither the box's nor the page's.
+    pub(super) fn to_box(&mut self, ctx: &egui::Context) {
+        self.keyboard = Keyboard::Box;
+        self.fresh = true;
+        ctx.memory_mut(|m| m.request_focus(Self::box_id()));
     }
 
     /// The button beside the search box.
@@ -97,13 +103,14 @@ impl Picker {
         }
     }
 
-    /// The words above the list when the pictures did not come.
-    pub(super) fn banner(&mut self, ui: &mut Ui, r: Rect, look: &Look) {
+    /// The words under the list when the pictures did not come; `again`: they are being fetched once more.
+    pub(super) fn banner(&mut self, ui: &mut Ui, r: Rect, look: &Look, again: bool) {
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("picker_banner").max_rect(r).layout(layout));
-        ui.label(egui::RichText::new("The colour emoji did not load.").size(text::BODY).color(look.text));
+        let words = if again { "Loading the colour emoji again…" } else { "The colour emoji did not load." };
+        ui.label(egui::RichText::new(words).size(text::BODY).color(look.text));
         ui.add_space(space::S);
-        if link(&ui, look, pos2(ui.cursor().left(), r.center().y), egui::Align2::LEFT_CENTER, "Try again") {
+        if !again && link(&ui, look, pos2(ui.cursor().left(), r.center().y), egui::Align2::LEFT_CENTER, "Try again") {
             self.asked.push(Answer::Retry);
         }
     }

@@ -192,6 +192,8 @@ pub struct Picker {
     extra: Option<Entry>,
     rect: Option<Rect>,
     offset: f32,
+    /// The words about the pictures stood under the list since it opened: it keeps their room at its end.
+    told: bool,
     jump: Option<f32>,
     reveal: bool,
     /// The tab that was clicked, at the place the list then had.
@@ -369,6 +371,11 @@ impl Picker {
 
     fn run(&mut self, ctx: &Context, mut h: Host<'_>) -> Vec<Answer> {
         let mut out = Vec::new();
+        let tab = |e: &Event| matches!(e, Event::Key { key: Key::Tab, pressed: true, .. });
+        if self.keyboard != Keyboard::Page && ctx.input(|i| i.events.iter().any(tab)) {
+            // Tab is the panel's here ([`Self::take_arrows`]): egui moves the keyboard nowhere.
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
         if let Some((t, late)) = self.waiting.take() {
             ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
             self.leave_to_page(ctx);
@@ -610,7 +617,8 @@ impl Picker {
     }
 
     /// Takes the arrow keys that walk through the list out of the frame, in order. Left and right
-    /// move the text cursor while one is in the box; typing goes back to the box.
+    /// move the text cursor while one is in the box; typing goes back to the box. Tab goes from the
+    /// box into the list and back.
     fn take_arrows(&mut self, ctx: &Context) -> Vec<Step> {
         let mut steps = Vec::new();
         ctx.input_mut(|i| {
@@ -618,6 +626,17 @@ impl Picker {
                 if edits(e) {
                     self.keyboard = Keyboard::Box;
                     steps.clear();
+                }
+                if matches!(e, Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt) {
+                    if self.keyboard == Keyboard::List {
+                        self.keyboard = Keyboard::Box;
+                        self.mark = self.first_find();
+                        steps.clear();
+                    } else {
+                        self.keyboard = Keyboard::List;
+                        steps.push(Step { key: Key::ArrowDown, enter: true });
+                    }
+                    return false;
                 }
                 match arrow(e) {
                     Some(k) if k == Key::ArrowDown || self.keyboard == Keyboard::List => {
@@ -789,8 +808,11 @@ impl Picker {
         ui.interact(top, Id::unique("starbase_character_picker_top"), Sense::DRAG);
         let mut t = part(ui, Rect::from_min_max(inner.min, pos2(inner.right(), top.bottom())), "top");
         self.switch(&mut t, h);
-        let mut closed = false;
-        t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| closed = close_button(ui, look, "Close").clicked());
+        let x = t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close_button(ui, look, "Close")).inner;
+        let closed = x.clicked();
+        if x.has_focus() {
+            self.to_box(ui.ctx());
+        }
         // The search box, always with the same name, so that it can be given the keyboard before it is drawn.
         let search = Rect::from_min_size(pos2(inner.left(), top.bottom()), vec2(inner.width(), size::FIELD_HEIGHT));
         let (search, tone) = if self.half == Half::Emoji { halves::button_beside(search) } else { (search, Rect::NOTHING) };
@@ -821,14 +843,18 @@ impl Picker {
         }
         if self.half == Half::Emoji {
             self.tone_button(ui, tone, h);
-            if h.pictures == Pictures::Missing {
-                self.banner(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), halves::BANNER)), look);
-                y += halves::BANNER;
-            }
         }
         let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - PREVIEW), rect.max);
         ui.painter().hline(rect.x_range(), bar.top(), Stroke::new(1.0, look.edge));
-        let list = Rect::from_min_max(pos2(inner.left(), y), pos2(rect.right() - space::S, bar.top()));
+        let mut list = Rect::from_min_max(pos2(inner.left(), y), pos2(rect.right() - space::S, bar.top()));
+        // Under the list, which so stays where it is when they come and go: the fetch is tried again by itself,
+        // and a click must not land on the row above.
+        if self.shows_emoji() && matches!(h.pictures, Pictures::Missing | Pictures::Again) {
+            self.told = true;
+            list.max.y -= halves::BANNER;
+            let r = Rect::from_min_size(pos2(inner.left(), list.bottom()), vec2(inner.width(), halves::BANNER));
+            self.banner(ui, r, look, h.pictures == Pictures::Again);
+        }
         if self.list.cells.is_empty() && !self.query.trim().is_empty() {
             let coded = typed_code(&self.query).is_some();
             let words = if coded { h.no_font } else { h.nothing };
@@ -884,6 +910,7 @@ impl Picker {
 
     fn draw_list(&mut self, ui: &mut Ui, area: Rect, h: &mut Host<'_>) {
         let look = h.look;
+        let height = self.list.height + space::S + if self.told { halves::BANNER } else { 0.0 };
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("list").max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
         set_scroll_bars(ui.style_mut());
         let jumped = self.jump.take();
@@ -902,12 +929,12 @@ impl Picker {
             }
         }
         if let Some(y) = target {
-            scroll = scroll.vertical_scroll_offset(y.clamp(0.0, (self.list.height + space::S - area.height()).max(0.0)));
+            scroll = scroll.vertical_scroll_offset(y.clamp(0.0, (height - area.height()).max(0.0)));
         }
         let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         let out = scroll.show_viewport(&mut ui, |ui, view| {
             ui.set_width(PER_ROW as f32 * TILE);
-            ui.set_height(self.list.height + space::S);
+            ui.set_height(height);
             let origin = ui.min_rect().min;
             let from = self.list.rows.partition_point(|r| r.y + r.h < view.top());
             let rows: Vec<Row> = self.list.rows[from..].iter().take_while(|r| r.y <= view.bottom()).cloned().collect();

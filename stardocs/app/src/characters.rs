@@ -241,10 +241,6 @@ impl Characters {
         let look = *Look::pick(crate::theme::is_dark());
         let pictures = &mut self.pictures;
         pictures.frame(ctx, fonts);
-        if self.picker.half() == Half::Emoji {
-            // The font of the emoji is fetched for the panel too, not only for a text that has one.
-            wordcraft_fonts::emoji::note_emoji();
-        }
         let mut paint =
             |ui: &Ui, r: Rect, half: Half, t: &str, size: f32, colour: Color32| pictures.paint(ui, r, half == Half::Emoji, t, size, colour);
         let recent = Half::ALL.map(recent);
@@ -271,6 +267,12 @@ impl Characters {
                 no_place: (self.place == Place::Nowhere).then_some("Click in the text first"),
             },
         );
+        if self.picker.shows_emoji() && !wordcraft_fonts::emoji::emoji_met() {
+            // The font of the emoji is fetched for the panel too, not only for a text that has one: also for
+            // those a search in the special characters finds.
+            wordcraft_fonts::emoji::note_emoji();
+            ctx.request_repaint();
+        }
         // What the panel asks for itself is nothing for the page.
         let (own, answers): (Vec<_>, Vec<_>) = answers.into_iter().partition(|a| matches!(a, Answer::Tone(_) | Answer::Retry));
         for a in own {
