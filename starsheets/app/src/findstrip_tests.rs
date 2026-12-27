@@ -16,6 +16,13 @@ fn cats() -> Sheets {
     h
 }
 
+/// A key pressed and let go: one that stays down would be a repeat the next time.
+fn push(h: &mut Sheets, key: Key, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+    }
+}
+
 fn text(h: &mut Sheets, t: &str) {
     h.input_mut().events.push(Event::Text(t.into()));
 }
@@ -302,8 +309,12 @@ fn replace_changes_the_match_that_is_shown_and_no_other() {
 #[test]
 fn a_half_typed_cell_is_entered_first() {
     for button in ["find:replace", "find:all"] {
-        for (typed, held) in [("new cat", "new dog"), ("=SUM(", "")] {
+        for (typed, held) in [("new cat", "new dog"), ("a cat too many", "")] {
             let mut h = cats();
+            if held.is_empty() {
+                let rule = json!({"range": "A1:Z99", "kind": "textLength", "op": "lessThan", "formula1": "9", "errorStyle": "stop"});
+                h.state_mut().app.session.execute("data.validation", rule).unwrap();
+            }
             replacing(&mut h, "cat", "dog");
             select(&mut h, "D9");
             let page = spot(&h, "find:box").unwrap().center() + vec2(200.0, 400.0);
