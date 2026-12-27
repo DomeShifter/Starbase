@@ -368,10 +368,9 @@ fn three_accounts_each_keep_their_names() {
 }
 
 /// One account does everything once; rows, records and lines are what they were before there was a
-/// guard (`SEEN` was taken from the version before it). `others` in the records is new.
+/// guard (`people_others_seen.txt` was taken from the version before it). `others` in the records is new.
 #[test]
 fn with_one_account_everything_is_written_as_before() {
-    const SEEN: u64 = 10_601_938_941_712_211_959;
     let t = open();
     let ids: Vec<i64> = (0..12).map(|k| t.face(&format!("k{k}"), 0.1, [1.0, 0.0, k as f32 * 0.01, 0.0])).collect();
     (0..12).for_each(|k| photo(&t, &format!("ada/{k}"), &format!("h{k}"), &format!("k{k}")));
@@ -406,20 +405,32 @@ fn with_one_account_everything_is_written_as_before() {
         }
         Ok(out)
     });
-    // Random ids and times: numbered in the order they come up.
+    // Times are whole seconds, so which of them are equal depends on when the clock ticks: they
+    // read `T` in the text, and a line must be later than the ones it replaces.
+    let lines: Vec<Value> =
+        all.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()?[1].as_str().and_then(|l| serde_json::from_str(l).ok())).collect();
+    let at: HashMap<&str, u64> = lines.iter().map(|l| (l["id"].as_str().unwrap(), l["at"].as_u64().unwrap())).collect();
+    assert_eq!(at.len(), 34);
+    for l in &lines {
+        for p in l["prev"].as_array().unwrap() {
+            assert!(at[l["id"].as_str().unwrap()] > at[p.as_str().unwrap()], "{l}");
+        }
+    }
+    // Random ids: numbered in the order they come up.
     let mut text = String::new();
     for w in all.join("\n").split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
         let (word, end) = w.split_at(w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).len());
-        if word.len() >= 9 && word.chars().any(|c| c.is_ascii_digit()) {
+        if [16, 32].contains(&word.len()) {
             let next = names.len();
             text += &format!("#{}", names.entry(word.to_string()).or_insert(next));
+        } else if word.len() == 10 && word.parse::<u64>().is_ok() {
+            text += "T";
         } else {
             text += word;
         }
         text += end;
     }
-    let sum = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    assert_eq!(sum, SEEN, "{text}");
+    assert_eq!(text.lines().collect::<Vec<_>>(), include_str!("people_others_seen.txt").lines().collect::<Vec<_>>());
 }
 
 const WHO: [&str; 3] = ["ada", "bob", "cy"];
