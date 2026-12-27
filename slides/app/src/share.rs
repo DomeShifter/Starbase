@@ -157,6 +157,7 @@ impl Share {
         self.logic(ctx);
         let look = crate::dialog_kit::look();
         let bar = starbase_design::ui::message_bar::show_editor(ctx);
+        starbase_design::browser_print::frame(ctx);
         if let Some(b) = bar.action {
             crate::shell::target(ctx, "share: undo", b);
             crate::shell::target(ctx, "message-bar:action", b);

@@ -427,6 +427,14 @@ pub fn say_until_closed(ctx: &egui::Context, owner: &str, text: &str) {
     ctx.request_repaint();
 }
 
+/// Like [`say_until_closed`], with a button: for words that are the only answer to what somebody did (a print
+/// whose tab was blocked, card 648).
+pub fn say_until_closed_with(ctx: &egui::Context, owner: &str, text: &str, action: &str) {
+    let m = Message { until: f64::INFINITY, ..Message::new(0.0, owner, text, Some(action)) };
+    ctx.data_mut(|d| d.insert_temp(said_id(), Some(m)));
+    ctx.request_repaint();
+}
+
 /// The message said with [`say_firm`], as said (its `until` is the hard end).
 fn firm_id() -> egui::Id {
     egui::Id::unique("starbase_message_bar_firm")

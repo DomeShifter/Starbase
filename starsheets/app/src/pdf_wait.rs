@@ -227,7 +227,7 @@ impl PdfWait {
         }
         let Some(h) = self.0.borrow_mut().take() else { return };
         message_bar::clear(ctx, BAR);
-        app.run_held_pdf(&h.id, h.params);
+        make(app, &h.id, h.params);
         // Only the fonts of what was printed: a workbook lists some that no cell has.
         let used = app.session.print_fonts.used();
         let printed = |m: &&Missing| used.iter().any(|(name, bold, italic)| *name == m.name && *bold == m.face.bold && *italic == m.face.italic);
@@ -236,6 +236,24 @@ impl PdfWait {
         if let Some(words) = without(&names, is_print(&h.id)) {
             message_bar::say(ctx, BAR, &words, None);
         }
+    }
+}
+
+/// Makes the PDF or print of what is entered. The press entered what was typed by then (shell.rs `enters_draft`); a
+/// cell or text box opened since is put aside, for the engine's command would enter it half typed, and stays open
+/// as it was.
+fn make(app: &mut SheetApp, id: &str, params: Value) {
+    let (cell, words, mode) = (app.editor.take(), app.text_box_editor.take(), app.session.mode);
+    let typing = cell.is_some() || words.is_some();
+    let box_up = app.message.is_some();
+    app.run_held_pdf(id, params);
+    (app.editor, app.text_box_editor, app.session.mode) = (cell, words, mode);
+    // A box would take the keys from the cell that is still open.
+    if typing
+        && !box_up
+        && let Some((title, text)) = app.message.take()
+    {
+        crate::arrived::say(app, &title, text, None);
     }
 }
 
