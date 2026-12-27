@@ -28,7 +28,6 @@ const NAME_MAX: usize = 255;
 
 const NOT_FOR_YOU: &str = "You can't copy this one: you can only look at it, or it is no longer shared with you.";
 const YOURS: &str = "This one is already yours.";
-const BUSY: &str = "It is being moved right now. Try again when that is done.";
 const UNREADABLE: &str = "It couldn't be read, so it wasn't copied. Try again.";
 const EDITS_UNREADABLE: &str = "What was changed about it (its .xmp file) couldn't be read, so it wasn't copied. Try again.";
 const CHANGING: &str = "It kept changing while it was being copied. Try again.";
@@ -322,7 +321,7 @@ impl Store {
         if !acc.may_copy(id) {
             return Err(Left::Why(NOT_FOR_YOU));
         }
-        if self.not_busy(path).is_err() { Err(Left::Why(BUSY)) } else { Ok(path.clone()) }
+        if self.not_busy(path).is_err() { Err(Left::Why(crate::place::SOMETHING_MOVING)) } else { Ok(path.clone()) }
     }
 
     /// A refusal is only sure when every shared drive could be read, and `acc` knows all of mine.

@@ -70,6 +70,8 @@ const NOT_ROUTE_WORDS: &[&str] = &[
     "right",
     "separate",
     "sface",
+    "side",
+    "size",
     "ttf",
     "txt",
     "username",
