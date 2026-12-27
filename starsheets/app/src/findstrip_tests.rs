@@ -145,8 +145,7 @@ fn tab_goes_round_the_boxes() {
     h.step();
     text(&mut h, "!");
     h.run_steps(2);
-    let dbg = h.ctx.data(|d| d.get_temp::<String>(egui::Id::unique("dbg")).unwrap_or_default());
-    assert_eq!(value(&h, "Replace with"), "dog!", "{dbg}");
+    assert_eq!(value(&h, "Replace with"), "dog!");
     assert_eq!(active(&h), "D9", "no cats");
 }
 
@@ -212,7 +211,8 @@ fn a_click_on_the_bar_keeps_the_keyboard_in_the_box() {
         type_text(&mut h, "x");
         press(&mut h, Key::Backspace);
         assert_eq!(value(&h, "Find"), "cat", "{name}");
-        assert_eq!((cell(&h, "A1"), h.state().app.editor.is_none()), ("cat".into(), true), "{name}");
+        let dbg = h.ctx.data(|d| d.get_temp::<String>(egui::Id::unique("dbg")).unwrap_or_default());
+        assert_eq!((cell(&h, "A1"), h.state().app.editor.is_none()), ("cat".into(), true), "{name} {dbg}");
     }
     click(&mut h, empty);
     type_text(&mut h, "s");

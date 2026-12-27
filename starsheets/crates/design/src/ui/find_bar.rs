@@ -430,6 +430,10 @@ impl FindBar {
         }
         // A click on the strip beside a box is no click on the page: the keyboard goes (back) to the box.
         let clicked = ctx.input(|i| i.pointer.primary_pressed().then(|| i.pointer.interact_pos()).flatten());
+        if let Some(n) = wants.filter(|_| clicked.is_none()) {
+            // Another box may have had keys of this frame too.
+            ctx.memory_mut(|m| m.request_focus(find_box_id(n)));
+        }
         let on_strip = clicked.is_some_and(|p| panel.response.rect.contains(p)) && !covered;
         let focused = boxed(ctx.memory(|m| m.focused()));
         if on_strip && focused.is_none() {
