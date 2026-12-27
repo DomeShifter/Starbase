@@ -217,6 +217,9 @@ pub(super) struct Undo {
     pub(super) note: Option<Note>,
     /// `note` was said since the last look (see [`Home::newest_message`]).
     fresh: bool,
+    /// How many more drawings of `note` start its time again: said as the page opens, it can take a second or two
+    /// before the first is on the screen.
+    unseen: u8,
     next: u64,
     /// Card 271: Undo was asked while the last change was still being answered; it runs once
     /// that is done (never dropped silently). Card 539: the numbers of the actions it was asked for.
@@ -690,7 +693,11 @@ impl Home {
         if self.big.message.is_some() {
             return;
         }
-        let Some(note) = &self.undo.note else { return };
+        let Some(note) = self.undo.note.as_mut() else { return };
+        if self.undo.unseen > 0 {
+            self.undo.unseen -= 1;
+            note.until = bar_until(ctx.input(|i| i.time), note.serial.is_some());
+        }
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {
             second: None,
@@ -723,6 +730,7 @@ impl Home {
         let step = (own && !b.bin.is_empty()).then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id });
         let serial = self.undo.record("Moved to bin".into(), step.into_iter().collect());
         self.undo.note = Some(Note { text, serial, until: bar_until(ctx.input(|i| i.time), serial.is_some()), left_out: 0 });
+        self.undo.unseen = 2; // the second begins when the first is on the screen
         ctx.request_repaint();
     }
 

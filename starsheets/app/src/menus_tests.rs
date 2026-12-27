@@ -664,6 +664,9 @@ fn the_search_finds_the_rows_by_their_old_words() {
 #[test]
 fn right_click_menus_gain_no_icons() {
     for name in ["Share", "Rename", "Select all", "Full screen", "Bold", "Italic", "Underline", "Strikethrough", "Left", "Centre", "Right"] {
-        assert_eq!(shell::menu_icon_name(name), None, "{name}");
+        let drawn = |label| shell::own_icon(label, true).and_then(|i| i.uri().map(str::to_string));
+        assert!(drawn("Delete").is_some(), "control");
+        assert_ne!(drawn("Delete"), drawn("No such row"), "control: a row with an icon of its own");
+        assert_eq!(drawn(name), drawn("No such row"), "{name}: the blank");
     }
 }

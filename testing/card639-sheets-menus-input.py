@@ -5,7 +5,7 @@ Rename and Move to bin are grey. After Move to bin in Sheets and in Docs, Drive 
 In Slides, Ctrl+Alt+M opens the comment window and is not also the browser's.
 Run:  card639-sheets-menus-input.py [--testn N] [--browser chromium|firefox] [--pictures]
       Shots: shots/card639s-*.png. --pictures takes every menu and sub-menu at 1200 and 1440. Exit 1 on a FAIL, 3 = can't judge."""
-import argparse, json, os, sys, time
+import argparse, itertools, json, os, sys, time
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session
 
@@ -25,7 +25,7 @@ MENUS = {
 }
 MENUS["Format"][-1] = "Clear formatting"
 HISTORY, BARS = "ctrl+alt+shift+h", "ctrl+shift+f"
-failed = []
+failed, count = [], itertools.count(1)
 
 
 def check(name, ok, detail=""):
@@ -218,7 +218,7 @@ def on_screen(s, words, shot):
 
 
 def new_file(s, kind, where=""):
-    name = s.unique("plan")
+    name = s.unique(f"plan{next(count)}")
     r = s.pg.request.post(s.base + f"/api/new?kind={kind}&name={name}&folder={where}&token=m{time.time_ns()}")
     s.need(r.status == 201, "a new file", r.status)
     return r.json()["id"], name

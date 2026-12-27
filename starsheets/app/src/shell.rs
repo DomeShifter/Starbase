@@ -1550,7 +1550,12 @@ const MENU_GREY: egui::Color32 = starbase_design::ui::MENU_KEYS;
 /// One menu row: icon (or the same space blank when the menu has icons), 14 px label, and the
 /// shortcut in grey on the right. Rows are 32 px tall and fill the menu's width.
 pub fn menu_row(label: &str, keys: &str, with_icons: bool) -> Button<'static> {
-    starbase_design::ui::menu_row_button(icon_slot(menu_icon_name(label), with_icons), label, keys, theme::text())
+    starbase_design::ui::menu_row_button(own_icon(label, with_icons), label, keys, theme::text())
+}
+
+/// The icon of a row outside the menu bar: only Sheets' own ones.
+pub(crate) fn own_icon(label: &str, with_icons: bool) -> Option<egui::Image<'static>> {
+    icon_slot(menu_icon_name(label), with_icons)
 }
 
 /// A row's icon in a menu with icons; without one of its own a blank, which keeps the label lined up with
