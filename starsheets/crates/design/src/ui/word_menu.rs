@@ -17,8 +17,9 @@ use super::{Look, menu_row_button, menu_style, message_bar};
 pub const OWNER: &str = "dictionary";
 /// The menu's width: as wide as Sheets' cell menu.
 pub const WORD_MENU_WIDTH: f32 = 320.0;
-/// What of that isn't the words of a row: its icon, the gap after it and the room at both sides.
-const NOT_WORDS: f32 = 56.0;
+/// What of that isn't the words of a row: the room at both sides, its icon (18), the gap after it, and the two
+/// gaps before its (empty) shortcut. With less the row takes two lines.
+const NOT_WORDS: f32 = 2.0 * super::MENU_INSET + 18.0 + 14.0;
 const WINDOW: &str = "My dictionary";
 
 /// The word a menu is about.
