@@ -331,10 +331,10 @@ fn version_numbers_only_go_up_after_pruning_restore_and_moves() {
         store.keep_version(&id, &f).unwrap();
         fs::write(&f, format!("{i}")).unwrap();
     }
-    // keep = 2: older ones were pruned, yet the newest keeps rising and nothing repeats.
-    let n = numbers(&store, &id);
-    assert!(n.len() <= 2, "{n:?}");
-    assert_eq!(n[0], 5, "newest first: {n:?}");
+    // keep = 2: older ones were pruned, yet the newest keeps rising and nothing repeats. The first came
+    // from outside: it has a name, so it stays and doesn't count (card 690).
+    assert_eq!(numbers(&store, &id), [5, 4, 1], "newest first");
+    assert_eq!(store.version_list(&id).unwrap()[2]["name"], AS_IT_CAME);
     // Restore keeps the current file as a new, higher number.
     let v = store.version_list(&id).unwrap()[0]["v"].as_str().unwrap().to_string();
     let vdir = store.versions().join(&id);
