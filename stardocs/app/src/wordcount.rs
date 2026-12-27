@@ -427,8 +427,9 @@ impl WordCount {
                     egui::Popup::menu(&r).show(|ui| {
                         ui.label(egui::RichText::new("Spelling language for this document").strong());
                         if let Checked::NoDictionary(name) = &checked {
-                            let words =
-                                format!("This text is in {name}. There is no dictionary for it, so its spelling isn't checked. It keeps its language.");
+                            let words = format!(
+                                "This text is in {name}. There is no dictionary for it, so its spelling isn't checked. It keeps its language."
+                            );
                             ui.set_max_width(300.0);
                             // Not the menu's own layout: that stretches text to both edges.
                             let left = egui::Layout::top_down(egui::Align::Min);
