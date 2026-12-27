@@ -35,6 +35,10 @@ const FAILED_SHOWN: usize = 20;
 pub(in crate::home) const CHUNK: usize = 8 * 1024 * 1024;
 /// The largest file (James, card 193 Q5: every type; the server's `MAX_UPLOAD_BYTES`).
 pub(in crate::home) const MAX_FILE: u64 = 20 * 1000 * 1000 * 1000;
+/// Why a file over [`MAX_FILE`] is left out.
+const TOO_BIG: &str = "over 20 GB, the largest file that can be uploaded";
+/// Why a file is left out that the browser could not read (a dropped folder is one too).
+pub(in crate::home) const UNREAD: &str = "couldn't be read by your browser: in use by another program, moved, too big, or a folder";
 /// How often a file starts again from 0 after the server's part did not match, before it fails.
 const RESTARTS: u32 = 2;
 /// A big file whose tries ran out waits this long, then carries on by itself.
@@ -182,8 +186,8 @@ pub(in crate::home) struct UploadBatch {
     dropping: Vec<(usize, PartDrop)>,
     /// A Cancel's delete was still refused after [`DROP_TRIES`] (another page held the part).
     pub drop_failed: bool,
-    /// Files left out because they are over [`MAX_FILE`].
-    pub refused: Vec<String>,
+    /// Files left out: name, and why in plain words (over [`MAX_FILE`], unreadable, no folder for it).
+    pub refused: Vec<(String, String)>,
     /// Resume was pressed for files this page no longer has: the caller opens the picker.
     want_pick: bool,
     /// Piece size (tests use a small one).
@@ -216,7 +220,7 @@ impl UploadBatch {
 
     fn add_item(&mut self, folder: &str, name: String, size: u64, modified: u64, bytes: Option<Rc<Vec<u8>>>, skip_dup: bool) {
         if size > MAX_FILE {
-            self.refused.push(name);
+            self.leave_out(name, TOO_BIG.into());
             return;
         }
         let key = key_of(folder, &name, size, modified);
@@ -270,6 +274,11 @@ impl UploadBatch {
         if checking && let Some(u) = self.items.last_mut() {
             u.status = Status::Checking;
         }
+    }
+
+    /// A file that can't be uploaded: it is named on the bar, with the reason.
+    pub fn leave_out(&mut self, name: String, why: String) {
+        self.refused.push((name, why));
     }
 
     fn count(&self, f: impl Fn(&Status) -> bool) -> usize {
@@ -761,7 +770,8 @@ impl UploadBatch {
                 ui.label(RichText::new(format!("and {} more failed", commas(failed - FAILED_SHOWN))).size(house::NOTE).color(house::ERROR));
             }
             if !self.refused.is_empty() {
-                let words = format!("Left out (over 20 GB, the largest file that can be uploaded): {}", self.refused.join(", "));
+                let names: Vec<&str> = self.refused.iter().map(|(n, _)| n.as_str()).collect();
+                let words = format!("Left out ({TOO_BIG}): {}", names.join(", "));
                 ui.add(starbase_design::ui::copyable(RichText::new(words).size(house::NOTE).color(house::ERROR)));
             }
             if self.drop_failed {
@@ -829,6 +839,7 @@ impl UploadBatch {
         serde_json::json!({
             "total": self.total(), "busy": self.busy(), "done": self.done(), "skipped": self.skipped(), "failed": self.failed(),
             "bytes_done": self.bytes_done(), "bytes_total": self.bytes_total(),
+            "left_out": self.refused.iter().map(|(n, why)| serde_json::json!({"name": n, "why": why})).collect::<Vec<_>>(),
             "files": self.items.iter().map(|u| serde_json::json!({"name": u.name, "state": name(&u.status), "tries": u.tries})).collect::<Vec<_>>(),
         })
     }
@@ -1257,7 +1268,7 @@ mod tests {
         b.add_item("ann", "huge.mkv".into(), MAX_FILE + 1, 0, None, false);
         b.add_item("ann", "exactly.mkv".into(), MAX_FILE, 0, None, false);
         assert_eq!(b.total(), 2, "huge.mkv is not lined up; 20 GB itself is allowed");
-        assert_eq!(b.refused, vec!["huge.mkv".to_string()]);
+        assert_eq!(b.refused, vec![("huge.mkv".to_string(), TOO_BIG.to_string())]);
         let s = b.next_to_send(0.0);
         assert!(s.iter().all(|s| !s.url.contains("huge")));
         let mut h = harness(b);

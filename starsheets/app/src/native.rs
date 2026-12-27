@@ -887,8 +887,8 @@ impl eframe::App for NativeShell {
         if let Some(home) = &mut self.home {
             home.logic(ctx);
             let dropped = std::mem::take(&mut *self.drops.lock().unwrap_or_else(|e| e.into_inner()));
-            for (name, bytes, modified) in dropped {
-                home.upload(ctx, name, bytes, modified);
+            for file in dropped {
+                home.take_drop(ctx, file);
             }
             crate::house::keep(ctx);
             return;
@@ -911,11 +911,12 @@ impl eframe::App for NativeShell {
             if p.as_os_str().is_empty() {
                 continue;
             }
-            if self.home.is_some() {
+            if let Some(home) = &self.home {
                 if let Ok(bytes) = std::fs::read(&p) {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let modified = crate::localstore::modified_of(&p);
-                    self.drops.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes, modified));
+                    let file = crate::home::Dropped { to: home.drop_target(), name, bytes: Some(bytes), modified };
+                    self.drops.lock().unwrap_or_else(|e| e.into_inner()).push(file);
                 }
                 continue;
             }

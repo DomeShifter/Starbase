@@ -682,7 +682,7 @@ impl Store for LocalStore {
         for p in picked {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if let Ok(bytes) = fs::read(&p) {
-                got(name, bytes, modified_of(&p));
+                got(name, Some(bytes), modified_of(&p));
             }
         }
     }

@@ -456,7 +456,7 @@ pub(super) enum Got {
     Nothing,
     /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
     /// A picked file: name, bytes, last-modified time (ms; 0 = unknown).
-    Picked(String, Vec<u8>, u64),
+    Picked(String, crate::store::FileRead, u64),
     /// What a Paste found on the computer's clipboard (pictures, or why none), and the folder it was asked in.
     OsPaste(String, crate::store::Pasted),
     Uploaded(usize, crate::store::Answer),
@@ -1423,7 +1423,9 @@ impl PhotoMode {
                 Got::Nothing => {}
                 Got::Picked(name, bytes, modified) => {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
-                    self.upload_add(&f, name, bytes, modified);
+                    if let Some(bytes) = bytes {
+                        self.upload_add(&f, name, bytes, modified);
+                    }
                 }
                 Got::OsPaste(f, got) => {
                     if got.files.is_empty() {

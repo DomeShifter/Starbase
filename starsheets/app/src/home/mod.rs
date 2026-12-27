@@ -134,9 +134,9 @@ pub(crate) use photos::said;
 /// "Scan for new photos now", run by Settings > Photos (account.rs).
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::scan::ScanNow as PhotosScan;
-/// Files dropped on the window for the home screen, each with its last-modified time (ms; 0 =
-/// unknown), taken by [`Home::upload`] (card 193 S4 data review 3: the date goes with the bytes).
-pub(crate) type Drops = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>, u64)>>>;
+mod dropped;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use dropped::{DropTo, Dropped, Drops};
 mod animated;
 mod commands;
 #[cfg(test)]
@@ -183,6 +183,8 @@ mod typed_list_tests;
 mod undo;
 #[cfg(test)]
 mod undo_jobs_tests;
+#[cfg(test)]
+mod upload_arrives_tests;
 mod video;
 mod viewer;
 mod viewopts;
@@ -320,6 +322,8 @@ enum Reply {
     /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
     /// Files to upload: folder, name, bytes, last-modified time (ms; 0 = unknown).
     UploadFiles(Vec<(String, String, Vec<u8>, u64)>),
+    /// Files that can't be uploaded: name, and why in plain words (card 675).
+    NotUploaded(Vec<(String, String)>),
     /// A copy was made or runs as a job (the server's answer); `photos`: pasted into the Photos
     /// folder shown, list it again.
     Copied {
@@ -2495,6 +2499,12 @@ impl Home {
                     }
                     ctx.request_repaint();
                 }
+                Reply::NotUploaded(files) => {
+                    for (name, why) in files {
+                        self.uploads.leave_out(name, why);
+                    }
+                    ctx.request_repaint();
+                }
                 Reply::Copied { start, answer, photos } => {
                     self.copy_answered(ctx, start, &answer);
                     self.refresh(ctx);
@@ -2681,31 +2691,6 @@ impl Home {
         {
             self.upload_files_to(ctx, &folder);
         }
-    }
-
-    /// Files dropped on the page or picked with Upload: saved into the folder shown, any type,
-    /// under their own name (`as_is`: photo.jpg stays photo.jpg). `modified` (ms; 0 = unknown) is
-    /// the file's own last-modified time, handed over with its bytes (card 193 S4 data review 3):
-    /// a refused file's date goes with it, never to a later file.
-    pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>, modified: u64) {
-        if self.photos.alb.tab.folder_grid()
-            && let Some(folder) = self.photo_folder()
-        {
-            self.photos.upload_add(&folder, name, bytes, modified);
-            ctx.request_repaint();
-            return;
-        }
-        if self.view_only_here() {
-            self.error = Some(VIEW_ONLY.into());
-            ctx.request_repaint();
-            return;
-        }
-        let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string)) else {
-            self.error = Some("My files is unavailable.".into());
-            return;
-        };
-        self.uploads.add(&folder, name, bytes, modified, false);
-        ctx.request_repaint();
     }
 
     fn want_thumb(&mut self, ctx: &egui::Context, f: &FileRow) {

@@ -83,9 +83,9 @@ fn upload(j: &Job) {
     let files = j
         .files
         .iter()
-        .map(|(name, bytes, modified)| {
+        .filter_map(|(name, bytes, modified)| {
             let (dir, leaf) = split_name(name);
-            (j.made.get(&dir).cloned().unwrap_or_else(|| j.base.clone()), leaf, bytes.clone(), *modified)
+            Some((j.made.get(&dir).cloned().unwrap_or_else(|| j.base.clone()), leaf, bytes.clone()?, *modified))
         })
         .collect();
     j.inbox.borrow_mut().push(Reply::UploadFiles(files));
