@@ -198,9 +198,11 @@ fn each_row_still_runs_its_own_command() {
     assert_eq!(now(), want);
 }
 
-/// The rows on for somebody who may only look, as they were before. (Copy waits for something picked.)
+/// The rows on for somebody who may only look, as they were before, and since card 645 also Find, which
+/// opens without Replace. (Copy waits for something picked.)
 const FOR_A_VIEWER: &[&str] = &[
     "Edit › Copy",
+    "Edit › Find and replace",
     "Edit › Select all",
     "File › Download › Microsoft PowerPoint (.pptx)",
     "File › Download › PDF document (.pdf)",
