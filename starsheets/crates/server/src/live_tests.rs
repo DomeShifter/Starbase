@@ -49,7 +49,7 @@ pub(crate) struct Tab {
 
 /// Polls until the condition holds (at most 60 s: 10 were too few on a machine with every core busy): the room saves
 /// on its own thread, and a fixed sleep flakes under load.
-fn wait_until(mut cond: impl FnMut() -> bool) {
+pub(crate) fn wait_until(mut cond: impl FnMut() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(60);
     while !cond() && std::time::Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
@@ -65,7 +65,7 @@ fn app_with(auth: bool) -> (Shared, String, std::path::PathBuf) {
     app_named(auth, "t.csv")
 }
 
-fn app_named(auth: bool, file_name: &str) -> (Shared, String, std::path::PathBuf) {
+pub(crate) fn app_named(auth: bool, file_name: &str) -> (Shared, String, std::path::PathBuf) {
     let dir = crate::testapp::temp_folder("starsheets-live");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(file_name), "a,b\n1,2\n").unwrap();
@@ -107,7 +107,7 @@ pub(crate) fn next(t: &mut Tab) -> ToClient {
     panic!("{}: nothing from the server", t.name);
 }
 
-fn join(app: &Shared, file: &str, name: &str) -> Tab {
+pub(crate) fn join(app: &Shared, file: &str, name: &str) -> Tab {
     join_as(app, file, name, name, None, true)
 }
 
