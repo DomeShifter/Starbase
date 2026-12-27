@@ -572,7 +572,8 @@ fn mark_faces(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
             if !ids.iter().all(|id| shown.contains(id) || done.contains(id)) {
                 return Ok(None);
             }
-            let r = people_record::recorded(ix, &Action { user: user(&me), person: 0, act, send: &send }, &ids, |_, ids| faces::mark(ix, ids, st))?;
+            let by = Action { user: user(&me), person: 0, act, send: &send, whole: false };
+            let r = people_record::recorded(ix, &by, &ids, |_, ids| faces::mark(ix, ids, st))?;
             tx.commit()?;
             Ok::<_, rusqlite::Error>(Some(r))
         })
@@ -680,9 +681,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                     } else {
                         named.iter().filter(|id| mine.contains(id) && here.contains(id)).copied().collect()
                     };
-                    let r = people_record::recorded(ix, &Action { user: user(&me), person: from, act, send: &send }, &list, |_, list| {
-                        faces::mark(ix, list, st)
-                    })?;
+                    let by = Action { user: user(&me), person: from, act, send: &send, whole: named.is_empty() };
+                    let r = people_record::recorded(ix, &by, &list, |_, list| faces::mark(ix, list, st))?;
                     tx.commit()?;
                     Ok::<_, rusqlite::Error>((r, named.len().saturating_sub(list.len())))
                 })
@@ -717,7 +717,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 let to = k.fix.iter().flat_map(|f| &f.faces).find_map(|f| f.now.person);
                 // Counted again from the faces asked about that are still here.
                 let from = if let Who::Person(p) = who { p } else { 0 };
-                let rest: Vec<i64> = list.iter().copied().filter(|i| !ids.contains(i)).collect::<HashSet<_>>().into_iter().collect();
+                let rest: HashSet<i64> = mine.iter().map(|f| f.id).filter(|i| list.contains(i) && !ids.contains(i)).collect();
+                let rest: Vec<i64> = rest.into_iter().collect();
                 let theirs = s.with_db(|ix| super::others::theirs(ix.conn(), user(&me), from, true, &rest)).map_err(db_err)?.len();
                 let left = face_ids(b, MAX_REMOVE)?.len().saturating_sub(ids.len()).max(theirs);
                 return Ok(json!({"id": who.key(), "changed": ids.len(), "faces": ids, "left": left, "theirs": theirs, "record": record,
@@ -776,9 +777,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
             list.retain(|id| mine.contains(id));
             let (r, here) = s
                 .with_db(|ix| {
-                    let r = people_record::recorded(ix, &Action { user: user(&me), person: p, act, send: &send }, &list, |_, list| {
-                        faces::confirm(ix, p, list)
-                    })?;
+                    let by = Action { user: user(&me), person: p, act, send: &send, whole: false };
+                    let r = people_record::recorded(ix, &by, &list, |_, list| faces::confirm(ix, p, list))?;
                     let here: HashSet<i64> = faces::ids_of(ix.conn(), who)?.into_iter().collect();
                     Ok::<_, rusqlite::Error>((r, list.iter().filter(|id| here.contains(id)).count()))
                 })

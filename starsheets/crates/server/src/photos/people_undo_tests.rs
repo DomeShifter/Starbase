@@ -99,7 +99,7 @@ impl Ix {
     pub(super) fn act(&self, user: &str, p: i64, act: &str, send: &str, ids: &[i64]) -> Recorded {
         self.with(|ix| match act {
             "remove" => remove_and_move(ix, Who::Person(p), ids, None, user, send).map(|r| r.0),
-            _ => recorded(ix, &Action { user, person: p, act, send }, ids, |_, ids| match act {
+            _ => recorded(ix, &Action { user, person: p, act, send, whole: false }, ids, |_, ids| match act {
                 "confirm" => faces::confirm(ix, p, ids),
                 "ignore" => faces::mark(ix, ids, faces::IGNORED),
                 _ => faces::mark(ix, ids, faces::NOT_FACE),

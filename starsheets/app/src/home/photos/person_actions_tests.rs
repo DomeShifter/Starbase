@@ -1396,6 +1396,30 @@ fn hide_says_what_was_left_for_someone_else() {
     says(&hidden_with_left(5), "5 were left as they are: someone else has named them.");
 }
 
+/// "Not a face" in a card's right-click menu is about the whole person: what the server left is said
+/// in the words of Hide.
+#[test]
+fn not_a_face_on_a_card_says_what_was_left_for_someone_else() {
+    let (w, mut d) = two_people();
+    w.server.on(Method::Post, "api/photos/people/p1/notface", json!({"id": "p1", "changed": 0, "left": 3, "theirs": 3, "record": null}));
+    press(&mut d, "people:back");
+    d.frames(4);
+    let c = house::targets(&d.h.ctx)["person:0"].clone();
+    let at = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+    d.h.event(egui::Event::PointerMoved(at));
+    d.h.step();
+    for pressed in [true, false] {
+        d.h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        d.h.step();
+    }
+    d.frames(3);
+    press(&mut d, "people:ctx-notface");
+    d.frames(6);
+    let sent = w.server.sent(Method::Post, "api/photos/people/p1/notface");
+    assert_eq!(sent.iter().map(body).collect::<Vec<_>>(), [json!({})]);
+    says(&d, "3 were left as they are: someone else has named them.");
+}
+
 /// Hide for several people in the list: one message with the sum of all the answers.
 #[test]
 fn hide_for_several_people_says_the_sum_once() {

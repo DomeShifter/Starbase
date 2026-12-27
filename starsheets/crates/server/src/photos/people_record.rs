@@ -98,6 +98,8 @@ pub struct Action<'a> {
     pub act: &'a str,
     /// The page's name for it ("" without one).
     pub send: &'a str,
+    /// About a whole person, no faces picked: never a correction (others.rs).
+    pub whole: bool,
 }
 
 /// What [`recorded`] did.
@@ -136,10 +138,11 @@ pub(super) fn sent(c: &Connection, user: &str, send: &str) -> rusqlite::Result<O
 pub fn recorded<T>(ix: &Index, a: &Action, ids: &[i64], change: impl FnOnce(&mut Kept, &[i64]) -> rusqlite::Result<T>) -> rusqlite::Result<Recorded> {
     let c = ix.conn();
     // A Yes takes no face away. Taking out, moving and "Not a face" are corrections for whoever named
-    // the person: they say something about the face. Hide is about the list, and stays closed.
+    // the person: they say something about the face. Hide is about the list, and stays closed, and so
+    // does "Not a face" on a whole person.
     let theirs = |ids: &[i64]| match a.act {
         "confirm" => Ok(HashSet::new()),
-        act => others::theirs(c, a.user, a.person, matches!(act, "remove" | "notface"), ids),
+        act => others::theirs(c, a.user, a.person, matches!(act, "remove" | "notface") && !a.whole, ids),
     };
     faces::atomic(ix, "recorded", || {
         if let Some((id, undone, k)) = sent(c, a.user, a.send)? {

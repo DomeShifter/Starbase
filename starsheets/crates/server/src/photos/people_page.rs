@@ -310,7 +310,7 @@ pub(super) fn remove_and_move(
     let c = ix.conn();
     let from = if let Who::Person(p) = who { p } else { 0 };
     let (mut left, mut target) = (0, None);
-    let mut r = people_record::recorded(ix, &Action { user, person: from, act: "remove", send }, list, |k, may| {
+    let mut r = people_record::recorded(ix, &Action { user, person: from, act: "remove", send, whole: false }, list, |k, may| {
         let gone = faces::remove_in(c, who, may)?;
         left = list.len() - gone.len();
         let p = match to {

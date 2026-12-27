@@ -149,6 +149,27 @@ async fn whoever_named_the_person_takes_a_wrong_face_out() {
     }
 }
 
+/// "Not a face" on a whole person (a card's menu sends no faces) is not a correction: when both named
+/// her it leaves the other one's faces, as Hide does. Faces that were picked still go.
+#[tokio::test]
+async fn not_a_face_on_a_whole_person_leaves_what_another_account_named() {
+    let (app, ph, _, p, f) = mum("others-whole").await;
+    name(&app, "bob", &p, "Mother").await;
+    let (before, hers) = (rows(&ph), list(&app, "ada").await);
+    let r = post(&app, &format!("/api/photos/people/{p}/notface"), "bob", json!({})).await;
+    assert_eq!((r.status, n(&r.json, "changed"), n(&r.json, "left"), n(&r.json, "theirs")), (200, 0, 2, 2), "{}", r.json);
+    assert_eq!((rows(&ph), list(&app, "ada").await), (before, hers));
+    // What only Bob has goes, and the same press sent again says the same.
+    only_bobs(&ph, f[1]);
+    for _ in 0..2 {
+        let r = post(&app, &format!("/api/photos/people/{p}/notface"), "bob", json!({"send": "whole"})).await;
+        assert_eq!((n(&r.json, "changed"), n(&r.json, "left"), n(&r.json, "theirs")), (1, 1, 1), "{}", r.json);
+        assert_eq!(of(&ph, &p), vec![f[0]]);
+    }
+    let r = post(&app, &format!("/api/photos/people/{p}/notface"), "bob", json!({"faces": [f[0]]})).await;
+    assert_eq!((n(&r.json, "changed"), n(&r.json, "theirs"), of(&ph, &p).len()), (1, 0, 0), "{}", r.json);
+}
+
 /// Two people that another account gave two names stay two; the rest of the merge is done.
 #[tokio::test]
 async fn a_merge_never_joins_two_people_another_account_named() {
@@ -233,6 +254,23 @@ async fn undo_of_a_merge_leaves_a_person_named_since() {
     let u = post(&app, &format!("/api/photos/people/merges/{m}/undo"), "bob", json!({})).await;
     assert_eq!((u.status, n(&u.json, "back"), n(&u.json, "left")), (200, 2, 2), "{}", u.json);
     assert_eq!(of(&ph, &p), vec![ids.x1, ids.y1]);
+}
+
+/// A merge from before the records noted who had named whom is undone as it was then: all goes back.
+#[tokio::test]
+async fn undo_of_a_merge_from_before_the_update_puts_all_back() {
+    let (app, ph, ids) = setup("others-undo-old-record").await;
+    let (gx, gy) = (format!("g{}", ids.x1), format!("g{}", ids.y1));
+    let y = of(&ph, &gy);
+    let r = post(&app, "/api/photos/people/merge", "bob", json!({"ids": [gy], "into": gx})).await;
+    let m = n(&r.json, "merge");
+    name(&app, "ada", r.json["person"].as_str().unwrap(), "Mum").await;
+    let sql = "UPDATE merges SET kept = json_remove(kept, '$.others') WHERE id = ?1 AND json_type(kept, '$.others') = 'array'";
+    assert_eq!(ph.with_db(|ix| ix.conn().execute(sql, [m])).unwrap(), 1);
+    let u = post(&app, &format!("/api/photos/people/merges/{m}/undo"), "bob", json!({})).await;
+    assert_eq!((u.status, n(&u.json, "left")), (200, 0), "{}", u.json);
+    let with = |i: i64| ph.with_db(|ix| ix.conn().query_row("SELECT person FROM faces WHERE id = ?1", [i], |r| r.get::<_, Option<i64>>(0))).unwrap();
+    assert!(y.len() == 2 && y.iter().all(|i| with(*i).is_none()));
 }
 
 /// Ada's name was there before the merge: Undo takes back what the merge brought.

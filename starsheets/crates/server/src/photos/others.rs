@@ -4,8 +4,8 @@
 //! account hides faces, takes them out, joins two people or undoes that, this is asked:
 //! - a face is *theirs* when its person has a name by another account that has the picture too
 //!   ([`theirs`]): it is left alone and counted. Whoever named the person themselves may still take a
-//!   wrong face out, move it or say it is not a face: otherwise two accounts that named the same person
-//!   could neither of them correct her;
+//!   wrong face out, move it or say of picked faces that they are none: otherwise two accounts that
+//!   named the same person could neither of them correct her;
 //! - two people stay two when another account gave them different names and has a picture of the one
 //!   that would go ([`both_named`]);
 //! - an Undo leaves a face with a person that another account named since ([`named_since`]).
