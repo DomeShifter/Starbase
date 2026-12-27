@@ -78,7 +78,8 @@ class Deck:
             s.hook("view.notes")
             s.pg.wait_for_timeout(800)
         size = s.pg.viewport_size or {"width": s.pg.evaluate("innerWidth"), "height": s.pg.evaluate("innerHeight")}
-        s.click_xy(size["width"] * 0.55, size["height"] - 60)
+        # Right of the middle: a passing message ("Calibri isn't installed") lies over the box there.
+        s.click_xy(size["width"] * 0.85, size["height"] - 40)
         if text:
             self.type(text)
 
@@ -105,8 +106,15 @@ def pause(d):
     d.open()
     s.hook("slide.go", index=1)
     s.pg.wait_for_timeout(500)
+    s.shot("reloaded")
     d.notes("X")
-    d.res["there after a reload"] = bool(s.wait_for(lambda: "Hello from ada and more" in d.file("notesSlides").replace("X", ""), 20)) and "X" in d.file("notesSlides")
+    s.shot("reloaded-typed")
+    def both():  # the X shows that the box held the notes: it is saved among them
+        now = d.file("notesSlides")
+        return "X" in now and "Hello from ada and more" in now.replace("X", "")
+
+    d.res["there after a reload"] = bool(s.wait_for(both, 20))
+    print("  notes in the file:", d.file("notesSlides"), flush=True)
 
 
 def leave(d):
