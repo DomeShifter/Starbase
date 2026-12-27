@@ -80,10 +80,8 @@ starbase-spell = { path = "../../starsheets/crates/spell", features = ["web"] }
 # Grammar checking (grammar.rs): the messages to the shared background checker. Harper itself is
 # NOT in this app: it is the separate /spell/grammar/ wasm file (starsheets/crates/grammar-worker).
 starbase-grammar = { path = "../../starsheets/crates/grammar", features = ["web"] }
-# The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
 # The page command API (storytold/craft-libs#413): window.wordcraft over the control channel.
 craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }
-craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }
 # `glow` draws with WebGL2 only: wgpu + naga (WebGPU) cost 0.6 MB of the brotli download, and
 # WordCraft's interface paints nothing wgpu-specific (docs/research/wordcraft-trim.md).
 eframe = { workspace = true, features = ["default_fonts", "glow", "accesskit"] }
