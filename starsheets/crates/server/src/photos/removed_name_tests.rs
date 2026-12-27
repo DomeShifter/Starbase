@@ -197,7 +197,11 @@ async fn a_new_account_with_a_removed_name_sees_no_face_name_of_the_old_one() {
         let c = ix.conn();
         c.execute("INSERT INTO people(id, name, created) VALUES(1, '', 0)", [])?;
         c.execute("INSERT INTO person_names(person, user, name) VALUES(1, 'eve', 'my secret aunt')", [])?;
-        let kept = faces::Kept { names: vec![(2, "eve".into(), "her other aunt".into()), (2, "bob".into(), "Jo".into())], ..Default::default() };
+        let kept = faces::Kept {
+            names: vec![(2, "eve".into(), "her other aunt".into()), (2, "bob".into(), "Jo".into())],
+            others: Some(vec![(1, "eve".into()), (1, "bob".into())]),
+            ..Default::default()
+        };
         c.execute("INSERT INTO merges(at, user, person, kept) VALUES(1, 'bob', 1, ?1)", [serde_json::to_string(&kept).unwrap()])?;
         Ok(())
     })
@@ -210,6 +214,8 @@ async fn a_new_account_with_a_removed_name_sees_no_face_name_of_the_old_one() {
     assert_eq!(ph.with_db(|ix| faces::people(ix, "eve")).unwrap(), HashMap::new());
     let kept: String = ph.with_db(|ix| ix.conn().query_row("SELECT kept FROM merges", [], |r| r.get(0))).unwrap();
     assert!(!kept.contains("her other aunt") && kept.contains("Jo"), "bob's Undo brings back his own names only: {kept}");
+    let kept: faces::Kept = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept.others, Some(vec![(1, "bob".into())]), "nor does the record say that eve named anybody");
 }
 
 /// The index lies in a cache folder and can be gone while the decision lines are there: they are

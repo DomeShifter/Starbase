@@ -950,6 +950,11 @@ pub struct Kept {
     /// refused). None: nobody asked, or a version before card 666 undid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stayed: Option<HashSet<i64>>,
+    /// Which other accounts had named the people the faces went to, right after it (person, account):
+    /// Undo leaves a face with somebody that another account named since (others.rs). None: a record
+    /// from before this was noted, or made without a sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<(i64, String)>>,
     /// Each moved face's decision before the merge (for its line; not stored in the record).
     #[serde(skip)]
     pub before: Vec<(i64, serde_json::Value)>,
@@ -1058,7 +1063,8 @@ pub(super) fn atomic<T>(ix: &Index, name: &str, f: impl FnOnce() -> rusqlite::Re
 
 /// Writes the record of an answer (in its savepoint), which only offers faces from then on. Returns
 /// its id.
-pub(super) fn record(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<i64> {
+pub(super) fn record(c: &Connection, user: &str, p: i64, k: &mut Kept) -> rusqlite::Result<i64> {
+    k.others = super::others::at_record(c, user, p, k)?;
     super::same_faces::answered(c)?;
     c.execute("INSERT INTO merges(at, user, person, kept) VALUES(?1, ?2, ?3, ?4)", params![now(), user, p, kept_json(k)?])?;
     Ok(c.last_insert_rowid())
@@ -1105,11 +1111,20 @@ pub(super) fn record_noted(c: &Connection, user: &str, p: i64, k: &mut Kept) -> 
     Ok(m)
 }
 
+/// What a merge did: the person kept, its record, and how many entries were left apart.
+#[derive(Debug)]
+pub struct Merged {
+    pub person: i64,
+    pub record: i64,
+    pub apart: usize,
+}
+
 /// Puts every face of each of `froms` with `into`, as one change made by `user` (kept in
 /// `merges`, all or nothing). When `into` is a group and one of `froms` is a person, that
-/// person is kept instead (the named one wins); a group kept becomes a person. Returns the
-/// person and the merge record.
-pub fn merge_many(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite::Result<(i64, i64)> {
+/// person is kept instead (the named one wins); a group kept becomes a person. A person that
+/// another account calls something else than the kept one is left out ([`super::others::both_named`]);
+/// None when that leaves nothing to join.
+pub fn merge_told(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite::Result<Option<Merged>> {
     let mut all: Vec<Who> = vec![into];
     for &w in froms {
         if !all.contains(&w) {
@@ -1126,15 +1141,30 @@ pub fn merge_many(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite:
     }
     atomic(ix, "merge", || {
         let mut k = Kept::default();
-        let mut target = all[0];
+        let (mut target, mut apart) = (all[0], 0);
         for &from in &all[1..] {
-            if from != target {
+            if let (Who::Person(a), Who::Person(b)) = (from, target)
+                && a != b
+                && super::others::both_named(conn(ix), user, a, b)?
+            {
+                apart += 1;
+            } else if from != target {
                 target = Who::Person(merge_step(ix, &mut k, from, target, false)?);
             }
         }
-        let Who::Person(p) = target else { return Err(rusqlite::Error::QueryReturnedNoRows) };
-        Ok((p, record_noted(conn(ix), user, p, &mut k)?)) // s3-merge
+        if apart == all.len() - 1 {
+            return Ok(None);
+        }
+        let Who::Person(person) = target else { return Err(rusqlite::Error::QueryReturnedNoRows) };
+        let record = record_noted(conn(ix), user, person, &mut k)?; // s3-merge
+        Ok(Some(Merged { person, record, apart }))
     })
+}
+
+/// [`merge_told`] as (person, record), an error when nothing was joined (tests).
+#[cfg(test)]
+pub fn merge_many(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite::Result<(i64, i64)> {
+    merge_told(ix, user, froms, into)?.map(|m| (m.person, m.record)).ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
 /// [`merge_many`] of one, without an account (tests). Returns the person.
@@ -1207,7 +1237,7 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
     let k = self::kept(&kept)?;
     if let Some(fix) = &k.fix {
         return atomic(ix, "undo", || {
-            let n = super::people_record::undo(c, user, id, fix)?; // s3-undo
+            let n = super::people_record::undo(c, user, id, fix, k.others.as_deref())?; // s3-undo
             Ok((if n.back == 0 { Undo::Changed } else { Undo::Done(p) }, n))
         });
     }
@@ -1225,7 +1255,8 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
             return none(Undo::Changed);
         }
         confirmed_table(c)?;
-        let since = super::people_record::changed_since(c, id)?;
+        let mut since = super::people_record::changed_since(c, id)?;
+        since.extend(super::others::named_since(c, user, k.others.as_deref(), k.faces.iter().map(|f| f.0))?);
         let hand: Vec<(i64, i64)> = k.faces.iter().filter(|f| f.2 == 0).filter_map(|f| Some((f.0, f.1?))).collect();
         let nobodys = super::people_record::unfounded(c, id, &hand)?;
         let guesses: Vec<(i64, i64)> = k.faces.iter().filter(|f| f.2 != 0).filter_map(|f| Some((f.0, f.1?))).collect();
@@ -1257,11 +1288,13 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
         for (pid, n, created) in &k.people {
             c.execute("INSERT OR IGNORE INTO people(id, name, created) VALUES(?1, ?2, ?3)", params![pid, n, created])?;
         }
-        for (pid, u, n) in &k.names {
+        for (pid, u, n) in &super::others::names_back(c, user, p, &k)? {
             c.execute("INSERT OR IGNORE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![pid, u, n])?;
         }
         for u in &k.took {
-            c.execute("DELETE FROM person_names WHERE person = ?1 AND user = ?2", params![p, u])?;
+            if !super::others::still_named(c, user, u, p, stayed.iter().chain(&since))? {
+                c.execute("DELETE FROM person_names WHERE person = ?1 AND user = ?2", params![p, u])?;
+            }
         }
         for (face, old, moved) in &k.face_not {
             c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, old])?;

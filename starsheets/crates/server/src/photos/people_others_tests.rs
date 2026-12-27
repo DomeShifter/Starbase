@@ -8,7 +8,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::people_merge_tests::{Ids, list, name, post, setup};
-use super::people_undo_tests::{Ix, M, open, rng};
+use super::people_undo_tests::{Ix, open, rng};
 use crate::Shared;
 use crate::photos::Photos;
 use crate::photos::faces::{self, Undo, Who};
@@ -102,8 +102,11 @@ async fn an_edited_copy_is_still_her_picture() {
     let (app, ph, _, p, f) = mum("others-edited").await;
     let turned = ph.with_db(|ix| ix.conn().execute("UPDATE photos SET thumb = 'turned' WHERE path LIKE 'ada/%'", [])).unwrap();
     assert_eq!(turned, 3);
-    ph.with_db(|ix| ix.conn().execute("UPDATE faces SET hash = (SELECT hash FROM photos p WHERE p.path LIKE 'bob/%' AND COALESCE(p.thumb, p.hash) = faces.thumb)", []))
-        .unwrap();
+    ph.with_db(|ix| {
+        ix.conn()
+            .execute("UPDATE faces SET hash = (SELECT hash FROM photos p WHERE p.path LIKE 'bob/%' AND COALESCE(p.thumb, p.hash) = faces.thumb)", [])
+    })
+    .unwrap();
     let r = post(&app, &format!("/api/photos/people/{p}/ignore"), "bob", json!({})).await;
     assert_eq!((n(&r.json, "changed"), n(&r.json, "theirs"), of(&ph, &p)), (0, 2, f), "{}", r.json);
 }
@@ -116,9 +119,13 @@ async fn whoever_named_the_person_takes_a_wrong_face_out() {
     // Only Ada named her: Bob names her first, then he can.
     assert_eq!(n(&post(&app, &format!("/api/photos/people/{p}/remove"), "bob", json!({"faces": [f[0]]})).await.json, "theirs"), 1);
     name(&app, "bob", &p, "Mother").await;
-    ph.with_db(|ix| ix.conn().execute("UPDATE faces SET person = ?1, auto = 1, grp = NULL WHERE id = ?2", params![p[1..].parse::<i64>().unwrap(), ids.z]))
-        .unwrap();
-    for (who, face, body) in [("bob", f[0], json!({})), ("ada", f[0], json!({})), ("bob", ids.z, json!({"move_to_name": "Eva"})), ("ada", ids.z, json!({}))] {
+    ph.with_db(|ix| {
+        ix.conn().execute("UPDATE faces SET person = ?1, auto = 1, grp = NULL WHERE id = ?2", params![p[1..].parse::<i64>().unwrap(), ids.z])
+    })
+    .unwrap();
+    for (who, face, body) in
+        [("bob", f[0], json!({})), ("ada", f[0], json!({})), ("bob", ids.z, json!({"move_to_name": "Eva"})), ("ada", ids.z, json!({}))]
+    {
         let hide = post(&app, &format!("/api/photos/people/{p}/ignore"), who, json!({"faces": [face]})).await;
         assert_eq!((n(&hide.json, "changed"), n(&hide.json, "theirs")), (0, 1), "{who}: {}", hide.json);
         let before = rows(&ph);
@@ -143,7 +150,7 @@ async fn a_merge_never_joins_two_people_another_account_named() {
     let (before, hers) = (rows(&ph), list(&app, "ada").await);
     for (url, body) in [("merge".to_string(), json!({"ids": [dad], "into": mum})), (format!("{dad}/merge"), json!({"into": mum}))] {
         let r = post(&app, &format!("/api/photos/people/{url}"), "bob", body).await;
-        let said = "Can't join these two: someone else has named them as two people.";
+        let said = "Someone else has named these as two people.";
         assert_eq!((r.status, r.json["error"].as_str()), (409, Some(said)), "{}", r.json);
         assert_eq!(rows(&ph), before);
     }
@@ -331,7 +338,7 @@ fn three_accounts_each_keep_their_names() {
 /// guard (`SEEN` was taken from the version before it). `others` in the records is new.
 #[test]
 fn with_one_account_everything_is_written_as_before() {
-    const SEEN: u64 = 0;
+    const SEEN: u64 = 10_601_938_941_712_211_959;
     let t = open();
     let ids: Vec<i64> = (0..12).map(|k| t.face(&format!("k{k}"), 0.1, [1.0, 0.0, k as f32 * 0.01, 0.0])).collect();
     (0..12).for_each(|k| photo(&t, &format!("ada/{k}"), &format!("h{k}"), &format!("k{k}")));
@@ -391,6 +398,8 @@ struct Done {
     user: usize,
     send: Option<String>,
     record: i64,
+    /// With whom each face was before it.
+    whose: Vec<Option<i64>>,
     /// What everybody called the faces before it, who had a name for whom right after it, and whom
     /// each account has named first since.
     before: View,
@@ -429,7 +438,7 @@ fn whatever_the_others_press_my_names_stay() {
         let t = open();
         t.with(|ix| ix.conn().execute_batch("PRAGMA synchronous = OFF"));
         let ids: Vec<i64> = (0..7).map(|k| t.face(&format!("k{k}"), 0.1, [1.0, k as f32, 0.0, 0.0])).collect();
-        let mut held = vec![[false; 3]; 7];
+        let mut held = [[false; 3]; 7];
         for (k, h) in held.iter_mut().enumerate() {
             for u in 0..3 {
                 h[u] = !rng(&mut r).is_multiple_of(4);
@@ -440,6 +449,11 @@ fn whatever_the_others_press_my_names_stay() {
         }
         let people = [t.person("x", &ids[..3], &[]), t.person("x", &ids[3..5], &[]), t.person("x", &ids[5..7], &[])];
         t.with(|ix| ix.conn().execute("DELETE FROM person_names", []));
+        // In every third story somebody named all three before it begins.
+        if seed.is_multiple_of(3) {
+            let who = WHO[rng(&mut r) % 3];
+            people.iter().zip(["Mum", "Dad", "Eva"]).for_each(|(p, name)| call(&t, who, *p, name));
+        }
         let mut all: Vec<Done> = Vec::new();
         let mut story: Vec<String> = Vec::new();
         for step in 0..16 {
@@ -464,7 +478,10 @@ fn whatever_the_others_press_my_names_stay() {
                     }
                 }
                 "merge" => {
-                    let Some(q) = alive.iter().copied().find(|q| *q != p) else { continue };
+                    // Half the time somebody else has named as well, if there is one: chance alone seldom picks two.
+                    let both = |q: i64| (0..3).any(|u| u != me && has_name(&t, u, p) && has_name(&t, u, q));
+                    let pick = rng(&mut r).is_multiple_of(2);
+                    let Some(q) = alive.iter().copied().filter(|q| *q != p).max_by_key(|q| pick && both(*q)) else { continue };
                     let (a, b) = if rng(&mut r).is_multiple_of(2) { (p, q) } else { (q, p) };
                     let m = t.with(|ix| Ok(faces::merge_many(ix, WHO[me], &[Who::Person(a)], Who::Person(b)).ok()));
                     match m {
@@ -513,19 +530,20 @@ fn whatever_the_others_press_my_names_stay() {
                 if is == was || taken.contains(&ids[f]) {
                     continue;
                 }
-                let back = undoes.is_some_and(|k| all[k].before[&(u, f)] == *is);
-                assert!(back, "seed {seed}: {} called face {} {was:?}, now {is:?}\n{story:#?}", WHO[u], ids[f]);
+                // Back to what it was called then, or with whom it was then, by the name this account calls them now.
+                let back = undoes.is_some_and(|k| all[k].before[&(u, f)] == *is || all[k].whose[f] == with(ids[f]));
+                assert!(back, "seed {seed}: {} called face {} {was:?}, now {is:?} {story:?}", WHO[u], ids[f]);
             }
             // Named since: not even an Undo takes it.
             for (u, q) in undoes.iter().flat_map(|k| &all[*k].named).filter(|n| n.0 != by) {
                 for f in (0..ids.len()).filter(|f| held[*f][*u] && whose[*f] == Some(*q)) {
-                    assert_eq!(now[&(*u, f)], before[&(*u, f)], "seed {seed}: {} named face {} since\n{story:#?}", WHO[*u], ids[f]);
+                    assert_eq!(now[&(*u, f)], before[&(*u, f)], "seed {seed}: {} named face {} since {story:?}", WHO[*u], ids[f]);
                     *seen.entry("named since").or_default() += 1;
                 }
             }
             if let Some((send, record)) = record {
                 let had = (0..3).flat_map(|u| people.map(|q| (u, q))).filter(|(u, q)| has_name(&t, *u, *q)).collect();
-                all.push(Done { user: me, send, record, before, had, named: Vec::new() });
+                all.push(Done { user: me, send, record, before, whose, had, named: Vec::new() });
             }
         }
     }
@@ -597,4 +615,16 @@ fn without_spaces_a_move_between_top_folders_is_a_move() {
     super::testkit::settle(&svc);
     assert_eq!(id("two/a.jpg"), was);
     svc.stop();
+}
+
+/// Asked for every face of a press, so never by walking a table.
+#[test]
+fn whose_a_face_is_is_looked_up_by_index() {
+    let t = open();
+    let plan: Vec<String> = t.with(|ix| {
+        let mut st = ix.conn().prepare(&format!("EXPLAIN QUERY PLAN {}", super::super::others::WHOSE))?;
+        st.query_map(params![1, "ada"], |r| r.get(3))?.collect()
+    });
+    assert!(plan.iter().filter(|l| l.contains("photos_thumb_key") || l.contains("photos_hash")).count() == 2, "{plan:?}");
+    assert!(!plan.iter().any(|l| l.contains("SCAN f") || l.contains("SCAN n") || l.contains("SCAN p")), "{plan:?}");
 }

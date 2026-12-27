@@ -348,7 +348,9 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
   (at most 500; `remove` also takes `"photos"` and `"move_to_name"`), and `people/faces/ignore`,
   `/notface`: what they change is put down first (person, given or matched, group, question,
   hidden, confirmed). They answer `"changed"`, `"left"` (faces that had changed meanwhile and were
-  left alone) and `"record"`. `"send"` (1 to 64 letters and digits) is the page's own name for the action:
+  left alone), `"theirs"` and `"record"`. `"theirs"` is how many of `left` stayed because another account
+  that has the same picture named their person: `/ignore` and `/notface` always leave those, `/remove`
+  only while the caller has not named that person too. No name or account is given. `"send"` (1 to 64 letters and digits) is the page's own name for the action:
   sent again it is not done twice and gets the first answer.
 - `POST /api/photos/people/undo {"sends": [..]}`: undoes the caller's actions with those names.
   `{"back", "left", "yes", "early"}`: faces put back exactly as they were; faces left alone because
@@ -363,11 +365,14 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
   ends the confirmation. `/ID/take` and `/ID/unconfirm` (before card 666) answer 409.
 - `POST /api/photos/people/merge {"ids": [ID, ..], "into": ID}`: several people, groups and
   one-face entries into one, as ONE merge (all or nothing; a person among `ids` is kept when
-  `into` is a group). Answers `{"person", "merge", "pictures"}`. `/ID/merge` and a "Same
+  `into` is a group). Answers `{"person", "merge", "pictures", "left", "theirs"}`: `left` (the same number
+  as `theirs`) people stayed apart because another account gave them and the kept person two different
+  names; 409 when nothing is left to join. `/ID/merge` and a "Same
   person?" yes also answer `"merge"`. Every merge is recorded (`merges` table, never deleted).
 - `POST /api/photos/people/merges/ID/undo`: undoes the caller's latest merge (404 for someone
   else's; 409 "Can't undo: …" when a newer merge exists, it was undone, or its faces were all
-  moved by hand since). Faces moved or confirmed since stay where they are. A `"record"` of the
+  moved by hand since). Faces moved or confirmed since, or with a person another account named since,
+  stay where they are. A `"record"` of the
   calls above is undone the same way, in any order. Answers `{"person", "back", "left"}`.
 - `GET /api/photos/people/ID/alike`: every other entry the caller may see, most alike first:
   `[{"id", "name", "count", "cover", "sim"}]` (cosine of mean face embeddings, at most 2000).

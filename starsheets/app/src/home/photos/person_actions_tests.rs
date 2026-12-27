@@ -1368,3 +1368,44 @@ fn faces_that_changed_meanwhile_are_counted_in_the_bar() {
     assert!(painted(&d, "Nothing was changed. 1 had changed meanwhile and was left alone."));
     assert!(!on_screen(&d, "message-bar:action"));
 }
+
+/// Hide in the page's menu: faces another account named stay, and the page says so.
+#[test]
+fn hide_says_what_was_left_for_someone_else() {
+    for (theirs, text) in
+        [(0, ""), (1, "1 was left as it is: someone else has named it."), (5, "5 were left as they are: someone else has named them.")]
+    {
+        let (w, mut d) = page_of("p1");
+        w.server.on(Method::Post, "api/photos/people/faces/ignore", json!({"changed": 0, "left": theirs, "theirs": theirs, "record": null}));
+        press(&mut d, "people:more");
+        press(&mut d, "people:menu-hide");
+        d.frames(6);
+        assert_eq!(w.server.sent(Method::Post, "api/photos/people/faces/ignore").len(), 1);
+        if text.is_empty() {
+            assert!(!painted(&d, "someone else"), "nothing was left: nothing is said");
+        } else {
+            says(&d, text);
+        }
+    }
+}
+
+/// Hide for several people in the list: one message with the sum of all the answers.
+#[test]
+fn hide_for_several_people_says_the_sum_once() {
+    let (w, mut d) = two_people();
+    for (key, n) in [("p1", 4), ("p2", 2)] {
+        w.server.on(
+            Method::Post,
+            &format!("api/photos/people/{key}/ignore"),
+            json!({"id": key, "changed": 0, "left": n, "theirs": n, "record": null}),
+        );
+    }
+    press(&mut d, "people:back");
+    d.frames(4);
+    press(&mut d, "people:select");
+    press(&mut d, "person:0");
+    press(&mut d, "person:1");
+    press(&mut d, "people:select-hide");
+    d.frames(6);
+    says(&d, "6 were left as they are: someone else has named them.");
+}

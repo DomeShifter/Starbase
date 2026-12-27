@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use super::decisions_ix;
 use super::faces::{self, CONFIRMED_NOW, Kept, Undone};
 use super::index::Index;
+use super::others;
 
 /// Everything about one face that a person's action can change.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -110,6 +111,8 @@ pub struct Recorded {
     pub faces: Vec<i64>,
     /// The record for Undo; none when nothing changed.
     pub record: Option<i64>,
+    /// Faces left alone because another account named their person (others.rs).
+    pub theirs: usize,
 }
 
 /// `user`'s record of the action the page named `send`: (id, undone, kept).
@@ -128,9 +131,15 @@ pub(super) fn sent(c: &Connection, user: &str, send: &str) -> rusqlite::Result<O
 }
 
 /// Runs `change` on faces `ids` and records what it changed about them; all of it is kept, or
-/// none. `change` puts a person it makes in [`Kept::made`], and writes its own decision lines.
-pub fn recorded<T>(ix: &Index, a: &Action, ids: &[i64], change: impl FnOnce(&mut Kept) -> rusqlite::Result<T>) -> rusqlite::Result<Recorded> {
+/// none. `change` puts a person it makes in [`Kept::made`], and writes its own decision lines. It gets
+/// the faces it may change: those another account named are taken out here, for every action.
+pub fn recorded<T>(ix: &Index, a: &Action, ids: &[i64], change: impl FnOnce(&mut Kept, &[i64]) -> rusqlite::Result<T>) -> rusqlite::Result<Recorded> {
     let c = ix.conn();
+    // A Yes takes no face away. Taking out and moving is a correction for whoever named the person.
+    let theirs = |ids: &[i64]| match a.act {
+        "confirm" => Ok(HashSet::new()),
+        act => others::theirs(c, a.user, a.person, act == "remove", ids),
+    };
     faces::atomic(ix, "recorded", || {
         if let Some((id, undone, k)) = sent(c, a.user, a.send)? {
             if undone {
@@ -138,9 +147,15 @@ pub fn recorded<T>(ix: &Index, a: &Action, ids: &[i64], change: impl FnOnce(&mut
             }
             let list = k.fix.unwrap_or_default().faces;
             let to = list.iter().find_map(|f| f.now.person);
-            return Ok(Recorded { undone, to, faces: list.iter().map(|f| f.id).collect(), record: Some(id) });
+            // Counted again, so that the answer is the one that got lost.
+            let done: HashSet<i64> = list.iter().map(|f| f.id).collect();
+            let rest: Vec<i64> = ids.iter().copied().filter(|i| !done.contains(i)).collect();
+            let theirs = theirs(&rest)?.len();
+            return Ok(Recorded { undone, to, faces: list.iter().map(|f| f.id).collect(), record: Some(id), theirs });
         }
         faces::confirmed_table(c)?;
+        let theirs = theirs(ids)?;
+        let ids: Vec<i64> = ids.iter().copied().filter(|i| !theirs.contains(i)).collect();
         let mut seen = HashSet::new();
         let mut before = Vec::new();
         for &id in ids.iter().filter(|id| seen.insert(**id)) {
@@ -149,7 +164,7 @@ pub fn recorded<T>(ix: &Index, a: &Action, ids: &[i64], change: impl FnOnce(&mut
             }
         }
         let mut k = Kept { send: a.send.into(), ..Default::default() };
-        change(&mut k)?;
+        change(&mut k, &ids)?;
         let mut list = Vec::new();
         for (id, was) in before {
             if let Some((key, now)) = state(c, id)?
@@ -164,9 +179,9 @@ pub fn recorded<T>(ix: &Index, a: &Action, ids: &[i64], change: impl FnOnce(&mut
             None
         } else {
             k.fix = Some(Fix { act: a.act.into(), faces: list, left: 0 });
-            Some(faces::record(c, a.user, a.person, &k)?)
+            Some(faces::record(c, a.user, a.person, &mut k)?)
         };
-        Ok(Recorded { undone: false, to, faces, record })
+        Ok(Recorded { undone: false, to, faces, record, theirs: theirs.len() })
     })
 }
 
@@ -190,7 +205,7 @@ pub fn undo_sent(ix: &Index, user: &str, sends: &[String]) -> rusqlite::Result<U
         for send in sends.iter().rev() {
             match sent(c, user, send)? {
                 None => {
-                    let id = faces::record(c, user, 0, &Kept { send: send.clone(), ..Default::default() })?;
+                    let id = faces::record(c, user, 0, &mut Kept { send: send.clone(), ..Default::default() })?;
                     c.execute("UPDATE merges SET undone = 1 WHERE id = ?1", [id])?;
                     out.early += 1;
                 }
@@ -402,9 +417,12 @@ fn drop_made(c: &Connection, p: i64) -> rusqlite::Result<()> {
 
 /// Takes back record `id` (its `fix`), in the caller's savepoint. How many faces are as before
 /// again, and how many were left alone. Nothing to take back: nothing is changed.
-pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix) -> rusqlite::Result<Undone> {
+/// `others`: [`Kept::others`].
+pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix, others: Option<&[(i64, String)]>) -> rusqlite::Result<Undone> {
     faces::confirmed_table(c)?;
-    let since = changed_since(c, id)?;
+    let mut since = changed_since(c, id)?;
+    let leaves = fix.faces.iter().filter(|f| f.was.person != f.now.person).map(|f| f.id);
+    since.extend(others::named_since(c, user, others, leaves)?);
     let hand: Vec<(i64, i64)> = fix.faces.iter().filter(|f| f.was.auto == 0).filter_map(|f| Some((f.id, f.was.person?))).collect();
     let nobodys = unfounded(c, id, &hand)?;
     let guesses: Vec<(i64, i64)> = fix.faces.iter().filter(|f| f.was.auto != 0 && f.was.ok).filter_map(|f| Some((f.id, f.was.person?))).collect();
