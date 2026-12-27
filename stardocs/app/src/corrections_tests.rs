@@ -324,6 +324,12 @@ fn a_word_made_small_again_stays_small() {
     }
     typ(&mut h, "he sat there. she ");
     assert_eq!(body_text(&mut h), "We were there. he sat there. She ");
+    // Another word instead is a new sentence, with its capital.
+    for _ in 0..4 {
+        keys(&mut h, Modifiers::NONE, Key::Backspace);
+    }
+    typ(&mut h, "they ");
+    assert_eq!(body_text(&mut h), "We were there. he sat there. They ");
 }
 
 #[test]
