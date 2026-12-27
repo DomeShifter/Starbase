@@ -211,7 +211,9 @@ mod web {
     /// Once a frame (card 142 slice 6b): starts the checker with the account's choice once it
     /// answers (or this browser's after [`WAIT_FOR_ACCOUNT`]), and again when it changes.
     pub fn follow(ctx: &egui::Context) {
-        CTX.with_borrow_mut(|c| drop(c.get_or_insert_with(|| ctx.clone())));
+        CTX.with_borrow_mut(|c| {
+            c.get_or_insert_with(|| ctx.clone());
+        });
         // Another tab may have changed the words meanwhile.
         let focused = ctx.input(|i| i.focused);
         if !FOCUSED.replace(focused) && focused && STARTED.get().is_some_and(|(on, _)| on) {

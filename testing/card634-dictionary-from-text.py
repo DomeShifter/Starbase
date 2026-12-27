@@ -25,7 +25,7 @@ from starbase_ui import Session, set_theme
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,typing,refused,cross,lost,view,pictures").split(",")
+CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,typing,refused,cross,lost,view,pictures,pictures-dark").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 res = []
 PRE = {"docs": "context: word:", "slides": "word:", "kanban": "kanban:spell:", "sheets": "spell:word:"}
@@ -33,7 +33,7 @@ OWN = {"docs": "spell.myWords", "slides": "spelling.myWords", "sheets": "spell.w
 
 
 def run(case):
-    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
+    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="dark" if case.endswith("dark") else "light") as s:
         pg, rq = s.pg, s.ctx.request
         letters = lambda: "".join(chr(97 + b % 26) for b in secrets.token_bytes(6))
         own, new = "Qq" + letters(), "qz" + letters()
@@ -97,7 +97,9 @@ def run(case):
                     self.y, self.x1, self.x0 = c["y"] + c["h"] / 2, c["x"], c["x"] - 9 * len(content)
                     s.click_xy(c["x"] + 60, self.y)
                 elif app == "slides":
+                    pg.goto("about:blank")
                     s.open("slides")
+                    pg.wait_for_function("window.starslides", timeout=60000)  # the page may load itself once more
                     assert s.wait_for(lambda: s.snapshot("spelling.dictionary") and s.snapshot("spelling.kept") == "Server", 60), s.snapshot("spelling")
                     time.sleep(3)
                     s.click_text("menu:Insert")
@@ -429,10 +431,10 @@ def run(case):
             rec("the document is the same", a.text() == start, a.text())
             return
 
-        if case == "pictures":
+        if case.startswith("pictures"):
             put(own)
             for app in ("docs", "slides", "kanban", "sheets"):
-                for dark in (False, True):
+                for dark in (case.endswith("dark"),):
                     for wide in (1440, 1200):
                         with s.setup():
                             set_theme(s.ctx, dark)
