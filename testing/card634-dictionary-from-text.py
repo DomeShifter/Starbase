@@ -9,6 +9,8 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, re
  kanban   the same in a card's title and its notes; the card stays open, with the text as it was typed.
  sheets   a marked word in a cell being edited: Add, Undo, the window; the half typed cell stays open and as it was.
  lost     Docs: the server adds the word but its answer never comes; Undo still takes it out on the server.
+ typing   each app: after Undo, after closing the message and after My dictionary, what is typed at once goes on in the
+          text, at the caret.
  view     Docs, somebody who may only look: their own dictionary still works, the document is the same.
  pictures the menu and the message in each app, light and dark, 1200 and 1440.
 Args: [CASES comma].  Run by starbase-browser-kit."""
@@ -21,7 +23,7 @@ from starbase_ui import Session, set_theme
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,lost,view,pictures").split(",")
+CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,typing,lost,view,pictures").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 res = []
 PRE = {"docs": "context: word:", "slides": "word:", "kanban": "kanban:spell:", "sheets": "spell:word:"}
@@ -33,7 +35,8 @@ def run(case):
         pg, rq = s.pg, s.ctx.request
         letters = lambda: "".join(chr(97 + b % 26) for b in secrets.token_bytes(6))
         own, new = "Qq" + letters(), "qz" + letters()
-        text = f"House {own}s {new} two"
+        # Slides knows a word of theirs only as it is kept, not with an "s" at its end.
+        line = f"House {own}{'' if 'slides' in case else 's'} {new} two"
 
         def rec(what, ok, d=""):
             res.append(bool(ok))
@@ -80,8 +83,8 @@ def run(case):
             def __init__(self, app, where="title"):
                 self.app, self.pre, self.where = app, PRE[app], where
 
-            def open(self, content=text):
-                app = self.app
+            def open(self, content=None):
+                app, content = self.app, content or line
                 if app == "docs":
                     s.open("docs")
                     assert s.wait_for(lambda: s.snapshot("spell.dictionary") == "ready" and s.snapshot("spell.load") == "ok", 60), s.snapshot("spell")
@@ -107,21 +110,10 @@ def run(case):
                     pg.keyboard.type(content, delay=50)
                     time.sleep(2)
                     self.y, self.x0, self.x1 = None, 424, 760
+                    s.shot(f"{BR}-{case}-slides-open")
                 elif app == "kanban":
-                    s.open("drive")
-                    name = "Dict " + secrets.token_hex(3)
-                    r = None
-                    s.click_text("New")
-                    s.click_text("New Kanban board")
-                    s.click_text("kanban:board-name")
-                    pg.keyboard.type(name)
-                    s.click_text("kanban:create")
-                    assert s.wait_text("kanban:save:saved")
-                    r = next(f for f in js(rq.get(s.base + "/api/files"))["files"] if f["name"] == name + ".kanban")
-                    api = s.base + "/api/files/" + r["id"]
-                    data = js(rq.get(api))
-                    data["columns"][0]["cards"] = [{"title": "x", "number": None, "description": "", "label": "", "due": "", "checklist": []}]
-                    assert rq.put(api, data=data, headers={"If-Match": r["version"]}).ok
+                    board = {"version": 1, "columns": [{"name": "To do", "cards": [{"title": "x", "number": None, "description": "", "label": "", "due": "", "checklist": []}]}]}
+                    r = js(rq.post(s.base + f"/api/files?name=dict-{secrets.token_hex(3)}.kanban&folder=&as_is=1", data=json.dumps(board)))
                     pg.goto(s.base + f"/?board={r['id']}&test", wait_until="commit")
                     pg.wait_for_function("window.starsheets", timeout=180000)
                     s.need_text("kanban:card:0:0")
@@ -151,8 +143,11 @@ def run(case):
                 if self.app == "docs":
                     return (s.snapshot("text") or "").strip()
                 if self.app == "sheets":
-                    return s.snapshot("cell.input") or ""
-                return None
+                    return s.snapshot("typing.text") or s.snapshot("cell.input") or ""
+                if self.app == "kanban":
+                    card = s.snapshot("home.kanban.cardEdit") or {}
+                    return card.get("title" if self.where == "title" else "description")
+                return "".join(re.findall(r'text: "((?:[^"\\]|\\.)*)"', s.snapshot("shapeDump") or ""))
 
             def menu(self, want, never=()):
                 """Right-clicks (Sheets: clicks a marked word) along the line until the menu has the row `want`."""
@@ -169,11 +164,12 @@ def run(case):
                         if self.pre + want in t and not any(self.pre + n in t for n in never):
                             self.y = y
                             return True
-                        s.key("Escape")
+                        # On a card without the menu, Escape would close the card.
+                        if self.app != "kanban" or self.pre + "dictionary" in t:
+                            s.key("Escape")
                         time.sleep(0.25)
-                        if self.app == "slides" and self.pre + "dictionary" not in t:
-                            pass
                         x += 16
+                s.shot(f"{BR}-{case}-{self.app}-no-{want}")
                 return False
 
         def rows(a):
@@ -295,6 +291,48 @@ def run(case):
             rec("the half typed cell was still open: nothing lost, nothing of the window in it", got == new + " more", got)
             return
 
+        if case.startswith("typing"):  # typing-slides: that app alone
+            for app in case.split("-")[1:] or ("docs", "slides", "kanban", "sheets"):
+                with s.setup():
+                    if own.lower() not in words():
+                        put(own)
+                    a = App(app)
+                    a.open(new if app == "sheets" else line)
+                start = a.text()
+                s.need(new in start, f"{app}: the text can be read", start)
+                pick = "add" if app == "sheets" else "remove"
+
+                def goes_on(after, ch):
+                    """Typed straight after the click before it: both letters stand together in the text."""
+                    pg.keyboard.type(ch)
+                    ok = s.wait_for(lambda: ch in a.text() and a.text().replace(ch, "") == start, 5)
+                    rec(f"{app}: typing goes on after {after}", ok, (start, a.text()))
+                    if not ok:
+                        s.shot(f"{BR}-{app}-lost-{after.split()[-1]}")
+                        print("   ", {k: s.snapshot(k) for k in ("home.kanban.cardDialog", "home.kanban.open", "typing", "message_bar", "bar")}, flush=True)
+                    if ok:
+                        for _ in ch:
+                            s.key("BackSpace", settle=0.2)
+                    s.need(s.wait_for(lambda: a.text() == start, 5), "the text is as before", a.text())
+
+                s.need(a.menu(pick), f"{app}: the menu", list(tg())[-20:])
+                s.click_text(a.pre + pick, settle=0)
+                goes_on("a row of the menu", "12")
+                s.click_text("message-bar:action", settle=0)
+                s.shot(f"{BR}-{app}-after-undo")
+                goes_on("Undo", "34")
+                s.need(a.menu(pick), f"{app}: the menu again", list(tg())[-20:])
+                press(a.pre + pick)
+                if app == "sheets":
+                    s.click_text("message-bar:second", settle=1)
+                    s.need(window_open(), "the window")
+                    s.need(close_window(), "closed")
+                    goes_on("My dictionary", "56")
+                else:
+                    s.click_text("message-bar:close", settle=0)
+                    goes_on("closing the message", "56")
+            return
+
         if case == "lost":
             with s.setup():
                 a = App("docs")
@@ -347,7 +385,7 @@ def run(case):
                             set_theme(s.ctx, dark)
                             pg.set_viewport_size({"width": wide, "height": 800})
                             a = App(app)
-                            a.open(new if app == "sheets" else text)
+                            a.open(new if app == "sheets" else line)
                         look = f"{BR}-{app}-{'dark' if dark else 'light'}-{wide}"
                         s.need(a.menu("dictionary" if app == "sheets" else "remove"), f"{look}: the menu", list(tg())[-15:])
                         s.shot(f"{look}-menu")

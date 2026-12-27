@@ -120,6 +120,9 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
         out = bar_body(ui, look, width, &words, action.as_deref(), second.as_deref(), second.is_none());
     });
     out.bar = Some(area.response.rect);
+    // Whoever is writing goes on writing after a click here. Words that can be marked need the keyboard for Ctrl+C.
+    let beside = if stays { [out.action, out.second, out.close] } else { [out.bar, None, None] };
+    beside.into_iter().flatten().for_each(|r| super::beside_text::leaves_the_keyboard(ctx, r));
     if area.response.contains_pointer()
         && let Some(m) = msg.as_mut()
     {

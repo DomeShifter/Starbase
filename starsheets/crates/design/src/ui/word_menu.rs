@@ -80,6 +80,7 @@ pub fn word_rows(ui: &mut Ui, parts: &WordParts, book: &Book, here: &WordHere, l
         let mut row = |ui: &mut Ui, name: &str, icon: &str, label: &str, hint: &str, does: WordAct| {
             let r = ui.add(menu_row_button((parts.icon)(icon), label, "", parts.look.text));
             (parts.target)(ui.ctx(), name, r.rect);
+            super::beside_text::leaves_the_keyboard(ui.ctx(), r.rect);
             if r.on_hover_text(hint).clicked() {
                 act = Some(does);
             }

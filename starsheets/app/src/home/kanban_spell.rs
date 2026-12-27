@@ -388,6 +388,16 @@ mod tests {
             h.get_by(|n| n.label().is_some_and(|x| x.trim_end() == l)).click();
             h.run_steps(4);
         };
+        // Typing goes on in the field at once.
+        let goes_on = |h: &mut Harness<'_, String>, after: &str| {
+            let before = h.state().clone();
+            h.event(egui::Event::Text("!".into()));
+            h.run_steps(2);
+            assert!(*h.state() != before && h.state().replace('!', "") == before, "after {after}: {:?}", h.state());
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(2);
+            assert_eq!(*h.state(), before);
+        };
         menu(&mut h, 0, 5);
         assert!(has(&h, OPEN) && !has(&h, REMOVE) && !has(&h, "Ignore all") && !has(&h, "No suggestions"));
         h.key_press(egui::Key::Escape);
@@ -397,8 +407,10 @@ mod tests {
         assert!(has(&h, OPEN) && !has(&h, "Add to dictionary"));
         click(&mut h, REMOVE);
         assert!(!has(&h, OPEN) && !spelling::check_ranges("Qzcards").is_empty());
+        goes_on(&mut h, "Remove");
         click(&mut h, "Undo");
         assert!(spelling::check_ranges("Qzcards").is_empty());
+        goes_on(&mut h, "Undo");
         menu(&mut h, 14, 20);
         assert!(has(&h, "Ignore all") && has(&h, OPEN) && !has(&h, REMOVE));
         click(&mut h, "Add to dictionary");
@@ -413,6 +425,7 @@ mod tests {
             h.run_steps(3);
         }
         assert!(!spelling::dictionary_open());
+        goes_on(&mut h, "the window");
         assert_eq!(h.state(), "house Qzcards qzwrld");
     }
 

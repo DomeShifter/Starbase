@@ -58,6 +58,15 @@ fn says(h: &H, text: &str) -> bool {
     starbase_design::ui::message_bar::current(&h.ctx).is_some_and(|m| m.text == text)
 }
 
+/// What is typed after a click on a row or a message is in the text, which was `before`.
+fn goes_on(h: &mut H, before: &str) {
+    type_text(h, "!");
+    let text = body_text(h);
+    assert!(text != before && text.replace('!', "") == before, "typing goes on in the document: {text:?}");
+    keys(h, Modifiers::NONE, Key::Backspace);
+    assert_eq!(body_text(h), before);
+}
+
 /// One test: WordCraft's word list is one per process.
 #[test]
 fn s634_the_dictionary_from_the_page() {
@@ -82,6 +91,7 @@ fn s634_the_dictionary_from_the_page() {
     click(&mut h, REMOVE);
     assert!(rows(&h).is_empty(), "the menu closes");
     assert!(says(&h, "Removed \u{201c}Qzmenu\u{201d}"));
+    goes_on(&mut h, &before);
     serve(&mut server);
     assert!(server.is_empty() && !crate::dict::is_correct("qzmenus", Some("en-GB")), "gone, and marked again");
     // Ctrl+Z is the document's: it takes the typing back, never the dictionary.
@@ -94,6 +104,7 @@ fn s634_the_dictionary_from_the_page() {
     click(&mut h, "Undo");
     serve(&mut server);
     assert_eq!((body_text(&mut h), server["qzmenu"].text.as_str()), (before.clone(), "Qzmenu"));
+    goes_on(&mut h, &before);
 
     // Add to dictionary on a marked word, then the window from its message.
     right_click(&mut h, 14, 19);

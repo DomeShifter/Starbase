@@ -39,6 +39,7 @@ mod settings_window;
 mod spelling_section;
 #[cfg(feature = "settings")]
 mod units;
+mod beside_text;
 pub mod word_menu;
 #[cfg(feature = "settings")]
 pub use custom_colour::*;
