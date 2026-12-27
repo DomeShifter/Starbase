@@ -57,6 +57,10 @@ mod mystyles;
 mod page_setup;
 mod paper_marks;
 mod pasting;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pdf_wait;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pdf_wait_tests;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]
 mod public;
