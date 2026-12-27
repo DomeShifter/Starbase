@@ -116,7 +116,8 @@ pub(super) fn start(c: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     let tx = c.unchecked_transaction()?;
-    // Which pictures were looked at, first: the next steps take away what says so.
+    // Whether all, and which, pictures were looked at, first: the next steps take away what says so.
+    tx.execute(&format!("INSERT INTO face_first(one, scanned) SELECT 1, {ALL_SCANNED}"), [])?;
     tx.execute_batch(
         "INSERT OR IGNORE INTO face_seen(hash, model)
            SELECT p.hash, d.model FROM faces_done d JOIN photos p ON COALESCE(p.thumb, p.hash) = d.thumb WHERE p.hash IS NOT NULL
@@ -136,7 +137,6 @@ pub(super) fn start(c: &Connection) -> rusqlite::Result<()> {
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM people)", [], |r| r.get(0))? {
         answered(&tx)?;
     }
-    tx.execute(&format!("INSERT INTO face_first(one, scanned) SELECT 1, {ALL_SCANNED}"), [])?;
     tx.commit()
 }
 
