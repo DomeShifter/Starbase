@@ -13,6 +13,8 @@
 - Docs: while Suggesting, a correction no longer changes or removes words that were there already without marking them.
 - Docs: while Suggesting, a dash made from hyphens typed against existing text is now part of the suggestion, so refusing it takes the dash away too.
 - Docs: typing on no longer turns two hyphens further back in the paragraph ("foo--bar") into a dash. Only those in the word you just typed become one, so after Undo they stay two hyphens.
+- Docs: corrections leave web addresses, e-mail addresses and linked words alone. "https://a.org/foo--bar" could get a dash in it and then lead to another page, and a space typed right behind an existing link could change where that link goes.
+- Docs: after Undo gave the hyphen of "red - blue" back, a second space no longer makes it a dash again.
 
 Can now: choose for yourself what Docs changes while you type, on every computer at once.
 Area: docs

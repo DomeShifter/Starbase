@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Card 627, real mouse and keys: Settings > Docs > Editing > Correct while I type, and Undo right after a correction.
 Own accounts of the test server. Exit 1: the product fails; exit 3 / INVALID: the test's own set-up failed."""
-import json, os, sys, time
+import html, io, json, os, re, sys, time, zipfile
 import starbase_ui
 
 FAILS = []
@@ -13,6 +13,31 @@ CORRECTED = "“hi” the – ½ © end"  # A word in quotes gets no capital, as
 def check(ok, what, d=""):
     print(("PASS " if ok else "FAIL ") + what, str(d)[:300], flush=True)
     if not ok: FAILS.append(what)
+
+
+def with_link(shown, target):
+    """A Word file with one line: "See " and a link that says `shown` and goes to `target`."""
+    w, office = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"', "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package, types = "http://schemas.openxmlformats.org/package/2006", "application/vnd.openxmlformats"
+    parts = {
+        "[Content_Types].xml": f'<Types xmlns="{package}/content-types"><Default Extension="rels" ContentType="{types}-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{types}-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "_rels/.rels": f'<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{office}/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/_rels/document.xml.rels": f'<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{office}/hyperlink" Target="{target}" TargetMode="External"/></Relationships>',
+        "word/document.xml": f'<w:document {w} xmlns:r="{office}"><w:body><w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>{shown}</w:t></w:r></w:hyperlink></w:p></w:body></w:document>',
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, xml in parts.items(): z.writestr(name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + xml)
+    return out.getvalue()
+
+
+def links_in(data):
+    """Each link of a Word file: what it says and where it goes."""
+    z = zipfile.ZipFile(io.BytesIO(data)); goes = {}
+    for one in re.findall(r"<Relationship [^>]*>", z.read("word/_rels/document.xml.rels").decode()):
+        goes[re.search(r'\bId="([^"]*)"', one)[1]] = html.unescape(re.search(r'\bTarget="([^"]*)"', one)[1])
+    found = re.findall(r'<w:hyperlink [^>]*r:id="([^"]+)"[^>]*>(.*?)</w:hyperlink>', z.read("word/document.xml").decode(), re.S)
+    return [(html.unescape("".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)<", body))), goes[i]) for i, body in found]
 
 
 def setup(ok, what, d=""):
@@ -148,6 +173,31 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark" if "dark" 
     check(waits(), "the line is there too when the server doesn't answer"); close()
     u.pg.unroute("**/api/info*"); u.pg.unroute("**/api/me/settings"); docs(here())
     check(kept("quotes", False), "it reaches the account when that can be read again", account())
+
+    # Addresses and links stay as they are, also while Suggesting.
+    for mode in ["editing", "suggesting"]:
+        set_all({})
+        r = u.ctx.request.post(f"{u.base}/api/files?folder=ada&name={u.unique('c627-links')}.docx", data=with_link("https://a.org/one", "https://b.org/two"))
+        setup(r.status == 201, "a file with a link is made", r.status); fid = r.json()["id"]
+        docs(f"/docs/?file={fid}&test"); u.click_xy(640, 420); setup("https://a.org/one" in text(), "it is open", text())
+        if mode == "suggesting": u.hook("review.trackChanges", value=True); time.sleep(.5)
+        u.pg.keyboard.press("Control+End"); time.sleep(.3); typ(" ")
+        line("Go https://a.org/foo--bar "); u.pg.keyboard.press("Backspace"); time.sleep(.3); typ(". ")
+        got = text().rstrip().split("\n")[-1].rstrip(); check(got == "Go https://a.org/foo--bar.", f"{mode}: an address keeps its hyphens", got)
+        got = line("Go https://a.org/wait... ").rstrip(); check(got == "Go https://a.org/wait...", f"{mode}: and its three full stops", got)
+        u.shot("links-" + mode)
+        setup(u.wait_for(lambda: u.snapshot("shell.saved") == "saved" and not u.snapshot("dirty"), 40), "saved", u.snapshot("shell.saved"))
+        r = u.ctx.request.get(f"{u.base}/api/files/{fid}"); setup(r.status == 200, "the saved file", r.status); got = links_in(r.body())
+        want = [("https://a.org/one", "https://b.org/two"), ("https://a.org/foo--bar",) * 2, ("https://a.org/wait",) * 2]
+        check(got == want, f"{mode}: in the saved file each link goes where it went, or where its words say", got)
+        got = line("Red - blue ").rstrip(); setup(got == "Red – blue", "a hyphen between spaces becomes a dash", got)
+        u.pg.keyboard.press("Control+z"); time.sleep(.5); typ(" "); got = text().rstrip().split("\n")[-1].rstrip()
+        check(got == "Red - blue", f"{mode}: after Undo a second space makes no dash", got)
+        set_all({"links": False}); docs(f"/docs/?file={fid}&test"); u.click_xy(640, 420)
+        if mode == "suggesting": u.hook("review.trackChanges", value=True); time.sleep(.5)
+        want = "Go https://a.org/foo--bar and jane--doe@example.org"
+        got = line(want + " ").rstrip(); check(got == want, f"{mode}: links switched off, addresses stay as typed", got)
+    set_all({})
 
     u.sign_in("bob"); docs(); u.click_xy(640, 420)
     typ("First"); got = line(TYPED); check(got == CORRECTED, "another account has its own", got)
