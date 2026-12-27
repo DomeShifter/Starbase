@@ -257,11 +257,13 @@ fn no_word(c: &Connection, id: i64, want: &[(i64, i64)], by_hand: bool) -> rusql
         person: i64,
         /// Who it was with by hand, as the record after the ones still to read found it.
         found: Option<i64>,
+        /// A record that gave its "Yes" was asked back.
+        yes_back: bool,
     }
     let mut open: HashMap<i64, Back> = HashMap::new();
     for &(face, person) in want {
         if let Some((key, _)) = state(c, face)? {
-            open.insert(face, Back { key, person, found: Some(person).filter(|_| by_hand) });
+            open.insert(face, Back { key, person, found: Some(person).filter(|_| by_hand), yes_back: false });
         }
     }
     let mut out = HashSet::new();
@@ -271,15 +273,16 @@ fn no_word(c: &Connection, id: i64, want: &[(i64, i64)], by_hand: bool) -> rusql
         && let Some(r) = rows.next()?
     {
         let (into, undone, k) = (r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, faces::kept(&r.get::<_, String>(2)?)?);
-        // Of each face: number, key, with whom by hand before and after, and who the record says it is.
+        // Of each face: number, key, with whom by hand before and after, who the record says it is, and
+        // whether it gave the "Yes".
         let hand = |p: Option<i64>, auto: i64| p.filter(|_| auto == 0);
-        let merged = k.faces.iter().map(|f| (f.0, None, hand(f.1, f.2), Some(into), Some(into)));
-        let no = k.no.iter().map(|f| (f.0, None, None, None, None));
+        let merged = k.faces.iter().map(|f| (f.0, None, hand(f.1, f.2), Some(into), Some(into), false));
+        let no = k.no.iter().map(|f| (f.0, None, None, None, None, false));
         let fixed = k.fix.iter().flat_map(|f| &f.faces).map(|f| {
             let now = hand(f.now.person, f.now.auto);
-            (f.id, Some(&f.key), hand(f.was.person, f.was.auto), now, now.or(f.now.person.filter(|_| f.now.ok)))
+            (f.id, Some(&f.key), hand(f.was.person, f.was.auto), now, now.or(f.now.person.filter(|_| f.now.ok)), f.now.ok && !f.was.ok)
         });
-        for (n, key, was, now, says) in merged.chain(no).chain(fixed) {
+        for (n, key, was, now, says, yes) in merged.chain(no).chain(fixed) {
             let Some(b) = open.get_mut(&n).filter(|b| key.is_none_or(|k| *k == b.key)) else { continue };
             // An older version didn't note what its Undo left.
             let there = k.stayed.as_ref().map_or(!undone || b.found == now, |s| s.contains(&n));
@@ -290,18 +293,20 @@ fn no_word(c: &Connection, id: i64, want: &[(i64, i64)], by_hand: bool) -> rusql
                 b.found
             } else if undone || k.stayed.is_some() {
                 b.found = was;
+                b.yes_back |= yes;
                 continue;
             } else {
                 says
             };
-            if word != Some(b.person) {
+            if word != Some(b.person) && (by_hand || b.yes_back) {
                 out.insert(n);
             }
             open.remove(&n);
         }
     }
-    // Before all records: by hand, or it was the computer's guess.
-    out.extend(open.iter().filter(|(_, b)| b.found != Some(b.person)).map(|(n, _)| *n));
+    // Before all records: by hand, or it was the computer's guess. A "Yes" from before there were
+    // records stands: nobody can have asked it back.
+    out.extend(open.iter().filter(|(_, b)| b.found != Some(b.person) && (by_hand || b.yes_back)).map(|(n, _)| *n));
     Ok(out)
 }
 
