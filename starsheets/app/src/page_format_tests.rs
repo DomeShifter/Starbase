@@ -74,3 +74,16 @@ fn the_page_sends_nothing_for_a_file_that_was_cut_on_opening() {
     assert!(crate::liveline::cut_on_opening(&s), "and it opens to read only");
     assert!(!crate::liveline::cut_on_opening(&changed("Budget.csv", "a,b\r\n")));
 }
+
+/// Card 668: the columns of a .csv are as wide as its dates need. That comes with the file: nothing to save or to undo.
+#[test]
+fn a_csv_opens_with_room_for_its_dates_and_nothing_to_save() {
+    let mut s = Session::new();
+    let text = "Day,No\r\n31/05/2026,1\r\n";
+    s.execute("file.open", json!({"name": "Budget.csv", "base64": gridcraft_engine::io::base64_encode(text.as_bytes())})).unwrap();
+    let d = s.active().unwrap();
+    let sheet = d.wb.sheet(0).unwrap();
+    assert!(sheet.col_width(0) > 75.0 && sheet.col_width(1) == sheet.default_col_width, "{:?}", sheet.cols);
+    assert!(!d.is_dirty() && d.undo.is_empty());
+    assert_eq!(page_bytes(&d.wb, Some("Budget.csv")).unwrap(), text.as_bytes());
+}

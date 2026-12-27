@@ -110,3 +110,20 @@ fn a_file_cut_on_opening_can_only_be_read() {
         }
     }
 }
+
+/// Card 668: the columns are as wide as their dates need, and that is no change to the file: opening writes nothing, and
+/// neither does the next save write anything but the cell.
+#[test]
+fn opening_makes_room_for_the_dates_and_changes_nothing() {
+    let (app, file, full) = served("t.csv", FILE.as_bytes(), None);
+    let mut a = adas(&app, &file);
+    let wb = app.rooms.live_workbook(&file).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    assert!((0..6).all(|c| sheet.col_width(c) >= sheet.default_col_width) && sheet.col_width(0) > 75.0 && sheet.col_width(4) > 100.0);
+    let here = gridcraft_engine::io::open_bytes("t.csv", FILE.as_bytes()).unwrap().0;
+    assert_eq!(sheet.cols, here.sheet(0).unwrap().cols, "a page that reads the file itself has the same");
+    assert_eq!(a.dirty, (false, None), "opening is no change");
+    edit(&app, &file, &mut a, "cell.set", json!({"cell": "A1", "input": "Date"}));
+    wait_until(|| std::fs::read(&full).unwrap() != FILE.as_bytes());
+    assert_eq!(std::fs::read_to_string(&full).unwrap(), FILE.replacen("Day", "Date", 1));
+}
