@@ -102,7 +102,7 @@ them itself when it stops). Then pull the new image and start it with the same c
   the link, in one Share window. A Sharing view lists everything you share right now, and a
   Shared with me page lists what others share with you.
 - **New from a template:** the same New window everywhere, with picture cards for templates such
-  as a CV, a letter, meeting notes, a budget or a slide deck.
+  as a CV, a letter, a report, meeting notes, a budget or a slide deck.
 - **Your own folders:** each person can add extra Drive and Photos folders in Settings.
 - **Version history** for spreadsheets, documents, presentations and other files, with named versions and restore (not for Kanban boards and notebooks).
 - **Backups built in:** scheduled, encrypted backups (restic format), restored from the app.
