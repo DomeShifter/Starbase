@@ -149,6 +149,7 @@ def main(browser, theme):
         s.upload([os.path.join(disk, "Report")], target="Upload folder", opener="New")
         want = ["Report/Open/c.txt", "Report/top.txt"]
         s.wait_for(lambda: set(want) <= set(listing(ada, s.base, team)), 30)
+        s.wait_for(lambda: len(left()) >= 2, 30)  # Secret is answered last
         time.sleep(3)
         got = listing(ada, s.base, team)
         check(got == want, f"{tag} 3: the other files are saved, Secret's are not", got)
