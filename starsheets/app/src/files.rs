@@ -353,12 +353,13 @@ impl Files {
                 Some(SaveStatus::new(SaveState::Offline, "Not saved: offline"))
             }
             None => self.absent.as_ref().and_then(Absent::status).or_else(|| {
-                crate::shell::file_status(
+                let own = crate::shell::file_status(
                     !self.status.is_empty(),
                     self.error.as_deref(),
                     unsaved,
                     self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)),
-                )
+                );
+                crate::liveline::own_line(crate::liveline::cut_on_opening(&app.session), own)
             }),
         };
         let waiting = app.editor.is_some()
@@ -673,7 +674,7 @@ impl Files {
                         let (saved, by) = last_save(last);
                         self.link = Some(Link { doc, id, name, version, folder, saved, by });
                         self.absent = None;
-                        app.session.read_only = false;
+                        app.session.read_only = crate::liveline::cut_on_opening(&app.session);
                         self.restore = Some(doc);
                         app.after_engine();
                     }

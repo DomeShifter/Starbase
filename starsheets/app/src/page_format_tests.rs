@@ -43,3 +43,47 @@ fn the_page_sends_nothing_for_a_format_that_cannot_be_written() {
         assert!(why.contains("Save as .xlsx"), "{name}: {why}");
     }
 }
+
+/// Card 668: the page's own save leaves every date as it was, whatever the region of whoever has it open.
+#[test]
+fn the_pages_own_save_keeps_every_date() {
+    let text = "Day,No,Due,Sent\r\n31/05/2026,1,03/04/2026,31.5.26\r\n12/11/2026,2,05/04/2026,1.6.26\r\n";
+    for (_, day_first, date, time, _) in starsheets_sync::region::LOCALES {
+        let locale = starsheets_sync::InputLocale {
+            day_first: *day_first,
+            date: (*date).into(),
+            time: (*time).into(),
+            number: Some("#,##0.00".into()),
+            decimal: Some(','),
+            group: Some('.'),
+        };
+        let _turn = locale.enter();
+        let s = changed("Budget.csv", text);
+        let sent = page_bytes(&s.active().unwrap().wb, Some("Budget.csv")).unwrap();
+        // What is typed as a plain number gets the person's own number format, as in any sheet.
+        assert_eq!(String::from_utf8_lossy(&sent), text.replacen(",1,", ",850.00,", 1), "{date}");
+    }
+}
+
+/// Card 668: a file that was cut on opening is not sent back.
+#[test]
+fn the_page_sends_nothing_for_a_file_that_was_cut_on_opening() {
+    let wide = format!("a{}last\r\n1,2\r\n", ",".repeat(gridcraft_engine::core::MAX_COLS as usize));
+    let s = changed("Budget.csv", &wide);
+    assert_eq!(page_bytes(&s.active().unwrap().wb, Some("Budget.csv")).unwrap_err(), gridcraft_engine::io::CUT_FILE);
+    assert!(crate::liveline::cut_on_opening(&s), "and it opens to read only");
+    assert!(!crate::liveline::cut_on_opening(&changed("Budget.csv", "a,b\r\n")));
+}
+
+/// Card 668: the columns of a .csv are as wide as its dates need. That comes with the file: nothing to save or to undo.
+#[test]
+fn a_csv_opens_with_room_for_its_dates_and_nothing_to_save() {
+    let mut s = Session::new();
+    let text = "Day,No\r\n31/05/2026,1\r\n";
+    s.execute("file.open", json!({"name": "Budget.csv", "base64": gridcraft_engine::io::base64_encode(text.as_bytes())})).unwrap();
+    let d = s.active().unwrap();
+    let sheet = d.wb.sheet(0).unwrap();
+    assert!(sheet.col_width(0) > 75.0 && sheet.col_width(1) == sheet.default_col_width, "{:?}", sheet.cols);
+    assert!(!d.is_dirty() && d.undo.is_empty());
+    assert_eq!(page_bytes(&d.wb, Some("Budget.csv")).unwrap(), text.as_bytes());
+}
