@@ -159,7 +159,9 @@ last 7 days, 4 weeks and 12 months.
    are gone after the next update.
 2. **As the owner:** avatar › Settings… › Backups, check the folder (`/backups` is filled in), pick the hour
    and press **Set up backups**. The first backup starts straight away (within a minute); after
-   that it runs daily at the hour you chose.
+   that it runs daily at the hour you chose. Pick an empty folder. If the folder already holds backups you
+   still need, read [the warning below](#server-lost-rebuild-from-a-backup) first: this server would
+   delete some of them.
 3. **Keep the recovery key** (Show recovery key › Copy or Download) somewhere other than this
    server. Backups can't be opened without it.
 
@@ -238,22 +240,74 @@ folders).
 The restored `starbase` folder is a complete data folder: use it as the new `/data` and everyone's
 accounts, passwords and files come back.
 
-1. On the new machine, install Docker and restic, and reach the backups folder (the disk or
-   share).
-2. Restore and turn it into the data folder:
+**Don't connect the new server to the old backups folder while you still need what is in it.** After
+each backup Starbase thins out *every* backup in the folder, also those another server made: of each day
+only the newest stays, then the last 7 days, 4 weeks and 12 months. So the first backup of a new, nearly
+empty server can delete the good one from that morning, for good. Starbase 0.5.0, the newest version, and all
+versions before it do this; the release notes will say when it has changed. Until then, give the new
+server a new, empty backups folder, as in step 4.
+
+1. On the new machine, install Docker and restic, and reach the old backups folder (the disk or
+   share). Don't start Starbase yet.
+2. Say where everything is (use your own paths), and list the backups:
 
    ```sh
-   restic -r /mnt/backup-disk/starbase-backups restore latest --target /tmp/sb
-   mkdir -p ~/starbase/data
-   cp -a /tmp/sb/starbase/. ~/starbase/data/
-   sudo chown -R 1000:1000 ~/starbase/data /mnt/backup-disk/starbase-backups
+   DATA=~/starbase/data                        # the new data folder: empty, or not there yet
+   RESTORED=~/starbase/restored                # not there yet; needs room for all your files
+   BACKUPS=/mnt/backup-disk/starbase-backups   # the old backups
+   OWNER=1000:1000                             # Unraid: 99:100, TrueNAS: 568:568
+   sudo restic -r "$BACKUPS" snapshots
    ```
 
-3. Start Starbase with the same `docker run` as in the Quick start (same `/backups` folder). The
-   log says `Sign-in is on (N accounts)`; sign in with your old username and password.
-4. The backup settings and recovery key are not part of the backup, so set backups up again:
-   avatar › Settings… › Backups, same folder, tick **That folder has backups from before: use my recovery
-   key**, type the key, **Set up backups**. New backups join the old ones.
+   With the [Proxmox guide](proxmox.md) the data folder is `/srv/starbase`. You are root there, so leave out
+   `sudo`. `RESTORED` can be on any disk with enough room.
+
+   Pick the last good backup: usually the newest, but if a new server has already backed up into this
+   folder, one from before that.
+3. In the same terminal, put the ID of that backup in the first line, then paste the whole block. It
+   restores beside the data folder and then copies the files in, so for a while they take up room twice.
+   It never writes into a folder that already holds something, and when a step fails it stops and says why:
+
+   ```sh
+   BACKUP=1a2b3c4d
+   (
+     stop() { echo "Stopped: $1" >&2; exit 1; }
+     if [ "$(id -u)" = 0 ]; then as_root() { "$@"; }; else as_root() { sudo "$@"; }; fi
+     [ -n "$DATA" ] && [ -n "$RESTORED" ] && [ -n "$BACKUPS" ] && [ -n "$OWNER" ] || stop "do step 2 in this terminal first."
+     as_root test ! -e "$RESTORED" || stop "$RESTORED is already there. Delete it or choose another place."
+     as_root mkdir -p "$DATA" || stop "can't make $DATA."
+     inside=$(as_root ls -A "$DATA") || stop "can't look into $DATA."
+     inside=$(printf '%s\n' "$inside" | grep -vxF lost+found)
+     [ -z "$inside" ] || stop "$DATA is not empty."
+     as_root restic -r "$BACKUPS" restore "$BACKUP" --target "$RESTORED" || stop "the restore failed. $DATA is still empty."
+     as_root test -d "$RESTORED/starbase" || stop "there is no starbase folder in that backup."
+     as_root cp -a "$RESTORED/starbase/." "$DATA/" || stop "copying failed. Empty $DATA before you try again."
+     as_root chown -R "$OWNER" "$DATA" || stop "can't give $DATA to $OWNER."
+     echo "Ready: start Starbase."
+   )
+   ```
+
+   If it stops during or after the restore, delete `RESTORED` before you try again: it may hold half a
+   backup. If it says that `RESTORED` is *already there*, the block did not make it: look what is in it
+   first, or choose another place.
+4. In the same terminal, make a new, empty backups folder that Starbase can write in (use your own path):
+
+   ```sh
+   sudo mkdir -p /mnt/backup-disk/starbase-backups-new
+   sudo chown "$OWNER" /mnt/backup-disk/starbase-backups-new
+   ```
+
+   Then start Starbase the way your install guide does (Unraid, TrueNAS: in the app's settings), with
+   the `DATA` folder as `/data` and this new folder as `/backups`.
+   The log says `Sign-in is on (N accounts)`; sign in with your old username and password.
+5. The backup settings and recovery key are not part of the backup, so set backups up again:
+   avatar › Settings… › Backups › **Set up backups**. You get a new recovery key: keep it, and keep the
+   old key as long as you keep the old backups.
+6. When all your files are there, delete the `RESTORED` folder: it holds everyone's files.
+
+To go on in the old folder all the same, first copy that whole folder to another place. Then use it as
+the `/backups` folder, give it to Starbase's user (`sudo chown -R "$OWNER" <folder>`), and in step 5 tick
+**That folder has backups from before** and type the old key.
 
 (Don't set up a fresh owner on an empty server and use Restore in the app for this: accounts and
 shared drives don't come back that way.)
