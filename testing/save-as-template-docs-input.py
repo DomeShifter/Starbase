@@ -232,8 +232,17 @@ def main():
             assert not named(s, name + ".dotx"), "a cancelled one is not made"
         case("slow", slow)
 
+        # A browser that is driven by a script goes on calling a page behind another tab visible, and gives it a frame now
+        # and then. So this case says so itself: from the click on, `document.hidden` is true and no frame comes.
+        BEHIND = """(() => { const raf = window.requestAnimationFrame.bind(window), held = [];
+            window.requestAnimationFrame = f => raf(t => window.__behind ? held.push(f) : f(t));
+            Object.defineProperty(document, 'hidden', { get: () => !!window.__behind });
+            window.__heldFrames = () => held.length })()"""
+
         def behind():
-            doc(s, tpl)
+            s.pg.add_init_script(BEHIND)
+            name = s.unique("Behind")  # the window proposes the template's own name: no time to type another
+            doc(s, upload(s, name + ".dotx", "ada", "template"))
             seen, released = [], []
             def put(route):
                 if route.request.method != "PUT" or released: return route.fallback()
@@ -242,31 +251,29 @@ def main():
             s.pg.route(pat, put)
             wait_target(s, "template:from-it")
             at, tab = targets(s)["template:from-it"], None
-            ox, oy = s.origin()
             try:
                 type_at_start(s, "EARLIER ")
                 for _ in range(40):
                     if seen: break
                     s.pg.wait_for_timeout(250)  # not time.sleep: the held request is only heard of in here
                 assert seen, "INVALID: no first save on its way"
-                s.pg.keyboard.type("SINCE ", delay=20)
-                s.pg.mouse.move(ox + at[0], oy + at[1], steps=3); s.pg.wait_for_timeout(100)
-                s.pg.mouse.down(); s.pg.wait_for_timeout(60); s.pg.mouse.up()
-                s.pg.wait_for_timeout(400)
-                name = s.unique("Behind")
-                s.pg.keyboard.press("Control+a"); s.pg.keyboard.type(name); s.pg.wait_for_timeout(100)
-                s.pg.screenshot(path=os.path.join(os.environ.get("SBK_SHOTS", "shots"), f"{br}-behind.png"))
+                t0 = time.time()
+                s.pg.keyboard.type("SINCE ")
+                s.pg.mouse.move(at[0], at[1]); s.pg.mouse.down(); s.pg.mouse.up()
+                s.pg.wait_for_timeout(250)
                 with s.ctx.expect_page() as opened:
                     s.pg.keyboard.press("Enter")
-                tab = opened.value
-                tab.bring_to_front(); time.sleep(3)
+                    s.pg.evaluate("window.__behind = true")
+                    took = time.time() - t0
+                tab = opened.value; time.sleep(3)
                 assert not named(s, name + ".docx"), "nothing before the save"
-                assert s.pg.evaluate("document.hidden"), "INVALID: the page is not behind the new tab"
             finally:
                 released.append(True)
                 for r in seen: r.continue_()
             try:
                 got = until(lambda: named(s, name + ".docx"), 20)
+                print(f"  [{br}] behind: {took:.1f} s from the letters to Enter, {s.pg.evaluate('window.__heldFrames()')} frames held", flush=True)
+                assert took < 1.8, "INVALID: so slow that the document saved itself first"
                 assert got, "made while the page is behind the new tab"
                 text = text_of(s, got[0]["id"])
                 assert "EARLIER" in text and "SINCE" in text, f"both words are in it: {text!r}"
@@ -288,8 +295,7 @@ def main():
             s.key("Escape")
             type_at_start(s, "ONSCREEN ")
             at = targets(s)["template:from-it"]
-            ox, oy = s.origin()
-            s.pg.mouse.move(ox + at[0], oy + at[1], steps=3); s.pg.wait_for_timeout(100)
+            s.pg.mouse.move(at[0], at[1], steps=3); s.pg.wait_for_timeout(100)
             s.pg.mouse.down(); s.pg.wait_for_timeout(60); s.pg.mouse.up()
             copies = lambda: [f for f in files(s) if "conflicted copy" in f["name"] and stem in f["name"]]
             wait_target(s, "new:name")
