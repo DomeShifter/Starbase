@@ -458,7 +458,7 @@ pub fn delete(base: &Path, id: &str) -> Result<u64, String> {
     repo.delete_snapshots(&[sn.id]).map_err(|e| went_wrong("The backup couldn't be deleted.", "forget", e))?;
     prune(&repo, own)?;
     update(base, |s| {
-        forget(s, &[time.clone()]);
+        forget(s, std::slice::from_ref(&time));
         if let Some(d) = s.get_mut("damaged").and_then(Value::as_object_mut) {
             d.remove(&time);
         }
