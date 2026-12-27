@@ -162,11 +162,15 @@ fn a_word_of_my_dictionary_keeps_its_two_capitals() {
     let mut h = window(1200.0);
     typ(&mut h, "Two CTs ");
     assert_eq!(body_text(&mut h), "Two Cts ", "control");
-    crate::words::add("CTs", false);
+    crate::words::change(|b| {
+        b.add(&[starbase_spell::own_words::Entry::new("CTs")], &crate::words::Browser);
+    });
     steps(&mut h, 2);
     typ(&mut h, "or CTs ");
     assert_eq!(body_text(&mut h), "Two Cts or CTs ");
-    crate::words::remove("CTs");
+    crate::words::change(|b| {
+        b.remove("CTs", &crate::words::Browser);
+    });
     steps(&mut h, 2);
     typ(&mut h, "or CTs ");
     assert_eq!(body_text(&mut h), "Two Cts or CTs or Cts ");
