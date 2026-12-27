@@ -312,8 +312,8 @@ pub(in crate::home) struct Notes {
     pub(super) editor: Option<Editor>,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
-    /// The note whose Undo is on the message bar now.
-    pub(super) undo_said: Option<String>,
+    /// The note whose Undo is on the message bar now, and the words said there.
+    pub(super) undo_said: Option<(String, &'static str)>,
     /// A delete-forever waiting for the confirm dialog's answer.
     pub(super) confirm: Option<Sure>,
     /// The shared New popup for a notebook (card 293 step 6; was the app's own naming dialog).
@@ -655,7 +655,9 @@ impl Notes {
                     self.worked();
                     self.todo.push(Todo::List);
                 }
-                _ => not_done(self, said(v, status)),
+                _ if no_answer(status) => not_done(self, said(v, status)),
+                // Nothing here waits for it: said once, and it stops no save.
+                _ => self.said = Some(said(v, status)),
             },
             "delete" => match (status, v["bin"].as_str()) {
                 (200, Some(key)) => {
@@ -737,9 +739,10 @@ pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your not
 pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version.";
 
 /// How long (ms) a save, or reading the notebook again after a refused one, may take before it is given up and sent
-/// again: with `bytes` to carry also over a slow line. A save that lands after that is known as this page's own.
-pub(super) fn time_for(bytes: usize) -> i32 {
-    15_000 + i32::try_from(bytes / 100).unwrap_or(i32::MAX / 2)
+/// again: with `bytes` to carry also over a slow line, and twice as long for them after each try without an answer
+/// (`tries`, up to 16 times). A save that lands after that is known as this page's own.
+pub(super) fn time_for(bytes: usize, tries: usize) -> i32 {
+    15_000 + i32::try_from((bytes / 100) << tries.min(4)).unwrap_or(i32::MAX / 2)
 }
 
 /// The most that is remembered in `Notes::known`, in bytes.
@@ -924,6 +927,11 @@ impl Notes {
         self.error.as_deref().or(lost).or(self.waiting.as_deref()).or(self.op_held.then_some(HELD))
     }
 
+    /// A note deleted here isn't in the Bin yet: its words must be saved first, and the bar says why they aren't.
+    pub(super) fn delete_waits(&self) -> bool {
+        self.problem().is_some() && self.ops.iter().any(|o| o.words != Words::Saved)
+    }
+
     /// Something unsent doesn't go now: the bar says why ([`Self::problem`]).
     fn stuck(&self) -> bool {
         self.unsent() && self.problem().is_some()
@@ -1095,16 +1103,20 @@ impl Notes {
     /// `dirty` must still be as it was before a delete: it says whether the words have to be saved first.
     pub(super) fn queue_op(&mut self, note: &str, what: &'static str) {
         if let Some(i) = self.ops.iter().position(|o| o.note == note && o.words != Words::Saved) {
-            if what == "restore" {
+            match what {
                 // Undone before the server heard of it: nothing to undo there.
-                self.ops.remove(i);
-                if let Some(book) = &mut self.book {
-                    book.clear_bin_fields(note);
+                "restore" => {
+                    self.ops.remove(i);
+                    if let Some(book) = &mut self.book {
+                        book.clear_bin_fields(note);
+                    }
+                    return;
                 }
-                return;
+                // Deleted forever: its words need no saving any more.
+                "forget" => self.ops[i].words = Words::Saved,
+                // Deleted already, and that still waits for the words.
+                _ => return,
             }
-            // Deleted forever: its words need no saving any more.
-            self.ops[i].words = Words::Saved;
         }
         let words = if what == "bin" && self.dirty { Words::Unsaved } else { Words::Saved };
         let binned = (what == "restore")
@@ -1225,6 +1237,8 @@ impl Notes {
             self.settled.push(Settled { note: op.note.clone(), what: op.what, now: v["note"].clone() });
         }
         let kept = status == 404 && op.what != "forget" && self.keep_undone(&op);
+        // Deleted again here, and that delete still waits for a save: the note stays as it is here until then.
+        let deleted_again = self.ops.iter().any(|o| o.note == op.note && o.words != Words::Saved);
         // A second Undo still queued needs what it restored.
         if op.what == "restore" && (undone || matches!(status, 200 | 404)) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
             self.restored_as.retain(|(n, _)| *n != op.note);
@@ -1238,7 +1252,9 @@ impl Notes {
                 {
                     self.version = e.to_string();
                 }
-                self.take_note(&op.note, v);
+                if !deleted_again {
+                    self.take_note(&op.note, v);
+                }
                 // A restore queued after this delete undoes exactly this delete: name the server's time for it.
                 if op.what == "bin"
                     && let Some(t) = v["note"]["binned"].as_str()
@@ -1248,6 +1264,7 @@ impl Notes {
                     next.binned = Some(t.to_string());
                 }
             }
+            _ if (undone || status == 404) && deleted_again => {}
             _ if undone => {
                 if let Some(book) = &mut self.book {
                     // The delete's answer may have shown it in the Bin again.

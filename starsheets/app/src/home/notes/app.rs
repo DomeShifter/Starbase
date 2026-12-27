@@ -101,9 +101,9 @@ impl Notes {
         let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
         let saves = method == Method::Put;
         let opening = std::rc::Rc::downgrade(&self.opening);
+        // A save that hangs must not hold back the ones after it.
+        let limit = saves.then(|| time_for(bytes.as_ref().map_or(0, Vec::len), self.tries));
         wasm_bindgen_futures::spawn_local(async move {
-            // A save that hangs must not hold back the ones after it.
-            let limit = saves.then(|| time_for(bytes.as_ref().map_or(0, Vec::len)));
             let response = match fetch_with_timeout(method, &url, bytes, version, limit).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 // Changed since: by somebody else, or by this page when only the answer was lost.
@@ -163,7 +163,7 @@ impl Notes {
         let opening = std::rc::Rc::downgrade(&self.opening);
         let bytes = body.map(|b| b.to_string().into_bytes());
         wasm_bindgen_futures::spawn_local(async move {
-            let limit = (what == "item").then(|| time_for(0));
+            let limit = (what == "item").then(|| time_for(0, 0));
             let response = match fetch_with_timeout(method, &url, bytes, None, limit).await {
                 Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
                 Err(_) => Response::Reply(what, 0, serde_json::Value::Null),

@@ -437,6 +437,10 @@ impl Notes {
                     self.retry |= again.clicked();
                 }
             });
+            if self.delete_waits() {
+                let words = "The note you deleted isn't in the bin yet: it goes there once your changes are saved.";
+                ui.label(RichText::new(words).color(house::ERROR));
+            }
         }
         self.book_undo_line(ui.ctx());
         self.share_ui(ui.ctx());
@@ -611,9 +615,10 @@ impl Notes {
             }
             return;
         };
-        if self.undo_said.as_deref() != Some(id.as_str()) {
-            bar::say(&ctx, "notes", "Note moved to the bin.", Some("Undo"));
-            self.undo_said = Some(id.clone());
+        let words = if self.delete_waits() { "The note goes to the bin once your changes are saved." } else { "Note moved to the bin." };
+        if self.undo_said.as_ref().is_none_or(|(said, w)| (said, *w) != (&id, words)) {
+            bar::say(&ctx, "notes", words, Some("Undo"));
+            self.undo_said = Some((id.clone(), words));
         }
         if bar::take_action(&ctx, "notes") {
             if let Some(book) = &mut self.book
@@ -1401,7 +1406,7 @@ impl Notes {
         if book.get(&editor.id).is_none_or(|n| n.state == State::Binned && !coming_back) {
             // Deleted meanwhile (another tab, another person): what was typed goes on as a new note.
             let empty = editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty();
-            if delete || !typed || empty {
+            if !typed || empty {
                 return true;
             }
             let id = new_id();
@@ -1412,7 +1417,9 @@ impl Notes {
                 return false;
             }
             editor.id = id;
-            self.said = Some(TYPED_IS_NEW.into());
+            if !delete {
+                self.said = Some(TYPED_IS_NEW.into());
+            }
         }
         let emptied = editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty();
         if !emptied {

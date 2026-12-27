@@ -946,7 +946,10 @@ fn notes_typed_then_deleted_at_random() {
 #[test]
 fn notes_without_an_answer_a_request_ends_by_itself() {
     use super::state::time_for;
-    assert_eq!((time_for(0), time_for(25 << 20)), (15_000, 15_000 + 262_144));
+    assert_eq!((time_for(0, 0), time_for(25 << 20, 0)), (15_000, 15_000 + 262_144));
+    // Longer at every try, so that it gets through in the end; a small one is never kept waiting for that.
+    assert_eq!([1, 2, 4, 99].map(|tries| time_for(25 << 20, tries) - 15_000), [2, 4, 16, 16].map(|x| x * 262_144));
+    assert_eq!((time_for(0, 99), time_for(usize::MAX >> 5, 99) > 0), (15_000, true));
 }
 
 /// Delete and Undo at once, and the answer to the Undo is lost: the note stays out of the Bin.
