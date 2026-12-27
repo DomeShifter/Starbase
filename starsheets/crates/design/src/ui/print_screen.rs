@@ -156,12 +156,11 @@ impl PrintScreen {
         act: &mut Option<PrintAct>,
     ) -> Result<usize, String> {
         let making = self.making.is_some();
-        let room = Rect::from_min_max(left.min + vec2(INSET, 0.0), left.max);
-        let mut top = ui.new_child(UiBuilder::new().id_salt("head").max_rect(room).layout(Layout::top_down(Align::Min)));
-        top.add_space(space::M);
-        top.horizontal(|ui| {
-            // The arrow itself stands above the fields' edge, not its round face.
-            ui.add_space(-space::S);
+        // The arrow itself stands above the fields' edge, not its round face.
+        let room = Rect::from_min_max(left.min + vec2(INSET - space::S, 0.0), left.max);
+        let mut title = ui.new_child(UiBuilder::new().id_salt("title").max_rect(room).layout(Layout::top_down(Align::Min)));
+        title.add_space(space::M);
+        title.horizontal(|ui| {
             let r = tool(ui, look, icon, "arrow_back", "Back");
             self.note("back", &r);
             if r.clicked() {
@@ -170,6 +169,8 @@ impl PrintScreen {
             ui.label(RichText::new("Print").size(text::TITLE).color(look.text));
         });
         let mut pages = source.pages();
+        let room = Rect::from_min_max(pos2(left.left() + INSET, title.min_rect().bottom()), left.max);
+        let mut top = ui.new_child(UiBuilder::new().id_salt("head").max_rect(room).layout(Layout::top_down(Align::Min)));
         top.add_space(space::M);
         top.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::M;
@@ -374,6 +375,8 @@ pub fn print_choice<T: Copy + PartialEq>(ui: &mut Ui, look: &Look, name: &str, o
     let word = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
     let field = ui.add(Dropdown::field(look, word, width).name(format!("{name}: {word}")));
     let picked = list_below(ui, &field, |ui| {
+        // A list starts from the app's own letters, not from the field's.
+        ui.style_mut().override_font_id = Some(crate::header::font(ui.ctx(), text::BODY));
         let width = ui.available_width();
         tick_list(ui, look, width, options.iter().map(|(v, w)| (*v, w.to_string(), *v == *value)))
     });

@@ -1,4 +1,5 @@
 //! Card 648: the print screen in Slides: what is chosen, seen and handed over.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, reason = "tests")]
 use std::cell::RefCell;
 use std::rc::Rc;
 

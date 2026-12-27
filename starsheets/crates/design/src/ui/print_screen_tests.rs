@@ -241,6 +241,7 @@ fn print_stays_in_sight_and_the_choices_get_a_bar_only_when_they_do_not_fit() {
             h.run_steps(30);
             let print = h.query_all_by_label("Print").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).unwrap().rect();
             assert!(print.top() > 40.0 && print.bottom() < 120.0, "{print:?}");
+            assert_eq!(print.left(), h.get_by_label_contains("Paper: ").rect().left(), "one edge for the buttons and the fields");
             let note = h.get_by_label("A line about it.").rect();
             assert!(note.bottom() < 620.0, "the last line can be reached: {note:?}");
         }
