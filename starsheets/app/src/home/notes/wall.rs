@@ -431,7 +431,7 @@ impl Notes {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal(|ui| {
                 ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
-                if (self.dirty || self.op_held) && self.can_edit() && !self.typed_lost {
+                if self.unsent() && self.can_edit() && !self.typed_lost {
                     let again = ui.add(house::secondary("Try again"));
                     house::target(ui.ctx(), "notes:retry", again.rect);
                     self.retry |= again.clicked();
@@ -2278,7 +2278,7 @@ mod tests {
         item_answer(&mut n, 0, serde_json::Value::Null);
         assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin", binned: None }], "kept");
         assert!(n.op_held && n.next_op().is_none(), "held until Try again");
-        assert_eq!(n.error.as_deref(), Some(super::super::state::UNREACHABLE));
+        assert_eq!(n.problem(), Some(super::super::state::UNREACHABLE));
         let mut h = body_of(n);
         h.get_by_label("Try again").click();
         h.run();
@@ -2287,7 +2287,7 @@ mod tests {
         n.op_held = false; // what the browser side does with `retry`
         assert_eq!(n.next_op(), Some(ItemOp { note: "b".into(), what: "bin", binned: None }));
         item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
-        assert!(n.ops.is_empty() && n.error.is_none() && n.version == "v2");
+        assert!(n.ops.is_empty() && n.problem().is_none() && n.version == "v2");
     }
 
     /// Done when: a note deleted for good on the server shows "That note was deleted for good." and leaves this tab too.

@@ -131,6 +131,7 @@ mod newfile;
 mod noapp_literal_tests;
 mod notes;
 mod oidc;
+mod old_previews;
 #[cfg(test)]
 mod own_format_tests;
 mod page_person;

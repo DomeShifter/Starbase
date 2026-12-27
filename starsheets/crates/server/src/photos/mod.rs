@@ -94,6 +94,7 @@ pub mod maproute;
 pub mod ml;
 pub mod model;
 pub mod people;
+mod people_copies;
 mod people_merge;
 mod people_page;
 pub(super) mod people_record;

@@ -412,6 +412,8 @@ pub struct Face {
     pub suggest: Option<i64>,
     /// `faces.hidden` (0 or 2 shown, [`IGNORED`], [`NOT_FACE`]).
     pub state: i64,
+    /// How large it is in its picture (pixels).
+    pub px: f32,
 }
 
 fn conn(ix: &Index) -> &Connection {
@@ -718,7 +720,7 @@ pub fn add_new(ix: &Index, thumb: &str, model: &str, found: &[Found]) -> rusqlit
     r
 }
 
-const FACE_COLS: &str = "id, thumb, x, y, w, h, person, grp, suggest, hidden";
+const FACE_COLS: &str = "id, thumb, x, y, w, h, person, grp, suggest, hidden, px";
 
 fn face_row(r: &rusqlite::Row) -> rusqlite::Result<Face> {
     Ok(Face {
@@ -729,6 +731,7 @@ fn face_row(r: &rusqlite::Row) -> rusqlite::Result<Face> {
         grp: r.get(7)?,
         suggest: r.get(8)?,
         state: r.get(9)?,
+        px: r.get(10)?,
     })
 }
 

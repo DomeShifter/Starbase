@@ -343,7 +343,7 @@ fn notes_leave_a_held_delete_asks_even_without_an_error() {
     let fail = |n: &mut Notes| {
         assert!(n.next_op().is_some());
         op(n, 0, serde_json::Value::Null);
-        n.error = None;
+        n.waiting = None;
         assert!(n.op_held);
     };
     let mut n = held();
@@ -369,7 +369,7 @@ fn undone_offline() -> Notes {
     assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
     op(&mut n, 0, serde_json::Value::Null);
     undo(&mut n);
-    assert!(n.op_held && n.error.is_some());
+    assert!(n.op_held && n.problem().is_some());
     n
 }
 
@@ -499,24 +499,21 @@ fn notes_kept_the_second_undo_still_knows_what_it_restored() {
     assert_eq!(n.book.as_ref().unwrap().get("a").map(|a| a.text.as_str()), Some(TYPED));
 }
 
-/// Card 576: the restore meets another refusal after typing and Done. 409: the words stay on the page, and what is
-/// said is true whether the note was deleted again or the first answer got lost. 500: held; one "Try again" sends all.
+/// Card 576: the restore meets another refusal after typing and Done. 409, deleted again: the words stay on the page, and
+/// that they aren't saved is said. 500: held; one "Try again" sends all.
 #[test]
 fn notes_kept_a_restore_refused_after_typing() {
-    let again = serde_json::json!({ "error": "Deleted again.", "note": { "id": "a", "state": "binned", "binned": "t9" } });
-    for v in [again, serde_json::json!({ "error": "That isn't in the Bin any more." })] {
-        let mut n = restore_held(false);
-        type_into(&mut n, "a");
-        let mut n = press_done(n);
-        assert_eq!(try_again(&mut n), Some("restore"));
-        op(&mut n, 409, v);
-        assert!(n.book.as_ref().unwrap().notes.iter().any(|x| x.text == TYPED && x.state == State::Active));
-        let words = n.error.clone().unwrap();
-        assert_eq!(words, "Your changes to this note were not saved. Copy them somewhere safe, then reload the page.");
-        // Something else that worked takes the error away: nothing typed here is saved any more, so it is still said.
-        renamed(&mut n);
-        body(n).get_by_label(&words);
-    }
+    let mut n = restore_held(false);
+    type_into(&mut n, "a");
+    let mut n = press_done(n);
+    assert_eq!(try_again(&mut n), Some("restore"));
+    op(&mut n, 409, deleted_again());
+    assert!(n.book.as_ref().unwrap().notes.iter().any(|x| x.text == TYPED && x.state == State::Active));
+    let words = n.error.clone().unwrap();
+    assert_eq!(words, "Your changes to this note were not saved. Copy them somewhere safe, then reload the page.");
+    // Something else that worked takes the error away: nothing typed here is saved any more, so it is still said.
+    renamed(&mut n);
+    body(n).get_by_label(&words);
     let mut n = restore_held(false);
     type_into(&mut n, "a");
     let mut n = press_done(n);
@@ -524,6 +521,23 @@ fn notes_kept_a_restore_refused_after_typing() {
     op(&mut n, 500, serde_json::json!({ "error": "The server's disk is full." }));
     assert_eq!(try_again(&mut n), Some("restore"));
     op(&mut n, 200, serde_json::json!({ "was": "v2", "etag": "v3", "note": { "id": "a", "state": "active" } }));
+    sends_it(&mut n);
+}
+
+fn deleted_again() -> serde_json::Value {
+    serde_json::json!({ "error": "Deleted again.", "note": { "id": "a", "state": "binned", "binned": "t9" } })
+}
+
+/// Card 419: the first restore did it and only its answer got lost: nothing is refused, and what was typed is saved.
+#[test]
+fn notes_kept_a_restore_the_server_did_already_is_no_refusal() {
+    let mut n = restore_held(false);
+    type_into(&mut n, "a");
+    let mut n = press_done(n);
+    assert_eq!(try_again(&mut n), Some("restore"));
+    op(&mut n, 409, serde_json::json!({ "error": "That isn't in the Bin any more." }));
+    assert!(n.problem().is_none() && n.said.is_none() && n.restored_as.is_empty());
+    assert!(!n.book.as_ref().unwrap().get("a").unwrap().extra.contains_key("binned"));
     sends_it(&mut n);
 }
 
@@ -598,7 +612,7 @@ fn notes_kept_leaving_asks_while_the_changes_cannot_be_saved() {
     type_into(&mut n, "a");
     let mut n = press_done(n);
     assert_eq!(try_again(&mut n), Some("restore"));
-    op(&mut n, 409, serde_json::json!({ "error": "That isn't in the Bin any more." }));
+    op(&mut n, 409, deleted_again());
     renamed(&mut n);
     assert!(!leave(&mut n, Leave::Drive));
     assert!(n.confirm_close.is_some() && n.leave_after_save.is_none(), "asked at once");

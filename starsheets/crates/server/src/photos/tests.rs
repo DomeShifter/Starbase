@@ -829,6 +829,8 @@ mod months_tests;
 mod newer_index_tests;
 #[path = "open_lock_tests.rs"]
 mod open_lock_tests;
+#[path = "people_copies_tests.rs"]
+mod people_copies_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
 #[path = "people_model_tests.rs"]

@@ -4,7 +4,7 @@
 //! Select ticks faces; the bar is only about whose faces they are (card 651, words in people_face_menu.rs).
 
 use serde_json::json;
-use starbase_design::ui::{SelectionAction, plural, selection_bar, tick_mark};
+use starbase_design::ui::{SelectionAction, selection_bar, tick_mark};
 
 use super::super::albums::Card;
 use super::super::{Got, PhotoMode};
@@ -49,11 +49,6 @@ impl Many {
 /// "3 selected" on the list's bar.
 pub(super) fn count_words(n: usize) -> String {
     format!("{n} selected")
-}
-
-/// "1 face selected", "2 faces selected" on a person page's bar.
-pub(super) fn faces_words(n: usize) -> String {
-    plural(n as u64, "face selected", "faces selected")
 }
 
 /// The names offered to keep: named people first, then not-named groups, each by most pictures.
@@ -167,7 +162,8 @@ impl PhotoMode {
     /// A person page's face bar (frame 2.3, card 651): "2 faces selected · Not Sam… · Yes, this is
     /// Sam · three dots · Cancel", in place of the toolbar while choosing. Not Sam asks first.
     pub(super) fn faces_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
-        let n = self.alb.ppl.selected.len();
+        let count = self.alb.ppl.pages.count(self.alb.ppl.selected.iter().copied());
+        let n = count.faces;
         let (not, yes) = (face_menu::words(FaceAct::Not, &c.name, n), face_menu::words(FaceAct::Confirm, &c.name, n));
         // White: the button tints it in the colour of its words (a grey icon would look switched off).
         let dots = crate::icons::icon_in("more_vert", egui::Color32::WHITE);
@@ -177,7 +173,7 @@ impl PhotoMode {
             SelectionAction::plain(face_menu::MORE, true).icon(dots).tip(face_menu::MORE_TIP),
             SelectionAction::plain("Cancel", true).tip(face_menu::cancel_tip(n)),
         ];
-        let (bar, b) = selection_bar(ui, theme::look(), &faces_words(n), &acts);
+        let (bar, b) = selection_bar(ui, theme::look(), &count.selected(), &acts);
         house::target(ctx, "people:faces-bar", bar.rect);
         for (r, t) in b.iter().zip(["people:remove-selected", "people:confirm-selected", "people:select-more", "people:select-cancel"]) {
             house::target(ctx, t, r.rect);
@@ -212,7 +208,7 @@ impl PhotoMode {
         } else if chosen == Some(FaceAct::OnScreen) {
             let (lo, hi) = ppl.pages.shown;
             ppl.selected.extend(super::fix::shown_ids(&ppl.pages, lo..hi));
-        } else if b[3].clicked() || (!over && ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
+        } else if b[3].clicked() || (!over && ppl.confirm.is_none() && ppl.copies.is_none() && starbase_design::typing::escape_pressed(ctx)) {
             ppl.selected.clear();
             ppl.picking = false;
         }
@@ -249,8 +245,6 @@ mod tests {
         assert_eq!(t, "Merge 3 into one person?");
         assert_eq!(l, "All 242 pictures become one person. You can undo this.");
         assert_eq!(count_words(3), "3 selected");
-        assert_eq!(faces_words(1), "1 face selected");
-        assert_eq!(faces_words(2), "2 faces selected");
         assert_eq!(many_done(3, &cards[0]), "Merged 3 into Sam");
         assert_eq!(many_done(2, &cards[1]), "Merged 2 into one person");
     }
