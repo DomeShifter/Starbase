@@ -873,3 +873,20 @@ fn the_let_through_is_only_for_the_words() {
     assert!(!asks_on_leaving(false, false));
     assert!(asks_on_leaving(false, false), "only once");
 }
+
+/// Card 679: the comment is nowhere but on this page, open or kept.
+#[test]
+fn move_to_bin_waits_for_a_half_written_comment() {
+    let bin = |h: &mut Deck| {
+        let (State { app, shell }, drive) = h.state_mut();
+        shell.run(app, Some(&*drive), "slides.bin", json!({}));
+        drive.binned.take().expect("Move to bin was heard")
+    };
+    let mut h = typed("half a thought");
+    assert!(bin(&mut h).contains("a comment"));
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    assert!(bin(&mut h).contains("a comment"), "kept for later");
+    comment(&mut h);
+    click(&mut h, "comment:cancel");
+    assert_eq!(bin(&mut h), "", "nothing is being written");
+}

@@ -561,11 +561,16 @@ fn after_posting_a_reply_the_keyboard_is_back_on_the_page() {
     assert!(h.state().app.replies_typed().is_empty(), "an empty box is no reply");
     type_text(&mut h, "My reply");
     assert_eq!(h.state().app.replies_typed(), [root], "card 495: the page knows it is being answered");
+    assert_eq!(crate::shell::half_written(&h.state().app), Some("a reply to a comment"), "card 583: Move to bin asks here");
     h.get(By::new().role(Role::Button).label("Reply")).click();
     steps(&mut h, 3);
     steps(&mut h, 4);
     assert_eq!(h.state().app.session.doc.comments.len(), 2, "the reply was posted");
     assert!(h.state().app.replies_typed().is_empty(), "and is not being typed any more");
+    assert_eq!(crate::shell::half_written(&h.state().app), None);
+    let mut own = starbase_design::half_written::Draft::new("a note", "");
+    own.set_text("words");
+    assert_eq!(crate::shell::half_written(&h.state().app), Some("a note"), "the page's own words count there too");
     h.state_mut().app.run("caret.docStart", json!({})).unwrap();
     steps(&mut h, 2);
     for _ in 0..3 {
