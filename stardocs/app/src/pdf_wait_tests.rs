@@ -78,7 +78,7 @@ fn a_pdf_waits_for_the_font_and_is_made_once() {
 #[test]
 fn a_font_that_cannot_be_had_gives_black_and_white_and_says_so() {
     let mut b = bench("Hi \u{1F600}", LOST);
-    run(&mut b.h, "file.saveAs", json!({"format": "pdf", "copy": true}));
+    run(&mut b.h, "file.saveAs", json!({"path": "Party.pdf", "format": "pdf", "copy": true}));
     b.frames(1);
     assert!(b.saved.borrow().is_empty(), "it is asked for once more first");
     b.frames(2);
