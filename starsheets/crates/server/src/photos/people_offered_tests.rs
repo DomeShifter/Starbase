@@ -383,6 +383,25 @@ fn a_named_face_stays_when_its_photo_is_turned_and_turned_back() {
     }
 }
 
+/// Nobody is found while the photo is turned: turned back, the name and the "Yes" are still there.
+#[test]
+fn a_named_face_not_found_while_turned_is_there_when_turned_back() {
+    let t = open();
+    let see = |key: &str| if key == "k2" { vec![] } else { vec![found(0.1, SAM), found(0.6, SAM)] };
+    photo(&t, "h", "h");
+    scan(&t, &see);
+    let (f, guess) = (face_at(&t, "h", 0.1), face_at(&t, "h", 0.6));
+    let (sam, bo) = (t.with(|ix| faces::name(ix, Who::Loose(f), "ada", "Sam")), t.person("Bo", &[], &[guess]));
+    t.act("ada", bo, "confirm", "", &[guess]);
+    photo(&t, "h", "k2");
+    scan(&t, &see);
+    photo(&t, "h", "h");
+    scan(&t, &see);
+    let mut now = [0.1, 0.6].map(|x| t.state(face_at(&t, "h", x))).map(|s| (s.person, s.auto, s.ok));
+    now.sort();
+    assert_eq!(now, [(Some(sam), 0, false), (Some(bo), 1, true)]);
+}
+
 /// Named only after the turn: turned back, the name is there too.
 #[test]
 fn a_face_named_after_a_turn_stays_when_turned_back() {
@@ -562,6 +581,26 @@ fn without_faces_there_is_no_answer() {
     let t = open();
     assert_eq!(t.undo("ada", "x"), (0, 0, 1));
     assert!(!t.with(|ix| crate::photos::same_faces::any_answer(ix.conn())));
+}
+
+/// The decisions file is read only after somebody answered in an index that isn't filled yet: a name
+/// for a face that is there already pulls in no other that is there.
+#[test]
+fn a_name_from_the_file_after_an_answer_only_offers() {
+    let lines = named_elsewhere();
+    let t = open();
+    ["s", "g", "x", "waits"].iter().for_each(|k| photo(&t, k, k));
+    let look = |key: &str, e: [f32; 4]| {
+        t.with(|ix| faces::keep(ix, key, M, &[found(0.1, e)]));
+        face_at(&t, key, 0.1)
+    };
+    look("s", SAM);
+    let g = look("g", BO);
+    t.with(|ix| faces::name(ix, Who::Loose(g), "ada", "Bo"));
+    let x = look("x", SAM);
+    t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
+    t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+    only_offered(&t, "file after an answer", x, sam_of(&t), SAM);
 }
 
 /// The face worker says when the first scan is over: not before all folders were gone through, not
