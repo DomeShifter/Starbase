@@ -13,6 +13,10 @@ use crate::current::{house, radius, size, space, text};
 use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
 
 #[cfg(test)]
+mod browser_frames;
+#[cfg(test)]
+mod browser_frames_tests;
+#[cfg(test)]
 mod pill_tests;
 mod side_panel;
 pub use side_panel::*;
