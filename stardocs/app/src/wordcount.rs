@@ -255,7 +255,8 @@ impl WordCount {
                             let words =
                                 format!("This text is in {name}. There is no dictionary for it, so nothing is marked. It keeps its language.");
                             ui.set_max_width(300.0);
-                            ui.label(egui::RichText::new(words).weak());
+                            let r = ui.label(egui::RichText::new(words).weak());
+                            crate::shell::target(ui.ctx(), "details bar: no dictionary", r.rect);
                         }
                         egui::ScrollArea::vertical().max_height(LANGUAGES_HEIGHT).show(ui, |ui| {
                             ui.add_enabled_ui(may_edit, |ui| {

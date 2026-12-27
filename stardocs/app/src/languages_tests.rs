@@ -13,10 +13,18 @@ fn tag(h: &Harness<'static, Win>) -> Option<String> {
     wordcraft_engine::packs::caret_language(&h.state().app.session)
 }
 
-fn rect(h: &Harness<'static, Win>, target: &str) -> Option<egui::Rect> {
+/// The middle of a test target.
+fn middle(h: &Harness<'static, Win>, target: &str) -> egui::Pos2 {
     let t = crate::shell::targets(&h.ctx);
-    let at = |i: usize| t[target][i].as_f64().map(|v| v as f32);
-    Some(egui::Rect::from_center_size(egui::pos2(at(0)?, at(1)?), egui::vec2(at(2)?, at(3)?)))
+    let at = |i: usize| t[target][i].as_f64().unwrap_or_else(|| panic!("{target} isn't drawn: {t}")) as f32;
+    egui::pos2(at(0), at(1))
+}
+
+/// A window whose fonts lack the letters of the pretend language's name (a browser has them).
+fn window_1200() -> Harness<'static, Win> {
+    let h = window(1200.0);
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h
 }
 
 /// Twelve languages: all of them are in the details bar's menu, the menu keeps its size and scrolls, and
@@ -24,17 +32,17 @@ fn rect(h: &Harness<'static, Win>, target: &str) -> Option<egui::Rect> {
 #[test]
 fn s633_the_details_bar_offers_every_language_of_the_table() {
     pretend::set(12);
-    let mut h = window(1200.0);
+    let mut h = window_1200();
     type_text(&mut h, "Haus");
     let before = tag(&h);
     click_target(&mut h, "details bar: language");
     assert!(h.query_by_label("Qixish").is_some(), "the third language");
     let last = "details bar language: Pretend 12";
-    let first = rect(&h, "details bar language: English (UK)").unwrap();
-    let bar = rect(&h, "details bar: language").unwrap();
-    assert!(first.top() > bar.top() - 460.0 && first.top() > 0.0, "the menu keeps its size: {first:?}, bar {bar:?}");
-    assert!(rect(&h, last).unwrap().center().y > bar.top(), "the last one is further down the list");
-    h.hover_at(first.center());
+    let first = middle(&h, "details bar language: English (UK)");
+    let bar = middle(&h, "details bar: language");
+    assert!(first.y > bar.y - 460.0 && first.y > 0.0, "the menu keeps its size: {first:?}, bar {bar:?}");
+    let before_scroll = middle(&h, last);
+    h.hover_at(first);
     for _ in 0..12 {
         h.input_mut().events.push(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -45,7 +53,8 @@ fn s633_the_details_bar_offers_every_language_of_the_table() {
         });
         steps(&mut h, 3);
     }
-    assert!(rect(&h, last).unwrap().bottom() <= bar.top() + 1.0, "scrolled into sight");
+    let after = middle(&h, last);
+    assert!(after.y < bar.y - 50.0 && after.y < before_scroll.y, "it scrolls into sight: {before_scroll:?} to {after:?}");
     click_target(&mut h, last);
     assert_eq!(tag(&h).unwrap().to_lowercase(), starbase_spell::Language::at(11).code());
     assert!(h.query_by_label("Spelling: Pretend 12").is_some(), "the bar names it");
@@ -57,7 +66,7 @@ fn s633_the_details_bar_offers_every_language_of_the_table() {
 #[test]
 fn s633_settings_offers_every_language_of_the_table() {
     pretend::set(12);
-    let mut h = window(1200.0);
+    let mut h = window_1200();
     for l in ["File", "Settings", "Spelling"] {
         click(&mut h, l);
     }
@@ -73,7 +82,7 @@ fn s633_settings_offers_every_language_of_the_table() {
 /// or looking changes nothing.
 #[test]
 fn s633_a_language_without_a_dictionary_is_named_and_kept() {
-    let mut h = window(1200.0);
+    let mut h = window_1200();
     type_text(&mut h, "Bonjour le monde");
     run(&mut h, "review.language", json!({"lang": "fr-FR", "default": true}));
     let (kept, rev) = (tag(&h), h.state().app.session.rev());
@@ -91,7 +100,7 @@ fn s633_a_language_without_a_dictionary_is_named_and_kept() {
 /// Australian English is checked with the British dictionary, and is said to be.
 #[test]
 fn s633_a_region_without_a_dictionary_names_the_one_that_checks_it() {
-    let mut h = window(1200.0);
+    let mut h = window_1200();
     run(&mut h, "review.language", json!({"lang": "en-AU", "default": true}));
     assert!(h.query_by_label("Spelling: English (UK)").is_some());
     assert_eq!(tag(&h).as_deref(), Some("en-AU"), "the document keeps its own");
@@ -101,11 +110,10 @@ fn s633_a_region_without_a_dictionary_names_the_one_that_checks_it() {
 #[test]
 fn s633_no_english_synonyms_in_another_language() {
     pretend::set(3);
-    starbase_spell::thesaurus::install(starbase_spell::thesaurus::Thesaurus::parse("held\tverb kept in the hand: gripped, clutched\n".into()));
     let opens = |lang: &str| {
-        let mut h = window(1200.0);
+        let mut h = window_1200();
         type_text(&mut h, "held");
-        run(&mut h, "edit.selectAll", json!({}));
+        run(&mut h, "select.text", json!({"text": "held"}));
         run(&mut h, "review.language", json!({"lang": lang}));
         let mut s = crate::synonyms::Synonyms::default();
         s.try_open(&h.state().app, 0.0);

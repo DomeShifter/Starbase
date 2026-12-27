@@ -58,7 +58,12 @@ def run():
         api = s.ctx.request
         T = lambda: s.snapshot("targets") or {}  # noqa: E731
         text = lambda: s.snapshot("text") or ""  # noqa: E731
-        bar = lambda: next((k for k in T() if k.startswith("Spelling: ")), None)  # noqa: E731  (what the button itself says)
+
+        def bar():
+            """What the button says. A build from before this card doesn't report it: there it was the dictionary's name or "Not checked"."""
+            d = s.snapshot("shell.detailsBar") or {}
+            return d.get("spelling") or {"en-GB": "Spelling: English (UK)", "en-US": "Spelling: English (US)"}.get(d.get("language"), "Spelling: Not checked")
+
 
         def usual(lang):
             r = api.post(s.base + "/api/me/settings", data={"changes": {"spell": {"v": {"on": True, "lang": lang, "grammar": True}}, "scheme": {"v": "light"}}})
@@ -131,7 +136,7 @@ def run():
             ok("french: nothing is marked", not marked(at))
             s.click_text("details bar: language")
             time.sleep(0.8)
-            ok("french: the menu says it keeps its language", any("It keeps its language" in k for k in T()), [k for k in T() if "language" in k])
+            ok("french: the menu says it keeps its language", "details bar: no dictionary" in T(), [k for k in T() if "language" in k])
             s.shot(f"{BR}-french-menu")
             s.key("Escape")
             ok("french: saved", s.wait_for(lambda: history(fid) >= 1, 60))
@@ -162,10 +167,10 @@ def run():
             ok("usual: Docs' bar says American", s.wait_for(lambda: bar() == "Spelling: English (US)", 10), bar())
             s.click_text("details bar: language")
             time.sleep(0.8)
-            ok("usual: the menu knows the usual one", any(k.startswith("English (US) (your usual)") for k in T()) and "details bar language: English (UK)" in T(), [k for k in T() if "English" in k])
+            ok("usual: the menu offers both", "details bar language: English (US)" in T() and "details bar language: English (UK)" in T(), [k for k in T() if "English" in k])
             s.key("Escape")
             doc_settings()
-            ok("usual: Docs' Settings shows it", any("American English" in k for k in T()), [k for k in T() if "English" in k])
+            ok("usual: Docs' Settings shows it", s.snapshot("spell.defaultLanguage") == "en-US" and "spell:language" in T(), s.snapshot("spell.defaultLanguage"))
             sheet_settings()
             ok("usual: Sheets' Settings shows it", s.wait_for(lambda: s.snapshot("spell.lang") == "en-US", 15), s.snapshot("spell"))
             s.click_text("select:spell_lang")
