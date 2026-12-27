@@ -141,7 +141,7 @@ mod tests {
     fn row() -> Harness<'static, State> {
         let mut h = Harness::builder().with_size(vec2(680.0, 760.0)).with_accessibility_check(false).build_ui_state(
             |ui, s: &mut State| {
-                let out = corrections_row(ui, Look::pick(false), "Correct while I type", "Only what you type.", "4 of your own", &mut s.more);
+                let out = corrections_row(ui, Look::pick(false), "Correct while I type", "Only what you type.\nPress Ctrl+Z.", "4 of your own", &mut s.more);
                 s.opened += usize::from(out.open);
             },
             State::default(),
@@ -203,27 +203,30 @@ mod tests {
         // Signed in, and the answer held no settings that could be read.
         stand_in::put(Some(Local::new("ann")));
         let mut h = row();
-        assert!(h.query_by_label(WAITS).is_none(), "nothing was chosen");
+        let said = |h: &Harness<'static, State>| h.query_by_label_contains(WAITS).is_some();
+        assert!(!said(&h), "nothing was chosen");
+        let place = h.get_by_label("Dashes").rect();
         click(&mut h, "Dashes");
         assert!(!chosen().ticked("dashes"));
-        assert!(h.query_by_label(WAITS).is_some());
+        assert!(said(&h));
+        assert_eq!(h.get_by_label("Dashes").rect(), place, "it comes by itself, so no tick moves away under the pointer");
         // Now it can be read; the save is on its way as after every click.
         let with = |f: &dyn Fn(&mut Local)| stand_in::with(|l, _| f(l)).unwrap();
         with(&|l| l.fetched(&serde_json::json!({})).unwrap());
         h.run_steps(3);
-        assert!(h.query_by_label(WAITS).is_none());
+        assert!(!said(&h));
         with(&|l| {
             l.save_due(10, true).unwrap();
             l.sent(503, None, 10);
         });
         h.run_steps(3);
-        assert!(h.query_by_label(WAITS).is_some(), "the save failed");
+        assert!(said(&h), "the save failed");
         with(&|l| {
             let changes = l.save_due(60_000, true).unwrap()["changes"].clone();
             l.sent(200, Some(&serde_json::json!({"settings": changes})), 60_000);
         });
         h.run_steps(3);
-        assert!(h.query_by_label(WAITS).is_none() && !chosen().ticked("dashes"));
+        assert!(!said(&h) && !chosen().ticked("dashes"));
         forget();
     }
 }

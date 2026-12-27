@@ -7,7 +7,7 @@ import starbase_ui
 FAILS = []
 B = "firefox" if os.environ.get("SBK_BROWSER") == "firefox" else "chromium"
 TYPED = '"hi" teh -- 1/2 (c) end'
-CORRECTED = "“Hi” the – ½ © end"
+CORRECTED = "“hi” the – ½ © end"  # A word in quotes gets no capital, as ever.
 
 
 def check(ok, what, d=""):
@@ -19,7 +19,7 @@ def setup(ok, what, d=""):
     if not ok: print("INVALID: setup: " + what, str(d)[:300], flush=True); sys.exit(3)
 
 
-with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("STARBASE_THEME") or "light", outdir=os.environ.get("SBK_SHOTS", "shots")) as u:
+with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark" if "dark" in sys.argv[1:] else "light", outdir=os.environ.get("SBK_SHOTS", "shots")) as u:
     first = u.ctx
     text = lambda: (u.snapshot("text") or "")
     has = lambda t: t in (u.snapshot("targets") or {})
@@ -102,9 +102,9 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
     who = u.ctx.storage_state(); another_browser(who)
     got = line(TYPED); check(got == TYPED, "off in another browser of the same person", got)
     settings(); click("on"); click("quotes"); close(); setup(kept("quotes", False) and kept("on", True), "kept", account())
-    got = line(TYPED); check(got == CORRECTED.replace("“Hi”", '"Hi"'), "on again, without curly quotes", got)
+    got = line(TYPED); check(got == CORRECTED.replace("“hi”", '"hi"'), "on again, without curly quotes", got)
     u.ctx.close(); u.ctx = first; u.pg = first.pages[0]; docs(here()); u.click_xy(640, 420)
-    got = line(TYPED); check(got == CORRECTED.replace("“Hi”", '"Hi"'), "the first browser follows", got)
+    got = line(TYPED); check(got == CORRECTED.replace("“hi”", '"hi"'), "the first browser follows", got)
 
     # Until the account answers, a click counts; what was chosen elsewhere stays.
     held = []
@@ -118,31 +118,30 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
     check(kept("dashes", False) and account().get("quotes") is False, "the click reaches the account and the other choice stays", account())
 
     # Two tabs that are both open already: each changes another tick, and neither brings the other one back.
-    set_all({}); docs(here()); one = u.pg; two = u.ctx.new_page(); u.pg = two; docs(here()); u.click_xy(640, 420)
+    set_all({}); docs(here()); one = u.pg; path = here(); two = u.ctx.new_page(); u.pg = two; docs(path); u.click_xy(640, 420)
     u.pg = one; one.bring_to_front(); settings(); click("fractions"); close(); setup(kept("fractions", False), "the first tab's tick is kept", account())
     u.pg = two; two.route("**/api/info*", lambda r: r.abort())  # It doesn't hear of the first one's choice.
     two.bring_to_front(); settings(); click("words"); close(); setup(kept("words", False), "the second tab's tick is kept", account())
     check(account() == {"fractions": False, "words": False}, "two tabs: both ticks stay", account())
     two.close(); u.pg = one; one.bring_to_front()
 
-    # The account's settings can't be read, and a save fails: the choice counts, and the row says that it waits.
-    WAITS = "could not be saved to your account yet"
-    set_all({}); docs(here()); u.click_xy(640, 420); settings(); u.shot("settings-usual"); usual = u.snapshot("targets")["settings:corrections-quotes"]; close()
-
+    # The account's settings can't be read, and a save fails: the choice counts, the row says that it waits,
+    # and no tick moves when the row says so by itself.
     def unread(r):
         answer = r.fetch(); body = answer.json(); body["settings"] = None; r.fulfill(response=answer, json=body)
+    place = lambda: u.snapshot("targets")["settings:corrections-quotes"]
+    waits = lambda: has("settings:corrections-waits")
+    set_all({})
     u.pg.route("**/api/info*", unread); u.pg.route("**/api/me/settings", lambda r: r.fulfill(status=503, json={"error": "damaged"}))
-    docs(here()); u.click_xy(640, 420); settings(); at = u.snapshot("targets")["settings:corrections-quotes"]
-    check(at == usual, "nothing is said while nothing waits", (usual, at))
-    click("quotes"); time.sleep(1.5); u.shot("settings-unread"); at = u.snapshot("targets")["settings:corrections-quotes"]
-    check(at != usual, "a line says that the choice waits (" + WAITS + ")", (usual, at)); close(); u.click_xy(640, 420)
-    got = line(TYPED); check(got == CORRECTED.replace("“Hi”", '"Hi"'), "the choice counts on this page", got)
+    docs(here()); u.click_xy(640, 420); settings(); at = place(); check(not waits(), "nothing is said while nothing waits")
+    click("quotes"); time.sleep(1.5); u.shot("settings-unread"); check(waits(), "a line says that the choice waits")
+    check(place() == at, "and the ticks stay where they are", (at, place())); close(); u.click_xy(640, 420)
+    got = line(TYPED); check(got == CORRECTED.replace("“hi”", '"hi"'), "the choice counts on this page", got)
     check(account() == {}, "control: nothing reached the account", account())
     # Not even who is signed in can be asked.
     u.pg.unroute("**/api/info*"); u.pg.route("**/api/info*", lambda r: r.fulfill(status=503, json={"error": "busy"}))
-    first_line = lambda: u.snapshot("targets")["settings:corrections-quotes"]
-    docs(here()); u.click_xy(640, 420); settings(); at = first_line(); click("dashes"); time.sleep(1); u.shot("settings-unanswered")
-    check(first_line() != at, "the line is there too when the server doesn't answer", (at, first_line())); close()
+    docs(here()); u.click_xy(640, 420); settings(); click("dashes"); time.sleep(1); u.shot("settings-unanswered")
+    check(waits(), "the line is there too when the server doesn't answer"); close()
     u.pg.unroute("**/api/info*"); u.pg.unroute("**/api/me/settings"); docs(here())
     check(kept("quotes", False), "it reaches the account when that can be read again", account())
 

@@ -300,6 +300,17 @@ fn open_shows_the_list_and_nothing_else() {
     click(&mut h, "Tools");
     click(&mut h, "AutoCorrect…");
     h.get_by_label("1 of your own, kept in this browser, and those from Docs");
+    // One line also with the switch off, so nothing below it moves.
+    let below = h.get_by_label("More corrections").rect();
+    choose(ON, false);
+    steps(&mut h, 2);
+    h.get_by_label("1 of your own, kept in this browser. Not used while the switch is off");
+    assert_eq!(h.get_by_label("More corrections").rect(), below);
+    h.state_mut().app.session.prefs.autocorrect.entries.clear();
+    steps(&mut h, 2);
+    h.get_by_label("None of your own yet. Yours are kept in this browser. Not used while the switch is off");
+    assert_eq!(h.get_by_label("More corrections").rect(), below);
+    choose(ON, true);
 }
 
 /// Backspace over an automatic capital and the word typed small: it stays small, and nothing is learned.
