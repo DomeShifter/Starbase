@@ -17,6 +17,8 @@ pub const TAG: &str = "dark-made";
 const DRAWN: [&[u8]; 5] = [b"drawing", b"pict", b"object", b"background", b"altChunk"];
 /// Folders of a Word file for pictures and other files.
 const FILES: [&str; 4] = ["media", "charts", "diagrams", "embeddings"];
+/// Links between the parts, and fonts.
+const HARMLESS: [&str; 4] = ["rels", "odttf", "ttf", "otf"];
 /// The longest element name looked at. Word's are far shorter.
 const MAX_NAME: usize = 64;
 /// More parts than any document has. The list of them alone takes far more memory than the file.
@@ -60,17 +62,14 @@ fn only_text(bytes: &[u8]) -> bool {
         if folder.split('/').any(|f| FILES.contains(&f)) {
             return false;
         }
-        match last.rsplit_once('.').map(|(_, end)| end) {
-            Some("xml") => {
-                word |= folder == "word";
-                texts.push(i);
-            }
-            // Links between the parts, and fonts.
-            Some("rels" | "odttf" | "ttf" | "otf") => {}
-            // A picture of the whole file for a file manager: not on the page.
-            _ if folder == "docprops" && last.starts_with("thumbnail.") => {}
-            _ if last.is_empty() => {}
-            _ => return false,
+        let end = last.rsplit_once('.').map_or("", |(_, end)| end);
+        // A picture of the whole file for a file manager: not on the page.
+        let cover = folder == "docprops" && last.starts_with("thumbnail.");
+        if end == "xml" {
+            word |= folder == "word";
+            texts.push(i);
+        } else if !(last.is_empty() || cover || HARMLESS.contains(&end)) {
+            return false;
         }
     }
     let mut left = MAX_BYTES;
