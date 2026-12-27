@@ -335,6 +335,7 @@ fn joining_never_takes_the_refused_save_for_the_file() {
     let sent = save("v1", &saved(&mut s));
     assert!(j.put_in(&mut s, &newer(sent, "v2", &theirs), &[]).is_err());
     assert_eq!(said(&s.doc), ["Mine"]);
+    assert_eq!(j.refused(&save("v2", b""), LIVE), Refused::Copy, "never over their words");
 }
 
 /// Only a comment was saved, the answer to that was lost, and then somebody commented on it.
@@ -529,6 +530,26 @@ fn joining_a_comment_brought_back_after_a_lost_answer() {
     }
 }
 
+/// The network sent her save twice, so the answer was the refusal of the second, and the newer file couldn't be
+/// read. Then she takes back what she did and another save is refused: nobody knows which one they commented on.
+#[test]
+fn joining_after_a_refusal_that_led_to_nothing() {
+    let start = bob(&file("One two three"), |b| _ = comment_on(b, "two", "Old"));
+    let mut s = session(&start, "Ada");
+    let mut j = Joins::default();
+    j.read("v1", start);
+    let id = first_id(&s);
+    s.run("review.deleteComment", &json!({ "id": id })).unwrap();
+    let doubled = save("v1", &saved(&mut s));
+    j.heard(&doubled, &Ok(409));
+    let server = bob(&doubled.bytes, |b| _ = comment_on(b, "three", "New"));
+    assert!(s.undo());
+    let next = save("v1", &saved(&mut s));
+    j.heard(&next, &Ok(409));
+    assert!(j.put_in(&mut s, &newer(next, "v3", &server), &[]).is_err());
+    assert_eq!(said(&s.doc), ["Old"]);
+}
+
 /// The save never reached the server: what it says of comments isn't in the file, and nobody deleted it there.
 #[test]
 fn joining_a_comment_that_never_got_there() {
@@ -612,6 +633,7 @@ fn joining_when_nothing_tells_whether_a_save_got_there() {
         if lost {
             j.heard(&sent, &no_answer());
         }
+        j.heard(&sent, &Ok(409));
         let server = bob(&start, |b| edit(b, first_id(b), "Better"));
         assert_eq!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_err(), lost);
         if !lost {
@@ -635,10 +657,10 @@ fn joining_remembers_saves_without_a_definite_answer() {
         let sent = save("v1", &saved(&mut s));
         j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_ok()
     };
-    for code in [200, 401, 403, 404, 409, 413, 423, 429] {
+    for code in [200, 401, 403, 404, 413, 423, 429] {
         assert!(joins(&Ok(code), "v1", |_, _| {}), "{code} is an answer");
     }
-    for code in [0, 302, 408, 500, 502, 503, 504] {
+    for code in [0, 302, 408, 409, 500, 502, 503, 504] {
         assert!(!joins(&Ok(code), "v1", |_, _| {}), "{code} says nothing about the file");
     }
     assert!(!joins(&no_answer(), "v1", |_, _| {}));
@@ -758,7 +780,7 @@ fn joining_random_page_and_server() {
         let mut base = (version.clone(), start);
         let (mut now, mut hands, mut dirty) = (100.0, Hands::default(), None::<f64>);
         let (mut way, mut late) = (None::<Sent>, None::<Save>);
-        // The versions over which a save had no answer, or another one's.
+        // The versions over which a save had no answer, another one's, or a refusal that led to nothing.
         let mut odd: BTreeSet<String> = BTreeSet::new();
         let mut hers: BTreeSet<u32> = BTreeSet::new();
         let (writer, bad_network) = (seed % 6 == 0, seed % 3 != 0);
@@ -892,7 +914,11 @@ fn joining_random_page_and_server() {
                         }
                     }
                 }
-                Some(Sent::Read(sent)) if bad(&mut d) == 0 => answered = Some((sent, Answer::TryAgain(Reply::Offline("lost".into())))),
+                Some(Sent::Read(sent)) if bad(&mut d) == 0 => {
+                    // Refused, and nothing came of it: perhaps another save is the next one.
+                    odd.insert(sent.base.clone());
+                    answered = Some((sent, Answer::TryAgain(Reply::Offline("lost".into()))));
+                }
                 Some(Sent::Read(sent)) if sent.bytes == server.bytes => {
                     same += 1;
                     version = server.version();
