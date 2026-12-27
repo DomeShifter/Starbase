@@ -15,6 +15,21 @@ use crate::{
     please_sign_in, see_other, send_json, session_cookies, slow, store, too_many, wrong,
 };
 
+/// With STARBASE_OIDC_ONLY only owners may sign in with a password: anyone else without their link
+/// couldn't sign in at all. Whatever ends a link (Unlink, the owner's Remove link, a new password from
+/// the owner) asks here first; Err says why not. `own`: said to the person whose account it is.
+pub(crate) fn may_lose_link(app: &Shared, user: &auth::User, own: bool) -> Result<(), String> {
+    if user.owner || !app.oidc.as_ref().is_some_and(|o| o.cfg.only) {
+        return Ok(());
+    }
+    let only = "This server signs people in through single sign-on only, so";
+    Err(if own {
+        format!("{only} your account must stay linked.")
+    } else {
+        format!("{only} {}'s account must stay linked: without the link they couldn't sign in at all.", user.username)
+    })
+}
+
 /// Every `oidc/…` request. `me` is the request's person.
 #[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
 pub(crate) async fn route(
@@ -197,10 +212,8 @@ async fn sso(
         }
         (["oidc", "unlink"], "POST") => {
             let Some(me) = me else { return please_sign_in(app, headers) };
-            // With STARBASE_OIDC_ONLY only owners may use passwords: anyone else unlinked
-            // couldn't sign in at all.
-            if o.cfg.only && !me.owner {
-                return error(400, "This server signs people in through single sign-on only, so your account must stay linked.");
+            if let Err(why) = may_lose_link(app, &me, true) {
+                return error(400, &why);
             }
             match blocking(app, move |app| auth::unlink(&app.store, &me.username)).await {
                 Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
