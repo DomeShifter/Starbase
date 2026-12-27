@@ -264,15 +264,19 @@ async fn any_doubt_keeps_the_light_preview() {
         ("an .odt", "a.odt", plain()),
         ("slides", "a.pptx", plain()),
     ];
+    let mut wrong = vec![];
     for (what, name, bytes) in cases {
         let one = One::new(name, &bytes);
         one.put("", light(40)).await;
         let v = one.version();
         let g = one.get("dark=1", "").await;
-        assert_eq!((g.status, &g.bytes, tag(&g)), (200, &light(40), starbase_design::thumb::etag(&v, false)), "{what}");
+        let same = (g.status, &g.bytes, tag(&g)) == (200, &light(40), starbase_design::thumb::etag(&v, false));
         let g = one.get(&format!("exact=1&version={v}&dark=1"), "").await;
-        assert_eq!((g.status, g.json["error"].as_str()), (404, Some("no picture of this version")), "{what}");
+        if !same || (g.status, g.json["error"].as_str()) != (404, Some("no picture of this version")) {
+            wrong.push(what);
+        }
     }
+    assert!(wrong.is_empty(), "not the light one: {wrong:?}");
 }
 
 /// Saved since: the light preview is the old version's, and stays that.

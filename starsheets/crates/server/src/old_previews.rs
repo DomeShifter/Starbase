@@ -3,7 +3,7 @@
 //! file is a picture, for a picture's colours are never turned. Any doubt: no dark one, and the light
 //! one is shown as before. Nothing is kept on disk, so it can't take the place of the one Docs draws.
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use crate::store::Store;
 use crate::summary::MAX_BYTES;
@@ -23,6 +23,8 @@ const HARMLESS: [&str; 4] = ["rels", "odttf", "ttf", "otf"];
 const MAX_NAME: usize = 64;
 /// More parts than any document has. The list of them alone takes far more memory than the file.
 const MAX_PARTS: usize = 2000;
+/// What may be read beyond the file's own length: a reader looks for the list at the end, and reads that twice.
+const MARGIN: u64 = 64 * 1024;
 
 /// Whether a file of this name can have one: Word files only.
 pub fn can(path: &str) -> bool {
@@ -48,14 +50,41 @@ pub fn made(store: &Store, path: &str, version: &str, light: &[u8]) -> Option<Ve
     same.then_some(dark)
 }
 
+/// The bytes of a file, read about once in all: an ordinary document needs no more, however it was
+/// saved. So the time is limited by the file's length, whatever its list says is where.
+struct Once<'a> {
+    file: Cursor<&'a [u8]>,
+    left: u64,
+}
+
+impl Read for Once<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        let rest = self.left.checked_sub(n as u64);
+        self.left = rest.unwrap_or(0);
+        rest.map(|_| n).ok_or_else(|| std::io::Error::other("read more than once"))
+    }
+}
+
+impl Seek for Once<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
 /// Whether these are the bytes of a Word file in which nothing is, or may be, a picture. Reads no
-/// further than the first doubt, and never more than [`MAX_BYTES`] unpacked in all.
+/// further than the first doubt, and never more than [`MAX_BYTES`] unpacked in all, or [`Once`] as it is.
 fn only_text(bytes: &[u8]) -> bool {
     // Each part has one of these marks in the list at the end.
     if bytes.windows(4).filter(|w| w == b"PK\x01\x02").nth(MAX_PARTS).is_some() {
         return false;
     }
-    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return false };
+    // The other kind of list, for files over 4 GB: it may name any number of parts.
+    if bytes.windows(4).any(|w| w == b"PK\x06\x06") {
+        return false;
+    }
+    let once = Once { file: Cursor::new(bytes), left: bytes.len() as u64 + MARGIN };
+    let Ok(mut zip) = zip::ZipArchive::new(once) else { return false };
     let mut texts = Vec::new();
     let mut word = false;
     for i in 0..zip.len() {
