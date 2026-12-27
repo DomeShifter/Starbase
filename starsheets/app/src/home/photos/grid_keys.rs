@@ -208,6 +208,8 @@ impl PhotoMode {
             Does::Remove if self.open_album().is_some() => self.act(ctx, store, Act::Remove, self.selection(), None),
             Does::Delete | Does::Remove => self.act(ctx, store, Act::Delete, self.selection(), None),
             Does::Copy => self.act(ctx, store, Act::Copy, self.selection(), None),
+            // These pages are no folder: there is nowhere to paste (card 586).
+            Does::Paste if self.shared_page().is_some() => {}
             Does::Paste => {
                 self.paste_keys += 1;
                 self.out.push(Out::Paste(true));

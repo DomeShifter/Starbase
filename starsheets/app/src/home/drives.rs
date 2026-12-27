@@ -13,6 +13,8 @@ use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, SharePers
 pub(super) struct DriveState {
     /// Shared drives I'm in (card 303); None until `api/drives` answers, or none on this server.
     pub(super) drives: Option<Vec<DriveInfo>>,
+    /// Drives may be missing from that list: the server couldn't read a drive's record, or didn't answer.
+    pub(super) drives_lost: bool,
     /// The "New shared drive" dialog's name while it is open.
     pub(super) new_drive: Option<String>,
     pub(super) new_drive_err: Option<String>,
@@ -38,8 +40,8 @@ pub(super) struct DriveState {
 /// The answers about shared drives that come back to Home's inbox (card 348 H1c; were eight loose
 /// `Home` reply kinds). Inside this file `Reply` is this enum; Home's own is `super::Reply`.
 pub(super) enum Reply {
-    /// `api/drives` (card 303); None = no shared drives on this server.
-    List(Option<Vec<DriveInfo>>, Vec<(String, String, String)>),
+    /// `api/drives` (card 303); None = no shared drives on this server. Last: some may be missing.
+    List(Option<Vec<DriveInfo>>, Vec<(String, String, String)>, bool),
     /// A move into a drive: the drive's members (`GET api/drives/<id>`), or None when the server
     /// could not say.
     MoveMembers(u64, Result<Json, Option<String>>),
@@ -67,8 +69,8 @@ impl Home {
     /// One answer about shared drives arrived (each arm is what Home's inbox did before the move).
     pub(super) fn take_drive_reply(&mut self, ctx: &egui::Context, r: Reply) {
         match r {
-            Reply::List(d, n) => {
-                self.drv.drives = d;
+            Reply::List(d, n, lost) => {
+                (self.drv.drives, self.drv.drives_lost) = (d, lost);
                 self.drive_notice_arrived(ctx, n);
             }
             Reply::MoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
@@ -196,10 +198,10 @@ impl Home {
         call_any(&self.store, &self.inbox, ctx, Method::Get, "api/drives".into(), None, |r| match r {
             Ok(b) => {
                 let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                Reply::List(Some(parse_drives(&v)), parse_notices(&v)).into()
+                Reply::List(Some(parse_drives(&v)), parse_notices(&v), v["incomplete"].as_bool() == Some(true)).into()
             }
             // A server without shared drives (or one that can't answer) shows no section.
-            Err(_) => Reply::List(None, Vec::new()).into(),
+            Err(_) => Reply::List(None, Vec::new(), true).into(),
         });
     }
 

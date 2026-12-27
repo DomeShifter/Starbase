@@ -545,6 +545,16 @@ impl Job for Transfer {
         let what = if self.copy { "copy" } else { "move" };
         let fail = |e: io::Error| plain(&e, what, &self.name);
         copy_run(&self.src, &self.stage, run, without).map_err(fail)?;
+        if let Some((_, locks)) = without
+            && locks.unsure()
+            && fs::symlink_metadata(&self.stage).is_err()
+        {
+            // The one file it was about: asked once more.
+            copy_run(&self.src, &self.stage, run, without).map_err(fail)?;
+            if locks.unsure() {
+                return Err(failed_reads::locked_unknown().to_string());
+            }
+        }
         let side = sidecar_of(&self.src);
         if fs::symlink_metadata(&self.src).is_ok_and(|m| m.is_file()) && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
             copy_run(&side, &sidecar_of(&self.stage), run, without).map_err(fail)?;
@@ -566,7 +576,13 @@ impl Job for Transfer {
     }
     fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>> {
         if let Some(locks) = &self.locks {
-            let (bytes, files) = locks.take_out(store, &self.stage)?;
+            let (bytes, files) = match locks.take_out(store, &self.stage) {
+                Err(e) if failed_reads::is_not_saved(&e) => {
+                    self.abort(store, &e.to_string(), false);
+                    return Ok(None);
+                }
+                taken => taken?,
+            };
             self.sizes = (self.sizes.0.saturating_sub(bytes), self.sizes.1.saturating_sub(files));
             if files > 0 && fs::symlink_metadata(&self.stage).is_err() {
                 // The one file it was about.

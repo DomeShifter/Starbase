@@ -42,7 +42,7 @@ pub fn file(store: &Store) -> std::path::PathBuf {
 }
 
 /// What the person is told while nobody can tell which pictures are locked.
-const UNKNOWN_NOW: &str = "Pictures can't be shown right now: Starbase couldn't read which ones are locked. Try again in a moment.";
+pub(crate) const UNKNOWN_NOW: &str = "Pictures can't be shown right now: Starbase couldn't read which ones are locked. Try again in a moment.";
 
 /// The server folders whose list couldn't be read at the last look ([`all`]).
 static UNKNOWN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);

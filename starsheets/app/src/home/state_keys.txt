@@ -1,4 +1,5 @@
 # not filled: home activity
+# not filled: home bigMessage
 # not filled: home bin.names
 # not filled: home bin.of
 # not filled: home board_to_open
@@ -137,7 +138,10 @@
 # not filled: home photos.pick.recent
 # not filled: home photos.repaired
 # not filled: home photos.shared.albums
+# not filled: home photos.shared.all
+# not filled: home photos.shared.drives
 # not filled: home photos.shared.folders
+# not filled: home photos.shared.look_only
 # not filled: home photos.suggestions
 # not filled: home photos.tileHeights
 # not filled: home photos.tree.tree.cut_rows
@@ -294,7 +298,10 @@
 # not filled: photomode pick.recent
 # not filled: photomode repaired
 # not filled: photomode shared.albums
+# not filled: photomode shared.all
+# not filled: photomode shared.drives
 # not filled: photomode shared.folders
+# not filled: photomode shared.look_only
 # not filled: photomode suggestions
 # not filled: photomode tileHeights
 # not filled: photomode tree.tree.cut_rows
@@ -328,6 +335,7 @@ home batch.state
 home batch.total
 home batch.undo
 home batch.undoMoves
+home bigMessage
 home bigMove
 home bigMove.bar
 home bigMove.bytes
@@ -769,7 +777,11 @@ home photos.searchHits
 home photos.searching
 home photos.shared
 home photos.shared.albums
+home photos.shared.all
+home photos.shared.drives
 home photos.shared.folders
+home photos.shared.incomplete
+home photos.shared.look_only
 home photos.shared.photos
 home photos.shared.state
 home photos.shown
@@ -1329,7 +1341,11 @@ photomode searchHits
 photomode searching
 photomode shared
 photomode shared.albums
+photomode shared.all
+photomode shared.drives
 photomode shared.folders
+photomode shared.incomplete
+photomode shared.look_only
 photomode shared.photos
 photomode shared.state
 photomode shown
