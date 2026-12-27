@@ -546,7 +546,8 @@ fn a_press_beside_the_buttons_moves_the_panel() {
     let mut h = emoji_window();
     let panel = h.state().p.rect().expect("open");
     let free = (top_button(&h, "Special characters").right() + top_button(&h, "Close").left()) / 2.0;
-    press_move_release(&mut h, pos2(free, top_button(&h, "Close").center().y), vec2(40.0, 30.0));
+    let at = pos2(free, top_button(&h, "Close").center().y);
+    press_move_release(&mut h, at, vec2(40.0, 30.0));
     assert_eq!(h.state().p.rect(), Some(panel.translate(vec2(40.0, 30.0))));
     assert_eq!(h.state().p.half(), Half::Emoji);
 }
