@@ -38,7 +38,7 @@ fn modal_frame(ctx: &Context) -> Option<u64> {
 }
 
 /// Keyboard events: the ones the grid would act on.
-fn is_key(e: &Event) -> bool {
+pub fn is_key(e: &Event) -> bool {
     matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_))
 }
 

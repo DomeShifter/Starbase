@@ -483,7 +483,7 @@ impl Files {
             }
             "versions" => {
                 if self.link.is_some() {
-                    self.history.show();
+                    self.history.show(ctx);
                 } else {
                     app.message = Some(("Version history".into(), "This spreadsheet has no saved versions yet.".into()));
                 }
@@ -1043,10 +1043,20 @@ impl Files {
         if let Some(p) = self.history.preview.as_mut() {
             p.logic(ui.ctx());
         }
-        self.history.ui(ui);
+        self.history.over(app, ui);
         for ask in self.history.take_reqs() {
             self.history_ask(app, ui.ctx(), ask);
         }
+    }
+
+    /// The page is back in history's place: before anything reads the keys.
+    pub fn history_paste(&self, ctx: &egui::Context) {
+        self.history.page_paste(ctx);
+    }
+
+    /// The page is back in history's place: before the cells read the keys.
+    pub fn history_keys(&mut self, ctx: &egui::Context) {
+        self.history.page_keys(ctx);
     }
 
     /// "Restored … Undo" on the page after a restore, and what its Undo asks for.

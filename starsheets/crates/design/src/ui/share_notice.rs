@@ -140,6 +140,14 @@ impl ShareNotices {
         self.shown = Some(n);
     }
 
+    /// Something else has the bar's place: the one on show waits again, unread.
+    pub fn wait(&mut self, ctx: &egui::Context) {
+        if let Some(n) = self.shown.take() {
+            message_bar::clear(ctx, OWNER);
+            self.queue.push_front(n);
+        }
+    }
+
     /// Every frame, after the app drew the message bar: the click on the shown notice, once.
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Action> {
         let Some(n) = self.shown.clone() else {
