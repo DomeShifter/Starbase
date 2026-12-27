@@ -70,7 +70,7 @@ fn is_zero(n: &usize) -> bool {
 }
 
 /// Face `id` as it is now, with its key; none when it is gone.
-fn state(c: &Connection, id: i64) -> rusqlite::Result<Option<(String, State)>> {
+pub(super) fn state(c: &Connection, id: i64) -> rusqlite::Result<Option<(String, State)>> {
     let found = c
         .prepare_cached(&format!("SELECT model, thumb, x, y, w, h, person, auto, grp, suggest, hidden, {CONFIRMED_NOW} FROM faces WHERE id = ?1"))?
         .query_row([id], |r| {

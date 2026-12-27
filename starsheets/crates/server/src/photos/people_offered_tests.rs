@@ -12,7 +12,7 @@ use super::people_undo_tests::{Ix, M, open};
 use crate::photos::decisions::Line;
 use crate::photos::faces::{self, Found, Who};
 use crate::photos::people_page::MoveTo;
-use crate::photos::{decisions_apply, decisions_ix, service};
+use crate::photos::{decisions_apply, decisions_ix, same_faces, service};
 
 const SAM: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 const BO: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
@@ -562,6 +562,27 @@ fn without_faces_there_is_no_answer() {
     let t = open();
     assert_eq!(t.undo("ada", "x"), (0, 0, 1));
     assert!(!t.with(|ix| crate::photos::same_faces::any_answer(ix.conn())));
+}
+
+/// The face worker says when the first scan is over: not before all folders were gone through, not
+/// while a photo waits. "Delete all face data" starts anew.
+#[tokio::test]
+async fn the_first_scan_is_over_when_every_photo_was_looked_at() {
+    let (app, _root, model) = one_picture("first-scan", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let ph = service(&app.store).unwrap();
+    let done = || ph.with_db(|ix| same_faces::first_scan_done(ix.conn())).unwrap();
+    ph.full_scan();
+    ph.with_db(|ix| ix.conn().execute("UPDATE face_first SET scanned = 0", [])).unwrap();
+    ph.note_first_scan(false);
+    assert!(!done(), "a photo waits");
+    ph.note_first_scan(true);
+    assert!(done());
+    ph.with_db(|ix| crate::photos::forget::delete_faces(ix, &crate::photos::forget::Scope::Everyone, "ada", &model)).unwrap();
+    assert!(!done(), "all face data deleted");
+    let left = "SELECT (SELECT COUNT(*) FROM face_seen) + (SELECT COUNT(*) FROM face_late) + (SELECT COUNT(*) FROM face_answered)";
+    assert_eq!(ph.with_db(|ix| ix.conn().query_row(left, [], |r| r.get::<_, i64>(0))).unwrap(), 0, "nothing about them stays");
+    ph.note_first_scan(true);
+    assert!(!done(), "nothing was looked at yet");
 }
 
 /// Somebody answers while an index made again from nothing is still being filled. Whom that answer

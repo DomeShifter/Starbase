@@ -88,11 +88,68 @@ pub(super) fn came(c: &Connection, id: i64, late: bool) -> rusqlite::Result<()> 
     c.prepare_cached(sql)?.execute([id]).map(|_| ())
 }
 
-/// Whether an [`ASKED`] face of the picture with thumbnail key `thumb` or content `hash` is in the
-/// index: what is found in that picture now are old faces (its edits changed).
-pub(super) fn seen_before(c: &Connection, model: &str, thumb: &str, hash: Option<&str>) -> rusqlite::Result<bool> {
-    let sql = format!("SELECT EXISTS(SELECT 1 FROM faces WHERE model = ?1 AND (thumb = ?2 OR hash = ?3) AND {ASKED})");
-    c.prepare_cached(&sql)?.query_row(params![model, thumb, hash], |r| r.get(0))
+/// Pictures the face finder has looked at, whatever it found: by content, so that one is known again
+/// when its edits change (a turn, a crop) and it gets another thumbnail key.
+const SEEN: &str = "CREATE TABLE IF NOT EXISTS face_seen(hash TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(hash, model)) WITHOUT ROWID";
+
+/// Notes that `model` looked at the picture with content `hash`. True when it had before: what is
+/// found in it now are old faces.
+pub(super) fn seen_before(c: &Connection, model: &str, hash: &str) -> rusqlite::Result<bool> {
+    Ok(c.prepare_cached("INSERT OR IGNORE INTO face_seen(hash, model) VALUES(?1, ?2)")?.execute([hash, model])? == 0)
+}
+
+/// Its row is there once [`start`] ran; `scanned`: every photo was looked at once since the index
+/// was made ([`first_scan_over`]).
+const FIRST: &str = "CREATE TABLE IF NOT EXISTS face_first(one INTEGER PRIMARY KEY CHECK (one = 1), scanned INTEGER NOT NULL DEFAULT 0)";
+
+/// SQL: every ready photo was looked at (and there was one).
+const ALL_SCANNED: &str = "EXISTS (SELECT 1 FROM faces_done) AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.state = 1
+    AND COALESCE(p.thumb, p.hash) IS NOT NULL AND NOT EXISTS (SELECT 1 FROM faces_done d WHERE d.thumb = COALESCE(p.thumb, p.hash)))";
+
+/// The first time this version (card 653) opens an index: puts down what the versions before did
+/// not. Whether faces came before or after an answer isn't known, so with people in it the faces
+/// that are there are only offered; else a grouping the update cut off, or a name that still waits,
+/// would add them unseen. And which pictures were looked at. No schema step.
+pub(super) fn start(c: &Connection) -> rusqlite::Result<()> {
+    table(c)?;
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM face_first)", [], |r| r.get(0))? {
+        return Ok(());
+    }
+    let tx = c.unchecked_transaction()?;
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM people)", [], |r| r.get(0))? {
+        answered(&tx)?;
+    }
+    tx.execute_batch(
+        "INSERT OR IGNORE INTO face_seen(hash, model)
+           SELECT p.hash, d.model FROM faces_done d JOIN photos p ON COALESCE(p.thumb, p.hash) = d.thumb WHERE p.hash IS NOT NULL
+           UNION SELECT thumb, model FROM faces_done
+           UNION SELECT hash, model FROM faces WHERE hash IS NOT NULL;
+         -- An edited photo's faces went to its new key: without the edits it is looked at again.
+         DELETE FROM faces_done WHERE thumb IN (SELECT p.hash FROM photos p WHERE p.thumb != p.hash)
+           AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb)
+           AND EXISTS (SELECT 1 FROM faces f WHERE f.hash = faces_done.thumb AND f.model = faces_done.model AND f.thumb != f.hash);",
+    )?;
+    tx.execute(&format!("INSERT INTO face_first(one, scanned) SELECT 1, {ALL_SCANNED}"), [])?;
+    tx.commit()
+}
+
+/// The face finder has nothing new left to look at, after a look through all folders: from now on a
+/// choice from the decisions file is an answer like any other ([`super::decisions_apply`]).
+pub(super) fn first_scan_over(c: &Connection) -> rusqlite::Result<()> {
+    if !first_scan_done(c)? {
+        c.execute("UPDATE face_first SET scanned = 1 WHERE EXISTS (SELECT 1 FROM faces_done)", [])?;
+    }
+    Ok(())
+}
+
+pub(super) fn first_scan_done(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS(SELECT 1 FROM face_first WHERE scanned = 1)", [], |r| r.get(0))
+}
+
+/// All face data was deleted: nothing is known of earlier faces, and the next scan is a first one.
+pub(super) fn forget_all(c: &Connection) -> rusqlite::Result<()> {
+    table(c)?;
+    c.execute_batch("DELETE FROM face_answered; DELETE FROM face_late; DELETE FROM face_seen; UPDATE face_first SET scanned = 0;")
 }
 
 /// SQL: the row of `faces` is held: its question is open, not answered with a no, and its person
@@ -104,7 +161,9 @@ pub(super) const HELD: &str = "EXISTS (SELECT 1 FROM face_open o WHERE o.face = 
 pub(super) fn table(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(OPEN)?;
     c.execute_batch(ANSWERED)?;
-    c.execute_batch(LATE)
+    c.execute_batch(LATE)?;
+    c.execute_batch(SEEN)?;
+    c.execute_batch(FIRST)
 }
 
 /// Keeps every open question one group: its faces still to answer share the smallest face id

@@ -535,30 +535,44 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
         let marked: Vec<([f32; 4], i64)> = st
             .query_map(params![thumb, model], |r| Ok(([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?], r.get(4)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let had: i64 = c.query_row("SELECT COUNT(*) FROM faces WHERE thumb = ?1 AND model = ?2", params![thumb, model], |r| r.get(0))?;
         // The picture's content (None when it is not in the index): its faces under an older key
         // (its edits changed, or its sidecar did not move with it) are the same people.
         let hash: Option<String> =
             c.query_row("SELECT hash FROM photos WHERE COALESCE(thumb, hash) = ?1 LIMIT 1", [thumb], |r| r.get(0)).optional()?.flatten();
         super::same_faces::table(c)?;
-        let late = super::same_faces::seen_before(c, model, thumb, hash.as_deref())?;
-        // Their numbers may be given to other faces: no "Yes" stays behind under them.
+        let late = super::same_faces::seen_before(c, model, hash.as_deref().unwrap_or(thumb))?;
         confirmed_table(c)?;
-        c.execute("DELETE FROM face_confirmed WHERE face IN (SELECT id FROM faces WHERE thumb = ?1 AND model = ?2)", params![thumb, model])?;
-        c.execute("DELETE FROM faces WHERE thumb = ?1 AND model = ?2", params![thumb, model])?;
         let mut left: Vec<Left> = Vec::new();
-        if had == 0
-            && let Some(h) = &hash
-        {
+        if let Some(h) = &hash {
+            // A photo that gets its earlier key back (turned, and turned back) is looked at again:
+            // what was decided meanwhile is with the faces of the key it leaves now.
+            c.execute(
+                "DELETE FROM faces_done WHERE model = ?2 AND thumb IN (SELECT thumb FROM faces WHERE hash = ?1 AND model = ?2 UNION SELECT ?1) AND thumb != ?3
+                 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb)",
+                params![h, model, thumb],
+            )?;
             let mut st = c.prepare(
-                "SELECT id, emb, person, hidden, fk, auto FROM faces WHERE hash = ?1 AND model = ?2 AND thumb != ?3 AND (person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not))
-                 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)",
+                "SELECT id, emb, person, hidden, fk, auto FROM faces WHERE hash = ?1 AND model = ?2 AND (person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not))
+                 AND (thumb = ?3 OR NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))",
             )?;
             left = st
                 .query_map(params![h, model, thumb], |r| {
                     Ok((r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
+        }
+        // The key's own faces go; those somebody decided about once their decision was handed on. Their
+        // numbers may be given to other faces: no "Yes" stays behind under them.
+        let own: HashSet<i64> = c
+            .prepare("SELECT id FROM faces WHERE thumb = ?1 AND model = ?2")?
+            .query_map(params![thumb, model], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let go = |id: i64| -> rusqlite::Result<()> {
+            c.execute("DELETE FROM face_confirmed WHERE face = ?1", [id])?;
+            c.execute("DELETE FROM faces WHERE id = ?1", [id]).map(|_| ())
+        };
+        for id in own.iter().filter(|id| !left.iter().any(|l| l.0 == **id)) {
+            go(*id)?;
         }
         let t = thresholds(model);
         for f in faces {
@@ -603,6 +617,9 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 super::people_record::keep_up(c, l.0, id)?;
                 c.execute("DELETE FROM faces WHERE id = ?1", [l.0])?;
             }
+        }
+        for l in left.iter().filter(|l| own.contains(&l.0)) {
+            go(l.0)?;
         }
         // Choices from the decisions file waiting for these faces are theirs now (card 332).
         super::decisions_apply::arrived(c, thumb)?; // s6b3-keep

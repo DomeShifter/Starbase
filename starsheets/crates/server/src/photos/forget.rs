@@ -85,6 +85,7 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
             c.execute_batch(
                 "DELETE FROM face_confirmed; DELETE FROM face_not; DELETE FROM faces_done; DELETE FROM person_names; DELETE FROM people;",
             )?;
+            super::same_faces::forget_all(c)?;
             faces::set_setting(ix, "faces", "off")?;
             Ok((n, None))
         }
