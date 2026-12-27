@@ -81,18 +81,21 @@ class Index:
 
 def run(light):
     tag = f"{B}-{'light' if light else 'dark'}"
-    os.environ["SBK_LIGHT"] = "1" if light else ""
+    os.environ["SBK_LIGHT"] = "1" if light else ""; os.environ["SBK_SEED_LOCAL_SCHEME"] = "1"
     with session(browser=B, verify_theme=False, fresh_user=True) as s:
         p, base = s.page, s.base; api = p.context.request
         p.set_viewport_size({"width": 1440, "height": 900})
-        bob = s.browser.new_context()
-        if not bob.request.post(base + "/api/login", data={"username": "bob", "password": "bobspassword"}).ok: invalid("bob can't sign in")
-        adas, bobs = pictures(); run_id = str(int(time.time()))
+        # Bob is new each time too: a part before this one left him pictures.
+        run_id = str(int(time.time())); bobby = f"bob{run_id[-7:]}"; bob = s.browser.new_context(); own = s.owner_ctx()
+        if not own.request.post(base + "/api/users", data={"username": bobby, "name": "Bob", "password": "bobspassword"}).ok: invalid("no account for Bob")
+        own.close()
+        if not bob.request.post(base + "/api/login", data={"username": bobby, "password": "bobspassword"}).ok: invalid("bob can't sign in")
+        adas, bobs = pictures()
         def put(rq, who, files):
             tops, out = {}, {}
             for path, data in files.items():
                 top, name = path.split("/")
-                if top not in tops: tops[top] = rq.post(f"{base}/api/folders?name={top}{run_id if who == 'bob' else ''}").json()["path"]
+                if top not in tops: tops[top] = rq.post(f"{base}/api/folders?name={top}").json()["path"]
                 r = rq.post(f"{base}/api/files?folder={tops[top]}&name={name}&as_is=1", data=data, headers={"content-type": "image/jpeg"})
                 if not r.ok: invalid(f"upload {r.status} {r.text()[:120]}")
                 out[path] = f"{tops[top]}/{name}"
@@ -100,7 +103,7 @@ def run(light):
             ready = lambda: sum(x.get("state") == "ready" for x in rq.get(f"{base}/api/photos?all=1").json().get("photos") or []) >= len(files)
             if not wait(ready, 180): invalid("pictures never ready")
             return out
-        at = {**put(api, s.user, adas), **put(bob.request, "bob", bobs)}
+        at = {**put(api, s.user, adas), **put(bob.request, bobby, bobs)}
 
         def up(only=False):
             def ok():
@@ -137,10 +140,10 @@ def run(light):
         if not all((of(*x) or (0,))[0] == 1 for x in pairs): invalid("the look-alike check did not find the copies")
 
         with Index() as c:
-            for t in ("faces", "people", "person_names", "face_not", "merges"): c.execute(f"DELETE FROM {t}")
+            for t in ("faces", "people", "person_names", "face_not", "merges", "face_confirmed"): c.execute(f"DELETE FROM {t}")
             c.execute("INSERT INTO settings(k, v) VALUES('faces', 'on') ON CONFLICT(k) DO UPDATE SET v = 'on'")
             sam = c.execute("INSERT INTO people(name, created) VALUES('', 0)").lastrowid
-            for u in (s.user, "bob"): c.execute("INSERT INTO person_names(person, user, name) VALUES(?, ?, 'Sam')", (sam, u))
+            for u in (s.user, bobby): c.execute("INSERT INTO person_names(person, user, name) VALUES(?, ?, 'Sam')", (sam, u))
             face = {}
             for i, k in enumerate(at):
                 t = thumb[k]
@@ -167,6 +170,7 @@ def run(light):
 
         try:
             start = rows()
+            up(); s.ensure_theme(not light)
             t = to_faces()
             rec(f"{tag}: the tab says 7 faces, 11 files", t == "tab:Faces 7" and page().get("photos_total") == 11, (t, page()))
             marks = [k for k in tg() if k.startswith("people:face-copies:")]
