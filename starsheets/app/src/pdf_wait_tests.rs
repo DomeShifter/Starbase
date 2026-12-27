@@ -20,7 +20,7 @@ struct Bench {
     time: f64,
 }
 
-/// A sheet with a word in Georgia; every other font of the workbook is `rest`.
+/// A sheet with a word in Georgia, and one with a word in Verdana that isn't printed. Every font of the workbook is `rest`.
 fn bench(rest: Load) -> Bench {
     let ctx = egui::Context::default();
     let (wait, fonts, made) = (PdfWait::default(), WebFonts::default(), Rc::new(RefCell::new(Vec::new())));
@@ -37,6 +37,8 @@ fn bench(rest: Load) -> Bench {
     app.session.execute("cell.set", json!({"cell": "A1", "input": "Dvořák"})).unwrap();
     app.session.execute("home.fontName", json!({"range": "A1", "name": "Georgia"})).unwrap();
     app.session.execute("home.insertSheet", json!({})).unwrap();
+    app.session.execute("cell.set", json!({"cell": "A1", "input": "Plzeň"})).unwrap();
+    app.session.execute("home.fontName", json!({"range": "A1", "name": "Verdana"})).unwrap();
     app.session.execute("sheet.activate", json!({"sheet": 0})).unwrap();
     for name in app.used_fonts() {
         fonts.set(&name, rest);
