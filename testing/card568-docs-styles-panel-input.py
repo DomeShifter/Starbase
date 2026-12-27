@@ -2,7 +2,7 @@
 """Card 568: Docs' Styles panel with real clicks and keys, Chromium + Firefox, light + dark, 1200 px wide.
 A Word file from another language (own style ids) with three headings changed by hand and two that weren't, one of
 them in a table. The three ways in, Show and typing there, one Make it match, all of them, Ctrl+Z back, the saved file
-and a reload; grey while Suggesting; a viewer has only Show; a long document (how long counting takes per frame).
+and a reload; grey while Suggesting; a viewer has only Show; a comment begun under an open panel; a long document (how long counting takes per frame).
 Pictures: styles-<what>-<browser>-<theme>.png.
 Run: card568-docs-styles-panel-input.py --testn N [--browsers chromium]"""
 import io, json, os, re, sys, zipfile
@@ -152,6 +152,26 @@ def one(br, theme, base, testn):
         file_xml(fid); load(fid, "The end.")
         click("toolbar:style"); click("Styles")
         says("after a reload they still match", "All 5 look like their style")
+
+        # A comment begun under an open panel: its words must arrive in the file (they were lost).
+        fid = upload("comment", SHORT); load(fid, "The end.")
+
+        def comments():
+            with zipfile.ZipFile(io.BytesIO(s.ctx.request.get(s.base + f"/api/files/{fid}").body())) as z:
+                return z.read("word/comments.xml").decode() if "word/comments.xml" in z.namelist() else ""
+
+        def is_open(what): return bool((s.snapshot(f"shell.{what.lower()}") or {}).get("open"))
+
+        for what, ways in (("Styles", ["toolbar:style", "Styles"]), ("Spelling", ["menu:Tools", "Spelling and grammar"])):
+            for way in ways: click(way)
+            check(f"{what} is open before the comment", s.wait_for(lambda: is_open(what), 8), s.snapshot(f"shell.{what.lower()}"))
+            words = f"Words under {what}"
+            click("menu:Insert"); click("Comment"); s.pg.wait_for_timeout(800)
+            check(f"a comment begun shuts {what}", not is_open(what))
+            s.pg.keyboard.type(words, delay=40)
+            shot(f"comment-{what}")
+            check(f"the comment's words don't go into the page with {what} open", words not in (s.snapshot("text") or ""), s.snapshot("text"))
+            check(f"a comment begun with {what} open is in the file with its words", s.wait_for(lambda: words in comments(), 30), comments()[-300:])
 
         fid = upload("viewed", SHORT)
         r = s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": "view"}, "link": "none"}), headers={"content-type": "application/json"})

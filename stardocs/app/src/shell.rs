@@ -2033,8 +2033,8 @@ impl Shell {
     }
 
     /// Whether somebody just began a comment, by whatever way in (a menu, a key, a right-click): an empty one that
-    /// wasn't there at the last frame. Its box is in Comments, so what stands in that place must go, or the words
-    /// typed next are nowhere. Comments that come from others have words in them.
+    /// wasn't there at the last frame. Its box is in Comments or beside the page, so what stands in that place must
+    /// go, or the words typed next are nowhere to be seen. Comments that come from others have words in them.
     fn comment_begun(&mut self, app: &WordApp) -> bool {
         let s = &app.session;
         let (document, rev, seen) = &self.comments_seen;
@@ -2054,9 +2054,10 @@ impl Shell {
         app.set_proofing_hosted(true);
         let refused = refused(app, link);
         let comments = app.session.view.comments_pane;
-        // Comments or Version history in its place: it goes.
+        // Comments or Version history in its place: it goes. A comment just begun too, wherever comments show: with
+        // the side-bar off its card stands right of the page, where a panel leaves no room for it.
         let begun = self.comment_begun(app);
-        if self.history.open || (comments && (begun || !self.comments_were_on)) {
+        if self.history.open || begun || (comments && !self.comments_were_on) {
             self.spelling.close(app);
             self.styles.close();
         }

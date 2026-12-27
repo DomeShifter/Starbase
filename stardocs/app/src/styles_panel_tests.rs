@@ -424,11 +424,18 @@ fn comment(h: &H) -> Option<String> {
     one
 }
 
-/// Comments is on, and a panel stands in its place: a new comment is written where it can be seen.
+/// A panel stands where Comments would, or where a comment's card beside the page would (the side-bar off, as it is
+/// at first): a new comment is written where it can be seen.
 fn comment_behind_a_panel(open: fn(&mut H), new: fn(&mut H)) {
+    for side_bar in [true, false] {
+        comment_with(side_bar, open, new);
+    }
+}
+
+fn comment_with(side_bar: bool, open: fn(&mut H), new: fn(&mut H)) {
     let mut h = window(1400.0);
     put(&mut h, three());
-    run(&mut h, "view.commentsPane", json!({"value": true}));
+    run(&mut h, "view.commentsPane", json!({"value": side_bar}));
     steps(&mut h, 3);
     open(&mut h);
     steps(&mut h, 4);
@@ -441,11 +448,11 @@ fn comment_behind_a_panel(open: fn(&mut H), new: fn(&mut H)) {
     steps(&mut h, 3);
     type_text(&mut h, "Why");
     type_text(&mut h, " red?");
-    assert_eq!(comment(&h).as_deref(), Some("Why red?"));
+    assert_eq!(comment(&h).as_deref(), Some("Why red?"), "side-bar {side_bar}");
     let letters = |t: &str| t.replace('\u{FFFC}', "");
     assert_eq!(letters(&body_text(&mut h)), letters(&before), "not into the page");
     let state = h.state_mut().state();
-    assert_eq!((&state["styles"]["open"], &state["spelling"]["open"]), (&json!(false), &json!(false)));
+    assert_eq!((&state["styles"]["open"], &state["spelling"]["open"]), (&json!(false), &json!(false)), "side-bar {side_bar}");
 }
 
 fn styles(h: &mut H) {
