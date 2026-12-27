@@ -163,6 +163,10 @@ mod namespanel;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod notes;
+#[cfg(any(target_arch = "wasm32", test))]
+mod onesheet;
+#[cfg(test)]
+mod onesheet_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod open_cell_moves_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -170,13 +174,21 @@ mod opencell;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod own_sheet_tests;
 mod ownsheet;
+#[cfg(test)]
+mod page_format_tests;
 mod panels;
 mod pasteprompt;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pdf_wait;
+#[cfg(test)]
+mod pdf_wait_tests;
 mod pivotpanel;
 mod placemove;
 mod prefetch;
 #[cfg(target_arch = "wasm32")]
 mod prefs;
+#[cfg(target_arch = "wasm32")]
+mod print_letters;
 mod protectpanel;
 // Card 355 S3f: a public link opens a read-only viewer (its rules are tested natively).
 #[cfg(any(target_arch = "wasm32", test))]
@@ -185,6 +197,10 @@ mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
 mod retrying;
+#[cfg(any(target_arch = "wasm32", test))]
+mod savepause;
+#[cfg(test)]
+mod savepause_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod server_folders;
 mod settings;

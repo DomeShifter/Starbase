@@ -71,7 +71,7 @@ fn low_high(n: usize) -> [u16; 2] {
     [(n & 0xFFFF) as u16, (n >> 16) as u16]
 }
 
-/// A Word file whose `parts` parts are all the same `size` packed bytes, which unpack to nothing.
+/// A Word file whose list says more than the file holds.
 fn shared(parts: usize, size: usize) -> Vec<u8> {
     let mut data = [0, 0, 0, 0xFF, 0xFF].repeat(size / 5);
     data.extend([1, 0, 0, 0xFF, 0xFF]);
@@ -96,7 +96,7 @@ fn end_of_list(parts: usize, size: usize, start: usize) -> Vec<u8> {
     record(b"PK\x05\x06", &[0, 0, parts as u16, parts as u16, a, b, c, d, 0])
 }
 
-/// `file` with `n` wrong ends after its own, each of which sends a reader through the whole list again.
+/// `file` with `n` wrong ends after its own.
 fn wrong_ends(mut file: Vec<u8>, n: usize) -> Vec<u8> {
     let at = file.len() - 22;
     let number = |i: usize, len: usize| file[at + i..at + i + len].iter().rev().fold(0, |n, b| n << 8 | usize::from(*b));

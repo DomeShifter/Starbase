@@ -333,6 +333,14 @@ pub(crate) fn xlsx(wb: &Workbook, name: &str) -> Result<Vec<u8>, String> {
     gridcraft_engine::io::save_bytes(&wb, name).map_err(|e| e.to_string())
 }
 
+/// What the page sends when it saves a spreadsheet itself, because live editing can't connect: for the
+/// server's file `file` its own format, as the server's own save does (a .csv gets the open sheet), and an
+/// .xlsx for one that isn't there yet. `Err`, in words, when that format can only be read: then nothing is sent.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn page_bytes(wb: &Workbook, file: Option<&str>) -> Result<Vec<u8>, String> {
+    xlsx(wb, file.unwrap_or("book.xlsx"))
+}
+
 /// The server, on the same site as the web app.
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct ServerStore;

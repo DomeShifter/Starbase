@@ -6,6 +6,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 #[path = "live_late_value_tests.rs"]
 mod late_value;
+#[path = "live_one_sheet_tests.rs"]
+pub(crate) mod one_sheet;
 #[path = "live_stale_tests.rs"]
 mod stale;
 #[path = "live_taken_tests.rs"]
@@ -51,7 +53,7 @@ fn wait_until(mut cond: impl FnMut() -> bool) {
     }
 }
 
-fn app() -> (Shared, String, std::path::PathBuf) {
+pub(crate) fn app() -> (Shared, String, std::path::PathBuf) {
     app_with(false)
 }
 
@@ -384,7 +386,7 @@ fn open_tabs_hear_about_moves_and_get_copied_sheets() {
     }
     let mut moved = None;
     for _ in 0..20 {
-        if let ToClient::Moved { name, folder, binned } = next(&mut a) {
+        if let ToClient::Moved { name, folder, binned, .. } = next(&mut a) {
             moved = Some((name, folder, binned));
             break;
         }
@@ -1352,10 +1354,166 @@ fn a_partial_walk_in_a_recheck_is_unreadable_and_drops_no_id() {
 }
 
 #[test]
+fn a_save_of_a_file_in_the_bin_says_so() {
+    let (app, id, dir) = app();
+    {
+        let _g = app.lock.lock().unwrap();
+        app.store.route_said("DELETE", &["files".to_string(), id.clone()], &HashMap::new(), None, b"").unwrap();
+    }
+    let r = save_file(&app, &id, (&Workbook::default(), 0), &Default::default(), (None, false), None, None);
+    let Err(SaveError::Failed(why)) = r else { panic!("saved a file that is in the Bin") };
+    assert_eq!(why.said, "the file was moved to the bin");
+    assert!(!dir.join("t.csv").exists(), "nothing is written at its old place");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A small real .ods. The engine reads these and can't write them.
+pub(crate) fn ods_file() -> Vec<u8> {
+    use std::io::Write;
+    let content = r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Data"><table:table-row><table:table-cell office:value-type="float" office:value="7"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (part, body) in [("mimetype", "application/vnd.oasis.opendocument.spreadsheet"), ("content.xml", content)] {
+        zip.start_file(part, stored).unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// Whether `bytes` are what `name` says: a zip with the OpenDocument type, a zip, or text.
+pub(crate) fn is_format_of(name: &str, bytes: &[u8]) -> bool {
+    let has = |what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+    match name.rsplit_once('.').unwrap().1 {
+        "ods" => bytes.starts_with(b"PK") && has(b"application/vnd.oasis.opendocument.spreadsheet"),
+        "xlsx" => bytes.starts_with(b"PK") && has(b"xl/workbook.xml"),
+        _ => !bytes.starts_with(b"PK"),
+    }
+}
+
+/// Card 640: a sheet's bytes are made for the name it had before the save takes the lock. With the file moved
+/// away by hand at that moment they were made for "file.xlsx", and put in the .csv or .ods once it was back.
+#[test]
+fn a_save_of_a_file_moved_by_hand_keeps_its_format() {
+    moved_by_hand("m.csv");
+}
+
+/// The same for an .ods.
+#[test]
+fn a_save_of_a_file_moved_by_hand_keeps_its_format_ods() {
+    moved_by_hand("m.ods");
+}
+
+fn moved_by_hand(name: &str) {
+    let (app, _, dir) = app();
+    for d in ["Old", "Other"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("Other/o.csv"), "o\n").unwrap();
+    let from = dir.join("Old").join(name);
+    std::fs::write(&from, "a,b\n1,2\n").unwrap();
+    let id = app.store.synced_index().unwrap().into_iter().find(|(_, p)| p.ends_with(name)).unwrap().0;
+    let before = app.store.version_of(&from).unwrap();
+    let save = || save_file(&app, &id, (&Workbook::default(), 0), &Default::default(), (None, false), Some(&before), None);
+    // Away at the first look, back at the second. A folder that can't be read then keeps the id.
+    let away = dir.join("Other").join(name);
+    std::fs::rename(&from, &away).unwrap();
+    crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().push("Other".into()));
+    let (back, to) = (away.clone(), from.clone());
+    set_on_save(&dir, move || std::fs::rename(&back, &to).map_err(|e| e.to_string()));
+    let r = save();
+    crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
+    ON_SAVE.lock().unwrap().retain(|(d, _)| d != &dir);
+    let now = std::fs::read(if from.exists() { &from } else { &away }).unwrap();
+    assert_eq!(String::from_utf8_lossy(&now), "a,b\n1,2\n", "{name}: nothing is written without its name");
+    let Err(SaveError::Failed(why)) = r else { panic!("{name}: saved without its name") };
+    assert_eq!(why.said, "the file can't be found right now");
+    // There again: the next save goes through, in the file's own format.
+    if away.exists() {
+        std::fs::rename(&away, &from).unwrap();
+    }
+    if name.ends_with(".ods") {
+        // The engine can't write one: refused, and the file stays as it was.
+        assert!(matches!(save(), Err(SaveError::Failed(why)) if why.said.contains("ODS")));
+        assert_eq!(std::fs::read(&from).unwrap(), b"a,b\n1,2\n");
+    } else {
+        assert!(save().is_ok(), "{name}");
+        assert!(is_format_of(name, &std::fs::read(&from).unwrap()), "{name} holds another format");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Card 640: the same in an open room: its folder goes and comes back while somebody types. The change waits,
+/// and is saved by itself, in the file's own format.
+#[test]
+fn what_was_typed_while_the_file_was_away_is_saved_when_it_is_back() {
+    away_and_back("m.csv");
+}
+
+/// The same for an .ods, which can't be saved in its own format: it stays as it was, and the page is told.
+#[test]
+fn an_ods_that_was_away_never_gets_another_format() {
+    away_and_back("m.ods");
+}
+
+fn away_and_back(name: &str) {
+    let (app, _, dir) = app();
+    std::fs::create_dir_all(dir.join("Up/Old")).unwrap();
+    let file = dir.join("Up/Old").join(name);
+    std::fs::write(&file, "a,b\n1,2\n").unwrap();
+    let id = app.store.synced_index().unwrap().into_iter().find(|(_, p)| p.ends_with(name)).unwrap().0;
+    let ods = name.ends_with(".ods");
+    if ods {
+        std::fs::write(&file, ods_file()).unwrap();
+    }
+    // Taken now: on a busy machine the change is saved before this test has looked again.
+    let before = app.store.version_of(&file).unwrap();
+    let mut a = join(&app, &id, "a");
+    let (up, out) = (dir.join("Up/Old"), dir.with_extension("away"));
+    std::fs::rename(&up, &out).unwrap();
+    edit(&app, &id, &mut a, "cell.set", json!({"cell": "C1", "input": "typed meanwhile"}));
+    // Back in the middle of a save, or after the page was told.
+    let (from, to, app2) = (out.clone(), up.clone(), app.clone());
+    let back = move || {
+        if from.exists() {
+            std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        }
+        let _g = app2.lock.lock().unwrap();
+        app2.store.synced_index().map(|_| ()).map_err(|e| e.to_string())
+    };
+    set_on_save(&dir, back.clone());
+    while !matches!(next(&mut a), ToClient::Moved { binned: true, .. } | ToClient::NotSaved { .. }) {}
+    std::thread::sleep(SAVE_IDLE + Duration::from_millis(500));
+    back().unwrap();
+    assert!(is_format_of(name, &std::fs::read(&file).unwrap()), "{name} holds another format");
+    if ods {
+        while !matches!(next(&mut a), ToClient::NotSaved { why } if why.contains("ODS")) {}
+        assert_eq!(std::fs::read(&file).unwrap(), ods_file(), "as it was");
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    while !matches!(next(&mut a), ToClient::Saved { .. }) {}
+    let now = std::fs::read(&file).unwrap();
+    assert!(is_format_of(name, &now), "{name} holds another format");
+    assert_ne!(app.store.version_of(&file).unwrap(), before, "{name}: written");
+    assert!(holds(name, &now, "typed meanwhile"), "{name}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Whether the spreadsheet `bytes`, opened as `name`, has `text` in C1.
+pub(crate) fn holds(name: &str, bytes: &[u8], text: &str) -> bool {
+    let mut s = Session::new();
+    s.execute("file.open", json!({ "name": name, "base64": gridcraft_engine::io::base64_encode(bytes) })).unwrap();
+    let mut with = Session::new();
+    with.execute("file.open", json!({ "name": name, "base64": gridcraft_engine::io::base64_encode(bytes) })).unwrap();
+    with.execute("cell.set", json!({"cell": "C1", "input": text})).unwrap();
+    sync::fingerprint(&s.active().unwrap().wb) == sync::fingerprint(&with.active().unwrap().wb)
+}
+
+#[test]
 fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let (app, m, o, moved, dir) = hand_moved_with_a_partial_walk();
     let wb = Workbook::default();
-    let r = save_file(&app, &m, (&wb, 0), &Default::default(), None, None, None);
+    let r = save_file(&app, &m, (&wb, 0), &Default::default(), (None, false), None, None);
     crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
     assert!(matches!(r, Err(SaveError::Failed(_))), "the save is refused, not written somewhere");
     assert!(!dir.join("Old/m.csv").exists(), "no second copy at the old path");
@@ -1365,6 +1523,79 @@ fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     assert_eq!(ix.get(&o).map(String::as_str), Some("Other/o.csv"), "no other id dropped");
     let copies = ix.values().filter(|p| p.ends_with("m.csv") && **p != "Old/m.csv").count();
     assert!(copies <= 1, "at most the one new id for the moved file: {ix:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Card 640: a tab that was away while the file went to the Bin, or came back, hears on joining where it is.
+#[test]
+fn joining_says_whether_the_file_is_in_the_bin() {
+    let (app, file, dir) = app();
+    let mut a = join(&app, &file, "a");
+    let route = |method: &str, path: &[&str], q: &[(&str, String)]| {
+        let _g = app.lock.lock().unwrap();
+        crate::listcache::changed();
+        let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
+        let q: HashMap<String, String> = q.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        app.store.route_said(method, &path, &q, None, b"").unwrap()
+    };
+    let told = |a: &mut Tab, want: bool| while !matches!(next(a), ToClient::Moved { binned, .. } if binned == want) {};
+    let welcome = |name: &str| {
+        let (out, rx) = unbounded_channel();
+        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None, line: None });
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
+        match next(&mut t) {
+            ToClient::Welcome { binned, .. } => binned,
+            m => panic!("expected welcome, got {m:?}"),
+        }
+    };
+    assert!(!welcome("b"));
+    let crate::store::Reply::Json(gone, _) = route("DELETE", &["files", &file], &[]) else { panic!("binned") };
+    told(&mut a, true);
+    assert!(welcome("c"), "in the Bin");
+    route("POST", &["bin", "restore"], &[("name", gone["bin"].as_str().unwrap().to_string())]);
+    told(&mut a, false);
+    assert!(!welcome("d"), "restored");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Card 640: whoever opens a spreadsheet hears when the FILE was last saved, not when its room was
+/// opened, and nobody's name for a change made outside Starbase.
+#[test]
+fn joining_gives_the_files_own_time() {
+    let (app, file, dir) = app();
+    let old = std::time::SystemTime::now() - Duration::from_secs(9 * 86_400);
+    std::fs::File::options().write(true).open(dir.join("t.csv")).unwrap().set_modified(old).unwrap();
+    let day = 86_400;
+    crate::spaces::note_changed(&app.store, &file, "ada").unwrap();
+    let welcome = |name: &str| {
+        let (out, rx) = unbounded_channel();
+        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None, line: None });
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
+        match next(&mut t) {
+            ToClient::Welcome { saved_at, last_edit, .. } => (saved_at.unwrap(), last_edit.map(|e| e.by)),
+            m => panic!("expected welcome, got {m:?}"),
+        }
+    };
+    let at = old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    assert_eq!(welcome("a"), (at, Some("ada".to_string())), "noted since: that change is the newest known");
+    leave(&app, &file, "a");
+    // Written again later by something else: a day after the change that was noted.
+    let outside = std::time::SystemTime::now() + Duration::from_secs(day);
+    std::fs::File::options().write(true).open(dir.join("t.csv")).unwrap().set_modified(outside).unwrap();
+    let changed = crate::store::now() as i64 + 3600;
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (at, by) = welcome("b");
+        leave(&app, &file, "b");
+        if at > changed {
+            assert_eq!(by, None);
+            break;
+        }
+        assert!(Instant::now() < end, "the room never noticed the newer file");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1390,7 +1621,7 @@ type Look = fn(&Shared, &str);
 
 /// A room's save looks its file up.
 fn save_look(app: &Shared, id: &str) {
-    let _ = save_file(app, id, (&Workbook::default(), 0), &Default::default(), None, None, None);
+    let _ = save_file(app, id, (&Workbook::default(), 0), &Default::default(), (None, false), None, None);
 }
 
 /// IMPORTRANGE looks its source up.
