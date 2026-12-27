@@ -322,7 +322,8 @@ mod tests {
 
     #[test]
     fn draws_a_small_png() {
-        let png = super::from_bytes("t.csv", b"Name,Amount\nRent,1200\nFood,350.5\nA long piece of text that runs on,\n", &Default::default()).unwrap();
+        let png =
+            super::from_bytes("t.csv", b"Name,Amount\nRent,1200\nFood,350.5\nA long piece of text that runs on,\n", &Default::default()).unwrap();
         assert_eq!(&png[1..4], b"PNG");
         assert!(png.len() < 60_000, "{} bytes", png.len());
         // Something dark was drawn (the text), not just a white page with lines.
