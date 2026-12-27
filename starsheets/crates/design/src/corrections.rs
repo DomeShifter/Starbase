@@ -248,4 +248,72 @@ mod tests {
         assert!(!c.ticked("quotes") && !c.ticked("dashes") && c.ticked("words"));
         assert_eq!(chosen(), Corrections::default(), "it waits no longer");
     }
+
+    /// Two pages, clicks in any order, answers that are lost or refused, a page that is loaded again: when
+    /// everything has arrived the account holds the last click on each tick.
+    #[test]
+    fn the_last_click_on_each_tick_is_what_stays() {
+        let names: Vec<&str> = all().map(|c| c.0).collect();
+        for seed in 1..400u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = |n: usize| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x % n as u64) as usize
+            };
+            let mut account = Account::default();
+            let mut pages = [account.page(), account.page()];
+            let mut last = BTreeMap::new();
+            let mut steps = Vec::new();
+            for _ in 0..30 {
+                account.1 += 40_000;
+                let (now, which, what) = (account.1, roll(2), roll(6));
+                let page = &mut pages[which];
+                steps.push((which, what));
+                match what {
+                    0..3 => {
+                        let (name, on) = (names[roll(4)], roll(2) == 0);
+                        stand_in::set_time(now);
+                        stand_in::put(Some(page.clone()));
+                        choose(name, on);
+                        *page = stand_in::put(None).unwrap();
+                        last.insert(name, on);
+                    }
+                    3 => {
+                        if let Some(save) = page.save_due(now, true) {
+                            match roll(3) {
+                                0 => page.sent(503, None, now),
+                                // The server took it, and its answer is lost.
+                                1 => {
+                                    merge(&mut account.0, &save["changes"], now).unwrap();
+                                    page.sent(0, None, now);
+                                }
+                                _ => {
+                                    merge(&mut account.0, &save["changes"], now).unwrap();
+                                    page.sent(200, Some(&json!({"settings": shown(&account.0).unwrap()})), now);
+                                }
+                            }
+                        }
+                    }
+                    4 => page.fetched(&Value::Object(shown(&account.0).unwrap())).unwrap(),
+                    _ => {
+                        // Loaded again: the browser's copy, then the account's answer.
+                        *page = Local::from_cache(Some(&page.to_cache()), "ann");
+                        page.fetched(&Value::Object(shown(&account.0).unwrap())).unwrap();
+                    }
+                }
+            }
+            for page in &mut pages {
+                account.1 += 40_000;
+                if let Some(save) = page.save_due(account.1, true) {
+                    merge(&mut account.0, &save["changes"], account.1).unwrap();
+                }
+            }
+            let c = Account::on(&account.page());
+            for (name, on) in &last {
+                assert_eq!(c.ticked(name), *on, "seed {seed}, {name}: {steps:?}");
+            }
+        }
+    }
 }
