@@ -64,6 +64,7 @@ starbase-connect = { path = "../../starsheets/crates/connect" }
 starbase-spell = { path = "../../starsheets/crates/spell", features = ["pretend"] }
 egui_kittest = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
+sha2 = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The account's own spelling words: /api/words client shared with Sheets (words.rs).

@@ -466,6 +466,7 @@ impl eframe::App for WebShell {
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
+            self.find.close(&ctx);
             self.files.history_ui(&mut self.app, ui);
             self.messages.ui(&mut self.app, &ctx);
             self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
@@ -478,6 +479,7 @@ impl eframe::App for WebShell {
         let focus_at_start = ui.ctx().memory(|m| m.focused());
         // Our panels first, so they sit above GridCraft's formula bar and grid.
         self.shell.ui(&mut self.app, ui);
+        let focus_at_start = self.find.ui(&mut self.app, ui, focus_at_start);
         crate::moving::band(ui.ctx(), self.live.moving());
         self.bottom.ui(&mut self.app, ui);
         // Conditional formatting opens our Sheets-style side panel, not GridCraft's dialogs.
@@ -503,7 +505,6 @@ impl eframe::App for WebShell {
         }
         crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
-        self.find.keys(&self.app, &ctx);
         crate::dvpanel::delete_key(&mut self.app);
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).
@@ -516,6 +517,7 @@ impl eframe::App for WebShell {
         crate::shell::own_about(&mut self.app, &ctx);
         self.messages.wake(&self.app, &ctx);
         self.input.after_grid(&ctx);
+        self.find.after_page(&mut self.app, &ctx);
         browser_double_click(&mut self.app, &ctx);
         self.side_panels(&ctx);
         self.autolink.after_frame(&mut self.app);
@@ -541,8 +543,6 @@ impl eframe::App for WebShell {
         self.custom_date.ui(&mut self.app, &ctx);
         self.custom_number.ui(&mut self.app, &ctx);
         self.find.intercept(&mut self.app);
-        self.find.ui(&mut self.app, &ctx);
-        self.find.bar_ui(&mut self.app, &ctx);
         self.calc.ui(&self.app, &ctx);
         self.merge.ui(&mut self.app, &ctx);
         self.files.ui(&mut self.app, ui);

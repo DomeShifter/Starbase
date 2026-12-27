@@ -22,7 +22,7 @@ const NAMES_LEFT_OUT: &str = "This file asks for names to be left out. Some can 
 const NOT_KNOWN: &str = "Not known";
 /// Author emptied. Every kind of file that Docs saves has who saved it last. What else names somebody isn't looked
 /// for: a list of it would be wrong as soon as one thing is missing.
-const STILL_NAMED: &str = "Names can still be in this file: each save adds yours as Last saved by, and comments and suggestions carry names.";
+const STILL_NAMED: &str = "Names can still be in this file: each save adds yours as Last saved by, and comments and suggestions carry names. For a copy without names: File > Download > Word, without names.";
 
 const AUTHOR: usize = 1;
 

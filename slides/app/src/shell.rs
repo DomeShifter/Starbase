@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use deckcraft_ui_egui::{SlideApp, ViewMode};
-use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
+use egui::{Button, Color32, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::text::BODY;
 use starbase_design::menus;
@@ -17,6 +17,8 @@ use starbase_design::ui::{menu_row_button, menu_sub_button, menu_words};
 use crate::icons;
 use crate::theme::{Mode, Palette};
 use crate::waiting::{NOT_OPEN, NoFile, works_without};
+
+mod tools;
 
 /// What the title row says about saving.
 // Saving and Failed come from the server link, which only the browser build has.
@@ -498,14 +500,14 @@ pub struct Shell {
     compact: bool,
     /// The remembered compact flag has been read.
     compact_loaded: bool,
-    /// Toolbar groups last frame: (in the bar, in the "..." menu), for the test hook.
+    /// Toolbar buttons last frame: (in the bar, in the "..." menu), for the test hook.
     tools_split: (usize, usize),
 }
 
 /// The app name in the shared compact-mode key (`starbase.compact.slides`).
 const COMPACT_APP: &str = "slides";
 /// Room kept at the toolbar's right end for the compact-mode arrow.
-const ARROW_ROOM: f32 = 40.0;
+const COMPACT_ARROW_ROOM: f32 = 30.0;
 /// Room kept in compact mode for the labelled "Show menus" control (40 px clipped it off the bar).
 const SHOW_MENUS_ROOM: f32 = 120.0;
 
@@ -987,291 +989,6 @@ impl Shell {
         }
     }
 
-    fn toolbar(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        // Not grey while the file is simply on its way: that would only flash. `command` refuses then.
-        let may_edit = !drive.is_some_and(|d| d.view_only() || matches!(d.no_file(), Some(NoFile::Failed(_))));
-        let look = starbase_design::ui::Look::pick(pal.dark);
-        let compact = self.compact;
-        let mut flip = false;
-        let mut split = (0, 0);
-        // The groups draw through one RefCell so each item's closure can borrow the window and app.
-        let cell = std::cell::RefCell::new((&mut *self, &mut *app));
-        let framed = egui::Frame::NONE.fill(pal.toolbar).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                flat(ui, pal);
-                let s = ui.spacing_mut();
-                s.item_spacing.x = 2.0;
-                s.button_padding = vec2(4.0, 2.0);
-                // As many groups as fit, in order; the rest go into the "..." menu (the shared
-                // overflow_toolbar), leaving room at the right end for the compact-mode arrow.
-                let mut items: Vec<starbase_design::ui::ToolbarItem> = TOOL_GROUPS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        let cell = &cell;
-                        starbase_design::ui::ToolbarItem {
-                            name,
-                            draw: Box::new(move |ui: &mut Ui, place| {
-                                let mut g = cell.borrow_mut();
-                                let (me, app) = &mut *g;
-                                let draw = |ui: &mut Ui, me: &mut Shell, app: &mut SlideApp| match i {
-                                    0 => ui.add_enabled_ui(may_edit, |ui| me.tools_history(app, ui, drive, pal)).response,
-                                    1 => ui.scope(|ui| me.tools_zoom(app, ui, drive, pal)).response,
-                                    2 => {
-                                        ui.scope(|ui| {
-                                            ui.add_enabled_ui(may_edit, |ui| me.tools_insert(app, ui, drive, pal));
-                                            let comment = may_edit || me.comment_to_read(drive);
-                                            ui.add_enabled_ui(comment, |ui| me.tool_comment(app, ui, drive, pal));
-                                        })
-                                        .response
-                                    }
-                                    3 => ui.add_enabled_ui(may_edit, |ui| me.tools_font(app, ui, drive, pal)).response,
-                                    4 => ui.add_enabled_ui(may_edit, |ui| me.tools_text(app, ui, drive, pal)).response,
-                                    5 => ui.add_enabled_ui(may_edit, |ui| me.tools_look(app, ui, drive, pal)).response,
-                                    _ => ui.add_enabled_ui(may_edit, |ui| me.tools_slide(app, ui, drive, pal)).response,
-                                };
-                                match place {
-                                    starbase_design::ui::Place::Bar => {
-                                        draw(ui, me, app);
-                                        if i + 1 < TOOL_GROUPS.len() {
-                                            bar(ui, pal);
-                                        }
-                                    }
-                                    starbase_design::ui::Place::Menu => {
-                                        ui.horizontal(|ui| {
-                                            flat(ui, pal);
-                                            draw(ui, me, app);
-                                        });
-                                    }
-                                }
-                            }),
-                        }
-                    })
-                    .collect();
-                let out =
-                    starbase_design::ui::overflow_toolbar(ui, look, "slides-tools", if compact { SHOW_MENUS_ROOM } else { ARROW_ROOM }, &mut items);
-                split = (out.shown, out.hidden);
-                if let Some(r) = out.more {
-                    target(ui.ctx(), "toolbar:more", r);
-                }
-                // The right end: the compact-mode arrow ("Hide the menus").
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (icon, tip) = if compact {
-                        ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
-                    } else {
-                        ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
-                    };
-                    // Card 52: in compact mode the way back is labelled ("Show menus").
-                    let r = if compact {
-                        let b = starbase_design::ui::quiet_button(starbase_design::ui::Look::pick(pal.dark), None, "Show menus", false);
-                        ui.add(b.min_size(vec2(32.0, 28.0))).on_hover_text(tip)
-                    } else {
-                        icon_button(ui, icon, false, pal).on_hover_text(tip)
-                    };
-                    target(ui.ctx(), "toolbar:compact", r.rect);
-                    if r.clicked() {
-                        flip = true;
-                    }
-                });
-            });
-        });
-        target(ui.ctx(), "chrome:toolbar", framed.response.rect);
-        self.tools_split = split;
-        if flip {
-            self.set_compact(!self.compact);
-        }
-    }
-
-    /// New slide, Undo, Redo.
-    fn tools_history(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        for (icon, tip, id) in
-            [("add", "New slide (Ctrl+M)", "slide.new"), ("undo", "Undo (Ctrl+Z)", "edit.undo"), ("redo", "Redo (Ctrl+Y)", "edit.redo")]
-        {
-            if tool(ui, pal, icon, tip, false) {
-                self.run(app, drive, id, json!({}));
-            }
-        }
-    }
-
-    /// Zoom out, Fit, Zoom in.
-    fn tools_zoom(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        if tool(ui, pal, "zoom_out", "Zoom out", false) {
-            self.run(app, drive, "view.zoomOut", json!({}));
-        }
-        let fit = Button::new(RichText::new("Fit").size(14.0).color(pal.text)).min_size(vec2(36.0, 28.0));
-        if ui.add(fit).on_hover_text("Fit the slide to the window").clicked() {
-            self.run(app, drive, "view.fit", json!({}));
-        }
-        if tool(ui, pal, "zoom_in", "Zoom in", false) {
-            self.run(app, drive, "view.zoomIn", json!({}));
-        }
-    }
-
-    /// Select, Text box, Image, Shape (DeckCraft's shape gallery), Table.
-    fn tools_insert(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        use deckcraft_engine::ToolKind;
-        let kind = app.session.tool.kind.clone();
-        if tool(ui, pal, "arrow_selector_tool", "Select", matches!(kind, ToolKind::Select)) {
-            app.session.set_tool(ToolKind::Select);
-        }
-        if tool(ui, pal, "text_fields", "Text box", matches!(kind, ToolKind::TextBox)) {
-            self.run(app, drive, "slides.textBox", json!({}));
-        }
-        // Insert image: upload from this computer, or pick one from the Drive (browser only).
-        let r = icon_button(ui, "image", false, pal);
-        named(ui, &r, "Insert image");
-        let r = r.on_hover_text("Insert image");
-        egui::Popup::menu(&r).show(|ui| {
-            if ui.button("Upload from computer").clicked() {
-                self.run(app, drive, "app.insertPictureDialog", json!({}));
-                ui.close();
-            }
-            if drive.is_some_and(|d| !d.desktop()) && ui.button("From Drive").clicked() {
-                self.run(app, drive, "slides.driveImage", json!({}));
-                ui.close();
-            }
-        });
-        let r = icon_button(ui, "shapes", matches!(kind, ToolKind::Shape { .. }), pal);
-        named(ui, &r, "Shape");
-        let r = r.on_hover_text("Shape");
-        egui::Popup::menu(&r).show(|ui| {
-            if let Some(p) = deckcraft_ui_egui::ribbon::shapes_gallery(ui) {
-                app.session.set_tool(ToolKind::Shape { preset: p.to_string() });
-            }
-        });
-        if tool(ui, pal, "table", "Insert table", false) {
-            self.run(app, drive, "app.dialog", json!({"id": "table"}));
-        }
-    }
-
-    fn tool_comment(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        if tool(ui, pal, "add_comment", "Add comment", false) {
-            self.run(app, drive, "app.dialog", json!({"id": "comment"}));
-        }
-    }
-
-    /// Font family, font size with - and +, as in Docs (DeckCraft's own font list and sizes).
-    fn tools_font(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        let f = self.fmt.state(app);
-        let family = f.get("font").and_then(Value::as_str).unwrap_or("").to_string();
-        let config = || egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
-        let label = if family.is_empty() { "Font".to_string() } else { family };
-        let b = Button::new(RichText::new(label).size(14.0).color(pal.text)).min_size(vec2(110.0, 28.0));
-        let r = egui::containers::menu::MenuButton::from_button(b).config(config()).ui(ui, |ui| {
-            menu_look(ui, pal);
-            ui.set_max_height(360.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for fam in deckcraft_ui_egui::ribbon::font_families(app) {
-                    if ui.add(Button::new(RichText::new(&fam).size(14.0).color(pal.text)).min_size(vec2(180.0, ROW))).clicked() {
-                        self.run(app, drive, "format.font", json!({ "family": fam }));
-                        ui.close();
-                    }
-                }
-            });
-        });
-        named(ui, &r.0, "Font family");
-        if tool(ui, pal, "remove", "Decrease font size", false) {
-            self.run(app, drive, "format.shrink", json!({}));
-        }
-        let look = starbase_design::ui::Look::pick(pal.dark);
-        let shown = f
-            .get("size")
-            .and_then(Value::as_f64)
-            .map_or(starbase_design::ui::SizeShown::Default(18.0), |s| starbase_design::ui::SizeShown::Size((s * 10.0).round() / 10.0));
-        let sizes: Vec<f64> = deckcraft_engine::cmd::format::SIZES.iter().copied().chain([72.0, 96.0]).collect();
-        let out = starbase_design::ui::size_box(ui, look, shown, &sizes);
-        if let Some(v) = out.chosen {
-            self.run(app, drive, "format.size", json!({ "size": v }));
-        }
-        if let Some(r) = &out.response {
-            target(ui.ctx(), "toolbar:size", r.rect);
-        }
-        if tool(ui, pal, "add", "Increase font size", false) {
-            self.run(app, drive, "format.grow", json!({}));
-        }
-    }
-
-    /// Text colour and highlight (for the selected text), then fill colour and border colour and
-    /// weight (for the selected shape or text box), each with DeckCraft's colour grid.
-    fn tools_look(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        use deckcraft_ui_egui::{ribbon::cref_param, widgets};
-        let Some(sc) = app.session.active().and_then(|d| d.doc.masters.first().map(|m| m.scheme())) else { return };
-        let picks: [(&str, &str, &str, Option<&str>); 4] = [
-            ("format_color_text", "Text colour", "format.color", None),
-            ("ink_highlighter", "Highlight colour", "format.highlight", Some("No Color")),
-            ("format_color_fill", "Fill colour", "shape.fill", Some("No Fill")),
-            ("border_color", "Border colour", "shape.line", Some("No Outline")),
-        ];
-        for (icon, tip, id, none) in picks {
-            let r = icon_button(ui, icon, false, pal);
-            named(ui, &r, tip);
-            let r = r.on_hover_text(tip);
-            widgets::color_popup(&r).show(|ui| {
-                menu_look(ui, pal);
-                if let Some(c) = widgets::color_grid(ui, &sc, none) {
-                    let p = match (c, id) {
-                        (Some(c), _) => json!({ "color": cref_param(&c) }),
-                        (None, "shape.line" | "shape.fill") => json!({ "none": true }),
-                        (None, _) => json!({}),
-                    };
-                    self.run(app, drive, id, p);
-                }
-            });
-        }
-        let r = icon_button(ui, "drive_file_rename_outline", false, pal);
-        named(ui, &r, "Border weight");
-        let r = r.on_hover_text("Border weight");
-        egui::Popup::menu(&r).show(|ui| {
-            menu_look(ui, pal);
-            for w in [0.5, 1.0, 2.0, 3.0, 4.5, 6.0] {
-                if ui.add(Button::new(RichText::new(format!("{w} pt")).size(14.0).color(pal.text)).min_size(vec2(90.0, ROW))).clicked() {
-                    self.run(app, drive, "shape.line", json!({ "width": w }));
-                    ui.close();
-                }
-            }
-        });
-    }
-
-    /// Bold, Italic, Underline (lit while on), alignment, lists, indents, Clear formatting.
-    fn tools_text(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        let f = self.fmt.state(app);
-        let on = |k: &str| f.get(k).and_then(Value::as_bool).unwrap_or(false);
-        let tools = [
-            ("format_bold", "Bold (Ctrl+B)", "format.bold", on("bold")),
-            ("format_italic", "Italic (Ctrl+I)", "format.italic", on("italic")),
-            ("format_underlined", "Underline (Ctrl+U)", "format.underline", on("underline")),
-            ("format_align_left", "Left align", "format.alignLeft", false),
-            ("format_align_center", "Centre align", "format.alignCenter", false),
-            ("format_align_right", "Right align", "format.alignRight", false),
-            ("format_list_bulleted", "Bulleted list", "format.bullets", false),
-            ("format_list_numbered", "Numbered list", "format.numbering", false),
-            ("format_indent_decrease", "Decrease indent", "format.outdent", false),
-            ("format_indent_increase", "Increase indent", "format.indent", false),
-            ("format_clear", "Clear formatting", "format.clear", false),
-        ];
-        for (i, (icon, tip, id, lit)) in tools.into_iter().enumerate() {
-            if i == 3 {
-                bar(ui, pal);
-            }
-            if tool(ui, pal, icon, tip, lit) {
-                self.run(app, drive, id, json!({}));
-            }
-        }
-    }
-
-    /// Google Slides' text buttons for the slide as a whole: Layout, Theme, Transition.
-    fn tools_slide(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        for (label, sub) in [("Layout", "Apply layout"), ("Theme", "Change theme"), ("Transition", "Transition")] {
-            let items = slide_sub(sub);
-            let b = starbase_design::ui::Dropdown::quiet(starbase_design::ui::Look::pick(pal.dark), label).height(28.0);
-            let r = ui.add(b);
-            starbase_design::ui::menu_below(ui, &r, Some(menu_style(*pal)), |ui| {
-                self.menu_items(app, ui, drive, &format!("Slide › {sub}"), items, pal)
-            });
-        }
-    }
-
     /// The rows of the menu or sub-menu at `path` ("Format › Text").
     fn menu_items(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, path: &str, items: &[Item], pal: &Palette) {
         menu_look(ui, pal);
@@ -1618,9 +1335,6 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
     SaveInfo { kind, when: None, version: None, detail, local: d.saved_text().contains("this computer"), history }
 }
 
-/// The toolbar's groups, left to right (names for the test hook).
-const TOOL_GROUPS: [&str; 7] = ["history", "zoom", "insert", "font", "text", "look", "slide"];
-
 /// One of the menu bar's menus, in the window's menu style; its place is a test-hook target.
 fn menu_bar_menu(ui: &mut Ui, look: &starbase_design::ui::Look, title: &str, pal: &Palette, add: impl FnOnce(&mut Ui)) -> egui::Response {
     let r = starbase_design::header::menu_title(ui, look, title, Some(menu_style(*pal)), add);
@@ -1808,13 +1522,6 @@ fn flat(ui: &mut Ui, pal: &Palette) {
     }
 }
 
-fn bar(ui: &mut Ui, pal: &Palette) {
-    ui.add_space(4.0);
-    let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 0.0, pal.divider);
-    ui.add_space(4.0);
-}
-
 /// The app switcher's pick: Drive's page for that app (`../?app=<slug>`). The desktop program has
 /// no Drive, so there the logo opens a presentation as before.
 fn go_app(d: &dyn Drive, slug: &str) {
@@ -1829,23 +1536,6 @@ fn go_app(d: &dyn Drive, slug: &str) {
     }
     let _ = slug;
     d.home();
-}
-
-fn icon_button(ui: &mut Ui, name: &str, on: bool, pal: &Palette) -> egui::Response {
-    let tint = if ui.is_enabled() { pal.icon } else { pal.icon.gamma_multiply(0.4) };
-    let b = match icons::icon(name, tint) {
-        Some(img) => Button::image(img),
-        None => Button::new(name),
-    };
-    let b = if on { b.fill(pal.on) } else { b };
-    ui.add(b.corner_radius(4.0).min_size(vec2(28.0, 28.0)))
-}
-
-/// A toolbar icon button named and tipped `tip`; whether it was clicked.
-fn tool(ui: &mut Ui, pal: &Palette, icon: &str, tip: &str, on: bool) -> bool {
-    let r = icon_button(ui, icon, on, pal);
-    named(ui, &r, tip);
-    r.on_hover_text(tip).clicked()
 }
 
 /// Names a picture-only control for screen readers (and the window's tests) by its tooltip.

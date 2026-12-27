@@ -110,6 +110,8 @@ mod savequeue_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod toolbar_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod word_menu_tests;
 
 #[cfg(target_arch = "wasm32")]
