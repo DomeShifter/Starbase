@@ -856,7 +856,7 @@ pub fn history_bar(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut Histo
             }
             if !current {
                 let label = if st.restoring { "Restoring…" } else { "Restore" };
-                let restore = ui.add_enabled(!st.restoring, primary_button(look, label));
+                let restore = ui.add_enabled(!st.restoring && !st.opening, primary_button(look, label));
                 out.target("history:restore", restore.rect);
                 if restore.clicked() {
                     st.restoring = true;

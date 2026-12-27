@@ -52,6 +52,9 @@ mod public;
 mod public_web;
 #[cfg(any(target_arch = "wasm32", test))]
 mod savequeue;
+// Card 676: which answer counts (dialogs.rs, history_web.rs); tested natively.
+#[cfg(any(target_arch = "wasm32", test))]
+mod newest;
 // Card 458: which presentation is the file's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod once;

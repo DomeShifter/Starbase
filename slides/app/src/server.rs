@@ -566,6 +566,8 @@ impl Link {
                 if self.save_typing(app) && self.swap(app, &name, &bytes) {
                     let older = self.state.borrow().page.look();
                     self.set_page(older);
+                } else {
+                    self.dialogs.borrow_mut().1.not_shown();
                 }
             }
             Show::Restored(file, folder) if self.restored(&file, folder.as_deref()) => {
@@ -725,6 +727,10 @@ impl Link {
         let shows = self.dialogs.borrow_mut().1.take_show();
         for show in shows {
             self.show(app, show);
+        }
+        let failed = self.dialogs.borrow_mut().1.take_news();
+        if let Some(e) = failed {
+            self.news(e);
         }
         let opened = std::mem::take(&mut self.state.borrow_mut().opened);
         for o in opened {
