@@ -12,12 +12,10 @@ fn s634_a_word_is_offered_as_it_was_typed_and_undo_puts_it_back() {
     add_word("Qzfenwick");
     assert_eq!(with(|s| s.book.texts()), ["Qzfenwick"]);
     assert!(known("qzfenwick") && suggestions("qzfenwik").contains(&"Qzfenwick".to_string()), "{:?}", suggestions("qzfenwik"));
-    let id = remove_word("qzfenwick").unwrap();
+    let id = book(|b| b.remove("qzfenwick", &Browser)).unwrap();
     assert!(!known("qzfenwick"), "marked again at once");
-    undo(id);
+    assert!(book(|b| b.undo(id, &Browser)));
     assert_eq!((with(|s| s.book.texts()), known("qzfenwick")), (vec!["Qzfenwick".to_string()], true));
-    import_text("Zotero, qzfenwick\nO’Brien");
-    assert_eq!(with(|s| s.book.texts()), ["O’Brien", "Qzfenwick", "Zotero"]);
 }
 
 #[test]

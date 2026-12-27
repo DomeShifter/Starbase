@@ -42,6 +42,7 @@ mod comment_ids;
 mod comment_merge;
 #[allow(dead_code, reason = "card 495 slice 1b2 (the writer's page) uses it")]
 mod comments_only;
+mod details;
 mod download;
 mod emoji;
 mod find_row;

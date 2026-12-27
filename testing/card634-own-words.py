@@ -37,6 +37,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, dig, set_theme
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import my_dictionary as D
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
@@ -135,7 +137,7 @@ def run(case):
         typed = w.capitalize()
         here = lambda: spell("myWords" if case in ("docs", "damaged") else "words") or []
 
-        def settings(ready="spell:new"):
+        def settings(ready="dict:add", window=True):
             if case in ("docs", "damaged"):
                 s.click_text("menu:File")
                 time.sleep(0.4)
@@ -144,12 +146,12 @@ def run(case):
                 time.sleep(0.5)
             s.click_text("Settings")
             s.click_text("settings:section:spelling")
-            s.need_text(ready)
+            s.need_text("spell:dictionary")
+            if window:
+                D.open_window(s, ready)
 
         def add(word):
-            s.click_text("spell:new")
-            pg.keyboard.type(word, delay=40)
-            s.click_text("spell:add")
+            D.add(s, word)
 
         if case in ("sheets", "docs"):
             with s.setup():
@@ -161,14 +163,14 @@ def run(case):
             rec("the account keeps it as typed, with the day", s.wait_for(lambda: kept().get("as") == typed and kept().get("added"), 15), words())
             s.shot(f"{BR}-{case}-added")
             before = kept()
-            s.click_text(f"spell:remove:{typed}")
+            D.remove(s, typed)
             s.need(s.wait_for(lambda: w not in words()["words"], 15), "removed on the account", words())
-            s.click_text("spell:undo")
+            D.undo(s)
             rec("Undo puts it back as it was", s.wait_for(lambda: kept() and kept() == before, 15), (before, words()))
             if case == "sheets":
                 add("import")
                 s.need(s.wait_for(lambda: "import" in words()["words"], 15), "import is a word", words())
-                s.click_text("spell:remove:import")
+                D.remove(s, "import")
                 rec("the word import can be removed", s.wait_for(lambda: words()["words"] == [w], 15), words())
             return
 
@@ -248,7 +250,7 @@ def run(case):
                         pg.evaluate("""() => { const p = JSON.parse(localStorage.getItem('wordcraft.ui') || '{}');
                             p.dictionary = ['Alphaq', 'betaq', 'gammaq', 'keptword']; localStorage.setItem('wordcraft.ui', JSON.stringify(p)); }""")
                     s.open(app)
-                    settings()
+                    settings(window=False)
                     time.sleep(3)
                 rec("nothing is added by itself", words()["words"] == ["keptword"] and len(old()) == 3, (words(), old()))
                 for dark in (True, False):
@@ -256,7 +258,7 @@ def run(case):
                         set_theme(s.ctx, dark)  # the session itself writes "light" on every page it opens
                         s.ensure_theme(dark)
                         s.open(app)
-                        settings()
+                        settings(window=False)
                         time.sleep(3)
                         x, y = s.snapshot("targets")["settings:scroll"]
                         pg.mouse.move(x, y + 150)
@@ -297,10 +299,10 @@ def run(case):
                 no_sending()
                 add(typed)
                 assert s.wait_for(lambda: waits(typed) and spell("error"), 15), s.snapshot("spell")
-            s.click_text(f"spell:remove:{typed}")
+            D.remove(s, typed)
             s.need(s.wait_for(lambda: here() == [] and not waits(typed), 10), "removed: it is not on the page and doesn't wait", (here(), waiting()))
             pg.wait_for_timeout(700)
-            s.click_text("spell:undo")
+            D.undo(s)
             rec("Undo: the word is on the page and waits in the browser", s.wait_for(lambda: here() == [typed] and waits(typed), 10), (here(), waiting()))
             rec("closing asks nothing", not asks())
             with s.setup():
@@ -316,10 +318,10 @@ def run(case):
                 pg.route(re.compile("/api/words/change"), lambda x: held.append(x))
                 add(second)
                 assert s.wait_for(lambda: held, 15), "nothing was sent"
-            s.click_text(f"spell:remove:{second}")
+            D.remove(s, second)
             s.need(s.wait_for(lambda: here() == [typed], 10), "the second word is removed", here())
             pg.wait_for_timeout(700)
-            s.click_text("spell:undo")
+            D.undo(s)
             s.need(s.wait_for(lambda: second in here(), 10), "and put back", here())
             held[0].abort()
             pg.wait_for_timeout(1000)
@@ -334,10 +336,10 @@ def run(case):
             with s.setup():
                 s.need(s.wait_for(lambda: not asks(), 20), "all is sent")
                 pg.route(re.compile("/api/words/change"), lambda x: x.continue_() if late else late.append(x))  # only the removal is held
-            s.click_text(f"spell:remove:{second}")
+            D.remove(s, second)
             s.need(s.wait_for(lambda: late and second not in here(), 15), "its removal is on its way", here())
             pg.wait_for_timeout(700)
-            s.click_text("spell:undo")
+            D.undo(s)
             rec("put back while its removal is on its way: closing asks", s.wait_for(lambda: second in here(), 10) and asks(), here())
             with s.setup():
                 late[0].continue_()
@@ -352,6 +354,7 @@ def run(case):
                 s.open("sheets")
                 settings()  # Sheets reads the list when it first needs it
                 assert s.wait_for(lambda: spell("source") == "Server", 30), s.snapshot("spell")
+                D.close_window(s)
                 s.key("Escape")
                 deck = s.pg = s.ctx.new_page()
                 s.open("slides")
@@ -448,11 +451,11 @@ def run(case):
                         return x.abort()
                     x.continue_()
                 pg.route(re.compile("/api/words"), lose)
-            s.click_text("spell:remove:Kept")
+            D.remove(s, "Kept")
             s.need(s.wait_for(lambda: gone and words()["words"] == [], 15), "the server took the word out, the page never heard", words())
             s.need(s.wait_for(lambda: spell("error") is None and here() == [] and spell("source") == "Server", 15), "the page has looked again", s.snapshot("spell"))
             pg.wait_for_timeout(700)
-            s.click_text("spell:undo")
+            D.undo(s)
             rec("Undo puts it back as it was", s.wait_for(lambda: kept() == before, 20), (before, words()))
             with s.setup():
                 pg.unroute(re.compile("/api/words"))
@@ -474,12 +477,12 @@ def run(case):
                 broken = inside(f"cat {file}")[:-6]
                 inside(f"cat > {file}", broken)
                 s.open("docs")
-                settings("spell:start-new")
+                settings("dict:start-new")
             pg.wait_for_timeout(700)
             s.shot(f"{BR}-damaged")
             rec("nothing was touched yet", inside(f"cat {file}") == broken and not inside(f"ls {file}.damaged-* 2>/dev/null || true"))
-            s.click_text("spell:start-new")
-            s.need_text("spell:new")
+            s.click_text("dict:start-new")
+            s.need_text("dict:import")
             rec("the damaged file is kept aside, every byte", inside(f"cat {file}.damaged-*") == broken, inside(f"ls /data/.starsheets/people"))
             pg.wait_for_timeout(700)
             add(typed)
