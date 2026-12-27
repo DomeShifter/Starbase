@@ -931,7 +931,7 @@ fn a_lost_folder_list_is_stored_again_while_pieces_wait() {
         let pack = repo.get_index_entry(&node.subtree.unwrap()).unwrap().pack.to_hex().to_string();
         // rustic's own copy of the lists, which a server in Docker doesn't have.
         let cache = std::env::var("XDG_CACHE_HOME").map(PathBuf::from).or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".cache")));
-        std::fs::remove_dir_all(cache.unwrap().join("rustic").join(repo.config().id.to_hex().to_string())).ok();
+        std::fs::remove_dir_all(cache.unwrap().join("rustic").join(repo.config().id.to_hex())).ok();
         std::fs::remove_file(fx.to.join("data").join(&pack[..2]).join(&pack)).unwrap();
         for night in 1..=2 {
             std::fs::write(fx.root.join("james/note.txt"), format!("after {night}")).unwrap();
