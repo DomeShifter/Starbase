@@ -328,6 +328,8 @@ def do_shots(s):
     for w, h in ((1200, 800), (1600, 900)):
         s.pg.set_viewport_size({"width": w, "height": h})
         for dark in (False, True):
+            # The scheme goes with the account.
+            ada.ok("POST", "/api/me/appearance", {"scheme": "dark" if dark else "light"})
             s.ensure_theme(dark)
             t = f"{BR}-{w}-{'dark' if dark else 'light'}"
             people(s)
