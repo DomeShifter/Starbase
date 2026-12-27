@@ -309,8 +309,9 @@ mod web {
         while let Some(what) = list.pop_front() {
             match what {
                 Do::Frame(n, url) => {
-                    // A page at rest draws nothing: looked at again when the frame should have loaded.
-                    with_ctx(|ctx| ctx.request_repaint_after(std::time::Duration::from_millis(LOADS as u64 + 50)));
+                    // A page at rest draws nothing, and egui forgets a later frame once a sooner one is drawn: the
+                    // browser's own timer wakes it when the frame should have loaded.
+                    later(LOADS + 50.0, || with_ctx(|_| ()));
                     if let Err(e) = load(n, &url) {
                         log::warn!("print frame: {e:?}");
                         list.extend(RULES.with_borrow_mut(|r| r.framed(n, false)));
@@ -326,16 +327,19 @@ mod web {
                     list.extend(RULES.with_borrow_mut(|r| r.tabbed(n, opened)));
                 }
                 Do::GiveBack(url) => give_back(&url),
-                Do::GiveBackLater(url) => {
-                    let later = Closure::once_into_js(move || give_back(&url));
-                    if let Some(w) = web_sys::window() {
-                        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(later.unchecked_ref(), READ as i32);
-                    }
-                }
+                Do::GiveBackLater(url) => later(READ, move || give_back(&url)),
                 Do::Wake => with_ctx(|_| ()),
                 Do::Say => with_ctx(say_blocked),
                 Do::Unsay => with_ctx(|ctx| message_bar::clear(ctx, OWNER)),
             }
+        }
+    }
+
+    /// Does `what` in `ms` milliseconds.
+    fn later(ms: f64, what: impl FnOnce() + 'static) {
+        let what = Closure::once_into_js(what);
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(what.unchecked_ref(), ms as i32);
         }
     }
 

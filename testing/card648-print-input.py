@@ -130,9 +130,10 @@ def sheets():
         p = Page(s, "sheets")
         # A frame that never loads: the PDF goes to a tab by itself, which the browser blocks (or not) by its own rules.
         p.js("window.__hold = 9e8"); s.key("ctrl+p", settle=0.1); time.sleep(8)
-        screen("sheets-never")
-        print("  sheets, a frame that never loads:", p.n(), "button", p.button(), flush=True)
-        res["sheets: a frame that never loads is answered"] = p.n()["tabs"] == 1 or bool(p.button())
+        # Looked at before anything else: a snapshot draws the page, and hid that nothing came by itself.
+        n = p.n(); time.sleep(1); screen("sheets-never")
+        print("  sheets, a frame that never loads:", n, "button", p.button(), flush=True)
+        res["sheets: a frame that never loads is answered by itself"] = n["tabs"] + n["blocked"] == 1 and (n["tabs"] == 1 or bool(p.button()))
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
         p = Page(s, "sheets"); p.blocked(p.menu_print, "sheets")
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
