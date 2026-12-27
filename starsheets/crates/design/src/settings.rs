@@ -91,12 +91,12 @@ pub const NAMES: &[(&str, Rule)] = &[
     // Photos: shown in Drive, and newest or oldest first.
     ("photos.on", Value::is_boolean),
     ("photos.order", |v| one_of(v, &["new", "old"])),
-    // Spelling across Sheets, Docs and Slides: {"on": bool, "lang": "en-GB"|"en-US", "grammar": bool}.
+    // Spelling across Sheets, Docs and Slides: {"on": bool, "lang": a code of the languages' table, "grammar": bool}.
     ("spell", |v| {
         v.as_object().is_some_and(|o| {
             o.iter().all(|(k, x)| match k.as_str() {
                 "on" | "grammar" => x.is_boolean(),
-                "lang" => one_of(x, &["en-GB", "en-US"]),
+                "lang" => starbase_spell::Language::all().iter().any(|l| x == l.code()),
                 _ => false,
             })
         })

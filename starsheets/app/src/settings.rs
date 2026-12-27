@@ -493,8 +493,8 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     let view = SpellingView {
         on: p.on,
         grammar: p.grammar,
-        languages: &Language::ALL.map(Language::name),
-        language: Language::ALL.iter().position(|l| *l == p.lang).unwrap_or_default(),
+        languages: &Language::names(),
+        language: p.lang.place(),
         dictionary: &dictionary,
         error: error.as_deref(),
         old: &old,
@@ -502,8 +502,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     for act in spelling_section(ui, &parts, form, &view) {
         match act {
             SpellingAct::Choices { on, grammar, language } => {
-                let lang = Language::ALL.get(language).copied().unwrap_or_default();
-                spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang });
+                spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang: Language::at(language) });
             }
             SpellingAct::Dictionary => spelling::open_dictionary(),
             SpellingAct::AddOld(l) => drop(spelling::book(|b| b.add_old(&l, &spelling::Browser))),

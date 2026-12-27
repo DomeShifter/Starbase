@@ -15,7 +15,7 @@ const LIST_HEIGHT: f32 = 150.0;
 pub struct SpellingView<'a> {
     pub on: bool,
     pub grammar: bool,
-    /// The names of the languages there are dictionaries for (`starbase_spell::Language::ALL`), and
+    /// The names of the languages there are dictionaries for (`starbase_spell::Language::names`), and
     /// which of them is chosen.
     pub languages: &'a [&'a str],
     pub language: usize,
@@ -108,7 +108,10 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
     label(
         ui,
         "Language for new documents",
-        "British English is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.",
+        &format!(
+            "{} is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.",
+            starbase_spell::Language::default().row().short
+        ),
     );
     (parts.language)(ui, &mut language, view.languages);
     if (on, grammar, language) != (view.on, view.grammar, view.language) {

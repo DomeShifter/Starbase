@@ -62,6 +62,20 @@ def meeting():
     return im
 
 
+def report():
+    im, d = new()
+    bar(d, 20, 12, 110, 11, INK)
+    bar(d, 20, 30, 74, 6, SOFT)
+    bar(d, 20, 50, 60, 7, ACC)
+    for i, w in enumerate([84, 96, 66, 90, 74]):
+        x, y = 34 if i in (2, 3) else 20, 68 + i * 14
+        bar(d, x, y, w, 6, SOFT)
+        for dot in range(x + w + 10, 204, 8):
+            d.rectangle([dot, y + 3, dot + 1, y + 4], fill=SOFT)
+        bar(d, 210, y, 10, 6, INK)
+    return im
+
+
 def sheet(heads, rows):
     im, d = new()
     cw, rh = 56, 20
@@ -106,5 +120,5 @@ def deck():
 
 
 os.makedirs(OUT, exist_ok=True)
-for key, f in [("cv", cv), ("letter", letter), ("meeting-notes", meeting), ("monthly-budget", budget), ("todo-tracker", todo), ("plain-deck", deck)]:
+for key, f in [("cv", cv), ("letter", letter), ("meeting-notes", meeting), ("report", report), ("monthly-budget", budget), ("todo-tracker", todo), ("plain-deck", deck)]:
     f().save(os.path.join(OUT, key + ".png"), optimize=True)

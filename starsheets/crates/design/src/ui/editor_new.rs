@@ -111,9 +111,10 @@ impl EditorNew {
         self.in_flight && self.sent == token
     }
 
-    /// The host dropped the request before it was sent: the button sends one again.
+    /// The host dropped the request before it was sent, as the open document was still being saved: say so; the
+    /// button sends one again.
     pub fn not_sent(&mut self) {
-        self.in_flight = false;
+        self.failed(self.state.purpose.still_saving());
     }
 
     pub fn full_folder(&self) -> String {
