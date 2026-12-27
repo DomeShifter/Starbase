@@ -409,9 +409,11 @@
       window.addEventListener("keydown", function (e) {
         // F3 steps through what the Find bar found; the browser's own find box would take the keyboard.
         if (e.key === "F3" && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); return; }
-        if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+        if (!(e.ctrlKey || e.metaKey)) return;
         if (e.target && e.target.closest && e.target.closest('#ss_signin')) return;
         var k = (e.key || "").toLowerCase();
+        // Ctrl+Alt is AltGr on many keyboards, where it types letters: only Version history's key is ours.
+        if (e.altKey) { if (e.shiftKey && k === "h") e.preventDefault(); return; }
         if (e.shiftKey && e.code && /^Digit[1-7]$/.test(e.code)) k = e.code.slice(5);
         if (k.length === 1 && (e.shiftKey ? shifted : plain).indexOf(k) >= 0) e.preventDefault();
       }, true);

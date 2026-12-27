@@ -153,6 +153,8 @@ async fn decisions_s3_t10_every_people_route_writes_its_line() {
     step(&ph, &mut n, "remove");
     ok(&app, "/api/photos/people/undo", "ada", json!({"sends": ["r1"]})).await;
     step(&ph, &mut n, "undo remove");
+    // While Bob calls her Samuel in his own pictures, Ada can't hide her (people_others_tests.rs): he has them no more.
+    ph.with_db(|ix| ix.conn().execute("DELETE FROM photos WHERE path LIKE 'bob/%'", [])).unwrap();
     ok(&app, &format!("/api/photos/people/{sam}/ignore"), "ada", json!({"faces": [y2]})).await;
     step(&ph, &mut n, "ignore");
     ok(&app, "/api/photos/people/marked/unignore", "ada", json!({"faces": [y2]})).await;

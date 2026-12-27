@@ -297,7 +297,7 @@ fn with_no_room_on_either_side_no_tip_covers_the_menu() {
 
 #[test]
 fn the_sentences_say_what_a_download_holds_and_what_goes() {
-    for f in ["PDF (.pdf)", "Web page (.html)", "Comma-separated values (.csv)"] {
+    for f in ["PDF document (.pdf)", "Web page (.html)", "Comma-separated values (.csv)"] {
         let s = describe(&format!("File › Download › {f}")).unwrap();
         assert!(s.contains("only the open sheet"), "{f} holds one sheet, the sentence says {s:?}");
     }

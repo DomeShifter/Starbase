@@ -161,3 +161,45 @@ async fn deleting_face_data_covers_an_own_picture_that_also_lies_in_a_drive() {
     let r = send(&app, "POST", "/api/photos/tags/delete", Some("bob"), &[], "{}").await;
     assert_eq!((r.status, count("ai_tags", &own), count("ai_tags", &theirs)), (200, 1, 1), "{}", r.json);
 }
+
+/// Moved by hand (outside Starbase) into a drive and back, a picture is read again as a new one. Its
+/// faces keep their person, their name and "not this person": those go by the picture's content.
+#[tokio::test]
+async fn a_move_by_hand_into_a_drive_and_back_keeps_the_names() {
+    let (app, id) = world("by-hand", true, &[("bob/Pics/a.jpg", 1)]).await;
+    let ph = service(&app.store).unwrap();
+    let key = thumb(&ph, "bob/Pics/a.jpg");
+    let face = |x: f32, e: [f32; 4]| Found { x, y: 0.1, w: 0.2, h: 0.4, score: 0.95, px: 80.0, emb: e.to_vec() };
+    let two = [face(0.1, [1.0, 0.0, 0.0, 0.0]), face(0.6, [0.0, 1.0, 0.0, 0.0])];
+    ph.with_db(|ix| faces::keep(ix, &key, ph.face_model(), &two)).unwrap();
+    ph.with_db(|ix| {
+        let ids: Vec<i64> = ix.conn().prepare("SELECT id FROM faces ORDER BY id")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let kim = faces::name(ix, faces::Who::Loose(ids[0]), "bob", "Kim")?;
+        ix.conn().execute("INSERT INTO face_not(face, person) VALUES(?1, ?2)", [ids[1], kim])
+    })
+    .unwrap();
+    // (face, person, name, not this person) of each.
+    type Told = (i64, Option<i64>, Option<String>, Option<i64>);
+    let state = || -> Vec<Told> {
+        ph.with_db(|ix| {
+            let sql = "SELECT f.id, f.person, n.name, x.person FROM faces f LEFT JOIN person_names n ON n.person = f.person AND n.user = 'bob'
+                       LEFT JOIN face_not x ON x.face = f.id ORDER BY f.id";
+            let mut st = ix.conn().prepare(sql)?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+    };
+    let before = state();
+    assert!(before[0].2.as_deref() == Some("Kim") && before[1].3 == before[0].1 && before[1].3.is_some(), "control: {before:?}");
+    hold_index_lag(&app.store.root);
+    let (own, drive) = ("bob/Pics/a.jpg".to_string(), format!("+{id}/a.jpg"));
+    for (from, to) in [(&own, &drive), (&drive, &own)] {
+        std::fs::rename(app.store.full(from), app.store.full(to)).unwrap();
+        rescan(&ph);
+        testkit::settle_async(&ph).await;
+        assert_eq!(thumb(&ph, to), key, "{to} was read");
+        assert_eq!(state(), before, "{from} to {to}");
+    }
+    let p = get(&app, "/api/photos/people", Some("bob"), &[]).await.json;
+    assert_eq!((&p["people"][0]["name"], &p["people"][0]["count"]), (&json!("Kim"), &json!(1)), "{p}");
+}

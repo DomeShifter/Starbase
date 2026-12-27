@@ -25,49 +25,55 @@ pub enum Item {
 }
 use Item::{Cmd, CmdWith, Sep, Sub};
 
+/// Rows that more than their menu runs or asks about.
+const SHARE: &str = "panel:share";
+const RENAME: &str = "panel:rename";
+const VERSIONS: &str = "panel:versions";
+
 /// What a download holds, at the right of its row (card 408).
 const THIS_SHEET: &str = "This sheet";
 
-/// The menu bar: Sheets' order and wording, items limited to commands GridCraft already has.
+/// The menu bar. The rows every app has are named, ordered and keyed by the shared list (`menus`, card 639);
+/// Sheets' own rows stand between them.
 pub const MENUS: &[(&str, &[Item])] = &[
     (
         "File",
         &[
             Cmd("New spreadsheet", "panel:new", ""),
-            Cmd("Open", "panel:open", "Ctrl+O"),
+            Cmd(menus::OPEN.name, "panel:open", menus::OPEN.keys),
             Cmd("Import", "file.open", ""),
-            Cmd("Make a copy", "panel:copy", ""),
+            Cmd(menus::MAKE_COPY.name, "panel:copy", menus::MAKE_COPY.keys),
             Sep,
+            Cmd(menus::SHARE.name, SHARE, menus::SHARE.keys),
             Sub(
-                "Download",
+                menus::DOWNLOAD.name,
                 &[
                     // On the right: what the file holds (card 408).
                     Cmd("Microsoft Excel (.xlsx)", "file.saveAs", "All sheets"),
-                    Cmd("PDF (.pdf)", "file.exportPdf", THIS_SHEET),
+                    Cmd("PDF document (.pdf)", "file.exportPdf", THIS_SHEET),
                     Cmd("Web page (.html)", "file.exportHtml", THIS_SHEET),
                     Cmd("Comma-separated values (.csv)", "file.exportCsv", THIS_SHEET),
                 ],
             ),
+            Cmd(menus::RENAME.name, RENAME, menus::RENAME.keys),
+            Cmd(menus::BIN.name, "panel:bin", menus::BIN.keys),
             Sep,
-            Cmd("Move to bin", "panel:bin", ""),
-            Sep,
-            Cmd("Version history", "panel:versions", ""),
-            Sep,
+            Cmd(menus::HISTORY.name, VERSIONS, menus::HISTORY.keys),
             Cmd("Details", "panel:details", ""),
-            Cmd("Settings", "panel:settings", ""),
+            Cmd(menus::SETTINGS.name, "panel:settings", menus::SETTINGS.keys),
             Sep,
-            Cmd("Print", "file.print", "Ctrl+P"),
+            Cmd(menus::PRINT.name, "file.print", menus::PRINT.keys),
         ],
     ),
     (
         "Edit",
         &[
-            Cmd("Undo", "edit.undo", "Ctrl+Z"),
-            Cmd("Redo", "edit.redo", "Ctrl+Y"),
+            Cmd(menus::UNDO.name, "edit.undo", menus::UNDO.keys),
+            Cmd(menus::REDO.name, "edit.redo", menus::REDO.keys),
             Sep,
-            Cmd("Cut", "edit.cut", "Ctrl+X"),
-            Cmd("Copy", "edit.copy", "Ctrl+C"),
-            Cmd("Paste", "edit.paste", "Ctrl+V"),
+            Cmd(menus::CUT.name, "edit.cut", menus::CUT.keys),
+            Cmd(menus::COPY.name, "edit.copy", menus::COPY.keys),
+            Cmd(menus::PASTE.name, "edit.paste", menus::PASTE.keys),
             Sub(
                 "Paste special",
                 &[
@@ -81,6 +87,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     CmdWith("All except borders", "edit.pasteSpecial", "", r#"{"what":"allExceptBorders"}"#),
                 ],
             ),
+            Cmd(menus::SELECT_ALL.name, "edit.selectAll", menus::SELECT_ALL.keys),
             Sep,
             Sub(
                 "Move",
@@ -101,7 +108,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sep,
-            Cmd("Find and replace", "ui:find", "Ctrl+H"),
+            Cmd(menus::FIND_REPLACE.name, "ui:find", menus::FIND_REPLACE.keys),
         ],
     ),
     (
@@ -146,8 +153,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     CmdWith("200%", "view.zoom", "", r#"{"percent":200}"#),
                 ],
             ),
-            Cmd("Show the menus", "panel:compact", "Ctrl+Shift+F"),
-            Cmd("Full screen", "panel:fullscreen", "F11"),
+            Cmd(menus::SHOW_MENUS.name, "panel:compact", menus::SHOW_MENUS.keys),
+            Cmd(menus::FULL_SCREEN.name, "panel:fullscreen", menus::FULL_SCREEN.keys),
         ],
     ),
     (
@@ -158,10 +165,17 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sub("Columns", &[Cmd("Insert column left", "home.insertColumns", "Ctrl+Alt+="), Cmd("Insert column right", "panel:insertRight", "")]),
             Cmd("Sheet", "home.insertSheet", "Shift+F11"),
             Sep,
-            Cmd("Chart", "panel:chart", ""),
+            Sub(
+                menus::IMAGE.name,
+                &[Cmd("Insert image in cell", "panel:imageInCell", ""), Cmd("Insert image over cells", "panel:imageOverCells", "")],
+            ),
+            Cmd(menus::CHART.name, "panel:chart", menus::CHART.keys),
             Cmd("Pivot table", "insert.pivotTable", ""),
             Cmd("Sparkline", "panel:sparkline", ""),
-            Sub("Image", &[Cmd("Insert image in cell", "panel:imageInCell", ""), Cmd("Insert image over cells", "panel:imageOverCells", "")]),
+            Sep,
+            Cmd(menus::LINK.name, "insert.link", menus::LINK.keys),
+            Cmd(menus::COMMENT.name, "panel:comment", menus::COMMENT.keys),
+            Cmd("Note", "panel:note", "Shift+F2"),
             Sep,
             Sub(
                 "Function",
@@ -175,13 +189,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("All functions…", "formulas.insertFunction", ""),
                 ],
             ),
-            Cmd("Link", "insert.link", "Ctrl+K"),
-            Sep,
             Cmd("Tick box", "insert.checkbox", ""),
             Cmd("Drop-down", "panel:dropdown", ""),
-            Sep,
-            Cmd("Comment", "panel:comment", "Ctrl+Alt+M"),
-            Cmd("Note", "panel:note", "Shift+F2"),
         ],
     ),
     (
@@ -213,20 +222,20 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sub(
-                "Text",
+                menus::TEXT.name,
                 &[
-                    Cmd("Bold", "home.bold", "Ctrl+B"),
-                    Cmd("Italic", "home.italic", "Ctrl+I"),
-                    Cmd("Underline", "home.underline", "Ctrl+U"),
-                    Cmd("Strikethrough", "home.strikethrough", "Alt+Shift+5"),
+                    Cmd(menus::BOLD.name, "home.bold", menus::BOLD.keys),
+                    Cmd(menus::ITALIC.name, "home.italic", menus::ITALIC.keys),
+                    Cmd(menus::UNDERLINE.name, "home.underline", menus::UNDERLINE.keys),
+                    Cmd(menus::STRIKETHROUGH.name, "home.strikethrough", "Alt+Shift+5"),
                 ],
             ),
             Sub(
                 "Alignment",
                 &[
-                    CmdWith("Left", "home.alignLeft", "Ctrl+Shift+L", r#"{"on":true}"#),
-                    CmdWith("Centre", "home.alignCenter", "Ctrl+Shift+E", r#"{"on":true}"#),
-                    CmdWith("Right", "home.alignRight", "Ctrl+Shift+R", r#"{"on":true}"#),
+                    CmdWith(menus::LEFT.name, "home.alignLeft", menus::LEFT.keys, r#"{"on":true}"#),
+                    CmdWith(menus::CENTRE.name, "home.alignCenter", menus::CENTRE.keys, r#"{"on":true}"#),
+                    CmdWith(menus::RIGHT.name, "home.alignRight", menus::RIGHT.keys, r#"{"on":true}"#),
                     Sep,
                     Cmd("Top", "home.alignTop", ""),
                     Cmd("Middle", "home.alignMiddle", ""),
@@ -281,7 +290,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Conditional formatting", "ui:manageRules", ""),
             Cmd("Alternating colours", "panel:alternatingColours", ""),
             Sep,
-            Cmd("Clear formatting", "edit.clearFormats", "Ctrl+\\"),
+            Cmd(menus::CLEAR_FORMATTING.name, "edit.clearFormats", menus::CLEAR_FORMATTING.keys),
         ],
     ),
     (
@@ -406,6 +415,8 @@ pub const COMPACT_APP: &str = "sheets";
 const COMPACT_ARROW_ROOM: f32 = 40.0;
 /// Asks the shell to flip "Hide the menus" (View › Show the menus).
 pub const COMPACT_REQUEST: &str = "starsheets_compact_request";
+/// Asks the shell to open the name in the header for typing (File › Rename).
+const RENAME_REQUEST: &str = "starsheets_rename_request";
 /// Whether the menus are hidden, for the View menu's tick (the shell sets it each frame).
 pub(crate) const COMPACT_STATE: &str = "starsheets_compact_state";
 
@@ -595,6 +606,8 @@ pub struct Shell {
     size_draft: Option<String>,
     /// The spreadsheet's name while it's being renamed (click the title).
     title_draft: Option<String>,
+    /// The document `title_draft` names; the draft goes when another one is on the page.
+    title_doc: Option<u64>,
     /// The custom colour picker (⊕ in the colour menus).
     custom: crate::colourpicker::CustomPicker,
     /// Format › Number › Custom currency.
@@ -715,6 +728,12 @@ pub(crate) fn about_ui(ctx: &egui::Context) {
 }
 
 impl Shell {
+    /// The name being typed in the header.
+    #[cfg(test)]
+    pub(crate) fn renaming(&self) -> Option<&str> {
+        self.title_draft.as_deref()
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         own_about(app, &ctx);
@@ -738,10 +757,21 @@ impl Shell {
         if let Some(on) = starbase_design::settings_view::compact_read() {
             self.compact = on;
         }
-        // Ctrl+Shift+F: hide/show the menus (taken before the grid sees it); View › Show the menus.
-        let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(COMPACT_REQUEST))).is_some();
-        if asked || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
+        // View › Show the menus, and its key (`sheets_keys`).
+        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(COMPACT_REQUEST))).is_some() {
             self.set_compact(!self.compact);
+        }
+        let doc = app.session.active().map(|d| d.uid);
+        if self.title_doc != doc {
+            self.title_doc = doc;
+            self.title_draft = None;
+        }
+        // File › Rename: the name stands above the menus, so they show again.
+        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(RENAME_REQUEST))).is_some() && can_rename(save_info(&ctx, false).kind) {
+            if self.compact {
+                self.set_compact(false);
+            }
+            self.title_draft = Some(header_name(app));
         }
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(COMPACT_STATE), self.compact));
         if !self.compact {
@@ -1139,7 +1169,7 @@ fn tool_menu(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, &str)]) {
             continue;
         }
         let (name, sample) = label.split_once('|').unwrap_or((label, ""));
-        let on = !crate::merge::is_merge(id) || entry_enabled(app, id);
+        let on = !crate::merge::is_merge(id) || entry_enabled(app, ui.ctx(), id);
         if ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(name, sample, false))).inner.clicked() {
             run(app, ui, id, p);
         }
@@ -1166,12 +1196,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
     let look = theme::look();
     let info = save_info(ui.ctx(), dirty);
-    let viewer = info.kind == Kind::ViewOnly;
-    #[cfg(target_arch = "wasm32")]
-    // Greyed, never hidden, for viewers and commenters (share_rule, James 2026-11-30).
-    let share = Some(starbase_design::share_rule::button(starbase_design::share_rule::role_from(viewer, false), crate::share::can_share()));
-    #[cfg(not(target_arch = "wasm32"))]
-    let share = None;
+    let share = share_button(ui.ctx());
     #[cfg(target_arch = "wasm32")]
     let me = crate::account::header_me(ui.ctx()).map(|(m, pic)| (m.name, m.username, m.colour, pic, m.owner));
     #[cfg(not(target_arch = "wasm32"))]
@@ -1205,7 +1230,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
     let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
         starbase_design::header::Part::Name(room) => {
-            rename_box(app, ui, &name, title_draft, room, !viewer);
+            rename_box(app, ui, &name, title_draft, room, can_rename(info.kind));
             None
         }
         starbase_design::header::Part::Menu(i) => {
@@ -1256,11 +1281,42 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     if out.search {
         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::shortcuts::SEARCH_REQUEST), true));
     }
-    #[cfg(target_arch = "wasm32")]
     if out.share {
-        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::share::REQUEST), ()));
+        run_entry(app, ui.ctx(), SHARE);
     }
     false
+}
+
+/// Whether this person may only look at (or comment on) the open file. Not `read_only`: that is also on while
+/// the owner's own file loads.
+fn views_only(ctx: &egui::Context) -> bool {
+    save_info(ctx, false).kind == Kind::ViewOnly
+}
+
+/// Whether Rename and Move to bin can do anything: not for somebody who may not change the file, nor for a file that
+/// can't be found any more, nor while it is still coming: an empty spreadsheet stands for it then, and its name would
+/// become the file's. Saving that waits (offline, signed out, a problem) takes nothing away from its owner.
+fn can_rename(kind: Kind) -> bool {
+    !matches!(kind, Kind::Opening | Kind::ViewOnly | Kind::CommentOnly | Kind::Refused | Kind::Gone)
+}
+
+/// Why a row is grey, where its sentence alone would leave somebody guessing.
+fn why_grey(ctx: &egui::Context, id: &str) -> Option<&'static str> {
+    (matches!(id, SHARE | RENAME | "panel:bin") && save_info(ctx, false).kind == Kind::Gone)
+        .then_some("Not now: this file can't be found where it was. It is in the Bin, it was moved, or it isn't shared with you any more.")
+}
+
+/// The header's Share button, which File › Share follows: greyed, never hidden, for viewers and commenters
+/// (share_rule, James 2026-11-30). None where files aren't shared (the desktop program).
+fn share_button(ctx: &egui::Context) -> Option<starbase_design::header::Share> {
+    use starbase_design::share_rule;
+    #[cfg(target_arch = "wasm32")]
+    let available = Some(crate::share::can_share());
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let available = ctx.data(|m| m.get_temp::<bool>(egui::Id::unique(CAN_SHARE)));
+    #[cfg(not(any(test, target_arch = "wasm32")))]
+    let available: Option<bool> = None;
+    Some(share_rule::button(share_rule::role_from(views_only(ctx), false), available?))
 }
 
 /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
@@ -1481,10 +1537,6 @@ pub const MENU_ICONS: &[(&str, &str)] = &[
     ("Filter by cell value", "filter_list"),
 ];
 
-fn menu_icon(label: &str) -> Option<egui::Image<'static>> {
-    icons::icon(menu_icon_name(label)?)
-}
-
 /// The icon of the menu row worded `label`: the one every app has for a shared row, else Sheets' own.
 pub(crate) fn menu_icon_name(label: &str) -> Option<&'static str> {
     let exact = menus::icon("Help", label).or_else(|| MENU_ICONS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n));
@@ -1500,19 +1552,43 @@ pub(crate) fn menu_icon_name(label: &str) -> Option<&'static str> {
     })
 }
 
+/// The icon of a row of the menu bar, by the path of its menu ("Format › Text").
+/// The shared list's comes first; right-click menus and sheet tabs ask [`menu_icon_name`] and keep their look.
+pub(crate) fn row_icon(path: &str, label: &str) -> Option<&'static str> {
+    let shared = if path == "Format › Alignment" { "Format › Align and indent" } else { path };
+    menus::icon(shared, label).or_else(|| menu_icon_name(label))
+}
+
+/// Whether the setting a menu row turns on and off is on; None for a row that is no setting.
+pub(crate) fn ticked(ctx: &egui::Context, id: &str) -> Option<bool> {
+    (id == "panel:compact").then(|| !ctx.data(|m| m.get_temp::<bool>(egui::Id::unique(COMPACT_STATE))).unwrap_or(false))
+}
+
+/// Asks for the Share window.
+pub(crate) const SHARE_REQUEST: &str = "starsheets_share_request";
+/// Tests: whether the file can be shared now, which only the web app knows.
+#[cfg(test)]
+pub(crate) const CAN_SHARE: &str = "starsheets_test_can_share";
+
 /// Grey for shortcuts and the submenu arrow, as in Sheets.
 const MENU_GREY: egui::Color32 = starbase_design::ui::MENU_KEYS;
 
 /// One menu row: icon (or the same space blank when the menu has icons), 14 px label, and the
 /// shortcut in grey on the right. Rows are 32 px tall and fill the menu's width.
 pub fn menu_row(label: &str, keys: &str, with_icons: bool) -> Button<'static> {
-    let icon = match (menu_icon(label).filter(|_| with_icons), with_icons) {
-        (Some(img), _) => Some(img),
-        // Keeps the label lined up with its iconed neighbours.
-        (None, true) => icons::icon("add").map(|blank| blank.tint(egui::Color32::TRANSPARENT)),
-        (None, false) => None,
-    };
-    starbase_design::ui::menu_row_button(icon, label, keys, theme::text())
+    starbase_design::ui::menu_row_button(own_icon(label, with_icons), label, keys, theme::text())
+}
+
+/// The icon of a row outside the menu bar: only Sheets' own ones.
+pub(crate) fn own_icon(label: &str, with_icons: bool) -> Option<egui::Image<'static>> {
+    icon_slot(menu_icon_name(label), with_icons)
+}
+
+/// A row's icon in a menu with icons; without one of its own a blank, which keeps the label lined up with
+/// its iconed neighbours.
+fn icon_slot(name: Option<&str>, with_icons: bool) -> Option<egui::Image<'static>> {
+    let blank = || icons::icon("add").map(|blank| blank.tint(egui::Color32::TRANSPARENT));
+    with_icons.then(|| name.and_then(icons::icon).or_else(blank)).flatten()
 }
 
 /// Sheets-style menu: flat full-width rows with icons, grey shortcuts, ▸ for submenus, and
@@ -1722,10 +1798,15 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
         "panel:customcurrency" => Some(crate::currency::REQUEST),
         "panel:shortcuts" => Some(crate::shortcuts::SHORTCUTS_REQUEST),
         "panel:searchMenus" => Some(crate::shortcuts::SEARCH_REQUEST),
+        RENAME => Some(RENAME_REQUEST),
         _ => None,
     };
     if let Some(key) = request {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(key), true));
+        return;
+    }
+    if id == SHARE {
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SHARE_REQUEST), ()));
         return;
     }
     // "ui:<dialog>" opens one of GridCraft's dialogs (some, like conditional
@@ -1830,38 +1911,48 @@ fn print_key(app: &mut SheetApp, ctx: &egui::Context, covered: bool) {
 }
 
 /// Sheets' keys that GridCraft doesn't have, taken before the grid sees them: Ctrl+/ (keyboard
-/// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and
-/// Ctrl+Shift+V (paste values only). `card` says whether the Smart Fill key fills or first shows
+/// shortcuts), Alt+/ (search the menus), Ctrl+Alt+Shift+H (version history), Ctrl+Shift+F (show the menus),
+/// Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and Ctrl+Shift+V (paste values only). `card` says whether the Smart Fill key fills or first shows
 /// its card ([`crate::smartfill::SmartFill::key`]).
 fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartfill::SmartFill, help_windows: &crate::shortcuts::Help) {
     use egui::{Key, KeyboardShortcut, Modifiers};
-    // Behind the About window they would change cells or open something on top of it.
-    if starbase_design::about::is_open(ctx) {
-        return print_key(app, ctx, true);
-    }
-    // Over an open window (Insert function, Share) the two Help keys do nothing (card 639).
-    let covered = !help_windows.palette.is_open()
-        && (app.dialog.is_some() || crate::input::modal_showing(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some());
-    if covered {
-        ctx.input_mut(|i| {
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash));
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::Slash));
-        });
-    }
-    print_key(app, ctx, covered || help_windows.shortcuts.open || app.message.is_some());
-    if help_windows.shortcuts.open {
-        return;
-    }
+    let about = starbase_design::about::is_open(ctx);
+    // Over an open window (Insert function, Share, About) they do nothing, then or later (card 639): behind it
+    // they would change cells, or open something on top of it.
+    let (searching, listing) = (help_windows.palette.is_open(), help_windows.shortcuts.open);
+    let covered = about || app.dialog.is_some() || crate::input::modal_showing(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some();
+    let covered = covered && !searching;
+    print_key(app, ctx, about || covered || listing || app.message.is_some());
     // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.
     let held = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: true, .. })));
-    let (help, search, comment, smart) = ctx.input_mut(|i| {
+    let own = [
+        // The longest first: egui lets Ctrl+H stand for it too.
+        (Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H),
+        (Modifiers::COMMAND | Modifiers::SHIFT, Key::F),
+        (Modifiers::COMMAND | Modifiers::ALT, Key::M),
+        (Modifiers::COMMAND | Modifiers::ALT, Key::Y),
+    ];
+    let own = ctx.input_mut(|i| own.map(|(held, key)| i.consume_shortcut(&KeyboardShortcut::new(held, key))));
+    let [history, compact, comment, smart] = own.map(|pressed| pressed && !(covered || searching || listing));
+    if about {
+        return;
+    }
+    let (help, search) = ctx.input_mut(|i| {
         (
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash)),
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::Slash)),
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::M)),
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Y)),
         )
     });
+    let (help, search) = (help && !covered, search && !covered);
+    if listing {
+        return;
+    }
+    if history {
+        run_entry(app, ctx, VERSIONS);
+    }
+    if compact {
+        run_entry(app, ctx, "panel:compact");
+    }
     if smart && !held && app.editor.is_none() && card.key(app, ctx) {
         run_entry(app, ctx, "panel:smartFill");
     }
@@ -1970,7 +2061,12 @@ pub fn run_found(app: &mut SheetApp, ctx: &egui::Context, e: &Entry) {
 /// Whether a menu entry can run here (greyed out when not): Paste special needs something
 /// copied, Move column left can't move column A, and so on. Undo/redo and the clipboard trio are
 /// always on (the live server keeps undo; Paste reads the system clipboard).
-pub fn entry_enabled(app: &SheetApp, id: &str) -> bool {
+pub fn entry_enabled(app: &SheetApp, ctx: &egui::Context, id: &str) -> bool {
+    match id {
+        SHARE => return share_button(ctx).is_some_and(|b| b.enabled) && save_info(ctx, false).kind != Kind::Gone,
+        RENAME | "panel:bin" => return can_rename(save_info(ctx, false).kind),
+        _ => {}
+    }
     if let Some(on) = crate::menuactions::enabled(&app.session, id) {
         return on;
     }
@@ -2026,7 +2122,7 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
     let own = Some(ui.layer_id()).filter(|l| l.order == egui::Order::Foreground).and_then(|l| ui.ctx().memory(|m| m.area_rect(l.id)));
     let menus = own.map(|o| parents.map_or(o, |p| p.union(o)));
     let with_icons = items.iter().any(|i| match i {
-        Cmd(l, ..) | CmdWith(l, ..) | Sub(l, _) => menu_icon(l).is_some(),
+        Cmd(l, ..) | CmdWith(l, ..) | Sub(l, _) => row_icon(path, l).is_some(),
         Sep => false,
     });
     // File › Download's rows say what the file holds: they need the wide menu, icons or not.
@@ -2034,21 +2130,17 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
     for item in items {
         match item {
             Cmd(label, id, keys) | CmdWith(label, id, keys, _) => {
-                let on = entry_enabled(app, id);
+                let on = entry_enabled(app, ui.ctx(), id);
                 let text = crate::menuactions::label(&app.session, label);
-                let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(&text, keys, with_icons))).inner;
-                let r = crate::menu_help::hover(r, &format!("{path} › {label}"), menus);
+                let r = ui.add_enabled_ui(on, |ui| {
+                    // A setting has its tick where another row has its icon.
+                    let icon = ticked(ui.ctx(), id).map_or_else(|| row_icon(path, label), |on| on.then_some("check"));
+                    let row = starbase_design::ui::menu_row_button(icon_slot(icon, with_icons), &text, *keys, theme::text());
+                    ui.add_sized([width, 32.0], row)
+                });
+                let r = r.inner;
+                let r = crate::menu_help::hover(r, &format!("{path} › {label}"), why_grey(ui.ctx(), id), menus);
                 house::target(ui.ctx(), &text, r.rect);
-                // View › Show the menus: a tick while the menus show (card 52).
-                if *id == "panel:compact" && !ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::unique(COMPACT_STATE))).unwrap_or(false) {
-                    ui.painter().text(
-                        r.rect.left_center() + vec2(ui.spacing().button_padding.x + 9.0, 0.0),
-                        egui::Align2::CENTER_CENTER,
-                        "✔",
-                        egui::FontId::proportional(16.0),
-                        theme::text(),
-                    );
-                }
                 if r.clicked() {
                     let p = match item {
                         CmdWith(.., p) => self::params(p),
@@ -2061,11 +2153,7 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
             Sub(label, sub) => {
                 // Google's submenu arrow: `arrow_right` the size of the icons (a picture, so the
                 // entry is still named just by its wording), as in Starbase Docs.
-                let icon = match (menu_icon(label).filter(|_| with_icons), with_icons) {
-                    (Some(img), _) => Some(img),
-                    (None, true) => icons::icon("add").map(|blank| blank.tint(egui::Color32::TRANSPARENT)),
-                    (None, false) => None,
-                };
+                let icon = icon_slot(row_icon(path, label), with_icons);
                 let b = starbase_design::ui::menu_sub_button(icon, *label, icons::icon("arrow_right"), theme::text(), width);
                 let (r, _) = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
                     let width = menu_items_in(app, ui, sub, &format!("{path} › {label}"), menus);
@@ -2194,7 +2282,9 @@ mod tests {
             "panel:open",
             "panel:copy",
             "panel:bin",
-            "panel:versions",
+            SHARE,
+            RENAME,
+            VERSIONS,
             "panel:details",
             "panel:settings",
             "panel:insertBelow",
