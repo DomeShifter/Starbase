@@ -96,6 +96,7 @@ pub mod model;
 pub mod people;
 mod people_merge;
 mod people_page;
+pub(super) mod people_record;
 pub mod progress;
 pub mod raw;
 mod real_taken;

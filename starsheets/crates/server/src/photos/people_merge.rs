@@ -11,7 +11,9 @@
 //! - `POST /api/photos/people/merges/ID/undo`: undoes merge ID when it is the caller's latest
 //!   one not undone. 404 for another account's (or none), 409 "Can't undo: …" when there is a
 //!   newer one, it was undone already, or none of its faces are still with the person
-//!   (moved by hand since). Answers `{"person"}`.
+//!   (moved by hand since). Answers `{"person", "back", "left"}`: faces put back, and faces left
+//!   alone because they changed since. The records of `remove`, `ignore`, `notface` and `confirm`
+//!   are undone here too (people_record.rs), in any order.
 //! - `GET /api/photos/people/ID/alike`: every other person, group and loose face the caller
 //!   may see, most alike first (cosine of the mean face embeddings, at most
 //!   [`faces::MAX_GROUP`] faces each), at most [`MAX_ALIKE`]: `[{"id", "name", "count",
@@ -68,7 +70,8 @@ pub fn merge(a: &App, me: Option<auth::User>, b: &Value) -> Answer {
 pub fn undo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
     let s = svc(a)?;
     let id: i64 = id.parse().map_err(|_| error(404, "No such merge."))?;
-    let r = s.with_db(|ix| faces::undo(ix, user(&me), id)).map_err(|_| error(500, "couldn't save"))?;
+    let r = s.with_db(|ix| faces::undo_told(ix, user(&me), id)).map_err(|_| error(500, "couldn't save"))?;
+    let (r, n) = r;
     let p = match r {
         Undo::Done(p) => p,
         Undo::Gone => return Err(error(404, "No such merge.")),
@@ -77,7 +80,7 @@ pub fn undo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
         Undo::Changed => return Err(error(409, "Can't undo: changed since.")),
     };
     poke(&s);
-    Ok(json!({"person": Who::Person(p).key()}))
+    Ok(json!({"person": Who::Person(p).key(), "back": n.back, "left": n.left}))
 }
 
 pub fn alike(a: &App, me: Option<auth::User>, id: &str) -> Answer {

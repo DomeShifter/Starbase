@@ -63,8 +63,27 @@ def main():
         def cmd(target, **kw):
             return s.pg.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(target)},{json.dumps(kw)}))")
 
+
+        low, low_face = [], []
+
+        def mark(face):
+            # Every fix is put down on the server under a number that only goes up: hide one face and undo it to learn the newest.
+            n = s.ctx.request.post(s.base + "/api/photos/people/faces/ignore", data=json.dumps({"faces": [face]}), headers={"content-type": "application/json"}).json()["record"]
+            s.ctx.request.post(s.base + f"/api/photos/people/merges/{n}/undo", data="{}", headers={"content-type": "application/json"})
+            return n
+
+        def put_back(face):
+            """Undoes every fix since the last call, newest first (card 666: Undo goes by its record)."""
+            n = mark(face)
+            for k in range(n - 1, low[0] if low else n - 1, -1):
+                s.ctx.request.post(s.base + f"/api/photos/people/merges/{k}/undo", data="{}", headers={"content-type": "application/json"})
+            low[:] = [n]
+
         s.sign_in("bob")
+
         def big_person():
+            if low:  # what the width before took off comes back
+                put_back(low_face[0])
             # The seed's groups are small: all of them joined make one big person (again after a run in another browser took faces off).
             lst = people()
             all_ = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda g: -(g.get("count") or 0))
@@ -75,9 +94,8 @@ def main():
                 big = r.json().get("person") or big if r.ok else big
             if person_id() is None and big:
                 s.ctx.request.post(s.base + f"/api/photos/people/{big}/name", data=json.dumps({"name": WHO}), headers=J)
-            gone = [x["face"] for k in ("notfaces", "ignored") for x in (lst.get(k) or [])]
-            if gone:  # what an earlier run marked "not a face" or hid comes back
-                s.ctx.request.post(s.base + f"/api/photos/people/{person_id()}/take", data=json.dumps({"faces": gone}), headers=J)
+            low_face[:] = [api(f"/api/photos/people/{person_id()}/faces?limit=1")["faces"][0]["face"]]
+            low[:] = [mark(low_face[0])]
             rec("seed: a person with many faces", (faces_total() or 0) >= 18, (faces_total(), [g.get("count") for g in all_]))
 
         def open_faces():
