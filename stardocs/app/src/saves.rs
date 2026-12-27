@@ -52,6 +52,10 @@ impl Absent {
         }
     }
 
+    pub fn never_opened(&self) -> bool {
+        !self.opened
+    }
+
     /// Its bytes came: what was said of the last try is over.
     pub fn came(&mut self) {
         self.why = None;

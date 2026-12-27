@@ -39,7 +39,7 @@ enum End {
     /// Nothing was unsaved.
     Clean,
     Saved,
-    /// The file couldn't be written; the changes are in a copy next to it.
+    /// The file couldn't be written; the changes are in a copy next to it (or where it was last seen).
     Copied,
     Lost,
 }
@@ -172,16 +172,17 @@ impl Room {
     fn last_save(&mut self, until: Instant) -> End {
         // A save may be running (its changes may not be the newest), or have failed a moment
         // ago: up to two more tries, now.
+        self.sheets_kept = false;
         for _ in 0..2 {
             if self.settled(until) {
-                return End::Saved;
+                return self.saved_or_kept();
             }
             self.save_failed_at = None;
             self.copy_failed_at = None;
             self.save_if_due(true);
         }
         if self.settled(until) {
-            return End::Saved;
+            return self.saved_or_kept();
         }
         // Still being written (a storage folder that hangs): a copy would hang too.
         let kept = if self.saving.is_some() {
@@ -189,20 +190,29 @@ impl Room {
         } else {
             self.wb().map_or(Err("no workbook".into()), |wb| self.keep_copy(&wb))
         };
-        let (end, said) = match kept {
-            Ok(name) => (
-                End::Copied,
-                format!(
-                    "The server restarted and this file couldn't be saved. The last changes are kept in \u{201c}{name}\u{201d} in the same folder."
-                ),
-            ),
+        match kept {
+            Ok(kept) => {
+                // For the server's own log only: each page hears no more than `said_to` gives it.
+                let from = self.path.as_ref().or(self.last_place.as_ref()).cloned().unwrap_or_default();
+                let to = crate::store::join(&kept.folder, &kept.name);
+                crate::log::note(&self.app.store, &format!("stopping: the last changes to {from} are kept in {to}"));
+                self.all_each(|c| ToClient::Message {
+                    text: format!("The server restarted and this file couldn't be saved. The last changes are {}.", kept.said_to(c.user.as_ref())),
+                });
+                End::Copied
+            }
             Err(why) => {
                 eprintln!("STOPPING: the last changes to spreadsheet {} could NOT be saved: {}", self.file, why.detail);
-                (End::Lost, "The server restarted and the last changes to this file couldn't be saved. Please check what you typed last.".to_string())
+                let text = "The server restarted and the last changes to this file couldn't be saved. Please check what you typed last.";
+                self.all(&ToClient::Message { text: text.into() });
+                End::Lost
             }
-        };
-        self.all(&ToClient::Message { text: said });
-        end
+        }
+    }
+
+    /// Nothing is unsaved any more: it is in the file, or all its sheets are in a copy (card 667).
+    fn saved_or_kept(&self) -> End {
+        if self.sheets_kept { End::Copied } else { End::Saved }
     }
 
     /// Waits for a running save; whether everything is saved then.

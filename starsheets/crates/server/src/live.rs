@@ -23,8 +23,12 @@ use crate::Shared;
 use crate::lines::{self, Line};
 use crate::store::now;
 
+#[path = "live_away.rs"]
+mod away;
 #[path = "live_points.rs"]
 mod points;
+#[path = "live_sheets.rs"]
+mod sheets;
 #[path = "live_stop.rs"]
 pub mod stop;
 #[path = "live_taken.rs"]
@@ -697,6 +701,8 @@ struct Client {
     can_edit: bool,
     /// Who it is (None: a guest, with sign-in off), to check their access again.
     user: Option<crate::auth::User>,
+    /// The account of that person when this tab joined.
+    account: away::Account,
     /// Whose undo history this tab uses: the username and the tab's own id, so the same tab
     /// can undo its earlier changes after reconnecting but nobody can undo as someone else.
     undo_as: String,
@@ -834,8 +840,14 @@ struct Room {
     thumb_at: Option<Instant>,
     /// Where the file is (its path in the store), to notice it being moved or binned.
     path: Option<String>,
+    /// Where it was last seen, also while it can't be found (card 640); None once it is in the Bin.
+    last_place: Option<String>,
+    /// The account in whose space that is, as it was when the file was first seen there.
+    space: Option<away::Account>,
+    /// How often it was looked for since it went, and when last.
+    looks: away::Looks,
     /// Who made the last change not yet saved (for "Last changed by" in Details).
-    last_editor: Option<String>,
+    last_editor: Option<away::Account>,
     /// The last change made here (username, Unix seconds): kept after saving, for newcomers.
     last_edit: Option<(String, i64)>,
     /// The last "couldn't save" told to everyone, so it isn't repeated every 10 s.
@@ -865,6 +877,14 @@ struct Room {
     /// sheet, so a download or another device opens where the work was (each tab itself reopens
     /// where its person last was, remembered in the browser).
     last_sheet: Option<(String, usize)>,
+    /// There was more than one sheet here since the file was read or saved (card 667).
+    several: bool,
+    /// The file itself holds more than one sheet: a .csv that is really a workbook, as an older Starbase left some.
+    file_several: bool,
+    /// Where everything typed in such a file goes ([`Room::keep_sheets`]).
+    kept: Option<away::Kept>,
+    /// All sheets went into a copy, because the file holds only one ([`Room::keep_sheets`]).
+    sheets_kept: bool,
     /// The workbook as this file last told the files importing from it (None while nobody
     /// imports from it), and changes not announced yet: (first seen, last seen, at `seq`).
     announced: Option<Arc<Workbook>>,
@@ -885,14 +905,18 @@ struct Room {
 /// What a background save reports.
 struct Saved {
     result: Result<Option<String>, SaveError>,
+    /// It had more than one sheet.
+    several: bool,
     /// The editor it noted (given back on failure, for the next try).
-    editor: Option<String>,
+    editor: Option<away::Account>,
 }
 
 /// Why a save didn't happen.
 enum SaveError {
     /// The file changed on disk since we read it: never write over that.
     Outside,
+    /// The file holds one sheet, and there are more here (card 667): nothing was written.
+    Sheets,
     Failed(Why),
 }
 
@@ -912,6 +936,7 @@ impl<T: Into<String>> From<T> for Why {
 }
 
 const CANT_WRITE: &str = "the server couldn't write the file";
+const NOT_FOUND: &str = "the file can't be found right now";
 
 /// The usual reasons in plain words.
 fn plain(e: &std::io::Error) -> Why {
@@ -951,6 +976,9 @@ impl Room {
             disk_checked: Instant::now(),
             thumb_at: None,
             path: None,
+            last_place: None,
+            space: None,
+            looks: away::Looks::default(),
             last_editor: None,
             last_edit: None,
             told: None,
@@ -965,6 +993,10 @@ impl Room {
             access_checked: Instant::now(),
             held: None,
             last_sheet: None,
+            several: false,
+            file_several: false,
+            kept: None,
+            sheets_kept: false,
             announced: None,
             pending: None,
             chain_in: Vec::new(),
@@ -1046,6 +1078,7 @@ impl Room {
                 .ok_or("This file isn't on the server any more.")?;
             let full = self.app.store.full(&path);
             self.path = Some(path.clone());
+            self.seen_at(&path);
             let bytes = std::fs::read(&full).map_err(|e| format!("Can't read the file: {e}"))?;
             self.disk = self.app.store.version_of(&full).ok();
             self.disk_checked = Instant::now();
@@ -1053,6 +1086,10 @@ impl Room {
             let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
             (crate::store::base_of(&path), bytes, written)
         };
+        // Not "now": a file nobody has changed since last week was saved last week (card 640). Whoever
+        // changed it here before that is named only if the file is still as they left it.
+        self.saved_at = written.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(|| now() as i64, |d| d.as_secs() as i64);
+        self.last_edit = None;
         self.read_sha = points::hash(&bytes);
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&bytes);
@@ -1063,6 +1100,9 @@ impl Room {
         self.marks = taken::Marks::of(taken, written);
         sync::from_host_recalc(&mut s);
         self.session = s;
+        self.file_several = self.wb().is_some_and(|wb| wb.sheets.len() > 1);
+        self.several = self.file_several;
+        self.kept = None;
         self.pristine_seq = Some(self.seq);
         Ok(())
     }
@@ -1092,9 +1132,12 @@ impl Room {
     }
 
     /// Who changed the file last and when: this room's own last change, else the one noted at
-    /// the last save. Shown as the person's display name.
-    fn last_edit_now(&self) -> Option<sync::LastEdit> {
-        let (username, at) = self.last_edit.clone().or_else(|| crate::spaces::last_change(&self.app.store, &self.file))?;
+    /// the last save. Shown as the person's display name, or "you" to that person (`user`).
+    fn last_edit_now(&self, user: Option<&crate::auth::User>) -> Option<sync::LastEdit> {
+        let (username, at) = self.last_edit.clone().or_else(|| crate::lastsave::made_by(&self.app.store, &self.file, self.saved_at))?;
+        if user.is_some_and(|u| u.username == username) {
+            return Some(sync::LastEdit { by: "you".into(), at });
+        }
         let by = crate::auth::users(&self.app.store).into_iter().find(|u| u.username == username).map(|u| u.name).unwrap_or(username);
         Some(sync::LastEdit { by, at })
     }
@@ -1123,7 +1166,7 @@ impl Room {
     /// and nothing has changed here since (it checks the fingerprint, and asks again if it differs).
     fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str, mark: Option<&str>, user: Option<&crate::auth::User>) -> ToClient {
         let you = you.to_string();
-        let last_edit = self.last_edit_now();
+        let last_edit = self.last_edit_now(user);
         let done = self.marks.done(mark.unwrap_or_default());
         let same = have.is_some() && have == self.disk && self.pristine_seq == Some(self.seq) && self.dirty_since.is_none();
         if same {
@@ -1142,13 +1185,30 @@ impl Room {
                 done,
                 dirty: false,
                 save_problem: None,
+                saved_at: Some(self.saved_at),
+                binned: self.path.is_none(),
             };
         }
         let (workbook, spills) = self.snapshot();
-        let dirty = self.dirty_since.is_some();
-        let problem = self.told.as_deref().or(self.copy_told.as_deref()).filter(|_| dirty);
-        let save_problem = problem.map(|why| self.not_saved_for(user, why));
-        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done, dirty, save_problem }
+        let unsaved = self.dirty_since.is_some();
+        let problem = self.told.as_deref().or(self.copy_told.as_deref()).filter(|_| unsaved);
+        let kept = self.kept.as_ref().map(|kept| self.kept_for(kept, user));
+        let dirty = unsaved || kept.is_some(); // not in this file
+        let save_problem = problem.map(|why| self.not_saved_for(user, why)).or(kept);
+        ToClient::Welcome {
+            seq: self.seq,
+            workbook: Some(workbook),
+            spills,
+            hash: None,
+            can_edit,
+            last_edit,
+            you,
+            done,
+            dirty,
+            save_problem,
+            saved_at: Some(self.saved_at),
+            binned: self.path.is_none(),
+        }
     }
 
     /// While nobody can tell who may have the file open: keeps `msg` for later, unless it is one that
@@ -1214,6 +1274,7 @@ impl Room {
                     }
                 }
                 let name = client.clone();
+                let account = away::Account::now(&self.app.store, &person.username);
                 self.clients.insert(
                     client,
                     Client {
@@ -1221,6 +1282,7 @@ impl Room {
                         person,
                         can_edit,
                         user,
+                        account,
                         undo_as,
                         mark,
                         answered,
@@ -1515,6 +1577,7 @@ impl Room {
     /// `seq` goes up.
     fn revision(&mut self, conn: String, tab: String, made: Made, moves: Moves) {
         self.seq += 1;
+        self.several |= self.session.active().is_some_and(|d| d.wb.sheets.len() > 1);
         if moves != Moves::Nothing {
             self.movers.push_back(Mover { seq: self.seq, moves, conn: conn.clone(), tab: tab.clone(), undo: matches!(made, Made::Undo) });
             if self.movers.len() > MOST_MOVERS {
@@ -1603,8 +1666,9 @@ impl Room {
         }
         if let Some(c) = self.clients.get_mut(client) {
             self.undone.retain(|s| s.by != c.undo_as);
+            self.looks.typed();
             if !c.person.username.is_empty() {
-                self.last_editor = Some(c.person.username.clone());
+                self.last_editor = Some(c.account.clone());
                 self.last_edit = Some((c.person.username.clone(), crate::store::now() as i64));
                 self.copy_failed_at = None;
                 self.copy_fails = 0;
@@ -1880,7 +1944,7 @@ impl Room {
         let (workbook, spills) = self.snapshot();
         let m = text(&ToClient::Reset { seq: self.seq, workbook, spills });
         // A tab that got the whole file waits for a "saved" (with something unsaved it comes later).
-        let saved = self.dirty_since.is_none().then(|| text(&ToClient::Saved { at: self.saved_at }));
+        let saved = (self.dirty_since.is_none() && self.kept.is_none()).then(|| text(&ToClient::Saved { at: self.saved_at }));
         for k in due {
             if let Some(c) = self.clients.get_mut(&k) {
                 c.resync_wanted = false;
@@ -1955,6 +2019,7 @@ impl Room {
             self.access_checked = Instant::now();
             return;
         }
+        let gone = matches!(place, Place::At(None)) && self.last_place.is_some() && !self.app.store.in_bin(&self.file);
         let held = self.held.take();
         let mut left = false;
         for (k, role) in roles {
@@ -1966,7 +2031,7 @@ impl Room {
                     );
                     c.out.forget_waiting();
                     // Dropping `out` ends the connection once this is sent.
-                    c.out.send(text(&ToClient::NoAccess { text: NO_ACCESS.into() }));
+                    c.out.send(text(&ToClient::NoAccess { text: if gone { away::GONE } else { NO_ACCESS }.into() }));
                 }
                 left = true;
                 continue;
@@ -2002,7 +2067,7 @@ impl Room {
     /// the server's file lock is held only while the file is written.
     fn save_if_due(&mut self, now_please: bool) {
         let Some(since) = self.dirty_since else { return };
-        if self.saving.is_some() || self.save_failed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+        if self.saving.is_some() || self.save_failed_at.is_some_and(|t| t.elapsed() < self.save_wait()) {
             return;
         }
         if !now_please && self.last_change.elapsed() < SAVE_IDLE && since.elapsed() < SAVE_MAX {
@@ -2017,8 +2082,10 @@ impl Room {
         let (app, file, disk, editor) = (self.app.clone(), self.file.clone(), self.disk.clone(), self.last_editor.take());
         let sheet = self.last_sheet.as_ref().map(|(_, at)| *at);
         let (taken, seq) = (self.marks.to_save(), self.seq); // of the same moment as `wb`
+        let several = self.several;
         std::thread::spawn(move || {
-            let result = save_file(&app, &file, (&wb, seq), &taken, sheet, disk.as_deref(), editor.as_deref());
+            let name = editor.as_ref().map(|e| e.name.as_str());
+            let result = save_file(&app, &file, (&wb, seq), &taken, (sheet, several), disk.as_deref(), name);
             if let Ok(Some(v)) = &result
                 && thumb
                 && !app.rooms.ending.begun() // drawn when Drive next asks for it instead
@@ -2026,7 +2093,7 @@ impl Room {
             {
                 let _ = crate::thumbs::keep(&app.store, &file, v, &png);
             }
-            let _ = tx.send(Saved { result, editor });
+            let _ = tx.send(Saved { result, several: wb.sheets.len() > 1, editor });
         });
         self.saving = Some((self.seq, rx));
     }
@@ -2037,19 +2104,23 @@ impl Room {
         let saved = match rx.try_recv() {
             Ok(s) => s,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Saved { result: Err(SaveError::Failed("the save stopped".into())), editor: None },
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Saved { result: Err(SaveError::Failed("the save stopped".into())), several: false, editor: None }
+            }
         };
         let seq = *seq;
         self.saving = None;
         match saved.result {
             Ok(version) => {
                 self.disk = version;
+                self.file_several = saved.several;
                 // Changes made while it saved are still to be saved.
                 if self.seq == seq {
                     self.dirty_since = None;
+                    self.several = saved.several;
                 }
                 self.save_failed_at = None;
-                let failed_before = self.told.take().is_some();
+                let failed_before = self.told.take().is_some() | self.kept.take().is_some();
                 self.saved_at = now() as i64;
                 if self.dirty_since.is_none() {
                     self.all(&ToClient::Saved { at: self.saved_at });
@@ -2061,20 +2132,28 @@ impl Room {
                 self.last_editor = self.last_editor.take().or(saved.editor);
                 self.check_disk();
             }
+            Err(SaveError::Sheets) => {
+                self.last_editor = self.last_editor.take().or(saved.editor);
+                self.keep_sheets();
+            }
             Err(SaveError::Failed(why)) => {
                 self.last_editor = self.last_editor.take().or(saved.editor);
-                self.save_failed_at = Some(Instant::now());
-                let Why { said, detail } = why;
-                if self.told.as_ref() != Some(&said) {
-                    crate::log::note(&self.app.store, &format!("couldn't save {}: {detail}", self.path.clone().unwrap_or_default()));
-                }
-                // Moved to the bin: check_disk says so once, in plain words; other failures are
-                // told once each, not every 10 s.
-                if self.disk_now().is_some() && self.told.as_ref() != Some(&said) {
-                    self.all_each(|c| ToClient::NotSaved { why: self.not_saved_for(c.user.as_ref(), &said) });
-                    self.told = Some(said);
-                }
+                self.save_failed_because(why);
             }
+        }
+    }
+
+    fn save_failed_because(&mut self, why: Why) {
+        self.save_failed_at = Some(Instant::now());
+        let Why { said, detail } = why;
+        if self.told.as_ref() != Some(&said) {
+            crate::log::note(&self.app.store, &format!("couldn't save {}: {detail}", self.path.clone().unwrap_or_default()));
+        }
+        // Moved to the bin: check_disk says so once, in plain words; other failures are
+        // told once each, not every 10 s.
+        if self.disk_now().is_some() && self.told.as_ref() != Some(&said) {
+            self.all_each(|c| ToClient::NotSaved { why: self.not_saved_for(c.user.as_ref(), &said) });
+            self.told = Some(said);
         }
     }
 
@@ -2100,7 +2179,8 @@ impl Room {
     fn check_disk(&mut self) {
         self.disk_checked = Instant::now();
         self.check_place();
-        let now_on_disk = self.disk_now();
+        // Not there: `check_place` looked, and looking again would list the whole folder tree.
+        let now_on_disk = self.path.is_some().then(|| self.disk_now()).flatten();
         if now_on_disk.is_none() || now_on_disk == self.disk {
             return;
         }
@@ -2145,7 +2225,7 @@ impl Room {
                 "{} changed outside Starbase; {}",
                 self.path.clone().unwrap_or_default(),
                 match &kept {
-                    Some(Ok(n)) => format!("unsaved changes kept in {n}"),
+                    Some(Ok(kept)) => format!("unsaved changes kept in {}", crate::store::join(&kept.folder, &kept.name)),
                     _ => "nothing was unsaved".into(),
                 }
             ),
@@ -2154,13 +2234,16 @@ impl Room {
             self.dirty_since = None; // kept: don't make a second copy if reading fails below
         }
         self.reload();
-        let text = match kept {
-            Some(Ok(name)) => format!(
-                "This file was changed outside Starbase (for example in Excel). You're now seeing that version; the changes made here in the last few seconds are kept in \u{201c}{name}\u{201d} in the same folder."
-            ),
-            _ => "This file was changed outside Starbase (for example in Excel), so it was opened again.".to_string(),
-        };
-        self.all_each(|c| ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) });
+        self.all_each(|c| {
+            let text = match &kept {
+                Some(Ok(kept)) => format!(
+                    "This file was changed outside Starbase (for example in Excel). You're now seeing that version; the changes made here in the last few seconds are {}.",
+                    kept.said_to(c.user.as_ref())
+                ),
+                _ => "This file was changed outside Starbase (for example in Excel), so it was opened again.".to_string(),
+            };
+            ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) }
+        });
     }
 
     /// Notices the file being renamed, moved (here or in another tab, by anyone) or put in the bin,
@@ -2170,18 +2253,30 @@ impl Room {
         let now = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
-            self.app.store.path_of(&self.file).ok().flatten()
+            let now = self.look();
+            if let Some(now) = &now {
+                self.seen_at(now);
+            } else if self.last_place.is_some() && self.app.store.in_bin(&self.file) {
+                self.last_place = None;
+            }
+            now
         };
         if now == self.path {
             return;
         }
+        // Still known by where it was: not in the Bin.
+        let away = now.is_none() && self.last_place.is_some();
         let (name, folder) = match (&now, &self.path) {
             (Some(p), _) | (None, Some(p)) => (crate::store::base_of(p), crate::store::parent_of(p)),
             (None, None) => return,
         };
         crate::log::note(
             &self.app.store,
-            &format!("{} is now {}", self.path.clone().unwrap_or_default(), now.clone().unwrap_or_else(|| "in the bin".into())),
+            &format!(
+                "{} is now {}",
+                self.path.clone().unwrap_or_default(),
+                now.as_deref().unwrap_or(if away { "not where it was (moved or deleted outside Starbase?)" } else { "in the bin" })
+            ),
         );
         // Card 252: someone the file reaches through a share is told the shared folder's
         // stand-in, never the owner's folders above it.
@@ -2190,7 +2285,11 @@ impl Room {
             name: name.clone(),
             folder: crate::hidepath::shown_folder(&self.app.store, c.user.as_ref(), &folder),
             binned,
+            away,
         });
+        if self.path.is_none() {
+            self.save_failed_at = None; // there again: saved at once
+        }
         self.path = now;
         // Moved to another folder or space: other shares may apply now.
         self.recheck();
@@ -2214,7 +2313,7 @@ impl Room {
         sync::set_workbook_recalc(&mut self.session, wb);
         self.server_change(before, "", Made::Server, Moves::Cells);
         if !by.is_empty() {
-            self.last_editor = Some(by.to_string());
+            self.last_editor = Some(away::Account::now(&self.app.store, by));
             self.last_edit = Some((by.to_string(), crate::store::now() as i64));
             self.copy_failed_at = None;
             self.copy_fails = 0;
@@ -2222,25 +2321,46 @@ impl Room {
         Ok(names)
     }
 
-    /// Saves the room's workbook as a new file next to this one; returns its name.
-    fn keep_copy(&self, wb: &Workbook) -> Result<String, Why> {
+    /// Saves the room's workbook as a new file next to this one. Card 640: a file that is not there now has no
+    /// folder; where its copy goes then says [`Room::folder_for_copy`]. Never for a file in the Bin.
+    fn keep_copy(&self, wb: &Workbook) -> Result<away::Kept, Why> {
         // Card 277 L3: the reserved name's journal entry goes when this ends (write_file renames
         // the copy over it, a new inode), not at the next start.
         let _claims = crate::store::claims::Scope::enter();
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
         crate::listcache::changed();
         let store = &self.app.store;
-        let path = store.path_of(&self.file).map_err(|e| plain(&e))?.ok_or("the file is gone")?;
-        let folder = crate::store::parent_of(&path);
+        let found = store.path_of(&self.file);
+        let (path, folder, place) = if let Ok(Some(path)) = &found {
+            (path.clone(), crate::store::parent_of(path), away::Where::Beside)
+        } else {
+            let last = self.last_place.clone().filter(|_| !store.in_bin(&self.file));
+            match (last, found) {
+                (Some(last), _) => {
+                    let (folder, place) = self.folder_for_copy(&last)?;
+                    (last, folder, place)
+                }
+                (None, Err(e)) => return Err(plain(&e)),
+                (None, Ok(_)) => return Err("the file is gone".into()),
+            }
+        };
         let (stem, _) = crate::store::split_name(&crate::store::base_of(&path));
         // A long name is cut before the suffix, so the copy's name always fits on the disk.
         let suffix = format!(" (Starbase Sheets copy {})", crate::store::readable_stamp());
         let wanted = crate::store::name_with_suffix(&stem, &suffix, ".xlsx");
-        let name = store.reserve_name(&folder, &wanted, ".xlsx", None).map_err(|e| match e.code {
+        let (name, version) = self.write_copy(wb, &folder, &wanted)?;
+        let own = if place == away::Where::Beside { self.own_copy(wb, &folder, &wanted) } else { None };
+        Ok(away::Kept { name, folder, place, version, own })
+    }
+
+    /// `wb` as a new file `wanted` in `folder`, under the store lock: its name and version.
+    fn write_copy(&self, wb: &Workbook, folder: &str, wanted: &str) -> Result<(String, Option<String>), Why> {
+        let store = &self.app.store;
+        let name = store.reserve_name(folder, wanted, ".xlsx", None).map_err(|e| match e.code {
             404 | 500 => Why { said: CANT_WRITE.into(), detail: e.msg },
             _ => e.msg.into(),
         })?;
-        let target = store.full(&crate::store::join(&folder, &name));
+        let target = store.full(&crate::store::join(folder, &name));
         // The file we just created: only it, and only while still empty, may be removed again.
         let claimed_ino = {
             use std::os::unix::fs::MetadataExt;
@@ -2255,14 +2375,15 @@ impl Room {
                 return Err(format!("{folder} is read-only").into());
             }
             // Card 535: a new file: none of the ids an earlier one left at that name.
-            store.forget_at_claim(&crate::store::join(&folder, &name)).map_err(|e| plain(&e))?;
+            store.forget_at_claim(&crate::store::join(folder, &name)).map_err(|e| plain(&e))?;
             store.write_file(&target, &bytes).map_err(|e| plain(&e))
         })();
         if let Err(e) = written {
             remove_if_still_ours(&target, claimed_ino);
             return Err(e);
         }
-        Ok(name)
+        let version = store.version_of(&target).ok();
+        Ok((name, version))
     }
 
     /// Reads the file again and gives every tab the new state (history starts again).
@@ -2327,13 +2448,14 @@ fn needs_reload(protocol: u32) -> bool {
 
 /// Writes `wb` (as it is at revision `seq`) over file `id`, as long as the file on disk is still `expected` (never over a
 /// change made outside StarSheets). The .xlsx is made before taking the server's file lock.
-/// Returns the file's new version. `sheet`: the sheet the file opens on (the last editor's).
+/// Returns the file's new version. `sheet`: the sheet the file opens on (the last editor's); `several`: there was
+/// more than one sheet since the file was read.
 fn save_file(
     app: &Shared,
     id: &str,
     (wb, seq): (&Workbook, u64),
     taken: &sync::taken::Taken,
-    sheet: Option<usize>,
+    (sheet, several): (Option<usize>, bool),
     expected: Option<&str>,
     editor: Option<&str>,
 ) -> Result<Option<String>, SaveError> {
@@ -2346,10 +2468,21 @@ fn save_file(
     }
     sync::into_host(&mut wb);
     sync::taken::put(&mut wb, taken);
+    // Without its name nothing is written (card 640): the name decides the format, and a guessed one put
+    // .xlsx contents in a .csv or .ods that was back a moment later. The room keeps the changes and tries again.
+    let find = || {
+        let found = app.store.path_of(id).map_err(|e| failed(plain(&e)))?;
+        found.ok_or_else(|| failed(if app.store.in_bin(id) { "the file was moved to the bin" } else { NOT_FOUND }.into()))
+    };
     let name = {
         let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-        app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into())
+        crate::store::base_of(&find()?)
     };
+    // Card 667: text of one sheet would take the others away, for everyone who has the file.
+    let one = starbase_templates::kinds::holds_one_sheet(&name);
+    if one && wb.sheets.len() > 1 {
+        return Err(SaveError::Sheets);
+    }
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string().into()))?;
     // The contents are hashed before the lock too: a big file takes a while.
     let shown = points::Shown { sha: points::hash(&bytes), look };
@@ -2357,10 +2490,14 @@ fn save_file(
     tests::on_save(&app.store.root).map_err(|e| failed(e.into()))?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
     crate::listcache::changed();
-    let path = app.store.path_of(id).map_err(|e| failed(plain(&e)))?.ok_or_else(|| failed("the file was moved to the bin".into()))?;
+    let path = find()?;
     let full = app.store.full(&path);
     if app.store.version_of(&full).ok().as_deref() != expected {
         return Err(SaveError::Outside);
+    }
+    // Nor is it emptied by a blank sheet that took the place of the one that was read.
+    if one && several && bytes.is_empty() && !std::fs::metadata(&full).is_ok_and(|m| m.len() == 0) {
+        return Err(SaveError::Sheets);
     }
     app.store.keep_version(id, &full).map_err(|e| failed(plain(&e)))?;
     if !app.store.write_over(&full, &bytes, expected).map_err(|e| failed(plain(&e)))? {
