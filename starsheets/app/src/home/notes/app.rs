@@ -8,7 +8,7 @@ use super::{
     state::*,
 };
 use crate::{
-    files::{Method, enc, fetch, fetch_with_timeout},
+    files::{Method, enc, fetch_with_timeout},
     home::{
         Home, appurl,
         header::{self, Workspace},
