@@ -67,6 +67,9 @@ pub enum Answer {
     Redo,
 }
 
+/// Draws one character: where, of which half, the text, its size and colour.
+pub type Paint<'a> = dyn FnMut(&Ui, Rect, Half, &str, f32, Color32) + 'a;
+
 /// Everything the picker needs from the app for one frame.
 pub struct Host<'a> {
     pub look: &'a Look,
@@ -84,7 +87,7 @@ pub struct Host<'a> {
     pub can_draw: &'a dyn Fn(&str) -> bool,
     /// Draws a character in the middle of the rect, at this size and colour (an emoji has its own colours).
     /// `Rect::NOTHING`: nothing to draw now, but it comes into view soon.
-    pub paint: &'a mut dyn FnMut(&Ui, Rect, Half, &str, f32, Color32),
+    pub paint: &'a mut Paint<'a>,
     /// The keys that put an unseen character in without the panel.
     pub shortcut: &'a dyn Fn(&str) -> Option<&'static str>,
     /// The caret on the screen (`None` = scrolled out of view), and the page's part of the window.
