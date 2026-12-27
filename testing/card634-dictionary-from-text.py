@@ -283,6 +283,7 @@ def run(case):
             rec("My dictionary opens", s.wait_for(window_open, 10))
             pg.keyboard.type("zz", delay=40)
             close_window()
+            # In the word at the caret, where the click on it was: the window gives the keyboard back with the caret.
             pg.keyboard.type(" more", delay=50)
             time.sleep(0.5)
             s.shot(f"{BR}-sheets-after-window")
@@ -290,7 +291,7 @@ def run(case):
             time.sleep(0.5)
             s.click_xy(400, 330)
             got = s.snapshot("cell.input")
-            rec("the half typed cell was still open: nothing lost, nothing of the window in it", got == new + " more", got)
+            rec("the half typed cell was still open: nothing lost, nothing of the window in it", " more" in (got or "") and got.replace(" more", "") == new, got)
             return
 
         if case.startswith("typing"):  # typing-slides: that app alone
