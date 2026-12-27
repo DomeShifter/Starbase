@@ -112,6 +112,9 @@ pub fn add() {
         OFFICE_BYTES.iter().zip(OFFICE).map(|(b, (_, family))| (b.to_vec(), family.to_string())).collect(),
         "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)",
     );
+    // A desktop has no colour emoji font of ours to wait for.
+    #[cfg(not(target_arch = "wasm32"))]
+    wordcraft_fonts::FontDb::global().set_color_emoji_missing(true);
     #[cfg(not(target_arch = "wasm32"))]
     add_files(named(&[SYMBOLS_BYTES], SYMBOLS.1), "Starbase Symbols (arrows and mathematical signs)");
 }
@@ -127,6 +130,98 @@ pub fn fetch_office(ctx: egui::Context) {
     fetch_batch(ctx.clone(), vec![(format!("office/{}", SYMBOLS.0), SYMBOLS.1)], "Starbase Symbols (arrows and mathematical signs)");
     let office = OFFICE.iter().map(|(f, family)| (format!("office/{f}"), *family)).collect();
     fetch_batch(ctx, office, "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)");
+}
+
+/// Noto Color Emoji 2.057 beside the page, under a name no document's own font has. The server lets a
+/// browser keep a file for a year when its name ends in 16 digits of its fingerprint (SHA-256): a new version needs its new name.
+#[cfg(any(target_arch = "wasm32", test))]
+const COLOR_EMOJI: (&str, &str) = ("emoji/NotoColorEmoji-b8e25ea68db82f9e.ttf", wordcraft_fonts::OWN_COLOR_EMOJI);
+
+/// Whether our font is among the colour emoji fonts. A document's own isn't ours: it may have a few emoji only.
+#[cfg(any(target_arch = "wasm32", test))]
+fn is_ours<'a>(mut families: impl Iterator<Item = &'a str>) -> bool {
+    families.any(|f| f == COLOR_EMOJI.1)
+}
+
+/// Where the colour emoji font is (card 625).
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg(any(target_arch = "wasm32", test))]
+pub enum EmojiFont {
+    /// No text has needed it yet.
+    NotAsked,
+    Coming,
+    Here,
+    /// It couldn't be fetched, so many times; the next try is at `again` (egui's seconds).
+    Missing {
+        tries: i32,
+        again: f64,
+    },
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl EmojiFont {
+    /// Whether to fetch it now; `met`: text that was laid out had an emoji.
+    pub fn due(self, met: bool, now: f64) -> bool {
+        match self {
+            Self::NotAsked => met,
+            Self::Missing { again, .. } => now >= again,
+            Self::Coming | Self::Here => false,
+        }
+    }
+
+    /// After a failure at `now`: again in 5 seconds, then 10, 20 … and at last every 5 minutes.
+    pub fn failed(before: i32, now: f64) -> Self {
+        Self::Missing { tries: before + 1, again: now + (5.0 * 2f64.powi(before.min(6))).min(300.0) }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local!(static EMOJI: std::cell::Cell<EmojiFont> = const { std::cell::Cell::new(EmojiFont::NotAsked) });
+
+#[cfg(target_arch = "wasm32")]
+pub fn emoji_font() -> EmojiFont {
+    EMOJI.with(std::cell::Cell::get)
+}
+
+/// Somebody waits for the font: a failed try is made again at once.
+#[cfg(target_arch = "wasm32")]
+pub fn want_emoji_now() {
+    if let EmojiFont::Missing { tries, .. } = emoji_font() {
+        EMOJI.with(|e| e.set(EmojiFont::Missing { tries, again: 0.0 }));
+    }
+}
+
+/// Card 625: fetches the colour emoji font when text that was laid out had an emoji. Until it is there
+/// an emoji stands in black and white or as a grey disc, in the same box; when it can't be had, in
+/// black and white, and the fetch is tried again.
+#[cfg(target_arch = "wasm32")]
+pub fn fetch_emoji_if_met(ctx: &egui::Context) {
+    let (now, was) = (ctx.input(|i| i.time), emoji_font());
+    if !was.due(wordcraft_fonts::emoji::emoji_met(), now) {
+        if let EmojiFont::Missing { again, .. } = was {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((again - now).clamp(0.1, 300.0)));
+        }
+        return;
+    }
+    let tries = if let EmojiFont::Missing { tries, .. } = was { tries } else { 0 };
+    EMOJI.with(|e| e.set(EmojiFont::Coming));
+    WAITING.with(|w| w.set(w.get() + 1));
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let (url, family) = COLOR_EMOJI;
+        let db = wordcraft_fonts::FontDb::global();
+        match crate::server::fetch("GET", url, None, None).await {
+            Ok((200, _, bytes)) => add_files(vec![(bytes, family.to_string())], family),
+            Ok((code, ..)) => log::warn!("{url}: error {code}"),
+            Err(e) => log::warn!("{url}: {e}"),
+        }
+        let here = is_ours(db.color_emoji_faces().iter().map(|f| f.family.as_str()));
+        db.set_color_emoji_missing(!here);
+        let now = ctx.input(|i| i.time);
+        EMOJI.with(|e| e.set(if here { EmojiFont::Here } else { EmojiFont::failed(tries, now) }));
+        WAITING.with(|w| w.set(w.get() - 1));
+        ctx.request_repaint();
+    });
 }
 
 /// Fetches `files` (url, family) and adds them together once all have arrived (Roboto's italics
@@ -181,7 +276,8 @@ pub fn stand_in(font: &str) -> Option<&'static str> {
 }
 
 /// Fonts that are only a stand-in or a fallback: shown by the Word name (or not at all), never as a choice.
-const NOT_A_CHOICE: [&str; 8] = ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji", SYMBOLS.1];
+const NOT_A_CHOICE: [&str; 10] =
+    ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji", "Noto Color Emoji", wordcraft_fonts::OWN_COLOR_EMOJI, SYMBOLS.1];
 
 /// Weight words at the end of a family name: "Inter SemiBold" is Inter at one weight, not a font.
 const WEIGHTS: [&str; 10] = ["Thin", "ExtraLight", "Light", "Medium", "SemiBold", "Semibold", "ExtraBold", "Black", "Heavy", "Demi"];
@@ -280,6 +376,7 @@ mod menu_tests {
             "Inter SemiBold",
             "JetBrains Mono",
             "Noto Emoji",
+            "Noto Color Emoji",
             "Roboto",
             "Source Serif 4",
             "Source Serif 4 Semibold",
@@ -305,11 +402,38 @@ mod menu_tests {
         ] {
             assert!(m.iter().any(|f| f == want), "{want} missing from {m:?}");
         }
-        for gone in ["Noto Emoji", "Inter Medium", "Inter SemiBold", "Source Serif 4 Semibold", "Carlito", "Arimo"] {
+        for gone in ["Noto Emoji", "Noto Color Emoji", "Inter Medium", "Inter SemiBold", "Source Serif 4 Semibold", "Carlito", "Arimo"] {
             assert!(!m.iter().any(|f| f == gone), "{gone} should not be a choice: {m:?}");
         }
         assert_eq!(m.iter().filter(|f| *f == "Inter").count(), 1);
         assert_eq!(font_menu(&engine, false).iter().filter(|f| *f == "Calibri").count(), 0, "the desktop lists only the engine's own");
+    }
+
+    #[test]
+    fn a_failed_emoji_font_is_tried_again_less_and_less_often() {
+        assert!(!EmojiFont::NotAsked.due(false, 9.0) && EmojiFont::NotAsked.due(true, 9.0));
+        assert!(!EmojiFont::Coming.due(true, 9.0) && !EmojiFont::Here.due(true, 9.0));
+        let first = EmojiFont::failed(0, 100.0);
+        assert_eq!(first, EmojiFont::Missing { tries: 1, again: 105.0 });
+        assert!(!first.due(true, 104.9) && first.due(true, 105.0));
+        assert_eq!(EmojiFont::failed(1, 100.0), EmojiFont::Missing { tries: 2, again: 110.0 });
+        assert_eq!(EmojiFont::failed(400, 100.0), EmojiFont::Missing { tries: 401, again: 400.0 });
+    }
+
+    #[test]
+    fn a_documents_own_emoji_font_is_not_ours_and_ours_is_no_choice() {
+        assert!(!is_ours(["Segoe UI Emoji", "Noto Color Emoji"].into_iter()) && is_ours(["Segoe UI Emoji", COLOR_EMOJI.1].into_iter()));
+        assert!(NOT_A_CHOICE.contains(&COLOR_EMOJI.1));
+    }
+
+    /// A browser keeps the file for a year by its name, so another file needs another name (card 625).
+    #[test]
+    fn the_colour_emoji_font_is_named_after_its_fingerprint() {
+        use sha2::Digest;
+        let path = format!("{}/fonts/{}", env!("CARGO_MANIFEST_DIR"), COLOR_EMOJI.0);
+        let sum = sha2::Sha256::digest(std::fs::read(path).unwrap());
+        let start: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        assert_eq!(COLOR_EMOJI.0, format!("emoji/NotoColorEmoji-{start}.ttf"));
     }
 
     #[test]

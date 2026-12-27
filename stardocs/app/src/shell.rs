@@ -632,7 +632,6 @@ const STYLES: &[(&str, &str)] = &[
     ("Heading 2", "Heading 2"),
     ("Heading 3", "Heading 3"),
 ];
-const SIZES: &[f64] = &[8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0, 96.0];
 const ZOOMS: &[u32] = &[50, 75, 90, 100, 125, 150, 200];
 /// Google Docs' first palette row and its brighter row, enough for a prototype.
 const COLOURS: &[&str] = &[
@@ -3756,7 +3755,7 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
 fn size_box(app: &mut WordApp, ui: &mut Ui, size: f64) {
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     let shown = if size > 0.0 { starbase_design::ui::SizeShown::Size(size) } else { starbase_design::ui::SizeShown::Mixed };
-    let out = starbase_design::ui::size_box(ui, look, shown, SIZES);
+    let out = starbase_design::ui::size_box(ui, look, shown);
     if let Some(v) = out.chosen {
         run(app, "format.size", json!({ "size": v }));
     }
