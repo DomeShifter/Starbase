@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use serde_json::Value;
-use wordcraft_ui_egui::WordApp;
+use wordcraft_ui_egui::{PdfAsk, WordApp};
 
 use crate::bundled_fonts::EmojiFont;
 
@@ -14,6 +14,8 @@ const LONGEST: f64 = 10.0;
 const BAR: &str = "pdf-wait";
 
 struct Held {
+    /// The document it was asked for.
+    document: u64,
     id: String,
     params: Value,
     /// When it was first seen waiting (egui's seconds).
@@ -26,23 +28,29 @@ pub struct PdfWait(Rc<RefCell<Option<Held>>>);
 
 impl PdfWait {
     /// For [`wordcraft_ui_egui::Services::hold_pdf`]: keeps the command when the document has an emoji
-    /// (`met`) and the font isn't there.
-    pub fn hold(&self, id: &str, params: &Value, met: bool, font: EmojiFont) -> bool {
-        let hold = met && font != EmojiFont::Here;
+    /// and the font isn't there.
+    pub fn hold(&self, ask: PdfAsk<'_>, font: EmojiFont) -> bool {
+        let hold = ask.emoji && font != EmojiFont::Here;
         if hold {
             let since = self.0.borrow().as_ref().and_then(|h| h.since);
-            *self.0.borrow_mut() = Some(Held { id: id.to_string(), params: params.clone(), since });
+            *self.0.borrow_mut() = Some(Held { document: ask.document, id: ask.id.to_string(), params: ask.params.clone(), since });
         }
         hold
     }
 
-    /// Once a frame, after the font's fetch was looked at: says that the PDF is being prepared, and makes it when it can be made.
+    /// Once a frame, after the font's fetch was looked at: says that the PDF is being prepared, and makes it
+    /// when it can be made. With another document or version on the page it isn't made: it would be the wrong one.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context, font: EmojiFont) {
         use starbase_design::ui::message_bar;
         let now = ctx.input(|i| i.time);
         let since = {
             let mut held = self.0.borrow_mut();
             let Some(h) = held.as_mut() else { return };
+            if h.document != app.session.document_id() {
+                *held = None;
+                message_bar::say(ctx, BAR, "The document on the page changed, so no PDF was made", None);
+                return;
+            }
             let Some(since) = h.since else {
                 // A font that failed before is asked for again in the next frame.
                 message_bar::say_until_closed(ctx, BAR, if is_print(&h.id) { "Preparing to print…" } else { "Preparing the PDF…" });

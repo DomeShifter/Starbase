@@ -132,10 +132,16 @@ pub fn fetch_office(ctx: egui::Context) {
     fetch_batch(ctx, office, "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)");
 }
 
-/// Noto Color Emoji 2.057 beside the page. The server lets a browser keep a file for a year when its
-/// name ends in 16 digits of its fingerprint (SHA-256): a new version needs its new name.
+/// Noto Color Emoji 2.057 beside the page, under a name no document's own font has. The server lets a
+/// browser keep a file for a year when its name ends in 16 digits of its fingerprint (SHA-256): a new version needs its new name.
 #[cfg(any(target_arch = "wasm32", test))]
-const COLOR_EMOJI: (&str, &str) = ("emoji/NotoColorEmoji-b8e25ea68db82f9e.ttf", "Noto Color Emoji");
+const COLOR_EMOJI: (&str, &str) = ("emoji/NotoColorEmoji-b8e25ea68db82f9e.ttf", wordcraft_fonts::OWN_COLOR_EMOJI);
+
+/// Whether our font is among the colour emoji fonts. A document's own isn't ours: it may have a few emoji only.
+#[cfg(any(target_arch = "wasm32", test))]
+fn is_ours<'a>(mut families: impl Iterator<Item = &'a str>) -> bool {
+    families.any(|f| f == COLOR_EMOJI.1)
+}
 
 /// Where the colour emoji font is (card 625).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -209,7 +215,7 @@ pub fn fetch_emoji_if_met(ctx: &egui::Context) {
             Ok((code, ..)) => log::warn!("{url}: error {code}"),
             Err(e) => log::warn!("{url}: {e}"),
         }
-        let here = db.color_emoji().is_some();
+        let here = is_ours(db.color_emoji_faces().iter().map(|f| f.family.as_str()));
         db.set_color_emoji_missing(!here);
         let now = ctx.input(|i| i.time);
         EMOJI.with(|e| e.set(if here { EmojiFont::Here } else { EmojiFont::failed(tries, now) }));
@@ -270,7 +276,8 @@ pub fn stand_in(font: &str) -> Option<&'static str> {
 }
 
 /// Fonts that are only a stand-in or a fallback: shown by the Word name (or not at all), never as a choice.
-const NOT_A_CHOICE: [&str; 9] = ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji", "Noto Color Emoji", SYMBOLS.1];
+const NOT_A_CHOICE: [&str; 10] =
+    ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji", "Noto Color Emoji", wordcraft_fonts::OWN_COLOR_EMOJI, SYMBOLS.1];
 
 /// Weight words at the end of a family name: "Inter SemiBold" is Inter at one weight, not a font.
 const WEIGHTS: [&str; 10] = ["Thin", "ExtraLight", "Light", "Medium", "SemiBold", "Semibold", "ExtraBold", "Black", "Heavy", "Demi"];
@@ -411,6 +418,12 @@ mod menu_tests {
         assert!(!first.due(true, 104.9) && first.due(true, 105.0));
         assert_eq!(EmojiFont::failed(1, 100.0), EmojiFont::Missing { tries: 2, again: 110.0 });
         assert_eq!(EmojiFont::failed(400, 100.0), EmojiFont::Missing { tries: 401, again: 400.0 });
+    }
+
+    #[test]
+    fn a_documents_own_emoji_font_is_not_ours_and_ours_is_no_choice() {
+        assert!(!is_ours(["Segoe UI Emoji", "Noto Color Emoji"].into_iter()) && is_ours(["Segoe UI Emoji", COLOR_EMOJI.1].into_iter()));
+        assert!(NOT_A_CHOICE.contains(&COLOR_EMOJI.1));
     }
 
     /// A browser keeps the file for a year by its name, so another file needs another name (card 625).

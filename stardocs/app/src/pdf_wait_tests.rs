@@ -39,8 +39,8 @@ fn bench(text: &str, font: EmojiFont) -> Bench {
         names.borrow_mut().push(path.to_string());
         Ok(())
     }));
-    let (w, f, emoji) = (wait.clone(), font.clone(), text.contains('\u{1F600}'));
-    services.hold_pdf = Some(Box::new(move |id, params| w.hold(id, params, emoji, f.get())));
+    let (w, f) = (wait.clone(), font.clone());
+    services.hold_pdf = Some(Box::new(move |ask| w.hold(ask, f.get())));
     Bench { h, wait, font, printed, saved }
 }
 
@@ -112,4 +112,52 @@ fn without_an_emoji_or_with_the_font_nothing_waits() {
         assert_eq!(b.saved.borrow().len(), 1, "{text} {font:?}");
         assert!(!b.bar().contains("Preparing"));
     }
+}
+
+#[test]
+fn a_second_press_does_not_make_it_wait_longer() {
+    let mut b = bench("Hi \u{1F600}", EmojiFont::Coming);
+    run(&mut b.h, "ui.print", json!({}));
+    let ctx = b.h.ctx.clone();
+    let mut waited = b.frames(2);
+    let mut pressed = false;
+    while *b.printed.borrow() == 0 && waited < 60.0 {
+        if waited > 6.0 && !pressed {
+            pressed = true;
+            let start = ctx.input(|i| i.time);
+            run(&mut b.h, "ui.print", json!({}));
+            waited += ctx.input(|i| i.time) - start;
+        }
+        waited += b.frames(1);
+    }
+    assert!(pressed && (10.0..12.0).contains(&waited), "{waited}");
+}
+
+/// The question is about the document on the page, not about what this tab has shown before.
+#[test]
+fn a_document_without_emoji_does_not_wait_after_one_that_had_some() {
+    let mut b = bench("Hi \u{1F600}", EmojiFont::Coming);
+    b.frames(1);
+    assert!(wordcraft_fonts::emoji::emoji_met());
+    let app = &mut b.h.state_mut().app;
+    app.session.set_document(wordcraft_doc::Document::from_text("Plain words, \u{2122} and \u{2714}"));
+    run(&mut b.h, "ui.print", json!({}));
+    assert_eq!(*b.printed.borrow(), 1);
+    b.font.set(LOST);
+    run(&mut b.h, "file.exportPdf", json!({}));
+    b.frames(2);
+    assert_eq!(b.saved.borrow().len(), 1);
+    assert_eq!(b.bar(), "");
+}
+
+#[test]
+fn with_another_document_on_the_page_no_pdf_is_made_and_it_says_so() {
+    let mut b = bench("Hi \u{1F600}", EmojiFont::Coming);
+    run(&mut b.h, "file.exportPdf", json!({}));
+    b.frames(2);
+    b.h.state_mut().app.session.set_document(wordcraft_doc::Document::from_text("Another"));
+    b.font.set(EmojiFont::Here);
+    b.frames(3);
+    assert!(b.saved.borrow().is_empty());
+    assert!(b.bar().contains("no PDF was made"), "{}", b.bar());
 }

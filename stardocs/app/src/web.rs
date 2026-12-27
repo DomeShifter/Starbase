@@ -446,7 +446,6 @@ impl eframe::App for WebShell {
             self.shell.door(&mut self.app, ctx, self.link.as_ref(), door);
         }
         self.app.logic(ctx);
-        self.pdf_wait.tick(&mut self.app, ctx, crate::bundled_fonts::emoji_font());
         if let Some(link) = &self.link {
             // Comments and tracked changes are signed with the server account's name; the name
             // chosen in File › Options stays stored for documents opened without the server.
@@ -458,6 +457,8 @@ impl eframe::App for WebShell {
             link.tick(&mut self.app, ctx);
             crate::shell::save_bars(ctx, link, self.app.session.dirty);
         }
+        // After the link has put the file's own document back on the page.
+        self.pdf_wait.tick(&mut self.app, ctx, crate::bundled_fonts::emoji_font());
         if let Some(author) = self.plain_who.as_ref().and_then(|w| w.borrow_mut().take()) {
             let own = self.app.session.author.clone();
             crate::host::Bridge::set_author(&mut self.app, &author);
@@ -633,9 +634,11 @@ fn services(
         async_saves: Some(saves.clone()),
         download: Some(Box::new(move |path: &str, bytes: &[u8]| download(&saves, &save_ctx, path, bytes))),
         print: Some(Box::new(print_pdf)),
-        hold_pdf: Some(Box::new(move |id, params| {
-            crate::bundled_fonts::want_emoji_now();
-            pdf_wait.hold(id, params, wordcraft_fonts::emoji::emoji_met(), crate::bundled_fonts::emoji_font())
+        hold_pdf: Some(Box::new(move |ask| {
+            if ask.emoji {
+                crate::bundled_fonts::want_emoji_now();
+            }
+            pdf_wait.hold(ask, crate::bundled_fonts::emoji_font())
         })),
         inbox: Some(inbox),
         on_dirty: Some(Box::new(move |d| dirty.set(d))),
