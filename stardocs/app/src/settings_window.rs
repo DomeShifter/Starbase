@@ -162,9 +162,12 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
             let look = Look::pick(crate::theme::is_dark());
             let shown = RichText::new(labels.get(*k).copied().unwrap_or_default()).size(text::BODY).color(look.text);
             let r = ui::house_dropdown(ui, look, "spell_language", ui.available_width(), true, shown, |ui| {
-                for (i, l) in labels.iter().enumerate() {
-                    let r = ui.selectable_value(k, i, *l);
-                    target(ui.ctx(), &format!("spell:language:{l}"), r.rect);
+                let rows = labels.iter().enumerate().map(|(i, l)| ui::MenuChoice::new(l, "", i == *k)).collect();
+                for (i, r) in ui::menu_choices(ui, look, rows).iter().enumerate() {
+                    target(ui.ctx(), &format!("spell:language:{}", labels[i]), r.rect);
+                    if r.clicked() {
+                        *k = i;
+                    }
                 }
             });
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Language for new documents"));

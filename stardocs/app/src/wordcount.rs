@@ -428,7 +428,9 @@ impl WordCount {
                             let words =
                                 format!("This text is in {name}. There is no dictionary for it, so nothing is marked. It keeps its language.");
                             ui.set_max_width(300.0);
-                            let r = ui.label(egui::RichText::new(words).weak());
+                            // Not the menu's own layout: that stretches text to both edges.
+                            let left = egui::Layout::top_down(egui::Align::Min);
+                            let r = ui.with_layout(left, |ui| ui.label(egui::RichText::new(words).weak())).inner;
                             crate::shell::target(ui.ctx(), "details bar: no dictionary", r.rect);
                         }
                         egui::ScrollArea::vertical().max_height(LANGUAGES_HEIGHT).show(ui, |ui| {
@@ -450,15 +452,11 @@ impl WordCount {
                             ui.label(egui::RichText::new(format!("Your usual is {}.", usual.label())).weak());
                         }
                         ui.separator();
-                        if ui
-                            .add_enabled(
-                                may_edit,
-                                starbase_design::ui::menu_row_button(None, "Language for new documents…", "", ui.visuals().text_color()),
-                            )
-                            .clicked()
-                        {
-                            open_settings = true;
-                        }
+                        ui.add_enabled_ui(may_edit, |ui| {
+                            let row = MenuChoice::new("Language for new documents…", "", false);
+                            let house = Look::pick(crate::theme::is_dark());
+                            open_settings = starbase_design::ui::menu_choices(ui, house, vec![row]).iter().any(egui::Response::clicked);
+                        });
                     });
                 },
             );

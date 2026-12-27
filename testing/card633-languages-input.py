@@ -65,8 +65,8 @@ def run():
             return d.get("spelling") or {"en-GB": "Spelling: English (UK)", "en-US": "Spelling: English (US)"}.get(d.get("language"), "Spelling: Not checked")
 
 
-        def usual(lang):
-            r = api.post(s.base + "/api/me/settings", data={"changes": {"spell": {"v": {"on": True, "lang": lang, "grammar": True}}, "scheme": {"v": "light"}}})
+        def usual(lang, scheme="light"):
+            r = api.post(s.base + "/api/me/settings", data={"changes": {"spell": {"v": {"on": True, "lang": lang, "grammar": True}}, "scheme": {"v": scheme}}})
             s.need(r.status == 200, f"{lang} is saved to the account", r.text()[:200])
 
         def kept():
@@ -178,24 +178,26 @@ def run():
             ok("usual: British is saved under its old code", s.wait_for(lambda: re.search(r'"lang"\s*:\s*"en-GB"', kept()), 15), kept())
 
         if "pictures" in CASES:
-            fid = upload("fr-FR", "Bonjour tout le monde")
+            docs = {"french": upload("fr-FR", "Bonjour tout le monde"), "american": upload("en-US", "Good morning")}
             for theme in ("light", "dark"):
+                usual("en-GB", theme)
+                set_theme(s.ctx, theme == "dark")
+                s.theme = theme  # every open() then proves it
                 for w in (1200, 1440):
                     s.pg.set_viewport_size({"width": w, "height": 800})
                     tag = f"{BR}-{theme}-{w}"
-                    show(fid)
-                    set_theme(s.pg, theme == "dark")
-                    time.sleep(1.5)
-                    s.click_text("details bar: language")
-                    time.sleep(0.8)
-                    s.shot(f"{tag}-docs-bar")
-                    s.key("Escape")
+                    for name, fid in docs.items():
+                        show(fid)
+                        time.sleep(1.5)
+                        s.click_text("details bar: language")
+                        time.sleep(0.8)
+                        s.shot(f"{tag}-docs-{name}")
+                        s.key("Escape")
                     doc_settings()
                     s.click_text("spell:language")
                     time.sleep(0.8)
                     s.shot(f"{tag}-docs-settings")
                     sheet_settings()
-                    set_theme(s.pg, theme == "dark")
                     time.sleep(1)
                     s.click_text("select:spell_lang")
                     time.sleep(0.8)
