@@ -3812,12 +3812,15 @@ impl Account {
         wasm_bindgen_futures::spawn_local(async move {
             let body = serde_json::to_vec(&body).unwrap_or_default();
             let answer = crate::files::fetch_with_timeout(Method::Post, set_password::URL, Some(body), None, Some(set_password::WAIT_MS)).await;
-            // The owner's own sign-in ended: the sign-in box, which takes this window's place.
-            if matches!(answer, Ok((401, ..))) {
+            let answer = answer.ok().map(|(s, _, bytes)| (s, serde_json::from_slice::<Json>(&bytes).unwrap_or_default()));
+            // The owner's own sign-in ended: the sign-in box takes this window's place, or, where single
+            // sign-on renews it without asking (`renewal_needed`), the window says to close it.
+            let renews = answer.as_ref().is_some_and(|(_, v)| v["renew"].as_bool() == Some(true));
+            if answer.as_ref().is_some_and(|(s, _)| *s == 401) && !renews {
                 ask_sign_in();
             }
-            let answer = answer.ok().map(|(s, _, bytes)| (s, crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), s)));
-            inbox.borrow_mut().push(Reply::PersonPassword(asked, set_password::outcome(answer)));
+            let answer = answer.map(|(s, v)| (s, crate::home::said(&v, s)));
+            inbox.borrow_mut().push(Reply::PersonPassword(asked, set_password::outcome(answer, renews)));
             ctx.request_repaint();
         });
     }

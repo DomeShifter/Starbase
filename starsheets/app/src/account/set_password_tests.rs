@@ -199,6 +199,27 @@ fn a_refusal_is_shown_and_what_was_typed_stays() {
 }
 
 #[test]
+fn the_window_stays_while_a_password_is_on_its_way() {
+    let mut h = page(false);
+    let opening = open(&mut h, ben());
+    write(&mut h, "horse battery");
+    press(&mut h, Key::Enter);
+    assert!(h.query_by_label(SETTING).is_some(), "it says why it stays");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    for _ in 0..3 {
+        press(&mut h, Key::Escape);
+    }
+    assert_eq!(typed(&h), Some("horse battery"), "no second window, and no second password, before the answer");
+    // Refused: it can be closed again.
+    assert_eq!(answer(&mut h, opening, Err("No such person.".into())), None);
+    assert!(h.query_by_label(SETTING).is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!((typed(&h), h.state().asked.len()), (None, 1));
+}
+
+#[test]
 fn a_late_answer_never_touches_another_window() {
     let mut h = page(false);
     let first = open(&mut h, ben());
@@ -229,16 +250,23 @@ fn the_password_is_hidden_until_asked_for() {
 
 #[test]
 fn the_window_says_only_what_is_so_for_this_person() {
-    let first = "Ben is signed out on every device and signs in again with the new password.";
-    let last = " Tell them the password yourself: Starbase doesn't send it.";
-    assert_eq!(what_it_does(&ben(), Some(0)), format!("{first}{last}"));
-    assert_eq!(what_it_does(&ben(), Some(2)), format!("{first} Their desktop apps have to be connected again.{last}"));
-    assert_eq!(what_it_does(&ben(), None), format!("{first} Any desktop apps they use have to be connected again.{last}"));
+    let says = |two_step: &str| {
+        format!(
+            "Ben is signed out on every device. Until they choose a password of their own, you can{two_step} sign in as them and see everything \
+             in their account, also Locked pictures. Tell them the password yourself, and ask them to change it after signing in."
+        )
+    };
+    let first = says("");
+    assert_eq!(what_it_does(&ben(), Some(0)), first);
+    assert_eq!(what_it_does(&ben(), Some(2)), format!("{first} Their desktop apps have to be connected again."));
+    assert_eq!(what_it_does(&ben(), None), format!("{first} Any desktop apps they use have to be connected again."));
+    // With two-step sign-in the password alone doesn't let the owner in either.
+    let first = says(", after turning off two-step sign-in,");
     let code = " They still need a code from their phone, or a backup code. If they lost both, use Turn off next to two-step sign-in in People.";
-    assert_eq!(what_it_does(&Who { two_step: true, ..ben() }, Some(0)), format!("{first}{code}{last}"));
-    let linked = "Ben is signed out on every device. They sign in with the new password first, then link ben@example.com at Keycloak again in their profile. Using that sign-in before then can open a new, empty account.";
+    assert_eq!(what_it_does(&Who { two_step: true, ..ben() }, Some(0)), format!("{first}{code}"));
+    let linked = " They sign in with the new password first, then link ben@example.com at Keycloak again in their profile. Using that sign-in before then can open a new, empty account.";
     let all = Who { link: Some("ben@example.com at Keycloak".into()), two_step: true, ..ben() };
-    assert_eq!(what_it_does(&all, Some(0)), format!("{linked}{code}{last}"));
+    assert_eq!(what_it_does(&all, Some(0)), format!("{first}{linked}{code}"));
     let unnamed = Who { username: "ben".into(), name: " ".into(), ..Who::default() };
     assert!(what_it_does(&unnamed, Some(0)).starts_with("ben is signed out"));
 }
@@ -281,6 +309,10 @@ fn the_question_names_who_gets_the_files_and_what_is_lost() {
     assert_eq!(heir("ada", [olga, ada].into_iter()), "olga", "no name: the username");
     assert_eq!(heir("ada", [ben].into_iter()), "the owner of this server", "not read yet");
     let line = what_remove_does("ben", "Ada");
+    assert!(
+        line.ends_with("Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."),
+        "{line}"
+    );
     for part in ["files go to Ada", "\u{201c}Removed – ben\u{201d}", "notebooks go to Ada", "albums", "names they gave in Photos", "settings", "bin"]
     {
         assert!(line.contains(part), "{part}: {line}");
@@ -289,11 +321,14 @@ fn the_question_names_who_gets_the_files_and_what_is_lost() {
 
 #[test]
 fn an_answer_that_never_came_says_it_may_have_been_saved() {
-    assert_eq!(outcome(Some((200, String::new()))), Ok(()));
-    assert_eq!(outcome(Some((400, "No such person.".into()))), Err("No such person.".into()), "the server's words");
-    assert_eq!(outcome(Some((401, "please sign in".into()))), Err("please sign in".into()));
+    assert_eq!(outcome(Some((200, String::new())), false), Ok(()));
+    assert_eq!(outcome(Some((400, "No such person.".into())), false), Err("No such person.".into()), "the server's words");
+    assert_eq!(outcome(Some((401, "please sign in".into())), false), Err("please sign in".into()));
+    // Renewed without asking, but only once no window is open: the words say how to get there.
+    let renews = outcome(Some((401, "please sign in".into())), true).expect_err("nothing was set");
+    assert!(renews.contains("Close this window and People"), "{renews}");
     for lost in [None, Some((502, "Bad gateway".into())), Some((500, "server error".into()))] {
-        assert!(outcome(lost).is_err_and(|why| why.contains("may have been saved")));
+        assert!(outcome(lost, false).is_err_and(|why| why.contains("may have been saved")));
     }
 }
 

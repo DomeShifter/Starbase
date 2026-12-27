@@ -108,12 +108,13 @@ async fn sso(
             }
             let (name, token) = (me.username.clone(), cookie_token(headers).unwrap_or_default());
             let found = blocking(app, move |app| {
-                let hash = auth::login_hash(&app.store, &name).map(|(_, h)| h).filter(|h| !h.is_empty());
+                let hash = auth::password_now(&app.store, &name);
                 let fresh = auth::fresh_sso_session_made(&app.store, &token).is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
                 (hash, fresh)
             })
             .await;
             let Some((hash, fresh)) = found else { return error(500, "server error") };
+            let started_with = hash.clone();
             match hash {
                 Some(h) => {
                     let current = field(json, "current_password");
@@ -129,6 +130,7 @@ async fn sso(
             }
             let mut start = who(next);
             start.link = Some(me.username);
+            start.link_password = started_with;
             let o2 = o.clone();
             match crate::lockstat::spawn_blocking(move || o2.start(start)).await {
                 Ok(Ok((url, binding))) => json_with_cookies(json!({ "url": url }), &[oidc_cookie(&binding, oidc::PENDING_FOR.as_secs(), secure)]),
@@ -187,8 +189,13 @@ async fn sso(
             };
             let (next, link, fresh, renewed) =
                 (pending.start.next.clone(), pending.start.link.clone(), pending.start.fresh, pending.start.renew.clone());
+            let link_password = pending.start.link_password.clone();
             let cfg = o.cfg.clone();
             let r = blocking(app, move |app| {
+                // A link belongs to the password it was started with.
+                if link.as_deref().is_some_and(|name| auth::password_now(&app.store, name) != link_password) {
+                    return Err("expired");
+                }
                 let user = oidc::account(&app.store, &cfg, &who, link.as_deref())?;
                 let sso = auth::SsoSession { id_token: &id_token, secs: cfg.session_hours * 3600, fresh };
                 let token = auth::new_session_with(&app.store, &user.username, Some(sso)).map_err(|_| "failed")?;

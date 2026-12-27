@@ -32,7 +32,8 @@ Starbase Sheets keep working alongside, unless you turn that off.
 - A new password removes the link (whoever links an account must know its current password),
   unless it was changed while signed in through your service, or `STARBASE_OIDC_ONLY` is on and the
   person isn't an owner (they need the link to sign in). A password the owner sets in
-  People removes it too. The owner sees in People whom each account is linked to ("ann@example.com
+  People removes it too. A link belongs to the password it was started with: when that changed
+  before the service answered, start the link again. The owner sees in People whom each account is linked to ("ann@example.com
   at Keycloak": what the service called them at their last sign-in, and the service's name,
   `STARBASE_OIDC_LABEL` or its address; the service's own ids show on hover), with "Remove
   link" (not for an account with no password). Removing a link ends the sessions made through it

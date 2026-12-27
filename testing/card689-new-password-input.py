@@ -9,6 +9,9 @@
  ended  the owner's own sign-in ends while the window is open: the page asks to sign in again, nothing is set, and what was
         typed is not on the page any more (somebody else may sign in there).
  lost   the server sets it but its answer never arrives: the window says that it may have been saved.
+ away   while the answer is on its way, Cancel and Escape leave the window as it is; the answer closes it, one request was sent.
+ renew  the owner's single sign-on session ended but can be renewed (the server's answer changed on the way to the page): the
+        window says to close both windows, no sign-in box comes, and once they are closed the page goes to renew.
  remove Remove is in the "⋮" and asks: Cancel keeps the person, Remove removes them.
  only   the page of a server with single sign-on only (its answers changed on the way to the page): no "Set a new password…"
         for a member, but for another owner's row it is there.
@@ -23,7 +26,7 @@ from starbase_ui import Session
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 J = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-SCEN = (ARGS[0] if ARGS else "set,ended,lost,remove,only,shots").split(",")
+SCEN = (ARGS[0] if ARGS else "set,ended,lost,away,renew,remove,only,shots").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 SET, REMOVE = "Set a new password…", "Remove…"
 res = []
@@ -267,6 +270,51 @@ def do_lost(s):
     s.shot(f"{BR}-lost")
 
 
+def do_away(s):
+    with s.setup():
+        ada, sent, _ = owner_page(s)
+        bu, _ = person(s.base, ada, "ben")
+        s.open("drive")
+        people(s)
+        held = []
+        s.ctx.route("**/api/users/password", lambda r: held.append(r))
+    window(s, bu)
+    new = "new-" + secrets.token_hex(6)
+    s.pg.keyboard.type(new, delay=30)
+    s.pg.keyboard.press("Enter")
+    s.wait_for(lambda: held, 10)
+    s.click_text("Cancel")
+    for _ in range(3):
+        s.key("Escape")
+    time.sleep(1)
+    rec("on its way: the window stays", "people:new-password" in targets(s))
+    s.shot(f"{BR}-away")
+    held[0].continue_()
+    rec("the answer closes it", s.wait_for(lambda: "people:new-password" not in targets(s), 15))
+    rec("one request, and the password works", len(sent) == 1 and login(s.base, bu, new) == 200, len(sent))
+
+
+def do_renew(s):
+    with s.setup():
+        ada, _, urls = owner_page(s)
+        bu, _ = person(s.base, ada, "ben")
+        s.open("drive")
+        people(s)
+        s.ctx.route("**/api/users/password", lambda r: r.fulfill(status=401, json={"error": "please sign in", "renew": True}))
+        s.ctx.route("**/api/oidc/login*", lambda r: r.fulfill(status=200, body="renewing"))
+    window(s, bu)
+    s.pg.keyboard.type("new-" + secrets.token_hex(6), delay=30)
+    s.pg.keyboard.press("Enter")
+    time.sleep(6)
+    went = lambda: [u for u in urls if "/api/oidc/login?silent=1" in u]
+    rec("the window stays, without a sign-in box", "people:new-password" in targets(s) and not s.pg.is_visible("#ss_username") and not went(), went())
+    s.shot(f"{BR}-renew")
+    s.click_text("Cancel")
+    time.sleep(1)
+    s.key("Escape")
+    rec("both windows closed: the page goes to renew the sign-in", s.wait_for(went, 30), urls[-5:])
+
+
 def do_remove(s):
     with s.setup():
         ada, _, _ = owner_page(s)
@@ -355,7 +403,7 @@ for scen in SCEN:
     print("==", scen, flush=True)
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
         try:
-            {"set": do_set, "ended": do_ended, "lost": do_lost, "remove": do_remove, "only": do_only, "shots": do_shots}[scen](s)
+            {"set": do_set, "ended": do_ended, "lost": do_lost, "away": do_away, "renew": do_renew, "remove": do_remove, "only": do_only, "shots": do_shots}[scen](s)
         except Exception as e:
             rec(f"{scen} runs to its end", False, repr(e))
 print("SUMMARY", BR, f"{sum(res)}/{len(res)}", flush=True)

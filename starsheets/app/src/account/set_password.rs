@@ -67,7 +67,8 @@ pub(crate) fn ask_remove(ctx: &egui::Context, username: &str, name: &str, heir: 
 fn what_remove_does(username: &str, heir: &str) -> String {
     format!(
         "Their files go to {heir}, in a folder called \u{201c}Removed – {username}\u{201d}, and their notebooks go to {heir} too. \
-         Their albums, the names they gave in Photos, their settings and the files in their bin can't be brought back."
+         Their albums, the names they gave in Photos, their settings and the files in their bin can't be brought back. \
+         Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."
     )
 }
 
@@ -97,15 +98,20 @@ pub(crate) struct Who {
 /// What a new password does (`auth::sign_out_after_password` on the server), for somebody who isn't
 /// technical, and only what is so for this person. `apps`: how many desktop apps they connected, if known.
 pub(crate) fn what_it_does(who: &Who, apps: Option<usize>) -> String {
-    let name = shown(&who.name, &who.username);
+    // Signing in as them needs their code too, unless the owner turns two-step sign-in off.
+    let first = if who.two_step { ", after turning off two-step sign-in," } else { "" };
+    let mut s = format!(
+        "{} is signed out on every device. Until they choose a password of their own, you can{first} sign in as them and see everything \
+         in their account, also Locked pictures. Tell them the password yourself, and ask them to change it after signing in.",
+        shown(&who.name, &who.username)
+    );
     // Linked: their next single sign-on would find no link, and may make them a second account.
-    let mut s = match &who.link {
-        None => format!("{name} is signed out on every device and signs in again with the new password."),
-        Some(link) => format!(
-            "{name} is signed out on every device. They sign in with the new password first, then link {link} again in their profile. \
+    if let Some(link) = &who.link {
+        s.push_str(&format!(
+            " They sign in with the new password first, then link {link} again in their profile. \
              Using that sign-in before then can open a new, empty account."
-        ),
-    };
+        ));
+    }
     match apps {
         Some(0) => {}
         Some(_) => s.push_str(" Their desktop apps have to be connected again."),
@@ -114,19 +120,26 @@ pub(crate) fn what_it_does(who: &Who, apps: Option<usize>) -> String {
     if who.two_step {
         s.push_str(" They still need a code from their phone, or a backup code. If they lost both, use Turn off next to two-step sign-in in People.");
     }
-    s.push_str(" Tell them the password yourself: Starbase doesn't send it.");
     s
 }
+
+/// Shown while the server is asked: the window stays until it answers.
+const SETTING: &str = "Setting the new password…";
 
 /// How long the page waits for the answer.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) const WAIT_MS: i32 = 30_000;
 
-/// The answer in words. None, or a server or proxy that failed halfway: nobody knows whether it was saved.
+/// The answer in words. `renews`: the server says the sign-in ended but can be renewed without asking.
+/// None, or a server or proxy that failed halfway: nobody knows whether it was saved.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn outcome(answer: Option<(u16, String)>) -> Result<(), String> {
+pub(crate) fn outcome(answer: Option<(u16, String)>, renews: bool) -> Result<(), String> {
     match answer {
         Some((status, _)) if status < 400 => Ok(()),
+        // The page renews the sign-in by itself, but only once no window is open (`Account::renew_in_background`).
+        Some((401, _)) if renews => {
+            Err("Your sign-in has ended, so nothing was changed. Close this window and People: Starbase then signs you in again.".to_string())
+        }
         Some((status, said)) if status < 500 => Err(said),
         _ => Err("The server's answer didn't arrive, so the new password may have been saved. Set it once more to be sure.".to_string()),
     }
@@ -248,13 +261,18 @@ impl NewPassword {
             if let Some(e) = &w.error {
                 ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
             }
+            if w.sending {
+                house::note(ui, SETTING);
+            }
             match house::actions_gated(ui, &["Cancel", "Set password"], !w.sending && !w.typed.is_empty()) {
                 Some(0) => cancel = true,
                 Some(_) => go = true,
                 None => {}
             }
         });
-        if close || cancel || starbase_design::typing::escape_pressed(ctx) {
+        // Not while one is on its way: a second one, sent from a new window, could be saved before it.
+        // The answer (at the latest after WAIT_MS) ends that.
+        if (close || cancel || starbase_design::typing::escape_pressed(ctx)) && !w.sending {
             self.close(ctx);
             return None;
         }

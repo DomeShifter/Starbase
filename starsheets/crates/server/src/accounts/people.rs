@@ -241,6 +241,9 @@ pub(crate) async fn route(
                     // link again themselves if they want it. Refused before anything is saved
                     // where the password couldn't be used.
                     let who = field(&json, "username");
+                    if who == me.username {
+                        return Err("Change your own password under your picture, in Sign-in and security: it asks for the current one.".to_string());
+                    }
                     if let Some(u) = auth::users(&app.store).iter().find(|u| u.username == who) {
                         sso::may_lose_link(app, u, false)?;
                     }
