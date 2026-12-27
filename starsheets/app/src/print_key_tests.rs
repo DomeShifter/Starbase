@@ -8,7 +8,10 @@ const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cm
 
 /// The page, and the PDFs it gave the browser to print.
 fn printing() -> (Sheets, Rc<RefCell<Vec<Vec<u8>>>>) {
-    let mut h = page();
+    printing_on(page())
+}
+
+fn printing_on(mut h: Sheets) -> (Sheets, Rc<RefCell<Vec<Vec<u8>>>>) {
     put(&mut h, "A1", "above");
     select(&mut h, "B3");
     let got = Rc::new(RefCell::new(Vec::new()));
@@ -246,4 +249,160 @@ fn the_same_page_gives_the_same_pdf() {
         assert_eq!(got.len(), 2, "two presses");
         assert!(got[0] == got[1], "the same bytes, fonts brought along: {own_fonts}");
     }
+}
+
+/// Presses Print in the toolbar, or in its "..." menu on a page too narrow for it.
+fn press_print(h: &mut Sheets, more: bool) {
+    for name in if more { &["toolbar:more", "more:print"][..] } else { &["toolbar:print"] } {
+        let at = spot(h, name).unwrap_or_else(|| panic!("no {name}")).center();
+        click(h, at);
+        h.run_steps(4);
+    }
+}
+
+/// The toolbar's Print had its own way to the print, past the question whether the file is open.
+#[test]
+fn the_toolbar_does_not_print_a_file_that_is_not_open() {
+    for (more, failed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut h, got) = printing_on(page_sized(if more { 300.0 } else { 1200.0 }, 800.0));
+        let mut absent = crate::notopen::Absent::opening();
+        if failed {
+            absent.failed(starbase_design::ui::not_open::Why::Away);
+        }
+        h.state_mut().absent = Some(absent);
+        h.run_steps(2);
+        press_print(&mut h, more);
+        assert_eq!(got.borrow().len(), 0, "in the menu: {more}, failed: {failed}");
+        assert!(h.query_by_label(crate::notopen::NOT_OPEN).is_some(), "in the menu: {more}, failed: {failed}");
+        // The same press prints once the file is there.
+        arrived::empty();
+        h.state_mut().absent = None;
+        h.run_steps(2);
+        press_print(&mut h, more);
+        assert_eq!(got.borrow().len(), 1, "in the menu: {more}, failed: {failed}");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Key,
+    Toolbar,
+    Pdf,
+}
+
+/// The page of `printing`, with a font of the sheet still on its way. A PDF that is saved counts as a print.
+fn waiting_for_a_font() -> (Sheets, Rc<RefCell<Vec<Vec<u8>>>>) {
+    let (mut h, got) = printing();
+    h.state_mut().app.session.execute("home.fontName", json!({"range": "A1", "name": "Georgia"})).unwrap();
+    let (wait, fonts) = h.state().waits.clone();
+    for name in h.state().app.used_fonts() {
+        fonts.ask(&name);
+    }
+    let (ctx, saved) = (h.ctx.clone(), got.clone());
+    let services = &mut h.state_mut().app.services;
+    services.download = Some(Box::new(move |_: &str, pdf: &[u8]| saved.borrow_mut().push(pdf.to_vec())));
+    services.hold_pdf = Some(Box::new(move |app, id, params| wait.hold(app, id, params, &fonts, &ctx)));
+    (h, got)
+}
+
+fn ask_for(h: &mut Sheets, way: Way) {
+    match way {
+        Way::Key => ctrl_p(h, false),
+        Way::Toolbar => press_print(h, false),
+        Way::Pdf => {
+            let ctx = h.ctx.clone();
+            crate::shell::run_entry(&mut h.state_mut().app, &ctx, "file.exportPdf");
+        }
+    }
+    h.run_steps(3);
+    let_go(h);
+}
+
+/// Every font comes, and the screen draws in it.
+fn fonts_come(h: &mut Sheets) {
+    let fonts = h.state().waits.1.clone();
+    for name in h.state().app.used_fonts() {
+        for face in crate::pdf_wait::Face::ALL {
+            fonts.answered(&name, face, 200);
+            fonts.on_screen.borrow_mut().get_or_insert_default().push((name.clone(), face));
+        }
+    }
+    h.run_steps(3);
+}
+
+/// What was typed is entered by the press, not when the font has come: by then another cell may be open, and it was
+/// entered half typed, with the rest over it.
+#[test]
+fn typing_goes_on_while_a_print_waits_for_a_font() {
+    for way in [Way::Key, Way::Toolbar, Way::Pdf] {
+        let (mut h, got) = waiting_for_a_font();
+        type_text(&mut h, "half");
+        ask_for(&mut h, way);
+        assert_eq!((got.borrow().len(), cell(&h, "B3").as_str()), (0, "half"), "{way:?}: entered by the press, and it waits");
+        assert!(h.state().app.editor.is_none(), "{way:?}");
+        press(&mut h, Key::ArrowDown);
+        type_text(&mut h, "firstpart");
+        fonts_come(&mut h);
+        assert_eq!(got.borrow().len(), 1, "{way:?}: made once the font is there");
+        assert!(holds(&got.borrow()[0], "half") && !holds(&got.borrow()[0], "firstpart"), "{way:?}: what was entered");
+        assert_eq!(cell(&h, "B4"), "", "{way:?}: the cell being typed in was not entered");
+        type_text(&mut h, "second");
+        press(&mut h, Key::Enter);
+        h.run_steps(2);
+        assert_eq!((cell(&h, "B3").as_str(), cell(&h, "B4").as_str()), ("half", "firstpartsecond"), "{way:?}");
+        assert_eq!(got.borrow().len(), 1, "{way:?}: once");
+    }
+}
+
+/// A half formula would have been an error for everybody, and a value the sheet refuses stopped the print.
+#[test]
+fn a_draft_that_cannot_be_entered_does_not_stop_a_waiting_print() {
+    for draft in ["=SUM(", "5"] {
+        let (mut h, got) = waiting_for_a_font();
+        let rule = json!({"range": "B3", "type": "decimal", "operator": "greaterThan", "formula1": "77"});
+        h.state_mut().app.session.execute("data.validation", rule).unwrap();
+        ask_for(&mut h, Way::Key);
+        type_text(&mut h, draft);
+        let before = h.state().app.editor.as_ref().map(|e| (e.text.clone(), e.caret));
+        let mode = h.state().app.session.mode;
+        fonts_come(&mut h);
+        assert_eq!((got.borrow().len(), cell(&h, "B3").as_str()), (1, ""), "{draft}");
+        assert_eq!(h.state().app.editor.as_ref().map(|e| (e.text.clone(), e.caret)), before, "{draft}: open as it was");
+        assert_eq!(h.state().app.session.mode, mode, "{draft}");
+        assert!(h.state().app.message.is_none(), "{draft}: no box over it");
+    }
+}
+
+/// At the press: what the sheet refuses stays open with the reason, and nothing waits.
+#[test]
+fn a_value_the_sheet_refuses_is_said_at_the_press_not_after_the_wait() {
+    let (mut h, got) = waiting_for_a_font();
+    let rule = json!({"range": "B3", "type": "decimal", "operator": "greaterThan", "formula1": "77"});
+    h.state_mut().app.session.execute("data.validation", rule).unwrap();
+    type_text(&mut h, "5");
+    ask_for(&mut h, Way::Key);
+    assert!(h.query_all_by_label("Close").count() > 0, "the box with the reason is on the screen");
+    fonts_come(&mut h);
+    assert_eq!((got.borrow().len(), cell(&h, "B3").as_str()), (0, ""));
+    assert!(h.state().app.editor.as_ref().is_some_and(|e| e.text == "5"), "what was typed is still there");
+}
+
+/// The words of a text box, as those of a cell.
+#[test]
+fn a_text_box_is_entered_at_the_press_and_one_opened_later_stays_open() {
+    let (mut h, got) = waiting_for_a_font();
+    let made = h.state_mut().app.session.execute("insert.textBox", json!({"text": "was"})).unwrap();
+    let id = u32::try_from(made["shape"].as_u64().unwrap()).unwrap();
+    let write = |h: &mut Sheets, words: &str| {
+        let app = &mut h.state_mut().app;
+        assert!(app.begin_text_box_edit(id));
+        app.text_box_editor.as_mut().unwrap().text = words.into();
+    };
+    write(&mut h, "atpress");
+    ask_for(&mut h, Way::Pdf);
+    assert!(h.state().app.text_box_editor.is_none(), "entered at the press");
+    write(&mut h, "later");
+    fonts_come(&mut h);
+    assert_eq!(got.borrow().len(), 1);
+    assert_eq!(h.state().app.text_box_editor.as_ref().map(|e| e.text.as_str()), Some("later"));
 }

@@ -32,6 +32,8 @@ struct Page {
     dialog: Option<[String; 2]>,
     /// The file is not open: the page that says so, in place of the cells (as web.rs).
     absent: Option<crate::notopen::Absent>,
+    /// A print that waits for a font (as web.rs).
+    waits: (crate::pdf_wait::PdfWait, crate::pdf_wait::WebFonts),
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
 }
@@ -65,6 +67,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         find: Default::default(),
         dialog: None,
         absent: None,
+        waits: Default::default(),
         spell: Default::default(),
         edit_menu: Default::default(),
     };
@@ -72,6 +75,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
             |ui, p: &mut Page| {
                 let ctx = ui.ctx().clone();
+                let (wait, fonts) = p.waits.clone();
+                wait.tick(&mut p.app, &fonts, &ctx);
                 p.app.logic(&ctx);
                 let focus = ctx.memory(|m| m.focused());
                 p.shell.ui(&mut p.app, ui);

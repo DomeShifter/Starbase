@@ -836,7 +836,9 @@ impl Shell {
     fn tool(&mut self, app: &mut SheetApp, ui: &mut Ui, tool: &Tool, cur: &Current) {
         match tool {
             Btn(icon, tip, id, p) => {
-                if tool_button(ui, icon, tip, cur.on(id)).clicked() {
+                let r = tool_button(ui, icon, tip, cur.on(id));
+                house::target(ui.ctx(), &format!("toolbar:{icon}"), r.rect);
+                if r.clicked() {
                     if *id == "panel:chart" {
                         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
                     } else {
