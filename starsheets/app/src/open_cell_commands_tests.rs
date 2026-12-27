@@ -229,7 +229,7 @@ fn letters_in_the_frame_of_a_click_stay_in_their_cell() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(wrong.is_empty(), "{}", wrong.join(" | "));
 }
 
 /// The worst of it: the letters began an edit in the cell clicked on, and the menu's command entered them over its value.

@@ -226,6 +226,42 @@ def busy(s):
             check(f"busy page, {what} and letters, try {n + 1}", got == want, got)
 
 
+def quick(s):
+    """Letters and a whole click while the page is held up: they reach it in one go."""
+    for what in ["cell, right", "cell", "row header", "column header", "filter button", "+"]:
+        for n in range(2):
+            fresh(s)
+            a = at(s, "A2")
+            typing(s, "C4", "ty")
+            t = targets(s)
+            where = {"row header": (18, a[1]), "column header": (a[0], a[1] - HEADER_ABOVE_A2), "filter button": t.get("toolbar:filter_alt", ())[:2],
+                     "+": t.get("tabs:add", ())[:2]}.get(what, a)
+            s.need(where, f"{what} is on the screen")
+            s._at(*where)
+            time.sleep(0.4)
+            s.pg.evaluate("() => { setTimeout(() => { const t = performance.now(); while (performance.now() - t < 1500); }, 150) }")
+            time.sleep(0.4)
+            os.system("xdotool type --delay 5 pe; xdotool click " + ("3" if "right" in what else "1"))
+            time.sleep(2.2)
+            s.shot(f"card674-quick-{what.replace(', ', '-').replace(' ', '')}")
+            if what == "cell, right":
+                s.click_xy(a[0] + 60, CELL_MENU_ABOVE)  # Insert 1 row above
+            if what == "+":
+                new = s.snapshot("sheetIndex")
+                c = cells(s)
+                check(f"quick click, +, try {n + 1}: the new sheet is empty", new == 1 and not c, (new, c))
+                s.hook("sheet.activate", sheet=0)
+            else:
+                done(s)
+            c = cells(s)
+            row = "5" if what == "cell, right" else "4"
+            names = sorted(t for a, t in c.items() if a[0] == "A")
+            check(f"quick click, {what}, try {n + 1}: every letter in its cell, nothing replaced", c.get("C" + row) == "type" and names == sorted(NAMES), c)
+
+
+HEADER_ABOVE_A2 = 32
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--testn")
@@ -235,7 +271,7 @@ def main():
     with Session(o.browser, testn=o.testn, outdir="shots", theme="light") as s:
         with s.setup("sign in"):
             s.sign_in("ada", "adapassword")
-        for part in [menus, right_clicks, headers, sums, undo, plus, heads_up, busy]:
+        for part in [menus, right_clicks, headers, sums, undo, plus, heads_up, busy, quick]:
             if o.only and o.only not in part.__name__:
                 continue
             try:

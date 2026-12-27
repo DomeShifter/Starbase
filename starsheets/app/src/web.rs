@@ -398,6 +398,8 @@ impl eframe::App for WebShell {
 
     /// Forwards a browser frame's raw input to the shared app before eframe handles it.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // First: a click that waits a frame for the keys before it is seen by nothing yet.
+        self.app.raw_input_hook(ctx, raw);
         starbase_design::typing::install(ctx);
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
@@ -405,7 +407,6 @@ impl eframe::App for WebShell {
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);
-        self.app.raw_input_hook(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
