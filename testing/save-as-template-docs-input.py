@@ -9,7 +9,8 @@ behind  : typed again while a save hangs, then at once the strip's button and En
 clash   : somebody else changed the template meanwhile: the new document is made of what was on this screen (now a conflicted copy);
 failed  : the save is refused: no document, the empty tab is gone, the window says why;
 viewer  : bob may only view the template: the strip says so, and he makes his own document of it;
-pictures: light and dark, 1200 and 1440 px."""
+pictures: light and dark, 1200 and 1440 px.
+Names of cases after the script run only those."""
 import html, io, json, os, re, sys, time, traceback, urllib.parse, zipfile
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session  # noqa: E402
@@ -129,6 +130,7 @@ def main():
     res = {}
 
     def case(name, fn):
+        if sys.argv[1:] and name not in sys.argv[1:]: return
         try:
             fn(); res[name] = True
         except Exception as e:  # noqa: BLE001

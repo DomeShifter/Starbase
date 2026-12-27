@@ -62,7 +62,7 @@ use starbase_design::browser_file::{
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
-use starbase_design::ui::new_dialog::{NewAsk, Purpose};
+use starbase_design::ui::new_dialog::NewAsk;
 use starbase_design::ui::not_open::{KeptHere, SOMEBODY_ELSE, Why};
 use starbase_design::ui::version_client as vc;
 use starbase_design::unsent::{Browser, GONE, Kept, Whose, owner, person};
