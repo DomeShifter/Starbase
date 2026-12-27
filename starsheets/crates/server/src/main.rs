@@ -174,6 +174,7 @@ mod template_copy;
 mod testapp;
 #[cfg(test)]
 mod testapp_tests;
+mod text_region;
 mod thumbs;
 #[cfg(test)]
 mod try_limit_names_tests;
