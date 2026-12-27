@@ -116,27 +116,26 @@ pub(super) fn start(c: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     let tx = c.unchecked_transaction()?;
-    // The version before left the faces nobody had decided about at a photo's earlier key as well. They
-    // are the photo's faces of now a second time, and would keep a name given since from its face.
-    tx.execute(
-        "DELETE FROM faces WHERE person IS NULL AND hidden IN (0, 2) AND id NOT IN (SELECT face FROM face_not)
-           AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)
-           AND EXISTS (SELECT 1 FROM photos p JOIN faces_done d ON d.thumb = COALESCE(p.thumb, p.hash) WHERE p.hash = faces.hash AND d.model = faces.model)",
-        [],
-    )?;
-    if tx.query_row("SELECT EXISTS(SELECT 1 FROM people)", [], |r| r.get(0))? {
-        answered(&tx)?;
-    }
+    // Which pictures were looked at, first: the next steps take away what says so.
     tx.execute_batch(
         "INSERT OR IGNORE INTO face_seen(hash, model)
            SELECT p.hash, d.model FROM faces_done d JOIN photos p ON COALESCE(p.thumb, p.hash) = d.thumb WHERE p.hash IS NOT NULL
            UNION SELECT thumb, model FROM faces_done
            UNION SELECT hash, model FROM faces WHERE hash IS NOT NULL;
-         -- An edited photo's faces went to its new key: without the edits it is looked at again.
-         DELETE FROM faces_done WHERE thumb IN (SELECT p.hash FROM photos p WHERE p.thumb != p.hash)
-           AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb)
-           AND EXISTS (SELECT 1 FROM faces f WHERE f.hash = faces_done.thumb AND f.model = faces_done.model AND f.thumb != f.hash);",
+         -- A photo that gets an earlier key back (turned back) is looked at again: its faces went on to
+         -- the key it has now, or are taken away below. Every key no photo has, as one whose named
+         -- faces all went on has no face left that says whose it was.
+         DELETE FROM faces_done WHERE NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb);
+         -- The version before left the faces nobody had decided about at the earlier key as well. They are
+         -- the photo's faces of now a second time, and would keep a name given since from its face.
+         -- Taken out of a group (2) is somebody's answer.
+         DELETE FROM faces WHERE person IS NULL AND hidden = 0 AND id NOT IN (SELECT face FROM face_not)
+           AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)
+           AND EXISTS (SELECT 1 FROM photos p JOIN faces_done d ON d.thumb = COALESCE(p.thumb, p.hash) WHERE p.hash = faces.hash AND d.model = faces.model);",
     )?;
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM people)", [], |r| r.get(0))? {
+        answered(&tx)?;
+    }
     tx.execute(&format!("INSERT INTO face_first(one, scanned) SELECT 1, {ALL_SCANNED}"), [])?;
     tx.commit()
 }

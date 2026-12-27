@@ -348,7 +348,7 @@ const TABLES: [&str; 8] = ["faces", "face_not", "face_confirmed", "person_names"
 
 /// Reviewed writers that write no line themselves: (file, function, why).
 const ALLOWED: [(&str, &str, &str); 17] = [
-    ("same_faces.rs", "start", "deletes only faces nobody decided about, left at a key no photo has"),
+    ("same_faces.rs", "start", "deletes only second copies nobody answered about (hidden 0, no person, no \"not Ann\"), at a key no photo has"),
     ("same_faces.rs", "regather", "keeps an open question one group: grp and suggest are no decisions"),
     ("faces.rs", "new_person", "makes an empty person; its callers note its faces and names"),
     ("faces.rs", "add_new", "the face finder's new faces: nothing decided"),

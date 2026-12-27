@@ -579,7 +579,11 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
         let hash: Option<String> =
             c.query_row("SELECT hash FROM photos WHERE COALESCE(thumb, hash) = ?1 LIMIT 1", [thumb], |r| r.get(0)).optional()?.flatten();
         super::same_faces::table(c)?;
-        let late = super::same_faces::seen_before(c, model, hash.as_deref().unwrap_or(thumb))?;
+        // By its content, or by this key: of a photo that was away at the first start only that is known.
+        let mut late = super::same_faces::seen_before(c, model, thumb)?;
+        if let Some(h) = hash.as_deref().filter(|h| *h != thumb) {
+            late |= super::same_faces::seen_before(c, model, h)?;
+        }
         confirmed_table(c)?;
         let mut left: Vec<Left> = Vec::new();
         if let Some(h) = &hash {
