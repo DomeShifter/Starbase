@@ -1,7 +1,8 @@
-//! Card 628: a Word copy of a document without the names it carries where nobody looks for them. Two steps, and then
-//! a check: [`clean`] empties a copy of the document in memory, the engine writes that as a .docx, and [`package`]
+//! Card 628: a copy of a document, Word or PDF, without the names it carries where nobody looks for them. Two steps,
+//! and then a check: [`clean`] empties a copy of the document in memory, the engine writes that as a .docx, and [`package`]
 //! goes through the written parts for what the engine passes on as it found it. [`check`] reads the finished file
-//! again; a file that fails it is not given to anybody.
+//! again; a file that fails it is not given to anybody. The PDF is the ordinary export of the document after the same
+//! [`clean`], and is made only when the Word copy passes.
 //!
 //! What stays in the copy on purpose stands in the window (without_names_window.rs): change both together.
 
@@ -13,7 +14,7 @@ use quick_xml::events::attributes::Attribute;
 use quick_xml::name::{QName, ResolveResult};
 use quick_xml::reader::NsReader;
 use quick_xml::writer::Writer;
-use wordcraft_doc::Document;
+use wordcraft_doc::{Document, InlineObject, Pos, StoryRef};
 use wordcraft_engine::io::{self, ExportOptions};
 
 /// What the person reads when there is no copy.
@@ -57,17 +58,33 @@ const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 
 /// `doc` as a .docx without the names that the window says are left out. `doc` itself is only read.
 pub fn without_names(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>, String> {
+    word_copy(doc, opts).map_err(not_made)
+}
+
+/// The same as a PDF. Printed from memory, not from the Word copy: written and read back, footnotes made since the
+/// document was opened stand a little lower or higher, and the pages could differ from the ordinary PDF's.
+pub fn pdf_without_names(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>, String> {
     let made = || {
+        word_copy(doc, opts)?;
         let mut copy = doc.clone();
         clean(&mut copy);
-        let bytes = package(&io::save_bytes_with("copy.docx", &copy, None, opts)?)?;
-        check(&bytes)?;
-        Ok(bytes)
+        nobody_in(&copy)?;
+        io::save_bytes_with("copy.pdf", &copy, None, opts)
     };
-    made().map_err(|e: String| {
-        log::warn!("no copy without names: {e}");
-        NOT_MADE.into()
-    })
+    made().map_err(not_made)
+}
+
+fn not_made(why: String) -> String {
+    log::warn!("no copy without names: {why}");
+    NOT_MADE.into()
+}
+
+fn word_copy(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>, String> {
+    let mut copy = doc.clone();
+    clean(&mut copy);
+    let bytes = package(&io::save_bytes_with("copy.docx", &copy, None, opts)?)?;
+    check(&bytes)?;
+    Ok(bytes)
 }
 
 /// The part that the engine has in its model.
@@ -85,8 +102,13 @@ fn clean(doc: &mut Document) {
     for key in KEPT_BY_ENGINE {
         doc.passthrough.remove(key);
     }
-    // While writing only: comments and tracked changes get "Author". [`package`] takes the mark out again, or
-    // whoever goes on with the copy would lose their names at every save.
+    doc.comments.values_mut().for_each(|c| c.author = SOMEBODY.into());
+    doc.revisions.iter_mut().for_each(|r| r.author = SOMEBODY.into());
+    for story in fields_with_names(doc) {
+        empty_fields(doc, story);
+    }
+    // While writing only: the engine writes "Author" and "A" wherever a file must name somebody. [`package`] takes the
+    // mark out again, or whoever goes on with the copy would lose their names at every save.
     doc.settings.remove_personal_info = true;
 }
 
@@ -421,14 +443,85 @@ fn check(bytes: &[u8]) -> Result<(), String> {
         return Err(format!("{name} is still there"));
     }
     let doc = io::open_bytes("copy.docx", bytes)?;
+    nobody_in(&doc)?;
+    if doc.settings.remove_personal_info { Err("the mark is left on".into()) } else { Ok(()) }
+}
+
+/// Fields that show what is left out. Word keeps in a field the text it last showed, so it would stay on the page.
+/// Fields of the file's own properties stay: any text can stand there, and it is seen on the page.
+fn shows_a_name(instr: &str) -> bool {
+    let mut words = instr.split_whitespace().map(|w| w.trim_matches('"').to_ascii_uppercase());
+    match words.next().unwrap_or_default().as_str() {
+        "AUTHOR" | "LASTSAVEDBY" | "USERNAME" | "USERINITIALS" | "COMMENTS" => true,
+        "INFO" | "DOCPROPERTY" => {
+            let property: String = words.take_while(|w| !w.starts_with('\\')).collect();
+            let gone =
+                ["AUTHOR", "CREATOR", "LASTAUTHOR", "LASTMODIFIEDBY", "LASTSAVEDBY", "MANAGER", "COMPANY", "COMMENTS", "DESCRIPTION", "CATEGORY"];
+            gone.contains(&property.as_str())
+        }
+        _ => false,
+    }
+}
+
+/// The stories with such a field that shows something.
+pub fn fields_with_names(doc: &Document) -> Vec<StoryRef> {
+    let stories = std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|k| StoryRef::Part(*k)));
+    let filled = |story: &StoryRef| {
+        let paths = doc.para_paths(*story);
+        let mut objects = paths.iter().filter_map(|p| doc.para(*story, p)).flat_map(|p| &p.objects);
+        objects.any(filled_field) || !long_fields(doc, *story).is_empty()
+    };
+    stories.filter(filled).collect()
+}
+
+fn filled_field(o: &InlineObject) -> bool {
+    matches!(o, InlineObject::Field { instr, result, .. } if !result.is_empty() && shows_a_name(instr))
+}
+
+/// The same, of fields whose text is ordinary content between two marks (it holds a tracked change or a picture):
+/// from where to where that content goes, the last one first.
+fn long_fields(doc: &Document, story: StoryRef) -> Vec<(Pos, Pos)> {
+    let inside = |f: wordcraft_doc::fields::FieldRange| {
+        let from = Pos { off: f.start.off + wordcraft_doc::para::OBJ.len_utf8(), ..f.start };
+        (from != f.end).then_some((from, f.end))
+    };
+    doc.field_ranges(story).into_iter().rev().filter(|f| shows_a_name(&f.instr)).filter_map(inside).collect()
+}
+
+/// Whatever can't be emptied is found by [`nobody_in`], and then there is no copy.
+fn empty_fields(doc: &mut Document, story: StoryRef) {
+    // One at a time: a field inside another goes with it. A form box that reaches out of the field leaves its mark
+    // in it, so the field never gets empty: the same place twice ends it.
+    let mut before = None;
+    while let Some(range) = long_fields(doc, story).into_iter().next() {
+        if before.as_ref() == Some(&range) || doc.delete_range(&range.0, &range.1).is_err() {
+            break;
+        }
+        before = Some(range);
+    }
+    for path in doc.para_paths(story) {
+        if doc.para(story, &path).is_none_or(|p| !p.objects.iter().any(filled_field)) {
+            continue;
+        }
+        let Ok(p) = doc.para_mut(story, &path) else { continue };
+        for o in p.objects.iter_mut().filter(|o| filled_field(o)) {
+            if let InlineObject::Field { result, .. } = o {
+                result.clear();
+            }
+        }
+    }
+}
+
+/// Whether the engine's model of a cleaned document names anybody where the window says it doesn't.
+fn nobody_in(doc: &Document) -> Result<(), String> {
     let c = &doc.core;
     let emptied = [&c.creator, &c.last_modified_by, &c.description, &c.category].iter().all(|t| t.is_empty());
     let nobody = doc.comments.values().map(|c| &c.author).chain(doc.revisions.iter().map(|r| &r.author)).all(|a| a == SOMEBODY);
     let rest = doc.custom_props.is_empty() && doc.glossary.is_empty() && doc.settings.attached_template.is_none();
-    match (emptied && rest, nobody, doc.settings.remove_personal_info) {
+    match (emptied && rest, nobody, fields_with_names(doc).is_empty()) {
         (false, ..) => Err("properties are left".into()),
         (_, false, _) => Err("an author is left".into()),
-        (.., true) => Err("the mark is left on".into()),
+        (.., false) => Err("a field still shows a name".into()),
         _ => Ok(()),
     }
 }
@@ -436,3 +529,7 @@ fn check(bytes: &[u8]) -> Result<(), String> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "without_names_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "without_names_pdf_tests.rs"]
+pub(crate) mod pdf_tests;

@@ -46,6 +46,10 @@ pub fn translate(events: &mut [Event], editing_words: bool) {
 #[cfg(any(target_arch = "wasm32", test))]
 pub fn ours(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> bool {
     let key = key.to_ascii_lowercase();
+    // The Find bar's; the browser's own find box would take the keyboard.
+    if key == "f3" {
+        return !command && !alt;
+    }
     // Ctrl+Alt is AltGr on many keyboards, where it types letters: only the keys of Version history and Comment
     // are ours. (Where AltGr+M types µ, the browser names that letter, not m.)
     if !command || alt {

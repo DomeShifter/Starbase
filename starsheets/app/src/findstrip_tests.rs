@@ -50,6 +50,11 @@ fn hit(h: &mut Sheets, name: &str) {
     h.run_steps(2);
 }
 
+/// Longer than the strip waits for more typing.
+fn pause(h: &mut Sheets) {
+    h.run_steps(30);
+}
+
 fn shown(h: &Sheets, name: &str) -> bool {
     let pass = h.ctx.cumulative_pass_nr();
     h.ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).is_some_and(|t| t.0.get(name).is_some_and(|(p, _)| *p + 1 >= pass))
@@ -573,6 +578,8 @@ fn a_range_on_another_sheet_keeps_its_match() {
 fn none_here_names_the_other_sheets() {
     let mut h = two_sheets(&["zebra", "a zebra", "cow"]);
     open(&mut h, "zebra");
+    says(&h, "0 of 0");
+    pause(&mut h);
     says(&h, "None on this sheet, 2 on others");
     assert_eq!(place(&h), (0, "D9".into()), "it stays here");
     type_text(&mut h, "s");
@@ -582,12 +589,34 @@ fn none_here_names_the_other_sheets() {
     let mut h = two_sheets(&["zebra"]);
     h.state_mut().app.session.execute("sheet.hide", json!({"sheet": 1})).unwrap();
     open(&mut h, "zebra");
+    pause(&mut h);
     says(&h, "0 of 0");
     says(&h, "1 on hidden sheets.");
     // A match here: nothing about the others.
     let mut h = two_sheets(&["cat"]);
     open(&mut h, "cat");
     says(&h, "1 of 3");
+}
+
+/// Every letter read all other sheets (card 645).
+#[test]
+fn the_other_sheets_wait_for_a_pause_in_the_typing() {
+    let mut h = two_sheets(&["zebra", "a zebra"]);
+    push(&mut h, Key::F, CTRL);
+    h.run_steps(2);
+    for (letter, says_then) in [("z", "0 of 0"), ("e", "0 of 0")] {
+        type_text(&mut h, letter);
+        h.run_steps(3);
+        says(&h, says_then);
+    }
+    pause(&mut h);
+    says(&h, "None on this sheet, 2 on others");
+    // An edit here doesn't take the sentence away while they are counted again.
+    put(&mut h, "C3", "nothing");
+    for _ in 0..60 {
+        h.step();
+        says(&h, "None on this sheet, 2 on others");
+    }
 }
 
 #[test]
