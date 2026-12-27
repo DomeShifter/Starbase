@@ -540,7 +540,8 @@ fn a_range_on_another_sheet_keeps_its_match() {
     hit(&mut h, "find:with");
     type_text(&mut h, "dog");
     hit(&mut h, "find:box");
-    type_text(&mut h, "cat");
+    // Pasted: with letter after letter the last one starts on that sheet already.
+    h.input_mut().events.push(Event::Paste("cat".into()));
     h.run_steps(3);
     assert_eq!(place(&h), (1, "A1".into()));
     says(&h, "1 of 2, range");

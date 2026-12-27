@@ -78,7 +78,7 @@ fn every_key_has_one_owner_however_the_frames_fall() {
             letters("cat"),
             plain(Key::Tab),
             letters("dog"),
-            plain(Key::Tab),
+            key(Key::Tab, egui::Modifiers::SHIFT),
             letters("s"),
             plain(Key::Enter),
             plain(Key::Escape),

@@ -6,7 +6,9 @@
 //! The app calls [`FindBar::keys`] and [`FindBar::show`] before it draws its page. `keys` deals the
 //! keys of the frame out, in the order they were pressed: each belongs to the box that has the keyboard
 //! at that moment or to the page, never to both. The strip keeps Enter, Escape and Tab for itself, so a
-//! box never lets go of the keyboard by one of them. After the page it calls [`FindBar::after_page`].
+//! box never lets go of the keyboard by one of them. Tab goes round the boxes and the buttons, also those of
+//! the options row; Enter and Space press the button that has the keyboard. After the page it calls
+//! [`FindBar::after_page`].
 
 use super::*;
 use egui::{Event, Id, Key};
@@ -28,6 +30,13 @@ pub fn find_box_id(n: usize) -> Id {
     Id::unique("starbase_find_bar").with(BOX_NAMES[n])
 }
 
+/// What has the keyboard: a box by its number, or a button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Box(usize),
+    Button(Id),
+}
+
 /// What stands in the strip and stays between frames. Words and options live until the tab closes.
 #[derive(Default)]
 pub struct FindBar {
@@ -38,10 +47,11 @@ pub struct FindBar {
     pub options: bool,
     pub find: String,
     pub with: String,
-    /// Nothing was typed in the strip since the last Replace: Ctrl+Z is the page's Undo.
+    /// Nothing was typed in the strip since the last Replace: Ctrl+Z and Ctrl+Y are the page's Undo and
+    /// Redo. The app ends it when the page is edited.
     pub page_undo: bool,
-    /// The box that had the keyboard as the last frame ended.
-    holds: Option<usize>,
+    /// The box or button that had the keyboard as the last frame ended.
+    holds: Option<Place>,
     /// The box that last had it: a click on the strip gives it back.
     last: usize,
     /// The box that gets the keyboard in this frame.
@@ -50,6 +60,14 @@ pub struct FindBar {
     later: Option<usize>,
     /// The words are selected when the Find box gets the keyboard.
     select_all: bool,
+    /// What Tab goes to, in its order, as last drawn; and whether the Replace part was open then.
+    tabs: (Vec<Place>, bool),
+    /// Enter or Space for the button that has the keyboard.
+    press: Vec<Event>,
+    /// Where the keyboard is after this frame's keys.
+    goes_to: Option<Place>,
+    /// A menu was open as the frame began.
+    menu: bool,
     /// The mouse button went down on the strip.
     pressed: bool,
     /// The app's own box is in the options.
@@ -85,8 +103,9 @@ pub struct FindAsked {
     pub opened: Option<bool>,
     /// So many matches on (minus: back).
     pub step: i32,
-    /// The page's Undo, so many times.
+    /// The page's Undo, so many times, then its Redo.
     pub undo: usize,
+    pub redo: usize,
     /// Escape closed the strip: keys typed after it in this frame are the page's.
     pub handed_over: bool,
 }
@@ -176,6 +195,10 @@ fn types(e: &Event) -> bool {
     matches!(e, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) | Event::Key { key: Key::Backspace | Key::Delete, pressed: true, .. })
 }
 
+fn command(m: &egui::Modifiers) -> bool {
+    m.ctrl || m.command || m.mac_cmd
+}
+
 fn boxed(id: Option<Id>) -> Option<usize> {
     (0..BOX_NAMES.len()).find(|n| id == Some(find_box_id(*n)))
 }
@@ -199,8 +222,24 @@ impl FindBar {
 
     pub fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
+        self.let_go(ctx);
         (self.holds, self.wants, self.later) = (None, None, None);
-        ctx.memory_mut(|m| (0..BOX_NAMES.len()).for_each(|n| m.surrender_focus(find_box_id(n))));
+        (self.tabs, self.press) = Default::default();
+    }
+
+    fn let_go(&self, ctx: &egui::Context) {
+        ctx.memory_mut(|m| {
+            (0..BOX_NAMES.len()).for_each(|n| m.surrender_focus(find_box_id(n)));
+            if let Some(Place::Button(id)) = self.place(m.focused()) {
+                m.surrender_focus(id);
+            }
+        });
+    }
+
+    /// Which part of the strip `id` is.
+    fn place(&self, id: Option<Id>) -> Option<Place> {
+        let button = |id: Id| self.tabs.0.contains(&Place::Button(id)).then_some(Place::Button(id));
+        boxed(id).map(Place::Box).or_else(|| id.and_then(button))
     }
 
     /// Deals out the keys of this frame. Before [`FindBar::show`], and before the page reads any.
@@ -208,6 +247,7 @@ impl FindBar {
         let ctx = ui.ctx();
         let mut asked = FindAsked::default();
         self.lanes = Default::default();
+        self.press.clear();
         let held = std::mem::take(&mut self.held);
         self.covered = with.covered || !ctx.memory(|m| m.is_above_modal_layer(ui.layer_id()));
         if self.covered {
@@ -227,11 +267,18 @@ impl FindBar {
         // the focus before anybody has seen the key: then the box had it.
         let focused = ctx.memory(|m| m.focused());
         let moved = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape | Key::Tab, pressed: true, .. })));
-        let mut at = boxed(focused).or(self.holds.filter(|_| focused.is_none() && moved)).or(self.wants).filter(|_| self.open);
+        let menu = egui::Popup::is_any_open(ctx);
+        self.menu = menu;
+        // A button also had it when it is gone since (a menu that closed, an arrow that became grey).
+        let lost = self.holds.filter(|h| focused.is_none() && (moved || matches!(h, Place::Button(_))));
+        let mut at = self.place(focused).or(lost).or(self.wants.map(Place::Box)).filter(|_| self.open);
+        // The arrows and Tab in an open menu are egui's.
+        if menu && matches!(at, Some(Place::Button(_))) {
+            at = None;
+        }
         if at.is_some() {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        let menu = egui::Popup::is_any_open(ctx);
         let replaces = with.can_replace;
         let mut page: Vec<Event> = vec![];
         let mut keyed_page = false;
@@ -247,7 +294,7 @@ impl FindBar {
         let late = ctrl_h.filter(|n| *n >= count).map(|_| None);
         let ctrl_h_key = Event::Key { key: Key::H, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL };
         for e in marked.chain(late) {
-            if !self.held.is_empty() {
+            if !self.held.is_empty() || !self.press.is_empty() {
                 match e {
                     Some(e) if !is_key(&e) => page.push(e),
                     e => self.held.push(e.unwrap_or_else(|| ctrl_h_key.clone())),
@@ -263,8 +310,9 @@ impl FindBar {
                 continue;
             };
             if let Event::Key { key, pressed, repeat, modifiers: m, .. } = &e {
-                let command = (m.ctrl || m.command || m.mac_cmd) && !m.shift && !m.alt;
-                let plain = !(m.ctrl || m.command || m.mac_cmd || m.alt);
+                let shifted = command(m) && m.shift && !m.alt;
+                let plain = !command(m) && !m.alt;
+                let command = command(m) && !m.shift && !m.alt;
                 if *key == Key::Escape {
                     if *pressed && *repeat && self.escape_down {
                         continue;
@@ -295,8 +343,18 @@ impl FindBar {
                     }
                     _ => {}
                 }
-                if let (Some(n), true) = (at, *pressed) {
+                if let (Some(place), true) = (at, *pressed) {
+                    // What came before it in this frame is done first.
+                    let after = asked != FindAsked::default() || self.lanes.iter().any(|l| !l.is_empty());
                     match key {
+                        Key::Enter | Key::Space if matches!(place, Place::Button(_)) => {
+                            if after {
+                                self.held.push(e);
+                            } else if !*repeat {
+                                self.press.push(e);
+                            }
+                            continue;
+                        }
                         Key::Enter => {
                             if !menu {
                                 asked.step += if m.shift { -1 } else { 1 };
@@ -304,7 +362,11 @@ impl FindBar {
                             continue;
                         }
                         Key::Tab => {
-                            at = Some(self.next_box(n, m.shift, replaces));
+                            match self.next(place, m.shift, replaces) {
+                                Some(next) => at = Some(next),
+                                // Not drawn yet.
+                                None => self.held.push(e),
+                            }
                             continue;
                         }
                         // An open menu closes first.
@@ -312,7 +374,7 @@ impl FindBar {
                             page.push(e);
                             continue;
                         }
-                        Key::Escape if asked != FindAsked::default() || self.lanes.iter().any(|l| !l.is_empty()) => {
+                        Key::Escape if after => {
                             self.held.push(e);
                             continue;
                         }
@@ -322,7 +384,15 @@ impl FindBar {
                             continue;
                         }
                         Key::Z if command && self.page_undo => {
-                            asked.undo += 1;
+                            if asked.redo > 0 {
+                                self.held.push(e)
+                            } else {
+                                asked.undo += 1
+                            }
+                            continue;
+                        }
+                        Key::Y | Key::Z if self.page_undo && (if *key == Key::Y { command } else { shifted }) => {
+                            asked.redo += 1;
                             continue;
                         }
                         _ => {}
@@ -330,7 +400,7 @@ impl FindBar {
                 }
             }
             match at {
-                Some(n) if is_key(&e) => {
+                Some(Place::Box(n)) if is_key(&e) => {
                     if types(&e) {
                         self.page_undo = false;
                         if n != WITH {
@@ -340,6 +410,8 @@ impl FindBar {
                     }
                     self.lanes[n].push(e);
                 }
+                // Letters on a button are nobody's.
+                Some(Place::Button(_)) if is_key(&e) => {}
                 _ => {
                     keyed_page |= is_key(&e) && !matches!(e, Event::Key { pressed: false, .. });
                     page.push(e);
@@ -359,13 +431,19 @@ impl FindBar {
             return asked;
         }
         asked.handed_over = false;
-        if at.is_some() {
-            self.wants = at;
+        match at {
+            Some(Place::Box(n)) => self.wants = Some(n),
+            Some(Place::Button(id)) => {
+                self.wants = None;
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            None => {}
         }
+        self.goes_to = at;
         asked
     }
 
-    fn opened(&mut self, asked: &mut FindAsked, at: &mut Option<usize>, replace: bool) {
+    fn opened(&mut self, asked: &mut FindAsked, at: &mut Option<Place>, replace: bool) {
         if !self.open {
             asked.opened = Some(true);
         }
@@ -373,14 +451,39 @@ impl FindBar {
         // Among the letters typed before and after it.
         self.select_all = false;
         self.lanes[FIND].push(select_all());
-        *at = Some(FIND);
+        *at = Some(Place::Box(FIND));
     }
 
-    /// Tab: the next box that is there, round and round.
-    fn next_box(&self, n: usize, back: bool, can_replace: bool) -> usize {
-        let there = [true, self.replace && can_replace, self.options && self.own];
-        let step = if back { there.len() - 1 } else { 1 };
-        (1..=there.len()).map(|i| (n + i * step) % there.len()).find(|i| there[*i]).unwrap_or(FIND)
+    /// Tab: the next box or button, round and round. None: that isn't known before the strip is drawn.
+    fn next(&self, from: Place, back: bool, can_replace: bool) -> Option<Place> {
+        let replace = self.replace && can_replace;
+        match (from, back) {
+            (Place::Box(FIND), false) if replace => return Some(Place::Box(WITH)),
+            (Place::Box(WITH), true) => return Some(Place::Box(FIND)),
+            _ => {}
+        }
+        let (tabs, with) = &self.tabs;
+        if tabs.is_empty() || *with != replace {
+            return None;
+        }
+        let i = tabs.iter().position(|p| *p == from).unwrap_or(0);
+        let step = if back { tabs.len() - 1 } else { 1 };
+        tabs.get((i + step) % tabs.len()).copied()
+    }
+
+    /// Everything in the strip that can have the keyboard, in the order it was drawn, but "Replace with" and
+    /// its two buttons right after Find: a word, Tab, the other word.
+    fn note_tabs(&mut self, ctx: &egui::Context, layer: egui::LayerId, strip: Rect, replace: bool) {
+        let mut tabs: Vec<Place> = ctx.viewport(|v| {
+            let there = v.this_pass.widgets.get_layer(layer);
+            let there = there.filter(|w| w.enabled && w.sense.is_focusable() && strip.contains(w.rect.center()));
+            there.map(|w| boxed(Some(w.id)).map_or(Place::Button(w.id), Place::Box)).collect()
+        });
+        if let Some(i) = tabs.iter().position(|p| *p == Place::Box(WITH)) {
+            let to = (i + 3).min(tabs.len());
+            tabs[1..to].rotate_left(i - 1);
+        }
+        self.tabs = (tabs, replace);
     }
 
     /// Draws the strip. `options` draws the second row: the app's own, with [`FindBoxes::text`] for a box in it.
@@ -396,6 +499,10 @@ impl FindBar {
         let mut lanes = std::mem::take(&mut self.lanes);
         let mut boxes = FindBoxes { lanes: &mut lanes, wants, changed: [false; 3], drawn: [false; 3] };
         let mut close = false;
+        // For the button that has the keyboard; the page never sees it.
+        let press = std::mem::take(&mut self.press);
+        ctx.input_mut(|i| i.events.extend(press.iter().cloned()));
+        let replace = self.replace && parts.can_replace;
         let frame = Frame::NONE.fill(look.card).inner_margin(Margin::symmetric(space::L as i8, 6));
         let panel = egui::Panel::top(Id::unique("starbase_find_bar_panel")).show_separator_line(true).frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(space::S, space::S);
@@ -422,6 +529,10 @@ impl FindBar {
                 });
             }
         });
+        if !press.is_empty() {
+            ctx.input_mut(|i| i.events.retain(|e| !press.contains(e)));
+        }
+        self.note_tabs(&ctx, ui.layer_id(), panel.response.rect, replace);
         out.words = boxes.changed[FIND];
         self.own = boxes.drawn[OWN];
         if boxes.changed.contains(&true) {
@@ -431,13 +542,16 @@ impl FindBar {
         if let Some(n) = wants.filter(|_| boxed(ctx.memory(|m| m.focused())).is_some()) {
             ctx.memory_mut(|m| m.request_focus(find_box_id(n)));
         }
+        if let Some(Place::Button(id)) = self.goes_to.take().filter(|_| !covered) {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
         // A click on the strip beside a box, or in its menu, is no click on the page: the keyboard goes
         // back to the box. egui takes it away as the button comes up.
         if down {
             let in_menu = self.holds.is_some() && egui::Popup::is_any_open(&ctx);
             self.pressed = !covered && (in_menu || pos.is_some_and(|p| panel.response.rect.contains(p)));
             if !self.pressed {
-                ctx.memory_mut(|m| (0..BOX_NAMES.len()).for_each(|n| m.surrender_focus(find_box_id(n))));
+                self.let_go(&ctx);
             }
         }
         if (down || up) && self.pressed && boxed(ctx.memory(|m| m.focused())).is_none() {
@@ -469,8 +583,12 @@ impl FindBar {
     }
 
     fn note_holder(&mut self, ctx: &egui::Context) {
-        self.holds = boxed(ctx.memory(|m| m.focused()));
-        self.last = self.holds.unwrap_or(self.last);
+        // Something in a menu that was opened from the strip: the strip has it back once the menu is closed.
+        let menu = self.menu || egui::Popup::is_any_open(ctx);
+        self.holds = self.place(ctx.memory(|m| m.focused())).or(self.holds.filter(|h| menu && matches!(h, Place::Button(_))));
+        if let Some(Place::Box(n)) = self.holds {
+            self.last = n;
+        }
     }
 
     fn last_box(&self, can_replace: bool) -> usize {

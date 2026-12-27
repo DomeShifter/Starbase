@@ -9,8 +9,10 @@
 //! can't see, else left alone and counted, with the reason in the window.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
 use egui::{Id, Key, Ui};
+use gridcraft_engine::DocState;
 use gridcraft_engine::core::{CellRef, RangeRef, Value, split_sheet};
 use gridcraft_engine::model::{Cell, Visibility, Workbook};
 use gridcraft_ui_egui::SheetApp;
@@ -47,6 +49,26 @@ pub struct FindReplace {
     shown: Option<(usize, CellRef, Option<Cell>)>,
     /// The file the strip was opened in.
     doc: Option<u64>,
+    /// The person's own last step, right after a Replace or its Undo in the strip.
+    step: Option<OwnStep>,
+}
+
+/// The person's own steps as Undo and Redo know them: another one after an edit here, the same after
+/// somebody else's.
+struct OwnStep {
+    undo: (usize, Weak<Workbook>),
+    redo: usize,
+}
+
+impl OwnStep {
+    fn of(d: &DocState) -> OwnStep {
+        OwnStep { undo: (d.undo.len(), d.undo.last().map_or_else(Weak::new, |e| Arc::downgrade(&e.wb))), redo: d.redo.len() }
+    }
+
+    fn still(&self, d: &DocState) -> bool {
+        let now = OwnStep::of(d);
+        (self.undo.0, self.redo) == (now.undo.0, now.redo) && self.undo.1.ptr_eq(&now.undo.1)
+    }
 }
 
 /// The cells that have the words, counted once for each wish and workbook.
@@ -61,6 +83,8 @@ struct Found {
     /// In the order of the sheets, row by row; without those on hidden sheets.
     cells: Vec<(usize, CellRef)>,
     hidden: usize,
+    /// "This sheet" has none: so many are on the others that aren't hidden.
+    others: usize,
     /// The words or the range can't be read.
     error: Option<String>,
 }
@@ -68,9 +92,10 @@ struct Found {
 /// Where to go from the selected cell.
 #[derive(Clone, Copy)]
 enum Go {
-    /// The first match there is.
-    First,
-    /// The selected cell when it is a match, else the next.
+    /// The selected cell when it is a match, else the next on its sheet, round; on another sheet only when
+    /// this one has none.
+    Typed,
+    /// The selected cell when it is a match, else the next in the file.
     Here,
     /// So many matches on (minus: back).
     Step(i32),
@@ -79,6 +104,8 @@ enum Go {
 /// How many changed cells Undo brings back for certain: each is one step, and a file that isn't
 /// edited live keeps 100 of them (the engine's `UNDO_LIMIT`; the server keeps more).
 const UNDO_KEPT: usize = 100;
+/// What the strip says instead of entering a formula that is being typed.
+const FORMULA_FIRST: &str = "Finish the formula first.";
 /// Typing pauses this long before `Many` is worked out: it can mean reading every cell.
 const PAUSE: f64 = 0.4;
 
@@ -323,12 +350,15 @@ impl FindReplace {
         // Delete the word before: no app uses it, and a browser closes the tab.
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W) | i.consume_key(egui::Modifiers::CTRL, Key::W));
         let can_replace = !app.session.read_only;
+        // Something was done on the page since the Replace: Ctrl+Z in a box is the box's own again.
+        let same = app.session.active().zip(self.step.as_ref()).is_some_and(|(d, s)| s.still(d));
+        self.strip.page_undo &= same && app.editor.is_none();
         let asked = self.strip.keys(
             ui,
             FindKeys {
                 covered: crate::input::modal_showing(&ctx),
                 can_replace,
-                page_f3: app.editor.as_ref().is_some_and(|e| e.python || e.text.trim_start().starts_with('=')),
+                page_f3: formula_open(app),
                 ctrl_h: crate::emacs_keys::take_at(&ctx, Key::H),
             },
         );
@@ -336,12 +366,18 @@ impl FindReplace {
             self.opened(app, words);
         }
         if can_replace {
-            for _ in 0..asked.undo {
-                app.run_or_alert("edit.undo", json!({}));
+            for id in std::iter::repeat_n("edit.undo", asked.undo).chain(std::iter::repeat_n("edit.redo", asked.redo)) {
+                app.run_or_alert(id, json!({}));
+            }
+            if asked.undo + asked.redo > 0 {
+                self.note_step(app);
             }
         }
         if !self.strip.open {
             self.forget();
+            if asked.handed_over {
+                give_back(app);
+            }
             return if asked.handed_over { None } else { focus };
         }
         if self.shown.as_ref().is_some_and(|(s, c, _)| Some((*s, *c)) != here(app)) {
@@ -350,6 +386,9 @@ impl FindReplace {
         self.count(app, &ctx, asked.step != 0);
         if self.done.as_mut().is_some_and(|d| !d.stands(app)) {
             self.done = None;
+        }
+        if self.status == FORMULA_FIRST && !formula_open(app) {
+            self.status.clear();
         }
         let count = self.count_words();
         let said = self.done.as_ref().map_or_else(|| self.status.clone(), Done::says);
@@ -394,11 +433,12 @@ impl FindReplace {
         }
         if !self.strip.open {
             self.forget();
+            give_back(app);
             return focus;
         }
         if out.words {
             self.say_nothing();
-            self.go(app, &ctx, Go::First);
+            self.go(app, &ctx, Go::Typed);
         }
         let step = asked.step + out.step;
         if step != 0 {
@@ -446,6 +486,7 @@ impl FindReplace {
         let within = ["", ", all sheets", ", range"][self.scope.min(2)];
         match at {
             Some(i) => format!("{} of {n}{within}", i + 1),
+            None if f.others > 0 => format!("None on this sheet, {} on others", f.others),
             None if n == 0 => format!("0 of 0{within}"),
             None => format!("{n} found{within}"),
         }
@@ -457,7 +498,12 @@ impl FindReplace {
         let Some(d) = app.session.active() else { return };
         let active = d.wb.active_sheet();
         let wish = format!("{:?}", (&self.strip.find, self.scope, &self.range, self.match_case, self.whole, self.regex, self.formulas));
-        let sheet = (self.scope != 1).then_some(active);
+        // A range can name another sheet: that is the one it is for, whichever is open.
+        let sheet = match self.scope {
+            1 => None,
+            2 => Some(self.places(app).ok().and_then(|p| p.first().map(|p| p.0)).unwrap_or(active)),
+            _ => Some(active),
+        };
         let before = self.found.as_ref().map(|f| (f.wish == wish, f.sheet == sheet));
         if before == Some((true, true))
             && let Some(f) = &mut self.found
@@ -472,7 +518,7 @@ impl FindReplace {
                 return;
             }
         }
-        let (mut cells, mut hidden, mut error) = (vec![], 0, None);
+        let (mut cells, mut hidden, mut others, mut error) = (vec![], 0, 0, None);
         match Matcher::new(self).and_then(|m| Ok((m, self.cells(app)?))) {
             Ok((m, all)) if !self.strip.find.is_empty() => {
                 for (s, c) in all {
@@ -481,12 +527,19 @@ impl FindReplace {
                     }
                     if d.wb.sheets[s].visibility == Visibility::Visible { cells.push((s, c)) } else { hidden += 1 }
                 }
+                // None on this sheet: are there any elsewhere?
+                if self.scope == 0 && cells.is_empty() {
+                    for (s, sh) in d.wb.sheets.iter().enumerate().filter(|(s, _)| *s != active) {
+                        let n = sh.cells.iter().filter(|(c, _)| self.decide(&d.wb, s, *c, &m) != Judged::Nothing).count();
+                        if sh.visibility == Visibility::Visible { others += n } else { hidden += n }
+                    }
+                }
             }
             Ok(_) => {}
             Err(e) => error = Some(e),
         }
         cells.sort_by_key(|(s, c)| (*s, c.row, c.col));
-        self.found = Some(Found { wish, sheet, of: WorkbookMark::of(d), stale: None, cells, hidden, error });
+        self.found = Some(Found { wish, sheet, of: WorkbookMark::of(d), stale: None, cells, hidden, others, error });
         match before {
             // An edit: the match is still shown while it holds the same.
             Some((true, true)) => {
@@ -518,11 +571,14 @@ impl FindReplace {
         })
     }
 
-    /// Selects a match and shows it. Not while the open cell can't be entered.
+    /// Selects a match and shows it. Typing in the box never enters an open cell: then it only counts.
     fn go(&mut self, app: &mut SheetApp, ctx: &egui::Context, to: Go) {
-        // Typing words that aren't there closes no open cell.
         self.count(app, ctx, true);
-        if self.found.as_ref().is_none_or(|f| f.cells.is_empty()) || !enter_open_cell(app) {
+        if matches!(to, Go::Typed) && app.editor.is_some() {
+            return;
+        }
+        // Words that aren't there close no open cell.
+        if self.formula_waits(app) || self.found.as_ref().is_none_or(|f| f.cells.is_empty()) || !enter_open_cell(app) {
             return;
         }
         self.count(app, ctx, true);
@@ -531,7 +587,11 @@ impl FindReplace {
         let from = f.cells.iter().take_while(|m| before(m)).count() as i64;
         let on_one = f.cells.get(from as usize) == Some(&(sheet, at));
         let i = match to {
-            Go::First => 0,
+            Go::Typed => {
+                let of_sheet = f.cells.partition_point(|m| m.0 < sheet)..f.cells.partition_point(|m| m.0 <= sheet);
+                // None here: `from` is then the first of the next sheet that has one.
+                if from < of_sheet.end as i64 || of_sheet.is_empty() { from } else { of_sheet.start as i64 }
+            }
             Go::Here => from,
             Go::Step(by) if by > 0 => from + i64::from(on_one) + i64::from(by) - 1,
             Go::Step(by) => from + i64::from(by),
@@ -539,6 +599,22 @@ impl FindReplace {
         let Some(&(s, c)) = f.cells.get(i.rem_euclid(f.cells.len().max(1) as i64) as usize) else { return };
         Self::select(app, s, c);
         self.show(app, (s, c));
+    }
+
+    /// A formula that is being typed is never entered from here, finished or not: a broken one would
+    /// stand in the cell as an error, for everybody. The strip says what to do.
+    fn formula_waits(&mut self, app: &SheetApp) -> bool {
+        let waits = formula_open(app);
+        if waits {
+            self.status = FORMULA_FIRST.into();
+        }
+        waits
+    }
+
+    /// Something was replaced, undone or redone from the strip: Ctrl+Z there is the page's Undo.
+    fn note_step(&mut self, app: &SheetApp) {
+        self.strip.page_undo = true;
+        self.step = app.session.active().map(OwnStep::of);
     }
 
     /// The (sheet, range) pairs to search, in order, starting with the active sheet; what to say
@@ -585,7 +661,7 @@ impl FindReplace {
     /// Replaces in the match that is shown and shows the next. When it isn't shown any more (somebody
     /// changed it, or another cell was clicked) this only shows one.
     fn replace_one(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        if !enter_open_cell(app) {
+        if self.formula_waits(app) || !enter_open_cell(app) {
             return;
         }
         self.count(app, ctx, true);
@@ -597,8 +673,11 @@ impl FindReplace {
         let left = match app.session.active().map(|d| self.decide(&d.wb, s, c, &m)) {
             Some(Judged::Leave(why)) => Some(why),
             Some(Judged::Write(new)) => {
+                self.strip.page_undo = false;
                 let refused = write(app, s, c, &new).err();
-                self.strip.page_undo = refused.is_none();
+                if refused.is_none() {
+                    self.note_step(app);
+                }
                 refused
             }
             _ => None,
@@ -670,7 +749,7 @@ impl FindReplace {
 
     /// Replaces every match in the search area. All cells are judged before the first is written.
     fn replace_all(&mut self, app: &mut SheetApp) {
-        if !enter_open_cell(app) {
+        if self.formula_waits(app) || !enter_open_cell(app) {
             return;
         }
         // What can't be read stands in the count's place.
@@ -703,7 +782,10 @@ impl FindReplace {
         {
             app.run_or_alert("sheet.activate", json!({ "sheet": b }));
         }
-        self.strip.page_undo = done.changed > 0;
+        self.strip.page_undo = false;
+        if done.changed > 0 {
+            self.note_step(app);
+        }
         self.done = Some(done);
     }
 
@@ -712,7 +794,8 @@ impl FindReplace {
     fn quiet_line(&mut self, app: &SheetApp, ctx: &egui::Context, replaces: bool) -> String {
         let mut out = vec![];
         if let Some(n) = self.found.as_ref().map(|f| f.hidden).filter(|n| *n > 0) {
-            out.push(format!("{n} more on hidden sheets."));
+            let more = if self.found.as_ref().is_some_and(|f| f.cells.len() + f.others > 0) { "more " } else { "" };
+            out.push(format!("{n} {more}on hidden sheets."));
         }
         if !replaces {
             return out.join(" ");
@@ -818,6 +901,18 @@ fn here(app: &SheetApp) -> Option<(usize, CellRef)> {
 
 fn cell_at(app: &SheetApp, sheet: usize, c: CellRef) -> Option<Cell> {
     app.session.active()?.wb.sheets.get(sheet)?.cell(c).cloned()
+}
+
+/// The strip closed: the keyboard is the open cell's again.
+fn give_back(app: &mut SheetApp) {
+    if let Some(ed) = &mut app.editor {
+        ed.request_focus = true;
+    }
+}
+
+/// A formula or code is being typed (the rule of `bottom::switch_to`).
+fn formula_open(app: &SheetApp) -> bool {
+    app.editor.as_ref().is_some_and(|e| e.python || e.text.trim_start().starts_with('='))
 }
 
 /// Enters the cell that is being typed in, as Enter would. False: it was refused (GridCraft says why)
