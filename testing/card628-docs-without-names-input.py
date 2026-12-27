@@ -49,7 +49,7 @@ def word_file(more=""):
     p = lambda t: f"<w:p>{t}</w:p>"  # noqa: E731
     r = lambda t: f"<w:r><w:t>{t}</w:t></w:r>"  # noqa: E731
     body = (p(r("Spring garden plan")) + p('<w:commentRangeStart w:id="1"/>' + r(STAYS[1]) + '<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>')
-            + p(r(STAYS[2]) + f'<w:ins w:id="5" w:author="ZqInsert" {WHEN}>{r("More pots.")}</w:ins><w:del w:id="6" w:author="ZqDelete" {WHEN}><w:r><w:delText>Old</w:delText></w:r></w:del>') + p(PICTURE) + (p(r(more)) if more else ""))
+            + p(r(STAYS[2]) + f'<w:ins w:id="5" w:author="ZqInsert" {WHEN}>{r("More pots.")}</w:ins><w:del w:id="6" w:author="ZqDelete" {WHEN}><w:r><w:delText>Old</w:delText></w:r></w:del>') + p(PICTURE) + (p(more if more.startswith("<") else r(more)) if more else ""))
     rel = lambda i, kind, to: f'<Relationship Id="{i}" Type="{kind if "://" in kind else OFFICE + "/" + kind}" Target="{to}"/>'  # noqa: E731
     rels = lambda *a: f'<Relationships xmlns="{PACKAGE}/relationships">{"".join(a)}</Relationships>'  # noqa: E731
     over = {"/word/document.xml": "wordprocessingml.document.main", "/word/comments.xml": "wordprocessingml.comments", "/word/header1.xml": "wordprocessingml.header",
@@ -164,7 +164,7 @@ class Doc:
 
 def one_file(d, n):
     files = d.files(1)
-    check(f"{n} one file, called as the document", [f[0] for f in files] == [d.name + ".docx"], [f[0] for f in files])
+    check(f"{n} one file, called as the document and \"without names\"", [f[0] for f in files] == [d.name + " without names.docx"], [f[0] for f in files])
     data = files[0][1]
     check(f"{n} no name in any part of it", not found(data, ["Zq"]), found(data, NAMES))
     check(f"{n} the picture is in it, under another name", [z.read(i) for z in [zipfile.ZipFile(io.BytesIO(data))] for i in z.namelist() if "/media/" in i] == [PNG])
@@ -227,7 +227,7 @@ def three(d):
 
 def pdf_file(d, n):
     files = d.files(1)
-    check(f"{n} one file, called as the document", [f[0] for f in files] == [d.name + ".pdf"], [f[0] for f in files])
+    check(f"{n} one file, called as the document and \"without names\"", [f[0] for f in files] == [d.name + " without names.pdf"], [f[0] for f in files])
     data = files[0][1]
     check(f"{n} no name in any object of the PDF", names_in_pdf(data) == [], names_in_pdf(data))
     check(f"{n} the title is in it", b"Spring garden plan" in data)
@@ -262,8 +262,11 @@ def four(d):
 def five(d):
     before = d.server()
     d.open("PDF")
+    d.s.shot("pdf-window-fields")
+    check("5 the window says that fields come out empty", d.window()["fields"], d.window())
     d.press("download")
     pdf_file(d, 5)
+    shutil.copy(d.got[0].path(), f"shots/{br}-without-names-fields.pdf")
     check("5 the file is as it was", d.server() == before)
 
 
@@ -280,6 +283,8 @@ def six(d):
 
 
 HELD = []
+# As Word writes a field: with the text it last showed.
+FIELDS = "".join(f"""{r(label)}<w:fldSimple w:instr=" {code} ">{r(shown)}</w:fldSimple>""" for label, code, shown in (("By: ", "AUTHOR", "ZqShownAuthor"), (" For: ", "DOCPROPERTY Company", "ZqShownCompany"), (" End", "TITLE", "Spring garden plan")))
 
 
 def session(theme, who, size=(1200, 700)):
@@ -320,7 +325,7 @@ for who, cases in (("ada", (("1", one), ("2", two), ("4", four), ("6", six))), (
                 with s.setup():
                     if n == "6":
                         s.ctx.route("**/emoji/*.ttf", lambda r: HELD.append(r))
-                    d = Doc(s, n, who, "Party \U0001F389" if n == "6" else "")
+                    d = Doc(s, n, who, {"6": "Party \U0001F389", "5": FIELDS}.get(n, ""))
                 fn(d)
             except Exception as e:
                 traceback.print_exc()

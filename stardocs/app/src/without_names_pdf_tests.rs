@@ -10,10 +10,10 @@ use serde_json::json;
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0\x00\x10\x4a\x46\x49\x46\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdb\x00\x43\x00\x50\x37\x3c\x46\x3c\x32\x50\x46\x41\x46\x5a\x55\x50\x5f\x78\xc8\x82\x78\x6e\x6e\x78\xf5\xaf\xb9\x91\xc8\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xdb\x00\x43\x01\x55\x5a\x5a\x78\x69\x78\xeb\x82\x82\xeb\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xc0\x00\x11\x08\x00\x02\x00\x04\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xff\xc4\x00\x15\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xc4\x00\x15\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x04\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00\x90\x00\xa1\xff\xd9";
 
 /// Names that an ordinary PDF brings along: the search would find them.
-const IN_AN_ORDINARY_ONE: &str = "ZqCreator ZqDescription";
+const IN_AN_ORDINARY_ONE: &str = "ZqCreator ZqDescription ZqShownAuthor ZqShownSaver ZqShownCompany ZqShownManager ZqShownUser ZqShownHead";
 const BESIDE_THE_PAGE: &str = "ZqComment ZqReply";
 /// What stays: the window tells to check it ...
-const STAYS: &str = "KxTitle KxKeyword KxBody KxInserted KxHeader KxFooter KxNote KxPropertyText KxLink KxBookmark KxAltText KxInside";
+const STAYS: &str = "KxTitle KxKeyword KxBody KxInserted KxHeader KxFooter KxNote KxPropertyText KxLink KxBookmark KxAltText KxInside KxProject";
 /// ... and what no PDF has: the window doesn't speak of it.
 const NOT_IN_A_PDF: &str = "KxHidden KxStyle KxField KxTableTitle KxTableText";
 
@@ -182,6 +182,9 @@ fn same_pages(name: &str, doc: &Document) {
     one.core.creator.clear();
     one.comments.values_mut().for_each(|c| c.author = SOMEBODY.into());
     one.revisions.iter_mut().for_each(|r| r.author = SOMEBODY.into());
+    for story in fields_with_names(&one) {
+        empty_fields(&mut one, story);
+    }
     for markup in [false, true] {
         let made = pages(&pdf_without_names(doc, &options(markup)).unwrap());
         assert!(made == pages(&plain_pdf(&one, markup)), "{name}, markup {markup}");
@@ -252,6 +255,40 @@ fn the_document_is_only_read() {
     assert!(before == (doc.core.clone(), doc.settings.clone(), plain_pdf(&doc, true)));
 }
 
+/// A document from Word whose author, company ... are gone from its properties still shows them in its fields.
+#[test]
+fn a_field_shows_the_name_it_showed_last_until_it_is_emptied() {
+    let mut d = full();
+    d.core.creator.clear();
+    d.core.last_modified_by.clear();
+    let page = |pdf: &[u8]| page_text(pdf);
+    assert!(page(&plain_pdf(&d, false)).contains("ZqShownAuthor") && page(&plain_pdf(&d, false)).contains("ZqShownSaver"));
+    assert!(!fields_with_names(&d).is_empty() && nobody_in(&d).is_err());
+    let copy = page(&pdf_without_names(&d, &options(false)).unwrap());
+    assert!(!copy.contains("ZqShown") && copy.contains("KxProject") && copy.contains("KxBody"), "{copy}");
+}
+
+#[test]
+fn which_fields_show_a_name() {
+    for code in [
+        "AUTHOR",
+        "author",
+        r"LASTSAVEDBY \* Upper",
+        "USERINITIALS",
+        "INFO  Author",
+        r#"DOCPROPERTY "Last saved by" \* MERGEFORMAT"#,
+        "DOCPROPERTY Company",
+        "COMMENTS",
+    ] {
+        assert!(shows_a_name(code), "{code}");
+    }
+    for code in
+        ["", "TITLE", "PAGE", "DOCPROPERTY Title", "DOCPROPERTY Project", "QUOTE Author", "REF Author", r"INFO Title \* Author", "DOCPROPERTY"]
+    {
+        assert!(!shows_a_name(code), "{code}");
+    }
+}
+
 /// The check by itself: it stops a name that [`clean`] left.
 #[test]
 fn a_name_left_in_memory_is_noticed() {
@@ -259,6 +296,14 @@ fn a_name_left_in_memory_is_noticed() {
     assert!(nobody_in(&d).is_err());
     clean(&mut d);
     assert_eq!(nobody_in(&d), Ok(()));
+    let clean_one = d.clone();
     d.comments.values_mut().next().unwrap().author = "Zq".into();
+    assert!(nobody_in(&d).is_err());
+    d = clean_one;
+    let line = Document::from_text("By ");
+    d.body.extend(line.body.iter().cloned());
+    let path = d.para_paths(StoryRef::Body).pop().unwrap();
+    let field = InlineObject::Field { instr: "AUTHOR".into(), result: "Zq".into(), locked: false, dirty: false, code: false, form: String::new() };
+    d.para_mut(StoryRef::Body, &path).unwrap().insert_object(3, field, &Default::default()).unwrap();
     assert!(nobody_in(&d).is_err());
 }

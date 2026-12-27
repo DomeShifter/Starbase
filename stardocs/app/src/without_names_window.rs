@@ -17,6 +17,8 @@ const WIDTH: f32 = 520.0;
 const LINE: &str = "A copy to hand in. The document here stays as it is, names included.";
 const OUT: &str = "Left out";
 const PROPERTIES: &str = "Description, category, company, the file's own properties, and hidden data from other programs";
+/// Only when the document has such fields.
+const FIELDS: &str = "The text of fields that show one of these: they are empty in the copy";
 const STILL: &str = "Still in it: check these yourself";
 const SEEN: &str = "Names you can see: in the text, in comments, in pictures and in the file name";
 const UNSEEN: &str = "Names you can't see at once: in hidden text and unused headers and footers, in links, fields, sources, bookmarks, styles, lists and form boxes, in the names and descriptions of pictures, shapes and tables, and in what pictures carry inside";
@@ -82,6 +84,8 @@ struct Counted {
     /// There are tracked changes of a kind that isn't counted (a table row's, a header's formatting).
     others: bool,
     files: bool,
+    /// Fields show an author, a company ... (without_names.rs).
+    fields: bool,
 }
 
 /// Whether the page shows a document: it may still be on its way, or could not be opened.
@@ -115,7 +119,7 @@ impl WithoutNames {
         if o.at != Some(app.session.rev()) {
             (o.at, o.counted) = (Some(app.session.rev()), Counted::of(app));
         }
-        let name = crate::download::name(app, link, o.format.ext(), "");
+        let name = name_of_copy(&crate::download::name(app, link, o.format.ext(), ""));
         let look = Look::pick(crate::theme::is_dark());
         let options = FormOptions {
             id: "without-names",
@@ -161,7 +165,7 @@ impl WithoutNames {
     pub fn state(&self) -> Value {
         let Some(o) = &self.open else { return Value::Null };
         let c = &o.counted;
-        json!({ "comments": c.comments, "suggestions": c.suggestions, "files": c.files, "pdf": o.format == Format::Pdf, "problem": o.problem })
+        json!({ "comments": c.comments, "suggestions": c.suggestions, "files": c.files, "fields": c.fields, "pdf": o.format == Format::Pdf, "problem": o.problem })
     }
 }
 
@@ -187,6 +191,7 @@ impl Open {
         let mut out = vec!["Author and Last saved by"];
         out.extend(names.as_deref());
         out.push(PROPERTIES);
+        out.extend(self.counted.fields.then_some(FIELDS));
         points(ui, &out);
         ui.add_space(space::S);
         heading(ui, STILL);
@@ -220,6 +225,12 @@ impl Open {
     }
 }
 
+/// Another name than the ordinary download has, or somebody hands in the wrong one of the two.
+fn name_of_copy(name: &str) -> String {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    format!("{stem} without names.{ext}")
+}
+
 /// Makes the PDF that was asked for with `params` (the file's name, and whether comments and suggestions are on the page).
 pub fn make_pdf(app: &WordApp, params: &Value) -> Result<(), String> {
     let opts = wordcraft_engine::cmd::file::export_options(&app.session, params);
@@ -235,7 +246,13 @@ impl Counted {
         // A move is one suggestion with two ends.
         let moves = review::move_changes(s).len().div_ceil(2);
         let suggestions = texts + moves + review::format_changes(s).len();
-        Counted { comments: s.doc.comments.len(), suggestions, others: suggestions == 0 && !s.doc.revisions.is_empty(), files: files_inside(&s.doc) }
+        Counted {
+            comments: s.doc.comments.len(),
+            suggestions,
+            others: suggestions == 0 && !s.doc.revisions.is_empty(),
+            files: files_inside(&s.doc),
+            fields: !crate::without_names::fields_with_names(&s.doc).is_empty(),
+        }
     }
 
     /// "2 comments and 1 suggestion"; `None` = there are none.

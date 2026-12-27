@@ -24,7 +24,7 @@ struct Held {
 }
 
 /// The PDF that waits: one, so a second press doesn't make a second file. One without names (card 628) waits beside
-/// it: neither may come instead of the other, their files have the same name.
+/// it, so that neither comes instead of the other. They are made in the order they were asked for.
 #[derive(Clone, Default)]
 pub struct PdfWait(Rc<RefCell<Vec<Held>>>);
 
@@ -70,16 +70,23 @@ impl PdfWait {
             return;
         }
         message_bar::clear(ctx, BAR);
-        let mut held = self.0.take();
-        // Last, so that a "nothing was downloaded" stays to be read.
-        held.sort_by_key(|h| h.id == HELD);
-        for h in held {
-            Self::make(app, ctx, h, font);
+        let mut said: Vec<String> = Vec::new();
+        for h in self.0.take() {
+            said.extend(Self::make(app, h, font));
+        }
+        // All in one message: a second one would take the place of the first.
+        if let [first, _, ..] = said.as_mut_slice() {
+            if !first.ends_with('.') {
+                first.push('.');
+            }
+        }
+        if !said.is_empty() {
+            message_bar::say(ctx, BAR, &said.join(" "), None);
         }
     }
 
-    fn make(app: &mut WordApp, ctx: &egui::Context, h: Held, font: EmojiFont) {
-        use starbase_design::ui::message_bar;
+    /// Gives what is to be said about it.
+    fn make(app: &mut WordApp, h: Held, font: EmojiFont) -> Option<String> {
         let colour = font == EmojiFont::Here;
         if !colour {
             wordcraft_fonts::FontDb::global().set_color_emoji_missing(true);
@@ -89,15 +96,15 @@ impl PdfWait {
         let made = if nameless { make_pdf(app, &h.params) } else { app.run_held_pdf(&h.id, h.params).map(drop) };
         if let Err(e) = made {
             log::warn!("{}: {e}", h.id);
-            if nameless {
-                // Its window is closed by now.
-                message_bar::say(ctx, BAR, &e, None);
-            }
-            app.status(e);
+            app.status(e.clone());
+            // Its window is closed by now.
+            nameless.then_some(e)
         } else if !colour {
             let what = if print { "they print" } else { "they are" };
             let place = if print { "" } else { " in the PDF" };
-            message_bar::say(ctx, BAR, &format!("Couldn't load the colour emoji, so {what} in black and white{place}"), None);
+            Some(format!("Couldn't load the colour emoji, so {what} in black and white{place}"))
+        } else {
+            None
         }
     }
 }

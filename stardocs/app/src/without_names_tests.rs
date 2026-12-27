@@ -14,10 +14,11 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x04\0\0\0\x02\x08\x02\0
 /// Places from which an ordinary download brings the name along: the search would find it.
 const IN_AN_ORDINARY_ONE: &str = "ZqCreator ZqLastSaved ZqDescription ZqCategory ZqCustom ZqCompany ZqManager ZqTemplate ZqTemplatePath \
     ZqComment ZqReply ZqInitials ZqInsert ZqDelete ZqMoveFrom ZqMoveTo ZqFormat ZqParagraph ZqHeaderChange \
-    ZqFooterChange ZqNoteChange ZqStore ZqVariable ZqMailData ZqQuickPart ZqEditor ZqBinding ZqSchema ZqTheme zqphoto ZqBudget";
+    ZqFooterChange ZqNoteChange ZqStore ZqVariable ZqMailData ZqQuickPart ZqEditor ZqBinding ZqSchema ZqTheme zqphoto ZqBudget \
+    ZqShownAuthor ZqShownSaver ZqShownCompany ZqShownManager ZqShownUser ZqShownHead";
 /// What stays: the texts a person sees, and what the window tells to check.
 const STAYS: &str = "KxBody KxTitle KxSubject KxKeyword KxCommentWords KxHeader KxFooter KxNote KxLink KxField KxBookmark KxAltText KxPropertyText KxStyle KxInserted \
-    KxHidden KxTableTitle KxTableText";
+    KxHidden KxTableTitle KxTableText KxProject";
 
 fn change(tag: &str, id: u32, who: &str, inside: &str) -> String {
     format!(r#"<w:{tag} w:id="{id}" w:author="{who}" w:date="2026-12-01T10:00:00Z">{inside}</w:{tag}>"#)
@@ -25,6 +26,13 @@ fn change(tag: &str, id: u32, who: &str, inside: &str) -> String {
 
 fn run(words: &str) -> String {
     format!("<w:r><w:t>{words}</w:t></w:r>")
+}
+
+/// A field as Word writes it: its code, and the text it last showed.
+fn field(code: &str, shows: &str) -> String {
+    let mark = |kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let code = format!(r#"<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>"#);
+    [mark("begin"), code, mark("separate"), shows.to_owned(), mark("end")].concat()
 }
 
 fn rel(id: &str, kind: &str, target: &str, more: &str) -> String {
@@ -70,6 +78,10 @@ fn body() -> String {
             run("inside")
         ),
         r#"<w:fldSimple w:instr=" AUTHOR "/>"#.into(),
+        field(r"AUTHOR  \* Upper  \* MERGEFORMAT", &run("ZqShownAuthor")) + &field("LASTSAVEDBY", &run("ZqShownSaver")),
+        field("DOCPROPERTY  Company", &run("ZqShownCompany")) + &field(r#"DOCPROPERTY "Manager" \* MERGEFORMAT"#, &run("ZqShownManager")),
+        // With a picture in it the engine keeps the text as ordinary content.
+        field("USERNAME", &(run("ZqShownUser") + picture)) + &field("DOCPROPERTY Project", &run("KxProject")),
         format!(r#"<w:permStart w:id="40" w:ed="ZqEditor"/>{}<w:permEnd w:id="40"/>{control}"#, run("free")),
         format!(r#"<w:pPr><w:pStyle w:val="Own"/></w:pPr>{picture}{object}<w:r><w:footnoteReference w:id="2"/></w:r>"#),
     ];
@@ -162,7 +174,7 @@ fn file_with(inside: &str, bytes: &[u8]) -> Vec<u8> {
         ("word/_rels/settings.xml.rels", rels(&[rel("rTpl", "attachedTemplate", "file:///C:/Users/ZqTemplatePath/own.dotx", external)])),
         ("word/styles.xml", story("styles", r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Own"><w:name w:val="KxStyle"/><w:basedOn w:val="Normal"/></w:style>"#)),
         ("word/footnotes.xml", story("footnotes", &format!(r#"<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r>{}{}</w:p></w:footnote>"#, run("KxNote"), change("ins", 21, "ZqNoteChange", &run("new"))))),
-        ("word/header1.xml", margin("hdr", 22, "ZqHeaderChange", "KxHeader")),
+        ("word/header1.xml", margin("hdr", 22, "ZqHeaderChange", "KxHeader").replace("</w:p>", &(field("INFO Author", &run("ZqShownHead")) + "</w:p>"))),
         ("word/footer1.xml", margin("ftr", 23, "ZqFooterChange", "KxFooter")),
         ("word/glossary/document.xml", story("glossaryDocument", &quick)),
         ("word/theme/theme1.xml", r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="ZqTheme"><a:themeElements><a:clrScheme name="Office"/><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#.into()),
@@ -256,7 +268,11 @@ fn the_copy_is_the_same_document_and_differs_only_in_its_names() {
     let doc = opened();
     let made = copy_of(&doc);
     let copy = io::open_bytes("copy.docx", &made).unwrap();
-    let plain = io::open_bytes("plain.docx", &ordinary(&doc)).unwrap();
+    let mut plain = io::open_bytes("plain.docx", &ordinary(&doc)).unwrap();
+    // What its fields showed is gone from the copy, and nothing else: tested by its words above.
+    for story in super::fields_with_names(&plain) {
+        super::empty_fields(&mut plain, story);
+    }
     for story in std::iter::once(wordcraft_doc::StoryRef::Body).chain(plain.parts.keys().map(|k| wordcraft_doc::StoryRef::Part(*k))) {
         assert_eq!(copy.plain_text(story), plain.plain_text(story), "{story:?}");
     }

@@ -177,8 +177,16 @@ fn a_pdf_without_names_waits_and_comes_without_names() {
         assert!(b.bar().contains("Preparing the PDF…"), "{}", b.bar());
         b.font.set(EmojiFont::Here);
         b.frames(4);
-        let named: Vec<bool> = got.borrow().iter().map(|(_, pdf)| !names_in(&all_of(pdf)).is_empty()).collect();
-        assert_eq!(named, if before || after { vec![true, false] } else { vec![false] });
+        // In the order they were asked for, each by its own name.
+        let title = b.h.state().app.title_stem();
+        let files: Vec<(String, bool)> = got.borrow().iter().map(|(name, pdf)| (name.clone(), !names_in(&all_of(pdf)).is_empty())).collect();
+        let (ordinary, nameless) = ((format!("{title}.pdf"), true), (format!("{title} without names.pdf"), false));
+        let asked = match (before, after) {
+            (true, _) => vec![ordinary, nameless],
+            (_, true) => vec![nameless, ordinary],
+            _ => vec![nameless],
+        };
+        assert_eq!(files, asked);
         assert_eq!(b.bar(), "");
     }
 }
@@ -200,6 +208,28 @@ fn when_the_waiting_one_cannot_be_made_it_says_so() {
     b.frames(3);
     assert!(got.borrow().is_empty());
     assert_eq!(b.bar(), crate::without_names::NOT_MADE);
+    // With an ordinary one beside it both messages can be read, whichever was asked for first.
+    for ordinary_first in [true, false] {
+        b.font.set(EmojiFont::Coming);
+        got.borrow_mut().clear();
+        if ordinary_first {
+            run(&mut b.h, "file.exportPdf", json!({}));
+        }
+        menu(&mut b.h, &["File", "Download", "PDF, without names"]);
+        b.frames(2);
+        click_target(&mut b.h, "nameless:download");
+        if !ordinary_first {
+            run(&mut b.h, "file.exportPdf", json!({}));
+        }
+        b.frames(2);
+        b.font.set(LOST);
+        b.frames(3);
+        assert_eq!(got.borrow().len(), 1);
+        let grey = "Couldn't load the colour emoji, so they are in black and white in the PDF";
+        let both =
+            if ordinary_first { format!("{grey}. {}", crate::without_names::NOT_MADE) } else { format!("{} {grey}", crate::without_names::NOT_MADE) };
+        assert_eq!(b.bar(), both);
+    }
 }
 
 #[test]
@@ -212,4 +242,16 @@ fn with_another_document_on_the_page_no_pdf_is_made_and_it_says_so() {
     b.frames(3);
     assert!(b.saved.borrow().is_empty());
     assert!(b.bar().contains("no PDF was made"), "{}", b.bar());
+    // One that waits for the old document doesn't stop a nameless one asked for in the new.
+    b.font.set(EmojiFont::Coming);
+    b.h.state_mut().app.session.set_document(wordcraft_doc::Document::from_text("Hi \u{1F600}"));
+    run(&mut b.h, "file.exportPdf", json!({}));
+    b.h.state_mut().app.session.set_document(wordcraft_doc::Document::from_text("New \u{1F600}"));
+    menu(&mut b.h, &["File", "Download", "PDF, without names"]);
+    steps(&mut b.h, 2);
+    click_target(&mut b.h, "nameless:download");
+    b.frames(2);
+    b.font.set(EmojiFont::Here);
+    b.frames(3);
+    assert_eq!(b.saved.borrow().len(), 1, "{}", b.bar());
 }

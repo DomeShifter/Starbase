@@ -69,14 +69,14 @@ fn download_gives_one_file_without_names_and_leaves_the_document_alone() {
     open(&mut h);
     assert!(got.borrow().is_empty(), "nothing before Download is pressed");
     let title = h.state().app.title_stem();
-    assert!(on_screen(&h, &format!("File name: {title}.docx")));
+    assert!(on_screen(&h, &format!("File name: {title} without names.docx")));
     click_target(&mut h, "nameless:download");
     steps(&mut h, 3);
     assert!(!is_open(&h));
     assert!(mark(&h) == before, "the document is as it was");
     let files = got.borrow();
     let [(name, bytes)] = files.as_slice() else { panic!("{} files", files.len()) };
-    assert_eq!(*name, format!("{title}.docx"));
+    assert_eq!(*name, format!("{title} without names.docx"));
     let all = everything(bytes);
     assert!(all.iter().all(|(_, t)| !t.contains("zq")));
     assert!(all.iter().any(|(_, t)| t.contains("kxbody")));
@@ -96,7 +96,7 @@ fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
         let before = mark(&h);
         open_for(&mut h, Format::Pdf);
         let title = h.state().app.title_stem();
-        assert!(on_screen(&h, &format!("File name: {title}.pdf")));
+        assert!(on_screen(&h, &format!("File name: {title} without names.pdf")) && on_screen(&h, FIELDS));
         assert!(!on_screen(&h, FILES) && !on_screen(&h, UNSEEN) && on_screen(&h, UNSEEN_PDF), "a PDF holds less");
         assert_eq!((on_screen(&h, SEEN), on_screen(&h, SEEN_PDF)), (markup, !markup));
         let says = |words: &str| h.query_all(By::new().label_contains(words)).next().is_some();
@@ -108,13 +108,17 @@ fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
         run(&mut h, "file.exportPdf", json!({}));
         let files = got.borrow();
         let [(name, bytes), (other, ordinary)] = files.as_slice() else { panic!("{} files", files.len()) };
-        assert_eq!((name, other), (&format!("{title}.pdf"), &format!("{title}.pdf")));
+        assert_eq!((name, other), (&format!("{title} without names.pdf"), &format!("{title}.pdf")));
         assert_eq!(names_in(&all_of(bytes)), Vec::<String>::new());
         assert!(!names_in(&all_of(ordinary)).is_empty());
         let text = |pdf: &[u8]| all_of(pdf)[0].1.clone();
         assert!(text(bytes).contains("KxBody"));
         assert_eq!(text(bytes).contains("KxCommentWords"), markup);
-        assert_eq!(text(bytes), text(ordinary).replace("ZqCreator & Son", "").replace("ZqComment", "Author").replace("ZqReply", "Author"));
+        let mut rest = text(ordinary).replace("ZqCreator & Son", "").replace("ZqComment", "Author").replace("ZqReply", "Author");
+        for shown in ["Author", "Saver", "Company", "Manager", "User", "Head"] {
+            rest = rest.replace(&format!("ZqShown{shown}"), "");
+        }
+        assert_eq!(text(bytes), rest);
     }
 }
 
@@ -124,9 +128,10 @@ fn the_pdf_of_a_document_with_nobody_in_it() {
     let got = catch_downloads(&mut h);
     open_for(&mut h, Format::Pdf);
     assert!(h.query_all(By::new().label_contains("ordinary PDF")).next().is_none());
+    assert!(!on_screen(&h, FIELDS));
     keys(&mut h, Modifiers::NONE, Key::Enter);
     assert!(!is_open(&h) && got.borrow().len() == 1 && got.borrow()[0].1.starts_with(b"%PDF"));
-    let said = |comments, suggestions, others| Counted { comments, suggestions, others, files: false }.not_shown();
+    let said = |comments, suggestions, others| Counted { comments, suggestions, others, ..Default::default() }.not_shown();
     assert_eq!(said(0, 0, false), None);
     assert_eq!(said(2, 0, false).unwrap(), "2 comments, as in the ordinary PDF");
     assert_eq!(said(1, 0, true).unwrap(), "1 comment and suggestions, as in the ordinary PDF. The text is as if the suggestions were accepted");
@@ -192,7 +197,7 @@ fn it_says_whose_names_are_replaced_and_follows_the_document() {
     run(&mut h, "text.insert", json!({"text": "very "}));
     steps(&mut h, 2);
     assert!(on_screen(&h, "Names on 1 comment and 1 suggestion: they say \"Author\""), "{:?}", h.state().shell.without_names.state());
-    let said = |comments, suggestions, others| Counted { comments, suggestions, others, files: false }.words();
+    let said = |comments, suggestions, others| Counted { comments, suggestions, others, ..Default::default() }.words();
     assert_eq!(said(0, 0, false), None);
     assert_eq!(said(0, 3, false).unwrap(), "Names on 3 suggestions: they say \"Author\"");
     assert_eq!(said(2, 0, true).unwrap(), "Names on 2 comments and suggestions: they say \"Author\"");
