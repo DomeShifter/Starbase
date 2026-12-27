@@ -1757,6 +1757,31 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
     }
 }
 
+/// Ctrl+P does what File > Print does wherever the keyboard is. The grid's own key is deaf while a cell or a box is
+/// being typed in, so that press had no answer (card 648). The print comes a frame later: letters of this frame
+/// are in the cell then, and like every File command it enters the cell first.
+fn print_key(app: &mut SheetApp, ctx: &egui::Context) {
+    let asked = egui::Id::unique("starsheets_print_key");
+    if ctx.data_mut(|d| d.remove_temp::<bool>(asked)).is_some() {
+        run_entry(app, ctx, "file.print");
+    }
+    let pressed = ctx.input_mut(|i| {
+        let mut pressed = false;
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::P, pressed: true, repeat, modifiers: m, .. } if m.command && !m.shift && !m.alt => {
+                pressed |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        pressed
+    });
+    if pressed {
+        ctx.data_mut(|d| d.insert_temp(asked, true));
+        ctx.request_repaint();
+    }
+}
+
 /// Sheets' keys that GridCraft doesn't have, taken before the grid sees them: Ctrl+/ (keyboard
 /// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and
 /// Ctrl+Shift+V (paste values only). `card` says whether the Smart Fill key fills or first shows
@@ -1778,6 +1803,9 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartf
     }
     if help_windows.shortcuts.open {
         return;
+    }
+    if !covered && app.message.is_none() {
+        print_key(app, ctx);
     }
     // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.
     let held = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: true, .. })));

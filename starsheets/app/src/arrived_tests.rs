@@ -1007,3 +1007,7 @@ fn a_refused_value_not_read_yet_holds_the_page() {
 /// The Find bar on the same page (card 645).
 #[path = "findstrip_tests.rs"]
 mod find_strip;
+
+/// Ctrl+P on the same page (card 648).
+#[path = "print_key_tests.rs"]
+mod print_key;

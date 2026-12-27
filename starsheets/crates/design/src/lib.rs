@@ -719,6 +719,8 @@ pub mod comment_rule;
 #[cfg(test)]
 mod comment_rule_tests;
 #[cfg(feature = "egui")]
+pub mod browser_print;
+#[cfg(feature = "egui")]
 pub mod copy_out;
 #[cfg(all(test, feature = "egui"))]
 mod copy_out_tests;
