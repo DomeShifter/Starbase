@@ -4,7 +4,7 @@
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::book::{Notebook, State};
-use super::state::{Editor, ItemOp, Leave, Notes, Response, ShelfRow};
+use super::state::{Editor, ItemOp, Leave, Notes, Response, ShelfRow, Words};
 
 const TYPED: &str = "words typed just now";
 
@@ -282,7 +282,7 @@ fn notes_leave_a_note_being_put_back_is_the_same_note() {
         n.queue_op("a", "restore");
         type_into(&mut n, "a");
         op(&mut n, 200, serde_json::json!({ "was": "v1", "etag": "v2", "note": { "id": "a", "state": "binned", "binned": "t2" } }));
-        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("t2".into()) }));
+        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("t2".into()), words: Words::Saved }));
         assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned, "the restore is on its way");
         if done {
             n = press_done(n);
@@ -363,9 +363,9 @@ fn notes_leave_a_held_delete_asks_even_without_an_error() {
 fn undone_offline() -> Notes {
     let mut n = typing();
     n.editor = None;
-    n.dirty = true;
     assert!(n.book.as_mut().unwrap().bin("a", "t2"));
     n.queue_op("a", "bin");
+    n.dirty = true;
     assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
     op(&mut n, 0, serde_json::Value::Null);
     undo(&mut n);
@@ -389,7 +389,7 @@ fn try_again(n: &mut Notes) -> Option<&'static str> {
     op.map(|o| o.what)
 }
 
-/// Card 576: the server never had the note (its first save failed too), so the delete is answered "gone" while the
+/// Card 576: the server doesn't have the note any more, so the delete is answered "gone" while the
 /// Undo waits behind it. The note stays, and the same "Try again" saves it. Also typed in since, and still open.
 #[test]
 fn notes_kept_a_delete_answered_gone_keeps_the_note_that_was_undone() {

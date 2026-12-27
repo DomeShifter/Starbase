@@ -558,15 +558,14 @@ fn notes_without_an_answer_an_undo_after_a_save_is_the_pages_own() {
     all_well(&mut n, &mut s);
 }
 
-/// Typed in a note and deleted before that was saved: the server's Bin keeps the note without those words, whatever is
-/// saved later. The page knows, and doesn't take that for somebody else's change.
+/// Typed in a note and deleted before that was saved: the save goes first, and the page knows all of it as its own.
 #[test]
 fn notes_without_an_answer_a_note_typed_in_and_deleted_at_once_is_the_pages_own() {
     for undo_lost in [false, true] {
         let (mut n, mut s) = page();
         type_in(&mut n, "b", "typed");
         delete(&mut n, "b");
-        assert_eq!(settle(&mut n, &mut s), ["bin", "save"]);
+        assert_eq!(settle(&mut n, &mut s), ["save", "bin", "save"]);
         type_in(&mut n, "a", "stored");
         assert_eq!(frame(&mut n, &mut s, if undo_lost { Line::Fine } else { Line::Lost }, 0.0), "save");
         if undo_lost {
@@ -850,4 +849,11 @@ fn notes_typed_then_deleted_at_random() {
         }
     }
     assert!(quiet > 400 && told > 20, "both ends are reached: {quiet} {told}");
+}
+
+/// A save that never gets an answer is given up; a large notebook gets the time it needs on a slow line.
+#[test]
+fn notes_without_an_answer_a_request_ends_by_itself() {
+    use super::state::time_for;
+    assert_eq!((time_for(0), time_for(25 << 20)), (15_000, 15_000 + 262_144));
 }
