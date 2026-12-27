@@ -460,6 +460,26 @@ fn nobody_takes_the_name_of_a_face_that_is_cut_off() {
     }
 }
 
+/// A name goes on to one face only: the most alike, whichever is found first. A face that is less
+/// like it than the grouping asks for doesn't get it.
+#[test]
+fn a_name_goes_on_to_one_face_that_is_like_enough() {
+    const NOT_ENOUGH: [f32; 4] = [0.5, 0.0, 0.0, 0.866];
+    let turned = |after: Vec<Found>| {
+        let t = open();
+        photo(&t, "h", "h");
+        t.with(|ix| faces::keep(ix, "h", M, &[found(0.1, SAM)]));
+        let sam = t.person("Sam", &[face_at(&t, "h", 0.1)], &[]);
+        photo(&t, "h", "k2");
+        t.with(|ix| faces::keep(ix, "k2", M, &after));
+        [0.1, 0.6].map(|x| after.iter().any(|f| f.x == x) && t.state(face_at(&t, "k2", x)).person == Some(sam))
+    };
+    assert_eq!(turned(vec![found(0.1, LIKE_SAM), found(0.6, SAM)]), [false, true], "the one like him first");
+    assert_eq!(turned(vec![found(0.6, SAM), found(0.1, LIKE_SAM)]), [false, true], "Sam first");
+    assert_eq!(turned(vec![found(0.1, LIKE_SAM)]), [true, false], "Sam himself, seen from another side");
+    assert_eq!(turned(vec![found(0.1, NOT_ENOUGH)]), [false, false]);
+}
+
 /// The same picture again: the face in the same place is the same face, also with two that look
 /// exactly alike and are found in another order.
 #[test]
