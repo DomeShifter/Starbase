@@ -46,9 +46,7 @@ pub fn start() {
         let popup = crate::presenter::token().is_some();
         let from_server = !popup && (query_param("file").is_some() || query_param("new").is_some());
         let dirty = Rc::new(Cell::new(false));
-        if !popup
-            && let Err(e) = guard_unload(dirty.clone())
-        {
+        if !popup && let Err(e) = guard_unload(dirty.clone()) {
             log::error!("no unsaved-changes guard: {e}");
         }
         if !popup && let Err(e) = send_preview_on_leave() {
