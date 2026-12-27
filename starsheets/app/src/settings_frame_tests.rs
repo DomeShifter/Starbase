@@ -386,9 +386,9 @@ fn s633_spelling_offers_every_language_of_the_table() {
     h.get_by_label_contains(Language::default().name()).click();
     h.run_steps(3);
     for l in Language::all() {
-        assert!(h.query_all_by_label(l.name()).next().is_some(), "{} is offered", l.name());
+        assert!(h.query_all_by_label_contains(l.name()).next().is_some(), "{} is offered", l.name());
     }
-    h.get_by_label(Language::at(11).name()).click();
+    h.get_by_label_contains(Language::at(11).name()).click();
     h.run_steps(3);
     assert_eq!(crate::spelling::with(|s| s.prefs.lang), Language::at(11));
     let kept = crate::spelling::with(|s| s.prefs).to_json();
