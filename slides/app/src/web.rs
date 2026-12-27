@@ -221,6 +221,7 @@ impl eframe::App for WebShell {
         if self.fonts.get() != self.fonts_seen {
             self.fonts_seen = self.fonts.get();
             self.app.textures.invalidate();
+            self.shell.print.fonts_came();
         }
         // Card 458: the keys by which the engine would put another presentation on the page do what
         // our own menu does.

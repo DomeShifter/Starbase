@@ -27,6 +27,7 @@ mod fonts;
 mod icons;
 mod menu_keys;
 mod pasteprompt;
+mod print;
 mod shell;
 mod theme;
 mod under_window;

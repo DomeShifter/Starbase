@@ -801,6 +801,11 @@ pub mod drive_reason;
 pub mod page_dark;
 /// Card 424: every request says whose page it comes from; no egui.
 pub mod page_person;
+/// "2-4, 7" in a print screen (card 648); no egui.
+pub mod page_range;
+/// Letter or A4 where nobody has chosen (card 648); no egui.
+#[cfg(feature = "settings")]
+pub mod paper_region;
 /// Card 355 S3c: the public-link viewer's header (View only badge or Download).
 #[cfg(feature = "egui")]
 pub mod public_bar;

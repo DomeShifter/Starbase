@@ -1,7 +1,5 @@
 //! Card 646: the toolbar in the order the apps share. Real pointer and keys, found by name.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use egui::{
     Event, Modifiers, PointerButton, Pos2, Rect,
@@ -160,12 +158,12 @@ fn the_zoom_list_sets_a_size_and_fit_also_for_a_viewer() {
 #[test]
 fn print_works_for_a_viewer_and_the_other_buttons_rest() {
     let mut h = harness_on_server(true);
-    let got: Rc<RefCell<Vec<String>>> = Rc::default();
-    let keep = got.clone();
-    h.state_mut().0.app.services.download = Some(Box::new(move |name: &str, _: &[u8]| keep.borrow_mut().push(name.into())));
     steps(&mut h, 4);
     click(&mut h, "Print");
-    assert_eq!(*got.borrow(), ["Quarterly plan.pdf"]);
+    steps(&mut h, 2);
+    assert!(h.state().0.shell.print.is_open());
+    press(&mut h, "Escape");
+    assert!(!h.state().0.shell.print.is_open());
     let before = slides(&h);
     for name in ["New slide", "Undo", "Paint format", "Text box", "Font size", "Bold", "Strikethrough", "Insert link", "Justified"] {
         let n = h.query_all_by_label_contains(name).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(name))).unwrap();

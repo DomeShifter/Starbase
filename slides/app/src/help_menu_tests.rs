@@ -350,6 +350,7 @@ pub(crate) const WINDOWS: &[(&str, fn(&mut Deck))] = &[
     ("About", |h| starbase_design::about::open(&h.ctx)),
     ("Keyboard shortcuts", |h| press(h, menus::SHORTCUTS.keys)),
     ("Search the menus", |h| press(h, menus::SEARCH.keys)),
+    ("Print", |h| press(h, menus::PRINT.keys)),
 ];
 
 /// Two shapes picked, and `name` open over them.
@@ -442,12 +443,13 @@ fn a_box_in_a_window_gets_what_is_typed_and_the_slides_do_not() {
     assert!(slides(&h) == before);
 }
 
-/// The Print page hides the slides, so no key may change them there.
+/// The print screen covers the slides, so no key may change them there.
 #[test]
-fn the_print_page_gets_no_keys_that_change_the_slides() {
+fn the_print_screen_gets_no_keys_that_change_the_slides() {
     let mut h = ready_for("Group");
     press(&mut h, "Ctrl+P");
-    assert!(h.state().0.app.backstage_open(), "control: the Print page is open");
+    let open = |h: &Deck| h.state().0.shell.print.is_open();
+    assert!(open(&h) && !h.state().0.app.backstage_open(), "control: our screen, not DeckCraft's page");
     let before = slides(&h);
     for keys in STRAY {
         no_box(&h);
@@ -456,9 +458,9 @@ fn the_print_page_gets_no_keys_that_change_the_slides() {
     }
     type_text(&mut h, "z");
     assert!(slides(&h) == before, "a letter");
-    assert!(h.state().0.app.backstage_open(), "the page is still there");
+    assert!(open(&h), "the screen is still there");
     press(&mut h, "Escape");
-    assert!(!h.state().0.app.backstage_open(), "Escape goes back");
+    assert!(!open(&h), "Escape goes back");
     press(&mut h, "Ctrl+M");
     assert!(slides(&h) != before, "control: the key works again");
 }
