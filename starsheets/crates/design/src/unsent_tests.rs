@@ -270,6 +270,22 @@ fn s546_refused_is_never_called_kept() {
     assert_eq!(p.keeping(false, false), Keeping::All);
 }
 
+/// Whoever waits with a save asks whether its words are in this browser (card 495).
+#[test]
+fn s495_keep_says_whether_the_words_are_here() {
+    let store = Fake { room: 200, ..Fake::new() };
+    let ann = whose("ann");
+    let mut p = opens(&store, T);
+    let (first, second) = (p.made(T), p.made(T + MINUTE));
+    assert!(!p.keep(&store, None, &copy("one", T), first), "nobody known");
+    assert!(p.keep(&store, Some(&ann), &copy("one", T), first));
+    assert!(!p.keep(&store, Some(&ann), &copy(&"x".repeat(500), T), second), "no room, and the copy there is older");
+    assert_eq!(store.words(), ["one"]);
+    assert!(p.keep(&store, Some(&ann), &copy("one two", T), second));
+    assert!(p.keep(&store, Some(&ann), &copy("one", T), first), "a newer copy has them too");
+    assert_eq!(store.words(), ["one two"]);
+}
+
 /// Nobody known, or no file yet: nothing is kept, and the bar says so.
 #[test]
 fn s546_without_a_person_nothing_is_kept() {
