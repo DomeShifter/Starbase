@@ -219,7 +219,7 @@ fn restore_waits_until_the_picked_version_is_shown() {
     let mut st = state();
     st.selected = Some(8);
     st.opening = true;
-    let mut press = |st: &mut HistoryState| {
+    let press = |st: &mut HistoryState| {
         let at = target(&frame_ui(&ctx, vec![], |ui| history_bar(ui, &look, &rows, st)), "history:restore").center();
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         frame_ui(&ctx, vec![egui::Event::PointerMoved(at)], |ui| history_bar(ui, &look, &rows, st));
