@@ -227,7 +227,7 @@ impl NewPassword {
     /// Draws the window when it is open; Some: ask the server this.
     pub(crate) fn ui(&mut self, ctx: &egui::Context) -> Option<Request> {
         let w = self.window.as_mut()?;
-        let (mut close, mut go) = (false, false);
+        let (mut close, mut cancel, mut go) = (false, false, false);
         house::dialog(ctx, "starsheets_new_password", 400.0, "Set a new password", Some(&mut close), |ui| {
             let room = ui.available_width();
             let who = starbase_design::ui::PersonName::listed(&w.who.name, &w.who.username);
@@ -249,12 +249,12 @@ impl NewPassword {
                 ui.add(starbase_design::ui::copyable(RichText::new(e).size(house::NOTE).color(house::ERROR)));
             }
             match house::actions_gated(ui, &["Cancel", "Set password"], !w.sending && !w.typed.is_empty()) {
-                Some(0) => close = true,
+                Some(0) => cancel = true,
                 Some(_) => go = true,
                 None => {}
             }
         });
-        if close || starbase_design::typing::escape_pressed(ctx) {
+        if close || cancel || starbase_design::typing::escape_pressed(ctx) {
             self.close(ctx);
             return None;
         }
