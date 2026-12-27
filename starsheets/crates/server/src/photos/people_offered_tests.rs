@@ -58,17 +58,24 @@ fn naming_only_offers_the_faces_that_were_there() {
     only_offered(&t, "name", x, sam, SAM);
 }
 
-#[test]
-fn merging_only_offers_the_faces_that_were_there() {
+fn merging_only_offers_the_faces_that_were_there(into_group: bool) {
     // An unnamed group into Sam, and a group named by the merge itself.
-    for into_group in [false, true] {
-        let t = open();
-        let (s, g, x) = (t.face("s", 0.1, SAM), t.face("g", 0.1, BO), small(&t, "x", 0.1, BO));
-        nobodys(&t, "merge", x);
-        let into = if into_group { Who::Loose(s) } else { Who::Person(t.person("Sam", &[s], &[])) };
-        let p = t.with(|ix| faces::merge_many(ix, "ada", &[Who::Loose(g)], into)).0;
-        only_offered(&t, "merge", x, p, BO);
-    }
+    let t = open();
+    let (s, g, x) = (t.face("s", 0.1, SAM), t.face("g", 0.1, BO), small(&t, "x", 0.1, BO));
+    nobodys(&t, "merge", x);
+    let into = if into_group { Who::Loose(s) } else { Who::Person(t.person("Sam", &[s], &[])) };
+    let p = t.with(|ix| faces::merge_many(ix, "ada", &[Who::Loose(g)], into)).0;
+    only_offered(&t, "merge", x, p, BO);
+}
+
+#[test]
+fn merging_only_offers_the_faces_that_were_there_person() {
+    merging_only_offers_the_faces_that_were_there(false);
+}
+
+#[test]
+fn merging_only_offers_the_faces_that_were_there_group() {
+    merging_only_offers_the_faces_that_were_there(true);
 }
 
 /// "Is this Sam?" yes: Sam has a new face to compare with.
@@ -96,44 +103,61 @@ fn confirming_only_offers_the_faces_that_were_there() {
 }
 
 /// "Not Sam": to a question, on Sam's page, or by hiding: the next best is Bo, who is offered.
+fn a_no_only_offers_the_faces_that_were_there(way: &str) {
+    let t = open();
+    let (s, b) = (t.face("s", 0.1, SAM), t.face("b", 0.1, BO));
+    let (sam, bo) = (t.person("Sam", &[s], &[]), t.person("Bo", &[b], &[]));
+    let x = match way {
+        "question" => {
+            let x = small(&t, "x", 0.1, BOTH);
+            t.batch("ada", sam, &[x], &[]).unwrap();
+            x
+        }
+        "remove" => {
+            let x = small(&t, "x", 0.1, BOTH);
+            t.regroup();
+            assert_eq!(t.state(x).person, Some(sam), "control: a guess at Sam");
+            t.act("ada", sam, way, "", &[x]);
+            x
+        }
+        _ => {
+            // Hiding Sam's face in a picture: the other face there is the one most like him now.
+            let (h, x) = (t.face("two", 0.1, SAM), small(&t, "two", 0.6, BOTH));
+            nobodys(&t, way, x);
+            assert_eq!(t.state(h).person, Some(sam), "control: a guess at Sam");
+            t.act("ada", sam, way, "", &[h]);
+            only_offered(&t, way, x, sam, SAM);
+            return;
+        }
+    };
+    only_offered(&t, way, x, bo, BO);
+}
+
 #[test]
-fn a_no_only_offers_the_faces_that_were_there() {
-    for way in ["question", "remove", "ignore", "notface"] {
-        let t = open();
-        let (s, b) = (t.face("s", 0.1, SAM), t.face("b", 0.1, BO));
-        let (sam, bo) = (t.person("Sam", &[s], &[]), t.person("Bo", &[b], &[]));
-        let x = match way {
-            "question" => {
-                let x = small(&t, "x", 0.1, BOTH);
-                t.batch("ada", sam, &[x], &[]).unwrap();
-                x
-            }
-            "remove" => {
-                let x = small(&t, "x", 0.1, BOTH);
-                t.regroup();
-                assert_eq!(t.state(x).person, Some(sam), "control: a guess at Sam");
-                t.act("ada", sam, way, "", &[x]);
-                x
-            }
-            _ => {
-                // Hiding Sam's face in a picture: the other face there is the one most like him now.
-                let (h, x) = (t.face("two", 0.1, SAM), small(&t, "two", 0.6, BOTH));
-                nobodys(&t, way, x);
-                assert_eq!(t.state(h).person, Some(sam), "control: a guess at Sam");
-                t.act("ada", sam, way, "", &[h]);
-                only_offered(&t, way, x, sam, SAM);
-                continue;
-            }
-        };
-        only_offered(&t, way, x, bo, BO);
-    }
+fn a_no_only_offers_the_faces_that_were_there_question() {
+    a_no_only_offers_the_faces_that_were_there("question");
+}
+
+#[test]
+fn a_no_only_offers_the_faces_that_were_there_remove() {
+    a_no_only_offers_the_faces_that_were_there("remove");
+}
+
+#[test]
+fn a_no_only_offers_the_faces_that_were_there_ignore() {
+    a_no_only_offers_the_faces_that_were_there("ignore");
+}
+
+#[test]
+fn a_no_only_offers_the_faces_that_were_there_notface() {
+    a_no_only_offers_the_faces_that_were_there("notface");
 }
 
 /// Moving a face to somebody else ("Not Sam, it is Bo").
 #[test]
 fn moving_only_offers_the_faces_that_were_there() {
     let t = open();
-    let (s, m, b, x) = (t.face("s", 0.1, SAM), t.face("m", 0.1, TOM), t.face("b", 0.1, BO), small(&t, "x", 0.1, TOM));
+    let (s, m, b, x) = (t.face("s", 0.1, SAM), t.face("m", 0.1, [0.6, 0.0, 0.8, 0.0]), t.face("b", 0.1, BO), small(&t, "x", 0.1, TOM));
     let (sam, bo) = (t.person("Sam", &[s], &[m]), t.person("Bo", &[b], &[]));
     nobodys(&t, "move", x);
     t.move_to("ada", sam, &MoveTo::Person(bo), "", &[m]);
@@ -142,66 +166,95 @@ fn moving_only_offers_the_faces_that_were_there() {
 
 /// A hidden face given to Sam, and one that is only shown again. Both were hidden by a version
 /// before this one, which put nothing down about it.
-#[test]
-fn giving_and_showing_a_hidden_face_only_offers() {
-    for fresh in [None, Some(false), Some(true)] {
-        let t = open();
-        let (s, h, x) = (t.face("s", 0.1, SAM), t.face("h", 0.1, BO), small(&t, "x", 0.1, BO));
-        let sam = t.person("Sam", &[s], &[]);
-        t.with(|ix| ix.conn().execute("UPDATE faces SET hidden = 3 WHERE id = ?1", [h]));
-        nobodys(&t, "assign", x);
-        match fresh {
-            None => {
-                t.with(|ix| faces::assign(ix, &[h], sam));
-                only_offered(&t, "assign", x, sam, BO);
-            }
-            Some(fresh) => {
-                t.with(|ix| ix.conn().execute("UPDATE faces SET emb = ?1 WHERE id = ?2", params![faces::emb_to_blob(&SAM), h]));
-                assert_eq!(t.with(|ix| faces::unmark(ix, &[h], faces::IGNORED, fresh)), 1);
-                only_offered(&t, "shown again", h, sam, SAM);
-            }
+fn giving_and_showing_a_hidden_face_only_offers(fresh: Option<bool>) {
+    let t = open();
+    let (s, h, x) = (t.face("s", 0.1, SAM), t.face("h", 0.1, BO), small(&t, "x", 0.1, BO));
+    let sam = t.person("Sam", &[s], &[]);
+    t.with(|ix| ix.conn().execute("UPDATE faces SET hidden = 3 WHERE id = ?1", [h]));
+    nobodys(&t, "assign", x);
+    match fresh {
+        None => {
+            t.with(|ix| faces::assign(ix, &[h], sam));
+            only_offered(&t, "assign", x, sam, BO);
+        }
+        Some(fresh) => {
+            t.with(|ix| ix.conn().execute("UPDATE faces SET emb = ?1 WHERE id = ?2", params![faces::emb_to_blob(&SAM), h]));
+            assert_eq!(t.with(|ix| faces::unmark(ix, &[h], faces::IGNORED, fresh)), 1);
+            only_offered(&t, "shown again", h, sam, SAM);
         }
     }
 }
 
+#[test]
+fn giving_and_showing_a_hidden_face_only_offers_assign() {
+    giving_and_showing_a_hidden_face_only_offers(None);
+}
+
+#[test]
+fn giving_and_showing_a_hidden_face_only_offers_show() {
+    giving_and_showing_a_hidden_face_only_offers(Some(false));
+}
+
+#[test]
+fn giving_and_showing_a_hidden_face_only_offers_afresh() {
+    giving_and_showing_a_hidden_face_only_offers(Some(true));
+}
+
 /// The photo came after the answer, and that answer is undone: its person has that face to compare
 /// with again.
-#[test]
-fn undo_only_offers_the_faces_that_were_there() {
-    for way in ["remove", "ignore", "merge", "question"] {
-        let t = open();
-        let (a, b) = (t.face("a", 0.1, SAM), t.face("b", 0.1, BO));
-        let bo = t.person("Bo", &[b], &[]);
-        if way == "question" {
-            // Undo of a No: Theo may be asked about it again, and the group is as it was.
-            let theo = t.person("Theo", &[a], &[]);
-            let q = small(&t, "q", 0.1, SAM);
-            let m = t.batch("ada", theo, &[q], &[]).unwrap();
-            let x = small(&t, "x", 0.1, SAM);
-            t.undo_record("ada", m);
-            only_offered(&t, way, x, theo, SAM);
-            assert_eq!(t.state(q).person, None);
-            continue;
-        }
-        let sam = t.person("Sam", &[a], &[]);
-        let m = match way {
-            "merge" => Some(t.merge("ada", sam, bo)),
-            _ => {
-                t.act("ada", sam, way, "x", &[a]);
-                None
-            }
-        };
+fn undo_only_offers_the_faces_that_were_there(way: &str) {
+    let t = open();
+    let (a, b) = (t.face("a", 0.1, SAM), t.face("b", 0.1, BO));
+    let bo = t.person("Bo", &[b], &[]);
+    if way == "question" {
+        // Undo of a No: Theo may be asked about it again, and the group is as it was.
+        let theo = t.person("Theo", &[a], &[]);
+        let q = small(&t, "q", 0.1, SAM);
+        let m = t.batch("ada", theo, &[q], &[]).unwrap();
         let x = small(&t, "x", 0.1, SAM);
-        match m {
-            Some(m) => assert_eq!(t.undo_record("ada", m).1, 1),
-            None => {
-                nobodys(&t, way, x);
-                assert_eq!(t.undo("ada", "x"), (1, 0, 0));
-            }
-        }
-        assert_eq!(t.state(a).person, Some(sam), "{way}: control: undone");
-        only_offered(&t, way, x, sam, SAM);
+        t.undo_record("ada", m);
+        only_offered(&t, way, x, theo, SAM);
+        assert_eq!(t.state(q).person, None);
+        continue;
     }
+    let sam = t.person("Sam", &[a], &[]);
+    let m = match way {
+        "merge" => Some(t.merge("ada", sam, bo)),
+        _ => {
+            t.act("ada", sam, way, "x", &[a]);
+            None
+        }
+    };
+    let x = small(&t, "x", 0.1, SAM);
+    match m {
+        Some(m) => assert_eq!(t.undo_record("ada", m).1, 1),
+        None => {
+            nobodys(&t, way, x);
+            assert_eq!(t.undo("ada", "x"), (1, 0, 0));
+        }
+    }
+    assert_eq!(t.state(a).person, Some(sam), "{way}: control: undone");
+    only_offered(&t, way, x, sam, SAM);
+}
+
+#[test]
+fn undo_only_offers_the_faces_that_were_there_remove() {
+    undo_only_offers_the_faces_that_were_there("remove");
+}
+
+#[test]
+fn undo_only_offers_the_faces_that_were_there_ignore() {
+    undo_only_offers_the_faces_that_were_there("ignore");
+}
+
+#[test]
+fn undo_only_offers_the_faces_that_were_there_merge() {
+    undo_only_offers_the_faces_that_were_there("merge");
+}
+
+#[test]
+fn undo_only_offers_the_faces_that_were_there_question() {
+    undo_only_offers_the_faces_that_were_there("question");
 }
 
 fn found(x: f32, e: [f32; 4]) -> Found {
@@ -321,28 +374,35 @@ fn sam_of(t: &Ix) -> i64 {
 
 /// An index put back from an older copy gets a name back from the decisions file: at once for a
 /// face that is there, or when its photo is looked at.
-#[test]
-fn an_index_put_back_only_offers_the_faces_that_were_there() {
+fn an_index_put_back_only_offers_the_faces_that_were_there(there: bool) {
     let lines = named_elsewhere();
-    for there in [true, false] {
-        let t = open();
-        let b = t.face("b", 0.1, BO);
-        t.with(|ix| faces::name(ix, Who::Loose(b), "ada", "Bo"));
-        let look = || t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
-        if there {
-            look();
-        }
-        let x = small(&t, "x", 0.1, SAM);
-        nobodys(&t, "put back", x);
-        t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
-        t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
-        if !there {
-            look();
-        }
-        let sam = sam_of(&t);
-        assert_eq!(t.state(face_at(&t, "s", 0.1)).person, Some(sam), "control: the name is back");
-        only_offered(&t, "put back", x, sam, SAM);
+    let t = open();
+    let b = t.face("b", 0.1, BO);
+    t.with(|ix| faces::name(ix, Who::Loose(b), "ada", "Bo"));
+    let look = || t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
+    if there {
+        look();
     }
+    let x = small(&t, "x", 0.1, SAM);
+    nobodys(&t, "put back", x);
+    t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
+    t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+    if !there {
+        look();
+    }
+    let sam = sam_of(&t);
+    assert_eq!(t.state(face_at(&t, "s", 0.1)).person, Some(sam), "control: the name is back");
+    only_offered(&t, "put back", x, sam, SAM);
+}
+
+#[test]
+fn an_index_put_back_only_offers_the_faces_that_were_there_there() {
+    an_index_put_back_only_offers_the_faces_that_were_there(true);
+}
+
+#[test]
+fn an_index_put_back_only_offers_the_faces_that_were_there_later() {
+    an_index_put_back_only_offers_the_faces_that_were_there(false);
 }
 
 /// An index put back from a copy of a version that kept no note of answers at all.
