@@ -396,7 +396,7 @@ fn ids(fx: &Fx) -> Vec<String> {
 }
 
 #[test]
-fn a_hand_deleted_backup_leaves_the_list_and_its_space_is_freed_within_a_week() {
+fn a_hand_deleted_backup_leaves_the_list_and_its_space_is_freed_later() {
     let fx = three("c212-one");
     let newest = ids(&fx)[0].clone();
     let file = walk(&fx.to.join("snapshots")).into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&newest[..8])));
@@ -411,8 +411,10 @@ fn a_hand_deleted_backup_leaves_the_list_and_its_space_is_freed_within_a_week() 
     .unwrap();
     let before = bytes_in(&fx.to);
     plain(&run_one(&fx.base, &fx.root).unwrap());
-    assert!(bytes_in(&fx.to) + 50_000 < before, "f2's pieces were freed: {before} -> {}", bytes_in(&fx.to));
     assert_ne!(load(&fx.base)["pruned"], json!(week_ago));
+    assert!(bytes_in(&fx.to) >= before, "deleted at once");
+    free_marked(&fx);
+    assert!(bytes_in(&fx.to) + 50_000 < before, "f2's pieces were freed: {before} -> {}", bytes_in(&fx.to));
 }
 
 #[test]
@@ -421,6 +423,8 @@ fn deleted_pieces_mark_the_damaged_backups_and_restore_brings_back_the_rest() {
     for p in &fx.b2 {
         std::fs::remove_file(p).unwrap();
     }
+    std::fs::remove_file(fx.root.join("james/f1.bin")).unwrap();
+    let was = ids(&fx);
     let said = run_one(&fx.base, &fx.root).unwrap();
     assert!(plain(&said).contains("2 backups were damaged by files deleted outside Starbase"), "{said}");
     let l = list(&fx.base).unwrap();
@@ -431,16 +435,24 @@ fn deleted_pieces_mark_the_damaged_backups_and_restore_brings_back_the_rest() {
     // Whose files (Settings > Backups) still answers: the unreadable backup is left out, no error.
     assert_eq!(people(&fx.base).unwrap(), vec!["james"]);
     assert_eq!((marks[1]["unreadable"].clone(), marks[1]["files"].clone()), (json!(false), json!(["james/f1.bin"])));
+    assert_eq!(ids(&fx)[1..], was, "written over before the pieces could come back");
+    let early = restore_skipping(&fx.base, &was[0], "james", &fx.base.join("early"), &|_| None).unwrap();
+    assert_eq!((early.0, early.1), (2, vec!["james/f1.bin".to_string()]));
+    assert!(plain(&restore(&fx.base, &was[1], "james", &fx.base.join("early2")).unwrap_err()).contains("can't be restored"));
+    // Still gone a week later: written over without what was lost. Those marks stay.
+    age_marks(&fx, 8);
+    for _ in 0..2 {
+        assert!(!run_one(&fx.base, &fx.root).unwrap().contains("damaged"), "said again");
+    }
+    let l = list(&fx.base).unwrap();
+    assert!(l[1]["id"] != json!(was[0]) && l[2]["id"] != json!(was[1]), "not written over: {l:?}");
+    assert_eq!((l[1]["damaged"]["files"].clone(), l[2]["damaged"]["unreadable"].clone()), (json!(["james/f1.bin"]), json!(true)));
     // The third backup: f0 and f2 come back, f1 is named; never a crash.
     let (n, skipped, _) = restore_skipping(&fx.base, l[1]["id"].as_str().unwrap(), "james", &fx.base.join("r3"), &|_| None).unwrap();
     assert_eq!((n, skipped), (2, vec!["james/f1.bin".to_string()]));
     assert!(fx.base.join("r3/f2.bin").is_file() && !fx.base.join("r3/f1.bin").exists());
     assert!(!fx.base.join("r3/f1.bin.repaired").exists(), "never a short copy of a damaged file");
     assert!(plain(&restore(&fx.base, l[2]["id"].as_str().unwrap(), "james", &fx.base.join("r2")).unwrap_err()).contains("can't be restored"));
-    // The new backup put f1's pieces back from the live file.
-    let (_, skipped, _) = restore_skipping(&fx.base, l[0]["id"].as_str().unwrap(), "james", &fx.base.join("r0"), &|_| None).unwrap();
-    assert!(skipped.is_empty());
-    assert_eq!(std::fs::read(fx.base.join("r0/f1.bin")).unwrap(), std::fs::read(fx.root.join("james/f1.bin")).unwrap());
     // The keep rules work again (no "Tree ID not found" every night).
     update(&fx.base, |s| {
         s.extend(json!({ "keep_daily": 1, "keep_weekly": 0, "keep_monthly": 0 }).as_object().unwrap().clone());
@@ -448,6 +460,29 @@ fn deleted_pieces_mark_the_damaged_backups_and_restore_brings_back_the_rest() {
     .unwrap();
     plain(&run_one(&fx.base, &fx.root).unwrap());
     plain(&run_one(&fx.base, &fx.root).unwrap());
+}
+
+/// Lost pieces whose file is still there: the next backup puts them back, for the older ones too.
+#[test]
+fn a_backup_puts_lost_pieces_back_from_the_live_files() {
+    let fx = three("c703-live");
+    let pack = |name: &str| {
+        let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+        let repo = open(fx.to.to_str().unwrap(), &key).unwrap().to_indexed().unwrap();
+        let node = repo.node_from_snapshot_path(&format!("{}:{AS_PATH}/{name}", ids(&fx)[0]), |_| true).unwrap();
+        let pack = repo.get_index_entry(&node.content.unwrap()[0]).unwrap().pack.to_hex().to_string();
+        fx.to.join("data").join(&pack[..2]).join(&pack)
+    };
+    std::fs::remove_file(pack("james/f1.bin")).unwrap();
+    assert!(run_one(&fx.base, &fx.root).unwrap().contains("2 backups were damaged"));
+    for (n, id) in ids(&fx).iter().enumerate() {
+        let to = fx.base.join(format!("r{n}"));
+        let (_, skipped, _) = restore_skipping(&fx.base, id, "james", &to, &|_| None).unwrap();
+        assert!(skipped.is_empty(), "{n}: {skipped:?}");
+        assert!(n == 3 || std::fs::read(to.join("f1.bin")).unwrap() == std::fs::read(fx.root.join("james/f1.bin")).unwrap());
+    }
+    run_one(&fx.base, &fx.root).unwrap();
+    assert!(list(&fx.base).unwrap().iter().all(|b| b["damaged"].is_null()), "still marked");
 }
 
 #[test]
@@ -531,7 +566,7 @@ fn deleted_config_or_keys_say_damaged_and_start_again() {
 }
 
 #[test]
-fn delete_frees_the_space_only_that_backup_held_at_once() {
+fn delete_frees_the_space_only_that_backup_held_a_week_later() {
     let fx = three("c212-delete");
     let l = ids(&fx);
     assert!(frees(&fx.base, &l[0]).unwrap() > 50_000, "the newest alone holds f2");
@@ -540,7 +575,11 @@ fn delete_frees_the_space_only_that_backup_held_at_once() {
         let _busy = reserve(&fx.base, BUSY).unwrap();
         assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), BUSY);
     }
-    assert!(delete(&fx.base, &l[0]).unwrap() > 50_000);
+    let before = bytes_in(&fx.to);
+    delete(&fx.base, &l[0]).unwrap();
+    assert!(bytes_in(&fx.to) + 5_000 > before, "deleted at once");
+    free_marked(&fx);
+    assert!(bytes_in(&fx.to) + 50_000 < before, "{before} -> {}", bytes_in(&fx.to));
     assert_eq!(ids(&fx), l[1..].to_vec());
     assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), "That backup isn't there any more.");
 }
@@ -775,14 +814,13 @@ fn space_is_freed_later_when_the_folder_holds_others_backups() {
     let their_files = tmp("c703-theirs");
     std::fs::create_dir_all(their_files.join("ann")).unwrap();
     std::fs::rename(fx.root.join("james/f2.bin"), their_files.join("ann/f2.bin")).unwrap();
-    let packs = packs_on_disk(&fx.to);
+    let packs = packs_on_disk(&fx.to).unwrap();
     assert!(run_one(&fx.base, &fx.root).unwrap().contains("1 old backup removed"));
-    assert!(packs.is_subset(&packs_on_disk(&fx.to)), "pieces were deleted at once");
+    assert!(packs.is_subset(&packs_on_disk(&fx.to).unwrap()), "pieces were deleted at once");
     let source = PathList::from_iter([their_files.clone()]).sanitize().unwrap();
     let so = SnapshotOptions::default().host(HOST.to_string());
     let sn = theirs.backup(&BackupOptions::default().as_path(PathBuf::from(AS_PATH)), &source, so.to_snapshot().unwrap()).unwrap();
-    // This server's next nights: the first freeing of space finds the pieces in use, and rustic
-    // takes them back at one a day later.
+    // This server's next night finds the pieces in use and takes them back at once.
     for night in 1..=2 {
         let said = run_one(&fx.base, &fx.root).unwrap();
         assert!(!said.contains("damaged"), "night {night}: {said}");
@@ -790,22 +828,24 @@ fn space_is_freed_later_when_the_folder_holds_others_backups() {
         let there = l.iter().find(|b| b["id"] == json!(sn.id.to_string()));
         assert!(there.is_some_and(|b| b["damaged"].is_null()), "night {night}: their backup was written over or marked: {l:?}");
     }
-    // The tests can't wait a day: freeing at once takes them back at once.
-    prune(&open(fx.to.to_str().unwrap(), &key).unwrap(), true).unwrap();
     let back = fx.base.join("theirs-back");
     let (n, skipped, _) = restore_skipping(&fx.base, &sn.id.to_string(), "ann", &back, &|_| None).unwrap();
     assert_eq!((n, skipped.len()), (1, 0));
     assert_eq!(std::fs::read(back.join("f2.bin")).unwrap(), std::fs::read(their_files.join("ann/f2.bin")).unwrap());
 }
 
+/// In any folder, also one whose backups are all this server's own: another server's first backup
+/// may be on its way there.
 #[test]
-fn deleting_by_hand_frees_at_once_only_in_a_folder_of_its_own() {
+fn nothing_is_deleted_for_good_within_a_week() {
+    let opts = freeing();
+    assert_eq!((opts.instant_delete, opts.keep_marked.get_hours()), (false, 7 * 24));
     for own in [true, false] {
         let fx = if own { three("c703-hand") } else { three_found("c703-hand") };
-        let packs = packs_on_disk(&fx.to);
+        let packs = packs_on_disk(&fx.to).unwrap();
         delete(&fx.base, &ids(&fx)[0]).unwrap();
         assert_eq!(ids(&fx).len(), 2);
-        assert_eq!(packs.is_subset(&packs_on_disk(&fx.to)), !own, "own folder: {own}");
+        assert!(packs.is_subset(&packs_on_disk(&fx.to).unwrap()), "own folder: {own}");
     }
 }
 
@@ -974,18 +1014,32 @@ fn a_second_servers_unfinished_first_backup_keeps_its_pieces() {
     assert!(packs.iter().all(|p| now.contains(p)), "pieces were deleted at once");
     std::fs::rename(fx.base.join("unfinished"), &sn).unwrap();
     assert!(!run_one(&fx.base, &fx.root).unwrap().contains("damaged"));
-    take_back(&fx);
     let back = fx.base.join("ann-back");
     let (n, skipped, _) = restore_skipping(&fx.base, &id, "ann", &back, &|_| None).unwrap();
     assert_eq!((n, skipped.len()), (1, 0));
     assert_eq!(std::fs::read(back.join("big.bin")).unwrap(), std::fs::read(theirs.join("ann/big.bin")).unwrap());
 }
 
-/// The tests can't wait a week: takes back the marked pieces a backup uses, and deletes the others.
-fn take_back(fx: &Fx) {
+/// Frees space as the server does once the waiting time is over.
+fn free_marked(fx: &Fx) {
     let key = load(&fx.base)["key"].as_str().unwrap().to_string();
     let repo = open(fx.to.to_str().unwrap(), &key).unwrap();
-    let mut opts = PruneOptions::default();
-    opts.instant_delete = true;
+    let mut opts = freeing();
+    opts.keep_marked = jiff::Span::new().hours(0);
     repo.prune(&opts, repo.prune_plan(&opts).unwrap()).unwrap();
+}
+
+/// The damage was found this many days earlier than it was.
+fn age_marks(fx: &Fx, days: i64) {
+    let since = (jiff::Timestamp::now() - jiff::Span::new().hours(days * 24)).to_string();
+    update(&fx.base, |s| {
+        for m in s["damaged"].as_object_mut().unwrap().values_mut().filter(|m| !m["since"].is_null()) {
+            m["since"] = json!(since);
+        }
+    })
+    .unwrap();
+}
+
+fn bytes_in(dir: &Path) -> u64 {
+    walk(dir).iter().map(|p| p.metadata().unwrap().len()).sum()
 }

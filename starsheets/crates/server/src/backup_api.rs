@@ -185,13 +185,10 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     Ok(json!({ "ok": true }))
                 }
                 ("DELETE", id) if !id.is_empty() => {
-                    let freed = backup::delete(&base, id).map_err(|e| (if e == backup::BUSY { 409 } else { 400 }, e))?;
+                    backup::delete(&base, id).map_err(|e| (if e == backup::BUSY { 409 } else { 400 }, e))?;
                     let who = me.as_ref().map_or("someone", |u| u.username.as_str());
-                    log::note(
-                        &app.store,
-                        &format!("backup {}: deleted by {who}, {} freed", id.chars().take(8).collect::<String>(), backup::human(freed)),
-                    );
-                    Ok(json!({ "ok": true, "freed": freed, "size": backup::human(freed) }))
+                    log::note(&app.store, &format!("backup {}: deleted by {who}", id.chars().take(8).collect::<String>()));
+                    Ok(json!({ "ok": true }))
                 }
                 // Whose files the backups hold (one folder each), and which of them have an account; a
                 // shared drive, by its own name, only for its Managers (nobody else can restore it).
