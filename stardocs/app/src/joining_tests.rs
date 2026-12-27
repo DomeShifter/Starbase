@@ -648,27 +648,43 @@ fn joining_when_both_did_the_same_to_one_comment() {
     }
 }
 
-/// Both did something else to one comment, so the file shows it neither as it was nor as she has it.
+/// She gave a comment new words and took that back; he gave it others. The file shows neither the old ones nor hers.
+/// Only with an answer is it known that he didn't work on her save.
 #[test]
 fn joining_when_nothing_tells_whether_a_save_got_there() {
     let start = bob(&file("One two three"), |b| _ = comment_on(b, "two", "Old"));
-    let resolve = |s: &mut Session| _ = s.run("review.resolveComment", &json!({ "id": first_id(s), "value": true })).unwrap();
     for lost in [true, false] {
         let mut s = session(&start, "Ada");
         let mut j = Joins::default();
         j.read("v1", start.clone());
-        resolve(&mut s);
+        let id = first_id(&s);
+        edit(&mut s, id, "Hers");
         let sent = save("v1", &saved(&mut s));
+        assert!(s.undo());
         if lost {
             j.heard(&sent, &no_answer());
         }
         j.heard(&sent, &Ok(409));
-        let server = bob(&start, |b| edit(b, first_id(b), "Better"));
+        let server = bob(&start, |b| edit(b, first_id(b), "His"));
         assert_eq!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_err(), lost);
-        if !lost {
-            assert_eq!(notes(&s.doc).into_values().collect::<Vec<_>>(), [("Better".to_string(), true)]);
-        }
+        assert_eq!(said(&s.doc), [if lost { "Old" } else { "His" }]);
     }
+}
+
+/// Her save had no answer. He gave the comment that she had resolved other words, and it isn't resolved in the file: so
+/// it was never there, and both stand.
+#[test]
+fn joining_what_is_not_there_tells_that_a_save_never_got_there() {
+    let start = bob(&file("One two three"), |b| _ = comment_on(b, "two", "Old"));
+    let mut s = session(&start, "Ada");
+    let mut j = Joins::default();
+    j.read("v1", start.clone());
+    s.run("review.resolveComment", &json!({ "id": first_id(&s), "value": true })).unwrap();
+    let sent = save("v1", &saved(&mut s));
+    j.heard(&sent, &no_answer());
+    let server = bob(&start, |b| edit(b, first_id(b), "Better"));
+    assert_eq!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]), Ok(Taken::default()));
+    assert_eq!(notes(&s.doc).into_values().collect::<Vec<_>>(), [("Better".to_string(), true)]);
 }
 
 /// Which answers leave it open whether the server has the save, and until when that matters.
