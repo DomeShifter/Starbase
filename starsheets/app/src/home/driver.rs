@@ -177,17 +177,20 @@ impl FakeServer {
         self.log.borrow().iter().filter(|r| !routes.iter().any(|x| x.matches(r))).cloned().collect()
     }
 
-    /// Answers every held request whose path starts with `prefix`; returns how many.
+    /// Answers every held request whose path starts with `prefix`; returns how many. One answered with
+    /// `Reply::Hold` stays held.
     pub fn answer_held(&self, prefix: &str, reply: impl Fn(&Req) -> Reply) -> usize {
         path_only(prefix);
         let held: Vec<_> = std::mem::take(&mut *self.held.borrow_mut());
         let mut n = 0;
         for (req, done) in held {
-            if req.path().starts_with(prefix) {
-                n += 1;
-                done(answer(reply(&req)).unwrap_or_else(|| Err("held again".into())));
-            } else {
-                self.held.borrow_mut().push((req, done));
+            let got = if req.path().starts_with(prefix) { answer(reply(&req)) } else { None };
+            match got {
+                Some(a) => {
+                    n += 1;
+                    done(a);
+                }
+                None => self.held.borrow_mut().push((req, done)),
             }
         }
         n

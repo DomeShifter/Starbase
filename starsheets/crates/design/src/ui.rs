@@ -13,18 +13,25 @@ use crate::current::{house, radius, size, space, text};
 use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
 
 #[cfg(test)]
+mod browser_frames;
+#[cfg(test)]
+mod browser_frames_tests;
+#[cfg(test)]
 mod pill_tests;
 mod side_panel;
 pub use side_panel::*;
 mod access;
 pub use access::*;
 mod big_dialog;
+mod in_order;
 mod pick_dialog;
 pub use big_dialog::*;
 pub use pick_dialog::*;
 #[cfg(feature = "settings")]
 mod custom_colour;
+mod details_window;
 mod dialog_scroll;
+mod dictionary;
 mod page_dark;
 mod setting_rows;
 mod settings_frame;
@@ -34,7 +41,9 @@ mod spelling_section;
 mod units;
 #[cfg(feature = "settings")]
 pub use custom_colour::*;
+pub use details_window::*;
 pub use dialog_scroll::*;
+pub use dictionary::*;
 pub use page_dark::*;
 pub use setting_rows::*;
 pub use settings_frame::*;
@@ -46,6 +55,8 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;
 pub use fold_row::*;
+mod list_heading;
+pub use list_heading::*;
 pub mod find_step;
 pub use find_step::{FindStepLook, FindStepOut, MATCH_TIPS, find_step_row};
 mod proof_panel;
@@ -108,6 +119,8 @@ pub mod new_dialog;
 #[cfg(test)]
 mod new_dialog_tests;
 pub mod people_picker;
+#[cfg(test)]
+mod people_picker_tests;
 pub mod person_name;
 #[cfg(test)]
 mod window_still_tests;

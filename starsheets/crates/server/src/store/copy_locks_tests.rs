@@ -92,9 +92,12 @@ fn a_folder_named_like_a_picture_is_copied_while_the_list_is_damaged() {
     let (dir, store, _) = pictures();
     fs::create_dir_all(dir.join("A/Big/old.jpg")).unwrap();
     fs::write(dir.join("A/Big/old.jpg/x.txt"), b"x").unwrap();
+    for n in ["a.jpg", "a.jpg.xmp", "b.jpg"] {
+        fs::remove_file(dir.join("A/Big").join(n)).unwrap();
+    }
     fs::write(store.meta().join("locked.json"), b"{").unwrap();
     assert_eq!(call(&store, "POST", "folders/copy?path=A/Big&to=B").0, 200);
-    assert!(dir.join("B/Big/old.jpg/x.txt").exists() && !dir.join("B/Big/b.jpg").exists());
+    assert!(dir.join("B/Big/old.jpg/x.txt").exists() && dir.join("B/Big/Plan.xlsx").exists());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -142,4 +145,155 @@ fn what_a_copy_leaves_out_is_what_is_locked_at_that_moment() {
     fs::write(store.meta().join("locked.json"), b"{").unwrap();
     assert_eq!(asked(), [true, true, true, false], "damaged: every picture");
     let _ = fs::remove_dir_all(&dir);
+}
+
+const WHY: &str = "Starbase couldn't read which ones are locked";
+
+/// The records a copy asks, and the two ways each can't be read: damaged, or the disk gives an error.
+const UNREADABLE: [(&str, bool); 4] = [("locked.json", false), ("locked.json", true), ("index.json", false), ("index.json", true)];
+
+fn spoil(path: &Path, disk_error: bool) {
+    let _ = fs::remove_file(path);
+    if disk_error { fs::create_dir(path).unwrap() } else { fs::write(path, b"{").unwrap() }
+}
+
+fn mend(path: &Path, good: &[u8]) {
+    let _ = fs::remove_dir(path);
+    fs::write(path, good).unwrap();
+}
+
+/// The job failed for that reason, says it as it is, and left nothing at the target.
+fn refused(dir: &Path, v: &Value, what: &str) {
+    assert_eq!(v["state"], "failed", "{what}: {v}");
+    assert!(v["message"].as_str().is_some_and(|m| m.contains(WHY) && !m.contains("went wrong")), "{what}: {v}");
+    assert_eq!(v.get("locked_left"), None, "{what}: {v}");
+    assert_eq!(fs::read_dir(dir.join("B")).unwrap().count(), 0, "{what}: nothing is left of it");
+}
+
+/// Not known at the start or in the middle, known at the end of the copying: it is copied whole.
+#[test]
+fn a_big_copy_goes_on_when_the_list_reads_again_before_its_end() {
+    for (file, disk_error) in UNREADABLE {
+        let (dir, store, [a, _]) = pictures();
+        lock_picture(&store, &a);
+        let path = store.meta().join(file);
+        let good = fs::read(&path).unwrap();
+        let (back, at) = (good.clone(), path.clone());
+        let on_round = Box::new(move |round| {
+            if round == 1 {
+                mend(&at, &back);
+            }
+        });
+        set(&store, Knobs { paused: true, on_round: Some(on_round), ..Default::default() });
+        let (_, id) = begin(&store, "folders/copy?path=A/Big&to=B");
+        wait_copying(&store, &id);
+        spoil(&path, disk_error);
+        resume(&id);
+        let v = wait(&store, &id);
+        assert_eq!((v["state"].as_str(), v["files"].as_u64()), (Some("done"), Some(7)), "{file}: {v}");
+        let copy = dir.join("B/Big");
+        assert!(copy.join("b.jpg").exists() && !copy.join("a.jpg").exists() && !copy.join("a.jpg.xmp").exists(), "{file}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Everything was copied, and then it can't be read under the lock what is locked by now.
+#[test]
+fn a_big_copy_is_refused_when_the_records_cannot_be_read_at_its_end() {
+    for (file, disk_error) in UNREADABLE {
+        let (dir, store, _) = pictures();
+        let path = store.meta().join(file);
+        lock_picture(&store, "0000");
+        let good = fs::read(&path).unwrap();
+        let v = copied_and_waiting(&store, "folders/copy?path=A/Big&to=B", || spoil(&path, disk_error));
+        refused(&dir, &v, file);
+        assert!(disk_error || fs::read(&path).unwrap() == b"{", "{file}: it is as it was");
+        mend(&path, &good);
+        assert_eq!(fs::read(dir.join("A/Big/b.jpg")).unwrap(), b"picture b", "the source is untouched");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Not readable from the middle to the end: refused, and the locked picture was never in it.
+#[test]
+fn a_big_copy_is_refused_when_the_records_stay_unreadable() {
+    for (file, disk_error) in UNREADABLE {
+        let (dir, store, [a, _]) = pictures();
+        lock_picture(&store, &a);
+        set(&store, paused());
+        let (_, id) = begin(&store, "folders/copy?path=A/Big&to=B");
+        wait_copying(&store, &id);
+        spoil(&store.meta().join(file), disk_error);
+        resume(&id);
+        refused(&dir, &wait(&store, &id), &format!("{file}, disk error {disk_error}"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Not known while it copied, known under the lock: what was left out has to be locked, all of it.
+#[test]
+fn a_big_copy_without_a_picture_that_is_not_locked_is_refused() {
+    for all in [false, true] {
+        let (dir, store, [a, b]) = pictures();
+        let file = store.meta().join("locked.json");
+        fs::write(&file, b"{").unwrap();
+        let v = copied_and_waiting(&store, "folders/copy?path=A/Big&to=B", || {
+            let ids = if all { json!({&a: "ann", &b: "ann"}) } else { json!({&a: "ann"}) };
+            fs::write(&file, json!({"files": ids}).to_string()).unwrap();
+        });
+        if all {
+            assert_eq!((v["state"].as_str(), v["files"].as_u64()), (Some("done"), Some(6)), "{v}");
+            assert!(dir.join("B/Big/Plan.xlsx").exists() && !dir.join("B/Big/a.jpg").exists() && !dir.join("B/Big/b.jpg").exists());
+        } else {
+            refused(&dir, &v, "b.jpg would be missing");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// On a server folder without accounts too, at once and as a job, also when only edits lie there;
+/// documents alone are copied.
+#[test]
+fn a_folder_is_refused_or_copied_whole_while_the_list_is_damaged() {
+    for (left, copied) in [(&["a.jpg", "a.jpg.xmp", "b.jpg"][..], false), (&["a.jpg.xmp"][..], false), (&[][..], true)] {
+        for job in [false, true] {
+            let (dir, store, _) = pictures();
+            for n in ["a.jpg", "a.jpg.xmp", "b.jpg"].iter().filter(|n| !left.contains(n)) {
+                fs::remove_file(dir.join("A/Big").join(n)).unwrap();
+            }
+            fs::write(store.meta().join("locked.json"), b"{").unwrap();
+            let what = format!("{left:?}, job {job}");
+            if job {
+                let (_, id) = begin(&store, "folders/copy?path=A/Big&to=B");
+                let v = wait(&store, &id);
+                if copied { assert_eq!(v["state"], "done", "{what}: {v}") } else { refused(&dir, &v, &what) }
+            } else {
+                let (code, v) = call(&store, "POST", "folders/copy?path=A/Big&to=B");
+                assert_eq!(code, if copied { 200 } else { 503 }, "{what}: {v}");
+                assert!(copied || v["error"].as_str().is_some_and(|m| m.contains(WHY)), "{what}: {v}");
+            }
+            assert_eq!(dir.join("B/Big").exists(), copied, "{what}");
+            assert!(!copied || (dir.join("B/Big/Plan.xlsx").exists() && count(&dir.join("B/Big/sub")) == 5), "{what}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// One picture as a job: its reserved name goes too.
+#[test]
+fn one_picture_is_not_copied_while_the_list_is_damaged_and_says_why() {
+    for at_the_end in [false, true] {
+        let (dir, store, [a, _]) = pictures();
+        let damage = || fs::write(store.meta().join("locked.json"), b"{").unwrap();
+        if !at_the_end {
+            damage();
+        }
+        let v = copied_and_waiting(&store, &format!("files/{a}/copy?folder=B"), || {
+            if at_the_end {
+                damage()
+            }
+        });
+        refused(&dir, &v, &format!("at the end: {at_the_end}"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

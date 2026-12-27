@@ -397,9 +397,7 @@ impl Home {
             return self.send_to(ctx, items, folder, true);
         }
         self.undo.for_good("Delete the copy instead.");
-        for item in items {
-            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, &folder), None, |r| copied(r, Reply::PhotosPasted));
-        }
+        self.copy_items(ctx, items, &folder, true);
     }
 
     pub(super) fn paste_into(&mut self, ctx: &egui::Context, folder: String) {
@@ -457,8 +455,29 @@ impl Home {
             return self.move_items(ctx, items, folder);
         }
         self.undo.for_good("Delete the copy instead.");
+        self.copy_items(ctx, items, folder, false);
+    }
+
+    /// Asks for a copy of each item in `folder`; `photos`: pasted in a Photos folder.
+    fn copy_items(&self, ctx: &egui::Context, items: Vec<Item>, folder: &str, photos: bool) {
         for item in items {
-            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, |r| copied(r, Reply::Refresh));
+            // For a copy that runs as a job.
+            let start = bigmove::BigStart {
+                kind: starbase_design::ui::BigKind::Copy,
+                name: self.label_of(&item),
+                to: self.folder_label(folder),
+                ..Default::default()
+            };
+            call_any(&self.store, &self.inbox, ctx, Method::Post, copy_url(&item, folder), None, move |r| copied(r, start, photos));
+        }
+    }
+
+    /// A copy was made, or runs as a job from here on (the bar follows it, bigmove.rs).
+    pub(super) fn copy_answered(&mut self, ctx: &egui::Context, start: bigmove::BigStart, v: &Json) {
+        if v["moving"] == true {
+            self.big_started(ctx, start, v);
+        } else {
+            self.undo.say_left_out(v["locked_left"].as_u64().unwrap_or(0));
         }
     }
 
@@ -951,11 +970,11 @@ impl Home {
     }
 }
 
-/// The answer to a copy: `done`, or why not. A refusal by the server means that this page shows
+/// The answer to a copy, or why not. A refusal by the server means that this page shows
 /// something that is not so any more: the list is read again (card 535).
-fn copied(r: Result<Vec<u8>, (u16, String)>, done: Reply) -> Reply {
+fn copied(r: Result<Vec<u8>, (u16, String)>, start: bigmove::BigStart, photos: bool) -> Reply {
     match r {
-        Ok(_) => done,
+        Ok(b) => Reply::Copied { start, answer: serde_json::from_slice(&b).unwrap_or_default(), photos },
         Err((s, e)) if s >= 400 && s != 401 => Reply::Refused(e),
         Err((_, e)) => Reply::Error(e),
     }

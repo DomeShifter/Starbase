@@ -369,6 +369,84 @@ pub fn forget_all_unsent() {
     web::remove_prefixed(crate::save::UNSENT_PREFIX);
 }
 
+/// Lets the person pick one file; `got` has its name and what is in it, or why there is nothing: more than
+/// `max` bytes is not read at all. Call it inside a click. Nothing
+/// happens off the browser. (An `<input type=file>` of our own: the `rfd` crate's opened in Firefox and never
+/// gave the file.)
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+pub fn pick_file(accept: &str, max: usize, got: impl FnOnce(Result<(String, Vec<u8>), &'static str>) + 'static) {
+    #[cfg(target_arch = "wasm32")]
+    files::pick(accept, max, got);
+}
+
+/// Gives the person a file to keep: the browser downloads it.
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+pub fn save_file(name: &str, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    return files::save(name, bytes).map_err(|e| format!("{e:?}"));
+    #[cfg(not(target_arch = "wasm32"))]
+    Err("only the browser can do that".into())
+}
+
+#[cfg(target_arch = "wasm32")]
+mod files {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::{JsCast as _, JsValue};
+
+    fn page() -> Result<(web_sys::Window, web_sys::Document, web_sys::HtmlElement), JsValue> {
+        let window = web_sys::window().ok_or("no window")?;
+        let document = window.document().ok_or("no document")?;
+        let body = document.body().ok_or("no body")?;
+        Ok((window, document, body))
+    }
+
+    pub fn pick(accept: &str, max: usize, got: impl FnOnce(Result<(String, Vec<u8>), &'static str>) + 'static) {
+        let Ok((_, document, body)) = page() else { return };
+        let Some(input) = document.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        input.set_type("file");
+        input.set_accept(accept);
+        let _ = input.set_attribute("style", "display:none");
+        let _ = body.append_child(&input);
+        let (chosen, mut got) = (input.clone(), Some(got));
+        let done = Closure::<dyn FnMut()>::new(move || {
+            chosen.remove();
+            // Firefox may say "cancel" before it hands over the file: only a file ends the waiting.
+            let Some(file) = chosen.files().and_then(|f| f.get(0)) else { return };
+            let Some(got) = got.take() else { return };
+            if file.size() > max as f64 {
+                return got(Err("The file is too large."));
+            }
+            wasm_bindgen_futures::spawn_local(async move {
+                let read = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
+                got(read.map(|b| (file.name(), js_sys::Uint8Array::new(&b).to_vec())).map_err(|_| "The file could not be read."));
+            });
+        });
+        for event in ["change", "cancel"] {
+            let _ = input.add_event_listener_with_callback(event, done.as_ref().unchecked_ref());
+        }
+        done.forget();
+        input.click();
+    }
+
+    pub fn save(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let (window, document, body) = page()?;
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&js_sys::Uint8Array::from(bytes)))?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+        let a: web_sys::HtmlAnchorElement = document.create_element("a")?.dyn_into().map_err(|_| "no link")?;
+        a.set_href(&url);
+        a.set_download(name);
+        body.append_child(&a)?;
+        a.click();
+        a.remove();
+        // The browser reads it after the click.
+        let over = Closure::once_into_js(move || {
+            let _ = web_sys::Url::revoke_object_url(&url);
+        });
+        window.set_timeout_with_callback_and_timeout_and_arguments_0(over.unchecked_ref(), 10_000)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

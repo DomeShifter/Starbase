@@ -554,7 +554,7 @@ fn kittest_card348_drive_answers_in_the_inbox_set_the_drives_and_a_refusal_reope
     let mut b = home();
     let ctx = egui::Context::default();
     let said = |b: &Home, r: drives::Reply| b.inbox.borrow_mut().push(Reply::Drive(r));
-    said(&b, drives::Reply::List(Some(drives::parse_drives(&real(reply))), Vec::new()));
+    said(&b, drives::Reply::List(Some(drives::parse_drives(&real(reply))), Vec::new(), false));
     b.logic(&ctx);
     assert_eq!(b.drv.drives.as_ref().map(|d| d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>()), Some(vec!["Family"]));
     // The server refuses a new drive: the box opens again with its words.
@@ -563,7 +563,7 @@ fn kittest_card348_drive_answers_in_the_inbox_set_the_drives_and_a_refusal_reope
     assert_eq!(b.drv.new_drive.as_deref(), Some(""));
     assert_eq!(b.drv.new_drive_err.as_deref(), Some("A drive with that name already exists."));
     // A failed reload (no answer) shows no drives section instead of a stale one.
-    said(&b, drives::Reply::List(None, Vec::new()));
+    said(&b, drives::Reply::List(None, Vec::new(), true));
     b.logic(&ctx);
     assert!(b.drv.drives.is_none());
 }

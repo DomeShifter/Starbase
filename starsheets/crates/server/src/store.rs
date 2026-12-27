@@ -756,7 +756,7 @@ mod error_words_tests;
 pub(crate) mod failed_reads;
 mod file_list;
 #[cfg(test)]
-mod file_list_tests;
+pub(crate) mod file_list_tests;
 mod free_place;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]
@@ -1208,6 +1208,17 @@ pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).remove(path).is_none()
 }
 
+/// Tests (card 586): files whose failed read was made for a view that is kept (`Access::cached`), not by the
+/// code a test asks about.
+#[cfg(test)]
+static FAILED_IN_KEPT: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Tests: whether the read of `path` that failed was one for a kept view, since this was last asked.
+#[cfg(test)]
+pub(crate) fn failed_in_kept(path: &Path) -> bool {
+    FAILED_IN_KEPT.lock().unwrap_or_else(|e| e.into_inner()).remove(path)
+}
+
 /// Tests (card 514): id maps no copy of is kept in memory, so every look reads the disk (as when the
 /// share's stat fails too).
 #[cfg(test)]
@@ -1284,6 +1295,9 @@ pub(crate) fn read_file(path: &Path) -> io::Result<Vec<u8>> {
                 None => false,
             };
         if fail {
+            if crate::sharing::MAKING_KEPT.get() {
+                FAILED_IN_KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            }
             return Err(io::Error::other("injected read failure"));
         }
     }
@@ -3242,7 +3256,8 @@ impl Store {
         let mut listed = folders.clone();
         listed.push(folder.to_string());
         let folder_ids: Map<String, Value> = listed.iter().filter_map(|p| Some((p.clone(), json!(folder_ids.get(p)?)))).collect();
-        ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "lazy": folder, "q": q, "capped": capped}))
+        let folder_dates = self.folder_dates(&listed);
+        ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "folder_dates": folder_dates, "lazy": folder, "q": q, "capped": capped}))
     }
 
     /// Every file and folder below `folder` (an extra folder, which `walk` never enters), for a
@@ -4298,12 +4313,27 @@ impl Store {
         });
         drop(kept_paths);
         let mut rest = Map::new();
-        rest.insert("folders".into(), json!(folders));
+        rest.insert("folders".into(), json!(&folders));
         if let Some(ids) = folder_ids {
             let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
             rest.insert("folder_ids".into(), json!(by_path));
+            // Read here, without the store lock, like the files' own dates.
+            rest.insert("folder_dates".into(), json!(self.folder_dates(&folders)));
         }
         FileList { files: out, rest }
+    }
+
+    /// The folders' own dates in seconds (card 616): when something was last put in, taken out or
+    /// renamed right in it. A folder that can't be read, isn't a folder any more or has no usable
+    /// date is left out: unknown is never 0, and never an error for the list. `after_files` passes a
+    /// date on only for a folder the person is given.
+    fn folder_dates(&self, folders: &[String]) -> HashMap<String, i64> {
+        let date = |path: &String| {
+            let m = self.lstat(path).ok().filter(fs::Metadata::is_dir)?;
+            let secs = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+            i64::try_from(secs).ok().filter(|s| *s > 0)
+        };
+        folders.iter().filter_map(|p| Some((p.clone(), date(p)?))).collect()
     }
 
     fn route_files(&self, asked: Asked, if_match: Option<&str>, index: &mut Index) -> R<Reply> {
@@ -4751,7 +4781,16 @@ impl Store {
                     self.at_free_place(index, &new, |_, placed| {
                         self.make_top(&new, placed)?;
                         // Nothing gets locked meanwhile: this holds the store lock.
-                        Ok(transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?)
+                        transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?;
+                        // Nobody could tell of a picture whether it is locked: asked once more.
+                        if locks.unsure()
+                            && let Err(e) = locks.take_out(self, &self.full(&new))
+                        {
+                            remove_any(&self.full(&new));
+                            *placed = !matches!(probe(self.lstat(&new)), Probe::Absent);
+                            return Err(e.into());
+                        }
+                        Ok(())
                     })?;
                     return ok(match locks.own_left() {
                         0 => json!({"path": new}),

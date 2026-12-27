@@ -53,6 +53,7 @@ fn a_folders_facts_are_written_in_sorted_order() {
     let info = FolderInfo {
         colour: Some("blue".into()),
         id: Some("62d0".into()),
+        modified: Some(1798131487),
         owner: Some("bob".into()),
         role: Some(Role::Owner),
         shared: Some(false),
@@ -61,8 +62,13 @@ fn a_folders_facts_are_written_in_sorted_order() {
     };
     assert_eq!(
         serde_json::to_string(&info).unwrap(),
-        r#"{"colour":"blue","id":"62d0","owner":"bob","role":"owner","shared":false,"sharing":null,"starred":true}"#
+        r#"{"colour":"blue","id":"62d0","modified":1798131487,"owner":"bob","role":"owner","shared":false,"sharing":null,"starred":true}"#
     );
+    // An unknown date is left out, and a date of the wrong kind drops only itself.
+    let unknown = FolderInfo { modified: None, ..info };
+    assert!(!serde_json::to_string(&unknown).unwrap().contains("modified"));
+    let odd: FolderInfo = serde_json::from_value(json!({"id": "62d0", "modified": "yesterday"})).expect("reads");
+    assert_eq!((odd.id.as_deref(), odd.modified), (Some("62d0"), None));
 }
 
 /// Card 347 slice 2: what each kind of role in a reply is read as (lenient per field: a role of

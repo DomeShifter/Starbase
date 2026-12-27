@@ -94,7 +94,7 @@ pub fn more_button(ui: &mut Ui, look: &Look, what: &str) -> Response {
     })
 }
 
-fn round_button(ui: &mut Ui, look: &Look, d: f32, what: &str, draw: impl FnOnce(&egui::Painter, egui::Pos2, Stroke)) -> Response {
+pub(super) fn round_button(ui: &mut Ui, look: &Look, d: f32, what: &str, draw: impl FnOnce(&egui::Painter, egui::Pos2, Stroke)) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(d, d), Sense::click());
     let what_owned = what.to_owned();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &what_owned));

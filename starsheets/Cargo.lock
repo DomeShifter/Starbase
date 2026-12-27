@@ -9245,6 +9245,7 @@ dependencies = [
  "sha2 0.11.1",
  "starbase-clipboard",
  "starbase-savestate",
+ "starbase-spell",
  "starbase-templates",
  "wasm-bindgen",
  "wasm-bindgen-futures",

@@ -16,7 +16,7 @@ use crate::localfile::{Folders, Link, LocalFile, Saved, temp_dir};
 
 pub(crate) struct Win {
     pub(crate) app: WordApp,
-    shell: crate::shell::Shell,
+    pub(crate) shell: crate::shell::Shell,
     pub(crate) link: Link,
     /// The window title last sent (native.rs's `keep_title`).
     title: String,

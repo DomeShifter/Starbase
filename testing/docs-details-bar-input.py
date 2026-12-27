@@ -3,6 +3,8 @@
 Checks (hook targets/snapshot, missing data FAILS): bar at the bottom with "Page N of M" + "N words" and a
 "Spelling: ..." menu; selection "k of N words"; Tools > Word count Words/Characters; language menu; recount time
 (detailsBar.recountMs) on a long document (Chromium only); smoke (click, type, wheel-scroll).
+Page number (card 645, --only page for that alone): click it, type 4, Enter: page 4 at the top, no new line in the text, the next
+letter lands there; Escape, a click on the page and Ctrl+F leave everything as it was; at 1200 and 1440 wide.
 Shots (LOOK) go to --shots. Keep this script: it extends no journey yet (kit has none for Docs).
 Run: docs-details-bar-input.py --testn 24 [--browsers chromium,firefox] [--themes light,dark] [--long]"""
 import os, subprocess, sys, time
@@ -13,6 +15,68 @@ from starbase_ui import Session, ship_and_run  # noqa: E402
 BROWSERS = ["chromium", "firefox"]
 THEMES = ["light", "dark"]
 TEXT = "The quick brown fox jumps over the lazy dog while seven small birds sing a calm morning song"  # 18 words
+
+
+def page_number(s, tag, res):
+    """Card 645: real clicks and keys on "Page 1 of 5"."""
+    BOX, ITEM = "details bar: page box", "details bar: page"
+    T = lambda: s.snapshot("targets") or {}  # noqa: E731
+    text = lambda: s.snapshot("text") or ""  # noqa: E731
+    tops = lambda: [(p["y"] if isinstance(p, dict) else p[1]) for p in s.snapshot("pages") or []]  # noqa: E731
+    is_open = lambda: BOX in T()  # noqa: E731
+
+    def words_left():
+        return next((v[0] for k, v in T().items() if k.startswith("details bar: ") and k.endswith("words")), None)
+
+    def open_box():
+        s.click_text(ITEM)
+        return bool(s.wait_for(is_open, 6))
+
+    top0 = tops()[0]  # a new document isn't scrolled: page 1 stands one gap (18) below the top of the window
+    for n in range(1, 6):
+        s.hook("text.insert", text=f"page {n}")
+        if n < 5: s.hook("layout.break", kind="page")
+    s.hook("caret.docStart"); time.sleep(2)
+    start, first = text(), tops()
+    res["page-five-pages"] = len(first) == 5
+    if len(first) != 5:
+        print(f"  [{tag}] INVALID: {len(first)} pages", flush=True); return
+    for w in (1200, 1440):
+        s.pg.set_viewport_size({"width": w, "height": 860}); time.sleep(1.5)
+        s.hook("caret.docStart"); time.sleep(1.2)
+        left0 = words_left()
+        r = T()[ITEM]; s.pg.mouse.move(r[0], r[1]); time.sleep(1.5); s.shot(f"{tag}-{w}-page-hover")
+        res[f"{w}-opens"] = open_box()
+        s.shot(f"{tag}-{w}-page-box")
+        res[f"{w}-words-stand-still"] = left0 is not None and words_left() == left0
+        s.key("4"); s.shot(f"{tag}-{w}-page-typed"); s.key("Return"); time.sleep(1)
+        res[f"{w}-text-unchanged"] = text() == start
+        res[f"{w}-closed"] = not is_open()
+        res[f"{w}-page-4-on-top"] = 0 <= top0 - tops()[3] <= 18
+        print(f"  [{tag} {w}] page 1 stood at {top0} unscrolled, page 4 stands at {tops()[3]}", flush=True)
+        s.shot(f"{tag}-{w}-page-4")
+        s.key("x"); time.sleep(0.8)
+        res[f"{w}-next-letter-on-page-4"] = "xpage 4" in text()
+        s.key("BackSpace"); time.sleep(0.8)
+        res[f"{w}-letter-taken-back"] = text() == start  # the same reading sees the letter come and go
+    # Escape: nothing moved, and the page has the keyboard.
+    before = tops()
+    open_box(); s.key("2"); s.key("Escape"); time.sleep(0.8)
+    res["escape"] = not is_open() and tops() == before and text() == start
+    s.key("y"); time.sleep(0.6); res["escape-keyboard"] = "ypage 4" in text(); s.key("BackSpace")
+    # A click on the page.
+    open_box(); s.key("2"); p = s.snapshot("pages")[3]
+    p = [p["x"], p["y"], p["w"], p["h"]] if isinstance(p, dict) else p
+    s.click_xy(p[0] + p[2] / 2, 430); time.sleep(0.8)
+    res["click-elsewhere"] = not is_open() and tops() == before and text() == start
+    # Ctrl+F opens our search, not the browser's: what is typed next goes there.
+    open_box(); s.key("2"); s.key("ctrl+f"); time.sleep(1); s.key("p"); time.sleep(0.8)
+    res["find"] = not is_open() and text() == start and s.snapshot("shell.find.query") == "p"
+    print(f"  [{tag}] find: {s.snapshot('shell.find.query')!r}", flush=True)
+    s.key("Escape")
+
+
+ONLY_PAGE = False
 
 
 def run(base, testn, long_doc):
@@ -29,6 +93,12 @@ def run(base, testn, long_doc):
                     s.pg.on("response", lambda r, tag=tag: print(f"  [{tag}] HTTP {r.status} {r.request.method} {r.url[-70:]}", flush=True) if r.status >= 400 else None)
                     s.pg.on("console", lambda m, tag=tag: print(f"  [{tag}] console.{m.type}: {m.text[:200]}", flush=True) if m.type in ("error", "warning") else None)
                     s.open("docs", path="/docs/?test"); time.sleep(3)
+                    if ONLY_PAGE:
+                        page_number(s, tag, res)
+                        ok = bool(res) and all(res.values())
+                        print(f"{'PASS' if ok else 'FAIL'} [{br}-{theme}] {res}", flush=True)
+                        fails += not ok
+                        continue
                     print(f"  [{tag}] save state: {(s.snapshot('shell') or {}).get('saved')}", flush=True)
                     for _ in range(3):
                         s.hook("text.insert", text=TEXT); s.hook("text.newParagraph")
@@ -141,6 +211,7 @@ if __name__ == "__main__":
     testn = int(arg("--testn", 0)) or None
     if arg("--browsers"): BROWSERS[:] = arg("--browsers").split(",")
     if arg("--themes"): THEMES[:] = arg("--themes").split(",")
+    ONLY_PAGE = arg("--only") == "page"
     if "--remote" not in a:
         out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/b238"))
         sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsdetailsbar", pyname="docs_details_bar_input.py", shots_to=out))

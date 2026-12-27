@@ -63,7 +63,7 @@ impl PhotoMode {
     /// After a listing: an empty folder is looked at once more with its subfolders.
     pub(super) fn look_below(&mut self, ctx: &egui::Context, store: &Backend) {
         let empty = self.shell.full.is_empty() && self.shell.scope == Scope::Folder && self.enabled == Some(true);
-        let Some(folder) = self.folder.clone().filter(|_| empty) else {
+        let Some(folder) = self.folder.clone().filter(|_| empty && self.shared_page().is_none()) else {
             self.below = Below::default();
             return;
         };
