@@ -79,6 +79,8 @@ pub enum Key {
     Account(&'static str),
     /// One part of an account setting that holds an object, e.g. ("sheets.formats", "locale").
     AccountField(&'static str, &'static str),
+    /// Every account setting whose name begins with this: one row for all of them.
+    AccountGroup(&'static str),
     /// A browser storage key.
     Browser(&'static str),
     /// A desktop program settings file.
@@ -104,6 +106,8 @@ pub enum Control {
     Colour,
     /// A button that does something now.
     Button,
+    /// A switch with more under it, drawn as a whole by its own code, label and sentence too.
+    Group,
 }
 
 /// Which program shows a setting.
@@ -421,6 +425,18 @@ pub const SECTIONS: &[Section] = &[
                 key: Key::Account("units"),
                 kept: Kept::Account,
                 words: &["inch", "cm", "metric", "ruler", "margin", "centimetre", "centimeter", "unit"],
+                owner_only: false,
+                on: Where::Web,
+                row: None,
+            },
+            Setting {
+                id: crate::corrections::ROW,
+                label: "Correct while I type",
+                sentence: "Only what you type from now on, in every document and on every computer.\nNot what you want? Press Ctrl+Z straight away, and what you typed is back.",
+                control: Control::Group,
+                key: Key::AccountGroup(crate::corrections::ACCOUNT),
+                kept: Kept::Account,
+                words: &["autocorrect", "quotes", "capitals", "abbreviation", "dash", "fraction", "link", "bullet", "list"],
                 owner_only: false,
                 on: Where::Web,
                 row: None,

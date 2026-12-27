@@ -115,7 +115,9 @@ pub fn section_rows(
                 columns(ui, look, line, &mut control, &mut rows);
                 ui.add_space(space::XS);
             } else {
-                if sits_beside(s.control) {
+                if s.control == Control::Group {
+                    control(ui, s);
+                } else if sits_beside(s.control) {
                     setting_row(ui, look, s.label, s.sentence, |ui| control(ui, s));
                 } else {
                     // The same gap between label and sentence as in a row with its control beside it.
@@ -130,7 +132,9 @@ pub fn section_rows(
     });
     let wanted = with_state(ui.ctx(), |s| s.scroll_to);
     if let Some((_, r)) = rows.iter().find(|(id, _)| Some(*id) == wanted) {
-        ui.scroll_to_rect(*r, Some(egui::Align::Center));
+        // A row higher than what is shown would have its label above the edge.
+        let fits = r.height() < ui.clip_rect().height();
+        ui.scroll_to_rect(*r, Some(if fits { egui::Align::Center } else { egui::Align::Min }));
         with_state(ui.ctx(), |s| s.scroll_to = None);
     }
     rows

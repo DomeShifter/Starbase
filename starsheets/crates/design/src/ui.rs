@@ -29,6 +29,8 @@ pub use big_dialog::*;
 pub use pick_dialog::*;
 mod beside_text;
 #[cfg(feature = "settings")]
+mod corrections;
+#[cfg(feature = "settings")]
 mod custom_colour;
 mod details_window;
 mod dialog_scroll;
@@ -41,6 +43,8 @@ mod spelling_section;
 #[cfg(feature = "settings")]
 mod units;
 pub mod word_menu;
+#[cfg(feature = "settings")]
+pub use corrections::*;
 #[cfg(feature = "settings")]
 pub use custom_colour::*;
 pub use details_window::*;
