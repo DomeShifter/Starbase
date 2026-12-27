@@ -65,4 +65,37 @@ mod tests {
             assert_eq!(refused(open, name, bytes, moves).is_some(), stops, "{open} <- {name}, {moves}");
         }
     }
+
+    /// Card 690: every OpenDocument file we save says so, also one opened from a LibreOffice file. The
+    /// server reads it there: what doesn't say so is from outside, and is kept as it came.
+    #[test]
+    fn every_saved_odt_says_who_wrote_it() {
+        use std::io::{Cursor, Read, Write};
+        use wordcraft_engine::io::{open_bytes, save_bytes};
+        const OURS: &str = "<meta:generator>WordCraft</meta:generator>";
+        const THEIRS: &str = "<meta:generator>LibreOffice/24.8.4.2$Linux_X86_64 LibreOffice_project/480</meta:generator>";
+        let parts = |file: &[u8]| -> Vec<(String, Vec<u8>)> {
+            let mut zip = zip::ZipArchive::new(Cursor::new(file)).unwrap();
+            let read = |i| {
+                let mut part = zip.by_index(i).unwrap();
+                let mut bytes = Vec::new();
+                part.read_to_end(&mut bytes).unwrap();
+                (part.name().to_string(), bytes)
+            };
+            (0..zip.len()).map(read).collect()
+        };
+        let said = |file: &[u8]| String::from_utf8(parts(file).into_iter().find(|(name, _)| name == "meta.xml").unwrap().1).unwrap();
+        let new = odt();
+        assert!(said(&new).contains(OURS), "{}", said(&new));
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in parts(&new) {
+            zip.start_file(&*name, zip::write::SimpleFileOptions::default()).unwrap();
+            let bytes = if name == "meta.xml" { said(&new).replace(OURS, THEIRS).into_bytes() } else { bytes };
+            zip.write_all(&bytes).unwrap();
+        }
+        let from = zip.finish().unwrap().into_inner();
+        assert!(said(&from).contains(THEIRS));
+        let again = said(&save_bytes("a.odt", &open_bytes("a.odt", &from).unwrap()).unwrap());
+        assert!(again.contains(OURS) && !again.contains("LibreOffice"), "{again}");
+    }
 }

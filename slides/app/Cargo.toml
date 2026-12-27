@@ -55,6 +55,8 @@ starbase-connect = { path = "../../starsheets/crates/connect" }
 starbase-spell = { path = "../../starsheets/crates/spell", features = ["pretend"] }
 egui_kittest = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
+# Reads a saved presentation's parts back (own_tests.rs). In the build already, through the engine.
+zip = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 starbase-spell = { path = "../../starsheets/crates/spell", features = ["web"] }

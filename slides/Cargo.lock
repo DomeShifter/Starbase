@@ -4882,6 +4882,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "zip 3.0.0",
 ]
 
 [[package]]

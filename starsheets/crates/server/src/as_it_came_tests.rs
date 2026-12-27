@@ -230,7 +230,7 @@ async fn a_word_file_put_over_an_essay_with_a_history_is_kept_as_it_came() {
     let g = d.post("/api/new?kind=doc&name=Essay&token=essay", b"").await;
     let id = g["id"].as_str().unwrap();
     for i in 0..2 {
-        assert_eq!(d.save(&d.boss, id, &docs(&format!("essay {i}"))).await, 200);
+        d.page_save(id, &docs(&format!("essay {i}"))).await;
     }
     assert_eq!(d.names(id).await, ["", ""]);
     // Uploaded three times (the wrong one first, the right one twice): Docs has saved over none.
@@ -239,7 +239,7 @@ async fn a_word_file_put_over_an_essay_with_a_history_is_kept_as_it_came() {
     }
     assert_eq!(d.named(id).await, Vec::<Vec<u8>>::new(), "Docs saved over none of them yet");
     for t in ["typed", "typed more"] {
-        assert_eq!(d.save(&d.boss, id, &docs(t)).await, 200);
+        d.page_save(id, &docs(t)).await;
     }
     assert_eq!(d.named(id).await, [word("second")]);
     // The same through the folder.
@@ -247,7 +247,7 @@ async fn a_word_file_put_over_an_essay_with_a_history_is_kept_as_it_came() {
     assert!(at.is_file());
     std::fs::write(&at, word("synced")).unwrap();
     for t in ["typed", "typed more"] {
-        assert_eq!(d.save(&d.boss, id, &docs(t)).await, 200);
+        d.page_save(id, &docs(t)).await;
     }
     assert_eq!(d.named(id).await, [word("second"), word("synced")]);
 }
@@ -272,13 +272,13 @@ async fn the_original_put_back_is_not_named_twice() {
     assert_eq!(d.save(&d.boss, &id, &docs("typed")).await, 200);
     let v = send(&d.app, &d.ip, "GET", &format!("/api/files/{id}/versions"), &d.boss, &[], vec![]).await.json[0]["v"].as_str().unwrap().to_string();
     d.post(&format!("/api/files/{id}/versions/{v}/restore"), b"").await;
-    assert_eq!(d.save(&d.boss, &id, &docs("again")).await, 200);
+    d.page_save(&id, &docs("again")).await;
     assert_eq!(d.names(&id).await, [CAME, "", ""]);
     // Another file from Word of the same length is not those bytes.
     let other = word("tuTor");
     assert_eq!(other.len(), word("tutor").len());
     assert_eq!(d.save(&d.boss, &id, &other).await, 200);
-    assert_eq!(d.save(&d.boss, &id, &docs("typed")).await, 200);
+    d.page_save(&id, &docs("typed")).await;
     assert_eq!(d.named(&id).await, [word("tutor"), other]);
 }
 
@@ -333,6 +333,32 @@ async fn a_failed_copy_refuses_the_save() {
     std::fs::remove_dir_all(d.folder(&id).join(".as-it-came.tmp")).unwrap();
     assert_eq!(d.save(&d.boss, &id, &docs("typed")).await, 200);
     assert_eq!(d.named(&id).await, [word("tutor")]);
+}
+
+/// The same when the person had given it a name: the name waits for the save that works.
+#[tokio::test]
+async fn a_failed_copy_leaves_the_name_given_before() {
+    let d = Desk::new().await;
+    let id = d.upload("Essay.docx", &word("tutor")).await;
+    d.post(&format!("/api/files/{id}/versions/current/name?name=From%20Lucy"), b"").await;
+    std::fs::create_dir_all(d.folder(&id).join(".as-it-came.tmp/x")).unwrap();
+    assert_eq!(d.save(&d.boss, &id, &docs("typed")).await / 100, 5);
+    std::fs::remove_dir_all(d.folder(&id).join(".as-it-came.tmp")).unwrap();
+    assert_eq!(d.save(&d.boss, &id, &docs("typed")).await, 200);
+    assert_eq!(d.names(&id).await, ["From Lucy"]);
+}
+
+/// An unnamed version appears whole or not at all too: a copy that fails leaves nothing cut off behind.
+#[tokio::test]
+async fn a_failed_copy_leaves_no_part_of_a_version() {
+    let d = Desk::new().await;
+    let id = d.upload("Essay.docx", &docs("one")).await;
+    std::fs::create_dir_all(d.folder(&id).join(".as-it-came.tmp/x")).unwrap();
+    assert_eq!(d.save(&d.boss, &id, &docs("two")).await / 100, 5);
+    assert_eq!(d.names(&id).await, Vec::<String>::new());
+    std::fs::remove_dir_all(d.folder(&id).join(".as-it-came.tmp")).unwrap();
+    d.page_save(&id, &docs("two")).await;
+    assert_eq!(d.kept(&id).await, [docs("one")]);
 }
 
 /// Only a file that is gone or empty has nothing to keep; one that can't be looked at is an error.
@@ -446,6 +472,33 @@ async fn a_commenters_first_save_keeps_the_file_as_it_came() {
     assert_eq!(v.status, 403, "a commenter may not");
 }
 
+/// A comment on a tutor's file that replaced an essay with a history: the tutor's file is kept, not the one
+/// the server put the comment in (it still says Word wrote it).
+#[tokio::test]
+async fn a_comment_on_a_word_file_put_over_an_essay_keeps_the_file_as_it_came() {
+    let d = Desk::new().await;
+    let cass = crate::tests::fresh_user("cass");
+    assert_eq!(post(&d.app, &d.ip, "/api/users", &d.boss, json!({"username": cass, "name": cass, "password": "casspassword"})).await.status, 200);
+    let who = cookie_of(&post(&d.app, &d.ip, "/api/login", "", json!({"username": cass, "password": "casspassword"})).await);
+    let id = d.upload("Letter.docx", &docs("essay")).await;
+    d.page_save(&id, &docs("more")).await;
+    assert_eq!(d.save(&d.boss, &id, &letter("")).await, 200);
+    let g = post(&d.app, &d.ip, &format!("/api/files/{id}/sharing"), &d.boss, json!({"people": {cass.as_str(): "comment"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let h = send(&d.app, &d.ip, "GET", &format!("/api/files/{id}/history"), &d.boss, &[], vec![]).await;
+    let mut version = h.json["current"]["version"].as_str().unwrap().to_string();
+    // The second one makes no version of its own (it is within ten minutes).
+    for comment in ["Nice", "Very nice"] {
+        let g = send(&d.app, &d.ip, "PUT", &format!("/api/files/{id}"), &who, &[("if-match", &version)], letter(comment)).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        version = g.json["version"].as_str().unwrap().to_string();
+    }
+    for t in ["typed", "typed more"] {
+        d.page_save(&id, &docs(t)).await;
+    }
+    assert_eq!(d.named(&id).await, [letter("")]);
+}
+
 /// A crash half-way through keeping the file (its half copy is not a version) or a save that
 /// failed after it: the next save still has the file as it came, once.
 #[tokio::test]
@@ -494,6 +547,28 @@ fn sheets(text: &str) -> Vec<u8> {
 /// The same as Excel saves it.
 fn excel(text: &str) -> Vec<u8> {
     with_part(&sheets(text), "docProps/app.xml", &app("Microsoft Excel"))
+}
+
+/// The stamp [`crate::store`] goes by, from Sheets' own writer: on a new workbook and on one opened from an
+/// Excel or LibreOffice file. (Slides and Docs have the same test: own_tests.rs, own_format.rs.)
+#[test]
+fn every_saved_workbook_says_who_wrote_it() {
+    let said = |file: &[u8]| {
+        let mut text = String::new();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file)).unwrap();
+        std::io::Read::read_to_string(&mut zip.by_name("docProps/app.xml").unwrap(), &mut text).unwrap();
+        text
+    };
+    for name in ["a.xlsx", "a.xlsm"] {
+        assert!(said(&sheets("new")).contains("<Application>GridCraft</Application>"));
+        for other in ["Microsoft Excel", "LibreOffice/24.8.4.2$Linux_X86_64 LibreOffice_project/480"] {
+            let from = with_part(&sheets("tutor"), "docProps/app.xml", &app(other));
+            assert!(said(&from).contains(other));
+            let (wb, _) = gridcraft_engine::io::open_bytes(name, &from).unwrap();
+            let again = said(&gridcraft_engine::io::save_bytes(&wb, name).unwrap());
+            assert!(again.contains("<Application>GridCraft</Application>") && !again.contains(other), "{name}, from {other}: {again}");
+        }
+    }
 }
 
 /// A presentation by `program`.
@@ -624,27 +699,71 @@ async fn a_file_edited_before_gets_no_false_name() {
     }
 }
 
-/// Text can't say who wrote it: a copy of a list edited here is ours, a copy of an untouched one is not.
+/// Text can't say who wrote it, so what Starbase wrote last is noted. A list replaced in its folder (a synced
+/// one) is from outside; so is an untouched copy of one.
 #[tokio::test]
-async fn a_copy_of_a_list_edited_here_gets_no_such_version() {
+async fn a_list_replaced_in_its_folder_is_kept_as_it_came() {
     let d = Desk::new().await;
     let (from, ours) = both("List.csv");
     let id = d.upload("List.csv", &from).await;
-    let untouched = d.copy(&id).await;
-    d.page_save(&id, &ours("one")).await;
-    let edited = d.copy(&id).await;
-    let again = d.copy(&edited).await;
-    for (id, named) in [(&untouched, vec![from.clone()]), (&edited, vec![]), (&again, vec![])] {
-        for t in ["two", "three"] {
-            d.page_save(id, &ours(t)).await;
-        }
-        assert_eq!(d.named(id).await, named);
-    }
-    // Something from outside put over such a copy is from outside again.
     let copy = d.copy(&id).await;
-    assert_eq!(d.save(&d.boss, &copy, b"new,list\n").await, 200);
-    d.page_save(&copy, &ours("four")).await;
-    assert_eq!(d.named(&copy).await, [b"new,list\n"]);
+    let at = d.app.store.full(&d.app.store.path_of(&id).unwrap().unwrap());
+    for t in ["one", "two"] {
+        d.page_save(&id, &ours(t)).await;
+        d.page_save(&copy, &ours(t)).await;
+    }
+    std::fs::write(&at, b"synced,list\n").unwrap();
+    for t in ["three", "four"] {
+        d.page_save(&id, &ours(t)).await;
+    }
+    assert_eq!(d.named(&id).await, [from.clone(), b"synced,list\n".to_vec()]);
+    assert_eq!(d.named(&copy).await, [from]);
+}
+
+/// A password-protected Word file can't be looked into, whoever saved it: a tutor's, uploaded over an essay
+/// with a history, is kept by name, and what Docs saves with the password after that is not.
+#[tokio::test]
+async fn a_protected_word_file_put_over_an_essay_is_kept_as_it_came() {
+    let d = Desk::new().await;
+    let locked = |t: &str| [b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", t.as_bytes()].concat();
+    let id = d.upload("Essay.docx", &docs("essay")).await;
+    d.page_save(&id, &docs("more")).await;
+    assert_eq!(d.save(&d.boss, &id, &locked("tutor")).await, 200);
+    for t in ["typed", "typed more"] {
+        d.page_save(&id, &locked(t)).await;
+    }
+    assert_eq!(d.named(&id).await, [locked("tutor")]);
+}
+
+/// A list of ours put back from Version history is still ours; one from outside still is not.
+#[tokio::test]
+async fn a_list_put_back_is_whose_it_was() {
+    let d = Desk::new().await;
+    let id = d.upload("List.csv", b"tutor,1\n").await;
+    for t in [b"mine,1\n", b"mine,2\n"] {
+        d.page_save(&id, t).await;
+    }
+    for t in [b"upload,1\n", b"upload,2\n"] {
+        assert_eq!(d.save(&d.boss, &id, t).await, 200);
+    }
+    let put_back = async |what: &[u8]| {
+        let l = send(&d.app, &d.ip, "GET", &format!("/api/files/{id}/versions"), &d.boss, &[], vec![]).await.json;
+        for v in l.as_array().unwrap() {
+            let uri = format!("/api/files/{id}/versions/{}", v["v"].as_str().unwrap());
+            if send(&d.app, &d.ip, "GET", &uri, &d.boss, &[], vec![]).await.bytes == what {
+                d.post(&format!("{uri}/restore"), b"").await;
+                return;
+            }
+        }
+        panic!("no such version");
+    };
+    put_back(b"mine,1\n").await;
+    d.page_save(&id, b"mine,3\n").await;
+    // The second upload is what the restore took away, so that one is kept.
+    assert_eq!(d.named(&id).await, [b"tutor,1\n", b"upload,2\n"]);
+    put_back(b"upload,1\n").await;
+    d.page_save(&id, b"mine,4\n").await;
+    assert_eq!(d.named(&id).await, [b"tutor,1\n", b"upload,2\n", b"upload,1\n"]);
 }
 
 /// "Upload new version" over a file with a history: what the app then saves over is kept by name. One
