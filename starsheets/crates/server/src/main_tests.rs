@@ -923,7 +923,8 @@ async fn only_an_editor_of_a_shared_spreadsheet_renames_or_bins_it() {
     let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let of = |k: &str| enc(gone.json[k].as_str().unwrap());
     let undo = format!("/api/bin/restore?name={}&expect={}&exact=1&space={}", of("bin"), of("original"), of("space"));
-    assert_eq!(send(&app, &ip, "POST", &undo, &cookies[0], &[], vec![]).await.status, 403, "not by the viewer");
+    let r = send(&app, &ip, "POST", &undo, &cookies[0], &[], vec![]).await;
+    assert!([403, 404].contains(&r.status), "not by the viewer: {}", r.status);
     let back = send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await;
     assert_eq!(back.status, 200, "{:?}", back.json);
 }

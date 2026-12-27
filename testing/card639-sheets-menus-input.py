@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Card 639 with a real mouse and real keys: Sheets' File, Edit, View, Insert and Format are the shared menus. Their rows
+stand in the shared order; Share, Rename and Select all do their thing; Version history has its key; a viewer's Share,
+Rename and Move to bin are grey. After Move to bin in Sheets and in Docs, Drive says so and one click takes it back.
+In Slides, Ctrl+Alt+M opens the comment window and is not also the browser's.
+Run:  card639-sheets-menus-input.py [--testn N] [--browser chromium|firefox] [--pictures]
+      Shots: shots/card639s-*.png. --pictures takes every menu and sub-menu at 1200 and 1440. Exit 1 on a FAIL, 3 = can't judge."""
+import argparse, json, os, sys, time
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session
+
+NEEDS = {}
+MENUS = {
+    "File": ["New spreadsheet", "Open", "Import", "Make a copy", "Share", "submenu:Download", "Rename", "Move to bin",
+             "Version history", "Details", "Settings", "Print"],
+    "Edit": ["Undo", "Redo", "Cut", "Copy", "Paste", "submenu:Paste special", "Select all", "submenu:Move", "submenu:Delete",
+             "Find and replace"],
+    "View": ["submenu:Show", "submenu:Freeze", "submenu:Group", "Protected ranges", "submenu:Hidden sheets", "submenu:Zoom",
+             "Show the menus", "Full screen"],
+    "Insert": ["submenu:Cells", "submenu:Rows", "submenu:Columns", "Sheet", "submenu:Image", "Chart", "Pivot table", "Sparkline",
+               "Link", "Comment", "Note", "submenu:Function", "Tick box", "Drop-down"],
+    "Format": ["submenu:Number", "submenu:Text", "submenu:Alignment", "submenu:Wrapping", "submenu:Rotation",
+               "submenu:Font size", "submenu:Merge cells", "Convert to table", "Conditional formatting",
+               "Alternating colours", "submenu:Clear formatting"],
+}
+MENUS["Format"][-1] = "Clear formatting"
+HISTORY, BARS = "ctrl+alt+shift+h", "ctrl+shift+f"
+failed = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name, str(detail)[:300], flush=True)
+    if not ok:
+        failed.append(name)
+    return ok
+
+
+def targets(s): return s.snapshot("targets") or {}
+def history(s): return bool((s.snapshot("history") or {}).get("open"))
+def compact(s): return bool(s.snapshot("compact"))
+def bar(s): return s.snapshot("message_bar") or {}
+
+
+def keep_test(s):
+    """Move to bin goes to Drive by itself, without &test: every page gets its test hook."""
+    def go(r):
+        u = r.request.url
+        if r.request.resource_type == "document" and "test" not in u.partition("?")[2].split("&"):
+            return r.fulfill(status=302, headers={"location": u + ("&" if "?" in u else "?") + "test"})
+        r.continue_()
+    s.pg.route("**/*", go)
+
+
+def open_menu(s, menu, last=None):
+    s.click_text(f"menu:{menu}")
+    s.wait_for(lambda: (last or MENUS[menu][-1]) in targets(s), 6)
+
+
+def pick(s, menu, row, settle=1.2):
+    open_menu(s, menu)
+    at = targets(s).get(row)
+    if not at:
+        for _ in range(2):
+            s.key("Escape", settle=0.4)
+        return False
+    s.click_xy(*at[:2], settle=settle)
+    return True
+
+
+def rows(s, name):
+    for menu, want in MENUS.items():
+        open_menu(s, menu)
+        t = targets(s)
+        s.shot(f"card639s-{name}-{menu}")
+        at = [t.get(r) for r in want]
+        if check(f"{name}: {menu} has its rows", all(at), [r for r, a in zip(want, at) if not a]):
+            check(f"{name}: {menu} is in order", at == sorted(at, key=lambda a: a[1]), at)
+        for _ in range(2):
+            s.key("Escape", settle=0.4)
+
+
+def listen(s):
+    s.pg.evaluate("""window.card639 = [];
+        addEventListener('keydown', e => setTimeout(() => card639.push([e.key, e.defaultPrevented]), 0), true)""")
+
+
+def heard(s):
+    return [k for k in s.pg.evaluate("window.card639 ? card639.splice(0) : null") or [] if k[0] not in ("Control", "Shift", "Alt", "AltGraph")]
+
+
+def things(s, name):
+    """Each new row does its own thing."""
+    old = s.snapshot("file")
+    if check(f"{name}: Rename is there", pick(s, "File", "Rename")):
+        s.pg.keyboard.type("Budget 639")
+        s.shot(f"card639s-{name}-rename")
+        s.key("Return")
+        check(f"{name}: Rename takes the new name", s.wait_for(lambda: "Budget 639" in str(s.snapshot("file")), 6), [old, s.snapshot("file")])
+    s.key(BARS)
+    s.need(s.wait_for(lambda: compact(s), 5), "the menus are hidden")
+    s.key("alt+slash")
+    s.pg.keyboard.type("rename", delay=40)
+    time.sleep(0.6)
+    s.shot(f"card639s-{name}-search")
+    s.key("Return", settle=1.2)
+    s.pg.keyboard.type("Hidden 639")
+    s.key("Return")
+    check(f"{name}: Rename by the search shows the menus and the name", s.wait_for(lambda: "Hidden 639" in str(s.snapshot("file")) and not compact(s), 6),
+          [s.snapshot("file"), compact(s)])
+    if compact(s):
+        s.key(BARS)
+    for _ in range(2):
+        s.key("Escape", settle=0.4)
+    s.hook("cell.set", cell="B2", input="1")
+    s.hook("cell.set", cell="C3", input="2")
+    s.hook("selection.set", range="B2")
+    if check(f"{name}: Select all is there", pick(s, "Edit", "Select all")):
+        check(f"{name}: Select all picks the filled cells", s.wait_for(lambda: s.snapshot("selection") == "B2:C3", 5), s.snapshot("selection"))
+    if check(f"{name}: Share is there", pick(s, "File", "Share", settle=2.5)):
+        check(f"{name}: Share opens", s.wait_for(lambda: s.snapshot("share"), 8))
+        s.shot(f"card639s-{name}-share")
+        s.key(HISTORY)
+        time.sleep(1)
+        check(f"{name}: no history over Share", not history(s))
+        for _ in range(3):
+            s.key("Escape", settle=0.6)
+        check(f"{name}: nor when Share has gone", not history(s))
+
+
+def close_history(s):
+    s.key("Escape")
+    s.need(s.wait_for(lambda: not history(s), 8), "version history closes")
+
+
+def keys(s, name):
+    """The history key: with a cell picked, and while a cell is being typed in."""
+    listen(s)
+    s.hook("selection.set", range="E5")
+    x, y = s.snapshot("activeXY")
+    s.click_xy(x, y)
+    heard(s)
+    s.key(HISTORY)
+    if check(f"{name}: Ctrl+Alt+Shift+H opens Version history", s.wait_for(lambda: history(s), 8)):
+        s.shot(f"card639s-{name}-history")
+        close_history(s)
+    said = heard(s)
+    check(f"{name}: that key is not also the browser's", len(s.pg.context.pages) == 1 and said and all(p for _, p in said), said)
+    s.click_xy(x, y)
+    s.pg.keyboard.type("half a wor")
+    s.key(HISTORY)
+    if check(f"{name}: also while a cell is typed in", s.wait_for(lambda: history(s), 8)):
+        close_history(s)
+    s.pg.keyboard.type("d")
+    s.key("Return")
+    s.hook("selection.set", range="E5")
+    time.sleep(0.5)
+    got = (s.snapshot("cell") or {}).get("input")
+    check(f"{name}: the words in the cell stay", got == "half a word", got)
+    before = compact(s)
+    s.key(BARS)
+    check(f"{name}: Ctrl+Shift+F hides the menus", s.wait_for(lambda: compact(s) != before, 5))
+    s.key(BARS)
+    check(f"{name}: and shows them", s.wait_for(lambda: compact(s) == before, 5))
+
+
+def folder(s):
+    """A folder of ada's own, made for this run."""
+    name = s.unique("bin639")
+    s.need(s.pg.request.post(f"{s.base}/api/folders?path=ada&name={name}").ok, "a folder")
+    return f"ada/{name}"
+
+
+def new_file(s, kind, where=""):
+    name = s.unique("plan")
+    r = s.pg.request.post(s.base + f"/api/new?kind={kind}&name={name}&folder={where}&token=m{time.time_ns()}")
+    s.need(r.status == 201, "a new file", r.status)
+    return r.json()["id"], name
+
+
+def listed(s, fid):
+    return any(f["id"] == fid for f in s.pg.request.get(s.base + "/api/files").json()["files"])
+
+
+def binned(s, name):
+    """Move to bin in Sheets and in Docs: Drive says so, and Undo puts the file back."""
+    where = folder(s)
+    for kind, path, row in (("sheet", "/", "Move to bin"), ("doc", "/docs/", "Move to bin")):
+        fid, file = new_file(s, kind, where)
+        s.open(path=f"{path}?file={fid}&test")
+        time.sleep(3)
+        s.click_text("menu:File")
+        time.sleep(0.8)
+        t = targets(s)
+        at = t.get(row) or t.get(f"item:{row}")
+        s.need(at, f"Move to bin in {kind}", sorted(t)[:60])
+        s.click_xy(*at[:2], settle=3)
+        s.need(s.wait_for(lambda: "file=" not in s.pg.url, 15), "Drive opens", s.pg.url)
+        s.pg.wait_for_function("window.starsheets", timeout=60000)
+        s.hookname = "starsheets"
+        said = s.wait_for(lambda: "moved to bin" in str(bar(s).get("text")), 6)
+        s.shot(f"card639s-{name}-{kind}-binned")
+        s.need(not listed(s, fid), "it is in the bin")
+        if check(f"{name}: after a {kind}'s Move to bin Drive says so", said and file in bar(s)["text"], bar(s)):
+            check(f"{name}: with Undo ({kind})", bar(s).get("action") == "Undo", bar(s))
+            s.click_text("message:undo")
+            check(f"{name}: one click puts the {kind} back", s.wait_for(lambda: listed(s, fid), 10))
+            time.sleep(1.5)
+            s.shot(f"card639s-{name}-{kind}-back")
+            s.pg.reload()
+            s.pg.wait_for_function("window.starsheets", timeout=60000)
+            time.sleep(3)
+            check(f"{name}: it is said once ({kind})", "moved to bin" not in str(bar(s).get("text")), bar(s))
+
+
+def share(s, fid, role):
+    r = s.pg.request.post(f"{s.base}/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": role}}), headers={"content-type": "application/json"})
+    s.need(r.ok, "shared with bob", r.status)
+
+
+def others(o, name):
+    """Bob: grey rows with a file he may only see; an editor's Move to bin comes back from ada's Bin."""
+    with Session(o.browser, testn=o.testn, outdir="shots") as s:
+        with s.setup("two spreadsheets of ada's, for bob"):
+            s.sign_in("ada", "adapassword")
+            seen, _ = new_file(s, "sheet")
+            mine, file = new_file(s, "sheet")
+            share(s, seen, "view")
+            share(s, mine, "edit")
+    with Session(o.browser, testn=o.testn, outdir="shots") as s:
+        with s.setup("bob opens the one he may see"):
+            s.sign_in("bob", "bobspassword")
+            keep_test(s)
+            s.open(path=f"/?file={seen}&test")
+            s.need(s.wait_for(lambda: (s.snapshot("bar") or {}).get("save") == "view", 20) or (s.snapshot("header") or {}).get("chip") == "View only",
+                   "bob may only look", [s.snapshot("bar"), s.snapshot("header")])
+        rows(s, f"{name}-viewer")
+        for row in ("Share", "Rename", "Move to bin"):
+            there = pick(s, "File", row, settle=1.5)
+            check(f"{name}: a viewer's {row} does nothing", there and f"file={seen}" in s.pg.url and not s.snapshot("share") and not s.snapshot("message"),
+                  [there, s.pg.url])
+            s.pg.keyboard.type("zz")
+            for _ in range(3):
+                s.key("Escape", settle=0.4)
+        check(f"{name}: and its name stays", "zz" not in str(s.snapshot("file")), s.snapshot("file"))
+        for method, url in (("post", f"/api/files/{seen}/rename?name=Mine.xlsx"), ("delete", f"/api/files/{seen}")):
+            check(f"{name}: the server refuses a viewer's {method}", getattr(s.pg.request, method)(s.base + url).status == 403)
+        s.open(path=f"/?file={mine}&test")
+        time.sleep(3)
+        pick(s, "File", "Move to bin", settle=3)
+        s.pg.wait_for_function("window.starsheets", timeout=60000)
+        if check(f"{name}: an editor hears where it went", s.wait_for(lambda: f"{file}.xlsx\u201d moved to bin" in str(bar(s).get("text")), 8), bar(s)):
+            s.need(not listed(s, mine), "it is in ada's bin")
+            s.click_text("message:undo")
+            check(f"{name}: and takes it back from ada's Bin", s.wait_for(lambda: listed(s, mine), 10), bar(s))
+
+
+def slides(s, name):
+    """Slides' comment key."""
+    s.open("slides")
+    time.sleep(2)
+    s.hook("shape.insert", preset="rect", rect=[40, 40, 300, 150])
+    listen(s)
+    s.key("ctrl+alt+m")
+    check(f"{name}: Ctrl+Alt+M opens the comment window", s.wait_for(lambda: (s.snapshot("shell.comment") or {}).get("open", s.snapshot("shell.comment")), 6),
+          s.snapshot("shell.comment"))
+    said = heard(s)
+    check(f"{name}: that key is not also the browser's", said and all(p for _, p in said), said)
+    s.shot(f"card639s-{name}-slides-comment")
+    s.key("Escape")
+    s.click_text("menu:Insert")
+    time.sleep(0.8)
+    s.shot(f"card639s-{name}-slides-insert")
+    s.key("Escape")
+
+
+def pictures(s, name):
+    for width in (1200, 1440):
+        s.pg.set_viewport_size({"width": width, "height": 800})
+        time.sleep(1.5)
+        for menu, want in MENUS.items():
+            open_menu(s, menu)
+            s.shot(f"card639p-{name}-{width}-{menu}")
+            for sub in [r for r in want if r.startswith("submenu:")]:
+                s.click_xy(*targets(s)[sub][:2], settle=0.7)
+                s.shot(f"card639p-{name}-{width}-{menu}-{sub[8:].replace(' ', '')}")
+            for _ in range(3):
+                s.key("Escape", settle=0.3)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--testn")
+    ap.add_argument("--browser")
+    ap.add_argument("--pictures", action="store_true")
+    o = ap.parse_args()
+    for theme in ("light", "dark"):
+        with Session(o.browser, testn=o.testn, outdir="shots", theme=theme) as s:
+            with s.setup("sign in"):
+                s.sign_in("ada", "adapassword")
+                keep_test(s)
+            parts = [pictures] if o.pictures else [rows, things, keys, binned, slides] if theme == "light" else [rows]
+            for part in parts:
+                name = f"{theme}"
+                try:
+                    if part not in (binned, slides):
+                        s.open("sheets")
+                        time.sleep(2)
+                        if compact(s):  # the account keeps it: a run that was cut off leaves the menus hidden
+                            s.key(BARS)
+                    part(s, name)
+                except Exception as e:  # one part must not hide the others
+                    s.shot(f"card639s-{name}-{part.__name__}-FAILED")
+                    check(f"{name}: {part.__name__} finished", False, repr(e))
+    if not o.pictures:
+        others(o, "bob")
+    print("FAILED " + ", ".join(failed) if failed else "ALL PASS", flush=True)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
