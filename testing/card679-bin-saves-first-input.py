@@ -112,6 +112,9 @@ class File:
         return self.s.snapshot("targets") or {}
 
     def said(self):
+        """The words of the message on the page; "" when the page has gone to Drive."""
+        if not self.here():
+            return ""
         seen = [self.s.snapshot(k) for k in ("bar", "message_bar", "message")]
         return " ".join(str(b.get("text") if isinstance(b, dict) else b) for b in seen if b)
 
