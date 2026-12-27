@@ -5,13 +5,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use egui::{Color32, Context, Event, Id, Key, Modifiers, Rect, TextureHandle, Ui, pos2, vec2};
+use egui::{Color32, Context, Event, Id, Key, Modifiers, Rect, Ui, vec2};
 use serde_json::json;
 use starbase_design::ui::Look;
 use starbase_design::ui::character_picker::{self as picker, Answer, Half, Host, Picker, RECENT};
-use wordcraft_doc::props::{Align, CharProps, LineSpacing};
 use wordcraft_fonts::FontDb;
-use wordcraft_ui_egui::{WordApp, previews};
+use wordcraft_ui_egui::WordApp;
 
 use crate::shell::{run, store, target};
 
