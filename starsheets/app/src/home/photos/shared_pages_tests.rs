@@ -237,7 +237,10 @@ fn kittest_card586_a_look_only_picture_is_never_downloaded() {
     // Only look-only ones ticked: the button is off, the menu has no row, and asked anyway nothing is sent.
     d.home_mut().photos.alb.selected = ["inalbum".to_string(), "inalbum2".to_string()].into_iter().collect();
     d.frames(3);
-    assert_eq!(d.home().head_shown["selection"]["actions"], json!([{"name": "copy-to-mine", "enabled": false}, {"name": "download", "enabled": false}]));
+    assert_eq!(
+        d.home().head_shown["selection"]["actions"],
+        json!([{"name": "copy-to-mine", "enabled": false}, {"name": "download", "enabled": false}])
+    );
     assert!(!d.home().photos.offers(Act::Download), "the right-click menu");
     act(&mut d, Act::Download, &["inalbum", "inalbum2"]);
     assert_eq!(s.writes().len(), 1, "nothing sent");

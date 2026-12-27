@@ -171,9 +171,7 @@ pub fn copy_end_words(c: &CopyEnd) -> JobBar {
                 };
                 ("Copying stopped".into(), format!("The folder {place} is gone, or no longer yours to change. {what}"))
             }
-            CopyStop::Unsure if some => {
-                (title, format!("Then it stopped: the server couldn't check what you may copy. {}. {AGAIN}", not(rest)))
-            }
+            CopyStop::Unsure if some => (title, format!("Then it stopped: the server couldn't check what you may copy. {}. {AGAIN}", not(rest))),
             CopyStop::Unsure => (nothing, "The server couldn't check what you may copy. Try again.".into()),
             CopyStop::Other(words) if some => (title, format!("{}. {}. {AGAIN}", words.trim_end_matches('.'), not(rest))),
             CopyStop::Other(words) => (nothing, words.clone()),

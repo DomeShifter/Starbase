@@ -394,7 +394,8 @@ impl PhotoMode {
     /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded or copied (card 586).
     pub(in crate::home) fn offers(&self, act: Act) -> bool {
         let ids = &self.alb.selected;
-        self.may(act) && !(matches!(act, Act::Download | Act::CopyToMine) && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
+        self.may(act)
+            && !(matches!(act, Act::Download | Act::CopyToMine) && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
     }
 
     /// Runs `act` on `ids` (square `at` for Open).

@@ -34,7 +34,8 @@ impl Job {
         let ended = self.state != "running";
         let there = if ended && !self.again { self.there } else { 0 };
         let copied = self.done.saturating_sub(self.refused.len() + self.locked + self.there);
-        let rows: Vec<Json> = (0..there).map(|n| json!({"id": format!("t{n}"), "name": format!("t{n}.jpg"), "there_name": format!("old{n}.jpg")})).collect();
+        let rows: Vec<Json> =
+            (0..there).map(|n| json!({"id": format!("t{n}"), "name": format!("t{n}.jpg"), "there_name": format!("old{n}.jpg")})).collect();
         let to_show = ended && self.state != "cancelled" && !self.seen && (there > 0 || !self.refused.is_empty() || !self.message.is_empty());
         json!({"job": self.id, "op": "copy", "state": self.state, "total": self.total, "done": self.done, "copied": copied, "there": rows,
             "there_n": there, "locked_left": self.locked, "waiting": false, "in_photos": true, "to_show": to_show, "folder": self.folder,
@@ -140,7 +141,9 @@ fn page(ids: &[&str], w: World) -> T {
     });
     s.on(Method::Get, "api/photos/shared", json!({"folders": [], "albums": [], "photos": [], "next": null}));
     s.on_fn(Method::Get, "api/photos/thumb/*", |_| Reply::Hold);
-    for (m, p) in [(Method::Get, "api/files/batch"), (Method::Post, "api/files/batch"), (Method::Get, "api/files/batch/*"), (Method::Post, "api/files/batch/*")] {
+    for (m, p) in
+        [(Method::Get, "api/files/batch"), (Method::Post, "api/files/batch"), (Method::Get, "api/files/batch/*"), (Method::Post, "api/files/batch/*")]
+    {
         let w = w.clone();
         s.on_fn(m, p, move |r| w.borrow_mut().answer(r));
     }
@@ -310,7 +313,15 @@ fn kittest_card586_already_there_is_asked_and_then_told_as_one() {
 
 #[test]
 fn kittest_card586_skip_says_what_was_skipped() {
-    let mut t = page(&["a", "b", "c"], World { there: 2, quick: true, refused: vec![("c".into(), "You can't copy this one: you can only look at it, or it is no longer shared with you.".into())], ..Default::default() });
+    let mut t = page(
+        &["a", "b", "c"],
+        World {
+            there: 2,
+            quick: true,
+            refused: vec![("c".into(), "You can't copy this one: you can only look at it, or it is no longer shared with you.".into())],
+            ..Default::default()
+        },
+    );
     t.copy();
     t.d.frames(8);
     t.hit("copied-bar:choose");
@@ -398,7 +409,10 @@ fn why_it_stopped_is_read_from_the_servers_words() {
     assert_eq!(of(json!({"needed": 5, "free": 2, "message": "x"})), CopyStop::NoRoom(5, 2));
     assert_eq!(of(json!({"message": "The disk is full, so the rest wasn't copied."})), CopyStop::DiskFull);
     assert_eq!(of(json!({"message": "The folder for the copies is gone. 2 copies were already in it."})), CopyStop::FolderGone);
-    assert_eq!(of(json!({"message": "Starbase couldn't read who shares what a moment ago, so the rest wasn't copied. Try again."})), CopyStop::Unsure);
+    assert_eq!(
+        of(json!({"message": "Starbase couldn't read who shares what a moment ago, so the rest wasn't copied. Try again."})),
+        CopyStop::Unsure
+    );
     assert_eq!(of(json!({"message": "Something else."})), CopyStop::Other("Something else.".into()));
 }
 

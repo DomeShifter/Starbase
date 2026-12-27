@@ -291,9 +291,7 @@ impl Home {
         use starbase_design::ui::move_file::MoveEvent;
         let Some(mut c) = self.copies.chooser.take() else { return };
         crate::input::note_modal(ctx);
-        c.flow.note = self
-            .others_can_open(&c.flow.target())
-            .then(|| "Others can open this folder, so they will see the copies.".to_string());
+        c.flow.note = self.others_can_open(&c.flow.target()).then(|| "Others can open this folder, so they will see the copies.".to_string());
         let (asked, targets) = c.flow.ui(ctx, theme::look(), true, &|n, col| crate::icons::icon_in(n, col));
         for (n, r) in targets {
             house::target(ctx, &n, r);
@@ -686,8 +684,10 @@ impl Home {
     /// The tests' and the test hook's look at the bars: (running, ended) as (title, detail, action).
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn copies_state(&self) -> Json {
-        let bar = |b: JobBar| serde_json::json!({ "title": b.title, "detail": b.detail, "action": b.action, "close": b.close,
-            "refused": b.refused.iter().map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>() });
+        let bar = |b: JobBar| {
+            serde_json::json!({ "title": b.title, "detail": b.detail, "action": b.action, "close": b.close,
+            "refused": b.refused.iter().map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>() })
+        };
         let runs = self.copies.jobs.iter().filter(|j| j.running()).map(|j| bar(copy_words::copy_run_words(&j.run(), "Photos")));
         let ended = self.copies.jobs.iter().filter(|j| !j.running()).map(|j| bar(copy_words::copy_end_words(&j.end())));
         serde_json::json!({

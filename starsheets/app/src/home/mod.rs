@@ -31,7 +31,6 @@ mod batch;
 #[cfg(test)]
 mod batch_tests;
 mod bigmove;
-mod photo_copy;
 #[cfg(test)]
 mod bigmove_tests;
 mod bin;
@@ -99,6 +98,7 @@ mod kanban_spell;
 #[cfg(test)]
 mod kanban_tags_tests;
 mod kanban_tags_ui;
+mod photo_copy;
 pub(crate) use kanban_tags_ui::TAG_LIST;
 #[cfg(test)]
 mod legacy_docs_tests;

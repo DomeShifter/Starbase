@@ -190,7 +190,18 @@ pub fn job_words(
                 }
             });
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
-            JobBar { state, title, detail, warn: n > 0, action: undo, progress: None, refused: refused_rows, sweep: false, rows: vec![], close: false }
+            JobBar {
+                state,
+                title,
+                detail,
+                warn: n > 0,
+                action: undo,
+                progress: None,
+                refused: refused_rows,
+                sweep: false,
+                rows: vec![],
+                close: false,
+            }
         }
     }
 }
