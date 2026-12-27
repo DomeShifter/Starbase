@@ -138,6 +138,11 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme=os.environ.get("S
     check(at != usual, "a line says that the choice waits (" + WAITS + ")", (usual, at)); close(); u.click_xy(640, 420)
     got = line(TYPED); check(got == CORRECTED.replace("“Hi”", '"Hi"'), "the choice counts on this page", got)
     check(account() == {}, "control: nothing reached the account", account())
+    # Not even who is signed in can be asked.
+    u.pg.unroute("**/api/info*"); u.pg.route("**/api/info*", lambda r: r.fulfill(status=503, json={"error": "busy"}))
+    first_line = lambda: u.snapshot("targets")["settings:corrections-quotes"]
+    docs(here()); u.click_xy(640, 420); settings(); at = first_line(); click("dashes"); time.sleep(1); u.shot("settings-unanswered")
+    check(first_line() != at, "the line is there too when the server doesn't answer", (at, first_line())); close()
     u.pg.unroute("**/api/info*"); u.pg.unroute("**/api/me/settings"); docs(here())
     check(kept("quotes", False), "it reaches the account when that can be read again", account())
 
