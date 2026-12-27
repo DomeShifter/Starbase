@@ -100,8 +100,9 @@ fn two_people_in_one_photo_are_never_one_tile() {
     for (extra_in, with_sam) in [("b", true), ("b", false), ("a", true), ("a", false)] {
         let ix = open();
         let (a, b, x) = (ix.face("a", 0.1, E), ix.face("b", 0.1, E), ix.face(extra_in, 0.13, E));
-        let p = ix.person("Sam", if with_sam { &[a, b, x] } else { &[a, b] }, &[]);
-        ix.person("Tom", if with_sam { &[] } else { &[x] }, &[]);
+        let (sam, tom) = if with_sam { (vec![a, b, x], vec![]) } else { (vec![a, b], vec![x]) };
+        let p = ix.person("Sam", &sam, &[]);
+        ix.person("Tom", &tom, &[]);
         copy(&ix, "a", "b");
         assert!(seen(&ix, "ada", p, None).iter().all(|t| t.len() == 1), "{extra_in} {with_sam}");
     }
