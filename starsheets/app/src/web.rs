@@ -477,6 +477,7 @@ impl eframe::App for WebShell {
         }
         // Which box had the keyboard as this frame began (see the check before the grid).
         let focus_at_start = ui.ctx().memory(|m| m.focused());
+        self.files.history_paste(ui.ctx());
         // Our panels first, so they sit above GridCraft's formula bar and grid.
         self.shell.ui(&mut self.app, ui);
         let focus_at_start = self.find.ui(&mut self.app, ui, focus_at_start);

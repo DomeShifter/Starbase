@@ -1300,7 +1300,7 @@ fn can_rename(kind: Kind) -> bool {
 
 /// Why a row is grey, where its sentence alone would leave somebody guessing.
 fn why_grey(ctx: &egui::Context, id: &str) -> Option<&'static str> {
-    (matches!(id, RENAME | "panel:bin") && save_info(ctx, false).kind == Kind::Gone)
+    (matches!(id, SHARE | RENAME | "panel:bin") && save_info(ctx, false).kind == Kind::Gone)
         .then_some("Not now: this file can't be found where it was. It is in the Bin, it was moved, or it isn't shared with you any more.")
 }
 
@@ -1995,7 +1995,7 @@ pub fn run_found(app: &mut SheetApp, ctx: &egui::Context, e: &Entry) {
 /// always on (the live server keeps undo; Paste reads the system clipboard).
 pub fn entry_enabled(app: &SheetApp, ctx: &egui::Context, id: &str) -> bool {
     match id {
-        SHARE => return share_button(ctx).is_some_and(|b| b.enabled),
+        SHARE => return share_button(ctx).is_some_and(|b| b.enabled) && save_info(ctx, false).kind != Kind::Gone,
         RENAME | "panel:bin" => return can_rename(save_info(ctx, false).kind),
         _ => {}
     }

@@ -50,6 +50,13 @@ fn text_box(ctx: &egui::Context) -> Option<Id> {
     ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(ctx, *id).is_some())
 }
 
+/// Whether the box stands in a window that has just shut, as the menu search has when it opens history: that box doesn't
+/// come back, and the search itself gives the keyboard back to where it was before.
+fn in_a_window(ctx: &egui::Context, id: Id) -> bool {
+    let window = ctx.memory(|m| m.top_modal_layer());
+    window.is_some() && ctx.read_response(id).map(|r| r.layer_id) == window
+}
+
 /// Frames a box has to show itself again (a card comes a frame after the cells it stands by).
 const BACK: u8 = 3;
 /// The keys that go to another cell.
@@ -110,7 +117,12 @@ impl History {
     /// File › Version history (and the clock beside Share).
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
-            self.typing = text_box(ctx).map_or(Typing::Free, |id| Typing::Box(id, 0));
+            self.typing = match (text_box(ctx).filter(|id| !in_a_window(ctx, *id)), &self.typing) {
+                (Some(id), _) | (None, Typing::Box(id, _)) => Typing::Box(id, 0),
+                // Opened a second time, and still nobody has said that the cells are meant.
+                (None, Typing::Gone) => Typing::Gone,
+                (None, Typing::Free) => Typing::Free,
+            };
         }
         self.client.show();
         self.error = None;
@@ -155,6 +167,13 @@ impl History {
         }
     }
 
+    /// Before Sheets' own keys: Ctrl+Shift+V (`sheets_keys`) pastes into the cells before [`History::page_keys`] is asked.
+    pub fn page_paste(&self, ctx: &egui::Context) {
+        if !matches!(self.typing, Typing::Free) && text_box(ctx).is_none() {
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+        }
+    }
+
     /// The page is back, and the cells are about to read the keys.
     pub fn page_keys(&mut self, ctx: &egui::Context) {
         let focused = text_box(ctx);
@@ -162,7 +181,7 @@ impl History {
         match &mut self.typing {
             Typing::Free => return,
             Typing::Box(id, frames) => {
-                if focused.is_some_and(|f| f != *id) || ctx.read_response(*id).is_some() {
+                if focused.is_some_and(|f| f != *id || ctx.read_response(f).is_some()) {
                     self.typing = Typing::Free;
                 } else if *frames < BACK {
                     // In the first frame the letters are for the box, which can be drawn after the cells.

@@ -349,19 +349,20 @@ fn rename_and_move_to_bin_are_grey_only_when_they_cannot_work() {
         for id in ["panel:rename", "panel:bin"] {
             assert_eq!(shell::entry_enabled(&h.state().0, &h.ctx, id), can, "{state:?} {id}");
         }
+        assert_eq!(shell::entry_enabled(&h.state().0, &h.ctx, "panel:share"), can, "{state:?} Share");
     }
 }
 
 #[test]
 fn the_grey_rows_of_a_file_that_is_gone_say_why() {
     for (state, why) in [(SaveState::Saved, false), (SaveState::Gone, true)] {
-        for name in ["Rename", "Move to bin"] {
+        for name in ["Share", "Rename", "Move to bin"] {
             let mut h = on_server(state);
             open_menu(&mut h, "File");
             let at = row(&h, name).rect().center();
             h.event(Event::PointerMoved(at));
             h.run_steps(60);
-            assert_eq!(h.query_by_label_contains("can't be found where it was").is_some(), why, "{state:?} {name}");
+            assert_eq!(h.query_by_label_contains("Not now: this file can't be found").is_some(), why, "{state:?} {name}");
         }
     }
 }

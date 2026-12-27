@@ -811,7 +811,8 @@ pub fn fit_name(ui: &Ui, name: &str, room: f32) -> String {
 }
 
 const NAME_TEXT_KEY: &str = "starbase_header_name_text";
-/// The open name box has had the keyboard, with all of the name selected.
+/// The open name box: missing before all of its name was selected, `false` once it is, `true` from the first move or
+/// letter in it.
 const NAME_PICKED_KEY: &str = "starbase_header_name_picked";
 
 /// The file name in the header, shared by every app so the name's text starts at the same x
@@ -870,19 +871,19 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
             m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
         });
     }
-    // The whole name starts selected, so typing replaces it: until the box has the keyboard (egui drops an ask made
-    // while the menu search closes), and never again after that, nor over a name already typed in.
+    // The whole name starts selected, so typing replaces it. It stays so, also when the page or the closing menu search
+    // took the keyboard for a moment, until somebody moves in the name or types: from then on it is never selected again.
     let picked = egui::Id::unique(NAME_PICKED_KEY);
-    if text.as_str() == name
-        && !ui.data(|d| d.get_temp(picked)).unwrap_or(false)
-        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
-    {
-        let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    let mut state = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+    let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    let was_all = ui.data(|d| d.get_temp::<bool>(picked));
+    let moved = was_all == Some(false) && r.has_focus() && !r.gained_focus() && !asked && state.cursor.char_range() != Some(all);
+    if text.as_str() != name || moved {
+        ui.data_mut(|d| d.insert_temp(picked, true));
+    } else if was_all != Some(true) {
         state.cursor.set_char_range(Some(all));
         state.store(ui.ctx(), r.id);
-    }
-    if r.has_focus() && !asked {
-        ui.data_mut(|d| d.insert_temp(picked, true));
+        ui.data_mut(|d| d.insert_temp(picked, false));
     }
     let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ended || cancel {

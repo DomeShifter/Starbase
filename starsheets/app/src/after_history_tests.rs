@@ -50,6 +50,7 @@ fn page() -> Sheets {
                 return p.history.over(&mut p.app, ui);
             }
             let focus = ctx.memory(|m| m.focused());
+            p.history.page_paste(&ctx);
             p.shell.ui(&mut p.app, ui);
             let focus = p.find.ui(&mut p.app, ui, focus);
             p.history.page_keys(&ctx);
@@ -167,19 +168,89 @@ fn typing_goes_on_in_the_cell() {
     assert!(a1(&h).contains("half a word"), "{}", a1(&h));
 }
 
+/// Opens history while a box is typed in, takes every box away and leaves history again.
+fn box_gone(open: fn(&mut Sheets)) -> Sheets {
+    let mut h = page();
+    open(&mut h);
+    type_text(&mut h, "abc");
+    press(&mut h, HISTORY);
+    let ctx = h.ctx.clone();
+    let p = h.state_mut();
+    (p.notes, p.shell) = Default::default();
+    p.find.close(&ctx);
+    h.key_press(Key::Escape);
+    h.step();
+    h
+}
+
+/// Ctrl+V, and Ctrl+Shift+V (values only), which Sheets takes before the cells do.
+fn paste(h: &mut Sheets, held: Modifiers) {
+    h.input_mut().modifiers = held;
+    h.event(Event::Paste("pasted".into()));
+    h.run_steps(2);
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.run_steps(1);
+}
+
+#[test]
+fn letters_right_after_history_do_not_reach_the_cells_either() {
+    for (name, open) in BOXES {
+        for wait in 0..6 {
+            let mut h = box_gone(open);
+            for _ in 0..wait {
+                h.step();
+            }
+            type_text(&mut h, "xyz");
+            h.key_press(Key::Enter);
+            h.run_steps(4);
+            assert!(!h.state().history.open);
+            untouched(&h, &format!("{name}, {wait} frames"));
+            let mut h = box_gone(open);
+            for _ in 0..wait {
+                h.step();
+            }
+            paste(&mut h, Modifiers::COMMAND | Modifiers::SHIFT);
+            h.run_steps(4);
+            untouched(&h, &format!("{name}, pasted after {wait} frames"));
+        }
+    }
+}
+
+/// Values only go into the cells once they are meant: the control for the pasting here.
+#[test]
+fn after_a_press_on_an_arrow_values_only_goes_into_the_cells() {
+    let mut h = box_gone(BOXES[0].1);
+    h.run_steps(10);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    paste(&mut h, Modifiers::COMMAND | Modifiers::SHIFT);
+    let d = h.state().app.session.active().unwrap();
+    let a2 = gridcraft_engine::core::CellRef::new(1, 0);
+    assert!(d.wb.sheets[0].cell(a2).is_some_and(|c| format!("{:?}", c.value).contains("pasted")));
+}
+
+#[test]
+fn history_opened_twice_still_keeps_the_letters_from_the_cells() {
+    for (name, open) in BOXES {
+        for wait in [0, 1, 2, 10] {
+            let mut h = box_gone(open);
+            for _ in 0..wait {
+                h.step();
+            }
+            history_and_back(&mut h);
+            type_text(&mut h, "xyz");
+            h.run_steps(10);
+            type_text(&mut h, "more");
+            untouched(&h, &format!("{name}, {wait} frames"));
+        }
+    }
+}
+
 /// Deleted with its cell, say, while history stood over it.
 #[test]
 fn letters_for_a_box_that_is_gone_go_nowhere() {
     for (name, open) in BOXES {
-        let mut h = page();
-        open(&mut h);
-        type_text(&mut h, "abc");
-        press(&mut h, HISTORY);
-        let ctx = h.ctx.clone();
-        let p = h.state_mut();
-        (p.notes, p.shell) = Default::default();
-        p.find.close(&ctx);
-        h.key_press(Key::Escape);
+        let mut h = box_gone(open);
         h.run_steps(2);
         type_text(&mut h, "xyz");
         h.run_steps(20);
@@ -188,8 +259,8 @@ fn letters_for_a_box_that_is_gone_go_nowhere() {
             h.key_press(key);
             h.run_steps(2);
         }
-        h.event(Event::Paste("pasted".into()));
-        h.run_steps(3);
+        paste(&mut h, Modifiers::COMMAND);
+        paste(&mut h, Modifiers::COMMAND | Modifiers::SHIFT);
         assert_eq!(in_box(&h), None, "{name}");
         untouched(&h, name);
         // A press on a cell, or going to another one, says that the cells are meant now.

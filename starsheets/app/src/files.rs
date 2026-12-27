@@ -1049,6 +1049,11 @@ impl Files {
         }
     }
 
+    /// The page is back in history's place: before anything reads the keys.
+    pub fn history_paste(&self, ctx: &egui::Context) {
+        self.history.page_paste(ctx);
+    }
+
     /// The page is back in history's place: before the cells read the keys.
     pub fn history_keys(&mut self, ctx: &egui::Context) {
         self.history.page_keys(ctx);
