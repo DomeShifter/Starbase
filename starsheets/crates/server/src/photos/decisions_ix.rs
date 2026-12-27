@@ -374,9 +374,15 @@ pub fn face_now(c: &Connection, id: i64) -> rusqlite::Result<Option<Value>> {
         not.push(sid(c, p)?);
     }
     not.sort();
-    let has_ok: bool =
-        c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'face_confirmed'", [], |r| r.get::<_, i64>(0))? > 0;
-    let ok = has_ok && c.query_row("SELECT 1 FROM face_confirmed WHERE face = ?1", [id], |_| Ok(())).optional()?.is_some();
+    super::faces::confirmed_table(c)?;
+    // Not a "Yes" about somebody it is no longer with (as faces::CONFIRMED_NOW: one without a person
+    // counts on a face given by hand only, card 666).
+    let ok = c
+        .query_row("SELECT 1 FROM face_confirmed WHERE face = ?1 AND (person = ?2 OR person IS NULL AND ?3 = 0)", params![id, person, auto], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some();
     Ok(Some(if s.is_none() && not.is_empty() && hidden == 0 && !ok { Value::Null } else { json!({"sid": s, "not": not, "mark": hidden, "ok": ok}) }))
 }
 

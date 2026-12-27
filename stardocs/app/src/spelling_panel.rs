@@ -129,7 +129,7 @@ pub struct SpellingPanel {
 }
 
 /// Milliseconds, for keeping a frame short.
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     #[cfg(target_arch = "wasm32")]
     return js_sys::Date::now();
     #[cfg(not(target_arch = "wasm32"))]
@@ -149,7 +149,7 @@ pub fn hold_search(on: bool) {
 thread_local!(static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 /// Goes on for `ms`, and always at least once.
-fn budget(ms: f64) -> impl FnMut() -> bool {
+pub(crate) fn budget(ms: f64) -> impl FnMut() -> bool {
     let (start, mut first) = (now_ms(), true);
     #[cfg(test)]
     let held = HELD.with(std::cell::Cell::get);

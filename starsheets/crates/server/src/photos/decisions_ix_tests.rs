@@ -189,7 +189,7 @@ fn make_v17(p: &std::path::Path) -> (Tables, Vec<String>) {
              INSERT INTO lookalike_dismissed(user, a, b) VALUES('ann', 'x', 'y');",
         )
         .unwrap();
-    super::faces::confirm(&ix, &[1], true).unwrap();
+    super::faces::confirm(&ix, 1, &[1]).unwrap();
     ix.conn()
         .execute_batch(
             "DROP TABLE decision_line; DROP TABLE decision_wait; DROP TABLE person_sid; DROP INDEX faces_fk;

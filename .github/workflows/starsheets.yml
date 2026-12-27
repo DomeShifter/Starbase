@@ -71,8 +71,21 @@ jobs:
           fi
           install -m 0755 "$HOME/trunk-bin/trunk" /usr/local/bin/trunk
           trunk --version
+      # The scripts check what the caches bring back by checksum and download only what is missing or damaged.
+      - name: Cache web fonts
+        uses: actions/cache@v6
+        with:
+          path: |
+            starsheets/app/webfonts
+            starsheets/app/webfonts.json
+          key: webfonts-${{ hashFiles('starsheets/app/webfonts.txt', 'starsheets/scripts/fetch-fonts.py', 'starsheets/scripts/download.py') }}
       - name: Fetch web fonts (Google Fonts, OFL/Apache)
         run: python3 scripts/fetch-fonts.py
+      - name: Cache the spelling word list
+        uses: actions/cache@v6
+        with:
+          path: starsheets/app/dictionary
+          key: dictionary-${{ hashFiles('starsheets/scripts/fetch-dictionary.py', 'starsheets/scripts/download.py') }}
       - name: Fetch the spelling word list (SCOWL)
         run: python3 scripts/fetch-dictionary.py
       # wasm-opt only shrinks the file (~1.5 min); a pull request's build is never served.
@@ -173,6 +186,8 @@ jobs:
         run: |
           python3 scripts/worldmap-tiles.py self-test
           scripts/fetch-map.sh --self-test
+      - name: Downloads for the build survive a server fault, and never leave a file out
+        run: python3 scripts/test-downloads.py
       - name: Every crate is in the package list (card 352)
         run: |
           python3 scripts/check-ci-packages.py --self-test

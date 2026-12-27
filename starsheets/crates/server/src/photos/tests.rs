@@ -831,12 +831,16 @@ mod newer_index_tests;
 mod open_lock_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
+#[path = "people_model_tests.rs"]
+mod people_model_tests;
 #[path = "people_page_tests.rs"]
 mod people_page_tests;
 #[path = "people_progress_tests.rs"]
 mod people_progress_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
+#[path = "people_undo_tests.rs"]
+mod people_undo_tests;
 #[path = "perf257_tests.rs"]
 mod perf257_tests;
 #[path = "preview_lock_tests.rs"]
