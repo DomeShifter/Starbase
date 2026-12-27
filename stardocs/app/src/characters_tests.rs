@@ -5,7 +5,7 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, accesskit::Role, vec2};
 use egui_kittest::kittest::{By, Queryable};
 use serde_json::json;
-use starbase_design::ui::character_picker::{covers, special_characters};
+use starbase_design::ui::character_picker::{Half, covers, special_characters};
 use wordcraft_doc::StoryRef;
 use wordcraft_engine::io::save_bytes;
 
@@ -33,7 +33,7 @@ fn key(key: Key, modifiers: Modifiers, pressed: bool) -> Event {
 
 /// Presses on the tile showing `t` and gives back the release.
 fn press_on(h: &mut H, t: &str) -> Event {
-    let at = h.state().shell.characters.picker.tiles(special_characters()).into_iter().find(|(s, _)| *s == t).expect("on the screen").1.center();
+    let at = h.state().shell.characters.picker.tiles().into_iter().find(|(s, _)| *s == t).expect("on the screen").1.center();
     let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     frame(h, vec![Event::PointerMoved(at)]);
     frame(h, vec![button(true)]);
@@ -63,7 +63,7 @@ fn letters_typed_right_after_opening_are_the_search() {
     h.state_mut().shell.characters = Default::default();
     // The panel opens and letters arrive in the same frame.
     let Win { app, shell, .. } = h.state_mut();
-    shell.characters.open(app);
+    shell.characters.open(app, Half::Characters);
     frame(&mut h, vec![text("tick")]);
     steps(&mut h, 1);
     assert_eq!((query(&h).as_str(), body_text(&mut h).trim_end()), ("tick", "one"));
@@ -291,7 +291,7 @@ fn viewers_cannot_open_it_and_losing_the_right_closes_it() {
     assert!(!h.state().shell.characters.picker.is_open());
     assert!(crate::shell::greyed(&h.state().app, crate::characters::COMMAND), "the menu row is grey");
     let Win { app, shell, .. } = h.state_mut();
-    shell.characters.open(app);
+    shell.characters.open(app, Half::Characters);
     steps(&mut h, 2);
     assert!(!h.state().shell.characters.picker.is_open());
     run(&mut h, "view.viewing", json!({ "value": false }));
@@ -361,10 +361,10 @@ fn the_recent_ones_are_kept_newest_first() {
     for t in ["±", "°", "±", "×"] {
         pick(&mut h, t);
     }
-    assert_eq!(crate::characters::recent(), ["×", "±", "°"]);
+    assert_eq!(crate::characters::recent(Half::Characters), ["×", "±", "°"]);
     keys(&mut h, Modifiers::NONE, Key::Escape);
     open(&mut h);
-    let listed = h.state().shell.characters.picker.listed(special_characters());
+    let listed = h.state().shell.characters.picker.listed();
     assert_eq!(&listed[..4], ["×", "±", "°", "–"], "Recent, then Punctuation");
 }
 
@@ -373,7 +373,7 @@ fn a_ready_made_mean_is_offered_only_where_the_text_font_has_its_bar() {
     let mut h = window(1400.0);
     let family = |h: &H| h.state().app.session.typing_props().font.unwrap_or_else(|| starbase_design::DEFAULT_FONT.to_string());
     open(&mut h);
-    let has = |h: &H| h.state().shell.characters.picker.listed(special_characters()).contains(&"x̄");
+    let has = |h: &H| h.state().shell.characters.picker.listed().contains(&"x̄");
     let covers_both = |f: &str| "x̄".chars().all(|c| wordcraft_fonts::word::resolve(f, false, false).face.get().covers(c));
     assert_eq!(has(&h), covers_both(&family(&h)), "{}", family(&h));
 }
@@ -779,7 +779,7 @@ fn over_the_find_pane_the_panel_works_as_anywhere() {
     open(&mut h);
     let page = h.state().app.canvas.canvas_rect.unwrap();
     click_at(&mut h, page.max - vec2(200.0, 200.0));
-    let tiles = h.state().shell.characters.picker.tiles(special_characters());
+    let tiles = h.state().shell.characters.picker.tiles();
     let (t, at) = tiles.into_iter().find(|(_, r)| r.right() < pane).expect("a character over the pane");
     click_at(&mut h, at.center());
     type_text(&mut h, "z");

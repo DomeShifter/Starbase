@@ -476,6 +476,10 @@ def copyof(d):
         s.need(r.status == 404, "nothing can be put there", (r.status, r.text()[:200]))
         d.pick_oldest("ADAONE")
     s.click_text("history:copy")
+    # The copy opens in a new tab. Firefox draws nothing in the tab behind it, so reading the message there could wait for ever (27 Dec).
+    s.wait_for(made, 15)
+    s.pg.wait_for_timeout(1500)
+    s.pg.bring_to_front()
     d.res["she is told its name"] = d.notice_has(f'Made "{name}"', secs=15)
     print("  told:", d.shell().get("notice"), flush=True)
     s.shot("copyof-told")
