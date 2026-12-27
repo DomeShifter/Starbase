@@ -253,7 +253,8 @@ def checks(s):
     typ(" and")
     check("click it and type on in the document", text(s) == "Hi 🇬🇧 and" and panel(s)["open"] and panel(s)["query"] == "uk", (text(s), panel(s).get("query")))
     s.key("ctrl+z")
-    check("Undo takes back the typing", text(s).rstrip() == "Hi 🇬🇧", text(s))
+    # On a busy machine the first reading can be older than the key: read until it is there, 5 s at most.
+    check("Undo takes back the typing", s.wait_for(lambda: text(s).rstrip() == "Hi 🇬🇧", 5, 0.1), text(s))
     s.key("ctrl+z")
     check("and once more the emoji alone", text(s).rstrip() == "Hi", text(s))
     s.key("ctrl+y")
