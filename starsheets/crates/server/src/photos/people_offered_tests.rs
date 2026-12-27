@@ -17,6 +17,8 @@ use crate::photos::{decisions_apply, decisions_ix, same_faces, service};
 const SAM: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 const BO: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
 const TOM: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
+/// Somebody else who looks like Sam (0.6): a relative.
+const LIKE_SAM: [f32; 4] = [0.6, 0.0, 0.0, 0.8];
 /// Clearly like Sam (0.75) and, without him, clearly like Bo (0.66).
 const BOTH: [f32; 4] = [0.75, 0.66, 0.0, 0.0];
 
@@ -387,7 +389,7 @@ fn a_named_face_stays_when_its_photo_is_turned_and_turned_back() {
 #[test]
 fn a_named_face_not_found_while_turned_is_there_when_turned_back() {
     let t = open();
-    let see = |key: &str| if key == "k2" { vec![] } else { vec![found(0.1, SAM), found(0.6, SAM)] };
+    let see = |key: &str| if key == "k2" { vec![] } else { vec![found(0.1, SAM), found(0.6, TOM)] };
     photo(&t, "h", "h");
     scan(&t, &see);
     let (f, guess) = (face_at(&t, "h", 0.1), face_at(&t, "h", 0.6));
@@ -397,9 +399,185 @@ fn a_named_face_not_found_while_turned_is_there_when_turned_back() {
     scan(&t, &see);
     photo(&t, "h", "h");
     scan(&t, &see);
-    let mut now = [0.1, 0.6].map(|x| t.state(face_at(&t, "h", x))).map(|s| (s.person, s.auto, s.ok));
-    now.sort();
+    let now = [0.1, 0.6].map(|x| t.state(face_at(&t, "h", x))).map(|s| (s.person, s.auto, s.ok));
     assert_eq!(now, [(Some(sam), 0, false), (Some(bo), 1, true)]);
+}
+
+/// Two faces of one photo that are alike (0.6): only Sam has a name, and whichever is found first in
+/// which picture, the other one stays an open question.
+#[test]
+fn a_lookalike_in_the_same_photo_never_takes_the_name() {
+    for first in 0..4 {
+        let t = open();
+        let see = |key: &str| {
+            // The turned picture has them the other way round.
+            let (s, l) = if key == "h" { (0.1, 0.6) } else { (0.6, 0.1) };
+            let mut v = vec![found(s, SAM), found(l, LIKE_SAM)];
+            if first & (if key == "h" { 1 } else { 2 }) != 0 {
+                v.reverse();
+            }
+            v
+        };
+        photo(&t, "h", "h");
+        scan(&t, &see);
+        let f = face_at(&t, "h", 0.1);
+        let sam = t.with(|ix| faces::name(ix, Who::Loose(f), "ada", "Sam"));
+        for (key, s, l) in [("k2", 0.6, 0.1), ("h", 0.1, 0.6), ("k2", 0.6, 0.1)] {
+            photo(&t, "h", key);
+            assert_eq!(scan(&t, &see), [key]);
+            let now = [s, l].map(|x| t.state(face_at(&t, key, x)).person);
+            assert_eq!(now, [Some(sam), None], "{key}, order {first}: Sam, and the one like him");
+        }
+    }
+}
+
+/// Sam is cut off and the one like him stays: nobody becomes Sam, also when a picture in between
+/// had only Sam. With all of the photo back Sam is there again.
+#[test]
+fn nobody_takes_the_name_of_a_face_that_is_cut_off() {
+    for between in [false, true] {
+        let t = open();
+        let see = |key: &str| match key {
+            "only sam" => vec![found(0.3, SAM)],
+            "without sam" => vec![found(0.3, LIKE_SAM)],
+            _ => vec![found(0.6, LIKE_SAM), found(0.1, SAM)],
+        };
+        photo(&t, "h", "h");
+        scan(&t, &see);
+        let f = face_at(&t, "h", 0.1);
+        let sam = t.with(|ix| faces::name(ix, Who::Loose(f), "ada", "Sam"));
+        if between {
+            photo(&t, "h", "only sam");
+            scan(&t, &see);
+            assert_eq!(t.state(face_at(&t, "only sam", 0.3)).person, Some(sam), "control");
+        }
+        photo(&t, "h", "without sam");
+        scan(&t, &see);
+        assert_eq!(t.state(face_at(&t, "without sam", 0.3)).person, None, "between {between}");
+        photo(&t, "h", "h");
+        scan(&t, &see);
+        assert_eq!([0.1, 0.6].map(|x| t.state(face_at(&t, "h", x)).person), [Some(sam), None], "between {between}");
+    }
+}
+
+/// A name goes on to one face only: the most alike, whichever is found first. A face that is less
+/// like it than the grouping asks for doesn't get it.
+#[test]
+fn a_name_goes_on_to_one_face_that_is_like_enough() {
+    const NOT_ENOUGH: [f32; 4] = [0.5, 0.0, 0.0, 0.866];
+    let turned = |after: Vec<Found>| {
+        let t = open();
+        photo(&t, "h", "h");
+        t.with(|ix| faces::keep(ix, "h", M, &[found(0.1, SAM)]));
+        let sam = t.person("Sam", &[face_at(&t, "h", 0.1)], &[]);
+        photo(&t, "h", "k2");
+        t.with(|ix| faces::keep(ix, "k2", M, &after));
+        [0.1, 0.6].map(|x| after.iter().any(|f| f.x == x) && t.state(face_at(&t, "k2", x)).person == Some(sam))
+    };
+    assert_eq!(turned(vec![found(0.1, LIKE_SAM), found(0.6, SAM)]), [false, true], "the one like him first");
+    assert_eq!(turned(vec![found(0.6, SAM), found(0.1, LIKE_SAM)]), [false, true], "Sam first");
+    assert_eq!(turned(vec![found(0.1, LIKE_SAM)]), [true, false], "Sam himself, seen from another side");
+    assert_eq!(turned(vec![found(0.1, NOT_ENOUGH)]), [false, false]);
+}
+
+/// The same picture again: the face in the same place is the same face, also with two that look
+/// exactly alike and are found in another order.
+#[test]
+fn in_the_same_picture_the_place_says_who_it_is() {
+    let t = open();
+    photo(&t, "h", "h");
+    t.with(|ix| faces::keep(ix, "h", M, &[found(0.1, SAM), found(0.6, SAM)]));
+    let sam = t.person("Sam", &[face_at(&t, "h", 0.1)], &[]);
+    let bo = t.person("Bo", &[face_at(&t, "h", 0.6)], &[]);
+    for order in [[0.6, 0.1], [0.1, 0.6], [0.1, 0.6], [0.6, 0.1]] {
+        t.with(|ix| faces::keep(ix, "h", M, &order.map(|x| found(x, SAM))));
+        assert_eq!([0.1, 0.6].map(|x| t.state(face_at(&t, "h", x)).person), [Some(sam), Some(bo)], "{order:?}");
+    }
+}
+
+/// The version before left a face nobody had decided about at the photo's earlier key, also when it
+/// got its name after the turn: turned back, the name is there.
+#[test]
+fn a_face_named_after_a_turn_by_the_version_before_stays_when_turned_back() {
+    let t = open();
+    let see = |_: &str| vec![found(0.1, SAM)];
+    photo(&t, "h", "h");
+    photo(&t, "h", "k2");
+    scan(&t, &see);
+    let f = face_at(&t, "k2", 0.1);
+    let sam = t.with(|ix| faces::name(ix, Who::Loose(f), "ada", "Sam"));
+    let left = t.face("h", 0.1, SAM);
+    t.with(|ix| ix.conn().execute("UPDATE faces SET hash = 'h' WHERE id = ?1", [left]));
+    t.restart(true);
+    photo(&t, "h", "h");
+    scan(&t, &see);
+    assert_eq!(t.state(face_at(&t, "h", 0.1)).person, Some(sam));
+}
+
+/// Made-up photos of two to four people who look alike (0.6 to the first), turned and cropped at
+/// random, their faces found in any order and named at any moment: a name is only ever on the face
+/// that got it, and every named face that can be seen has its name.
+#[test]
+fn whatever_is_done_to_a_photo_a_name_stays_with_its_face() {
+    for seed in 0..300_u64 {
+        let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut dice = |n: usize| {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            (r >> 20) as usize % n
+        };
+        let t = open();
+        let n = 2 + dice(3);
+        // Each picture: who is in it, where, and what the face looks like there (a little different).
+        let keys = ["h", "k1", "k2", "k3"];
+        let pictures: Vec<Vec<(usize, Found)>> = (0..4)
+            .map(|k| {
+                let turn = dice(4);
+                let mut all = Vec::new();
+                for who in 0..n {
+                    let mut e = [0.0_f32; 4];
+                    if who == 0 {
+                        e[0] = 1.0;
+                    } else {
+                        (e[0], e[who]) = (0.6, 0.8);
+                    }
+                    e.iter_mut().for_each(|v| *v += (dice(101) as f32 - 50.0) / 50.0 * 0.07);
+                    let len = e.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    let cut = k > 0 && dice(3) == 0;
+                    if !cut {
+                        all.push((who, found(((who + turn) % 4) as f32 * 0.25, e.map(|v| v / len))));
+                    }
+                }
+                all
+            })
+            .collect();
+        let mut names: Vec<Option<i64>> = vec![None; n];
+        let mut now = 0;
+        let mut story = String::new();
+        for step in 0..10 {
+            photo(&t, "h", keys[now]);
+            let mut order: Vec<Found> = pictures[now].iter().map(|(_, f)| found(f.x, [f.emb[0], f.emb[1], f.emb[2], f.emb[3]])).collect();
+            for i in (1..order.len()).rev() {
+                order.swap(i, dice(i + 1));
+            }
+            story += &format!(" {}:{:?}", keys[now], order.iter().map(|f| f.x).collect::<Vec<_>>());
+            // The key of an empty picture is not looked at twice.
+            if !scan(&t, &|_| order.iter().map(|f| found(f.x, [f.emb[0], f.emb[1], f.emb[2], f.emb[3]])).collect()).is_empty() {
+                t.regroup();
+            }
+            for (who, f) in &pictures[now] {
+                let id = face_at(&t, keys[now], f.x);
+                assert_eq!(t.state(id).person, names[*who], "seed {seed}, step {step}, face {who} of {names:?}, {story}");
+                if names[*who].is_none() && dice(4) == 0 {
+                    let p = t.with(|ix| faces::name(ix, Who::Loose(id), "ada", &format!("Name {who}")));
+                    names[*who] = Some(p);
+                    story += &format!(" name {who}");
+                }
+            }
+            now = (now + 1 + dice(3)) % 4;
+        }
+    }
 }
 
 /// Named only after the turn: turned back, the name is there too.
