@@ -2398,6 +2398,42 @@ mod tests {
         assert_eq!(size, Some(18.0), "Font size's list opened from the More menu and applied its pick");
     }
 
+    /// Card 648: Print's row in the "..." menu, by itself: a page so narrow that Print is in there can't be drawn.
+    #[test]
+    fn print_in_the_more_menu_asks_whether_the_file_is_open() {
+        use egui_kittest::kittest::Queryable;
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        crate::arrived::empty();
+        let printed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = printed.clone();
+        let services = Services { print: Some(Box::new(move |_: &[u8]| count.set(count.get() + 1))), ..Default::default() };
+        let mut app = SheetApp::new(Session::new(), services);
+        app.session.execute("file.new", json!({})).unwrap();
+        app.session.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        let tool = TOOLBAR.iter().find(|t| tool_name(t) == "print").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).allow_missing_glyphs().build_ui_state(
+            |ui, (app, shell, absent): &mut (SheetApp, Shell, Option<crate::notopen::Absent>)| {
+                let cur = current(app);
+                shell.menu_tool(app, ui, tool, &cur);
+                if let Some(absent) = absent {
+                    absent.ui(ui);
+                }
+            },
+            (app, Shell::default(), Some(crate::notopen::Absent::opening())),
+        );
+        for (open, prints) in [(false, 0), (true, 1)] {
+            if open {
+                h.state_mut().2 = None;
+            }
+            h.run_steps(3);
+            h.get_by_label("Print").click();
+            h.run_steps(3);
+            assert_eq!(printed.get(), prints, "open: {open}");
+            assert_eq!(crate::arrived::state(&h.state().0)["count"], 1, "said once, while it was not open");
+        }
+    }
+
     /// Card 177 B4: a spreadsheet inside a folder that is being moved shows the band under the
     /// toolbar and refuses changes; when the move ends the band is gone and editing is back.
     #[test]

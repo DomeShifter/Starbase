@@ -8,10 +8,7 @@ const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cm
 
 /// The page, and the PDFs it gave the browser to print.
 fn printing() -> (Sheets, Rc<RefCell<Vec<Vec<u8>>>>) {
-    printing_on(page())
-}
-
-fn printing_on(mut h: Sheets) -> (Sheets, Rc<RefCell<Vec<Vec<u8>>>>) {
+    let mut h = page();
     put(&mut h, "A1", "above");
     select(&mut h, "B3");
     let got = Rc::new(RefCell::new(Vec::new()));
@@ -251,41 +248,34 @@ fn the_same_page_gives_the_same_pdf() {
     }
 }
 
-/// Presses Print in the toolbar, or in its "..." menu on a page too narrow for it.
-fn press_print(h: &mut Sheets, more: bool) {
-    for name in if more { &["toolbar:more", "more:print"][..] } else { &["toolbar:print"] } {
-        let at = spot(h, name).unwrap_or_else(|| panic!("no {name}")).center();
-        click(h, at);
-        h.run_steps(4);
-    }
+/// Presses Print in the toolbar.
+fn press_print(h: &mut Sheets) {
+    let at = spot(h, "toolbar:print").expect("Print is in the bar").center();
+    click(h, at);
+    h.run_steps(4);
 }
 
-/// Print is one of the first buttons, so it is one of the last to go in the "..." menu.
-fn page_too_narrow_for_print() -> Sheets {
-    let mut pages = (7_u8..=15).rev().map(|n| page_sized(20.0 * f32::from(n), 800.0));
-    pages.find(|h| spot(h, "toolbar:print").is_none() && spot(h, "toolbar:more").is_some()).expect("a width at which Print is in the menu")
-}
-
-/// The toolbar's Print had its own way to the print, past the question whether the file is open.
+/// The toolbar's Print had its own way to the print, past the question whether the file is open. Its row in the
+/// "..." menu: shell.rs `print_in_the_more_menu_asks_whether_the_file_is_open`.
 #[test]
 fn the_toolbar_does_not_print_a_file_that_is_not_open() {
-    for (more, failed) in [(false, false), (false, true), (true, false), (true, true)] {
-        let (mut h, got) = printing_on(if more { page_too_narrow_for_print() } else { page() });
+    for failed in [false, true] {
+        let (mut h, got) = printing();
         let mut absent = crate::notopen::Absent::opening();
         if failed {
             absent.failed(starbase_design::ui::not_open::Why::Away);
         }
         h.state_mut().absent = Some(absent);
         h.run_steps(2);
-        press_print(&mut h, more);
-        assert_eq!(got.borrow().len(), 0, "in the menu: {more}, failed: {failed}");
-        assert!(h.query_by_label(crate::notopen::NOT_OPEN).is_some(), "in the menu: {more}, failed: {failed}");
+        press_print(&mut h);
+        assert_eq!(got.borrow().len(), 0, "failed: {failed}");
+        assert!(h.query_by_label(crate::notopen::NOT_OPEN).is_some(), "failed: {failed}");
         // The same press prints once the file is there.
         arrived::empty();
         h.state_mut().absent = None;
         h.run_steps(2);
-        press_print(&mut h, more);
-        assert_eq!(got.borrow().len(), 1, "in the menu: {more}, failed: {failed}");
+        press_print(&mut h);
+        assert_eq!(got.borrow().len(), 1, "failed: {failed}");
     }
 }
 
@@ -314,7 +304,7 @@ fn waiting_for_a_font() -> (Sheets, Rc<RefCell<Vec<Vec<u8>>>>) {
 fn ask_for(h: &mut Sheets, way: Way) {
     match way {
         Way::Key => ctrl_p(h, false),
-        Way::Toolbar => press_print(h, false),
+        Way::Toolbar => press_print(h),
         Way::Pdf => {
             let ctx = h.ctx.clone();
             crate::shell::run_entry(&mut h.state_mut().app, &ctx, "file.exportPdf");
