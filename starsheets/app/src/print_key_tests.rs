@@ -86,7 +86,6 @@ fn ctrl_p_on_a_value_the_sheet_refuses_says_why() {
     ctrl_p(&mut h, false);
     h.run_steps(3);
     assert_eq!((got.borrow().len(), cell(&h, "B3").as_str()), (0, ""));
-    let app = &h.state().app;
-    assert!(app.message.is_some() || app.dialog.is_some(), "the reason is on the screen");
-    assert!(app.editor.as_ref().is_some_and(|e| e.text == "5"), "what was typed is still there");
+    assert!(h.query_by_label("Close").is_some(), "the box with the reason is on the screen");
+    assert!(h.state().app.editor.as_ref().is_some_and(|e| e.text == "5"), "what was typed is still there");
 }
