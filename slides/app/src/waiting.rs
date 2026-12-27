@@ -90,6 +90,14 @@ pub fn page(app: &mut SlideApp, shell: &mut crate::shell::Shell, ui: &mut Ui, dr
     }
 }
 
+/// Whether the keyboard is in a box of the window itself (the name, Share…).
+pub fn in_own_box(ctx: &egui::Context) -> bool {
+    starbase_design::typing::is_typing(ctx)
+}
+
+/// Another presentation goes on the page.
+pub fn let_go(_ctx: &egui::Context) {}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "waiting_tests.rs"]
 mod tests;

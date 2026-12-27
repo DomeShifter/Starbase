@@ -502,7 +502,7 @@ impl Link {
 
     /// What is typed goes nowhere: the page is on its way back to the file ([`typed_too_early`]).
     pub fn holds_keys(&self) -> bool {
-        let in_a_box = starbase_design::typing::is_typing(&self.ctx);
+        let in_a_box = crate::waiting::in_own_box(&self.ctx);
         let s = self.state.borrow();
         typed_too_early(s.page, s.view_only, in_a_box)
     }
@@ -526,6 +526,7 @@ impl Link {
             return false;
         }
         self.state.borrow_mut().own = own;
+        crate::waiting::let_go(&self.ctx);
         let new = crate::own::shown(app);
         let at = |app: &SlideApp, uid| app.session.documents().iter().position(|d| Some(d.uid) == uid);
         if let Some((uid, dirty)) = old
