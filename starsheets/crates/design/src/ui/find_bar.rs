@@ -231,13 +231,6 @@ impl FindBar {
         if at.is_some() {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        let dbg = format!(
-            "keys focused {focused:?} box {:?} holds {:?} at {at:?} ev {:?} || ",
-            boxed(focused),
-            self.holds,
-            ctx.input(|i| i.events.clone())
-        );
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<String>(Id::unique("dbg")).push_str(&dbg));
         let menu = egui::Popup::is_any_open(ctx);
         let replaces = with.can_replace;
         let mut page: Vec<Event> = vec![];
