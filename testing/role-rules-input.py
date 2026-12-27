@@ -5,8 +5,8 @@ ada shares a sheet, a document, a deck (and a second document as "comment") with
 and the same again as editor; an album is shared as viewer and another as editor. bob signs in:
   VIEWER: Sheets Details "Your access: Can view", Share greyed, no Restore in a version's menu, Rename / Move to bin
           do nothing; Docs and Slides do not take typing; album page "You can view", no Add/Rename, Share greyed.
-  EDITOR: "Can edit", Restore this version offered, Rename and Move to bin work, Share greyed; Docs and Slides
-          take typing; album "You can add pictures", Add photos shown, Share greyed, no Rename.
+  EDITOR: "Can edit", Restore this version offered, Rename and Move to bin work, Share opens its window; Docs and Slides
+          take typing; album "You can add pictures", Add photos shown, Share opens its window, no Rename.
   COMMENTER: Docs opens comment-only (typing refused), Slides view-only.
 Smoke per app: click into the content, type, wheel-scroll, each must take effect (Drive list).
 Count changes from a baseline, never absolute numbers. Needs photos seeded for ada first:
@@ -81,11 +81,14 @@ def setup(br, tag):
 def tgs(s): return sorted((s.snapshot("targets") or {}).keys())
 
 
-def refused(s, name):
-    """A greyed Share button: it is there, and a click opens no Share window."""
-    if name not in tgs(s): return False
+def share_opens(s, name):
+    """Press a Share button that is on the page. None: it is not there. True: a Share window opened (it is closed again).
+    False: nothing opened (a greyed button). Card 639: Share is never hidden; editors can press it, viewers cannot."""
+    if name not in tgs(s): return None
     s.click_text(name); time.sleep(1.5)
-    return not s.snapshot("share") and "albumshare:dialog" not in tgs(s)
+    opened = bool(s.snapshot("share")) or "albumshare:dialog" in tgs(s)
+    if opened: s.key("Escape"); time.sleep(0.5)
+    return opened
 
 
 def reveal(s, name):
@@ -107,11 +110,22 @@ def sheet_checks(br, ids, role):
         reveal(s, f"item:{n}"); s.click_text(f"item:{n}", button=3)
         assert s.wait_for(lambda: any(m["label"] == "Details" for m in s.snapshot("home.menu") or []), secs=8)
         s.click_text("Details"); s.wait_text("details tab Versions"); s.shot(f"details-{role}")
-        ok(br, f"{role}: Share in Details is greyed", refused(s, "Share…"), s.snapshot("share"))
+        # Share… sits in the Sharing tab of the panel, not in Details.
+        s.click_text("details tab Sharing"); time.sleep(1)
+        mk = [k for k in tgs(s) if k.startswith("sharing:manage:")]
+        sh = share_opens(s, mk[0]) if mk else None
+        ok(br, f"{role}: Share in the Sharing tab " + ("is greyed, opens nothing" if role == "view" else "opens the Share window"), sh == (role == "edit"), (mk, sh))
+        if "details tab Versions" not in tgs(s):  # closing the Share window can close the panel too: open Details again
+            ok(br, f"{role}: Share window closes", not s.snapshot("share"), s.snapshot("share"))
+            reveal(s, f"item:{n}"); s.click_text(f"item:{n}", button=3)
+            assert s.wait_for(lambda: any(m["label"] == "Details" for m in s.snapshot("home.menu") or []), secs=8)
+            s.click_text("Details"); s.wait_text("details tab Versions")
         s.click_text("details tab Versions"); time.sleep(1.5); s.shot(f"versions-{role}")
         # Restore is in the menu of an older version.
-        dots = [k for k in tgs(s) if k.startswith("history:menu-") and k != "history:menu-0"]
-        assert dots, [k for k in tgs(s) if k.startswith("history:")]
+        dd = lambda: [k for k in tgs(s) if k.startswith("history:menu-") and k != "history:menu-0"]
+        if not s.wait_for(dd, secs=6): s.click_text("details tab Versions")  # the click after the closed Share window can be lost
+        s.wait_for(dd, secs=10); dots = dd()
+        assert dots, ([k for k in tgs(s) if k.startswith("history:")], s.snapshot("share"), [k for k in tgs(s) if "tab" in k or "share" in k])
         s.click_text(dots[-1]); s.wait_for(lambda: any(k.startswith("history:menu:") for k in tgs(s)), secs=8)
         rest = [k for k in tgs(s) if k.startswith("history:menu:")]; s.shot(f"version-menu-{role}")
         ok(br, f"{role}: Restore this version " + ("absent" if role == "view" else "offered"), bool(rest) and ("history:menu:restore" in rest) == (role == "edit"), rest)
@@ -159,7 +173,8 @@ def album_checks(br, tag, role):
         t = tgs(s); s.shot(f"album-{role}")
         ok(br, f"album {role}: role word", dig(s.snapshot(), "home", "photos", "albums", "open", "role") == role, dig(s.snapshot(), "home", "photos", "albums", "open"))
         ok(br, f"album {role}: Add photos {'shown' if role == 'editor' else 'absent'}", ("pill-Add photos" in t) == (role == "editor"), [k for k in t if "pill" in k])
-        ok(br, f"album {role}: Share is greyed, no Rename", "pill-Rename" not in t and refused(s, "pill-Share"), [k for k in t if "pill" in k])
+        sh = share_opens(s, "pill-Share")
+        ok(br, f"album {role}: Share " + ("is greyed, opens nothing" if role == "viewer" else "opens the Share window") + ", no Rename", "pill-Rename" not in t and sh == (role == "editor"), ([k for k in t if "pill" in k], sh))
 
 
 def run(br):
