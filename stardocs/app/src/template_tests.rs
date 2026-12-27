@@ -35,6 +35,33 @@ fn a_template_waits_for_the_save_and_is_sent_once() {
     assert_eq!(a.next(SAVED), None, "once");
 }
 
+/// Typed while a save is on its way, then Create: the newer words are handed over at the click too (they wait for
+/// the save before them), for a page behind the new tab gets no frame to do it in.
+#[test]
+fn what_was_typed_during_a_save_is_handed_over_at_the_click() {
+    for (typed, on_server, busy, want) in [
+        (true, true, false, true),
+        (true, true, true, true),
+        (true, false, true, true),
+        (false, false, false, true),
+        (false, false, true, false),
+        (false, true, true, false),
+        (false, true, false, false),
+    ] {
+        assert_eq!(save_at_click(typed, on_server, busy), want, "typed {typed}, on the server {on_server}, a save on its way {busy}");
+    }
+}
+
+/// The save before it became a "(conflicted copy)", which is the open file now: both are made of that one.
+#[test]
+fn after_a_conflicted_copy_both_are_made_of_the_pages_own_file() {
+    for as_template in [true, false] {
+        let sent = of_open_file(ask(as_template), "copy");
+        assert_eq!(sent.template, "file:copy", "Save as template: {as_template}");
+        assert_eq!((sent.name.as_str(), sent.token.as_str(), sent.as_template), ("Club", "tok", as_template));
+    }
+}
+
 /// The save fails, or the document can't get on the server: made of nothing, and its tab is given back.
 #[test]
 fn a_failed_save_makes_nothing() {

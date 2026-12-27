@@ -80,6 +80,21 @@ impl<T> AfterSave<T> {
     }
 }
 
+/// Whether what is on screen is saved at the click itself: with the new document's tab in front there is no next frame.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser saves to a server; tests call it"))]
+pub fn save_at_click(typed: bool, on_server: bool, busy: bool) -> bool {
+    (typed || !on_server) && !busy
+}
+
+/// `ask`, for the file the open document is by now.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser makes one; tests call it"))]
+pub fn of_open_file(mut ask: NewAsk, id: &str) -> NewAsk {
+    if ask.as_template {
+        ask.template = starbase_design::ui::new_dialog::Purpose::file_key(id);
+    }
+    ask
+}
+
 /// The popup's words when the document could not be saved first.
 pub fn not_saved(as_template: bool) -> &'static str {
     if as_template {

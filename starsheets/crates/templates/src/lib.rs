@@ -60,6 +60,7 @@ pub const ALL: &[Template] = &[
     Template { key: "cv", name: "CV", kind: Kind::Document, icon: "description", blurb: "Profile, experience, education, skills" },
     Template { key: "letter", name: "Letter", kind: Kind::Document, icon: "description", blurb: "A formal letter with both addresses" },
     Template { key: "meeting-notes", name: "Meeting notes", kind: Kind::Document, icon: "description", blurb: "Agenda, notes and action items" },
+    Template { key: "report", name: "Report", kind: Kind::Document, icon: "description", blurb: "Contents list, findings and references" },
     Template {
         key: "monthly-budget",
         name: "Monthly budget",
@@ -107,6 +108,7 @@ pub fn bytes_in(key: &str, english: English) -> Option<&'static [u8]> {
         (English::American, "cv") => Some(include_bytes!("../files/cv-us.docx")),
         (English::American, "letter") => Some(include_bytes!("../files/letter-us.docx")),
         (English::American, "meeting-notes") => Some(include_bytes!("../files/meeting-notes-us.docx")),
+        (English::American, "report") => Some(include_bytes!("../files/report-us.docx")),
         _ => bytes(key),
     }
 }
@@ -132,6 +134,7 @@ pub fn bytes(key: &str) -> Option<&'static [u8]> {
         "cv" => include_bytes!("../files/cv.docx"),
         "letter" => include_bytes!("../files/letter.docx"),
         "meeting-notes" => include_bytes!("../files/meeting-notes.docx"),
+        "report" => include_bytes!("../files/report.docx"),
         "monthly-budget" => include_bytes!("../files/monthly-budget.xlsx"),
         "todo-tracker" => include_bytes!("../files/todo-tracker.xlsx"),
         "plain-deck" => include_bytes!("../files/plain-deck.pptx"),
@@ -146,6 +149,7 @@ pub fn preview(key: &str) -> Option<&'static [u8]> {
         "cv" => include_bytes!("../previews/cv.png"),
         "letter" => include_bytes!("../previews/letter.png"),
         "meeting-notes" => include_bytes!("../previews/meeting-notes.png"),
+        "report" => include_bytes!("../previews/report.png"),
         "monthly-budget" => include_bytes!("../previews/monthly-budget.png"),
         "todo-tracker" => include_bytes!("../previews/todo-tracker.png"),
         "plain-deck" => include_bytes!("../previews/plain-deck.png"),
@@ -179,7 +183,7 @@ mod tests {
     /// and its copy's name ends in the right type.
     #[test]
     fn every_template_is_a_real_office_file() {
-        assert_eq!(ALL.len(), 6);
+        assert_eq!(ALL.len(), 7);
         for t in ALL {
             let b = bytes(t.key).unwrap_or_else(|| panic!("{}: no file", t.key));
             let mut z = zip::ZipArchive::new(std::io::Cursor::new(b)).unwrap_or_else(|e| panic!("{}: {e}", t.key));
@@ -203,7 +207,7 @@ mod tests {
             assert!(z.by_name(main).is_ok(), "{kind:?}");
             assert!(ALL.iter().all(|t| bytes(t.key) != Some(blank(kind))));
         }
-        assert_eq!(of(Kind::Document).count(), 3);
+        assert_eq!(of(Kind::Document).count(), 4);
         assert_eq!(of(Kind::Spreadsheet).count(), 2);
         assert_eq!(of(Kind::Presentation).count(), 1);
     }

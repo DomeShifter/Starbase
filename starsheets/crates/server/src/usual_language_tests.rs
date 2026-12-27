@@ -32,14 +32,16 @@ async fn made(app: &Shared, ip: &str, who: &str, uri: &str) -> Vec<u8> {
 }
 
 /// Every way that makes a document here.
-const WAYS: [&str; 7] = [
+const WAYS: [&str; 9] = [
     "/api/new?kind=doc&name=Plan",
     "/api/new?kind=doc&name=Plan&template=letter",
     "/api/new?kind=doc&name=Plan&template=cv",
     "/api/new?kind=doc&name=Plan&template=meeting-notes",
+    "/api/new?kind=doc&name=Plan&template=report",
     "/api/templates/letter?",
     "/api/templates/cv?",
     "/api/templates/meeting-notes?",
+    "/api/templates/report?",
 ];
 
 async fn all_start_in(app: &Shared, ip: &str, who: &str, lang: &str, when: &str) {
@@ -95,7 +97,7 @@ fn paper(docx: &[u8]) -> [u32; 6] {
     [of(size, "w:w"), of(size, "w:h"), of(margins, "w:top"), of(margins, "w:right"), of(margins, "w:bottom"), of(margins, "w:left")]
 }
 
-/// Card 631: an empty document made in Drive has the paper of the account's English, as one made in Docs.
+/// Card 631: an empty document (and card 629: a report) made in Drive has the paper of the account's English, as one made in Docs.
 #[tokio::test]
 async fn a_new_empty_document_has_the_paper_of_the_accounts_english() {
     let (app, ip, boss) = owned().await;
@@ -106,5 +108,6 @@ async fn a_new_empty_document_has_the_paper_of_the_accounts_english() {
         let r = post(&app, &ip, "/api/me/settings", &boss, json!({"changes": {"spell": {"v": {"on": true, "lang": lang, "grammar": true}}}})).await;
         assert_eq!(r.status, 200, "{}", r.json);
         assert_eq!(paper(&made(&app, &ip, &boss, &new(lang)).await), want, "{lang}");
+        assert_eq!(paper(&made(&app, &ip, &boss, &new(&format!("report{lang}&template=report"))).await), want, "report {lang}");
     }
 }
