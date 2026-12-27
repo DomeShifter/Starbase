@@ -364,15 +364,20 @@ fn share_does_what_the_button_does() {
 
 // ---- Rename
 
-fn row<'a>(h: &'a Sheet, name: &'a str) -> egui_kittest::Node<'a> {
+/// What shows `words` where the test hook has `target`.
+fn at<'a>(h: &'a Sheet, target: &str, words: &'a str) -> egui_kittest::Node<'a> {
     let targets = crate::house::targets(&h.ctx);
-    let at = targets.get(name).unwrap_or_else(|| panic!("no row {name}"));
+    let at = targets.get(target).unwrap_or_else(|| panic!("no {target}"));
     let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
-    h.query_all_by_label_contains(name).find(|n| (n.rect().center() - at).length() < 2.0).unwrap_or_else(|| panic!("{name} isn't on the screen"))
+    h.query_all_by_label_contains(words).find(|n| (n.rect().center() - at).length() < 2.0).unwrap_or_else(|| panic!("{words} isn't on the screen"))
+}
+
+fn row<'a>(h: &'a Sheet, name: &'a str) -> egui_kittest::Node<'a> {
+    at(h, name, name)
 }
 
 fn open_menu(h: &mut Sheet, menu: &str) {
-    h.get_by_label(menu).click();
+    at(h, &format!("menu:{menu}"), menu).click();
     h.run_steps(4);
 }
 
