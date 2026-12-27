@@ -144,8 +144,8 @@ def viewer(br_, s2ctx=None):
         check("viewer: New slide does nothing", s.snapshot("slides") == n)
         s.shot(f"{br}-viewer")
         new = []
-        s.pg.context.on("page", new.append)
-        s.pg.on("download", new.append)
+        s.pg.context.on("page", lambda x: new.append(x))
+        s.pg.on("download", lambda x: new.append(x))
         p = at(s, "tool:Print")
         if p:
             s.click_xy(*p); s.pg.wait_for_timeout(5000)  # (not time.sleep: the new tab is only seen while the browser may speak)

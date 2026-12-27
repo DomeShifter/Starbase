@@ -230,12 +230,12 @@ fn nothing_that_was_in_the_bar_goes_into_the_more_menu() {
     for width in [1200.0, 1280.0, 1440.0, 1920.0] {
         let h = deck(width);
         let mut want = ALWAYS.to_vec();
-        want.extend(["Decrease indent", "Increase indent", "Font size", "Print", "Paint format", "Zoom", "Insert link"]);
+        want.extend(["Decrease indent", "Increase indent", "Font size", "Print", "Paint format", "Zoom"]);
         if width >= 1280.0 {
             want.extend(FROM_1280);
         }
         if width >= 1440.0 {
-            want.extend(["Strikethrough", "Justified"]);
+            want.extend(["Strikethrough", "Justified", "Insert link"]);
         }
         if width >= 1920.0 {
             want.extend(["Layout", "Theme", "Transition"]);

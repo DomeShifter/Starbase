@@ -149,7 +149,7 @@ pub fn frame(fill: Color32) -> egui::Frame {
 /// A button of the bar with a picture, filled with `on` while it is on. It is called `tip`.
 pub fn tool_button(ui: &mut Ui, icon: Image<'static>, on: Option<Color32>, tip: &str) -> Response {
     ui.spacing_mut().button_padding = vec2(4.0, 2.0);
-    let b = egui::Button::image(icon.fit_to_exact_size(vec2(PICTURE, PICTURE))).corner_radius(crate::current::radius::BUTTON).min_size(BUTTON);
+    let b = egui::Button::image(icon.fit_to_exact_size(vec2(PICTURE, PICTURE))).corner_radius(crate::current::radius::FIELD).min_size(BUTTON);
     let r = ui.add(if let Some(c) = on { b.fill(c) } else { b });
     let enabled = ui.is_enabled();
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on.is_some(), tip));
