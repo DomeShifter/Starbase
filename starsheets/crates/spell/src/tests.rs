@@ -156,7 +156,7 @@ fn suggest_sanity() {
 
 #[test]
 fn language_codes_round_trip() {
-    for l in Language::ALL {
+    for &l in Language::all() {
         assert_eq!(Language::from_code(l.code()), Some(l));
     }
     assert_eq!(Language::default(), Language::EnGb);
@@ -167,7 +167,9 @@ fn language_codes_round_trip() {
 
 #[test]
 fn bad_data_is_an_error_not_a_panic() {
-    assert!(Speller::from_hunspell(Language::EnGb, "FLAG nonsense\n", "x").is_err() || Speller::from_hunspell(Language::EnGb, "", "1\nok\n").is_ok());
+    assert!(
+        Speller::from_hunspell(Language::EnGb, b"FLAG nonsense\n", b"x").is_err() || Speller::from_hunspell(Language::EnGb, b"", b"1\nok\n").is_ok()
+    );
 }
 
 /// Run by hand to size the add-on: which common tech words the data lacks.
@@ -176,10 +178,47 @@ fn bad_data_is_an_error_not_a_panic() {
 #[ignore]
 fn probe() {
     const TECH: &str = "kubernetes webassembly wasm github gitlab javascript typescript frontend backend localhost json yaml async chatbot cybersecurity devops docker linux ubuntu debian firmware middleware plugin codebase changelog repo subfolder username unsubscribe workflow webhook bluetooth touchscreen metadata dataset blockchain cryptocurrency crowdfunding online offline login logout signup startup upload inbox google youtube microsoft openai chatgpt llm saas homelab selfhosted dashboard toolbar sidebar navbar tooltip autosave autocomplete keyboard trackpad smartwatch app apps wifi hotspot router ethernet subreddit tweet retweet vlog vlogger influencer emoji gif meme deepfake genai copilot";
-    for l in Language::ALL {
+    for &l in Language::all() {
         let s = Speller::embedded(l);
         let bad: Vec<&str> = TECH.split(' ').filter(|w| !s.known(w)).collect();
         let fifty: Vec<&str> = FIFTY.iter().copied().filter(|w| !s.known(w)).collect();
         println!("PROBE {}: tech fails {bad:?}\nPROBE {}: fifty fails {fifty:?}", l.code(), l.code());
     }
+}
+
+/// Card 633: a new language is a row. One with compounds, `l'` before words, files in an old encoding and
+/// a name from right to left goes through the reader, the checker and the person's own words.
+#[test]
+fn s633_a_pretend_language_is_read_checked_and_offered() {
+    pretend::with(3, || {
+        let qx = Language::from_code("QX_qx").expect("in the table");
+        assert_eq!((Language::all().len(), qx.place(), Language::at(2), Language::at(99)), (3, 2, qx, Language::EnGb));
+        assert_eq!(Language::names().len(), 3);
+        assert_eq!((Language::for_tag("qx-AT"), Language::for_tag("nl-NL")), (Some(qx), None));
+        let mut s = web::speller_from(qx, pretend::FILES.0, pretend::FILES.1).unwrap();
+        let bad = |s: &Speller, text: &str| s.check(text, &Options::default()).into_iter().map(|r| text[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            bad(&s, "Haust\u{fc}r und stra\u{df}enhaus, stra\u{df}ehaus; l'\u{e9}cole L\u{2019}\u{e9}cole d'\u{e9}cole emoji"),
+            ["stra\u{df}enhaus", "d'\u{e9}cole"]
+        );
+        assert_eq!(
+            bad(&s, "haus's kitas \u{5e9}\u{5dc}\u{5d5}\u{5dd}"),
+            ["haus's", "kitas", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"],
+            "no English endings, no English extra words"
+        );
+        s.set_user_words(["Kita", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"]);
+        assert_eq!(bad(&s, "kita l'kita kitaen \u{5e9}\u{5dc}\u{5d5}\u{5dd} kitas"), ["kitas"], "its own endings, not the English ones");
+    });
+    assert_eq!((Language::all().len(), Language::from_code("qx")), (2, None), "only while the test asks for it");
+}
+
+#[test]
+fn s633_a_tag_without_a_row_is_checked_as_its_own_language_or_not_at_all() {
+    let of = |t| Language::for_tag(t).map(Language::code);
+    assert_eq!(
+        [of("en"), of("en-US"), of("en_gb"), of("en-AU"), of("fr-FR"), of("eng"), of("")],
+        [Some("en-US"), Some("en-US"), Some("en-GB"), Some("en-GB"), None, None, None]
+    );
+    let codes: std::collections::HashSet<_> = Language::all().iter().map(|l| l.code()).collect();
+    assert_eq!(codes.len(), Language::all().len(), "a code names one row");
 }

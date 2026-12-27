@@ -109,6 +109,12 @@ pub fn parse_request(msg: &str) -> Option<(u64, Dialect, Vec<String>)> {
     Some((v.get("id")?.as_u64()?, Dialect::from_code(v.get("dialect").and_then(Value::as_str).unwrap_or("")), texts))
 }
 
+/// The language a [`request_json`] names, as it is written there; `None` when it names none.
+pub fn request_language(msg: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(msg).ok()?;
+    v.get("dialect")?.as_str().filter(|c| !c.is_empty()).map(str::to_string)
+}
+
 /// Worker to app: the findings for each paragraph of request `id`, in the same order.
 pub fn reply_json(id: u64, results: &[Vec<Finding>]) -> String {
     let results: Vec<Vec<Value>> = results.iter().map(|r| r.iter().map(Finding::to_json).collect()).collect();
