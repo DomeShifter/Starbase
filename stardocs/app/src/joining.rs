@@ -112,6 +112,9 @@ impl Joins {
         self.start = None;
     }
 
+    /// The server's answer to `save`, or that none came.
+    pub fn heard(&mut self, _save: &Save, _answer: &Result<u16, String>) {}
+
     /// `save` was refused: the file has changed.
     pub fn refused(&self, save: &Save, page: Page) -> Refused {
         // Compared with another file than the one it was made on, somebody's words could be overwritten.
