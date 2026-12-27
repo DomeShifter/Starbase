@@ -345,8 +345,24 @@ struct Fx {
     b2: Vec<PathBuf>,
 }
 
-/// Three backups, 3, 2 and 1 days old: f0 in all, f1 from the second, f2 only in the third.
+/// [`three_found`], made by this server itself.
 fn three(name: &str) -> Fx {
+    let fx = three_found(name);
+    let made = times(&fx);
+    update(&fx.base, |s| {
+        s.insert("made".into(), json!(made));
+    })
+    .unwrap();
+    fx
+}
+
+fn times(fx: &Fx) -> Vec<String> {
+    list(&fx.base).unwrap().iter().map(|b| b["time"].as_str().unwrap().to_string()).collect()
+}
+
+/// Three backups, 3, 2 and 1 days old: f0 in all, f1 from the second, f2 only in the third. The
+/// settings don't say who made them, as for a folder this server was connected to.
+fn three_found(name: &str) -> Fx {
     let base = tmp(name);
     let root = base.join("files");
     std::fs::create_dir_all(root.join("james")).unwrap();
@@ -612,4 +628,206 @@ async fn a_backup_carries_a_fresh_copy_of_the_photo_index() {
     let held: Vec<(PathBuf, u64)> = repo.ls(&node, &LsOptions::default()).unwrap().map(|r| r.map(|(p, n)| (p, n.meta.size)).unwrap()).collect();
     assert!(held.iter().any(|(p, _)| p.ends_with(".starsheets/users.json")), "control: the settings folder is in it: {held:?}");
     assert!(held.iter().any(|(p, size)| p.ends_with(name) && *size > 0), "the backup holds no copy of the photo index: {held:?}");
+}
+
+// ---- card 703: backups found in the folder stay
+
+/// Keeps only the newest day's backup, so that anything older goes at the next run.
+fn keep_one_day(base: &Path) {
+    update(base, |s| {
+        s.extend(json!({ "keep_daily": 1, "keep_weekly": 0, "keep_monthly": 0 }).as_object().unwrap().clone());
+    })
+    .unwrap();
+}
+
+/// A lost server's backups, a new server connected to them with the recovery key, its first backup:
+/// the last good one, of the same day, is still there. All through the routes the page uses.
+#[tokio::test]
+async fn a_new_server_keeps_the_backups_it_finds() {
+    let (old, _, key, morning) = two_people();
+    let to = old.join("backups");
+    let (app, ip, boss) = crate::tests::owned().await;
+    let set = json!({ "to": to.to_str().unwrap(), "key": key, "on": false, "hour": 3 });
+    let r = crate::tests::post(&app, &ip, "/api/backup", &boss, set).await;
+    assert_eq!((r.status, r.json["result"].as_str()), (200, Some("found")), "{}", r.json);
+    for n in 2..=3 {
+        assert_eq!(crate::tests::post(&app, &ip, "/api/backup/run", &boss, json!({})).await.status, 200);
+        while running(&app.base) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(load(&app.base)["last"]["ok"], true, "{:?}", load(&app.base)["last"]);
+        let l = crate::tests::send(&app, &ip, "GET", "/api/backup/list", &boss, &[], vec![]).await.json;
+        let kept: Vec<&str> = l.as_array().unwrap().iter().filter_map(|b| b["id"].as_str()).collect();
+        assert!(kept.contains(&morning.as_str()), "run {n}: the found backup is gone: {kept:?}");
+        // Of its own two of today only the newest stays (unless midnight fell between them).
+        assert!(kept.len() == 2 || n == 3, "{kept:?}");
+    }
+    restore(&app.base, &morning, "james", &app.base.join("back")).unwrap();
+    std::fs::remove_dir_all(&old).ok();
+}
+
+/// Settings from before `made`: a good backup is no proof that this server made what is there.
+#[test]
+fn settings_without_the_list_adopt_nothing() {
+    let fx = three_found("c703-old");
+    let found = ids(&fx);
+    update(&fx.base, |s| {
+        s.insert("last_ok".into(), json!("2026-12-01T03:00:00Z"));
+    })
+    .unwrap();
+    keep_one_day(&fx.base);
+    run_one(&fx.base, &fx.root).unwrap();
+    let kept = ids(&fx);
+    assert!(found.iter().all(|id| kept.contains(id)), "{found:?} -> {kept:?}");
+    assert_eq!(kept.len(), 4);
+}
+
+#[test]
+fn its_own_old_backups_are_thinned_beside_found_ones() {
+    let fx = three_found("c703-own");
+    let (id, time) = (ids(&fx), times(&fx));
+    update(&fx.base, |s| {
+        s.insert("made".into(), json!([time[1]]));
+    })
+    .unwrap();
+    keep_one_day(&fx.base);
+    let said = run_one(&fx.base, &fx.root).unwrap();
+    assert!(said.contains("; 1 old backup removed"), "{said}");
+    let kept = ids(&fx);
+    assert_eq!(kept.len(), 3);
+    assert_eq!(kept[1..], [id[0].clone(), id[2].clone()]);
+}
+
+/// A clock that ran ahead: the new backup looks like the oldest one.
+#[test]
+fn the_backup_just_made_is_never_thinned() {
+    let fx = three("c703-clock");
+    let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+    let repo = open(fx.to.to_str().unwrap(), &key).unwrap().to_indexed_ids().unwrap();
+    let mut so = SnapshotOptions::default().host(HOST.to_string());
+    so.time = Some(jiff::Zoned::now().checked_add(jiff::Span::new().hours(72)).unwrap());
+    let source = PathList::from_iter([fx.root.clone()]).sanitize().unwrap();
+    repo.backup(&BackupOptions::default().as_path(PathBuf::from(AS_PATH)), &source, so.to_snapshot().unwrap()).unwrap();
+    let ahead = times(&fx);
+    update(&fx.base, |s| {
+        s.insert("made".into(), json!(ahead));
+    })
+    .unwrap();
+    keep_one_day(&fx.base);
+    run_one(&fx.base, &fx.root).unwrap();
+    let kept = times(&fx);
+    assert_eq!(kept.len(), 2, "{ahead:?} -> {kept:?}");
+    assert!(!ahead.contains(&kept[1]), "the new one went: {kept:?}");
+}
+
+/// A full data disk: the list can't be saved, so nothing is thinned; the try is remembered, so the
+/// next one isn't a minute later; and once there is room again, both are in the file.
+#[test]
+fn nothing_is_thinned_when_the_settings_can_not_be_saved() {
+    let fx = three("c703-full");
+    keep_one_day(&fx.base);
+    update(&fx.base, |s| {
+        s.insert("on".into(), json!(true));
+        s.insert("last_ok".into(), json!("2026-12-01T03:00:00Z"));
+    })
+    .unwrap();
+    assert!(due(&load(&fx.base), &jiff::Zoned::now()), "control: a backup is due");
+    let block = fx.base.join(".starsheets-backup.json.tmp");
+    std::fs::create_dir(&block).unwrap();
+    run_as(&fx.base, &fx.root, "daily").unwrap();
+    assert_eq!(ids(&fx).len(), 4, "thinned without the list saved");
+    assert!(!due(&load(&fx.base), &jiff::Zoned::now()), "due again a minute later");
+    let later = jiff::Zoned::now().checked_add(jiff::Span::new().hours(27)).unwrap();
+    assert!(due(&load(&fx.base), &later), "control: due again the next day");
+    let on_disk = || serde_json::from_slice::<Value>(&std::fs::read(settings_path(&fx.base)).unwrap()).unwrap();
+    assert_eq!(on_disk()["last_ok"], "2026-12-01T03:00:00Z", "control: nothing was saved");
+    std::fs::remove_dir(&block).unwrap();
+    let unsaved = times(&fx)[0].clone();
+    update(&fx.base, |_| {}).unwrap();
+    assert!(on_disk()["made"].as_array().unwrap().contains(&json!(unsaved)), "{}", on_disk());
+    assert_ne!(on_disk()["last_ok"], "2026-12-01T03:00:00Z");
+    // Its own again: the next run thins the four of them.
+    run_one(&fx.base, &fx.root).unwrap();
+    assert_eq!(ids(&fx).len(), 1);
+}
+
+/// Another server on the same folder may be using pieces this one no longer needs: they are only
+/// marked, and a backup that turns out to hold them is not taken for a damaged one.
+#[test]
+fn space_is_freed_later_when_the_folder_holds_others_backups() {
+    let fx = three_found("c703-shared");
+    let time = times(&fx);
+    update(&fx.base, |s| {
+        s.insert("made".into(), json!([time[0]]));
+    })
+    .unwrap();
+    keep_one_day(&fx.base);
+    let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+    // The other server has read what is there, f2 with it, and is still working on its backup.
+    let theirs = open(fx.to.to_str().unwrap(), &key).unwrap().to_indexed_ids().unwrap();
+    let their_files = tmp("c703-theirs");
+    std::fs::create_dir_all(their_files.join("ann")).unwrap();
+    std::fs::rename(fx.root.join("james/f2.bin"), their_files.join("ann/f2.bin")).unwrap();
+    let packs = packs_on_disk(&fx.to);
+    assert!(run_one(&fx.base, &fx.root).unwrap().contains("1 old backup removed"));
+    assert!(packs.is_subset(&packs_on_disk(&fx.to)), "pieces were deleted at once");
+    let source = PathList::from_iter([their_files.clone()]).sanitize().unwrap();
+    let so = SnapshotOptions::default().host(HOST.to_string());
+    let sn = theirs.backup(&BackupOptions::default().as_path(PathBuf::from(AS_PATH)), &source, so.to_snapshot().unwrap()).unwrap();
+    // This server's next night.
+    let said = run_one(&fx.base, &fx.root).unwrap();
+    assert!(!said.contains("damaged"), "{said}");
+    let l = list(&fx.base).unwrap();
+    assert!(l.iter().any(|b| b["id"] == json!(sn.id.to_string())), "their backup was written over: {l:?}");
+    let back = fx.base.join("theirs-back");
+    let (n, skipped, _) = restore_skipping(&fx.base, &sn.id.to_string(), "ann", &back, &|_| None).unwrap();
+    assert_eq!((n, skipped.len()), (1, 0));
+    assert_eq!(std::fs::read(back.join("f2.bin")).unwrap(), std::fs::read(their_files.join("ann/f2.bin")).unwrap());
+}
+
+#[test]
+fn deleting_by_hand_frees_at_once_only_in_a_folder_of_its_own() {
+    for own in [true, false] {
+        let fx = if own { three("c703-hand") } else { three_found("c703-hand") };
+        let packs = packs_on_disk(&fx.to);
+        delete(&fx.base, &ids(&fx)[0]).unwrap();
+        assert_eq!(ids(&fx).len(), 2);
+        assert_eq!(packs.is_subset(&packs_on_disk(&fx.to)), !own, "own folder: {own}");
+    }
+}
+
+/// The file holds the recovery key: what can't be read is never written over, and set-up says so
+/// before it locks a folder with a key nobody has seen.
+#[tokio::test]
+async fn unreadable_settings_are_never_written_over() {
+    let (app, ip, boss) = crate::tests::owned().await;
+    let to = tmp("c703-bad-to");
+    for bad in [&b"{\"key\": \"abcd"[..], b"", b"[]"] {
+        std::fs::write(settings_path(&app.base), bad).unwrap();
+        for body in [json!({ "to": to.to_str().unwrap(), "on": true, "hour": 3 }), json!({ "enabled": false })] {
+            let r = crate::tests::post(&app, &ip, "/api/backup", &boss, body).await;
+            assert!(r.status >= 400, "{}", r.json);
+            assert!(r.json["error"].as_str().unwrap().starts_with("Starbase can't read its backup settings"), "{}", r.json);
+        }
+        assert!(start(&app.base).err().unwrap().starts_with("Starbase can't read its backup settings"));
+        assert_eq!(std::fs::read(settings_path(&app.base)).unwrap(), bad);
+        assert!(!is_repository(&to), "a folder was locked with a key nobody has seen");
+    }
+    std::fs::remove_file(settings_path(&app.base)).unwrap();
+    let r = crate::tests::post(&app, &ip, "/api/backup", &boss, json!({ "to": to.to_str().unwrap(), "on": false })).await;
+    assert_eq!(r.status, 200, "control: without that file it can be set up: {}", r.json);
+}
+
+#[tokio::test]
+async fn a_typed_key_needs_backups_in_the_folder() {
+    let (app, ip, boss) = crate::tests::owned().await;
+    let to = tmp("c703-unmounted");
+    for folder in [to.clone(), to.join("missing")] {
+        let r = crate::tests::post(&app, &ip, "/api/backup", &boss, json!({ "to": folder.to_str().unwrap(), "key": new_key(), "on": true })).await;
+        assert_eq!((r.status, r.json["error"].as_str()), (400, Some("There are no backups in that folder. Is the right disk mounted?")));
+    }
+    assert!(!to.join("missing").exists() && !is_repository(&to));
+    assert!(load(&app.base).get("to").is_none());
+    let r = crate::tests::post(&app, &ip, "/api/backup", &boss, json!({ "to": to.to_str().unwrap(), "on": false })).await;
+    assert_eq!(r.status, 200, "control: without a key an empty folder starts new backups: {}", r.json);
 }
