@@ -79,6 +79,24 @@ impl From<io::Error> for Bad {
 
 pub type R<T> = Result<T, Bad>;
 
+/// How often a file is read again because it changed meanwhile.
+const READS: usize = 4;
+
+/// A file's bytes and their version. Another program may write it at that moment: then it is read again.
+/// One that doesn't stop changing gets the version from before the read: a save over that is refused,
+/// where the newer version would let old bytes go over the other program's.
+fn read_steady(version: impl Fn() -> R<String>, read: impl Fn() -> R<Vec<u8>>) -> R<(Vec<u8>, String)> {
+    let mut left = READS;
+    loop {
+        left -= 1;
+        let before = version()?;
+        let data = read()?;
+        if left == 0 || version()? == before {
+            return Ok((data, before));
+        }
+    }
+}
+
 fn qs<'a>(q: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
     q.get(key).map(String::as_str)
 }
@@ -777,6 +795,8 @@ pub(crate) mod purge_lock_tests;
 mod purge_tests;
 #[cfg(test)]
 mod purge_unlocked_tests;
+#[cfg(test)]
+mod read_steady_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
@@ -4388,10 +4408,14 @@ impl Store {
         }
         match (rest.as_slice(), method) {
             ([], "GET") => {
-                let mut data = Vec::new();
-                std::io::Read::read_to_end(&mut self.open_safe(&path).ok_or_else(|| Bad::new(404, "no such file"))?, &mut data)?;
+                let read = || {
+                    let mut data = Vec::new();
+                    std::io::Read::read_to_end(&mut self.open_safe(&path).ok_or_else(|| Bad::new(404, "no such file"))?, &mut data)?;
+                    Ok(data)
+                };
+                let (data, version) = read_steady(|| Ok(self.version_of(&fpath)?), read)?;
                 let modified = mtime(&fs::metadata(&fpath)?).0;
-                Ok(Reply::File { data, name: base_of(&path), version: self.version_of(&fpath)?, folder: parent_of(&path), modified })
+                Ok(Reply::File { data, name: base_of(&path), version, folder: parent_of(&path), modified })
             }
             ([], "PUT") => {
                 // Card 340 S2d: an app's save never goes over a `.doc`/`.rtf` (Docs reads them and

@@ -143,6 +143,11 @@ impl<B> SaveLoop<B> {
         self.retry.as_ref().map(|r| r.1)
     }
 
+    /// The save that goes after the one on its way.
+    pub fn waiting(&self) -> Option<&B> {
+        self.waiting.as_ref()
+    }
+
     /// The failed save waiting to be tried again.
     pub fn kept(&self) -> Option<&B> {
         self.retry.as_ref().map(|r| &r.0)

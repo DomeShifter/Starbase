@@ -41,3 +41,21 @@ fn s349f_not_allowed_is_never_dropped() {
         assert_eq!(s.due(f64::INFINITY, false), None, "{answer:?}");
     }
 }
+
+/// Card 495: what was in the way is on the page now. Neither the refused save nor the one typed on top of it
+/// is sent any more, or it would take that away again; the page's next save goes out at once.
+#[test]
+fn s495_joined_sends_nothing_old() {
+    for waiting in [false, true] {
+        let mut s = Saves::default();
+        let sent = s.queue(save()).unwrap();
+        if waiting {
+            assert_eq!(s.queue(save()), None);
+        }
+        assert_eq!(s.answered(sent, Answer::Joined, 1.0), None);
+        assert!(!s.unsaved() && !s.busy() && s.kept().is_none());
+        assert_eq!(s.due(f64::INFINITY, false), None);
+        let next = Save { bytes: b"b".to_vec(), base: "v2".into(), made: Default::default() };
+        assert_eq!(s.queue(next.clone()), Some(next));
+    }
+}
