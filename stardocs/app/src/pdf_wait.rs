@@ -75,10 +75,10 @@ impl PdfWait {
             said.extend(Self::make(app, h, font));
         }
         // All in one message: a second one would take the place of the first.
-        if let [first, _, ..] = said.as_mut_slice() {
-            if !first.ends_with('.') {
-                first.push('.');
-            }
+        if let [first, _, ..] = said.as_mut_slice()
+            && !first.ends_with('.')
+        {
+            first.push('.');
         }
         if !said.is_empty() {
             message_bar::say(ctx, BAR, &said.join(" "), None);

@@ -284,7 +284,7 @@ def six(d):
 
 HELD = []
 # As Word writes a field: with the text it last showed.
-FIELDS = "".join(f"""{r(label)}<w:fldSimple w:instr=" {code} ">{r(shown)}</w:fldSimple>""" for label, code, shown in (("By: ", "AUTHOR", "ZqShownAuthor"), (" For: ", "DOCPROPERTY Company", "ZqShownCompany"), (" End", "TITLE", "Spring garden plan")))
+FIELDS = "".join(f"""<w:r><w:t xml:space="preserve">{label}</w:t></w:r><w:fldSimple w:instr=" {code} "><w:r><w:t>{shown}</w:t></w:r></w:fldSimple>""" for label, code, shown in (("By: ", "AUTHOR", "ZqShownAuthor"), (" For: ", "DOCPROPERTY Company", "ZqShownCompany"), (" End", "TITLE", "Spring garden plan")))
 
 
 def session(theme, who, size=(1200, 700)):
