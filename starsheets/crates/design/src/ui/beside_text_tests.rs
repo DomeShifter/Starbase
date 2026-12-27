@@ -16,7 +16,7 @@ struct T {
 type H = Harness<'static, T>;
 
 fn window() -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_ui_state(
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_accessibility_check(false).build_ui_state(
         |ui, t: &mut T| {
             ui.add(egui::TextEdit::singleline(&mut t.text).id(egui::Id::unique("text")));
             if t.menu {

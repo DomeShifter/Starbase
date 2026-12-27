@@ -164,6 +164,9 @@ impl Share {
         if let Some(b) = bar.second {
             crate::shell::target(ctx, "message-bar:second", b);
         }
+        if let Some(b) = bar.close {
+            crate::shell::target(ctx, "message-bar:close", b);
+        }
         if starbase_design::ui::message_bar::take_action(ctx, BAR)
             && let Some(b) = self.undo.take()
         {

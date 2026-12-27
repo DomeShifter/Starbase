@@ -11,6 +11,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, re
  lost     Docs: the server adds the word but its answer never comes; Undo still takes it out on the server.
  typing   each app: after Undo, after closing the message and after My dictionary, what is typed at once goes on in the
           text, at the caret.
+ cross    a word added in Docs is known in Slides and in a card; taken out in the card, Docs marks it again.
  view     Docs, somebody who may only look: their own dictionary still works, the document is the same.
  pictures the menu and the message in each app, light and dark, 1200 and 1440.
 Args: [CASES comma].  Run by starbase-browser-kit."""
@@ -23,7 +24,7 @@ from starbase_ui import Session, set_theme
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,typing,lost,view,pictures").split(",")
+CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,typing,cross,lost,view,pictures").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 res = []
 PRE = {"docs": "context: word:", "slides": "word:", "kanban": "kanban:spell:", "sheets": "spell:word:"}
@@ -36,7 +37,7 @@ def run(case):
         letters = lambda: "".join(chr(97 + b % 26) for b in secrets.token_bytes(6))
         own, new = "Qq" + letters(), "qz" + letters()
         # Slides knows a word of theirs only as it is kept, not with an "s" at its end.
-        line = f"House {own}{'' if 'slides' in case else 's'} {new} two"
+        line = f"House {own}{'' if 'slides' in case or case in ('pictures', 'cross') else 's'} {new} two"
 
         def rec(what, ok, d=""):
             res.append(bool(ok))
@@ -298,6 +299,10 @@ def run(case):
                         put(own)
                     a = App(app)
                     a.open(new if app == "sheets" else line)
+                if app == "slides":
+                    # On the word at once, with the caret still in the text: Escape would leave only the box picked,
+                    # and typing then replaces all its words, as it should.
+                    a.y, a.x0 = 275, 505
                 start = a.text()
                 s.need(new in start, f"{app}: the text can be read", start)
                 pick = "add" if app == "sheets" else "remove"
@@ -305,7 +310,7 @@ def run(case):
                 def goes_on(after, ch):
                     """Typed straight after the click before it: both letters stand together in the text."""
                     pg.keyboard.type(ch)
-                    ok = s.wait_for(lambda: ch in a.text() and a.text().replace(ch, "") == start, 5)
+                    ok = s.wait_for(lambda: ch in a.text() and a.text().replace(ch, "") == start, 2)
                     rec(f"{app}: typing goes on after {after}", ok, (start, a.text()))
                     if not ok:
                         s.shot(f"{BR}-{app}-lost-{after.split()[-1]}")
@@ -318,17 +323,20 @@ def run(case):
                 s.need(a.menu(pick), f"{app}: the menu", list(tg())[-20:])
                 s.click_text(a.pre + pick, settle=0)
                 goes_on("a row of the menu", "12")
+                s.need(bar(), "the message is still there")
                 s.click_text("message-bar:action", settle=0)
                 s.shot(f"{BR}-{app}-after-undo")
                 goes_on("Undo", "34")
                 s.need(a.menu(pick), f"{app}: the menu again", list(tg())[-20:])
                 press(a.pre + pick)
                 if app == "sheets":
+                    s.need(bar(), "the message is still there")
                     s.click_text("message-bar:second", settle=1)
                     s.need(window_open(), "the window")
                     s.need(close_window(), "closed")
                     goes_on("My dictionary", "56")
                 else:
+                    s.need(bar(), "the message is still there")
                     s.click_text("message-bar:close", settle=0)
                     goes_on("closing the message", "56")
             return
@@ -355,6 +363,31 @@ def run(case):
             rec("Undo takes it out on the server as well", on_account(), words())
             time.sleep(4)
             rec("and it stays out", words() == [], words())
+            return
+
+        if case == "cross":
+            def go(app, want):
+                with s.setup():
+                    a = App(app)
+                    a.open()
+                    if app == "docs" and want == "add":
+                        a.pre, want = "context: ", "Add to Dictionary"
+                s.need(a.menu(want), f"{app}: {want} is in the menu", list(tg())[-20:])
+                press(a.pre + want)
+            go("docs", "add")
+            # The first of the two unknown words on the line is the one the menu came for.
+            s.need(s.wait_for(lambda: len(words()) == 1, 15), "one word is on the account", words())
+            word = words()[0]
+            rec("added in Docs", word in (own.lower(), new), word)
+            go("slides", "remove")
+            rec("Slides knows it: Remove", on_account(), words())
+            press("message-bar:action")
+            rec("Undo in Slides", on_account(word), words())
+            go("kanban", "remove")
+            rec("a card knows it: Remove", on_account(), words())
+            time.sleep(1)
+            go("docs", "add")
+            rec("Docs marks it again: Add", on_account(word), words())
             return
 
         if case == "view":
