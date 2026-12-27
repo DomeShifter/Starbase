@@ -379,20 +379,17 @@ fn the_list_works_with_the_keyboard() {
     press(&mut h, Key::Enter);
     h.run_steps(2);
     assert!(shown(&h, "select:find_scope:All sheets"), "Enter opens it");
-    let mut trace = String::new();
-    let mut key = |h: &mut Sheets, key: Key| {
-        press(h, key);
-        h.run_steps(3);
-        let at = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect.center());
-        let row = ["This sheet", "All sheets", "Range"]
-            .iter()
-            .find(|n| at.is_some_and(|at| spot(h, &format!("select:find_scope:{n}")).is_some_and(|r| r.contains(at))));
-        trace += &format!("{key:?}: list {}, on {row:?} {at:?}; ", shown(h, "select:find_scope:All sheets"));
-    };
-    for k in [Key::Escape, Key::Enter, Key::Tab, Key::Tab] {
-        key(&mut h, k);
-    }
-    assert_eq!(trace, "");
+    press(&mut h, Key::Escape);
+    h.run_steps(3);
+    assert!(!shown(&h, "select:find_scope:All sheets") && shown(&h, "find:box"), "Escape closes the list only");
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    // "This sheet", then "All sheets".
+    press(&mut h, Key::Tab);
+    press(&mut h, Key::Tab);
+    let on = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect.center());
+    let row = spot(&h, "select:find_scope:All sheets");
+    assert!(on.zip(row).is_some_and(|(at, r)| r.contains(at)), "Tab goes to its rows: {on:?} {row:?}");
     press(&mut h, Key::Enter);
     h.run_steps(3);
     assert_eq!((active(&h).as_str(), h.state().find.count_words().as_str()), ("A1", "1 of 3, all sheets"));

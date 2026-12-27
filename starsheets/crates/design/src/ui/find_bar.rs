@@ -272,8 +272,8 @@ impl FindBar {
         // A button also had it when it is gone since (a menu that closed, an arrow that became grey).
         let lost = self.holds.filter(|h| focused.is_none() && (moved || matches!(h, Place::Button(_))));
         let mut at = self.place(focused).or(lost).or(self.wants.map(Place::Box)).filter(|_| self.open);
-        // The arrows and Tab in an open menu are egui's.
-        if menu && matches!(at, Some(Place::Button(_))) {
+        // The arrows, Tab and Enter in an open menu are egui's; after an Escape the button has the keyboard.
+        if menu && focused.is_some() && matches!(at, Some(Place::Button(_))) {
             at = None;
         }
         if at.is_some() {
