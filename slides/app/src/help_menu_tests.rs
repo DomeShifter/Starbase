@@ -179,7 +179,7 @@ fn seen(h: &mut Deck) -> String {
     let copied = app.session.clipboard.shapes.len();
     let view = (serde_json::to_value(app.ui.view).unwrap_or_default(), app.ui.notes, app.show.is_some(), app.ui.zoom, app.backstage_open());
     let dialog = app.dialog.as_ref().map(|d| d.id.clone());
-    let bars = (shell(h).state(app, None)["compact"].clone(), h.state().1.histories.get());
+    let bars = (shell(h).state(app, None)["compact"].clone(), shell(h).find.is_open(), h.state().1.histories.get());
     format!("{}{format}{view:?}{dialog:?}{copied}{bars:?}{}{}", slides(h), open(h), searching(h))
 }
 

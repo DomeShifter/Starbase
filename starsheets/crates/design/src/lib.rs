@@ -786,6 +786,9 @@ pub mod browser_file;
 #[cfg(all(test, feature = "history-client"))]
 mod browser_file_tests;
 pub mod browser_keys;
+/// What is corrected while typing (card 627); no egui.
+#[cfg(feature = "settings")]
+pub mod corrections;
 /// Card 403: the message and Reload button a crashed page shows; plain page elements, no egui.
 pub mod crash;
 #[cfg(test)]

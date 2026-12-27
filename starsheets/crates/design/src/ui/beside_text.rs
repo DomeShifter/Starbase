@@ -62,6 +62,11 @@ pub(super) fn leaves_the_keyboard(ctx: &Context, rect: Rect) {
     ctx.plugin_or_default::<Beside>().lock().now.push(rect);
 }
 
+/// The pointer is at work on such a part in this pass.
+pub(super) fn at_work(ctx: &Context) -> bool {
+    ctx.plugin_or_default::<Beside>().lock().was.is_some()
+}
+
 /// A window is closing: `had` had the keyboard when it opened, and gets it back when it is still there.
 pub(super) fn gives_back(ctx: &Context, had: Option<Id>) {
     if let Some(id) = had.filter(|id| ctx.read_response(*id).is_some()) {

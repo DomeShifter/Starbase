@@ -759,6 +759,8 @@ struct Flags {
     settings: bool,
     /// Asks for it at the colour of the pages.
     page_colour: bool,
+    /// Tools › AutoCorrect: Settings at what is corrected while typing.
+    corrections: bool,
     /// Asks for Insert › Emoji or Insert › Special characters.
     characters: Option<Half>,
     /// F7 in the search of Special characters asks for Spelling and grammar.
@@ -1238,6 +1240,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
+        // WordCraft's own opens a window with switches of its own; ours are on the account.
+        ("tools.autocorrect", _) => flags.corrections = true,
         // WordCraft's own opens its search in the title bar, which Docs hasn't got.
         ("tools.search", _) => flags.search = true,
         ("stardocs.about", _) => starbase_design::about::open(ctx),
@@ -2018,6 +2022,9 @@ impl Shell {
         if std::mem::take(&mut self.flags.page_colour) {
             self.settings.open_at(ui.ctx(), "docs.page", starbase_design::page_dark::ROW);
         }
+        if std::mem::take(&mut self.flags.corrections) {
+            self.settings.open_at(ui.ctx(), "docs.editing", starbase_design::corrections::ROW);
+        }
         self.settings.automatic = self.region.automatic(app);
         self.settings.ui(app, ui.ctx());
         // Chosen this very frame.
@@ -2049,6 +2056,7 @@ impl Shell {
             app.canvas.want_focus = false;
         }
         self.region.settle(app, self.busy(app, ui.ctx()));
+        crate::corrections::settle(app);
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         if let Some(half) = self.flags.characters.take() {
