@@ -856,3 +856,15 @@ fn the_slide_list_shows_its_scroll_bar_only_when_it_does_not_fit() {
 
 #[path = "pointer_tests.rs"]
 mod pointer_tests;
+
+/// Card 648: a double press of Print is known by its pages, so the same slides give the same ones.
+#[test]
+fn the_same_slides_print_as_the_same_pages() {
+    let mut session = Session::new();
+    session.execute("file.new", &json!({})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    let pages = || starbase_design::browser_print::pages(&deckcraft_engine::cmd::file::save_bytes(doc, "pdf").unwrap());
+    let first = pages();
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    assert_eq!(first, pages());
+}

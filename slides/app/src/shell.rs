@@ -1194,8 +1194,11 @@ impl Shell {
             "print" => {
                 let doc = app.session.active().map(|d| d.doc.clone()).ok_or("no presentation open")?;
                 let bytes = deckcraft_engine::cmd::file::save_bytes(&doc, "pdf").map_err(|e| e.to_string())?;
-                // The browser's own PDF viewer prints it, one slide per page; elsewhere it is saved.
-                if !print_pdf(&bytes) {
+                // The browser's own PDF viewer prints it, one slide per page; the desktop program saves it.
+                #[cfg(target_arch = "wasm32")]
+                starbase_design::browser_print::in_tab(&bytes);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
                     let name = format!("{}.pdf", self.stem(app, drive));
                     let download = app.services.download.as_mut().ok_or("printing is unavailable here")?;
                     download(&name, &bytes);
@@ -1418,22 +1421,6 @@ const READ_ONLY_OK: &[&str] = &[
     "slide.next",
     "slide.previous",
 ];
-
-/// Opens the PDF in a new browser tab, where its viewer prints it (browser only).
-#[cfg(target_arch = "wasm32")]
-fn print_pdf(bytes: &[u8]) -> bool {
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type("application/pdf");
-    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
-    let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts) else { return false };
-    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else { return false };
-    web_sys::window().is_some_and(|w| w.open_with_url_and_target(&url, "_blank").is_ok_and(|t| t.is_some()))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn print_pdf(_bytes: &[u8]) -> bool {
-    false
-}
 
 /// One of the Slide menu's sub-menus, which the toolbar's text buttons also show.
 fn slide_sub(label: &str) -> &'static [Item] {

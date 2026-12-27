@@ -2409,6 +2409,24 @@ fn pdf_comparison_ignores_every_clock_made_field_and_nothing_else() {
     assert_ne!(without_pdf_clock(&a), without_pdf_clock(&c), "a real content change still shows");
 }
 
+/// Card 648: a double press of Print is known by its pages, also when the clock's second turns in between.
+#[test]
+fn a_second_later_the_print_is_of_the_same_pages() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one");
+    h.state_mut().app.session.doc.core.created.clear();
+    let pdf = |h: &mut Harness<'static, Win>| h.state_mut().app.session.print_pdf(&json!({})).unwrap().0;
+    let first = pdf(&mut h);
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    let later = pdf(&mut h);
+    assert_ne!(first, later, "control: the time is in it");
+    let pages = starbase_design::browser_print::pages;
+    assert_eq!(pages(&first), pages(&later));
+    type_text(&mut h, " two");
+    assert!(body_text(&mut h).contains("one two"), "control: it is in the document");
+    assert_ne!(pages(&first), pages(&pdf(&mut h)), "a change is other pages");
+}
+
 #[test]
 fn marks_never_reach_the_saved_file_or_the_pdf() {
     let mut h = find_window();
