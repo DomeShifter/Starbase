@@ -147,7 +147,14 @@ mod tests {
     fn row() -> Harness<'static, State> {
         let mut h = Harness::builder().with_size(vec2(680.0, 760.0)).with_accessibility_check(false).build_ui_state(
             |ui, s: &mut State| {
-                let out = corrections_row(ui, Look::pick(false), "Correct while I type", "Only what you type.\nPress Ctrl+Z.", "4 of your own", &mut s.more);
+                let out = corrections_row(
+                    ui,
+                    Look::pick(false),
+                    "Correct while I type",
+                    "Only what you type.\nPress Ctrl+Z.",
+                    "4 of your own",
+                    &mut s.more,
+                );
                 s.opened += usize::from(out.open);
             },
             State::default(),

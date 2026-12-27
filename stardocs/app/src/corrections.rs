@@ -71,7 +71,11 @@ pub fn own_line(app: &WordApp) -> String {
     let chosen = chosen();
     if !chosen.ticked(ON) {
         // The row itself adds that they are not used now.
-        return if own == 0 { "None of your own yet. Yours are kept in this browser".into() } else { format!("{own} of your own, kept in this browser") };
+        return if own == 0 {
+            "None of your own yet. Yours are kept in this browser".into()
+        } else {
+            format!("{own} of your own, kept in this browser")
+        };
     }
     match (own, chosen.ticked("words")) {
         (0, true) => "None of your own yet, only those from Docs. Yours are kept in this browser".into(),
