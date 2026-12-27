@@ -240,11 +240,20 @@ impl Store {
             "who": who, "op": op, "state": "running", "ids": ids, "next": 0, "chunk": false, "cancel": false,
             "failed": failed, "results": {}, "started": now() as i64,
         });
+        self.note_account(&mut rec);
         for (k, v) in extra.as_object().into_iter().flatten() {
             rec[k] = v.clone();
         }
         self.save_batch(&id, &rec)?;
         Ok(id)
+    }
+
+    /// Card 356: the account of a job's starter, beside the name: a name can be given to somebody new.
+    pub(super) fn note_account(&self, rec: &mut Value) {
+        let account = crate::auth::account_id(self, s(rec, "who"));
+        if !account.is_empty() {
+            rec["account"] = json!(account);
+        }
     }
 
     /// One chunk of job `id`, under the store lock. Ok(true) = more to do.
@@ -301,6 +310,8 @@ impl Store {
         let who_ = rec["who"].as_str().unwrap_or("").to_string();
         let who_ = who_.as_str();
         let view = std::cell::OnceCell::new();
+        // Card 356: what the starter may do now, not when the job began.
+        let starter = crate::starter::Starter::of(self, &rec);
         let mut in_bin: Option<HashMap<String, (String, String)>> = None;
         let (mut paths, mut which, mut dropped) = (Vec::new(), Vec::new(), false);
         let mut trashed: Vec<String> = Vec::new();
@@ -310,7 +321,7 @@ impl Store {
             }
             let at = index.get(fid).filter(|_| !self.held('f', fid)).cloned();
             if let Some(p) = at.as_ref().filter(|p| self.full(p).symlink_metadata().is_ok()) {
-                match self.not_busy(p) {
+                match starter.may_bin(fid, p).map_err(|no| Bad::new(403, no.why)).and_then(|()| self.not_busy(p)) {
                     Ok(()) => {
                         paths.push(p.clone());
                         which.push(fid.clone());

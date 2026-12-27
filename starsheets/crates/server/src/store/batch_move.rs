@@ -47,6 +47,8 @@ impl Store {
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let mut index = self.load_index();
         self.records_read()?;
+        // Card 356: what the starter may do now, not when the job began.
+        let starter = crate::starter::Starter::of(self, rec);
         let mut running = self.job_open_transfers(&results);
         let mut across: HashMap<(PathBuf, String), bool> = HashMap::new();
         let mut planned: Vec<(String, String, String)> = Vec::new();
@@ -69,6 +71,7 @@ impl Store {
                 if folder == parent_of(&path) {
                     return Ok(Some((path.clone(), path)));
                 }
+                starter.may_move(fid, &path, &folder).map_err(|no| Bad::new(403, no.why))?;
                 self.not_busy(&path)?;
                 self.not_busy_into(&folder)?;
                 let fpath = self.full(&path);

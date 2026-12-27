@@ -165,6 +165,7 @@ mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
 mod start;
+mod starter;
 mod storage_api;
 mod store;
 mod storemove;
