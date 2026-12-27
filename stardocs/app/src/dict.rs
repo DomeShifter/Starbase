@@ -199,6 +199,7 @@ mod tests {
     /// Each English is checked with its own dictionary; own words come from WordCraft's list.
     #[test]
     fn english_comes_from_the_shared_dictionaries() {
+        let _alone = crate::words::alone_with_the_list();
         let text = "teh colour color wrld";
         install(Speller::embedded(Language::EnGb));
         assert_eq!(status(), "ready");

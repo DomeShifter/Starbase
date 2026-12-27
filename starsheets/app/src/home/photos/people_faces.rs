@@ -1,7 +1,7 @@
 //! A person's page, card 240 slice 2: the "Photos N | Faces N" tabs (with "N to check") and the
 //! Faces tab: a sort, "Jump to…", the count, then a virtual grid of 96 px faces. Only the rows on
 //! screen and one screen each way are drawn; faces come 200 at a time from
-//! `GET people/ID/faces?from=&limit=200&sort=` (at most 3 asks at once), and pages far from the
+//! `GET people/ID/faces?copies=1&from=&limit=200&sort=` (at most 3 asks at once), and pages far from the
 //! view are dropped, so a person with 300,000 faces never holds more than a few hundred.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,6 +74,8 @@ pub struct Pages {
     /// Faces in this sort (the last page's answer; the person's count until then).
     pub total: usize,
     pages: BTreeMap<usize, Vec<FaceCard>>,
+    /// Card 654: the tile of every face seen here (people_copies.rs).
+    pub(super) known: super::copies::Known,
     asked: BTreeSet<usize>,
     /// Bumped whenever what is held is thrown away, so a late answer is not taken.
     pub generation: u64,
@@ -172,7 +174,7 @@ impl Pages {
     pub fn confirmed(&mut self, ids: &[i64]) {
         let line = self.sure_line;
         let mut n = 0;
-        for f in self.pages.values_mut().flatten().filter(|f| ids.contains(&f.face)) {
+        for f in self.pages.values_mut().flatten().filter(|f| f.ids().iter().all(|i| ids.contains(i))) {
             if f.sure.is_some_and(|s| s < line) {
                 n += 1;
             }
@@ -237,7 +239,9 @@ impl Pages {
                         return;
                     }
                 }
-                self.pages.insert(page, v["faces"].as_array().into_iter().flatten().filter_map(face_card).collect());
+                let list: Vec<FaceCard> = v["faces"].as_array().into_iter().flatten().filter_map(face_card).collect();
+                self.known.take(&list);
+                self.pages.insert(page, list);
             }
             None => self.failed = true,
         }
@@ -270,22 +274,21 @@ impl Pages {
         ask
     }
 
-    /// Faces taken out here (Not X, Not a face, Hide): gone from the grid at once.
-    pub fn drop_faces(&mut self, ids: &[i64]) {
-        for p in self.pages.values_mut() {
-            p.retain(|f| !ids.contains(&f.face));
-        }
+    /// Every face held.
+    pub(super) fn held_faces(&self) -> impl Iterator<Item = &FaceCard> {
+        self.pages.values().flatten()
     }
 
-    /// `n` faces were taken out and shown so at once: the totals follow (the answer puts the true ones).
-    pub fn lessen(&mut self, n: usize) {
-        self.faces_total = self.faces_total.saturating_sub(n);
-        self.total = self.total.saturating_sub(n);
+    /// Every face held becomes what `f` makes of it (None: gone).
+    pub(super) fn change(&mut self, f: impl Fn(FaceCard) -> Option<FaceCard>) {
+        for p in self.pages.values_mut() {
+            *p = std::mem::take(p).into_iter().filter_map(&f).collect();
+        }
     }
 
     fn url(&self, page: usize) -> String {
         format!(
-            "api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}{}",
+            "api/photos/people/{}/faces?copies=1&from={}&limit={PAGE}&sort={}{}",
             crate::store::enc(&self.person),
             page * PAGE,
             self.sort.key(),
@@ -310,9 +313,13 @@ fn rows_in_view(top: f32, height: f32, rows: usize) -> std::ops::Range<usize> {
     first.min(rows)..end.min(rows).max(first.min(rows))
 }
 
-/// "422 faces in 511 pictures".
+/// "422 faces in 511 pictures"; with more files than faces some photo is there more than once (card 654):
+/// "12 different faces in 20 files".
 pub fn count_line(faces: usize, photos: usize) -> String {
     let s = |n: usize, one: &str, many: &str| format!("{} {}", vscroll::thousands(n as u64), if n == 1 { one } else { many });
+    if photos > faces {
+        return format!("{} in {}", s(faces, "face", "different faces"), s(photos, "file", "files"));
+    }
     format!("{} in {}", s(faces, "face", "faces"), s(photos, "picture", "pictures"))
 }
 
@@ -388,7 +395,8 @@ impl PhotoMode {
         let label = who_label(&c.name).to_string();
         // Esc belongs to an open menu or to the bar first (looked at before either is drawn).
         let choosing = self.alb.ppl.picking || !self.alb.ppl.selected.is_empty();
-        let esc_taken = choosing || egui::Popup::is_any_open(ctx);
+        let window = self.alb.ppl.copies.is_some() || self.alb.ppl.confirm.is_some();
+        let esc_taken = choosing || window || egui::Popup::is_any_open(ctx);
         if choosing {
             self.faces_bar(ui, ctx, store, c);
             ui.add_space(house::S);
@@ -539,7 +547,7 @@ impl PhotoMode {
         }
         let (n, picking) = (self.alb.ppl.selected.len(), self.alb.ppl.picking);
         let any = n > 0 || picking;
-        let (mut open, mut toggle, mut menu) = (None, None, None);
+        let (mut open, mut toggle, mut menu, mut copies) = (None, None, None, None);
         let mut want = 0..0;
         let mut seen = 0..0;
         let mut in_view = 0..0;
@@ -579,7 +587,7 @@ impl PhotoMode {
                     let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
                     house::target(ctx, &format!("people:face-select:{i}"), dot);
                     self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), FACE / 2.0);
-                    let on = self.alb.ppl.selected.contains(&f.face);
+                    let on = f.ids().iter().any(|i| self.alb.ppl.selected.contains(i));
                     if on {
                         p.circle_stroke(rect.center(), FACE / 2.0 - 1.5, egui::Stroke::new(3.0, super::super::super::ACCENT));
                     }
@@ -596,20 +604,27 @@ impl PhotoMode {
                         );
                         house::target(ctx, &format!("people:face-warn:{i}"), Rect::from_center_size(at, vec2(22.0, 22.0)));
                     }
-                    if on || any || resp.hovered() {
+                    // Card 654: how many files the photo is in, a button of its own on the face.
+                    let mark = (f.files() > 1).then(|| super::copies::mark(ui, ctx, rect, i, &f));
+                    if on || any || resp.hovered() || mark.as_ref().is_some_and(|m| m.hovered()) {
                         starbase_design::ui::tick_mark(&p, theme::look(), dot.center(), 10.0, on);
                     }
                     let resp = resp.on_hover_text("Click to open; the circle selects; right-click for more");
                     if resp.clicked() {
                         let shift = ui.input(|k| k.modifiers.shift);
                         if picking || shift || resp.interact_pointer_pos().is_some_and(|q| dot.contains(q)) {
-                            toggle = Some((i, f.face, shift));
+                            toggle = Some((i, f.ids(), shift));
                         } else {
                             open = Some(f.id.clone());
                         }
                     }
                     let is_check = self.alb.ppl.pages.is_check(&f);
-                    crate::house::context_menu(&resp, |ui| {
+                    // A right-click on the mark is one on the face.
+                    let whole = mark.as_ref().map_or(resp.clone(), |m| resp.union(m.clone()));
+                    if mark.is_some_and(|m| m.clicked()) {
+                        copies = Some(f.clone());
+                    }
+                    crate::house::context_menu(&whole, |ui| {
                         // Card 240 (frame V7): each row with its one-line help at the right.
                         let mut rows = vec![
                             (FaceAct::Open, "people:ctx-open"),
@@ -628,7 +643,7 @@ impl PhotoMode {
                                 ui.separator();
                             }
                             if face_menu::row(ui, act, &c.name, 1, target) {
-                                menu = Some((act, f.face, f.id.clone()));
+                                menu = Some((act, f.clone()));
                             }
                             if act == FaceAct::Confirm {
                                 ui.separator();
@@ -673,27 +688,29 @@ impl PhotoMode {
             // Shift+click: everything between the last clicked face and this one (card 240).
             match ppl.fix.anchor.filter(|_| shift) {
                 Some(a) => ppl.selected.extend(super::fix::range_ids(&ppl.pages, a, i)),
-                None if !ppl.selected.remove(&f) => {
-                    ppl.selected.insert(f);
-                }
-                None => {}
+                // Its copies go along, on and off.
+                None if f.iter().any(|x| ppl.selected.contains(x)) => ppl.selected.retain(|x| !f.contains(x)),
+                None => ppl.selected.extend(f),
             }
             ppl.fix.anchor = Some(i);
             ppl.picking = true;
         }
+        if copies.is_some() {
+            ppl.copies = copies;
+        }
         match menu {
-            Some((FaceAct::Open, _, id)) => open = Some(id),
-            Some((FaceAct::Cover, face, _)) => {
-                self.people_post(ctx, store, &format!("api/photos/people/{}/cover", c.id), json!({"face": face}));
+            Some((FaceAct::Open, f)) => open = Some(f.id),
+            Some((FaceAct::Cover, f)) => {
+                self.people_post(ctx, store, &format!("api/photos/people/{}/cover", c.id), json!({"face": f.face}));
             }
-            Some((FaceAct::Confirm, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::Confirm, vec![face], ""),
-            Some((FaceAct::Not | FaceAct::Else, face, _)) => {
+            Some((FaceAct::Confirm, f)) => self.fix_faces(ctx, store, c, super::fix::Job::Confirm, f.ids(), ""),
+            Some((FaceAct::Not | FaceAct::Else, f)) => {
                 self.alb.ppl.fix.name.clear();
-                self.alb.ppl.confirm = Some(vec![face]);
+                self.alb.ppl.confirm = Some(f.ids());
             }
-            Some((FaceAct::Hide, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::Hide, vec![face], ""),
-            Some((FaceAct::NotFace, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::NotFace, vec![face], ""),
-            Some((FaceAct::OnScreen, ..)) | None => {}
+            Some((FaceAct::Hide, f)) => self.fix_faces(ctx, store, c, super::fix::Job::Hide, f.ids(), ""),
+            Some((FaceAct::NotFace, f)) => self.fix_faces(ctx, store, c, super::fix::Job::NotFace, f.ids(), ""),
+            Some((FaceAct::OnScreen, _)) | None => {}
         }
         if let Some(id) = open
             && let Some(i) = self.pics.iter().position(|p| p.id == id)
@@ -728,7 +745,7 @@ mod tests {
         p.open("42");
         p.take_person(&json!({"faces_total": 300_000, "photos_total": 301_850, "to_check": 12}));
         assert_eq!((p.tab, p.sort, p.total, p.to_check), (PHOTOS, Sort::Sure, 300_000, 12));
-        assert!(p.url(3).ends_with("people/42/faces?from=600&limit=200&sort=sure"), "{}", p.url(3));
+        assert!(p.url(3).ends_with("people/42/faces?copies=1&from=600&limit=200&sort=sure"), "{}", p.url(3));
         // A view needing pages 0..=4: three asked, the rest wait.
         assert_eq!(p.plan(0..1000), vec![0, 1, 2]);
         assert_eq!(p.plan(0..1000), Vec::<usize>::new());
@@ -847,9 +864,11 @@ mod tests {
 
     #[test]
     fn words() {
-        assert_eq!(count_line(422, 511), "422 faces in 511 pictures");
+        assert_eq!(count_line(422, 311), "422 faces in 311 pictures");
+        assert_eq!(count_line(12, 20), "12 different faces in 20 files");
+        assert_eq!(count_line(1, 5), "1 face in 5 files");
         assert_eq!(count_line(1, 1), "1 face in 1 picture");
-        assert_eq!(count_line(300_000, 301_850), "300,000 faces in 301,850 pictures");
+        assert_eq!(count_line(300_000, 301_850), "300,000 different faces in 301,850 files");
         assert_eq!(to_check_tip(12, "Mira"), "12 faces the computer is less sure are Mira. Open Faces to check them.");
     }
 

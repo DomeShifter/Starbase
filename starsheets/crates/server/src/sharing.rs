@@ -1076,6 +1076,33 @@ impl Access {
         self.role_from(self.shares_above(relpath).cloned(), false)
     }
 
+    /// Card 586: whether copies of what others shared may go to `folder`: only into my own files, not a
+    /// server folder (it may be others' too), a shared drive or a folder somebody shared with me.
+    pub(crate) fn copies_go_to(&self, folder: &str) -> bool {
+        let own = crate::store::space_of(folder) == self.me() && !crate::mounts::private_path(folder);
+        self.spaces && !self.me().is_empty() && own && self.folder_role(folder) >= Role::Edit
+    }
+
+    /// Card 586: the file at `path` is in my own files, or in a server folder given to me.
+    pub(crate) fn is_mine(&self, path: &str) -> bool {
+        crate::store::space_of(path) == self.me() && !crate::mounts::private_path(path) || self.in_given_folder(path)
+    }
+
+    /// Card 586: the picture or video `id` reached me by name (shared with me, or in a drive I'm in), so I
+    /// may have a copy of it. Not by a link or an album alone, and not because I own the server.
+    pub(crate) fn may_copy(&self, id: &str) -> bool {
+        self.file_paths.get(id).is_some_and(|p| {
+            (self.in_drive(p) || self.shared_with_me_by_name(p) || self.file_shared_with_me_by_name(id, p))
+                && self.file_role(id) >= Role::View
+                && crate::photolink::lockable(p)
+        })
+    }
+
+    /// Card 586: this view knows the drive `id` as one of mine.
+    pub(crate) fn in_my_drive(&self, id: &str) -> bool {
+        self.drive_role(&format!("+{id}")) >= Role::View
+    }
+
     /// Inside a server folder given to me as "Can view": browse, open and download only.
     pub fn view_only(&self, path: &str) -> bool {
         crate::mounts::private_path(path) && self.view_roots.iter().any(|root| crate::mounts::within(path, root))

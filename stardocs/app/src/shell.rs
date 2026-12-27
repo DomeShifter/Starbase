@@ -7,6 +7,7 @@ use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::text::BODY;
 use starbase_design::saved::{Facts, Info, Kind};
+use starbase_design::ui::character_picker::Half;
 use starbase_design::ui::{MENU_KEYS_SIZE, menu_words};
 use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
@@ -89,8 +90,13 @@ pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
             CONTEXT_WIDTH,
         )
     },
-    sep: |ui| starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0)),
+    // The person's own dictionary has its rows before some of them.
+    sep: |ui| crate::own_word_menu::divider(ui, context_divider),
 };
+
+fn context_divider(ui: &mut Ui) {
+    starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0));
+}
 
 /// A right-click menu's width: Sheets' cell menu's (320 px, icons and shortcuts).
 const CONTEXT_WIDTH: f32 = 320.0;
@@ -116,6 +122,7 @@ fn context_wording(label: &str) -> &str {
 
 /// One right-click row: the shared menu row Sheets' cell menu uses, with its icon and wording.
 pub(crate) fn context_row(label: &str, keys: &str) -> Button<'static> {
+    crate::own_word_menu::row(label);
     #[cfg(any(target_arch = "wasm32", test))]
     let keys = crate::keys_out::shown(keys);
     starbase_design::ui::menu_row_button(context_icon(label), context_wording(label), keys, menu_colours().text)
@@ -709,9 +716,7 @@ pub struct Shell {
     restart: Option<String>,
     /// The dialog has just opened: its box takes the keyboard.
     restart_focus: bool,
-    /// Insert › Emoji's picker.
-    emoji: crate::emoji::Emoji,
-    /// Insert › Special characters: the panel beside the text (card 626, characters.rs).
+    /// Insert › Emoji and Insert › Special characters: the panel beside the text (cards 625, 626, characters.rs).
     pub(crate) characters: crate::characters::Characters,
     /// How many toolbar groups didn't fit and are in the ⋮ menu.
     in_more: usize,
@@ -753,10 +758,8 @@ struct Flags {
     settings: bool,
     /// Asks for it at the colour of the pages.
     page_colour: bool,
-    /// Asks for Insert › Emoji.
-    emoji: bool,
-    /// Asks for Insert › Special characters.
-    characters: bool,
+    /// Asks for Insert › Emoji or Insert › Special characters.
+    characters: Option<Half>,
     /// F7 in the search of Special characters asks for Spelling and grammar.
     spelling: bool,
     /// Asks for Format › Borders and shading, or Page border.
@@ -1238,14 +1241,14 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("tools.search", _) => flags.search = true,
         ("stardocs.about", _) => starbase_design::about::open(ctx),
         ("stardocs.restartNumbering", _) => flags.restart = true,
-        ("stardocs.emoji", _) => flags.emoji = true,
+        (crate::characters::EMOJI_COMMAND, _) => flags.characters = Some(Half::Emoji),
         (id, _) if crate::columns::count_of(id).is_some() => match crate::columns::count_of(id).and_then(|n| crate::columns::pick(app, n)) {
             Some(p) => run(app, "layout.columns", p),
             None => app.canvas.want_focus = true,
         },
         // Whoever can't change the text gets Find alone, as Ctrl+F: Replace would only fail.
         ("ui.dialog:replace", _) if app.session.why_disabled("edit.replaceAll").is_some() => run(app, "edit.find", json!({})),
-        (crate::characters::COMMAND, _) => flags.characters = true,
+        (crate::characters::COMMAND, _) => flags.characters = Some(Half::Characters),
         ("stardocs.borders", _) => flags.borders = true,
         ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.pageSetup", _) => flags.page_setup = true,
@@ -1734,7 +1737,6 @@ impl Shell {
                 "about": self.ctx.as_ref().is_some_and(starbase_design::about::is_open),
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
-                "emoji": self.emoji.open,
                 "wordcraft": app.dialog.is_some(),
             },
             "toolbar": {
@@ -1904,6 +1906,8 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
+        crate::own_word_menu::before(app, ui.ctx());
+        crate::words::from_text(ui.ctx());
         crate::borders::install(&mut app.session);
         own_about(app, ui.ctx());
         // Special characters goes when a dialog or the version history opens.
@@ -1982,9 +1986,6 @@ impl Shell {
             self.restart_focus = true;
         }
         self.restart_numbering(app, ui.ctx());
-        if std::mem::take(&mut self.flags.emoji) {
-            self.emoji.open = true;
-        }
         if std::mem::take(&mut self.flags.new_here)
             && let Some(link) = link
         {
@@ -2005,7 +2006,6 @@ impl Shell {
                 None => app.status(crate::template::NO_SERVER),
             }
         }
-        self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
         if std::mem::take(&mut self.flags.search) {
             self.palette.open(starbase_cmdsearch::Mode::Search);
@@ -2050,11 +2050,11 @@ impl Shell {
         self.region.settle(app, self.busy(app, ui.ctx()));
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
-        if std::mem::take(&mut self.flags.characters) {
+        if let Some(half) = self.flags.characters.take() {
             // One panel at a time. What was typed as a correction and not used goes, as for Comments.
             self.spelling.give_way(app, ui.ctx());
             self.styles.close();
-            self.characters.open_next(app, ui.ctx());
+            self.characters.open_next(app, ui.ctx(), half);
         }
         let panel = self.spelling.has_keyboard() || self.characters.picker.has_keyboard();
         self.word_count.window(app, ui.ctx(), !panel);
@@ -2197,8 +2197,7 @@ impl Shell {
                 }
             }
         }
-        // An emoji goes in the text, and typing goes on behind it.
-        let over = self.window_over(ui.ctx()) && !self.emoji.open;
+        let over = self.window_over(ui.ctx());
         let back = self.spelling.back_from_window(app, ui.ctx(), over);
         self.spelling.ui(app, ui, refused);
         back && self.spelling.is_open()
@@ -2430,6 +2429,7 @@ impl Shell {
             || self.details.is_open()
             || self.without_names.is_open()
             || self.shortcuts.open
+            || crate::words::dictionary_open()
             || starbase_design::about::is_open(ctx)
     }
 
@@ -2439,7 +2439,6 @@ impl Shell {
             || self.word_count.is_open()
             || self.history.open
             || self.history.naming()
-            || self.emoji.open
             || self.new_popup.is_some()
             || self.share.is_open()
             || self.restart.is_some()

@@ -76,7 +76,10 @@ pub fn start() {
         starbase_clipboard::install_html_paste();
         // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
         let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-        Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
+        let mut shell = WebShell { test, ..WebShell::new(app, inbox, prefs) };
+        let (wait, fonts, ctx) = (shell.pdf_wait.clone(), shell.webfonts.asked.clone(), cc.egui_ctx.clone());
+        shell.app.services.hold_pdf = Some(Box::new(move |app, id, params| wait.hold(app, id, params, &fonts, &ctx)));
+        Ok(Box::new(shell))
     }));
 }
 
@@ -177,6 +180,8 @@ struct WebShell {
     share: crate::share::Share,
     error_tip: crate::errortip::ErrorTip,
     webfonts: crate::fonts::WebFontLoader,
+    /// A PDF or a print that waits for a font.
+    pdf_wait: crate::pdf_wait::PdfWait,
     /// When preferences were last compared with what's stored, and whether last frame had input.
     prefs_checked: f64,
     prefs_input: bool,
@@ -218,6 +223,7 @@ impl WebShell {
             account: Default::default(),
             share: Default::default(),
             webfonts: Default::default(),
+            pdf_wait: Default::default(),
             prefs_checked: 0.0,
             prefs_input: false,
             test: None,
@@ -343,6 +349,7 @@ impl eframe::App for WebShell {
         self.inbox.lock().unwrap_or_else(|e| e.into_inner()).extend(late.into_iter().map(|(name, bytes, _)| (name, bytes)));
         self.files.take_imports(&mut self.app, &self.inbox, ctx);
         self.webfonts.logic(&self.app, ctx);
+        self.pdf_wait.tick(&mut self.app, &self.webfonts.asked, ctx);
         crate::spelling::logic(&self.app, ctx);
         crate::images::logic(&mut self.app, ctx);
         crate::house::keep(ctx);
@@ -442,6 +449,7 @@ impl eframe::App for WebShell {
             self.account.ui(&ctx);
             return;
         }
+        crate::spelling::from_text(&ui.ctx().clone());
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
         set_tab_title(
             open.as_deref(),
@@ -720,11 +728,9 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 log::error!("download of {name} failed: {e}");
             }
         })),
-        print: Some(Box::new(|bytes: &[u8]| {
-            if let Err(e) = print_pdf(bytes) {
-                log::error!("print failed: {e}");
-            }
-        })),
+        print: Some(Box::new(starbase_design::browser_print::print)),
+        own_print_fonts: true,
+        draw_letter: Some(crate::print_letters::drawer()),
         open_url: Some(Box::new(|url: &str| {
             if let Some(w) = web_sys::window()
                 && let gridcraft_engine::links::LinkKind::External(url) = gridcraft_engine::links::classify(url)
@@ -804,90 +810,6 @@ fn copy_html(ctx: &egui::Context, html: &str, text: &str) -> Result<(), String> 
         }
         starbase_design::copy_out::took(&ctx);
     });
-    Ok(())
-}
-
-/// Opens `bytes` (a PDF) as an object URL in a hidden iframe and calls the iframe's own
-/// `print()` once it has finished loading — the standard way to drive the browser's native print
-/// dialog on a PDF without a download or a popup window the browser might block. The blob URL and
-/// the iframe are both cleaned up once the print dialog closes, so repeated prints don't leak
-/// them.
-fn print_pdf(bytes: &[u8]) -> Result<(), String> {
-    let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
-    let window = web_sys::window().ok_or("no window")?;
-    let document = window.document().ok_or("no document")?;
-
-    let iframe: web_sys::HtmlIFrameElement = document.create_element("iframe").map_err(js)?.dyn_into().map_err(|_| "not an iframe")?;
-    iframe.style().set_property("display", "none").map_err(js)?;
-    let body = document.body().ok_or("no body")?;
-
-    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type("application/pdf");
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
-
-    if let Err(e) = body.append_child(&iframe) {
-        cleanup_print(&iframe, &url);
-        return Err(js(e));
-    }
-
-    // `onload` fires once the PDF has actually rendered inside the iframe;
-    // printing before that would show a blank page. Set the handler BEFORE
-    // `src` so a fast/cached load can't fire before we're listening.
-    let iframe_for_load = iframe.clone();
-    let url_for_cleanup = url.clone();
-    let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
-        iframe_for_load.set_onload(None);
-        if let Err(e) = print_loaded_pdf(&iframe_for_load, &url_for_cleanup) {
-            // Firefox shows a PDF in a frame with its own viewer, which a page may not ask to
-            // print ("Permission denied … cross-origin object"): open the PDF in a new tab
-            // instead, where the browser's print button is one click away (to-do row 70).
-            iframe_for_load.remove();
-            log::info!("printing in the page isn't allowed here ({e:?}); opening the PDF in a new tab");
-            let opened = web_sys::window().and_then(|w| w.open_with_url_and_target(&url_for_cleanup, "_blank").ok().flatten()).is_some();
-            if !opened {
-                log::error!("print failed: the browser blocked the new tab");
-            }
-            // The new tab has its own copy once loaded; let go of ours a minute later.
-            let url = url_for_cleanup.clone();
-            let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
-                web_sys::Url::revoke_object_url(&url).ok();
-            });
-            if let Some(w) = web_sys::window() {
-                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000);
-            }
-        }
-    });
-    iframe.set_onload(Some(on_load.unchecked_ref()));
-    iframe.set_src(&url);
-    Ok(())
-}
-
-fn cleanup_print(iframe: &web_sys::HtmlIFrameElement, url: &str) {
-    // Both operations are idempotent: print can fail after dispatching `afterprint`.
-    web_sys::Url::revoke_object_url(url).ok();
-    iframe.remove();
-}
-
-fn print_loaded_pdf(iframe: &web_sys::HtmlIFrameElement, url: &str) -> Result<(), JsValue> {
-    let content_window = iframe.content_window().ok_or_else(|| JsValue::from_str("no print content window"))?;
-    let iframe_for_cleanup = iframe.clone();
-    let url_for_cleanup = url.to_owned();
-    let on_after_print = wasm_bindgen::closure::Closure::once(move || {
-        cleanup_print(&iframe_for_cleanup, &url_for_cleanup);
-    });
-    // Listen before `print()`, which can dispatch `afterprint` before it returns.
-    // A one-shot listener also releases the callback when the dialog closes or is cancelled.
-    let options = web_sys::AddEventListenerOptions::new();
-    options.set_once(true);
-    let callback = on_after_print.as_ref().unchecked_ref();
-    content_window.add_event_listener_with_callback_and_add_event_listener_options("afterprint", callback, &options)?;
-    if let Err(e) = content_window.print() {
-        let _ = content_window.remove_event_listener_with_callback("afterprint", callback);
-        return Err(e);
-    }
-    let _ = on_after_print.into_js_value();
     Ok(())
 }
 

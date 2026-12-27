@@ -30,6 +30,7 @@ mod after_window;
 mod borders;
 mod borders_window;
 mod bundled_fonts;
+mod character_pictures;
 mod characters;
 mod columns;
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
@@ -44,7 +45,6 @@ mod comment_merge;
 mod comments_only;
 mod details;
 mod download;
-mod emoji;
 mod find_row;
 mod icons;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -107,6 +107,7 @@ mod web;
 // The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
 // English spelling from the shared dictionaries (downloaded on the web, not built in).
 mod dict;
+mod own_word_menu;
 mod settings_window;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "sent and read in the browser and the tests"))]
 mod words;
@@ -159,6 +160,8 @@ mod word_count_tests;
 // Card 626: Insert > Special characters.
 #[cfg(test)]
 mod characters_tests;
+#[cfg(test)]
+mod emoji_panel_tests;
 // Card 624: what Borders and shading changes, and what it leaves alone.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod borders_kinds_tests;

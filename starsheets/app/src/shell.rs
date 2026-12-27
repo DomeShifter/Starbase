@@ -866,12 +866,10 @@ impl Shell {
     fn tool(&mut self, app: &mut SheetApp, ui: &mut Ui, tool: &Tool, cur: &Current) {
         match tool {
             Btn(icon, tip, id, p) => {
-                if tool_button(ui, icon, tip, cur.on(id)).clicked() {
-                    if *id == "panel:chart" {
-                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
-                    } else {
-                        app.run_or_alert(id, params(p));
-                    }
+                let r = tool_button(ui, icon, tip, cur.on(id));
+                house::target(ui.ctx(), &format!("toolbar:{icon}"), r.rect);
+                if r.clicked() {
+                    run_tool(app, ui.ctx(), id, params(p));
                 }
             }
             Txt(text, tip, id, p) => {
@@ -986,11 +984,7 @@ impl Shell {
                 let r = ui.add(b.min_size(vec2(ui.available_width(), 32.0)));
                 house::target(ui.ctx(), &format!("more:{}", tool_name(tool)), r.rect);
                 if r.clicked() {
-                    if *id == "panel:chart" {
-                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
-                    } else {
-                        app.run_or_alert(id, params(p));
-                    }
+                    run_tool(app, ui.ctx(), id, params(p));
                     ui.close();
                 }
             }
@@ -1756,6 +1750,15 @@ pub fn run_entry(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
 
 /// `run_entry` with the parameters a menu entry carries (Freeze 2 rows, Sort sheet Z to A…).
 pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
+    // Print and the downloads would hand out the empty spreadsheet that stands there (card 648). Opening one is
+    // no matter of the file that isn't there. The desktop program opens no file by its address.
+    #[cfg(any(target_arch = "wasm32", test))]
+    if id.starts_with("file.") && !matches!(id, "file.open" | "file.new") && crate::notopen::stands_in(ctx) {
+        return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
+    }
+    if matches!(id, "file.print" | "file.exportPdf") && !enters_draft(app) {
+        return;
+    }
     if crate::menuactions::handles(id) {
         return run_steps(app, id, &params);
     }
@@ -1851,6 +1854,62 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
     }
 }
 
+/// A press on a toolbar button, or on its row in the "..." menu.
+fn run_tool(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
+    if id == "panel:chart" {
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
+    } else if id.starts_with("file.") {
+        run_entry_with(app, ctx, id, params);
+    } else {
+        app.run_or_alert(id, params);
+    }
+}
+
+/// Enters the cell or the text box being typed in, as every File command does; `false`: it was refused, and stays
+/// open with the reason. A print may wait for a font (pdf_wait.rs): what it prints is entered at the press.
+fn enters_draft(app: &mut SheetApp) -> bool {
+    if !app.commit_edit(0, 0, false, false) {
+        return false;
+    }
+    match app.commit_text_box_edit() {
+        Ok(()) => true,
+        Err(e) => {
+            app.message = Some(("Text box".into(), e));
+            false
+        }
+    }
+}
+
+/// Ctrl+P does what File > Print does wherever the keyboard is. The grid's own key is deaf while a cell or a box is
+/// being typed in, so that press had no answer (card 648). The print comes a frame later: letters of this frame
+/// are in the cell then, and like every File command it enters the cell first. `covered`: a window came over the
+/// page, so what was asked is dropped; printing when it closes would come out of nowhere.
+fn print_key(app: &mut SheetApp, ctx: &egui::Context, covered: bool) {
+    let asked = egui::Id::unique("starsheets_print_key");
+    let print = ctx.data_mut(|d| d.remove_temp::<bool>(asked)).is_some();
+    if covered {
+        return;
+    }
+    if print {
+        run_entry(app, ctx, "file.print");
+    }
+    let pressed = ctx.input_mut(|i| {
+        let mut pressed = false;
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::P, pressed: true, repeat, modifiers: m, .. } if m.command && !m.shift && !m.alt => {
+                pressed |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        pressed
+    });
+    if pressed {
+        ctx.data_mut(|d| d.insert_temp(asked, true));
+        ctx.request_repaint();
+    }
+}
+
 /// Sheets' keys that GridCraft doesn't have, taken before the grid sees them: Ctrl+/ (keyboard
 /// shortcuts), Alt+/ (search the menus), Ctrl+Alt+Shift+H (version history), Ctrl+Shift+F (show the menus),
 /// Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and Ctrl+Shift+V (paste values only). `card` says whether the Smart Fill key fills or first shows
@@ -1863,6 +1922,7 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartf
     let (searching, listing) = (help_windows.palette.is_open(), help_windows.shortcuts.open);
     let covered = about || app.dialog.is_some() || crate::input::modal_showing(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some();
     let covered = covered && !searching;
+    print_key(app, ctx, about || covered || listing || app.message.is_some());
     // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.
     let held = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: true, .. })));
     let own = [
@@ -2426,6 +2486,42 @@ mod tests {
             Some(d.wb.styles.get(sh.style_id(d.selection.active)).font.size)
         })();
         assert_eq!(size, Some(18.0), "Font size's list opened from the More menu and applied its pick");
+    }
+
+    /// Card 648: Print's row in the "..." menu, by itself: a page so narrow that Print is in there can't be drawn.
+    #[test]
+    fn print_in_the_more_menu_asks_whether_the_file_is_open() {
+        use egui_kittest::kittest::Queryable;
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        crate::arrived::empty();
+        let printed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = printed.clone();
+        let services = Services { print: Some(Box::new(move |_: &[u8]| count.set(count.get() + 1))), ..Default::default() };
+        let mut app = SheetApp::new(Session::new(), services);
+        app.session.execute("file.new", json!({})).unwrap();
+        app.session.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        let tool = TOOLBAR.iter().find(|t| tool_name(t) == "print").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).allow_missing_glyphs().build_ui_state(
+            |ui, (app, shell, absent): &mut (SheetApp, Shell, Option<crate::notopen::Absent>)| {
+                let cur = current(app);
+                shell.menu_tool(app, ui, tool, &cur);
+                if let Some(absent) = absent {
+                    absent.ui(ui);
+                }
+            },
+            (app, Shell::default(), Some(crate::notopen::Absent::opening())),
+        );
+        for (open, prints) in [(false, 0), (true, 1)] {
+            if open {
+                h.state_mut().2 = None;
+            }
+            h.run_steps(3);
+            h.get_by_label("Print Ctrl+P").click();
+            h.run_steps(3);
+            assert_eq!(printed.get(), prints, "open: {open}");
+            assert_eq!(crate::arrived::state(&h.state().0)["count"], 1, "said once, while it was not open");
+        }
     }
 
     /// Card 177 B4: a spreadsheet inside a folder that is being moved shows the band under the

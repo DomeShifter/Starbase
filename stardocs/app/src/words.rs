@@ -6,10 +6,12 @@
 //! Once a frame [`step`] takes over what "Add to Dictionary" and the Proofing tab changed there, and
 //! gives it what the book holds. The network side is in `web.rs`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
+use starbase_design::ui::word_menu::{WordAct, WordHere, WordParts, WordSays, word_rows};
 use starbase_design::ui::{DictionaryParts, DictionaryWindow, Look, dictionary_is_open, dictionary_words};
+use starbase_spell::Language;
 use starbase_spell::own_words::{Entry, both_apostrophes, key};
 #[cfg(target_arch = "wasm32")]
 pub use starbase_spell::web::Browser;
@@ -28,11 +30,16 @@ struct Desk {
     sent_add: u32,
     sent_remove: u32,
     failed: u32,
+    /// A word that came by Add to Dictionary (the menu or the Spelling panel), to be said.
+    added: Option<(u64, String)>,
 }
 
 thread_local! {
     static DESK: RefCell<Desk> = RefCell::new(Desk::default());
     static DICTIONARY: RefCell<DictionaryWindow> = RefCell::default();
+    static SAYS: RefCell<WordSays> = RefCell::default();
+    /// The pass "My dictionary" was drawn in: over the page, or over Settings.
+    static DRAWN: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// What the page has done so far: for Settings and for the test hook's snapshot.
@@ -64,6 +71,42 @@ pub fn due(now: f64, back: bool) -> Option<f64> {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn unsent() -> bool {
     DESK.with_borrow(|d| d.book.unsent())
+}
+
+/// The dictionary's rows in the right-click menu on a word.
+pub fn menu_rows(ui: &mut egui::Ui, parts: &WordParts, here: &WordHere, lang: Option<Language>) -> Option<WordAct> {
+    DESK.with_borrow(|d| word_rows(ui, parts, &d.book, here, lang, false))
+}
+
+fn says(f: impl FnOnce(&mut WordSays, &mut Book) -> bool) {
+    let open = DESK.with_borrow_mut(|d| {
+        let open = SAYS.with_borrow_mut(|s| f(s, &mut d.book));
+        d.give();
+        open
+    });
+    if open {
+        open_dictionary();
+    }
+}
+
+/// Does what somebody chose there.
+pub fn word_act(ctx: &egui::Context, act: &WordAct) {
+    says(|s, b| s.act(ctx, b, &Browser, act));
+}
+
+/// Once a frame, before the page is drawn: says what Add to Dictionary added, does what the buttons of that
+/// message ask, and draws the window "My dictionary" over the page.
+pub fn from_text(ctx: &egui::Context) {
+    if let Some((id, word)) = DESK.with_borrow_mut(|d| d.added.take()) {
+        SAYS.with_borrow_mut(|s| s.added(ctx, id, &word));
+    }
+    says(|s, b| s.follow(ctx, b, &Browser));
+    dictionary(ctx);
+}
+
+/// The window "My dictionary" is open.
+pub fn dictionary_open() -> bool {
+    DICTIONARY.with_borrow(DictionaryWindow::is_open)
 }
 
 /// Once a frame: a word that didn't reach the account is said on the message bar.
@@ -100,9 +143,10 @@ pub fn open_dictionary() {
     DICTIONARY.with_borrow_mut(DictionaryWindow::open);
 }
 
-/// Draws "My dictionary" while it is open. Call it before the window or page it lies on.
+/// Draws "My dictionary" while it is open, once a pass. Call it before the window or page it lies on.
 pub fn dictionary(ctx: &egui::Context) {
-    if !DICTIONARY.with_borrow(DictionaryWindow::is_open) {
+    let pass = Some(ctx.cumulative_pass_nr());
+    if !dictionary_open() || DRAWN.replace(pass) == pass {
         return;
     }
     let look = Look::pick(crate::theme::is_dark());
@@ -153,6 +197,19 @@ pub fn change(f: impl FnOnce(&mut Book)) {
 pub fn start_again() {
     DESK.set(Desk::default());
     DICTIONARY.set(DictionaryWindow::default());
+    SAYS.set(WordSays::default());
+}
+
+/// WordCraft's list is one for all tests at once, and a word another test puts there looks like one added on
+/// this page: a test that changes the list holds this meanwhile. The list is empty then.
+#[cfg(test)]
+pub fn alone_with_the_list() -> std::sync::MutexGuard<'static, ()> {
+    static LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let alone = LIST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for word in proof::user_dictionary() {
+        proof::remove_word(&word);
+    }
+    alone
 }
 
 /// How `word` (WordCraft gives it in small letters) is written in `text`: with capitals only when it
@@ -189,7 +246,10 @@ impl Desk {
         if !new.is_empty() {
             let text = text();
             let new: Vec<Entry> = new.into_iter().map(|w| Entry::new(&as_typed(w, &text))).collect();
-            self.book.add(&new, &Browser);
+            let id = self.book.add(&new, &Browser);
+            if let (Some(id), [one]) = (id, new.as_slice()) {
+                self.added = Some((id, one.text.clone()));
+            }
         }
     }
 

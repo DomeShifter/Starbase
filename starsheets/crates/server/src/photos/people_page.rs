@@ -6,6 +6,10 @@
 //!   each face as the old answer shows it plus `"sure"` (0..100, higher = surer it is this
 //!   person). `sure` (the default) is least sure first, ties by face id. `check=1` keeps only the
 //!   faces under [`SURE_LINE`] (the "N to check" ones; `total` is then that count).
+//!   `copies=1` (card 654; also on `GET people/ID`): each photo once. A face is then a tile
+//!   (people_copies.rs); one that stands for more than one file has `"copies": [{"face", "id", "v",
+//!   "box", "files": [file ids]}]`, the shown one first. `sure` is that of its least sure face, and
+//!   every total counts tiles. Without it the answer is as before.
 //! - `GET people/ID/photos?from=&limit=&sort=new|old` → `{"total", "from", "sort", "photos"}`.
 //! - `POST people/ID/cover {"face"}`: the face that shows as this person (per account).
 //! - Every page (and `GET people/ID`) carries `"version"`: it changes when the person's faces
@@ -31,6 +35,7 @@ use serde_json::{Value, json};
 use super::decisions_ix;
 use super::faces::{self, Face, Who};
 use super::people::{Answer, Entries, Vis, face_json, user};
+use super::people_copies::{self, Tile};
 use super::people_record::{self, Action, Recorded};
 use super::routes::photo_json;
 use crate::{App, auth, error};
@@ -167,6 +172,46 @@ pub(super) fn listed(a: &App, me: &Option<auth::User>, rows: &[(String, super::i
     photos
 }
 
+/// The faces `mine` as the page shows them, and its version: with `once`, each photo once (card 654).
+/// The person's numbers and the pages both come from here, so they can't differ.
+pub(super) fn tiles_of(
+    s: &super::Photos,
+    model: &str,
+    me: &Option<auth::User>,
+    who: Who,
+    mine: &[Face],
+    version: String,
+    once: bool,
+) -> Result<(Vec<Tile>, String), axum::http::Response<axum::body::Body>> {
+    if !once {
+        return Ok((people_copies::apart(mine), version));
+    }
+    let cover = if let Who::Person(p) = who { chosen_cover(s, p, user(me)) } else { None };
+    let tiles = s.with_db(|ix| people_copies::tiles(ix, model, user(me), mine, cover)).map_err(|_| error(500, "couldn't read the faces"))?;
+    let version = format!("{version}{}", people_copies::version(mine, &tiles));
+    Ok((tiles, version))
+}
+
+/// How sure a tile is: as sure as its least sure face, so a doubt about one copy is never hidden.
+pub(super) fn sure_of_tile(t: &Tile, mine: &[Face], sure: &HashMap<i64, u8>) -> u8 {
+    t.faces.iter().map(|&i| sure.get(&mine[i].id).copied().unwrap_or(100)).min().unwrap_or(100)
+}
+
+/// The faces behind a tile and the files I may see them in; None when that is one file.
+fn copies_json(t: &Tile, mine: &[Face], vis: &Vis) -> Option<Value> {
+    let files = |f: &Face| -> Vec<String> { vis.get(&f.thumb).into_iter().flatten().map(|v| v.0.clone()).collect() };
+    let all: Vec<Value> = t
+        .faces
+        .iter()
+        .filter_map(|&i| {
+            let mut v = face_json(&mine[i], vis)?;
+            v["files"] = json!(files(&mine[i]));
+            Some(v)
+        })
+        .collect();
+    (all.iter().map(|v| v["files"].as_array().map_or(0, Vec::len)).sum::<usize>() > 1).then(|| json!(all))
+}
+
 /// `GET people/ID/faces`: one page of the faces.
 pub(super) fn faces_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap<String, String>) -> Answer {
     let s = super::people::svc(a)?;
@@ -176,24 +221,26 @@ pub(super) fn faces_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap<
     let (mine, vis) = super::people::faces_of(a, &s, &me, who)?;
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
     let (version, sure) = sure_of(&s, &model, who, &mine).map_err(|_| error(500, "couldn't read the faces"))?;
-    let sure_of_face = |f: &Face| sure.get(&f.id).copied().unwrap_or(100);
-    let mut list: Vec<&Face> = mine.iter().collect();
+    let once = q.get("copies").is_some_and(|v| v == "1");
+    let (tiles, version) = tiles_of(&s, &model, &me, who, &mine, version, once)?;
+    // Each tile with how sure it is and the face it shows.
+    let mut list: Vec<(u8, &Face, &Tile)> = tiles.iter().map(|t| (sure_of_tile(t, &mine, &sure), &mine[t.shown], t)).collect();
     // `check=1` (card 255): only the faces under the sure line, the ones "N to check" counts.
     if q.get("check").is_some_and(|v| v == "1") {
-        list.retain(|f| sure.get(&f.id).is_some_and(|v| *v < SURE_LINE));
+        list.retain(|t| t.0 < SURE_LINE);
     }
     match sort {
-        "sure" => list.sort_by_key(|f| (sure_of_face(f), f.id)),
+        "sure" => list.sort_by_key(|t| (t.0, t.1.id)),
         "new" | "old" => {
             // By the date of the picture the face is in (the newest I may see), ties by face id.
             let mut taken: HashMap<&str, String> = HashMap::new();
-            for f in &mine {
+            for (_, f, _) in &list {
                 if !taken.contains_key(f.thumb.as_str()) {
                     let t = vis.get(&f.thumb).into_iter().flatten().filter_map(|(_, p, _)| s.row(p)?.meta.taken).max().unwrap_or_default();
                     taken.insert(&f.thumb, t);
                 }
             }
-            list.sort_by(|x, y| taken[x.thumb.as_str()].cmp(&taken[y.thumb.as_str()]).then_with(|| x.id.cmp(&y.id)));
+            list.sort_by(|(_, x, _), (_, y, _)| taken[x.thumb.as_str()].cmp(&taken[y.thumb.as_str()]).then_with(|| x.id.cmp(&y.id)));
             if sort == "new" {
                 list.reverse();
             }
@@ -204,9 +251,12 @@ pub(super) fn faces_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap<
         .iter()
         .skip(from)
         .take(limit)
-        .filter_map(|f| {
+        .filter_map(|(sure, f, t)| {
             let mut v = face_json(f, &vis)?;
-            v["sure"] = json!(sure_of_face(f));
+            v["sure"] = json!(sure);
+            if once && let Some(c) = copies_json(t, &mine, &vis) {
+                v["copies"] = c;
+            }
             Some(v)
         })
         .collect();

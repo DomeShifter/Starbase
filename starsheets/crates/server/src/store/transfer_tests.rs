@@ -725,6 +725,10 @@ pub(crate) fn jobs_report() -> String {
 pub(crate) fn pause_next(store: &Store) {
     set(store, paused());
 }
+/// The next job on `store` behaves as `k` says (card 586).
+pub(crate) fn next_job(store: &Store, k: Knobs) {
+    set(store, k);
+}
 pub(crate) fn resume_job(id: &str) {
     resume(id);
 }

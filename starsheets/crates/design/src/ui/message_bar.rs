@@ -136,6 +136,9 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
         out = bar_body(ui, look, width, &words, action.as_deref(), second.as_deref(), second.is_none());
     });
     out.bar = Some(area.response.rect);
+    // Whoever is writing goes on writing after a click here. Words that can be marked need the keyboard for Ctrl+C.
+    let beside = if stays { [out.action, out.second, out.close] } else { [out.bar, None, None] };
+    beside.into_iter().flatten().for_each(|r| super::beside_text::leaves_the_keyboard(ctx, r));
     if area.response.contains_pointer()
         && let Some(m) = msg.as_mut()
     {
@@ -436,6 +439,14 @@ pub fn say(ctx: &egui::Context, owner: &str, text: &str, action: Option<&str>) {
 /// 495). It goes with its ×, with [`clear`], or when another message takes the bar.
 pub fn say_until_closed(ctx: &egui::Context, owner: &str, text: &str) {
     let m = Message { until: f64::INFINITY, ..Message::new(0.0, owner, text, None) };
+    ctx.data_mut(|d| d.insert_temp(said_id(), Some(m)));
+    ctx.request_repaint();
+}
+
+/// Like [`say_until_closed`], with a button: for words that are the only answer to what somebody did (a print
+/// whose tab was blocked, card 648).
+pub fn say_until_closed_with(ctx: &egui::Context, owner: &str, text: &str, action: &str) {
+    let m = Message { until: f64::INFINITY, ..Message::new(0.0, owner, text, Some(action)) };
     ctx.data_mut(|d| d.insert_temp(said_id(), Some(m)));
     ctx.request_repaint();
 }

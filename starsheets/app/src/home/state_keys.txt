@@ -94,6 +94,7 @@
 # not filled: home photos.people.assigning
 # not filled: home photos.people.can_download
 # not filled: home photos.people.confirm
+# not filled: home photos.people.copies
 # not filled: home photos.people.download
 # not filled: home photos.people.editing
 # not filled: home photos.people.fix.anchor
@@ -256,6 +257,7 @@
 # not filled: photomode people.assigning
 # not filled: photomode people.can_download
 # not filled: photomode people.confirm
+# not filled: photomode people.copies
 # not filled: photomode people.download
 # not filled: photomode people.editing
 # not filled: photomode people.fix.anchor
@@ -659,6 +661,7 @@ home photos.people.answered
 home photos.people.assigning
 home photos.people.can_download
 home photos.people.confirm
+home photos.people.copies
 home photos.people.download
 home photos.people.editing
 home photos.people.faces
@@ -1226,6 +1229,7 @@ photomode people.answered
 photomode people.assigning
 photomode people.can_download
 photomode people.confirm
+photomode people.copies
 photomode people.download
 photomode people.editing
 photomode people.faces

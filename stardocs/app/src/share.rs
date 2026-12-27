@@ -205,6 +205,7 @@ impl Share {
     pub fn ui(&mut self, ctx: &egui::Context) {
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
         let bar = starbase_design::ui::message_bar::show_editor(ctx);
+        starbase_design::browser_print::frame(ctx);
         if let Some(b) = bar.action {
             crate::shell::target(ctx, "share: undo", b);
         }

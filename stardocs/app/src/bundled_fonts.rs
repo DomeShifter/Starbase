@@ -6,6 +6,8 @@
 //! and Google Docs do, with no warning in the font box. They are added as a document's fonts are:
 //! for this run, not as user fonts.
 
+use starbase_design::ui::character_picker::Pictures;
+
 /// Arimo's four faces (app/fonts, Apache License 2.0), in the program: every new document uses it.
 const ARIMO: [&[u8]; 4] = [
     include_bytes!("../fonts/Arimo-Regular.ttf"),
@@ -189,6 +191,32 @@ pub fn want_emoji_now() {
     if let EmojiFont::Missing { tries, .. } = emoji_font() {
         EMOJI.with(|e| e.set(EmojiFont::Missing { tries, again: 0.0 }));
     }
+}
+
+/// A desktop has no server to ask.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn want_emoji_now() {}
+
+/// What the character panel shows its emoji with.
+#[cfg(target_arch = "wasm32")]
+pub fn emoji_pictures() -> Pictures {
+    pictures_of(emoji_font(), wordcraft_fonts::emoji::color_font_missing())
+}
+
+/// `failed`: the last try did not bring it.
+#[cfg(any(target_arch = "wasm32", test))]
+fn pictures_of(font: EmojiFont, failed: bool) -> Pictures {
+    match font {
+        EmojiFont::Here => Pictures::Here,
+        EmojiFont::Coming if failed => Pictures::Again,
+        EmojiFont::NotAsked | EmojiFont::Coming => Pictures::Coming,
+        EmojiFont::Missing { .. } => Pictures::Missing,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn emoji_pictures() -> Pictures {
+    if wordcraft_fonts::FontDb::global().color_emoji().is_some() { Pictures::Here } else { Pictures::Missing }
 }
 
 /// Card 625: fetches the colour emoji font when text that was laid out had an emoji. Until it is there
@@ -418,6 +446,14 @@ mod menu_tests {
         assert!(!first.due(true, 104.9) && first.due(true, 105.0));
         assert_eq!(EmojiFont::failed(1, 100.0), EmojiFont::Missing { tries: 2, again: 110.0 });
         assert_eq!(EmojiFont::failed(400, 100.0), EmojiFont::Missing { tries: 401, again: 400.0 });
+    }
+
+    #[test]
+    fn a_fetch_after_a_failed_one_is_told_from_the_first() {
+        let missing = EmojiFont::failed(0, 1.0);
+        let all = [(EmojiFont::NotAsked, false), (EmojiFont::Coming, false), (missing, true), (EmojiFont::Coming, true), (EmojiFont::Here, false)];
+        let want = [Pictures::Coming, Pictures::Coming, Pictures::Missing, Pictures::Again, Pictures::Here];
+        assert_eq!(all.map(|(font, failed)| pictures_of(font, failed)), want);
     }
 
     #[test]

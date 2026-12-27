@@ -17,6 +17,9 @@
 //! leaves its faces alone until they are answered. Without that, adding the first batch gives the
 //! person so many more faces to compare with that the rest of the group passes the "sure" line and
 //! joins by itself, unseen.
+//!
+//! **After any answer** (card 653, [`answered`]) the faces that are in the index are only offered,
+//! as a question; only a new photo's clear match joins by itself.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -40,17 +43,140 @@ const KNOWN: usize = 12;
 /// group's id when it was opened). Made when first used (no schema step), like `face_confirmed`.
 const OPEN: &str = "CREATE TABLE IF NOT EXISTS face_open(face INTEGER PRIMARY KEY, person INTEGER NOT NULL, q INTEGER NOT NULL)";
 
-/// The highest face id in the index when somebody last said yes to a question ([`asked_only`]).
+/// The highest face id in the index when somebody last answered anything ([`answered`]).
 const ANSWERED: &str = "CREATE TABLE IF NOT EXISTS face_answered(one INTEGER PRIMARY KEY CHECK (one = 1), upto INTEGER NOT NULL)";
 
-/// The faces a regroup may only offer to a person, never put there by itself: those that were in
-/// the index at the last yes. Every yes gives a person new faces to compare with, and other faces
-/// that then pass the "sure" line would join without anybody having seen them. Face → the person
-/// it was matched with automatically before (it may stay there).
+/// Faces with a number above [`ANSWERED`]'s that are old all the same ([`came`]).
+const LATE: &str = "CREATE TABLE IF NOT EXISTS face_late(face INTEGER PRIMARY KEY)";
+
+/// SQL: a regroup may only offer this row of `faces` to a person, never put it there by itself
+/// (card 653): it was in the index at the last answer, or is an old face with a new number. Every
+/// answer changes whom a face is compared with, and faces that then pass the "sure" line would
+/// join without anybody having seen them. A new photo's faces are not among them.
+pub(super) const ASKED: &str = "(faces.id <= COALESCE((SELECT upto FROM face_answered), 0) OR faces.id IN (SELECT face FROM face_late))";
+
+/// The [`ASKED`] faces of `model` nobody gave to a person: face → the person it was matched with
+/// automatically before (it may stay there).
 pub(super) fn asked_only(c: &Connection, model: &str) -> rusqlite::Result<HashMap<i64, Option<i64>>> {
-    let mut st =
-        c.prepare("SELECT id, person FROM faces WHERE model = ?1 AND id <= (SELECT upto FROM face_answered) AND (person IS NULL OR auto = 1)")?;
+    let mut st = c.prepare(&format!("SELECT id, person FROM faces WHERE model = ?1 AND {ASKED} AND (person IS NULL OR auto = 1)"))?;
     st.query_map([model], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+}
+
+/// Somebody answered something about faces (a name, a merge, yes, no, hide, assign, or Undo of
+/// one): the faces in the index now are only offered from here on. Everything that writes such an
+/// answer calls this in its own savepoint. The highest number as it is now, also when it was higher
+/// before: the numbers of deleted faces are given to new ones. Without faces there is no answer.
+pub(super) fn answered(c: &Connection) -> rusqlite::Result<()> {
+    table(c)?;
+    c.execute(
+        "INSERT INTO face_answered(one, upto) SELECT 1, top FROM (SELECT MAX(id) AS top FROM faces) WHERE top IS NOT NULL
+         ON CONFLICT(one) DO UPDATE SET upto = excluded.upto",
+        [],
+    )
+    .map(|_| ())
+}
+
+/// Whether anybody answered anything in this index: not in one just made again from nothing.
+pub(super) fn any_answer(c: &Connection) -> rusqlite::Result<bool> {
+    table(c)?;
+    c.query_row("SELECT EXISTS(SELECT 1 FROM face_answered)", [], |r| r.get(0))
+}
+
+/// Face `id` just came into the index; `late`: with a new number, but it is an old face.
+pub(super) fn came(c: &Connection, id: i64, late: bool) -> rusqlite::Result<()> {
+    let sql = if late { "INSERT OR IGNORE INTO face_late(face) VALUES(?1)" } else { "DELETE FROM face_late WHERE face = ?1" };
+    c.prepare_cached(sql)?.execute([id]).map(|_| ())
+}
+
+/// Pictures the face finder has looked at, whatever it found: by content, so that one is known again
+/// when its edits change (a turn, a crop) and it gets another thumbnail key.
+const SEEN: &str = "CREATE TABLE IF NOT EXISTS face_seen(hash TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(hash, model)) WITHOUT ROWID";
+
+/// Notes that `model` looked at the picture with content `hash`. True when it had before: what is
+/// found in it now are old faces.
+pub(super) fn seen_before(c: &Connection, model: &str, hash: &str) -> rusqlite::Result<bool> {
+    Ok(c.prepare_cached("INSERT OR IGNORE INTO face_seen(hash, model) VALUES(?1, ?2)")?.execute([hash, model])? == 0)
+}
+
+/// A photo got another key: `thumb`, the one its picture `hash` had, isn't "looked at" any more, so that
+/// it is looked at again when the photo is turned back. Kept here for [`forgotten`].
+const AGAIN: &str = "CREATE TABLE IF NOT EXISTS face_again(hash TEXT NOT NULL, thumb TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(hash, thumb, model)) WITHOUT ROWID";
+
+/// The photo with content `hash` has the key `thumb` now: the keys no photo has any more at which it
+/// has faces are looked at again when they come back.
+pub(super) fn look_again(c: &Connection, model: &str, hash: &str, thumb: &str) -> rusqlite::Result<()> {
+    let old = "model = ?2 AND thumb != ?3 AND thumb IN (SELECT f.thumb FROM faces f WHERE f.hash = ?1 AND f.model = ?2)
+        AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb)";
+    let at = [hash, model, thumb];
+    c.execute(&format!("INSERT OR IGNORE INTO face_again(hash, thumb, model) SELECT ?1, thumb, model FROM faces_done WHERE {old}"), at)?;
+    c.execute(&format!("DELETE FROM faces_done WHERE {old}"), at).map(|_| ())
+}
+
+/// The face data of the pictures in `forget_keys` was deleted: those photos aren't looked at again when
+/// they get an earlier key back either.
+pub(super) fn forgotten(c: &Connection) -> rusqlite::Result<()> {
+    table(c)?;
+    c.execute(
+        "INSERT OR IGNORE INTO faces_done(thumb, model, detect)
+           SELECT a.thumb, a.model, ?1 FROM face_again a JOIN photos p ON p.hash = a.hash JOIN forget_keys k ON k.thumb = COALESCE(p.thumb, p.hash)
+           WHERE NOT EXISTS (SELECT 1 FROM photos q WHERE COALESCE(q.thumb, q.hash) = a.thumb)",
+        [faces::DETECT_VERSION],
+    )
+    .map(|_| ())
+}
+
+/// Its row is there once [`start`] ran; `scanned`: every photo was looked at once since the index
+/// was made ([`first_scan_over`]).
+const FIRST: &str = "CREATE TABLE IF NOT EXISTS face_first(one INTEGER PRIMARY KEY CHECK (one = 1), scanned INTEGER NOT NULL DEFAULT 0)";
+
+/// SQL: every ready photo was looked at (and there was one).
+const ALL_SCANNED: &str = "EXISTS (SELECT 1 FROM faces_done) AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.state = 1
+    AND COALESCE(p.thumb, p.hash) IS NOT NULL AND NOT EXISTS (SELECT 1 FROM faces_done d WHERE d.thumb = COALESCE(p.thumb, p.hash)))";
+
+/// The first time this version (card 653) opens an index: puts down what the versions before did
+/// not. Whether faces came before or after an answer isn't known, so with people in it the faces
+/// that are there are only offered; else a grouping the update cut off, or a name that still waits,
+/// would add them unseen. And which pictures were looked at. It only notes: no face and no "looked at" is
+/// taken away, as that note also keeps a picture from a new look after its face data was deleted. No
+/// schema step.
+pub(super) fn start(c: &Connection) -> rusqlite::Result<()> {
+    table(c)?;
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM face_first)", [], |r| r.get(0))? {
+        return Ok(());
+    }
+    let tx = c.unchecked_transaction()?;
+    tx.execute(&format!("INSERT INTO face_first(one, scanned) SELECT 1, {ALL_SCANNED}"), [])?;
+    tx.execute_batch(
+        "INSERT OR IGNORE INTO face_seen(hash, model)
+           SELECT p.hash, d.model FROM faces_done d JOIN photos p ON COALESCE(p.thumb, p.hash) = d.thumb WHERE p.hash IS NOT NULL
+           UNION SELECT thumb, model FROM faces_done
+           UNION SELECT hash, model FROM faces WHERE hash IS NOT NULL;",
+    )?;
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM people)", [], |r| r.get(0))? {
+        answered(&tx)?;
+    }
+    tx.commit()
+}
+
+/// The face finder has nothing new left to look at, after a look through all folders: from now on a
+/// choice from the decisions file is an answer like any other ([`super::decisions_apply`]).
+pub(super) fn first_scan_over(c: &Connection) -> rusqlite::Result<()> {
+    if !first_scan_done(c)? {
+        c.execute("UPDATE face_first SET scanned = 1 WHERE EXISTS (SELECT 1 FROM faces_done)", [])?;
+    }
+    Ok(())
+}
+
+pub(super) fn first_scan_done(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS(SELECT 1 FROM face_first WHERE scanned = 1)", [], |r| r.get(0))
+}
+
+/// All face data was deleted: nothing is known of earlier faces, and the next scan is a first one.
+pub(super) fn forget_all(c: &Connection) -> rusqlite::Result<()> {
+    table(c)?;
+    c.execute_batch(
+        "DELETE FROM face_answered; DELETE FROM face_late; DELETE FROM face_seen; DELETE FROM face_again; UPDATE face_first SET scanned = 0;",
+    )
 }
 
 /// SQL: the row of `faces` is held: its question is open, not answered with a no, and its person
@@ -61,7 +187,11 @@ pub(super) const HELD: &str = "EXISTS (SELECT 1 FROM face_open o WHERE o.face = 
 
 pub(super) fn table(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(OPEN)?;
-    c.execute_batch(ANSWERED)
+    c.execute_batch(ANSWERED)?;
+    c.execute_batch(LATE)?;
+    c.execute_batch(SEEN)?;
+    c.execute_batch(AGAIN)?;
+    c.execute_batch(FIRST)
 }
 
 /// Keeps every open question one group: its faces still to answer share the smallest face id
@@ -206,11 +336,6 @@ pub(super) fn answer_shown(
             decisions_ix::note_faces(c, &no, user)?;
             Some(faces::record(c, user, p, &k)?)
         } else {
-            c.execute(
-                "INSERT INTO face_answered(one, upto) SELECT 1, MAX(id) FROM faces WHERE true
-                 ON CONFLICT(one) DO UPDATE SET upto = MAX(upto, excluded.upto)",
-                [],
-            )?;
             Some(faces::record_noted(c, user, p, &mut k)?)
         };
         regather(c)?;

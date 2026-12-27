@@ -51,6 +51,16 @@ fn group_rule(v: &Value) -> bool {
         })
 }
 
+/// What was used last, newest first, each once: the codes of its characters (at most `most`), "2013 3C7+B2".
+fn recent_codes(v: &Value, most: usize) -> bool {
+    v.as_str().is_some_and(|s| {
+        let one =
+            |w: &str| w.split('+').count() <= most && w.split('+').all(|c| u32::from_str_radix(c, 16).is_ok_and(|n| char::from_u32(n).is_some()));
+        let w: Vec<&str> = s.split(' ').collect();
+        w.len() <= 18 && w.iter().all(|x| one(x)) && w.iter().enumerate().all(|(i, x)| !w[..i].contains(x))
+    })
+}
+
 /// What a value must look like for one setting.
 pub type Rule = fn(&Value) -> bool;
 
@@ -132,14 +142,11 @@ pub const NAMES: &[(&str, Rule)] = &[
         })
     }),
     // The last used special characters (card 626), newest first, by their codes: "2013 3C7+B2".
-    ("docs.recent_characters", |v| {
-        v.as_str().is_some_and(|s| {
-            let one =
-                |w: &str| w.split('+').count() <= 4 && w.split('+').all(|c| u32::from_str_radix(c, 16).is_ok_and(|n| char::from_u32(n).is_some()));
-            let w: Vec<&str> = s.split(' ').collect();
-            w.len() <= 18 && w.iter().all(|x| one(x)) && w.iter().enumerate().all(|(i, x)| !w[..i].contains(x))
-        })
-    }),
+    ("docs.recent_characters", |v| recent_codes(v, 4)),
+    // The same for its emoji (card 625): a family is one sign of up to eight characters.
+    ("docs.recent_emoji", |v| recent_codes(v, 8)),
+    // The skin tone of the emoji in the panel: "0" is yellow, then "1" to "5", light to dark.
+    ("docs.emoji_tone", |v| v.as_str().is_some_and(|s| matches!(s, "0" | "1" | "2" | "3" | "4" | "5"))),
     // The name shown on comments and changes.
     // Invisible characters (direction marks, zero-width) are taken out on save (`tidy`) and
     // refused here, so a stored name can never show differently from how it reads.

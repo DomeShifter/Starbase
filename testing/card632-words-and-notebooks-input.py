@@ -267,7 +267,7 @@ def run(case):
             s.click_xy(CELL[0] - 20, CELL[1])  # on the word itself
             time.sleep(0.5)
             s.shot(f"{BR}-{case}-menu")
-        s.click_text(f"Add \u201c{w}\u201d to dictionary")
+        s.click_text("spell:word:add")
         said = s.wait_for(lambda: "is damaged" in json.dumps(s.snapshot("account") or {}), 10)
         rec("the page says why it didn't work", said, s.snapshot("account"))
         s.shot(f"{BR}-{case}-said")

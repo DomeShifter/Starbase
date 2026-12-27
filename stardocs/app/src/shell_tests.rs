@@ -318,6 +318,9 @@ fn toolbar_click_gives_the_keyboard_back_to_the_page() {
 /// before any menu opened don't count.
 pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
     let toolbar = &h.state().toolbar;
+    // The switch at the top of the character panel has the names of the two menu rows.
+    let picker = h.state().shell.characters.picker.rect();
+    let panel = |r: egui::Rect| picker.is_some_and(|p| p.contains_rect(r) && r.top() < p.top() + 48.0);
     let named = |n: &egui_kittest::Node<'_>| {
         let l = n.accesskit_node().label().unwrap_or_default();
         let l = l.trim();
@@ -326,7 +329,8 @@ pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kitte
                 .and_then(|rest| rest.strip_prefix(' '))
                 .is_some_and(|keys| ["Ctrl", "Alt", "Shift", "F11"].iter().any(|k| keys.starts_with(k)))
     };
-    let mut found: Vec<_> = h.query_all(By::new().role(Role::Button)).filter(|n| named(n) && !toolbar.contains(&n.rect())).collect();
+    let mut found: Vec<_> =
+        h.query_all(By::new().role(Role::Button)).filter(|n| named(n) && !toolbar.contains(&n.rect()) && !panel(n.rect())).collect();
     assert_eq!(found.len(), 1, "one menu entry worded {label:?}");
     found.pop().unwrap()
 }
@@ -1250,10 +1254,9 @@ fn insert_chart_drawing_emoji_and_ctrl_enter_page_break() {
     assert_eq!(objects(&h), 2, "a shape");
 
     menu(&mut h, &["Insert", "Emoji"]);
-    assert_eq!(h.state_mut().state()["dialogs"]["emoji"], true);
-    click(&mut h, "👍");
+    type_text(&mut h, "thumbs up");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
     steps(&mut h, 3);
-    assert_eq!(h.state_mut().state()["dialogs"]["emoji"], false);
     assert!(body_text(&mut h).contains('👍'));
 }
 
@@ -2406,6 +2409,24 @@ fn pdf_comparison_ignores_every_clock_made_field_and_nothing_else() {
     assert_ne!(without_pdf_clock(&a), without_pdf_clock(&c), "a real content change still shows");
 }
 
+/// Card 648: a double press of Print is known by its pages, also when the clock's second turns in between.
+#[test]
+fn a_second_later_the_print_is_of_the_same_pages() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one");
+    h.state_mut().app.session.doc.core.created.clear();
+    let pdf = |h: &mut Harness<'static, Win>| h.state_mut().app.session.print_pdf(&json!({})).unwrap().0;
+    let first = pdf(&mut h);
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    let later = pdf(&mut h);
+    assert_ne!(first, later, "control: the time is in it");
+    let pages = starbase_design::browser_print::pages;
+    assert_eq!(pages(&first), pages(&later));
+    type_text(&mut h, " two");
+    assert!(body_text(&mut h).contains("one two"), "control: it is in the document");
+    assert_ne!(pages(&first), pages(&pdf(&mut h)), "a change is other pages");
+}
+
 #[test]
 fn marks_never_reach_the_saved_file_or_the_pdf() {
     let mut h = find_window();
@@ -2695,9 +2716,14 @@ fn s574_file_settings_opens_over_the_document() {
 
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
 fn serve(server: &mut starbase_spell::own_words::Words) {
+    serve_with(server, "The Qzclick word");
+}
+
+/// The same with `text` as the document's: a new word is kept as it is written there.
+pub(crate) fn serve_with(server: &mut starbase_spell::own_words::Words, text: &str) {
     use starbase_spell::word_sync::{List, Op};
     let mut answer = None;
-    while let Some(op) = crate::words::step(answer.take(), || "The Qzclick word".into()) {
+    while let Some(op) = crate::words::step(answer.take(), || text.into()) {
         let did = match op {
             Op::Read | Op::New { .. } => Default::default(),
             Op::Change { change, .. } => starbase_spell::own_words::apply(server, &change, Some("2026-12-25")),
@@ -2732,6 +2758,7 @@ fn open_spelling(h: &mut Harness<'static, Win>) {
 #[test]
 fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
     use crate::words::Browser;
+    let _alone = crate::words::alone_with_the_list();
     crate::dict::install_embedded();
     crate::words::start_again();
     let mut server: starbase_spell::own_words::Words = [("qzaccount".to_string(), starbase_spell::own_words::Entry::new("Qzaccount"))].into();

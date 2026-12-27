@@ -1643,6 +1643,7 @@ pub fn show_message(ctx: &egui::Context) -> starbase_design::ui::MessageBarOut {
 /// Like [`show_message`], on the bottom-left edge of `inside` (a dialog) when given.
 pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starbase_design::ui::MessageBarOut {
     let out = starbase_design::ui::message_bar::show_editor_in(ctx, inside);
+    starbase_design::browser_print::frame(ctx);
     TOAST_SEEN.set(starbase_design::ui::message_bar::current(ctx).map(|m| m.text));
     name_message_targets(ctx, &out);
     out
