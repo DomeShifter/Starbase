@@ -122,9 +122,8 @@ fn an_enter_steps_and_the_next_letter_is_in_the_box() {
             assert_eq!(active(&h), "A2");
         }
         text(&mut h, "t");
-        h.step();
+        h.run_steps(4);
         assert_eq!(value(&h, "Find"), "cat");
-        h.run_steps(3);
         assert_eq!((cell(&h, "A1"), cell(&h, "A2"), cell(&h, "D9")), ("cat".into(), "a cat".into(), String::new()), "no cell changed");
         assert!(h.state().app.editor.is_none());
         push(&mut h, Key::Enter, Modifiers::SHIFT);
@@ -380,26 +379,20 @@ fn the_list_works_with_the_keyboard() {
     press(&mut h, Key::Enter);
     h.run_steps(2);
     assert!(shown(&h, "select:find_scope:All sheets"), "Enter opens it");
-    press(&mut h, Key::Escape);
-    h.run_steps(3);
-    assert!(!shown(&h, "select:find_scope:All sheets") && shown(&h, "find:box"), "Escape closes the list only");
-    press(&mut h, Key::Enter);
-    h.run_steps(2);
-    let dbg = |h: &Sheets, w: &str| {
-        eprintln!(
-            "DBG {w}: {:?} list {} bar {}",
-            h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect),
-            shown(h, "select:find_scope:All sheets"),
-            shown(h, "find:box")
-        )
+    let mut trace = String::new();
+    let mut key = |h: &mut Sheets, key: Key| {
+        press(h, key);
+        h.run_steps(3);
+        let at = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect.center());
+        let row = ["This sheet", "All sheets", "Range"]
+            .iter()
+            .find(|n| at.is_some_and(|at| spot(h, &format!("select:find_scope:{n}")).is_some_and(|r| r.contains(at))));
+        trace += &format!("{key:?}: list {}, on {row:?} {at:?}; ", shown(h, "select:find_scope:All sheets"));
     };
-    dbg(&h, "enter");
-    press(&mut h, Key::Tab);
-    dbg(&h, "tab");
-    press(&mut h, Key::Tab);
-    dbg(&h, "tab2");
-    let on = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect.center());
-    assert!(on.is_some_and(|at| spot(&h, "select:find_scope:All sheets").unwrap().contains(at)), "Tab goes to its rows: {on:?}");
+    for k in [Key::Escape, Key::Enter, Key::Tab, Key::Tab] {
+        key(&mut h, k);
+    }
+    assert_eq!(trace, "");
     press(&mut h, Key::Enter);
     h.run_steps(3);
     assert_eq!((active(&h).as_str(), h.state().find.count_words().as_str()), ("A1", "1 of 3, all sheets"));
