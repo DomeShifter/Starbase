@@ -10,6 +10,7 @@ use crate::summary::MAX_BYTES;
 use crate::thumbs::{MAX_READ, png_of};
 
 /// The end of its address tag, other than the real one's: Docs still sees that that one is missing.
+/// A browser that has this version's is not sent it again, so another way of making it needs another tag.
 pub const TAG: &str = "dark-made";
 
 /// Elements that draw something else than text, lines and fills, or bring a page of their own.
@@ -18,6 +19,8 @@ const DRAWN: [&[u8]; 5] = [b"drawing", b"pict", b"object", b"background", b"altC
 const FILES: [&str; 4] = ["media", "charts", "diagrams", "embeddings"];
 /// The longest element name looked at. Word's are far shorter.
 const MAX_NAME: usize = 64;
+/// More parts than any document has. The list of them alone takes far more memory than the file.
+const MAX_PARTS: usize = 2000;
 
 /// Whether a file of this name can have one: Word files only.
 pub fn can(path: &str) -> bool {
@@ -44,6 +47,10 @@ pub fn made(store: &Store, path: &str, version: &str, light: &[u8]) -> Option<Ve
 /// Whether these are the bytes of a Word file in which nothing is, or may be, a picture. Reads no
 /// further than the first doubt, and never more than [`MAX_BYTES`] unpacked in all.
 fn only_text(bytes: &[u8]) -> bool {
+    // Each part has one of these marks in the list at the end.
+    if bytes.windows(4).filter(|w| w == b"PK\x01\x02").nth(MAX_PARTS).is_some() {
+        return false;
+    }
     let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return false };
     let mut texts = Vec::new();
     let mut word = false;

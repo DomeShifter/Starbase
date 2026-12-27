@@ -202,6 +202,10 @@ async fn any_doubt_keeps_the_light_preview() {
         ("many parts past the limit together", "a.docx", {
             docx(doc(""), &[("word/a.xml", vec![b' '; 17 << 20]), ("word/b.xml", vec![b' '; 17 << 20])])
         }),
+        ("a list of very many parts", "a.docx", {
+            let names: Vec<String> = (0..2000).map(|i| format!("word/{i}.xml")).collect();
+            docx(doc(""), &names.iter().map(|n| (n.as_str(), vec![])).collect::<Vec<_>>())
+        }),
         ("no zip", "a.docx", b"doc".to_vec()),
         ("half a zip", "a.docx", cut),
         ("a spoilt zip", "a.docx", spoilt),
@@ -230,11 +234,11 @@ async fn any_doubt_keeps_the_light_preview() {
 async fn an_older_preview_is_not_recoloured_under_the_new_version() {
     let one = One::new("Letter.docx", &plain());
     one.put("", light(40)).await;
-    let old = one.version();
+    let (old, made) = (one.version(), tag(&one.get("dark=1", "").await));
     std::fs::write(one.app.store.full("Letter.docx"), body(TEXT)).unwrap();
     let v = one.version();
     assert_ne!(old, v);
-    let g = one.get("dark=1", "").await;
+    let g = one.get("dark=1", &made).await;
     assert_eq!(g.status, 404, "as before: a dark preview of an older version is all that could stand in");
     for v in [&old, &v] {
         assert_eq!(one.get(&format!("exact=1&version={v}&dark=1"), "").await.status, 404);

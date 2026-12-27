@@ -193,6 +193,13 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
         }
         Ok(Got::Draw(store::base_of(&path), full, version))
     }
+    let etag_of = |version: &str| format!("\"{}/{version}\"", thumbs::DRAW_TAG);
+    // "You have it", when the browser asked with the tag of this one.
+    let has = |version: &str| {
+        let etag = etag_of(version);
+        (headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()))
+            .then(|| Response::builder().status(304).header(header::ETAG, etag).body(Body::empty()).unwrap())
+    };
     let (png, version) = match got {
         Err(resp) => return resp,
         Ok(Got::Have(png, v)) => (png, v),
@@ -208,6 +215,11 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             /// One at a time, as the other drawings. A folder of old documents asks for all of them at
             /// once: they wait here, without a thread each.
             static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let made = format!("{v}/{}", old_previews::TAG);
+            // Made from this very version before: not made again to say so.
+            if let Some(same) = has(&made) {
+                return same;
+            }
             let turn = ONE.acquire().await;
             let (app, v2) = (app.clone(), v.clone());
             let done = crate::lockstat::spawn_blocking(move || {
@@ -218,7 +230,7 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             })
             .await;
             match done {
-                Ok((Some(dark), _)) => (dark, format!("{v}/{}", old_previews::TAG)),
+                Ok((Some(dark), _)) => (dark, made),
                 Ok((None, light)) if !exact => (light, v),
                 Ok(_) => return error(404, "no picture of this version"),
                 Err(_) => return error(500, "server error"),
@@ -257,10 +269,10 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             }
         }
     };
-    let etag = format!("\"{}/{version}\"", thumbs::DRAW_TAG);
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
-        return Response::builder().status(304).header(header::ETAG, etag).body(Body::empty()).unwrap();
+    if let Some(same) = has(&version) {
+        return same;
     }
+    let etag = etag_of(&version);
     Response::builder()
         .status(200)
         .header(header::CONTENT_TYPE, "image/png")
