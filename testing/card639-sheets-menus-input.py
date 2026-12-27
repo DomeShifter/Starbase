@@ -336,7 +336,7 @@ def others(o, name):
         for fid in (mine, ours):
             s.open(path=f"/?file={fid}&test")
             time.sleep(3)
-            s.need(pick(s, "File", "Move to bin", settle=0), "the row is pressed", sorted(targets(s))[:40])
+            s.need(pick(s, "File", "Move to bin", settle=0), "the row is pressed")  # the page leaves for Drive now: ask it nothing
             what, called = ("shared by itself", file) if fid == mine else ("in a shared folder", together)
             stays, still, seen = on_screen(s, f"{called}.xlsx\u201d moved to bin", f"card639s-{name}-owners-bin-{'own' if fid == mine else 'folder'}")
             check(f"{name}: {what}: Drive says it went to the bin, and offers no Undo", seen and not seen["undo"] and not seen["over it"], seen)
