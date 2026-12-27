@@ -1015,6 +1015,8 @@ impl Link {
         if ask.as_template || self.id().is_some_and(|id| ask.template == Purpose::file_key(&id)) {
             self.state.borrow_mut().after_save.make(ask, tab);
             self.save_first(app);
+            // Already saved: now, for with the new tab in front there may be no next frame.
+            self.after_save(!app.session.dirty);
         } else {
             self.send_new(ask, tab);
         }

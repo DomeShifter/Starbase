@@ -176,11 +176,13 @@ def main():
 
         def held(name, wait, cancel):
             doc(s, src)
-            seen = []
+            seen, released = [], []
             def put(route):
                 if route.request.method != "PUT": return route.fallback()
+                if released: return route.fallback()
                 seen.append(route)
-            s.pg.route(re.compile(r"/api/files/"), put)
+            pat = re.compile(r"/api/files/")
+            s.pg.route(pat, put)
             try:
                 type_at_start(s, "SLOWLY ")
                 file_menu(s, "Save as template")
@@ -193,8 +195,9 @@ def main():
                     s.key("Escape")
                     assert "new:create" not in targets(s), "the window is closed"
             finally:
-                s.pg.unroute(re.compile(r"/api/files/"))
+                released.append(True)
                 for r in seen: r.continue_()
+                s.pg.unroute(pat)
 
         def late():
             name = s.unique("Late"); held(name, 4, False)
