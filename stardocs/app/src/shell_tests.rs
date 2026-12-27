@@ -2420,7 +2420,7 @@ fn a_second_later_the_print_is_of_the_same_pages() {
     let pages = starbase_design::browser_print::pages;
     assert_eq!(pages(&first), pages(&later));
     type_text(&mut h, " two");
-    assert!(body_text(&h).contains("one two"), "control: it is in the document");
+    assert!(body_text(&mut h).contains("one two"), "control: it is in the document");
     assert_ne!(pages(&first), pages(&pdf(&mut h)), "a change is other pages");
 }
 
