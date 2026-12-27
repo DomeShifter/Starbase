@@ -1663,7 +1663,7 @@ impl Shell {
             "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "wordCountShown": self.flags.words,
-            "detailsBar": { "recountMs": self.word_count.last_recount_ms, "countNotes": app.session.prefs.count_notes, "unit": format!("{:?}", app.ui.status_count), "language": crate::wordcount::caret_language(app).map(|l| l.code()) },
+            "detailsBar": { "recountMs": self.word_count.last_recount_ms, "countNotes": app.session.prefs.count_notes, "unit": format!("{:?}", app.ui.status_count), "language": crate::wordcount::caret_checked(app).code(), "spelling": crate::wordcount::caret_checked(app).line() },
             "pagesSideBySide": self.flags.pages.word(),
             "commentsMode": self.flags.comments.word(),
             "commentsPaneOpen": app.session.view.comments_pane,

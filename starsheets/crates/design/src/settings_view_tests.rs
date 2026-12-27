@@ -1015,3 +1015,16 @@ fn s6b_spelling_follows_the_account_in_sheets_docs_and_slides_by_label() {
         h.get_by_label(&format!("{n} spelling: on, en-GB"));
     }
 }
+
+/// Card 633: which languages the account's setting may name comes from the table.
+#[test]
+fn s633_the_setting_takes_the_languages_of_the_table_and_no_others() {
+    let takes = |code: &str| crate::settings::check("spell", &serde_json::json!({"on": true, "lang": code, "grammar": true})).is_ok();
+    let read = |code: &str| spell_parts(Some(&serde_json::json!({"lang": code}).to_string())).1;
+    assert!(takes("en-GB") && takes("en-US") && !takes("qx-QX") && !takes("en") && !takes("EN-GB"));
+    assert_eq!((read("en-US"), read("qx-QX")), ("en-US".to_string(), "en-GB".to_string()), "one it doesn't know is the default");
+    starbase_spell::pretend::with(3, || {
+        assert!(takes("qx-QX") && takes("en-GB") && !takes("de"));
+        assert_eq!(read("qx-QX"), "qx-QX");
+    });
+}
