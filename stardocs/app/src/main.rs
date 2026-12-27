@@ -13,11 +13,6 @@
 //! browser file picker (bytes arrive through `Services::inbox`); Save and Export download.
 //! Preferences (theme, interface size, editing options…) are kept in `localStorage` (`prefs`).
 //! URL flags: `?sample` opens the sample document.
-//! `?host=parent` (inside an `<iframe>`) talks to a same-origin parent page instead: it sends the
-//! document to open and stores what WordCraft saves (`host`). A page can also host WordCraft in
-//! its own document (no iframe) with `data-host="page"` on the canvas, talking over DOM
-//! `CustomEvent`s on the canvas. `&author=` names the user for comments and tracked changes in
-//! either host mode.
 // Windows release builds are windowed programs: no console window opens beside them.
 // `--version`/`--help` join the terminal that started them (starbase_connect::attach_terminal).
 #![recursion_limit = "256"] // the test hook's json! in shell.rs has grown past the default
