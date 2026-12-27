@@ -41,6 +41,8 @@ mod chosen_folder;
 mod chosen_folder_tests;
 #[cfg(test)]
 mod clip_mark_tests;
+#[cfg(test)]
+mod copy_left_tests;
 mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
@@ -318,8 +320,13 @@ enum Reply {
     /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
     /// Files to upload: folder, name, bytes, last-modified time (ms; 0 = unknown).
     UploadFiles(Vec<(String, String, Vec<u8>, u64)>),
-    /// A picture pasted into the Photos folder shown: list it again.
-    PhotosPasted,
+    /// A copy was made or runs as a job (the server's answer); `photos`: pasted into the Photos
+    /// folder shown, list it again.
+    Copied {
+        start: bigmove::BigStart,
+        answer: Json,
+        photos: bool,
+    },
     NewFolder(chosen_folder::Dir),
     /// A folder made from the Move to… window's "+ New folder" (its path).
     MoveNewFolder(String),
@@ -1599,14 +1606,18 @@ impl Home {
             let name = self.label_of(&items[0]);
             return self.download(ctx, id, &name);
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", test))]
         {
             // The browser saves it as it arrives; the server names it.
             let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
             let folders: Vec<String> = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.to_string()) } else { None }).collect();
-            post_download(&files, &folders);
+            let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+            ask_download(&self.store, ctx, files, folders, move |why| {
+                inbox.borrow_mut().push(Reply::Error(why));
+                ctx2.request_repaint();
+            });
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", test)))]
         {
             let url = Self::zip_url(items);
             let name = match items {
@@ -2484,8 +2495,12 @@ impl Home {
                     }
                     ctx.request_repaint();
                 }
-                Reply::PhotosPasted => {
+                Reply::Copied { start, answer, photos } => {
+                    self.copy_answered(ctx, start, &answer);
                     self.refresh(ctx);
+                    if !photos {
+                        continue;
+                    }
                     self.photos.relist_until = ctx.input(|i| i.time) + photos::PASTE_RELIST_FOR;
                     if let Some(f) = self.photos.folder.clone() {
                         self.photos.list(ctx, &self.store, &f);
@@ -3787,6 +3802,25 @@ mod dark_picture_tests {
         assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
         assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
     }
+}
+
+/// [`post_download`], once the server has said yes. The zip is saved from a hidden frame, which can't
+/// show an error page, so the server is asked first (`check=1`, same checks, no zip made): `no` gets
+/// what it says when it refuses.
+pub(crate) fn ask_download(store: &Backend, ctx: &egui::Context, files: Vec<String>, folders: Vec<String>, no: impl FnOnce(String) + 'static) {
+    let body = format!("files={}&folders={}&check=1", enc(&files.join(",")), enc(&folders.join("\n")));
+    store.call(
+        ctx,
+        Method::Post,
+        "api/zip",
+        Some(body.into_bytes()),
+        Box::new(move |a| match a {
+            Ok((200, _)) => post_download(&files, &folders),
+            Ok((401, _)) => no("Your sign-in has expired. Sign in again, then download.".to_string()),
+            Ok((s, b)) => no(photos::said_in(&serde_json::from_slice(&b).unwrap_or_default(), s, "Couldn't make the download. Try again")),
+            Err(e) => no(e),
+        }),
+    );
 }
 
 /// Card 331 B10: asks the server for ONE zip of `files` (ids) and `folders` (paths) with a form

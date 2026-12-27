@@ -65,6 +65,20 @@ fn replace(s: &mut Session, old: &str, new: &str) {
     }
 }
 
+/// The last of the places where `old` stands: the copy.
+fn in_copy(s: &mut Session, old: &str, new: &str) {
+    run(s, "caret.docStart", json!({}));
+    let path = s.doc.para_paths(StoryRef::Body).into_iter().rfind(|p| s.doc.para(StoryRef::Body, p).unwrap().text.contains(old)).unwrap();
+    let off = s.doc.para(StoryRef::Body, &path).unwrap().text.rfind(old).unwrap();
+    let pos = |off| Pos { story: StoryRef::Body, path: path.clone(), off };
+    s.sel = wordcraft_engine::Selection { anchor: pos(off), focus: pos(off + old.len()) };
+    if new.is_empty() {
+        run(s, "text.delete", json!({}))
+    } else {
+        run(s, "text.insert", json!({ "text": new }))
+    };
+}
+
 /// A document's text without its objects, and what each comment says and is on: "says|on".
 fn seen(doc: &Document) -> (String, Vec<String>) {
     let mut text = String::new();
@@ -437,7 +451,11 @@ fn comment_merge_goes_only_with_deleted_words() {
         replace(s, "between", "after it");
     }
     let (heading, phrase) = ("Results and discussion", "participants in the group");
-    let rows: [(&str, &str, bool, Mine); 19] = [
+    /// Copies `words` to the end of the last line, and something else after that.
+    fn copied(s: &mut Session, words: &str) {
+        moved(s, words, "edit.copy");
+    }
+    let rows: [(&str, &str, bool, Mine); 33] = [
         ("deleted", heading, true, |s| replace(s, "Results and discussion", "")),
         ("deleted in two steps", heading, true, |s| {
             replace(s, "Results", "");
@@ -484,6 +502,80 @@ fn comment_merge_goes_only_with_deleted_words() {
         }),
         ("copied elsewhere, then deleted here", heading, false, |s| {
             moved(s, "Results and discussion", "edit.copy");
+            replace(s, "Results and discussion", "");
+        }),
+        ("a half copied, then all deleted", phrase, false, |s| {
+            copied(s, "in the group");
+            replace(s, "participants in the group", "");
+        }),
+        ("a part of a word copied, then all deleted", phrase, false, |s| {
+            pick_part(s, "participants", 0..7);
+            run(s, "edit.copy", json!({}));
+            run(s, "caret.docEnd", json!({}));
+            run(s, "edit.paste", json!({}));
+            copied(s, "A line in");
+            replace(s, "participants in the group", "");
+        }),
+        ("a half copied, deleted in two steps", phrase, false, |s| {
+            replace(s, " in the group", "");
+            copied(s, "participants");
+            replace(s, "participants", "");
+        }),
+        ("the copy edited, then deleted here", heading, false, |s| {
+            copied(s, "Results and discussion");
+            in_copy(s, "Results and discussion", "What we found");
+            replace(s, "Results and discussion", "");
+        }),
+        ("the copy edited bit by bit, quiet steps, then deleted here", heading, false, |s| {
+            copied(s, "Results and discussion");
+            in_copy(s, "Results", "What we found");
+            quiet(s);
+            in_copy(s, "discussion", "what it means");
+            replace(s, "Results and discussion", "");
+        }),
+        ("a half copied and edited, then deleted here", phrase, false, |s| {
+            copied(s, "in the group");
+            in_copy(s, "in the group", "among them");
+            replace(s, "participants in the group", "");
+        }),
+        ("all but three letters deleted, and those moved", phrase, false, |s| {
+            replace(s, "ticipants in the group", "");
+            moved(s, "par", "edit.cut");
+        }),
+        ("one short word of it copied, then all deleted", phrase, false, |s| {
+            copied(s, "group");
+            replace(s, "participants in the group", "");
+        }),
+        ("two small words of it copied, then all deleted", phrase, false, |s| {
+            copied(s, "in the");
+            replace(s, "participants in the group", "");
+        }),
+        ("a very short one copied, the copy edited, then deleted", "two", false, |s| {
+            copied(s, "two");
+            in_copy(s, "two", "six");
+            replace(s, "two", "");
+        }),
+        ("a word of it typed elsewhere in two steps, then all deleted", phrase, false, |s| {
+            for typed in [" gro", "up"] {
+                run(s, "caret.docStart", json!({}));
+                run(s, "caret.docEnd", json!({}));
+                run(s, "text.insert", json!({ "text": typed }));
+            }
+            replace(s, "participants in the group", "");
+        }),
+        ("a word typed right before it, then deleted", phrase, true, |s| {
+            replace(s, ", two", ", two or so");
+            replace(s, "or so ", "or so tired ");
+            replace(s, "participants in the group", "");
+        }),
+        ("a word typed right after it, then deleted", phrase, true, |s| {
+            replace(s, ", and slept", " there, and slept");
+            replace(s, "participants in the group", "");
+        }),
+        ("a letter put in and taken out again, then deleted", heading, true, |s| {
+            replace(s, "discussion", "discusssion");
+            quiet(s); // else the text would be the file's again
+            replace(s, "discusssion", "discussion");
             replace(s, "Results and discussion", "");
         }),
         ("half deleted, typed there, the rest deleted", heading, false, |s| {
@@ -543,6 +635,128 @@ fn comment_merge_goes_only_with_deleted_words() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// As many of its words stand here as in the file, though its own were deleted: they were copied first,
+/// in ways that don't read as "put elsewhere". A line doubled right above itself, and signs.
+#[test]
+fn comment_merge_as_many_as_in_the_file() {
+    fn select(s: &mut Session, from: (usize, usize), to: (usize, usize)) {
+        run(s, "caret.docStart", json!({}));
+        let pos = |(line, at): (usize, usize)| Pos::body(line, at);
+        s.sel = wordcraft_engine::Selection { anchor: pos(from), focus: pos(to) };
+    }
+    let line = "Participants in the group slept.";
+    for whole in [true, false] {
+        let mine = |s: &mut Session| {
+            select(s, (1, 0), (2, 0));
+            run(s, "edit.copy", json!({}));
+            select(s, (1, 0), (1, 0));
+            run(s, "edit.paste", json!({}));
+            pick(s, "first");
+            run(s, "edit.copy", json!({}));
+            select(s, (2, 0), if whole { (3, 0) } else { (2, line.len()) });
+            run(s, "text.delete", json!({}));
+        };
+        let (mut s, t) = both(&file(&format!("The first line.\n{line}\nA line between.\nThe last line.")), mine, |s| _ = comment_on(s, line, "New"));
+        assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), vec![format!("New|{line}")]), "the line above, whole line {whole}");
+        while s.undo() {}
+        assert_eq!(comments(&s.doc), [format!("New|{line}")], "Undo");
+    }
+    for signs in ["------------", "\u{1F642}\u{1F643}\u{1F600}\u{1F601}\u{1F602}\u{1F603}\u{1F604}\u{1F605}"] {
+        let mine = |s: &mut Session| {
+            pick(s, signs);
+            run(s, "edit.copy", json!({}));
+            run(s, "caret.docEnd", json!({}));
+            run(s, "edit.paste", json!({}));
+            pick(s, "first");
+            run(s, "edit.copy", json!({}));
+            replace(s, signs, "");
+        };
+        let (mut s, t) = both(&file(&format!("The first line.\nSo {signs} here\nThe last line.")), mine, |s| _ = comment_on(s, signs, "New"));
+        assert_eq!((t.unwrap().no_place.len(), comments(&s.doc)), (1, vec!["New|no place".to_string()]), "{signs}");
+        while s.undo() {}
+        assert_eq!(comments(&s.doc), [format!("New|{signs}")], "Undo");
+    }
+}
+
+/// The copy was there before the comment was: it is in the file, and only then he goes on.
+#[test]
+fn comment_merge_a_copy_that_is_in_the_file() {
+    let start = file("Two participants in the group slept.\nA line between.\nWe met participants in the group later.");
+    let phrase = "participants in the group";
+    type Mine = fn(&mut Session, &str);
+    let rows: [(&str, bool, Mine); 5] = [
+        ("the copy edited, then deleted here", false, |s, p| {
+            in_copy(s, p, "people");
+            replace(s, p, "");
+        }),
+        ("the copy cut short, then deleted here", false, |s, p| {
+            in_copy(s, " in the group", "");
+            replace(s, p, "");
+        }),
+        ("deleted here, the copy left alone", true, |s, p| replace(s, p, "")),
+        ("deleted here, then the copy edited", true, |s, p| {
+            replace(s, p, "");
+            replace(s, p, "people");
+        }),
+        ("both in one step", true, |s, _| {
+            run(s, "caret.docStart", json!({}));
+            s.sel = wordcraft_engine::Selection { anchor: Pos::body(0, 4), focus: Pos::body(2, "We met participants in the group".len()) };
+            run(s, "text.delete", json!({}));
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (what, goes, mine) in rows {
+        let (mut s, t) = both(&start, |s| mine(s, phrase), |s| _ = comment_on(s, phrase, "New"));
+        let (said, t) = (comments(&s.doc), t.unwrap());
+        if said != if goes { vec![] } else { vec!["New|no place".to_string()] } || t.no_place.len() != usize::from(!goes) {
+            wrong.push(format!("{what}: {said:?}, {t:?}"));
+        }
+        while s.undo() {}
+        assert_eq!(comments(&s.doc), [format!("New|{phrase}")], "{what}: Undo");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Ordinary text has the same words in many places: that they are changed elsewhere, one by one,
+/// makes no copy of them. A comment whose text is purely deleted goes with it.
+#[test]
+fn comment_merge_the_same_words_changed_elsewhere() {
+    let start =
+        file("People forget less when they sleep.\nThis is what people forget.\nThis is when they sleep more.\nPeople read when they are awake.");
+    for on in ["People forget less when they sleep.", "This is what people forget.", "sleep"] {
+        let mine = |s: &mut Session| {
+            replace(s, "when they are", "while");
+            replace(s, "is when they", "says they");
+            replace(s, "People read", "Many read");
+            replace(s, "sleep more", "rest more");
+            replace(s, on, "");
+        };
+        let (mut s, t) = both(&start, mine, |s| _ = comment_on(s, on, "New"));
+        assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), Vec::new()), "{on}");
+        s.undo();
+        assert_eq!(comments(&s.doc), [format!("New|{on}")], "Undo");
+    }
+}
+
+/// Other words typed beside its words first, then its own words deleted and nothing else: it goes
+/// with them, and Undo brings both back.
+#[test]
+fn comment_merge_typed_beside_first() {
+    for (what, old, new) in [("before", "two participants", "two or three participants"), ("after", "group, and", "group of ours, and")] {
+        let before = file("The first line.\nOthers read, two participants in the group, and slept.\nThe last line.");
+        let mine = |s: &mut Session| {
+            let at = if what == "before" { ("two ", "two or three ") } else { (", and", " of ours, and") };
+            replace(s, at.0, at.1);
+            assert!(seen(&s.doc).0.contains(new) && !seen(&s.doc).0.contains(old));
+            replace(s, "participants in the group", "");
+        };
+        let (mut s, t) = both(&before, mine, |s| _ = comment_on(s, "participants in the group", "New"));
+        assert_eq!((t, comments(&s.doc)), (Ok(Taken::default()), Vec::new()), "{what}");
+        s.undo();
+        assert_eq!(comments(&s.doc), ["New|participants in the group"], "{what}: Undo");
+    }
 }
 
 /// One of two equal words side by side goes, and which one can't be told: the comment stays.
@@ -1267,8 +1481,8 @@ fn is_on(on: &str, words: &str, over: &[String]) -> bool {
 }
 
 /// What came in, at its words, without a place, gone; those without a place that might have gone, and
-/// those also on a word typed before theirs.
-type Sum = [i32; 6];
+/// those also on a word typed before theirs; those also on one typed after it.
+type Sum = [i32; 7];
 
 /// Takes `newer` in (its text is the state `then`, the writer's is `now`) and looks at every comment
 /// that came in: at its words, named as without a place, or gone. Gone only if the writer did nothing
@@ -1289,7 +1503,7 @@ fn take_all(
     let taken = take(s, start, newer).unwrap_or_else(|e| panic!("{ctx}: {e}"));
     let (from, to) = (open_bytes("t.docx", start).unwrap(), open_bytes("t.docx", newer).unwrap());
     let (text, lines) = (seen(&s.doc).0, comments(&s.doc));
-    let mut sum = [0; 6];
+    let mut sum = [0; 7];
     for (id, c) in to.comments.iter().filter(|(id, c)| c.parent.is_none() && !from.comments.contains_key(id) && !old.contains_key(id)) {
         sum[0] += 1;
         let (says, on) = (to.plain_text(StoryRef::Part(c.part)), said_on[id].as_str());
@@ -1297,7 +1511,18 @@ fn take_all(
         let read = |w: &str| now.get(w).map_or(w.to_string(), |w| w.now.clone());
         let left = words().any(|w| !read(w).is_empty() && text.contains(&read(w)));
         let keep = left || words().any(|w| more_than_deleted(then, now, w));
-        let over: Vec<String> = words().filter_map(|w| now.get(w)).flat_map(|w| w.over.clone()).collect();
+        let mut over: Vec<String> = words().filter_map(|w| now.get(w)).flat_map(|w| w.over.clone()).collect();
+        // And what he typed over that in turn.
+        let mut i = 0;
+        while let Some(w) = over.get(i).cloned() {
+            let more = now.get(&w).map(|w| w.over.clone()).unwrap_or_default();
+            more.into_iter().for_each(|m| {
+                if !over.contains(&m) {
+                    over.push(m)
+                }
+            });
+            i += 1;
+        }
         let is = lines.iter().find(|l| l.split('|').next() == Some(&says)).map(|l| l.split('|').nth(1).unwrap());
         match (is, taken.no_place.contains(id)) {
             (Some("no place"), true) => {
@@ -1321,6 +1546,12 @@ fn take_all(
             {
                 sum[1] += 1;
                 sum[5] += 1;
+            }
+            // The other way round: typed over, and another word typed after that in the same step, with the
+            // same last letters. It is on what came in its place, and on that word too.
+            (Some(is), false) if words().any(|w| more_than_deleted(then, now, w)) && is.split(' ').any(|p| over.iter().any(|o| o == p)) => {
+                sum[1] += 1;
+                sum[6] += 1;
             }
             (None, false) if !keep => sum[3] += 1,
             other => panic!("{ctx}: {says}, put on {on}: {other:?}, left {left}, keep {keep}, in {text:?}"),
@@ -1374,7 +1605,7 @@ struct Meant {
 fn comment_merge_random_writer_and_reader() {
     let rounds = std::env::var("COMMENT_MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
     let (mut placed, mut unplaced, mut with_text, mut merges) = (0, 0, 0, 0);
-    let (mut came, mut at_words, mut no_place, mut deleted_text, mut in_doubt, mut wide) = (0, 0, 0, 0, 0, 0);
+    let (mut came, mut at_words, mut no_place, mut deleted_text, mut in_doubt, mut wide, mut after) = (0, 0, 0, 0, 0, 0, 0);
     let mut add = |n: Sum| {
         came += n[0];
         at_words += n[1];
@@ -1382,6 +1613,7 @@ fn comment_merge_random_writer_and_reader() {
         deleted_text += n[3];
         in_doubt += n[4];
         wide += n[5];
+        after += n[6];
     };
     for seed in 0..rounds {
         let mut d = Dice(seed * 7919 + 1);
@@ -1411,7 +1643,7 @@ fn comment_merge_random_writer_and_reader() {
             let text = seen(&s.doc).0;
             // What reads the same elsewhere can't be picked.
             let all: Vec<String> = tokens(&text).into_iter().filter(|w| text.matches(w.as_str()).count() == 1).collect();
-            match d.roll(18) {
+            match d.roll(20) {
                 // The writer: types, deletes, splits a line, undoes, redoes.
                 0..=2 => {
                     let paths = s.doc.para_paths(StoryRef::Body);
@@ -1466,7 +1698,9 @@ fn comment_merge_random_writer_and_reader() {
                             }
                         }
                         _ => {
-                            let all = tokens(&seen(&b.doc).0);
+                            // A copied part of a word is found in that word first: it can't be picked.
+                            let text = seen(&b.doc).0;
+                            let all: Vec<String> = tokens(&text).into_iter().filter(|w| text.matches(w.as_str()).count() == 1).collect();
                             let mut w = all[d.roll(all.len())].clone();
                             // On two words now and then.
                             let next = all.iter().map(|n| format!("{w} {n}")).find(|two| seen(&b.doc).0.contains(two.as_str()));
@@ -1596,6 +1830,35 @@ fn comment_merge_random_writer_and_reader() {
                         }
                     }
                 }
+                // He copies a part of a word to the end of another line, and may edit the copy.
+                18 => {
+                    if let Some(w) = (!all.is_empty()).then(|| &all[d.roll(all.len())]).filter(|w| w.len() >= 8) {
+                        pick_part(&mut s, w, 0..6 + d.roll(2));
+                        run(&mut s, "edit.copy", json!({}));
+                        let paths = s.doc.para_paths(StoryRef::Body);
+                        let path = paths[d.roll(paths.len())].clone();
+                        let off = s.doc.para(StoryRef::Body, &path).unwrap().len();
+                        run(&mut s, "caret.docStart", json!({}));
+                        s.sel = wordcraft_engine::Selection::caret(Pos { story: StoryRef::Body, path, off });
+                        run(&mut s, "text.insert", json!({"text": " "}));
+                        account.write(&s, &words);
+                        run(&mut s, "edit.paste", json!({}));
+                        // The word stands as it did; deleted from now on, more was done than that.
+                        account.ops += 1;
+                        words.entry(w.clone()).or_insert_with(|| Word { now: w.clone(), log: Vec::new(), over: Vec::new() });
+                        for x in words.values_mut().filter(|x| x.now == *w) {
+                            x.log.push((account.ops, true, false));
+                        }
+                        account.write(&s, &words);
+                        if d.roll(2) == 0 {
+                            run(&mut s, "text.insert", json!({"text": "X"}));
+                            account.write(&s, &words);
+                        }
+                        if d.roll(2) == 0 {
+                            rest.push((w.clone(), 0..w.len()));
+                        }
+                    }
+                }
                 // The answer is there, perhaps twice.
                 _ => {
                     if let Some(newer) = fetched.take() {
@@ -1635,7 +1898,10 @@ fn comment_merge_random_writer_and_reader() {
                 r
             };
             // All of them: what is half moved and half deleted the editor itself takes for deleted.
-            let words_left = !meant[&root].on.is_empty() && meant[&root].on.iter().all(|w| text.contains(w.as_str()));
+            // A part of a word that was copied is left only as a word of its own, not in the one it is from.
+            let stands =
+                |w: &String| if w.len() < 8 { text.split(|c: char| !c.is_alphanumeric()).any(|t| t == w) } else { text.contains(w.as_str()) };
+            let words_left = !meant[&root].on.is_empty() && meant[&root].on.iter().all(stands);
             let Some(c) = end.comments.get(id) else {
                 assert!(!words_left, "seed {seed}: lost: {m:?}, {:?}", comments(&end));
                 with_text += 1;
@@ -1663,10 +1929,11 @@ fn comment_merge_random_writer_and_reader() {
         assert!(s.doc == now, "seed {seed}: undo and redo");
     }
     println!(
-        "{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted; {in_doubt} without a place might have gone, {wide} are also on a word before theirs"
+        "{came} new comments came in = {at_words} at their words + {no_place} reported + {deleted_text} whose text was deleted; {in_doubt} without a place might have gone, {wide} are also on a word before theirs, {after} on one after"
     );
     assert_eq!(came, at_words + no_place + deleted_text);
     assert!(wide * 50 <= at_words && in_doubt <= deleted_text, "too much doubt");
+    assert!(after * 1000 <= at_words.max(1000), "on a word typed after it");
     assert!(at_words > 0 && no_place > 0 && deleted_text > 0, "the test looks at too little");
     println!("{merges} times taken in: {placed} at their words, {unplaced} without a place, {with_text} gone with their text");
     assert!(placed > rounds as i32 && merges > rounds as i32, "the test looks at too little");
@@ -1713,6 +1980,13 @@ fn comment_merge_how_long_it_takes() {
         });
         let began = std::time::Instant::now();
         let taken = take_in(&mut s, &start, &newer).unwrap();
-        println!("test SPEED {what}: {:?} for {} steps, {taken:?}, {} in it", began.elapsed(), s.undo_depth(), s.doc.comments.len());
+        println!(
+            "test SPEED {what}: {:?} for {} steps, {} without a place, {} in it",
+            began.elapsed(),
+            s.undo_depth(),
+            taken.no_place.len(),
+            s.doc.comments.len()
+        );
+        assert_eq!(s.doc.comments.len(), on * 50, "purely deleted: gone; else there");
     }
 }

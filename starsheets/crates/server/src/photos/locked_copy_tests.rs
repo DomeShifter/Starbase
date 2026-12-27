@@ -113,32 +113,39 @@ async fn a_copied_folder_has_no_locked_picture() {
     }
 }
 
-/// While nobody can tell what is locked, no picture is copied; documents are.
+/// While nobody can tell what is locked, a folder with pictures is not copied at all and the person is told
+/// why; one with documents only is.
 #[tokio::test]
-async fn a_folder_copied_while_the_locked_list_is_damaged_has_no_picture() {
+async fn a_folder_with_pictures_is_not_copied_while_the_locked_list_is_damaged() {
     for (owner, more) in [("lkcdsmall", 0), ("lkcdbig", 210)] {
         let s = set(owner, more, true).await;
         let file = s.app.store.meta().join("locked.json");
+        let mine = |who: &str| names(&s.app.store.full(&format!("{who}/Mine")));
         for who in ["bob", owner] {
             let good = std::fs::read(&file).unwrap();
             // The big one: damaged once it is under way.
             if more > 0 {
                 pause_next(&s.app.store);
+                let job = s.start(who).await["job"].as_str().unwrap().to_string();
+                std::fs::write(&file, "{").unwrap();
+                resume_job(&job);
+                let v = s.end(who, &job).await;
+                assert_eq!((v["state"].as_str(), v["message"].as_str()), (Some("failed"), Some(locked::UNKNOWN_NOW)), "{who}: {v}");
+                assert_eq!(v.get("locked_left"), None, "{who}: nothing is said of what nobody knows: {v}");
             } else {
                 std::fs::write(&file, "{").unwrap();
+                let g = post(&s.app, &format!("/api/folders/copy?path={owner}/Trip&to={who}/Mine"), who, json!({})).await;
+                assert_eq!((g.status, g.json["error"].as_str()), (503, Some(locked::UNKNOWN_NOW)), "{who}: {}", g.json);
             }
-            let mut v = s.start(who).await;
-            if more > 0 {
-                std::fs::write(&file, "{").unwrap();
-                let job = v["job"].as_str().unwrap().to_string();
-                resume_job(&job);
-                v = s.end(who, &job).await;
-                assert_eq!(v["state"], "done", "{v}");
-            }
-            assert_eq!(s.made(who), BTreeSet::from(["Plan.csv".to_string()]), "{owner}: {who}");
-            assert_eq!(v.get("locked_left"), (who == owner).then(|| json!(2)).as_ref(), "{owner}: {who}: {v}");
+            assert_eq!(mine(who), BTreeSet::new(), "{owner}: {who}: nothing is left of it");
             assert_eq!(std::fs::read(&file).unwrap(), b"{", "the list is as it was");
             std::fs::write(&file, good).unwrap();
+            // Read again: the same copy works, under the name it had.
+            let v = s.start(who).await;
+            if let Some(job) = v["job"].as_str() {
+                assert_eq!(s.end(who, job).await["state"], "done");
+            }
+            assert_eq!(s.made(who), BTreeSet::from(WITHOUT.map(String::from)), "{owner}: {who}");
         }
         s.source_is_whole();
     }

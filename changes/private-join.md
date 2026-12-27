@@ -3,4 +3,4 @@
 - Photos: which pictures are locked, and which albums are yours, is looked up more strictly.
 
 Can now: trust that a short fault of the storage doesn't sign you out for good or drop what you typed
-Area: Sign-in
+Area: server
