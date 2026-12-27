@@ -385,8 +385,19 @@ fn the_list_works_with_the_keyboard() {
     assert!(!shown(&h, "select:find_scope:All sheets") && shown(&h, "find:box"), "Escape closes the list only");
     press(&mut h, Key::Enter);
     h.run_steps(2);
+    let dbg = |h: &Sheets, w: &str| {
+        eprintln!(
+            "DBG {w}: {:?} list {} bar {}",
+            h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect),
+            shown(h, "select:find_scope:All sheets"),
+            shown(h, "find:box")
+        )
+    };
+    dbg(&h, "enter");
     press(&mut h, Key::Tab);
+    dbg(&h, "tab");
     press(&mut h, Key::Tab);
+    dbg(&h, "tab2");
     let on = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect.center());
     assert!(on.is_some_and(|at| spot(&h, "select:find_scope:All sheets").unwrap().contains(at)), "Tab goes to its rows: {on:?}");
     press(&mut h, Key::Enter);

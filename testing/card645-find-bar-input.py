@@ -7,8 +7,14 @@
  5. Ctrl+H, cat, Tab, dog, Replace: one cell; Ctrl+Z there brings it back.
  6. Another cell selected, then Replace: nothing changes, it only shows a match. Enter in "Replace with" changes nothing.
  7. A half-typed "my cat" and Replace all: that one is changed too.
-Pictures: 1440, 1200, 900 and 480 wide, light and dark, after a Replace all that left some alone.
+Then with bob in the same file (B2 = 1000, open in both browsers):
+ 8. "=A1*" half typed over B2, Ctrl+F, "cat", Enter, Replace all: B2 stays 1000 for bob all the time, nothing is
+    replaced, the bar says "Finish the formula first."; Escape twice and it is 1000 for ada too. Before it, a
+    finished formula reaches bob, so his window does show such a change.
+ 9. The same with words that are nowhere: the open cell never takes the keyboard back from the box.
+Pictures: the two new sentences; 1440, 1200, 900 and 480 wide, light and dark, after a Replace all that left some alone.
 Run: starbase-browser-kit run JOB testing/card645-find-bar-input.py [firefox]"""
+import copy
 import os
 import sys
 import time
@@ -17,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session  # noqa: E402
 
-NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 START = {"A1": "cat", "A2": "a cat", "A3": "bird", "B5": "cat", "B7": "bird"}
 
 
@@ -138,9 +144,103 @@ def run(browser, base):
         ok("7. so are the others", (now.get("A1"), now.get("A2"), now.get("B5")) == ("dog", "a dog", "dog"), now)
         s.key("Escape")
         print(f"SBK browser: {browser}", flush=True)
+        with_bob(s, ok, browser)
     for theme in ("light", "dark"):
         pictures(browser, base, theme)
     return wrong
+
+
+def with_bob(s, ok, browser):
+    """An open formula, and a second person who must not see it as an error."""
+    with s.setup():
+        s.open("sheets")
+        s.need(s.wait_for(lambda: s.snapshot("active"), secs=30), "a sheet is open")
+        s.hook("cell.set", cell="A1", input="cat")
+        s.hook("cell.set", cell="A2", input="a cat")
+        s.hook("cell.set", cell="B2", input="1000")
+        s.need(s.wait_for(lambda: s.snapshot("live") and s.snapshot("saveStatus") == "Saved", secs=30), "live and saved", s.snapshot("saveStatus"))
+        fid = s.snapshot("fileId")
+        r = s.pg.request.post(f"{s.base}/api/files/{fid}/sharing", data={"people": {"bob": "edit"}})
+        s.need(r.ok, "shared with bob", r.status)
+        ctxb = s.b.new_context(viewport={"width": 1280, "height": 800})
+        r = ctxb.request.post(s.base + "/api/login", data={"username": "bob", "password": "bobspassword"})
+        s.need(r.ok, "bob signs in", r.status)
+        bob = copy.copy(s)
+        bob.ctx, bob.pg, bob.user = ctxb, ctxb.new_page(), "bob"
+        bob.open("sheets", path=f"/?file={fid}&test")
+        s.need(bob.wait_for(lambda: bob.snapshot("active") and bob.snapshot("live"), secs=40), "bob has the file open")
+        bob.hook("selection.set", range="B2")
+        sees = lambda: (bob.snapshot("cell") or {})
+        s.need(bob.wait_for(lambda: sees().get("input") == "1000", secs=20), "bob sees B2", sees())
+        s.pg.bring_to_front()
+    typing = lambda: (s.snapshot("typing") or {}).get("text")
+    active = lambda: s.snapshot("active")
+
+    def on_b2(text):
+        """`text` typed over B2 with real keys."""
+        s.click_xy(700, 600)
+        s.hook("selection.set", range="B2")
+        s.need(s.wait_for(lambda: active() == "B2", secs=5), "B2 is selected", active())
+        s.pg.keyboard.type(text, delay=60)
+        time.sleep(0.3)
+
+    # The same reading does see a change of ada's.
+    on_b2("=500*2")
+    s.pg.keyboard.press("Enter")
+    ok("8. bob's window shows a finished formula", bob.wait_for(lambda: sees().get("input") == "=500*2", secs=15), sees())
+    s.hook("cell.set", cell="B2", input="1000")
+    s.need(bob.wait_for(lambda: sees().get("input") == "1000", secs=15), "B2 is 1000 again", sees())
+
+    on_b2("=A1*")
+    s.need(typing() == "=A1*", "the formula is being typed", typing())
+    s.key("ctrl+h", settle=0.8)
+    s.key("ctrl+a", settle=0.2)
+    s.pg.keyboard.type("cat", delay=60)
+    seen, end = set(), time.time() + 4
+    while time.time() < end:
+        seen.add(sees().get("input"))
+        time.sleep(0.2)
+    ok("8. typing in the box leaves the formula open, bob sees 1000", (typing(), active(), seen) == ("=A1*", "B2", {"1000"}), (typing(), active(), seen))
+    targets = lambda: s.snapshot("targets") or {}
+    for how in ("Enter", "F3", "find:next", "find:replace", "find:all"):
+        if ":" in how:
+            if how not in targets():
+                continue
+            s.click_text(how)
+        else:
+            s.pg.keyboard.press(how)
+        time.sleep(1.5)
+        got = (typing(), active(), sees().get("input"))
+        ok(f"8. so does {how}", got == ("=A1*", "B2", "1000"), got)
+    s.shot(f"{browser}-bar-formula-first")
+    s.pg.keyboard.press("Escape")
+    time.sleep(0.6)
+    ok("8. the first Escape closes the bar only", (typing(), "find:box" in targets()) == ("=A1*", False), typing())
+    s.pg.keyboard.press("Escape")
+    time.sleep(1.0)
+    here = (s.snapshot("cell") or {}).get("input")
+    ok("8. the second cancels the formula", (typing(), active(), here, sees().get("input")) == (None, "B2", "1000", "1000"), (typing(), active(), here, sees()))
+
+    for start in ("=A1*", "half"):
+        on_b2(start)
+        s.pg.keyboard.press("Control+f")
+        s.pg.keyboard.press("Control+a")
+        s.pg.keyboard.type("nowhere at all", delay=25)
+        time.sleep(1.5)
+        s.pg.keyboard.type(" z", delay=60)
+        time.sleep(0.4)
+        s.key("ctrl+a", settle=0.3)
+        s.pg.keyboard.type("cat", delay=60)
+        time.sleep(0.6)
+        ok(f"9. '{start}' is open, the box keeps the keyboard", (typing(), active()) == (start, "B2"), (typing(), active()))
+        s.pg.keyboard.press("Escape")
+        time.sleep(0.5)
+        s.pg.keyboard.press("Escape")
+        time.sleep(0.8)
+        got = (typing(), (s.snapshot("cell") or {}).get("input"), sees().get("input"))
+        ok(f"9. '{start}': Escape gives B2 back", got == (None, "1000", "1000"), got)
+    got = [(who.hook("selection.set", range="A1"), time.sleep(0.6), (who.snapshot("cell") or {}).get("input"))[2] for who in (s, bob)]
+    ok("8. nothing was replaced", got == ["cat", "cat"], got)
 
 
 def pictures(browser, base, theme):
@@ -172,6 +272,31 @@ def pictures(browser, base, theme):
             s.pg.set_viewport_size({"width": width, "height": 800})
             time.sleep(1.0)
             s.shot(f"{browser}-bar-all-{width}-{theme}")
+        # The new sentences: none here but elsewhere, and an open formula.
+        s.pg.set_viewport_size({"width": 1440, "height": 800})
+        s.hook("home.insertSheet")
+        time.sleep(0.6)
+        s.click_xy(700, 600)
+        s.key("ctrl+f", settle=0.8)
+        s.key("ctrl+a", settle=0.2)
+        s.pg.keyboard.type("item", delay=60)
+        for width in (1440, 480):
+            s.pg.set_viewport_size({"width": width, "height": 800})
+            time.sleep(1.0)
+            s.shot(f"{browser}-bar-none-here-{width}-{theme}")
+        s.pg.set_viewport_size({"width": 1440, "height": 800})
+        s.click_text("find:close")
+        s.hook("cell.set", cell="A1", input="an item")
+        s.click_xy(700, 600)
+        s.pg.keyboard.type("=A1*", delay=60)
+        s.key("ctrl+f", settle=0.8)
+        s.key("ctrl+a", settle=0.2)
+        s.pg.keyboard.type("item", delay=60)
+        s.pg.keyboard.press("Enter")
+        for width in (1440, 480):
+            s.pg.set_viewport_size({"width": width, "height": 800})
+            time.sleep(1.0)
+            s.shot(f"{browser}-bar-formula-{width}-{theme}")
 
 
 if __name__ == "__main__":

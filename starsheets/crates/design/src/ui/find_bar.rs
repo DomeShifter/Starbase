@@ -402,11 +402,12 @@ impl FindBar {
             match at {
                 Some(Place::Box(n)) if is_key(&e) => {
                     if types(&e) {
-                        self.page_undo = false;
-                        if n != WITH {
-                            // A step on the words from before.
-                            asked.step = 0;
+                        // The step first: typing goes on from where that went.
+                        if n != WITH && asked.step != 0 {
+                            self.held.push(e);
+                            continue;
                         }
+                        self.page_undo = false;
                     }
                     self.lanes[n].push(e);
                 }
