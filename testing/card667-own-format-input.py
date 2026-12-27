@@ -601,9 +601,13 @@ def numberslive(s, res):
 
 
 def manyodd(s, res):
-    File(s, "csv", b"a\r\n" + b"".join(b"- %d.25\r\n" % i for i in range(4100))).open(block=False)
-    s.shot(f"{s.br}-manyodd")
+    File(s, "csv", CSV).open(block=False)
+    many = File(s, "csv", b"a\r\n" + b"".join(b"- %d.25\r\n" % i for i in range(4100)))
+    # Not through s.open: the box dims the page, which its check of the theme takes for a dark one.
+    s.pg.goto(f"{s.base}/?file={many.id}&test")
+    s.wait_for(lambda: (s.snapshot() or {}).get("message"), 60, 1)
     said = json.dumps(s.snapshot().get("message"))
+    s.shot(f"{s.br}-manyodd")
     print(f"    the message: {said}", flush=True)
     res["says how many"] = "100 numbers" in said and "unusual way" in said
 
