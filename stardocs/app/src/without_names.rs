@@ -264,7 +264,8 @@ impl Rules {
             return None;
         }
         let from = part.rsplit_once("_rels/").map_or("", |(d, _)| d);
-        let old = whole_path(from, target);
+        // A part's own name can hold a "%20" too.
+        let old = [whole_path(from, target), whole_path(from, &plain_letters(target))].into_iter().find(|p| self.renamed.contains_key(p))?;
         let new = self.renamed.get(&old)?;
         self.met.insert(old);
         Some(format!("{}{}", target.strip_suffix(last(target)).unwrap_or_default(), last(new)))
@@ -373,8 +374,7 @@ fn text(b: &[u8]) -> Result<&str, String> {
 
 /// Where a relationship of a part in `folder` ("word/") leads: the name of the part.
 fn whole_path(folder: &str, target: &str) -> String {
-    let target = plain_letters(target);
-    let whole = if target.starts_with('/') { target } else { format!("{folder}{target}") };
+    let whole = if target.starts_with('/') { target.to_owned() } else { format!("{folder}{target}") };
     let mut out: Vec<&str> = Vec::new();
     for step in whole.split('/') {
         match step {

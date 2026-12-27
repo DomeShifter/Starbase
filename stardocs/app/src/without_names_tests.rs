@@ -16,7 +16,8 @@ const IN_AN_ORDINARY_ONE: &str = "ZqCreator ZqLastSaved ZqDescription ZqCategory
     ZqComment ZqReply ZqInitials ZqInsert ZqDelete ZqMoveFrom ZqMoveTo ZqFormat ZqParagraph ZqHeaderChange \
     ZqFooterChange ZqNoteChange ZqStore ZqVariable ZqMailData ZqQuickPart ZqEditor ZqBinding ZqSchema ZqTheme zqphoto ZqBudget";
 /// What stays: the texts a person sees, and what the window tells to check.
-const STAYS: &str = "KxBody KxTitle KxSubject KxKeyword KxCommentWords KxHeader KxFooter KxNote KxLink KxField KxBookmark KxAltText KxPropertyText KxStyle KxInserted";
+const STAYS: &str = "KxBody KxTitle KxSubject KxKeyword KxCommentWords KxHeader KxFooter KxNote KxLink KxField KxBookmark KxAltText KxPropertyText KxStyle KxInserted \
+    KxHidden KxTableTitle KxTableText";
 
 fn change(tag: &str, id: u32, who: &str, inside: &str) -> String {
     format!(r#"<w:{tag} w:id="{id}" w:author="{who}" w:date="2026-12-01T10:00:00Z">{inside}</w:{tag}>"#)
@@ -43,7 +44,7 @@ fn body() -> String {
     let object = r#"<w:r><w:object w:dxaOrig="1440" w:dyaOrig="1440"><v:shape id="s1" style="width:72pt;height:72pt"><v:imagedata r:id="rPic2" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Excel.Sheet.12" ShapeID="s1" DrawAspect="Content" ObjectID="_1" r:id="rObj"/></w:object></w:r>"#;
     let control = r#"<w:sdt><w:sdtPr><w:id w:val="5"/><w:dataBinding w:prefixMappings="xmlns:n='ZqBinding'" w:xpath="/n:a" w:storeItemID="{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>KxPropertyText</w:t></w:r></w:sdtContent></w:sdt>"#;
     let paragraphs = [
-        comment(1, &run("KxBody")) + &comment(2, &run(" words")),
+        comment(1, &run("KxBody")) + &comment(2, &run(" words")) + "<w:r><w:rPr><w:vanish/></w:rPr><w:t>KxHidden</w:t></w:r>",
         change("ins", 11, "ZqInsert", &run("KxInserted")) + &change("del", 12, "ZqDelete", "<w:r><w:delText>gone</w:delText></w:r>"),
         format!(
             r#"<w:moveFromRangeStart w:id="13" w:author="ZqMoveFrom" w:date="2026-12-01T10:00:00Z" w:name="move1"/>{}<w:moveFromRangeEnd w:id="13"/>"#,
@@ -74,12 +75,12 @@ fn body() -> String {
     );
     let paragraphs: String = paragraphs.iter().map(|p| format!("<w:p>{p}</w:p>")).collect();
     format!(
-        r#"{paragraphs}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{row}</w:tbl><w:p/><w:sectPr><w:headerReference w:type="default" r:id="rHead"/><w:footerReference w:type="default" r:id="rFoot"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#
+        r#"{paragraphs}<w:tbl><w:tblPr><w:tblCaption w:val="KxTableTitle"/><w:tblDescription w:val="KxTableText"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{row}</w:tbl><w:p/><w:sectPr><w:headerReference w:type="default" r:id="rHead"/><w:footerReference w:type="default" r:id="rFoot"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#
     )
 }
 
 fn full_of_names() -> Vec<u8> {
-    file_with("ZqBudget.xlsx", b"PK-not-a-table")
+    file_with("ZqBudget%20plan.xlsx", b"PK-not-a-table")
 }
 
 /// The file with a name in every place; `inside`: the attached file.
