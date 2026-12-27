@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, Response, header};
 use serde_json::json;
 
 use crate::store::Bad;
-use crate::{App, Shared, auth, blocking, error, photos, send_json, sharing, store, thumbs};
+use crate::{App, Shared, auth, blocking, error, old_previews, photos, send_json, sharing, store, thumbs};
 
 /// POST /api/files/ID/add-sheets: copies the sheets of the spreadsheet in the body (?name= gives
 /// its type) to the end of file ID, through its live room. Needs edit rights on ID.
@@ -81,7 +81,8 @@ struct Want {
 /// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
 /// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
 /// pictures untouched: card 258), else the light one.
-/// `?exact=1&version=V`: only the kept picture of that look and of version V, while V is the current
+/// No dark one of this version: made from the light one if the document has no pictures (old_previews.rs).
+/// `?exact=1&version=V`: only the picture of that look and of version V, while V is the current
 /// one; 404 otherwise. Drive repaints the light and the dark one together (card 638), so neither may
 /// be another version's or the other look's.
 pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, q: &HashMap<String, String>) -> Response<Body> {
@@ -95,11 +96,18 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
         Photo(String, String),
         Video(String, String),
         Pdf(PathBuf, String),
+        /// A document with only this light picture of this version, and a dark one asked for.
+        Turn {
+            path: String,
+            light: Vec<u8>,
+            version: String,
+        },
     }
     // Card 312 S3: who may see it is judged on the kept view (`Access::cached`, built again the
     // moment a share, account, mount or settings file changes) and the file is read WITHOUT the
     // store lock, so Drive tiles never wait behind a walk or a save. `None`: the view doesn't
     // have the file where it is now (moved by hand a moment ago): the old way, under the lock.
+    let exact = want.exact.is_some();
     let (a, me2, f2, want2) = (app.clone(), me.clone(), file.clone(), want.clone());
     let quick = crate::lockstat::spawn_blocking(move || -> Option<Result<Got, Response<Body>>> {
         let acc = sharing::Access::cached(&a.store, a.auth, me2.as_ref(), false);
@@ -137,6 +145,10 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
         let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
         if let Some(only) = &want.exact {
             let png = (*only == version).then(|| thumbs::cached_look(&app.store, f2, &version, dark)).flatten();
+            let light = (dark && png.is_none() && *only == version && old_previews::can(&path)).then(|| thumbs::cached(&app.store, f2, &version));
+            if let Some(light) = light.flatten() {
+                return Ok(Got::Turn { path, light, version });
+            }
             // Read without the store's lock: still this version afterwards, so no newer picture was let in.
             let still = png.filter(|_| app.store.version_of(&full).is_ok_and(|v| v == version));
             let tag = if dark { format!("{version}/dark") } else { version };
@@ -150,6 +162,9 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             return Ok(Got::Have(png, format!("{version}/dark")));
         }
         if let Some(png) = thumbs::cached(&app.store, f2, &version) {
+            if dark && old_previews::can(&path) {
+                return Ok(Got::Turn { path, light: png, version });
+            }
             return Ok(Got::Have(png, version));
         }
         // Photos use their thumbnail as a tile. PDFs show the top of page 1.
@@ -189,6 +204,26 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
                 _ => return error(404, "no poster"),
             }
         }
+        Ok(Got::Turn { path, light, version: v }) => {
+            /// One at a time, as the other drawings. A folder of old documents asks for all of them at
+            /// once: they wait here, without a thread each.
+            static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let turn = ONE.acquire().await;
+            let (app, v2) = (app.clone(), v.clone());
+            let done = crate::lockstat::spawn_blocking(move || {
+                let _turn = turn;
+                // A broken file must never cost more than its dark preview.
+                let make = std::panic::AssertUnwindSafe(|| old_previews::made(&app.store, &path, &v2, &light));
+                (std::panic::catch_unwind(make).ok().flatten(), light)
+            })
+            .await;
+            match done {
+                Ok((Some(dark), _)) => (dark, format!("{v}/{}", old_previews::TAG)),
+                Ok((None, light)) if !exact => (light, v),
+                Ok(_) => return error(404, "no picture of this version"),
+                Err(_) => return error(500, "server error"),
+            }
+        }
         Ok(got) => {
             let (store_root, f3) = (app.clone(), file.clone());
             let read = |full: &Path| std::fs::read(full).map_err(|_| "no such file".to_string());
@@ -196,7 +231,7 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
                 Got::Draw(name, full, v) => (Box::new(move |_| thumbs::from_bytes(&name, &read(&full)?)), v),
                 Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
                 Got::Pdf(full, v) => (Box::new(move |_| thumbs::from_pdf(read(&full)?)), v),
-                Got::Have(..) | Got::Video(..) => unreachable!(),
+                Got::Have(..) | Got::Video(..) | Got::Turn { .. } => unreachable!(),
             };
             let v2 = v.clone();
             let drawn = crate::lockstat::spawn_blocking(move || {

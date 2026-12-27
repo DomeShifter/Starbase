@@ -292,3 +292,18 @@ async fn a_folder_of_old_documents_at_once() {
         assert!(is_dark_of(&g.await.unwrap(), 40));
     }
 }
+
+/// The file, or its light preview, changed while this one was being made: not under the old version.
+#[tokio::test]
+async fn a_document_saved_meanwhile_gets_none() {
+    let one = One::new("Letter.docx", &plain());
+    let v = one.version();
+    let made = |version: &str, light: &[u8]| crate::old_previews::made(&one.app.store, "Letter.docx", version, light);
+    assert!(is_dark_of(&made(&v, &light(40)).unwrap(), 40));
+    assert!(made(&v, b"no picture").is_none());
+    std::fs::write(one.app.store.full("Letter.docx"), body(TEXT)).unwrap();
+    assert!(made(&v, &light(40)).is_none(), "saved since");
+    assert!(made(&one.version(), &light(40)).is_some());
+    std::fs::remove_file(one.app.store.full("Letter.docx")).unwrap();
+    assert!(made(&v, &light(40)).is_none(), "gone");
+}

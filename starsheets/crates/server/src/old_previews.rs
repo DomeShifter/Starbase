@@ -1,0 +1,129 @@
+//! A dark preview for a document that only has a light one (card 638): saved before Docs drew both,
+//! and not opened since by somebody who may change it. Made from the light one when nothing in the
+//! file is a picture, for a picture's colours are never turned. Any doubt: no dark one, and the light
+//! one is shown as before. Nothing is kept on disk, so it can't take the place of the one Docs draws.
+
+use std::io::{Cursor, Read};
+
+use crate::store::Store;
+use crate::summary::MAX_BYTES;
+use crate::thumbs::{MAX_READ, png_of};
+
+/// The end of its address tag, other than the real one's: Docs still sees that that one is missing.
+pub const TAG: &str = "dark-made";
+
+/// Elements that draw something else than text, lines and fills, or bring a page of their own.
+const DRAWN: [&[u8]; 5] = [b"drawing", b"pict", b"object", b"background", b"altChunk"];
+/// Folders of a Word file for pictures and other files.
+const FILES: [&str; 4] = ["media", "charts", "diagrams", "embeddings"];
+/// The longest element name looked at. Word's are far shorter.
+const MAX_NAME: usize = 64;
+
+/// Whether a file of this name can have one: Word files only.
+pub fn can(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".docx")
+}
+
+/// The dark preview of the document at `path` made from `light`, the kept light one of `version`.
+/// `None`: there may be a picture in it, or it isn't this version (any more).
+pub fn made(store: &Store, path: &str, version: &str, light: &[u8]) -> Option<Vec<u8>> {
+    let mut file = store.open_safe(path)?;
+    let mut bytes = Vec::new();
+    if file.metadata().ok()?.len() > MAX_READ || file.by_ref().take(MAX_READ + 1).read_to_end(&mut bytes).ok()? as u64 > MAX_READ {
+        return None;
+    }
+    if !only_text(&bytes) {
+        return None;
+    }
+    let dark = turned(light)?;
+    // Read without the store's lock: what was read is still this version, and so is the file there now.
+    let same = Store::file_version(&file.metadata().ok()?) == version && store.version_of(&store.safe_file(path)?).is_ok_and(|v| v == version);
+    same.then_some(dark)
+}
+
+/// Whether these are the bytes of a Word file in which nothing is, or may be, a picture. Reads no
+/// further than the first doubt, and never more than [`MAX_BYTES`] unpacked in all.
+fn only_text(bytes: &[u8]) -> bool {
+    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return false };
+    let mut texts = Vec::new();
+    let mut word = false;
+    for i in 0..zip.len() {
+        let Some(name) = zip.name_for_index(i).map(str::to_ascii_lowercase) else { return false };
+        let (folder, last) = name.rsplit_once('/').unwrap_or(("", &name));
+        if folder.split('/').any(|f| FILES.contains(&f)) {
+            return false;
+        }
+        match last.rsplit_once('.').map(|(_, end)| end) {
+            Some("xml") => {
+                word |= folder == "word";
+                texts.push(i);
+            }
+            // Links between the parts, and fonts.
+            Some("rels" | "odttf" | "ttf" | "otf") => {}
+            // A picture of the whole file for a file manager: not on the page.
+            _ if folder == "docprops" && last.starts_with("thumbnail.") => {}
+            _ if last.is_empty() => {}
+            _ => return false,
+        }
+    }
+    let mut left = MAX_BYTES;
+    word && texts.into_iter().all(|i| zip.by_index(i).is_ok_and(|part| draws_nothing(part, &mut left)))
+}
+
+/// Whether none of [`DRAWN`] is in this XML, whatever its prefix. `left`: the bytes that may still be read.
+fn draws_nothing(mut xml: impl Read, left: &mut u64) -> bool {
+    let mut buf = vec![0; 64 * 1024];
+    let mut name = Vec::with_capacity(MAX_NAME);
+    let mut in_name = false;
+    loop {
+        let n = match xml.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        let Some(rest) = left.checked_sub(n as u64) else { return false };
+        *left = rest;
+        for &b in &buf[..n] {
+            match b {
+                // Two bytes a letter: the names can't be read like this.
+                0 => return false,
+                b'<' => {
+                    name.clear();
+                    in_name = true;
+                }
+                _ if !in_name => {}
+                b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>' => {
+                    let own = name.rsplit(|&b| b == b':').next().unwrap_or_default();
+                    // `<!DOCTYPE`: names of its own could stand for anything.
+                    if DRAWN.contains(&own) || name.starts_with(b"!D") {
+                        return false;
+                    }
+                    in_name = false;
+                }
+                _ if name.len() == MAX_NAME => return false,
+                _ => name.push(b),
+            }
+        }
+    }
+}
+
+/// The light preview with every colour as Docs has it on its usual dark page. `None`: not a whole picture.
+fn turned(light: &[u8]) -> Option<Vec<u8>> {
+    let mut img = image::load_from_memory_with_format(light, image::ImageFormat::Png).ok()?.to_rgba8();
+    for p in img.pixels_mut() {
+        let [r, g, b, 255] = p.0 else { return None };
+        let [r, g, b] = ink([r, g, b]);
+        p.0 = [r, g, b, 255];
+    }
+    png_of(&image::DynamicImage::ImageRgba8(img)).ok()
+}
+
+/// The grey of Docs' usual dark page.
+const PAPER: i32 = 51;
+
+/// Docs' rule for a colour on that page (`RenderOptions::ink` in its engine, which the server doesn't
+/// have): the lightness turned and the hue kept, then lifted so that black is the paper.
+fn ink(c: [u8; 3]) -> [u8; 3] {
+    let shift = 255 - i32::from(c[0].max(c[1]).max(c[2])) - i32::from(c[0].min(c[1]).min(c[2]));
+    c.map(|v| (PAPER + (i32::from(v) + shift).clamp(0, 255) * (255 - PAPER) / 255) as u8)
+}

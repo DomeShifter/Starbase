@@ -230,7 +230,7 @@ pub fn tile(bytes: &[u8]) -> Result<Vec<u8>, String> {
     png_of(&image::DynamicImage::ImageRgba8(img.to_rgba8()))
 }
 
-fn png_of(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
+pub(crate) fn png_of(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     Ok(out.into_inner())

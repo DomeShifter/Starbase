@@ -128,6 +128,7 @@ mod newfile;
 mod noapp_literal_tests;
 mod notes;
 mod oidc;
+mod old_previews;
 mod page_person;
 #[cfg(test)]
 mod page_person_route_tests;
