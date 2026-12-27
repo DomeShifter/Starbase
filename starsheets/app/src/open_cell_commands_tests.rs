@@ -244,14 +244,14 @@ fn formatting_leaves_the_cell_open() {
 
 #[test]
 fn a_function_goes_into_the_open_formula() {
-    for (typed, after) in [("=A1+", "=A1+SUM()"), ("=", "=SUM()")] {
+    for (typed, after) in [("=A1+", "=A1+SUM("), ("=", "=SUM(")] {
         let mut h = typing("C5", typed);
         click_spot(&mut h, "toolbar:Functions");
         click_label(&mut h, "SUM");
         assert_eq!(open(&h).as_deref(), Some(after));
         type_text(&mut h, "B1");
         press(&mut h, Key::Enter);
-        assert_eq!(cell(&h, "C5"), after.replace("()", "(B1)"));
+        assert_eq!(cell(&h, "C5"), format!("{after}B1)"));
     }
 }
 
