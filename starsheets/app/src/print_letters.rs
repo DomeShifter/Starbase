@@ -81,7 +81,8 @@ impl Canvas {
         };
         let mut em = f64::from(em);
         let mut m = measure(em)?;
-        let side = (m.actual_bounding_box_left() + m.actual_bounding_box_right()).max(m.actual_bounding_box_ascent() + m.actual_bounding_box_descent());
+        let side =
+            (m.actual_bounding_box_left() + m.actual_bounding_box_right()).max(m.actual_bounding_box_ascent() + m.actual_bounding_box_descent());
         if side + 2.0 * PADDING + 1.0 > LARGEST {
             em = (em * (LARGEST - 2.0 * PADDING - 2.0) / side).floor().max(1.0);
             m = measure(em)?;
