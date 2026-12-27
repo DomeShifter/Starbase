@@ -43,3 +43,13 @@ fn the_page_sends_nothing_for_a_format_that_cannot_be_written() {
         assert!(why.contains("Save as .xlsx"), "{name}: {why}");
     }
 }
+
+/// Card 668: the page's own save writes back every cell nobody changed letter for letter.
+#[test]
+fn the_pages_own_save_keeps_the_text_of_every_other_cell() {
+    let text = "Day,Due,Code,Price,Account,Note\r\n31/05/2026,03/04/2026,007,1.50,12345678901234567890,\"Smith, \"\"Jo\"\"\"\r\n\
+                01/06/2026,05/04/2026,0800,2.00,00012345678901234567,\"plain\"\r\n";
+    let s = changed("Budget.csv", text);
+    let sent = page_bytes(&s.active().unwrap().wb, Some("Budget.csv")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&sent), text.replacen("03/04/2026", "850", 1));
+}
