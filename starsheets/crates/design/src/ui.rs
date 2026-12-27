@@ -1714,6 +1714,10 @@ fn strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, b
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
+                if button.is_some() {
+                    // The words stand in the middle of the button's height.
+                    ui.set_min_height(size::BUTTON_HEIGHT);
+                }
                 if let Some(img) = icon {
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
@@ -1732,6 +1736,16 @@ fn strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, b
 mod reason_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn a_strips_words_stand_in_the_middle_of_its_button() {
+        let mut h = Harness::builder().with_size(vec2(600.0, 90.0)).build_ui(|ui| {
+            notice_strip_button(ui, &Look::LIGHT, None, "This is a template.", "New document from it");
+        });
+        h.run();
+        let (words, button) = (h.get_by_label("This is a template.").rect(), h.get_by_label("New document from it").rect());
+        assert!((words.center().y - button.center().y).abs() < 1.5, "{words:?} {button:?}");
+    }
 
     /// The segmented switch: one part per label, a click on the other part reports it.
     #[test]

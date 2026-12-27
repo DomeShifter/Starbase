@@ -1748,6 +1748,9 @@ impl Shell {
             link.open_file_tab(&id);
         }
         let Some(mut n) = self.new_popup.take() else { return };
+        // Opened from the strip, the page would take the keyboard back from the name (as after any click on the bars).
+        app.canvas.want_focus = false;
+        app.canvas.focused = false;
         #[cfg(target_arch = "wasm32")]
         let (folders, files) = link.map(Link::new_listing).unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]

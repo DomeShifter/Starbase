@@ -112,3 +112,18 @@ fn a_made_template_is_said_with_how_to_use_it() {
     let m = starbase_design::ui::message_bar::current(&ctx).expect("a message");
     assert!(m.text.contains("“Club letter (2)”") && m.text.contains("New document from it"), "{}", m.text);
 }
+
+/// Opened by the strip's button: the page takes the keyboard back after a click on the bars, but not from the name.
+#[test]
+fn the_name_has_the_keyboard_after_the_strip_button() {
+    let mut h = window(1400.0);
+    let w = h.state_mut();
+    w.shell.open_template("ann", "ann", ("f1", "Club.dotx"), true);
+    w.app.canvas.want_focus = true;
+    w.app.canvas.focused = true;
+    steps(&mut h, 4);
+    assert!(!h.state().app.canvas.focused, "the page has it");
+    h.event(egui::Event::Text("Z".into()));
+    steps(&mut h, 3);
+    assert!(h.query_by_value("Z").is_some(), "the letter replaces the name");
+}
