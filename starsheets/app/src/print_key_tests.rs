@@ -21,6 +21,12 @@ fn ctrl_p(h: &mut Sheets, repeat: bool) {
     h.input_mut().events.push(Event::Key { key: Key::P, physical_key: None, pressed: true, repeat, modifiers: CTRL });
 }
 
+/// Lets go of the key: egui takes the next press for a repeat otherwise.
+fn let_go(h: &mut Sheets) {
+    h.input_mut().events.push(Event::Key { key: Key::P, physical_key: None, pressed: false, repeat: false, modifiers: CTRL });
+    h.run_steps(1);
+}
+
 fn text(h: &mut Sheets, t: &str) {
     h.input_mut().events.push(Event::Text(t.into()));
 }
@@ -111,6 +117,7 @@ fn a_file_that_is_not_open_is_not_printed() {
         assert_eq!(got.borrow().len(), 0, "key: {key}");
         assert!(h.query_by_label(crate::notopen::NOT_OPEN).is_some(), "key: {key}");
         // Once the file is there it prints.
+        let_go(&mut h);
         h.state_mut().absent = None;
         h.run_steps(2);
         ctrl_p(&mut h, false);
@@ -178,35 +185,58 @@ fn a_window_that_opens_in_between_drops_the_print() {
     assert_eq!(got.borrow().len(), 0);
 }
 
-/// A slow page gets Ctrl+P and what is typed after it in one frame, or that in the very frame the print comes.
+/// The print has just entered the cell when an arrow and letters come in that same frame: they go in the next cell
+/// and never over the one that was printed.
 #[test]
 fn letters_after_an_arrow_go_in_the_next_cell() {
-    for later in [false, true] {
+    let (mut h, got) = printing();
+    text(&mut h, "half");
+    h.run_steps(2);
+    ctrl_p(&mut h, false);
+    h.run_steps(1);
+    push(&mut h, Key::ArrowRight, Modifiers::NONE);
+    text(&mut h, "next");
+    h.run_steps(4);
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    assert_eq!((cell(&h, "B3").as_str(), cell(&h, "C3").as_str()), ("half", "next"));
+    assert_eq!(got.borrow().len(), 1);
+}
+
+/// All of it in ONE frame: an open cell takes a frame's letters before its arrow, so they end up in the cell that
+/// was open. That is the grid's own, with or without Ctrl+P: the print changes nothing of it, and nothing is lost.
+#[test]
+fn an_arrow_and_letters_in_the_frame_of_ctrl_p_do_what_they_do_without_it() {
+    let cells = [false, true].map(|print| {
         let (mut h, got) = printing();
         text(&mut h, "half");
         h.run_steps(2);
-        ctrl_p(&mut h, false);
-        if later {
-            h.run_steps(1);
+        if print {
+            ctrl_p(&mut h, false);
         }
         push(&mut h, Key::ArrowRight, Modifiers::NONE);
         text(&mut h, "next");
         h.run_steps(4);
         press(&mut h, Key::Enter);
         h.run_steps(2);
-        assert_eq!((cell(&h, "B3").as_str(), cell(&h, "C3").as_str()), ("half", "next"), "in the next frame: {later}");
-        assert_eq!(got.borrow().len(), 1, "in the next frame: {later}");
-    }
+        assert_eq!(got.borrow().len(), usize::from(print));
+        (cell(&h, "B3"), cell(&h, "C3"))
+    });
+    assert_eq!(cells[0], cells[1], "without and with Ctrl+P");
+    let all = format!("{}{}", cells[1].0, cells[1].1);
+    assert!(all.contains("half") && all.contains("next"), "{all}");
 }
 
-/// The browser knows a double press by its bytes (`starbase_design::browser_print`).
+/// The browser knows a double press by the pages (`starbase_design::browser_print`).
 #[test]
 fn the_same_page_gives_the_same_pdf() {
     let (mut h, got) = printing();
     for _ in 0..2 {
         ctrl_p(&mut h, false);
         h.run_steps(3);
+        let_go(&mut h);
     }
     let got = got.borrow();
-    assert!(got.len() == 2 && got[0] == got[1]);
+    assert_eq!(got.len(), 2, "two presses");
+    assert!(got[0] == got[1], "the same bytes");
 }

@@ -553,10 +553,13 @@ impl Link {
                 let s = link.state.borrow();
                 let why = no_print(s.page, s.version_shown);
                 drop(s);
-                why.map_or_else(|| print(pdf), |why| {
-                    link.news(why.to_string());
-                    Err(why.to_string())
-                })
+                why.map_or_else(
+                    || print(pdf),
+                    |why| {
+                        link.news(why.to_string());
+                        Err(why.to_string())
+                    },
+                )
             }));
         }
         services.async_saves = None;

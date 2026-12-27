@@ -329,7 +329,8 @@ fn a_message_that_stays_is_told_from_one_that_goes() {
 #[test]
 fn the_same_pages_made_a_second_later_are_the_same_pages() {
     let pdf = |time: &str, id: &str, words: &str| {
-        let xmp = format!("<xmp:CreateDate>{time}</xmp:CreateDate><xmpMM:InstanceID>{id}</xmpMM:InstanceID><xmpMM:DocumentID>{id}</xmpMM:DocumentID>");
+        let xmp =
+            format!("<xmp:CreateDate>{time}</xmp:CreateDate><xmpMM:InstanceID>{id}</xmpMM:InstanceID><xmpMM:DocumentID>{id}</xmpMM:DocumentID>");
         format!("%PDF-1.7\n{words}\n/CreationDate(D:{time}Z)\n{xmp}\n/ID[({id})({id})]\n%%EOF").into_bytes()
     };
     let first = pages(&pdf("20261227080159", "aaaa", "Budget"));
