@@ -117,6 +117,8 @@ fn the_last_edits_are_saved_first_and_it_goes_once() {
     assert_eq!(b.step(1.1, at(Saves::Done), quiet), Do::Nothing);
     assert_eq!(b.answered(1, Ok(())), Heard::Leave);
     assert!(b.running(), "nothing can be typed until the page is gone");
+    // The browser asked before leaving, and Stay was pressed.
+    assert_eq!(b.step(22.0, at(Saves::Done), quiet), Do::Stop(LATE_BUT_GONE));
 }
 
 /// Refused at once, or never saved: it stays, says which, and does not go later when saving works again.
@@ -124,6 +126,7 @@ fn the_last_edits_are_saved_first_and_it_goes_once() {
 fn edits_that_cannot_be_saved_keep_the_file_here() {
     for (saves, at_s, limit, why) in [
         (Saves::Offline, 0.0, 10.0, OFFLINE),
+        (Saves::SignedOut, 0.0, 10.0, SIGN_IN),
         (Saves::Failed, 0.0, 10.0, FAILED),
         (Saves::Coming, 10.5, FILE_LIMIT_S, TOO_LONG),
         (Saves::Coming, 40.5, LIVE_LIMIT_S, TOO_LONG),
@@ -154,7 +157,7 @@ fn another_file_a_copy_or_a_refusal_stops_it() {
         let n = b.start(0.0, at(Saves::Done), 10.0, false).unwrap();
         b.looked(0.0, n, None);
         assert_eq!(b.step(0.1, page, |_| Confirm::Yes), Do::Stop(why), "{page:?}");
-        // What happened before the click is no matter.
+        // Counted before the click is no matter here: Sheets itself refuses while such a message is unread.
         let b = ToBin::default();
         b.start(0.0, page, 10.0, true);
         b.step(0.0, page, quiet);

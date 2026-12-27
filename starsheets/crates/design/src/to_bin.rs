@@ -21,7 +21,7 @@ const LATE_BUT_GONE: &str = "The file is in the bin now. You can bring it back f
 const OFFLINE: &str =
     "Not moved to the bin: there is no connection to the server, so your last changes can't be saved yet. Try again when it is back.";
 const FAILED: &str = "Not moved to the bin: your last changes couldn't be saved. You can still move the file to the bin from Drive.";
-const TOO_LONG: &str = "Not moved to the bin: the file is still being saved, perhaps because someone is typing. Try again in a moment.";
+const TOO_LONG: &str = "Not moved to the bin: the file is still being saved, perhaps because someone is typing. Try again in a moment, or move it to the bin from Drive.";
 const REFUSED: &str = "Not moved to the bin: one of your last changes was not saved. Look at what is on the page, then try again.";
 const COPIED: &str =
     "Not moved to the bin: your last changes were saved in another file, or under another name. Look at which file is open, then try again.";
@@ -37,6 +37,7 @@ pub enum Saves {
     Done,
     Coming,
     Offline,
+    SignedOut,
     Failed,
 }
 
@@ -117,6 +118,8 @@ struct Run {
     id: String,
     copies: u32,
     refused: u32,
+    /// The bin said yes. The page can still be here: the browser asked, and Stay was pressed.
+    gone: bool,
 }
 
 impl Run {
@@ -142,6 +145,7 @@ impl ToBin {
             return None;
         }
         r.number += 1;
+        r.gone = false;
         (r.limit, r.id, r.copies, r.refused) = (limit, page.id.to_string(), page.copies, page.refused);
         r.to(if own { Step::Saving { quiet: false } } else { Step::Looking }, now);
         (!own).then_some(r.number)
@@ -177,7 +181,8 @@ impl ToBin {
         let mut r = self.0.borrow_mut();
         let waited = now - r.since;
         if step == Step::Going {
-            return if waited > GO_LIMIT_S { r.stop(NO_ANSWER) } else { Do::Nothing };
+            let why = if r.gone { LATE_BUT_GONE } else { NO_ANSWER };
+            return if waited > GO_LIMIT_S { r.stop(why) } else { Do::Nothing };
         }
         if answer == Confirm::Cancel {
             r.step = Step::Idle;
@@ -196,6 +201,7 @@ impl ToBin {
             Step::Saving { .. } if waited > r.limit => return r.stop(TOO_LONG),
             Step::Saving { quiet } => match page.saves {
                 Saves::Offline => return r.stop(OFFLINE),
+                Saves::SignedOut => return r.stop(SIGN_IN),
                 Saves::Failed => return r.stop(FAILED),
                 Saves::Done if quiet => {
                     r.to(Step::Going, now);
@@ -265,7 +271,8 @@ impl ToBin {
         let mut r = self.0.borrow_mut();
         let waited_for = r.step == Step::Going && r.number == number;
         if waited_for {
-            r.step = if answer.is_ok() { Step::Going } else { Step::Idle };
+            r.gone = answer.is_ok();
+            r.step = if r.gone { Step::Going } else { Step::Idle };
         }
         match answer {
             Ok(()) if waited_for => Heard::Leave,

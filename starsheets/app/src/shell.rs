@@ -1886,7 +1886,10 @@ fn enters_draft(app: &mut SheetApp) -> bool {
 pub(crate) fn settle_for_bin(app: &mut SheetApp, writing_note: bool) -> bool {
     use starbase_design::to_bin::half_written;
     let changed = app.editor.as_ref().filter(|e| e.original.as_ref() != Some(&e.text));
-    let why = if writing_note {
+    let why = if crate::arrived::unread_changes() {
+        // Those words are only in that message: they would not be in the file that comes back.
+        Some("Not moved to the bin: a change you typed was not saved. Read and close that message first, then try again.".into())
+    } else if writing_note {
         Some(half_written("a note or a comment"))
     } else if app.text_box_editor.is_some() {
         Some(half_written("in a text box"))

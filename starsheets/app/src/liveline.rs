@@ -57,7 +57,8 @@ pub(crate) fn save_line(
 /// the bin isn't written any more. `waiting`: edits not handed to live editing yet, or a rename on its way.
 pub(crate) fn saves(state: Option<SaveState>, waiting: bool) -> Saves {
     match state {
-        Some(SaveState::Offline | SaveState::SignedOut | SaveState::Connecting) => Saves::Offline,
+        Some(SaveState::SignedOut) => Saves::SignedOut,
+        Some(SaveState::Offline | SaveState::Connecting) => Saves::Offline,
         Some(SaveState::Problem | SaveState::Gone) => Saves::Failed,
         Some(SaveState::Saving | SaveState::Opening) => Saves::Coming,
         _ if waiting => Saves::Coming,
@@ -173,6 +174,7 @@ mod tests {
         assert_eq!(of(true, false, true, Some("the disk is full")), Saves::Failed);
         assert_eq!(saves(Some(SaveState::Saved), true), Saves::Coming, "typed a moment ago");
         assert_eq!(saves(None, true), Saves::Coming);
+        assert_eq!(saves(Some(SaveState::SignedOut), true), Saves::SignedOut);
     }
 
     #[test]

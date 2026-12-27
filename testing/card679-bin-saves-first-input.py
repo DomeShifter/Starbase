@@ -5,6 +5,8 @@
           and the words are still on the page. When saving works again, the same row bins it with the words in it
   down    nothing reaches the server at all: the same
   typed   typed and binned straight after: the words are in the file that comes back from the bin
+  open    (Slides) the cursor is still in a text box, or in a table cell, when Move to bin is chosen: the words are in the
+          file that comes back
   asked   someone who can't bring the file back is asked first; Cancel leaves the file, Move to bin takes it
 
   card679-bin-saves-first-input.py [--testn N] [--browser firefox] [--only cut,typed] [--apps sheets,docs]
@@ -28,7 +30,13 @@ J = {"content-type": "application/json"}
 APPS = {"sheets": ("sheet", "/"), "docs": ("doc", "/docs/"), "slides": ("slides", "/slides/")}
 TITLE = """<p:sp><p:nvSpPr><p:cNvPr id="99" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1219200" y="1371600"/>\
 <a:ext cx="9753600" cy="702000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p>\
-<a:pPr algn="ctr"/><a:r><a:rPr lang="en-GB" sz="4000"/><a:t>TITLE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"""
+<a:pPr algn="ctr"/><a:r><a:rPr lang="en-GB" sz="4000"/><a:t>TITLE</a:t></a:r></a:p></p:txBody></p:sp>TABLE</p:spTree>"""
+CELL = """<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-GB" sz="2000"/><a:t>%s</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"""
+TABLE = f"""<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="98" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>\
+<p:xfrm><a:off x="1219200" y="3429000"/><a:ext cx="9753600" cy="702000"/></p:xfrm><a:graphic>\
+<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="4876800"/><a:gridCol w="4876800"/>\
+</a:tblGrid><a:tr h="702000">{CELL % "LEFT"}{CELL % "RIGHT"}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"""
+WHERE = {"text box": (758, 282), "table cell": (562, 448)}  # their middles on the slide
 failed = []
 
 
@@ -65,7 +73,7 @@ class File:
             out = io.BytesIO()
             with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
                 for n, d in parts(was.body()).items():
-                    z.writestr(n, d.replace(b"</p:spTree>", TITLE.encode()) if n == "ppt/slides/slide1.xml" else d)
+                    z.writestr(n, d.replace(b"</p:spTree>", TITLE.replace("TABLE", TABLE).encode()) if n == "ppt/slides/slide1.xml" else d)
             r = self.ada.put(url, data=out.getvalue(), headers={"If-Match": was.headers["etag"]})
             s.need(r.ok, "a title to type in", r.status)
 
@@ -119,8 +127,8 @@ class File:
             return ""
         return " ".join(str(b.get("text") if isinstance(b, dict) else b) for b in seen if b)
 
-    def type(self, word):
-        """Types `word` and leaves it as someone does who goes straight to the menu."""
+    def type(self, word, into="text box", leave=True):
+        """Types `word` and leaves it as someone does who goes straight to the menu; not `leave`: the cursor stays in it."""
         s = self.s
         if self.app == "sheets":
             s.hook("selection.set", range="B2")
@@ -128,11 +136,11 @@ class File:
         elif self.app == "docs":
             s.pg.mouse.click(700, 420)
         else:
-            s.pg.mouse.dblclick(758, 282)
+            s.pg.mouse.dblclick(*WHERE[into])
             time.sleep(0.5)
             s.pg.keyboard.press("Control+End")
         s.pg.keyboard.type(word)
-        if self.app != "docs":  # a cell is entered; a text box is left
+        if leave and self.app != "docs":  # a cell is entered; a text box is left
             s.pg.keyboard.press("Enter" if self.app == "sheets" else "Escape")
 
     def bin(self):
@@ -221,6 +229,22 @@ def typed(s, app):
     check(f"{app}, typed: the last word is in the file that comes back", word in f.words(back=True))
 
 
+def opened(s, app):
+    """Slides: a box or a cell with the cursor still in it. Sheets' open cell and box are in its own tests."""
+    for into, old in (("text box", "TITLE"), ("table cell", "LEFT")):
+        with s.setup(f"{app} open"):
+            f = File(s, app)
+            f.open()
+            s.need(old in f.words(), f"the {into} is there")
+        word = f"open{time.time_ns() % 10**8}"
+        f.type(word, into, leave=False)
+        s.need(s.wait_for(lambda: s.snapshot("editing"), 5, 0.1), f"the cursor is in the {into}")
+        s.shot(f"card679-{app}-open-{into.replace(' ', '-')}")
+        f.bin()
+        if check(f"{app}, open {into}: the file goes to the bin", s.wait_for(lambda: not f.listed(), 60, 0.3), f.said()):
+            check(f"{app}, open {into}: the words are in the file that comes back", old + word in f.words(back=True).replace(" ", ""))
+
+
 def asked(s, app):
     """s: bob. The file is ada's own, and he may edit it."""
     with s.setup("ada's file, open for bob"):
@@ -248,16 +272,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--testn")
     ap.add_argument("--browser")
-    ap.add_argument("--only", default="cut,down,typed,asked")
+    ap.add_argument("--only", default="cut,down,typed,open,asked")
     ap.add_argument("--apps", default="sheets,docs,slides")
     o = ap.parse_args()
     for app in o.apps.split(","):
         for case in o.only.split(","):
+            if case == "open" and app != "slides":
+                continue
             with Session(o.browser, testn=o.testn, outdir="shots") as s:
                 with s.setup("sign in"):
                     s.sign_in(*(("bob", "bobspassword") if case == "asked" else ("ada", "adapassword")))
                 try:
-                    globals()[case](s, app)
+                    {"open": opened}.get(case, globals().get(case))(s, app)
                 except Exception as e:  # one case must not hide the others
                     s.shot(f"card679-{app}-{case}-FAILED")
                     check(f"{app}, {case}: finished", False, repr(e))
