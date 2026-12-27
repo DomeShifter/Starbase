@@ -2427,7 +2427,7 @@ mod tests {
                 h.state_mut().2 = None;
             }
             h.run_steps(3);
-            h.get_by_label("Print").click();
+            h.get_by_label("Print Ctrl+P").click();
             h.run_steps(3);
             assert_eq!(printed.get(), prints, "open: {open}");
             assert_eq!(crate::arrived::state(&h.state().0)["count"], 1, "said once, while it was not open");

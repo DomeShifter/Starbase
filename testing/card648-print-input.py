@@ -131,6 +131,7 @@ def sheets():
         res["sheets: the PDF is given back"] = p.live() == 0
         if len(s.ctx.pages) == 1:
             s.key("Escape", settle=1.5)
+            with s.setup(): s.hook("selection.set", range="B3")
             subprocess.run(["xdotool", "type", "--delay", "60", "half"]); time.sleep(0.5)
             before = p.n()["asked"]
             s.key("ctrl+p", settle=0.1)
@@ -175,12 +176,12 @@ def sheets():
         said = json.dumps(s.snapshot())
         print("  sheets, still loading:", p.n(), "isn't open" in said, flush=True)
         res["sheets: a file still loading is not printed"] = p.n()["pdfs"] == 0 and "isn't open" in said
-        s.key("Escape", settle=0.8)
-        unsaid = "isn't open" not in json.dumps(s.snapshot())
+        # Its message stays until Close; the next press is counted in it.
+        before = s.snapshot("arrived.foot") or ""
         s.click_text("toolbar:print", settle=1.5); screen("sheets-loading-toolbar")
-        said = json.dumps(s.snapshot())
-        print("  sheets, still loading, toolbar:", p.n(), "message gone before", unsaid, "isn't open" in said, flush=True)
-        res["sheets: a file still loading is not printed (toolbar)"] = p.n()["pdfs"] == 0 and unsaid and "isn't open" in said
+        after = s.snapshot("arrived.foot") or ""
+        print("  sheets, still loading, toolbar:", p.n(), repr(before), repr(after), flush=True)
+        res["sheets: a file still loading is not printed (toolbar)"] = p.n()["pdfs"] == 0 and "times" not in before and after.startswith("2 times")
         s.key("Escape", settle=0.8)
         not_downloaded(s, "still loading")
 
