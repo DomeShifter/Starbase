@@ -539,6 +539,12 @@ fn a_click_that_slips_on_the_x_still_closes() {
         press_move_release(&mut h, at, vec2(slip, 0.0));
         assert!(!h.state().p.is_open(), "moved by {slip}");
     }
+    // Pressed and then thought better of: the panel stays where it is, and open.
+    let mut h = emoji_window();
+    let panel = h.state().p.rect();
+    let at = top_button(&h, "Close").center();
+    press_move_release(&mut h, at, vec2(0.0, 60.0));
+    assert_eq!((h.state().p.is_open(), h.state().p.rect()), (true, panel));
 }
 
 #[test]
