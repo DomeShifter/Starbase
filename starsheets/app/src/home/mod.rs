@@ -136,9 +136,9 @@ pub(crate) use photos::said;
 /// "Scan for new photos now", run by Settings > Photos (account.rs).
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::scan::ScanNow as PhotosScan;
-/// Files dropped on the window for the home screen, each with its last-modified time (ms; 0 =
-/// unknown), taken by [`Home::upload`] (card 193 S4 data review 3: the date goes with the bytes).
-pub(crate) type Drops = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>, u64)>>>;
+mod dropped;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use dropped::DropTo;
 mod animated;
 mod commands;
 #[cfg(test)]
@@ -185,6 +185,8 @@ mod typed_list_tests;
 mod undo;
 #[cfg(test)]
 mod undo_jobs_tests;
+#[cfg(test)]
+mod upload_arrives_tests;
 mod video;
 mod viewer;
 mod viewopts;
@@ -319,9 +321,16 @@ enum Reply {
     Refresh,
     /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
     Uploaded(usize, crate::store::Answer),
-    /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
-    /// Files to upload: folder, name, bytes, last-modified time (ms; 0 = unknown).
-    UploadFiles(Vec<(String, String, Vec<u8>, u64)>),
+    /// Files just picked, and where they go.
+    Picked(DropTo, Vec<crate::store::PickedFile>),
+    /// The files of a folder just picked, and the folder they go into.
+    PickedFolder(String, Vec<crate::store::PickedFile>),
+    /// Files picked after Resume.
+    Resumed(Vec<crate::store::PickedFile>),
+    /// A file on the upload bar was read: its id there, and its bytes.
+    Read(usize, crate::store::FileRead),
+    /// Upload folder: the answer about a folder to make (which picked folder, its path there).
+    FolderMade(usize, String, crate::store::Answer),
     /// A copy was made or runs as a job (the server's answer); `photos`: pasted into the Photos
     /// folder shown, list it again.
     Copied {
@@ -515,6 +524,8 @@ pub struct Home {
     photos: photos::PhotoMode,
     /// Drive's Upload and Upload folder: one overall progress (upload_batch.rs, shared with Photos).
     uploads: upload_batch::UploadBatch,
+    /// Folders picked with "Upload folder" whose files are not all sent off yet.
+    folder_jobs: folder_upload::Jobs,
     photo_nav: photos::shell::Navigation,
     /// The file preview over the Drive (filepreview.rs), when open.
     file_preview: Option<filepreview::FilePreview>,
@@ -1747,7 +1758,10 @@ impl Home {
     /// Card 424: starting the page again would lose picture edits not saved, or files not sent yet.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn holds_work(&self) -> bool {
-        self.photos.editor.as_ref().is_some_and(photo_edit::Editor::dirty) || self.photos.up.batch.holds_files() || self.uploads.holds_files()
+        self.photos.editor.as_ref().is_some_and(photo_edit::Editor::dirty)
+            || self.photos.up.holds_files()
+            || self.uploads.holds_files()
+            || self.just_picked()
     }
 
     /// Something typed on the home screen is not saved yet (an open Kanban card or board, card 94; a note, card 424):
@@ -2499,12 +2513,11 @@ impl Home {
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
-                Reply::UploadFiles(files) => {
-                    for (folder, name, bytes, modified) in files {
-                        self.uploads.add(&folder, name, bytes, modified, false);
-                    }
-                    ctx.request_repaint();
-                }
+                Reply::Picked(to, files) => self.take_files(ctx, to, files),
+                Reply::PickedFolder(base, files) => self.take_folder(ctx, &base, files),
+                Reply::Resumed(files) => self.take_resumed(ctx, files),
+                Reply::Read(id, bytes) => self.file_read(ctx, id, bytes),
+                Reply::FolderMade(key, dir, answer) => self.folder_made(ctx, key, dir, answer),
                 Reply::Copied { start, answer, photos } => {
                     self.copy_answered(ctx, start, &answer);
                     self.refresh(ctx);
@@ -2685,37 +2698,15 @@ impl Home {
             self.refresh(ctx);
         }
         // Resume after a reload: the same files picked again carry on from the server's offset
-        // (only in their own folder, with the same name + size + modified date; card 193 Q2).
-        if self.uploads.take_want_pick()
-            && let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string))
-        {
-            self.upload_files_to(ctx, &folder);
+        // (same name + size + modified date; card 193 Q2), each in its own folder, whatever folder
+        // is open now.
+        if self.uploads.take_want_pick() {
+            let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+            self.store.pick_files(Box::new(move |files| {
+                inbox.borrow_mut().push(Reply::Resumed(files));
+                ctx.request_repaint();
+            }));
         }
-    }
-
-    /// Files dropped on the page or picked with Upload: saved into the folder shown, any type,
-    /// under their own name (`as_is`: photo.jpg stays photo.jpg). `modified` (ms; 0 = unknown) is
-    /// the file's own last-modified time, handed over with its bytes (card 193 S4 data review 3):
-    /// a refused file's date goes with it, never to a later file.
-    pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>, modified: u64) {
-        if self.photos.alb.tab.folder_grid()
-            && let Some(folder) = self.photo_folder()
-        {
-            self.photos.upload_add(&folder, name, bytes, modified);
-            ctx.request_repaint();
-            return;
-        }
-        if self.view_only_here() {
-            self.error = Some(VIEW_ONLY.into());
-            ctx.request_repaint();
-            return;
-        }
-        let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string)) else {
-            self.error = Some("My files is unavailable.".into());
-            return;
-        };
-        self.uploads.add(&folder, name, bytes, modified, false);
-        ctx.request_repaint();
     }
 
     fn want_thumb(&mut self, ctx: &egui::Context, f: &FileRow) {

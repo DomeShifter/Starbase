@@ -66,15 +66,19 @@ impl UploadBatch {
     }
 
     /// File `id` has its fingerprint. The same bytes as an earlier file of this batch that is not
-    /// finished: this one is not sent (that one is), and it is listed as such.
+    /// finished: this one is not sent (that one is), and it is listed as such. In Drive only for the
+    /// same folder and name: the same file in two folders, or under two names, is two files (card
+    /// 675). Photos (`skip_dup`) keeps one copy of a picture, whatever its name (card 193).
     fn hashed(&mut self, id: usize, hash: String) {
         let Some(pos) = self.items.iter().position(|u| u.id == id) else { return };
-        let size = self.items[pos].size;
+        let u = &self.items[pos];
+        let (size, photos) = (u.size, u.skip_dup);
         let twin = self.items[..pos]
             .iter()
             .find(|o| {
                 o.twin.is_none()
                     && o.size == size
+                    && (photos || (o.folder == u.folder && o.name == u.name))
                     && o.hash.as_deref() == Some(hash.as_str())
                     && matches!(o.status, Status::Checking | Status::Waiting | Status::Sending | Status::Duplicate)
             })
