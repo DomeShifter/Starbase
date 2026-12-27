@@ -94,12 +94,21 @@ pub struct Hands {
 pub struct Joins {
     /// The file as this page last read or stored it: its version and bytes.
     start: Option<(String, Vec<u8>)>,
-    /// Saves that ended without a definite answer: the version each was made on, and its bytes in short.
-    /// Only those made on `start` matter ([`Joins::made_on`]): the server stores a save only over the very
+    /// Saves that may be in the file for all this page knows. Only those made on `start` matter ([`Joins::made_on`]): the server stores a save only over the very
     /// version it was made on, however late it comes.
-    unanswered: Vec<(String, u64)>,
+    unsure: Vec<Unsure>,
     newer: Option<(Newer, f64)>,
     rounds: u32,
+}
+
+/// A save without a definite answer.
+#[derive(Clone, PartialEq, Eq)]
+struct Unsure {
+    made_on: String,
+    /// Its bytes in short.
+    bytes: u64,
+    /// It was refused, which is an answer; but the network may have sent it twice, and this was the second.
+    refused: bool,
 }
 
 fn in_short(bytes: &[u8]) -> u64 {
@@ -112,7 +121,7 @@ impl Joins {
     /// The file was read and is on the page.
     pub fn read(&mut self, version: &str, bytes: Vec<u8>) {
         self.start = Some((version.to_string(), bytes));
-        self.unanswered.retain(|(made_on, _)| made_on == version);
+        self.unsure.retain(|save| save.made_on == version);
     }
 
     /// A save of this page is the file now.
@@ -129,25 +138,24 @@ impl Joins {
     /// The server's answer to `save`, or that none came.
     pub fn heard(&mut self, save: &Save, answer: &Result<u16, String>) {
         // The server's own "done" or "no" is definite; that it is broken, or took too long, is not.
-        let definite = matches!(answer, Ok(200..=299 | 400..=407 | 409..=499));
-        let this = (save.base.clone(), in_short(&save.bytes));
-        if !definite && !self.unanswered.contains(&this) {
-            self.unanswered.push(this);
+        let definite = matches!(answer, Ok(200..=299 | 400..=407 | 410..=499));
+        let this = Unsure { made_on: save.base.clone(), bytes: in_short(&save.bytes), refused: *answer == Ok(409) };
+        if !definite && !self.unsure.contains(&this) {
+            self.unsure.push(this);
         }
     }
 
     /// THE RULE: the file somebody commented on is `start` or the refused save itself, whichever of them
-    /// the newer file shows; when another save had no answer it may be that one, so it is a copy.
+    /// the newer file shows; when another save had no definite answer it may be that one, so it is a copy.
     ///
     /// Taken for the wrong one, what this person did to a comment since would count as undone there.
     fn made_on<'a>(&'a self, newer: &'a Newer) -> Result<&'a [u8], String> {
         let (version, start) = self.start.as_ref().ok_or("the file as it was isn't known")?;
         let (start, sent) = (start.as_slice(), newer.save.bytes.as_slice());
         let mine = in_short(sent);
-        let mut lost = self.unanswered.iter().filter(|(made_on, _)| made_on == version).peekable();
-        let had_no_answer = lost.peek().is_some();
-        if lost.any(|(_, bytes)| *bytes != mine) {
-            return Err("another save had no answer, and may be what they commented on".into());
+        let unsure = || self.unsure.iter().filter(|save| save.made_on == *version);
+        if unsure().any(|save| save.bytes != mine) {
+            return Err("another save had no definite answer, and may be what they commented on".into());
         }
         match (only_comments_differ(start, &newer.bytes), only_comments_differ(sent, &newer.bytes)) {
             (true, false) => Ok(start),
@@ -156,7 +164,9 @@ impl Joins {
             (true, true) => match shows(start, sent, &newer.bytes)? {
                 (true, true) => Err("only part of what was done to comments here is in the file".into()),
                 (true, false) => Ok(sent),
-                (false, false) if had_no_answer => Err("a save had no answer, and nothing tells whether it is in the file".into()),
+                (false, false) if unsure().any(|save| !save.refused) => {
+                    Err("a save had no answer, and nothing tells whether it is in the file".into())
+                }
                 (false, _) => Ok(start),
             },
         }
