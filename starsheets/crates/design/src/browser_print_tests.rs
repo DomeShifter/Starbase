@@ -148,8 +148,8 @@ fn a_frame_that_never_loads_does_not_swallow_the_next_press() {
     assert_eq!((b.made, b.frame, b.live.len()), (2, Some(2), 1));
     b.loaded(1, true); // the old one after all
     assert_eq!(b.prints, 0, "an old frame's load is dropped");
-    b.loaded(2, true);
-    assert_eq!(b.prints, 1);
+    b.loaded(2, false);
+    assert_eq!((b.prints, b.tabs), (0, 1), "nor is it taken for the new one's");
 }
 
 /// Presses, loads that come late, never or refused, tabs blocked or not, the message closed or answered, in any
