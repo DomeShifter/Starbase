@@ -7,6 +7,8 @@
 //! No browser tells the page when its print window closes, and a long print can still be reading the frame then.
 //! So the last PDF's frame stays until the next print, never more than one.
 
+#![cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code, reason = "the rules are used in the browser and in tests"))]
+
 /// The message bar's owner of what is said here.
 pub const OWNER: &str = "print";
 /// Said when the browser blocked the new tab.
@@ -136,13 +138,11 @@ impl Rules {
 }
 
 /// Says that the tab was blocked. It stays until it is answered: the press of Print has no other answer.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only a browser blocks a tab; tests say it"))]
 fn say_blocked(ctx: &egui::Context) {
     crate::ui::message_bar::say_until_closed_with(ctx, OWNER, BLOCKED, OPEN);
 }
 
 /// Whether the message about the blocked tab is up.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only a browser blocks a tab; tests ask it"))]
 fn shown(ctx: &egui::Context) -> bool {
     crate::ui::message_bar::current(ctx).is_some_and(|m| m.owner == OWNER)
 }
