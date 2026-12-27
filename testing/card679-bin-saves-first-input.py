@@ -137,8 +137,6 @@ class File:
 
     def bin(self):
         s = self.s
-        if "menu:File" not in self.targets() or s.snapshot("message"):
-            s.click_text("Close")  # Sheets says it in a window
         s.click_text("menu:File")
         s.wait_for(lambda: self.row(), 6, 0.1)
         s.need(self.row(), f"File has Move to bin in {self.app}", sorted(self.targets())[:60])

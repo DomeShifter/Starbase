@@ -65,8 +65,6 @@ enum Reply {
     /// An .xlsx copy of what is open was made (its id), to open in this tab; or why not.
     Copied(Arc<Workbook>, Result<String, String>),
     Failed(String),
-    /// Move to bin: the file stays, or nobody knows; the words.
-    NotBinned(String),
     /// The file of the address could not be read.
     NotOpened(Why),
     /// Nor this time: nobody is signed in any more.
@@ -563,8 +561,6 @@ impl Files {
                 self.copies += 1;
                 self.save_copy(ctx, doc, sent, folder, false);
             }
-            Reply::NotBinned(e) if e == starbase_design::drive::SIGN_IN => crate::account::ask_sign_in(),
-            Reply::NotBinned(e) => app.message = Some(("Move to bin".into(), e)),
             Reply::Failed(e) if e == "please sign in" => {
                 self.save_failed();
                 self.status.clear();
@@ -947,10 +943,11 @@ impl Files {
     /// Every frame: the window over the page while Move to bin runs, and what comes of it.
     fn bin_ui(&mut self, ctx: &egui::Context) {
         let page = self.bin_page(self.link.as_ref().map_or("", |l| l.id.as_str()));
-        let (inbox, again) = (self.inbox.clone(), ctx.clone());
-        let say = move |words| {
-            inbox.borrow_mut().push(Reply::NotBinned(words));
-            again.request_repaint();
+        let bar = ctx.clone();
+        // On the bar, not in a box: the last words can come when the person is typing again.
+        let say = move |words: String| match words.as_str() {
+            starbase_design::drive::SIGN_IN => crate::account::ask_sign_in(),
+            words => starbase_design::to_bin::say(&bar, words),
         };
         let draw = |window| crate::house::to_bin(ctx, window);
         self.to_bin.frame(ctx, page, draw, (API, &page_url("")), say, || set_unsaved_flag(false));

@@ -278,8 +278,8 @@ impl ToBin {
     }
 }
 
-/// Docs and Slides say why the file is not in the bin on the bar, until it is closed: nothing else on the page tells,
-/// and there is no sign-in window in them.
+/// Says why the file is not in the bin on the bar, until it is closed: nothing else on the page tells. Docs and Slides
+/// have no sign-in window, so the words say where to sign in.
 pub fn say(ctx: &egui::Context, words: &str) {
     let signed_out = "Not moved to the bin: you're signed out. Sign in on the home screen in another tab, then try again.";
     crate::ui::message_bar::say_until_closed(ctx, "tobin", if words == SIGN_IN { signed_out } else { words });
