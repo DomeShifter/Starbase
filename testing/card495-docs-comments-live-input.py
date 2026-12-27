@@ -161,6 +161,15 @@ class Two:
     def files(self):
         return [f["name"] for f in self.owner.get(self.s.base + "/api/files").json()["files"] if self.stem in f["name"]]
 
+    def bob_reads(self):
+        """His page is of before her last save: he loads the file as it is now. The server takes what a commenter does only on
+        the newest version. The numbers of the comments on his page."""
+        self.bob.pg.close(run_before_unload=False)
+        self.bob = Page(self.s, "bob", self.bob.ctx, self.fid)
+        ids = [c["id"] for c in self.s.snapshot("balloons") or [] if "id" in c]
+        self.s.need(bool(ids), "bob's page shows his comment")
+        return ids
+
     def bob_says(self, text, letters=5):
         there = lambda: on(self.bytes(), text) is not None  # noqa: E731
         self.bob.comment(text, letters)
@@ -243,12 +252,15 @@ def answers(d):
     print("  ids on ada's page:", ids, flush=True)
     d.bob.front()
     d.s.need(bool(ids), "ada's page shows his comment")
+    # His page may know it by another number than the file: the server numbers a commenter's comments.
+    ids = [c["id"] for c in d.s.snapshot("balloons") or [] if "id" in c]
+    d.s.need(bool(ids), "bob's page shows his comment")
     d.s.hook("review.reply", id=ids[0], text="An answer")
     d.s.need(d.comes(lambda: on(d.bytes(), "An answer") is not None), "the answer is in the file")
     d.ada.type(" ADAONE")
     d.wanted("memory ADAONE in", {"Forget this one": "Sleep"})
     d.res["the answer is there"] = on(d.bytes(), "An answer") is not None
-    d.bob.front()
+    ids = d.bob_reads()
     d.s.hook("review.deleteComment", id=ids[0])
     d.s.need(d.comes(lambda: on(d.bytes(), "Forget this one") is None), "bob deleted his comment")
     d.ada.type(" ADATWO")
@@ -274,7 +286,7 @@ def typing(d):
     for i in range(0, len(word), 4):
         d.ada.pg.keyboard.type(word[i:i + 4], delay=90)
         if i == 0:  # before her page saves this
-            d.bob.pg.on("response", lambda r: print("  bob's save:", r.status, r.text()[:200], flush=True) if r.request.method == "PUT" else None)
+            d.bob.pg.on("response", lambda r: print("  bob's save:", r.status, flush=True) if r.request.method == "PUT" else None)
             held.pop(0).continue_()
             d.bob.pg.unroute("**/api/files/*")
         if seen is None and d.s.snapshot("balloons"):
@@ -292,9 +304,7 @@ def resolve(d):
     d.caret_after_memory()
     d.ada.type(" ADAONE")
     d.wanted("memory ADAONE in", {"Is this right?": "Sleep"})
-    d.bob.front()
-    ids = [c["id"] for c in d.s.snapshot("balloons") or [] if "id" in c]
-    d.s.need(bool(ids), "bob's page shows his comment")
+    ids = d.bob_reads()
     d.s.hook("review.reply", id=ids[0], text="It is")
     d.s.hook("review.resolveComment", id=ids[0], value=True)
     done = lambda: 'w15:done="1"' in part(d.bytes(), "word/commentsExtended.xml")  # noqa: E731
