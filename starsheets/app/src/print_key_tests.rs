@@ -260,11 +260,17 @@ fn press_print(h: &mut Sheets, more: bool) {
     }
 }
 
+/// Print is one of the first buttons, so it is one of the last to go in the "..." menu.
+fn page_too_narrow_for_print() -> Sheets {
+    let mut pages = (7_u8..=15).rev().map(|n| page_sized(20.0 * f32::from(n), 800.0));
+    pages.find(|h| spot(h, "toolbar:print").is_none() && spot(h, "toolbar:more").is_some()).expect("a width at which Print is in the menu")
+}
+
 /// The toolbar's Print had its own way to the print, past the question whether the file is open.
 #[test]
 fn the_toolbar_does_not_print_a_file_that_is_not_open() {
     for (more, failed) in [(false, false), (false, true), (true, false), (true, true)] {
-        let (mut h, got) = printing_on(page_sized(if more { 300.0 } else { 1200.0 }, 800.0));
+        let (mut h, got) = printing_on(if more { page_too_narrow_for_print() } else { page() });
         let mut absent = crate::notopen::Absent::opening();
         if failed {
             absent.failed(starbase_design::ui::not_open::Why::Away);
