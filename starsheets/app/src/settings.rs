@@ -346,6 +346,8 @@ impl SettingsWindow {
         #[cfg(not(target_arch = "wasm32"))]
         let mut check_now = false;
         crate::input::note_modal(ctx);
+        // Before this window: while it is open the keys are its own.
+        crate::spelling::dictionary(ctx);
         let look = crate::theme::look();
         let (pending, unsaved, section, mut search) = with_state(ctx, |s| (s.pending_ids(), s.unsaved(), s.section, s.search.clone()));
         let current = section.or_else(|| first_section(App::Sheets, owner, on)).unwrap_or("sheets.formats");
@@ -470,17 +472,15 @@ impl SettingsWindow {
 }
 
 /// The Spelling section (drawn by the design crate, the same in Docs, card 574). Changes apply
-/// straight away (the words are kept on the server as you add them), so Cancel doesn't undo them.
+/// straight away, so Cancel doesn't undo them. The person's words are in the window "My dictionary".
 fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm) {
     use crate::spelling;
-    use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, WordsKept, spelling_section};
+    use starbase_design::ui::{SpellingAct, SpellingParts, SpellingView, dictionary_words, spelling_section};
     use starbase_spell::Language;
-    use starbase_spell::word_sync::{Book, Kept, old_words};
+    use starbase_spell::word_sync::{Kept, forget_old, old_words, put_back_old};
     spelling::request_words();
-    let (p, words, kept) = spelling::with(|s| (s.prefs, s.book.texts(), s.book.kept()));
-    let named = spelling::with(|s| s.book.keeps());
-    let (unsent, no_dictionary) = spelling::with(|s| (s.book.error().map(str::to_string), s.error.clone()));
-    let damaged = spelling::with(|s| s.book.damaged());
+    let (p, error) = spelling::with(|s| (s.prefs, s.error.clone()));
+    let (dictionary, kept) = spelling::with(|s| (dictionary_words(&s.book), s.book.kept()));
     let parts = SpellingParts {
         look: house::house_look(),
         tick: house::checkbox,
@@ -489,31 +489,15 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
         },
         target: house::target,
     };
-    let kept = match kept {
-        Kept::Unasked | Kept::Loading => WordsKept::Loading,
-        Kept::Server => WordsKept::Account,
-        Kept::SignedOut if named => WordsKept::ThisBrowser,
-        Kept::SignedOut => WordsKept::ThisVisit,
-        // Words that wait here can be seen and added to.
-        Kept::Unread if !words.is_empty() => WordsKept::BrowserMeanwhile,
-        Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
-    };
-    let can_retry = unsent.is_some();
-    let error = unsent.or(no_dictionary);
-    let old = if kept == WordsKept::Account { old_words(&spelling::Browser) } else { Vec::new() };
+    let old = if kept == Kept::Server { old_words(&spelling::Browser) } else { Vec::new() };
     let view = SpellingView {
         on: p.on,
         grammar: p.grammar,
         languages: &Language::ALL.map(Language::name),
         language: Language::ALL.iter().position(|l| *l == p.lang).unwrap_or_default(),
-        words: &words,
-        kept,
+        dictionary: &dictionary,
         error: error.as_deref(),
-        can_retry,
-        damaged,
         old: &old,
-        // The book sends one change at a time, in order.
-        busy: false,
     };
     for act in spelling_section(ui, &parts, form, &view) {
         match act {
@@ -521,15 +505,10 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
                 let lang = Language::ALL.get(language).copied().unwrap_or_default();
                 spelling::set_prefs(crate::spellprefs::SpellPrefs { on, grammar, lang });
             }
-            SpellingAct::Add(w) => spelling::add_word(&w),
-            SpellingAct::Remove(w) => form.undo = spelling::remove_word(&w),
-            SpellingAct::Undo => form.undo.take().into_iter().for_each(spelling::undo),
-            SpellingAct::Import(t) => spelling::import_text(&t),
-            SpellingAct::StartNew => spelling::book(Book::start_new),
+            SpellingAct::Dictionary => spelling::open_dictionary(),
             SpellingAct::AddOld(l) => drop(spelling::book(|b| b.add_old(&l, &spelling::Browser))),
-            SpellingAct::ForgetOld(l) => starbase_spell::word_sync::forget_old(&l, &spelling::Browser),
-            SpellingAct::PutBackOld(l) => starbase_spell::word_sync::put_back_old(&l, &spelling::Browser),
-            SpellingAct::TryAgain => spelling::book(Book::ask_read),
+            SpellingAct::ForgetOld(l) => forget_old(&l, &spelling::Browser),
+            SpellingAct::PutBackOld(l) => put_back_old(&l, &spelling::Browser),
         }
     }
 }

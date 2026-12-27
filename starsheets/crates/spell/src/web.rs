@@ -49,7 +49,12 @@ impl WordsError {
 
     /// What the person is told when a change of their words failed.
     pub fn said(&self) -> String {
-        if self.status == 0 { format!("Your dictionary couldn't be changed: {}.", self.message) } else { self.message.clone() }
+        match self.status {
+            0 => format!("Your dictionary couldn't be changed: {}.", self.message),
+            // The server's own words for it are no sentence.
+            _ if self.signed_out() => "You are not signed in any more.".into(),
+            _ => self.message.clone(),
+        }
     }
 }
 

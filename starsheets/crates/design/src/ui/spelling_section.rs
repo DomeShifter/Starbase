@@ -1,33 +1,16 @@
 //! Card 574: the Spelling section of the ONE Settings window, drawn the same in Sheets and in Docs:
-//! spelling on or off, the language, and the person's own words (see, find, add, remove, import).
-//! It draws a [`SpellingView`] and gives back what was asked for ([`SpellingAct`]); each app keeps
-//! the words its own way and asks the server itself. Nothing here waits for Save.
+//! spelling on or off, the language, and the way to the person's own words (the window "My dictionary",
+//! [`super::DictionaryWindow`]). It draws a [`SpellingView`] and gives back what was asked for
+//! ([`SpellingAct`]). Nothing here waits for Save.
 
-use super::{Look, secondary_button, text_button};
+use super::{Look, secondary_button, setting_row, text_button};
 use crate::current::{radius, size, space, text};
 use egui::{Align, Color32, CornerRadius, Layout, Rect, Response, RichText, Stroke, Ui, vec2};
 
 /// What the search box in Settings finds this section by.
 pub const SPELLING_WORDS: &[&str] = &["dictionary", "my words", "spelling", "spell check", "grammar", "language", "misspelt", "personal words"];
 
-/// A list longer than this gets a "Find a word" box.
-const FIND_FROM: usize = 8;
 const LIST_HEIGHT: f32 = 150.0;
-
-/// Where the words shown come from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WordsKept {
-    /// Asked for, no answer yet.
-    Loading,
-    Account,
-    ThisBrowser,
-    /// Signed in, but the account's list can't be read now: these are kept in this browser until it can.
-    BrowserMeanwhile,
-    /// Not signed in: gone when the page closes.
-    ThisVisit,
-    /// The account's list could not be read: that is not an empty list, and nothing may change it.
-    Unread,
-}
 
 pub struct SpellingView<'a> {
     pub on: bool,
@@ -36,20 +19,13 @@ pub struct SpellingView<'a> {
     /// which of them is chosen.
     pub languages: &'a [&'a str],
     pub language: usize,
-    /// Sorted.
-    pub words: &'a [String],
-    pub kept: WordsKept,
-    /// What went wrong last, in words.
+    /// About "My dictionary": [`super::dictionary_words`].
+    pub dictionary: &'a str,
+    /// Why there is no list to check with, in words.
     pub error: Option<&'a str>,
-    /// Trying again would do something ([`SpellingAct::TryAgain`]).
-    pub can_retry: bool,
-    /// The account's file is damaged: trying again can't help, a new dictionary can.
-    pub damaged: bool,
     /// Words an older version kept in this browser without saying whose they are. To pick from while
     /// the account's own list is there: first only how many. Nothing happens to them by itself.
     pub old: &'a [String],
-    /// A change is still on its way to the server: Undo waits, so the two can't arrive swapped.
-    pub busy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,14 +36,8 @@ pub enum SpellingAct {
         /// Which of [`SpellingView::languages`].
         language: usize,
     },
-    Add(String),
-    Remove(String),
-    /// Undo the removal the app put in [`SpellingForm::undo`].
-    Undo,
-    Import(String),
-    TryAgain,
-    /// Only offered when [`SpellingView::damaged`]: the damaged file is kept aside, an empty dictionary begins.
-    StartNew,
+    /// Open the window "My dictionary".
+    Dictionary,
     /// Add these of [`SpellingView::old`] to the person's words.
     AddOld(Vec<String>),
     /// Take these of [`SpellingView::old`] out of the browser.
@@ -79,13 +49,6 @@ pub enum SpellingAct {
 /// What is typed in the section while the window is open.
 #[derive(Default)]
 pub struct SpellingForm {
-    new_word: String,
-    import: String,
-    find: String,
-    /// The word just removed: "Undo" puts it back.
-    removed: Option<String>,
-    /// The app's own number of that removal.
-    pub undo: Option<u64>,
     /// The old words just forgotten: "Undo" puts them back.
     forgotten: Vec<String>,
     /// Somebody asked to see the old words: they may be another person's.
@@ -123,10 +86,6 @@ pub fn form_style(ui: &mut Ui, look: &Look, active: Color32) {
     st.visuals.selection.stroke = Stroke::new(2.0, active);
 }
 
-fn field(value: &mut String) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(value).font(egui::FontId::proportional(text::BODY)).align(egui::Align2::LEFT_CENTER).margin(vec2(space::S, space::XS))
-}
-
 /// Draws the section (call [`form_style`] first) and gives back what was asked for.
 pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingForm, view: &SpellingView) -> Vec<SpellingAct> {
     let (look, ctx, mut acts) = (&parts.look, ui.ctx().clone(), Vec::new());
@@ -157,118 +116,18 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
     }
     gap(ui);
 
-    let title = match view.kept {
-        WordsKept::ThisBrowser => "My words (kept in this browser: you are not signed in)",
-        WordsKept::BrowserMeanwhile => "My words (kept in this browser until your account's list can be read)",
-        WordsKept::ThisVisit => "My words (kept until you close this page: you are not signed in)",
-        _ => "My words (kept on your account, in every app)",
-    };
-    label(ui, title, "Words you added with Add to dictionary. They are never marked.");
-    if view.kept == WordsKept::Loading || view.busy {
-        // An answer does not redraw the window by itself: look again soon.
-        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    // An answer from the server does not redraw the window by itself.
+    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    let open = setting_row(ui, look, "My dictionary", view.dictionary, |ui| ui.add(secondary_button(look, "Open")));
+    open.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open My dictionary"));
+    target("spell:dictionary", &open);
+    if open.clicked() {
+        acts.push(SpellingAct::Dictionary);
     }
-    if view.kept == WordsKept::Loading {
-        note(ui, "Reading your words\u{2026}");
-        return acts;
+    if let Some(e) = view.error {
+        ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.dim)));
     }
-    let failure = |ui: &mut Ui, acts: &mut Vec<SpellingAct>| {
-        if let Some(e) = view.error {
-            ui.add(super::copyable(RichText::new(e).size(text::NOTE).color(look.dim)));
-        }
-        if view.can_retry {
-            let r = ui.add(secondary_button(look, "Try again"));
-            target("spell:retry", &r);
-            if r.clicked() {
-                acts.push(SpellingAct::TryAgain);
-            }
-        }
-        if view.damaged {
-            note(
-                ui,
-                "You can start with an empty dictionary. The damaged file is kept on the server, next to the new one, so its words may still be saved from it.",
-            );
-            let r = ui.add(secondary_button(look, "Start a new dictionary"));
-            target("spell:start-new", &r);
-            if r.clicked() {
-                acts.push(SpellingAct::StartNew);
-            }
-        }
-    };
-    if view.kept == WordsKept::Unread {
-        note(ui, "Your words could not be read, so they can't be shown or changed now. Nothing in your dictionary was changed.");
-        failure(ui, &mut acts);
-        return acts;
-    }
-    ui.horizontal(|ui| {
-        let r = ui.add(field(&mut form.new_word).desired_width(ui.available_width() - 120.0).hint_text("Add a word"));
-        target("spell:new", &r);
-        let b = ui.add(secondary_button(look, "Add"));
-        target("spell:add", &b);
-        let go = b.clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        if go && !form.new_word.trim().is_empty() {
-            acts.push(SpellingAct::Add(std::mem::take(&mut form.new_word)));
-            form.removed = None;
-        }
-    });
-    if view.words.len() > FIND_FROM {
-        let r = ui.add(field(&mut form.find).desired_width(ui.available_width() - 120.0).hint_text("Find a word"));
-        target("spell:find", &r);
-    } else {
-        form.find.clear();
-    }
-    if let Some(w) = form.removed.clone() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Removed \u{201c}{w}\u{201d}.")).size(text::BODY).color(look.text));
-            let r = ui.add_enabled(!view.busy, text_button(look, "Undo"));
-            target("spell:undo", &r);
-            if r.clicked() {
-                acts.push(SpellingAct::Undo);
-                form.removed = None;
-            }
-        });
-    }
-    let plain = |w: &str| w.to_lowercase().replace('\u{2019}', "'");
-    let needle = plain(form.find.trim());
-    let shown: Vec<&String> = view.words.iter().filter(|w| plain(w).contains(&needle)).collect();
-    if shown.is_empty() {
-        note(ui, if view.words.is_empty() { "No words yet." } else { "None of your words match." });
-    }
-    // Its full height also where the pane around it scrolls (egui would give it what is left there: two rows).
-    // Only the rows in view are drawn: a dictionary may hold thousands of words.
-    let area =
-        egui::ScrollArea::vertical().id_salt("spell_words").max_height(LIST_HEIGHT).min_scrolled_height(LIST_HEIGHT).auto_shrink([false, true]);
-    area.show_rows(ui, size::BUTTON_HEIGHT, shown.len(), |ui, rows| {
-        for w in &shown[rows] {
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
-                ui.label(RichText::new(w.as_str()).size(text::BODY));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let r = ui.add(secondary_button(look, "Remove"));
-                    target(&format!("spell:remove:{w}"), &r);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {w}")));
-                    if r.clicked() {
-                        form.removed = Some((*w).clone());
-                        acts.push(SpellingAct::Remove((*w).clone()));
-                    }
-                });
-            });
-        }
-    });
-    // Below the words: it comes and goes by itself, and must not move what somebody is about to click.
-    failure(ui, &mut acts);
-    gap(ui);
-    label(ui, "Import words", "Paste words, one per line (or separated by commas), and press Import.");
-    let r = ui.add(egui::TextEdit::multiline(&mut form.import).desired_rows(3).desired_width(f32::INFINITY).hint_text("kanban\nstarbase"));
-    target("spell:import-text", &r);
-    let b = ui.add(secondary_button(look, "Import"));
-    target("spell:import", &b);
-    if b.clicked() && !form.import.trim().is_empty() {
-        acts.push(SpellingAct::Import(std::mem::take(&mut form.import)));
-        form.removed = None;
-    }
-    if view.kept == WordsKept::Account {
-        old_words(ui, parts, form, view.old, &mut acts);
-    }
+    old_words(ui, parts, form, view.old, &mut acts);
     acts
 }
 
