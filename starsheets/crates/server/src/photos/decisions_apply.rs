@@ -51,6 +51,10 @@ pub fn apply_batch(c: &Connection, after: &str, n: usize, parked: bool) -> rusql
     TRIED.with(|t| t.borrow_mut().extend(keys.iter().cloned()));
     let Some(last) = keys.last().cloned() else { return Ok(None) };
     let tx = c.unchecked_transaction()?;
+    // An answer only offers faces from then on (card 653). In an index made again from nothing and
+    // not filled yet, the file's names are no answers: they come as in a first scan. But once
+    // somebody answered in it, a name that changes a face already there may not pull in others.
+    let answer = super::same_faces::first_scan_done(&tx)? || super::same_faces::any_answer(&tx)?;
     for k in &keys {
         let mut done = true;
         if k == "reset:faces" {
@@ -63,10 +67,10 @@ pub fn apply_batch(c: &Connection, after: &str, n: usize, parked: bool) -> rusql
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for ck in cleared {
-                done &= apply_key(&tx, &ck)?;
+                done &= apply_key(&tx, &ck, answer)?;
             }
         } else {
-            done = apply_key(&tx, k)?;
+            done = apply_key(&tx, k, answer)?;
         }
         if done {
             tx.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [k])?;
@@ -98,9 +102,13 @@ pub fn arrived(c: &Connection, thumb: &str) -> rusqlite::Result<usize> {
         )?
         .query_map([thumb], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    // While an index made again from nothing is being filled every photo brings its names along: that
+    // is no answer, or most of the library would become questions (card 653). What somebody's own
+    // answer meanwhile guards stays guarded: that note only moves with another answer.
+    let answer = super::same_faces::first_scan_done(c)?;
     let mut n = 0;
     for k in keys {
-        if apply_key(c, &k)? {
+        if apply_key(c, &k, answer)? {
             c.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [&k])?; // s6b3-applied
             // An `alias:X` applies exactly what `face:X` does (`apply_key`): done now too, so it
             // never reads "not applied" (and holds the restoring notice up) after its face came.
@@ -135,7 +143,9 @@ fn hex16(s: &str) -> bool {
 }
 
 /// Puts key `k`'s choice now into the tables. False when it must wait (its face isn't there).
-fn apply_key(c: &Connection, k: &str) -> rusqlite::Result<bool> {
+/// `answer`: a choice that changes a face counts as one made now, so that it only offers other
+/// faces ([`super::same_faces::answered`]).
+fn apply_key(c: &Connection, k: &str, answer: bool) -> rusqlite::Result<bool> {
     let Some((kind, rest)) = k.split_once(':') else { return Ok(true) };
     match kind {
         "face" => {
@@ -145,11 +155,15 @@ fn apply_key(c: &Connection, k: &str) -> rusqlite::Result<bool> {
             let Some(id) = dx::place(c, k)? else { return Ok(false) };
             // The face's own choice: the newest across every `fk` that means it.
             let v = dx::face_value(c, id)?.map_or(Value::Null, |l| l.v);
+            let was = super::people_record::state(c, id)?;
             face(c, id, &v)?;
+            if answer && super::people_record::state(c, id)? != was {
+                super::same_faces::answered(c)?;
+            }
             Ok(true)
         }
         // An `fk` that now leads to another face: that face's lines are looked at again.
-        "alias" => apply_key(c, &format!("face:{rest}")),
+        "alias" => apply_key(c, &format!("face:{rest}"), answer),
         "name" => {
             let Some((u, s)) = rest.split_once(':').filter(|(u, s)| !u.is_empty() && hex16(s)) else { return Ok(true) };
             match dx::value(c, k)? {

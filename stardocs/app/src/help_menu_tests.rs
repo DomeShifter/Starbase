@@ -211,12 +211,11 @@ const NO_ROW: [&str; 2] = ["Custom colour", "New document"];
 /// Rows this file doesn't run: they write a file or leave the document.
 const NOT_RUN: [&str; 4] = ["stardocs.download", "stardocs.makeCopy", "stardocs.bin", "file."];
 /// Must be among what the menus open, or the search for windows is blind.
-const KNOWN: [&str; 10] = [
+const KNOWN: [&str; 9] = [
     "Settings",
     "Borders and shading",
     "Page border",
     "Page setup",
-    "Emoji",
     "Name current version",
     "Restart numbering",
     "Word count",

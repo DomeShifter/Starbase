@@ -85,6 +85,7 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
             c.execute_batch(
                 "DELETE FROM face_confirmed; DELETE FROM face_not; DELETE FROM faces_done; DELETE FROM person_names; DELETE FROM people;",
             )?;
+            super::same_faces::forget_all(c)?;
             faces::set_setting(ix, "faces", "off")?;
             Ok((n, None))
         }
@@ -112,6 +113,7 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
                 "INSERT OR REPLACE INTO faces_done(thumb, model, detect) SELECT thumb, ?1, ?2 FROM forget_keys",
                 params![model, faces::DETECT_VERSION],
             )?;
+            super::same_faces::forgotten(c)?;
             c.execute("DELETE FROM person_names WHERE user = ?1", [user])?;
             c.execute("DELETE FROM people WHERE id NOT IN (SELECT person FROM faces WHERE person IS NOT NULL)", [])?;
             Ok((n, Some(gone)))

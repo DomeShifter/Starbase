@@ -833,6 +833,10 @@ mod open_lock_tests;
 mod people_merge_tests;
 #[path = "people_model_tests.rs"]
 mod people_model_tests;
+#[path = "people_offered_speed_tests.rs"]
+mod people_offered_speed_tests;
+#[path = "people_offered_tests.rs"]
+mod people_offered_tests;
 #[path = "people_page_tests.rs"]
 mod people_page_tests;
 #[path = "people_progress_tests.rs"]
