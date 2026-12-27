@@ -15,7 +15,6 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::Workbook;
-use serde_json::json;
 use starsheets_sync::{self as sync, Change, Moves, ToClient, ToServer};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -1067,7 +1066,7 @@ impl Room {
     }
 
     fn open(&mut self) -> Result<(), String> {
-        let (name, bytes, written) = {
+        let (path, bytes, written) = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
             let path = self
@@ -1084,16 +1083,15 @@ impl Room {
             self.disk_checked = Instant::now();
             // After the bytes: replaced in between, it is too new rather than too old.
             let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
-            (crate::store::base_of(&path), bytes, written)
+            (path, bytes, written)
         };
         // Not "now": a file nobody has changed since last week was saved last week (card 640). Whoever
         // changed it here before that is named only if the file is still as they left it.
         self.saved_at = written.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(|| now() as i64, |d| d.as_secs() as i64);
         self.last_edit = None;
         self.read_sha = points::hash(&bytes);
-        let mut s = Session::new();
-        let b64 = gridcraft_engine::io::base64_encode(&bytes);
-        s.execute("file.open", json!({ "name": name, "base64": b64 })).map_err(|e| format!("Can't open the file: {e}"))?;
+        let region = crate::text_region::of_file(&self.app.store, &path);
+        let mut s = crate::text_region::open(&crate::store::base_of(&path), &bytes, &region).map_err(|e| format!("Can't open the file: {e}"))?;
         // StarSheets' section of the file: Google Sheets' Clip back onto the cells, and the
         // imports the file last showed (the room may have closed since; nothing is fetched).
         let taken = s.active_mut().and_then(|d| sync::taken::take(Arc::make_mut(&mut d.wb)));
@@ -1239,6 +1237,7 @@ impl Room {
         let Some(msg) = self.hold(msg) else { return };
         match msg {
             RoomMsg::Join { client, tab, user, can_edit, out, have, line } => {
+                let can_edit = can_edit && !self.is_cut();
                 let out = Out { to: out, line, waits: RefCell::default() };
                 // Names are the server's and never reused, so this doesn't happen; if it did, the
                 // one already here stays (nobody can push someone else out).
@@ -2039,7 +2038,7 @@ impl Room {
             if let Some(c) = self.clients.get(&k) {
                 c.out.go_on();
             }
-            let can_edit = role >= crate::sharing::Role::Edit;
+            let can_edit = role >= crate::sharing::Role::Edit && !self.is_cut();
             if self.clients.get(&k).is_some_and(|c| c.can_edit != can_edit) {
                 let (mark, user) = self.clients.get(&k).map(|c| (c.mark.clone(), c.user.clone())).unwrap_or_default();
                 let welcome = self.welcome(None, can_edit, &k, mark.as_deref(), user.as_ref());
@@ -2298,9 +2297,8 @@ impl Room {
     /// Copies the sheets of another spreadsheet file to the end of this one, as a change made by
     /// the server (every tab gets it at once; undo history isn't touched).
     fn add_sheets(&mut self, name: &str, bytes: &[u8], by: &str) -> Result<Vec<String>, String> {
-        let mut s = Session::new();
-        s.execute("file.open", json!({ "name": name, "base64": gridcraft_engine::io::base64_encode(bytes) }))
-            .map_err(|e| format!("Can't read that sheet: {e}"))?;
+        let region = crate::text_region::of(&self.app.store, by);
+        let s = crate::text_region::open(name, bytes, &region).map_err(|e| format!("Can't read that sheet: {e}"))?;
         let src = s.active().map(|d| d.wb.clone()).ok_or("nothing to copy")?;
         let before = self.wb().ok_or("the spreadsheet isn't open")?;
         let mut wb = (*before).clone();
@@ -2388,6 +2386,7 @@ impl Room {
 
     /// Reads the file again and gives every tab the new state (history starts again).
     fn reload(&mut self) {
+        let was_cut = self.is_cut();
         if self.open().is_ok() {
             self.history.clear();
             self.undone.clear();
@@ -2400,7 +2399,17 @@ impl Room {
             self.all(&ToClient::Reset { seq: self.seq, workbook, spills });
             // Nothing is unsaved now: neither "Saving" nor an earlier "Not saved" may stay.
             self.all(&ToClient::Saved { at: self.saved_at });
+            // Who may type depends on the file as well (card 668): looked at again at once.
+            if was_cut != self.is_cut() {
+                self.recheck();
+            }
         }
+    }
+
+    /// Whether the file held more than a sheet can (card 668). Only a part of it is here, so nobody types in it and
+    /// nothing is written over it.
+    fn is_cut(&self) -> bool {
+        self.session.active().is_some_and(|d| d.wb.csv_cut)
     }
 }
 

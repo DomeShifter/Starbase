@@ -191,7 +191,7 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
         if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > thumbs::MAX_READ {
             return Err(error(404, "too big for a picture"));
         }
-        Ok(Got::Draw(store::base_of(&path), full, version))
+        Ok(Got::Draw(path, full, version))
     }
     let etag_of = |version: &str| format!("\"{}/{version}\"", thumbs::DRAW_TAG);
     // "You have it", when the browser asked with the tag of this one.
@@ -242,7 +242,11 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             let (store_root, f3) = (app.clone(), file.clone());
             let read = |full: &Path| std::fs::read(full).map_err(|_| "no such file".to_string());
             let (job, v): (DrawJob, String) = match got {
-                Got::Draw(name, full, v) => (Box::new(move |_| thumbs::from_bytes(&name, &read(&full)?)), v),
+                Got::Draw(path, full, v) => {
+                    let draw =
+                        move |a: &App| thumbs::from_bytes(&store::base_of(&path), &read(&full)?, &crate::text_region::of_file(&a.store, &path));
+                    (Box::new(draw), v)
+                }
                 Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
                 Got::Pdf(full, v) => (Box::new(move |_| thumbs::from_pdf(read(&full)?)), v),
                 Got::Have(..) | Got::Video(..) | Got::Turn { .. } => unreachable!(),
