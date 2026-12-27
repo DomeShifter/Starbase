@@ -650,6 +650,13 @@ pub fn external_allowed(store: &Store, user: &User, file: &str, own: bool) -> bo
     }
 }
 
+/// [`external_allowed`] for `file`, which is at `path` now: the one rule for the editors and for a copy
+/// made from it (card 629).
+pub fn external_now(store: &Store, user: &User, file: &str, path: &str) -> bool {
+    let own = crate::store::space_of(path) == user.username && last_change(store, file).is_none_or(|(by, _)| by == user.username);
+    external_allowed(store, user, file, own)
+}
+
 /// Remembers `user`'s choice for `file` (true: allowed; false: blocked until they allow it).
 pub fn set_external(store: &Store, user: &User, file: &str, allowed: bool) -> io::Result<()> {
     update_prefs(store, &user.username, |p| {
