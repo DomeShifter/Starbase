@@ -175,7 +175,7 @@ fn a_refusal_is_shown_and_what_was_typed_stays() {
     let opening = open(&mut h, ben());
     write(&mut h, "short");
     press(&mut h, Key::Enter);
-    let why = "The password needs at least 8 characters.";
+    let why = "Use at least 8 characters for the password.";
     assert_eq!(answer(&mut h, opening, Err(why.into())), None, "the window says it, not People");
     assert!(h.query_by_label(why).is_some(), "the server's words");
     assert_eq!(typed(&h), Some("short"));
