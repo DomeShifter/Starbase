@@ -32,6 +32,7 @@ Cases (each reads the BYTES the server has afterwards):
   numbers  : (card 668) live editing blocked, a .csv with codes, prices, percentages and fractions: a word in the first cell and then
              another price change only those two cells.
   numberslive: the same with live editing on.
+  manyodd  : (card 668) a .csv with more numbers in odd forms than are remembered: opening it says so.
 Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case]."""
 import io, json, os, secrets, sys, time, traceback, urllib.parse, zipfile
 
@@ -39,7 +40,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live", "dates", "dateslive", "cut", "cutblocked", "numbers", "numberslive"]
+CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live", "dates", "dateslive", "cut", "cutblocked", "numbers", "numberslive", "manyodd"]
 J = {"content-type": "application/json"}
 # Every line to the server fails, as behind a proxy that doesn't let WebSockets through.
 BLOCK = "(()=>{const W=WebSocket;window.__tries=0;window.WebSocket=class extends W{constructor(u,...a){window.__tries++;super('ws://127.0.0.1:9/none',...a)}}})()"
@@ -359,7 +360,7 @@ OLD_PAGE = """([file, word]) => new Promise((done, no) => {
   const ws = new WebSocket(new URL('api/live', location.href).href.replace(/^http/, 'ws')), heard = [];
   setTimeout(() => done(heard), 12000);
   ws.onerror = () => no(new Error('no line'));
-  ws.onopen = () => ws.send(JSON.stringify({t: 'hello', c: {file, build: 'old', client: 'old' + word, protocol: 12}}));
+  ws.onopen = () => ws.send(JSON.stringify({t: 'hello', c: {file, build: 'old', client: 'old' + word, protocol: 13}}));
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.t !== 'welcome') { heard.push(m.t === 'message' ? m.c.text : m.t); return; }
@@ -597,6 +598,14 @@ def numbers(s, res, block=True):
 
 def numberslive(s, res):
     numbers(s, res, block=False)
+
+
+def manyodd(s, res):
+    File(s, "csv", b"a\r\n" + b"".join(b"- %d.25\r\n" % i for i in range(4100))).open(block=False)
+    s.shot(f"{s.br}-manyodd")
+    said = json.dumps(s.snapshot().get("message"))
+    print(f"    the message: {said}", flush=True)
+    res["says how many"] = "100 numbers" in said and "unusual way" in said
 
 
 def cut(s, res, block=False):
