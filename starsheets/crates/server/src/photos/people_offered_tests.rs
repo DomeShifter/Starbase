@@ -438,6 +438,15 @@ fn an_index_made_anew_fills_itself_as_a_first_scan_does() {
     only_offered(&t, "after", y, tom, TOM);
 }
 
+/// An Undo that comes before its action, in an index without a face: nothing is put down, and that
+/// is no error.
+#[test]
+fn without_faces_there_is_no_answer() {
+    let t = open();
+    assert_eq!(t.undo("ada", "x"), (0, 0, 1));
+    assert!(!t.with(|ix| crate::photos::same_faces::any_answer(ix.conn())));
+}
+
 /// Going back one version and forth: no schema step, and what card 650 reads and writes still works.
 #[test]
 fn the_version_before_opens_this_index() {

@@ -92,6 +92,7 @@ const TABLES: &[(&str, Holds)] = &[
     ("face_confirmed", Not("by face")),
     ("face_open", Not("by face and person number: which question is open")),
     ("face_answered", Not("one face number: how far the questions were answered")),
+    ("face_late", Not("face numbers: old faces that came later")),
     ("face_not", Not("by face")),
     ("faces", Not("by picture")),
     ("faces_done", Not("by picture")),

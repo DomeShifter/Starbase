@@ -153,18 +153,22 @@ fn a_plan_made_before_a_no_does_not_undo_the_no() {
     }
 }
 
-/// The same plan still moves the faces nobody answered, and may give a refused face to another.
+/// The same plan still moves new photos' faces, and may give a refused one to another; the faces that
+/// were there at the last answer (a name for Tom) stay with nobody (card 653).
 #[test]
 fn a_plan_made_before_a_no_still_works_for_the_others() {
     let (lock, sam, ids) = asked(5);
     lock.lock().map(|ix| keep(&ix, "tom", emb(-1.0, 0.0, 20, 0.1))).unwrap();
     let tom_face = all(&lock).iter().find(|f| f.thumb == "tom").unwrap().id;
     let tom = faces::name(&lock.lock().unwrap(), Who::Loose(tom_face), "ada", "Tom").unwrap();
-    lock.lock().unwrap().conn().execute("INSERT INTO face_not(face, person) VALUES(?1, ?2)", [ids[0], sam]).unwrap();
-    let plan: faces::Plan = vec![(ids[0], Some(tom), None, None), (ids[1], Some(sam), None, None), (ids[2], None, None, None)];
+    lock.lock().map(|ix| (0..2).for_each(|k| keep(&ix, &format!("new{k}"), emb(0.5, 0.866, 10 + k, 0.2)))).unwrap();
+    let new: Vec<i64> = all(&lock).iter().filter(|f| f.thumb.starts_with("new")).map(|f| f.id).collect();
+    lock.lock().unwrap().conn().execute("INSERT INTO face_not(face, person) VALUES(?1, ?2)", [new[0], sam]).unwrap();
+    let plan: faces::Plan =
+        vec![(new[0], Some(tom), None, None), (new[1], Some(sam), None, None), (ids[1], Some(sam), None, None), (ids[2], None, None, None)];
     faces::apply(&lock, &plan).unwrap();
-    let now = at(&lock, &ids);
-    assert_eq!((now[0].0, now[1].0, now[2]), (Some(tom), Some(sam), (None, None, None)));
+    let (now, new) = (at(&lock, &ids), at(&lock, &new));
+    assert_eq!((new[0].0, new[1].0, now[1].0, now[2]), (Some(tom), Some(sam), None, (None, None, None)));
 }
 
 #[test]
