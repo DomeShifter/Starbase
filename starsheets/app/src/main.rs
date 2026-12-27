@@ -178,11 +178,17 @@ mod ownsheet;
 mod page_format_tests;
 mod panels;
 mod pasteprompt;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pdf_wait;
+#[cfg(test)]
+mod pdf_wait_tests;
 mod pivotpanel;
 mod placemove;
 mod prefetch;
 #[cfg(target_arch = "wasm32")]
 mod prefs;
+#[cfg(target_arch = "wasm32")]
+mod print_letters;
 mod protectpanel;
 // Card 355 S3f: a public link opens a read-only viewer (its rules are tested natively).
 #[cfg(any(target_arch = "wasm32", test))]
