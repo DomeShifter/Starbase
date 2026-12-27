@@ -803,12 +803,15 @@ impl Picker {
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(r).layout(layout))
         };
-        // The top row: the title, the X, and the place to drag it by.
+        // The top row: the switch, the X, and between them the place to drag it by. That is under neither: a drag begins
+        // at the press, so a click that slipped by a pixel would move the panel and be lost.
         let top = Rect::from_min_size(rect.min, vec2(rect.width(), TOP));
-        ui.interact(top, Id::unique("starbase_character_picker_top"), Sense::DRAG);
         let mut t = part(ui, Rect::from_min_max(inner.min, pos2(inner.right(), top.bottom())), "top");
         self.switch(&mut t, h);
+        let left = t.min_rect().right();
         let x = t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close_button(ui, look, "Close")).inner;
+        let free = Rect::from_x_y_ranges(left..=x.rect.left(), top.y_range());
+        ui.interact(free, Id::unique("starbase_character_picker_top"), Sense::DRAG);
         let closed = x.clicked();
         if x.has_focus() {
             self.focus_box(ui.ctx());
