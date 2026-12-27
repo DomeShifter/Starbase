@@ -1,13 +1,17 @@
 //! The character picker (card 626): one panel beside the text to find a character and put it in,
 //! while one can go on typing. It takes its list ([`Library`]), the recent ones, the look and a
 //! painter for one tile from the app, and answers what to do ([`Answer`]); it knows nothing of the
-//! app's document. Emoji come into the same panel later (card 625).
+//! app's document. It has two halves, emoji (card 625) and special characters: each opens by
+//! itself, and the search looks in both.
 //!
 //! The keyboard is either the search box's or the page's. The page gets it with a click on a
 //! character, and what was typed after that click in the same frame goes to the page too: the
 //! picker runs before the page reads its keys, and takes out of the frame's events what is not
 //! the page's. In the list the search box keeps egui's focus (so letters go on into the search)
 //! and the arrow keys are taken here.
+#[cfg(test)]
+mod emoji_tests;
+mod halves;
 mod library;
 mod place;
 #[cfg(test)]
@@ -15,33 +19,49 @@ mod tests;
 
 use egui::{Color32, Context, CornerRadius, Event, Id, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-pub use library::{Entry, Library, Tab, code, often_used, special_characters, typed_code};
+pub use halves::Pictures;
+pub use library::{Entry, Half, Library, RECENT, Tab, code, emoji, special_characters, typed_code};
 pub use place::{HEIGHT, LEAST_HEIGHT, WIDTH, covers, inside, place};
 
-use super::{Look, close_button, focus_ring, search_field_painted, section_title, set_scroll_bars, shared_style, ui_font, view_bar};
+use super::{Look, close_button, focus_ring, search_field_painted, set_scroll_bars, shared_style, ui_font, view_bar};
 use crate::current::{radius, size, space, text};
 
 /// Characters in one row, and the side of a tile.
 pub const PER_ROW: usize = 9;
 pub const TILE: f32 = 40.0;
-/// The size a character is drawn at in its tile.
+/// The size a character and an emoji are drawn at in their tiles.
 pub const GLYPH: f32 = 21.0;
+pub const EMOJI_GLYPH: f32 = 26.0;
 const HEADING: f32 = 28.0;
 const UNSEEN: f32 = 44.0;
 const TABS: f32 = 36.0;
 const PREVIEW: f32 = 48.0;
 const TOP: f32 = 48.0;
-/// How many recent ones are kept.
-pub const RECENT: usize = 18;
 const SALT: &str = "character_picker";
 /// A character typed by its code that is not in the list.
 const TYPED: u32 = u32::MAX;
+/// Added to an emoji's place in its library, so that one number names anything in the list.
+const EMOJI: u32 = 1 << 24;
+/// Rows drawn before they come into view.
+const AHEAD: usize = 3;
+
+fn item(half: Half, place: u32) -> u32 {
+    if half == Half::Emoji { place + EMOJI } else { place }
+}
+
+fn half_of(item: u32) -> Half {
+    if item != TYPED && item >= EMOJI { Half::Emoji } else { Half::Characters }
+}
 
 /// What the app must do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// Put this in at the caret. The panel closed itself when it was picked with Enter.
-    Insert(String),
+    Insert(String, Half),
+    /// The skin tone that was chosen (0 = yellow, then 1 to 5, light to dark): keep it.
+    Tone(u8),
+    /// Fetch the pictures of the emoji again.
+    Retry,
     /// The page's own Undo and Redo, asked for with the keyboard in the search box.
     Undo,
     Redo,
@@ -50,20 +70,21 @@ pub enum Answer {
 /// Everything the picker needs from the app for one frame.
 pub struct Host<'a> {
     pub look: &'a Look,
-    pub title: &'a str,
-    pub hint: &'a str,
     /// Nothing found, and a typed code the fonts have nothing for.
     pub nothing: &'a str,
     pub no_font: &'a str,
-    pub library: &'static Library,
-    /// Last used first.
-    pub recent: &'a [String],
+    /// Last used first: the emoji, then the characters.
+    pub recent: [&'a [String]; 2],
+    /// The skin tone of all emoji that have one, as in [`Answer::Tone`].
+    pub tone: u8,
+    pub pictures: Pictures,
     /// Another number whenever `can_draw` may answer differently (a font arrived, the text's font changed).
     pub epoch: u64,
-    /// Whether the page can draw it. What it can't is never offered.
+    /// Whether the page can draw this character. What it can't is never offered. Not asked for emoji.
     pub can_draw: &'a dyn Fn(&str) -> bool,
-    /// Draws a character in the middle of the rect, at this size and colour.
-    pub paint: &'a mut dyn FnMut(&Ui, Rect, &str, f32, Color32),
+    /// Draws a character in the middle of the rect, at this size and colour (an emoji has its own colours).
+    /// `Rect::NOTHING`: nothing to draw now, but it comes into view soon.
+    pub paint: &'a mut dyn FnMut(&Ui, Rect, Half, &str, f32, Color32),
     /// The keys that put an unseen character in without the panel.
     pub shortcut: &'a dyn Fn(&str) -> Option<&'static str>,
     /// The caret on the screen (`None` = scrolled out of view), and the page's part of the window.
@@ -100,7 +121,8 @@ struct Row {
 
 #[derive(Clone, Debug)]
 enum Kind {
-    Heading(&'static str),
+    /// `true`: with "Show all" at the right.
+    Heading(&'static str, bool),
     /// Cells from .. to, side by side.
     Tiles(usize, usize),
     /// One cell with its name and use.
@@ -110,8 +132,8 @@ enum Kind {
 /// The list as it is laid out now.
 #[derive(Default)]
 struct List {
-    /// What it was made from: the query and the epoch.
-    of: Option<(String, u64)>,
+    /// What it was made from: the query, the epoch, the open half and whether all of the other half is shown.
+    of: Option<(String, u64, Half, bool)>,
     cells: Vec<Cell>,
     rows: Vec<Row>,
     /// Where each part (Recent, then the tabs) begins.
@@ -129,6 +151,13 @@ enum Cut {
 #[derive(Default)]
 pub struct Picker {
     open: bool,
+    half: Half,
+    /// The search shows everything it found in the other half.
+    all: bool,
+    /// The six skins are shown.
+    tones: bool,
+    /// What was asked for with the pointer while this frame was drawn.
+    asked: Vec<Answer>,
     /// Just opened: egui draws a new area once without showing it, to measure it, and gives nothing
     /// in it the keyboard. What is typed in that pass waits for the next one.
     unmeasured: bool,
@@ -146,7 +175,7 @@ pub struct Picker {
     /// Shown in the bar: the last pick had no place to go. Until the next key or press.
     refused: Option<&'static str>,
     /// Recent as it was when the panel opened, so that nothing moves under the pointer.
-    recent: Vec<u32>,
+    recent: [Vec<u32>; 2],
     often: bool,
     list: List,
     mark: Option<Cell>,
@@ -165,7 +194,7 @@ pub struct Picker {
     /// Typed after a pick, for the box: read in the next frame.
     carry: Vec<Event>,
     /// A click on a character with letters typed before it in the same frame: those go in first.
-    waiting: Option<(String, Vec<Event>)>,
+    waiting: Option<((String, Half), Vec<Event>)>,
     /// Enter is still down from the pick: its repeats are nobody's.
     enter_down: bool,
 }
@@ -225,10 +254,19 @@ impl Picker {
         self.open && self.keyboard != Keyboard::Page
     }
 
-    /// Opens the panel with the keyboard in the search box; open already: goes there again.
-    pub fn open(&mut self) {
+    /// Opens this half with the keyboard in the search box; open already: goes there again.
+    pub fn open(&mut self, half: Half) {
         let rect = self.rect();
-        *self = Picker { open: true, unmeasured: true, fresh: true, keyboard: Keyboard::Box, rect, enter_down: self.enter_down, ..Picker::default() };
+        *self = Picker {
+            open: true,
+            half,
+            unmeasured: true,
+            fresh: true,
+            keyboard: Keyboard::Box,
+            rect,
+            enter_down: self.enter_down,
+            ..Picker::default()
+        };
     }
 
     /// After [`Self::open`] in a frame that is already past [`Self::show`]: what is typed from here
@@ -261,21 +299,30 @@ impl Picker {
         self.refused
     }
 
-    pub fn marked(&self, library: &'static Library) -> Option<&'static str> {
-        self.mark.and_then(|m| self.entry(library, m.item)).map(|e| e.text)
+    pub fn half(&self) -> Half {
+        self.half
     }
 
-    pub fn listed(&self, library: &'static Library) -> Vec<&'static str> {
-        self.list.cells.iter().filter_map(|c| self.entry(library, c.item)).map(|e| e.text).collect()
+    pub fn marked(&self) -> Option<&'static str> {
+        self.mark.and_then(|m| self.entry(m.item)).map(|e| e.text)
+    }
+
+    pub fn listed(&self) -> Vec<&'static str> {
+        self.list.cells.iter().filter_map(|c| self.entry(c.item)).map(|e| e.text).collect()
     }
 
     /// The characters on the screen and where they were drawn.
-    pub fn tiles(&self, library: &'static Library) -> Vec<(&'static str, Rect)> {
-        self.tiles.iter().filter_map(|(_, i, r)| Some((self.entry(library, *i)?.text, *r))).collect()
+    pub fn tiles(&self) -> Vec<(&'static str, Rect)> {
+        self.tiles.iter().filter_map(|(_, i, r)| Some((self.entry(*i)?.text, *r))).collect()
     }
 
-    fn entry(&self, library: &'static Library, item: u32) -> Option<Entry> {
-        if item == TYPED { self.extra } else { library.entries.get(item as usize).copied() }
+    fn entry(&self, item: u32) -> Option<Entry> {
+        if item == TYPED { self.extra } else { half_of(item).library().entries.get((item % EMOJI) as usize).copied() }
+    }
+
+    /// What goes into the text for `item`, and its half.
+    fn picked(&self, item: u32, h: &Host<'_>) -> Option<(String, Half)> {
+        Some((self.entry(item)?.toned(h.tone).into_owned(), half_of(item)))
     }
 
     /// Every frame, also while closed, before anything reads keys: a held Enter picks once and
@@ -300,10 +347,16 @@ impl Picker {
 
     /// Draws the panel and reads its keys. Call it before the page reads its own; afterwards
     /// [`Self::has_keyboard`] says whose the rest of the keys are.
-    pub fn show(&mut self, ctx: &Context, mut h: Host<'_>) -> Vec<Answer> {
+    pub fn show(&mut self, ctx: &Context, h: Host<'_>) -> Vec<Answer> {
         if !self.open {
             return Vec::new();
         }
+        let mut out = self.run(ctx, h);
+        out.append(&mut self.asked);
+        out
+    }
+
+    fn run(&mut self, ctx: &Context, mut h: Host<'_>) -> Vec<Answer> {
         let mut out = Vec::new();
         if let Some((t, late)) = self.waiting.take() {
             ctx.input_mut(|i| i.events.splice(0..0, late).for_each(drop));
@@ -344,9 +397,17 @@ impl Picker {
             && self.keyboard == Keyboard::Page
             && ctx.input(|i| i.events.iter().any(|e| edits(e) || matches!(e, Event::Key { pressed: true, .. })))
         {
-            if let Some(e) = self.entry(h.library, item) {
-                self.waiting = Some((e.text.to_string(), late));
-            }
+            self.waiting = self.picked(item, &h).map(|p| (p, late));
+            ctx.request_repaint();
+            self.draw(ctx, &mut h, Vec::new());
+            return out;
+        }
+        if matches!(cut, Some(Cut::Escape)) && std::mem::take(&mut self.tones) {
+            // The first Escape is the skin tones'; it is used up, the rest of the keys are not.
+            ctx.input_mut(|i| {
+                i.events.pop();
+                i.events.extend(late);
+            });
             ctx.request_repaint();
             self.draw(ctx, &mut h, Vec::new());
             return out;
@@ -382,7 +443,7 @@ impl Picker {
         self.draw(ctx, &mut h, steps);
         match cut {
             Some(Cut::Click(item)) => {
-                let text = self.entry(h.library, item).map(|e| e.text.to_string());
+                let text = self.picked(item, &h);
                 if self.answer(&h, text, &mut out) {
                     self.leave_to_page(ctx);
                 }
@@ -390,23 +451,23 @@ impl Picker {
             }
             Some(Cut::Enter { stay }) => {
                 self.enter_down = true;
-                match self.mark.and_then(|m| self.entry(h.library, m.item)) {
-                    Some(e) if self.answer(&h, Some(e.text.to_string()), &mut out) => {
-                        if stay {
-                            self.picks += 1;
-                            self.undone = 0;
-                            self.keyboard = Keyboard::Box;
-                            self.select_query(ctx);
-                            self.carry = late;
-                            // The search has read its keys: nobody else gets them.
-                            ctx.input_mut(|i| i.events.clear());
-                        } else {
-                            self.close();
-                            self.leave_to_page(ctx);
-                            ctx.input_mut(|i| i.events = late);
-                        }
+                let picked = self.mark.and_then(|m| self.picked(m.item, &h));
+                if picked.is_some() && self.answer(&h, picked, &mut out) {
+                    if stay {
+                        self.picks += 1;
+                        self.undone = 0;
+                        self.keyboard = Keyboard::Box;
+                        self.select_query(ctx);
+                        self.carry = late;
+                        // The search has read its keys: nobody else gets them.
+                        ctx.input_mut(|i| i.events.clear());
+                    } else {
+                        self.close();
+                        self.leave_to_page(ctx);
+                        ctx.input_mut(|i| i.events = late);
                     }
-                    _ => self.carry = late,
+                } else {
+                    self.carry = late;
                 }
                 if !self.carry.is_empty() {
                     ctx.request_repaint();
@@ -418,13 +479,13 @@ impl Picker {
     }
 
     /// A character was picked: answers it, or says in the bar that there is no place for it.
-    fn answer(&mut self, h: &Host<'_>, text: Option<String>, out: &mut Vec<Answer>) -> bool {
+    fn answer(&mut self, h: &Host<'_>, text: Option<(String, Half)>, out: &mut Vec<Answer>) -> bool {
         self.refused = h.no_place.filter(|_| text.is_some());
         if self.refused.is_some() {
             return false;
         }
         self.typed = false;
-        out.extend(text.map(Answer::Insert));
+        out.extend(text.map(|(t, half)| Answer::Insert(t, half)));
         true
     }
 
@@ -449,8 +510,16 @@ impl Picker {
     }
 
     fn recent_now(&mut self, h: &Host<'_>) {
-        self.recent = h.recent.iter().filter_map(|t| h.library.find(t)).take(RECENT).collect();
-        self.often = self.recent.is_empty();
+        self.recent = Half::ALL.map(|half| {
+            let mut found: Vec<u32> = Vec::new();
+            for i in h.recent[half as usize].iter().filter_map(|t| half.library().find(t)) {
+                if !found.contains(&i) && found.len() < RECENT {
+                    found.push(i);
+                }
+            }
+            found
+        });
+        self.often = self.recent[self.half as usize].is_empty();
     }
 
     /// The Enter or Space that chose the menu row is not typed into the search.
@@ -562,7 +631,7 @@ impl Picker {
             .filter_map(|r| match r.kind {
                 Kind::Tiles(a, b) => Some((a, b)),
                 Kind::Unseen(a) => Some((a, a + 1)),
-                Kind::Heading(_) => None,
+                Kind::Heading(..) => None,
             })
             .collect();
         self.reveal = true;
@@ -598,33 +667,52 @@ impl Picker {
     /// Makes the list again if the search, the fonts or the text's font changed.
     fn make_list(&mut self, h: &Host<'_>) {
         let query = self.query.trim().to_string();
-        let new_query = self.list.of.as_ref().is_none_or(|(q, _)| *q != query);
-        if !new_query && self.list.of.as_ref().is_some_and(|(_, e)| *e == h.epoch) {
+        let new_query = self.list.of.as_ref().is_none_or(|(q, _, half, _)| *q != query || *half != self.half);
+        self.all &= !new_query;
+        let of = Some((query.clone(), h.epoch, self.half, self.all));
+        if self.list.of == of {
             return;
         }
-        let can = |i: &u32| h.library.entries.get(*i as usize).is_some_and(|e| e.about.is_some() || (h.can_draw)(e.text));
-        let mut list = List { of: Some((query.clone(), h.epoch)), ..List::default() };
+        let mut list = List { of, ..List::default() };
         self.extra = None;
+        let can = |half: Half, i: u32| {
+            half == Half::Emoji || half.library().entries.get(i as usize).is_some_and(|e| e.about.is_some() || (h.can_draw)(e.text))
+        };
         if query.is_empty() {
-            let often: Vec<u32> = often_used().iter().filter_map(|t| h.library.find(t)).collect();
-            let first = if self.often { ("Often used", &often) } else { ("Recent", &self.recent) };
-            let parts = std::iter::once(first).chain(h.library.tabs.iter().map(|t| (t.name, &t.items)));
+            let half = self.half;
+            let often = if self.often { half.often_used() } else { Vec::new() };
+            let first = if self.often { ("Often used", &often) } else { ("Recent", &self.recent[half as usize]) };
+            let parts = std::iter::once(first).chain(half.library().tabs.iter().map(|t| (t.name, &t.items)));
             for (part, (name, items)) in parts.enumerate() {
                 list.parts.push(list.height);
-                list.heading(name);
-                list.add(h.library, part, items.iter().copied().filter(can));
+                list.row(HEADING, Kind::Heading(name, false));
+                list.add(part, items.iter().filter(|i| can(half, **i)).map(|i| item(half, *i)));
             }
         } else {
-            let mut found: Vec<u32> = h.library.search(&query, &self.recent).into_iter().filter(can).collect();
-            if let Some(c) = typed_code(&query)
-                && h.library.find(c.encode_utf8(&mut [0; 4])).is_none()
-                && offered_by_code(c)
-                && (h.can_draw)(c.encode_utf8(&mut [0; 4]))
-            {
-                self.extra = Some(Entry { text: leaked(c), name: "character by its code", also: "", words: "", about: None });
-                found.insert(0, TYPED);
+            for (part, half) in [self.half, self.half.other()].into_iter().enumerate() {
+                let recent = &self.recent[half as usize];
+                let mut found: Vec<u32> =
+                    half.library().search(&query, recent).into_iter().filter(|i| can(half, *i)).map(|i| item(half, i)).collect();
+                if half == Half::Characters
+                    && let Some(c) = typed_code(&query)
+                    && offered_by_code(c)
+                    && !Half::ALL.iter().any(|x| x.library().entries.iter().any(|e| e.text.chars().eq([c])))
+                    && (h.can_draw)(c.encode_utf8(&mut [0; 4]))
+                {
+                    self.extra = Some(Entry { text: leaked(c), name: "character by its code", also: "", words: "", about: None, tones: "" });
+                    found.insert(0, TYPED);
+                }
+                if found.is_empty() {
+                    continue;
+                }
+                // Of the other half one row, or it would fill the panel.
+                let more = part > 0 && !self.all && found.len() > PER_ROW;
+                if more {
+                    found.truncate(PER_ROW);
+                }
+                list.row(HEADING, Kind::Heading(half.name(), more));
+                list.add(part, found.into_iter());
             }
-            list.add(h.library, 0, found.into_iter());
         }
         self.list = list;
         // A font that arrives late leaves the marked character marked; a new search marks its first find.
@@ -689,17 +777,19 @@ impl Picker {
         let top = Rect::from_min_size(rect.min, vec2(rect.width(), TOP));
         ui.interact(top, Id::unique("starbase_character_picker_top"), Sense::DRAG);
         let mut t = part(ui, Rect::from_min_max(inner.min, pos2(inner.right(), top.bottom())), "top");
-        section_title(&mut t, look, h.title);
+        self.switch(&mut t, h);
         let mut closed = false;
         t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| closed = close_button(ui, look, "Close").clicked());
         // The search box, always with the same name, so that it can be given the keyboard before it is drawn.
         let search = Rect::from_min_size(pos2(inner.left(), top.bottom()), vec2(inner.width(), size::FIELD_HEIGHT));
+        let (search, tone) = if self.half == Half::Emoji { halves::button_beside(search) } else { (search, Rect::NOTHING) };
         let id = Id::unique("starbase_character_picker");
         let layout = egui::Layout::top_down(egui::Align::Min);
         let mut b = ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(search).layout(layout));
         // The words stand in the middle of the box whatever the app's own spacing is.
         b.spacing_mut().interact_size.y = size::FIELD_HEIGHT - 2.0 * space::XS;
-        let r = search_field_painted(&mut b, look, SALT, &mut self.query, h.hint, view_bar::search_icon);
+        let hint = if self.half == Half::Emoji { "Search emoji" } else { "Search by name" };
+        let r = search_field_painted(&mut b, look, SALT, &mut self.query, hint, view_bar::search_icon);
         if r.has_focus() && self.keyboard == Keyboard::Page {
             self.keyboard = Keyboard::Box;
         }
@@ -718,6 +808,13 @@ impl Picker {
             self.tabs(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), TABS)), h);
             y += TABS;
         }
+        if self.half == Half::Emoji {
+            self.tone_button(ui, tone, h);
+            if h.pictures == Pictures::Missing {
+                self.banner(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), halves::BANNER)), look);
+                y += halves::BANNER;
+            }
+        }
         let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - PREVIEW), rect.max);
         ui.painter().hline(rect.x_range(), bar.top(), Stroke::new(1.0, look.edge));
         let list = Rect::from_min_max(pos2(inner.left(), y), pos2(rect.right() - space::S, bar.top()));
@@ -730,6 +827,7 @@ impl Picker {
             self.draw_list(ui, list, h);
         }
         self.preview(ui, bar.shrink2(vec2(space::L, 0.0)), h);
+        self.tone_list(ui, tone, h);
         if closed {
             self.close();
             self.leave_to_page(ui.ctx());
@@ -738,17 +836,18 @@ impl Picker {
 
     fn tabs(&mut self, ui: &mut Ui, strip: Rect, h: &mut Host<'_>) {
         let look = h.look;
+        let (half, tabs) = (self.half, &self.half.library().tabs);
         let offset = self.offset;
         let on = match self.chosen_tab {
             Some((t, at)) if (at - offset).abs() < 1.0 => t,
             _ => self.list.parts.iter().rposition(|y| *y <= offset + HEADING / 2.0).unwrap_or(0),
         };
         ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, look.edge));
-        let names = std::iter::once((if self.often { "Often used" } else { "Recent" }, "")).chain(h.library.tabs.iter().map(|t| (t.name, t.icon)));
-        let w = strip.width() / (h.library.tabs.len() + 1) as f32;
+        let names = std::iter::once((if self.often { "Often used" } else { "Recent" }, "")).chain(tabs.iter().map(|t| (t.name, t.icon)));
+        let w = strip.width() / (tabs.len() + 1) as f32;
         for (i, (name, icon)) in names.enumerate() {
             let r = Rect::from_min_size(strip.min + vec2(w * i as f32, 0.0), vec2(w, strip.height()));
-            let resp = ui.interact(r, ui.scope_id().with(("picker_tab", i)), Sense::CLICK);
+            let resp = ui.interact(r, ui.scope_id().with(("picker_tab", half, i)), Sense::CLICK);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, i == on, name));
             if resp.hovered() {
                 ui.painter().rect_filled(r.shrink2(vec2(2.0, 3.0)), radius::PANEL, look.hover);
@@ -757,7 +856,7 @@ impl Picker {
             if icon.is_empty() {
                 clock(ui, r.center(), colour);
             } else {
-                (h.paint)(ui, r, icon, 17.0, colour);
+                (h.paint)(ui, r, half, icon, if half == Half::Emoji { 19.0 } else { 17.0 }, colour);
             }
             if i == on {
                 ui.painter().hline(r.shrink2(vec2(4.0, 0.0)).x_range(), r.bottom() - 1.0, Stroke::new(2.0, look.accent));
@@ -801,13 +900,18 @@ impl Picker {
             let origin = ui.min_rect().min;
             let from = self.list.rows.partition_point(|r| r.y + r.h < view.top());
             let rows: Vec<Row> = self.list.rows[from..].iter().take_while(|r| r.y <= view.bottom()).cloned().collect();
+            let to = from + rows.len();
             for row in rows {
                 let at = origin + vec2(0.0, row.y);
                 match row.kind {
-                    Kind::Heading(name) => {
+                    Kind::Heading(name, more) => {
                         let r = Rect::from_min_size(at, vec2(PER_ROW as f32 * TILE, row.h));
                         let mut head = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
                         head.label(egui::RichText::new(name).font(crate::header::bold(ui.ctx(), text::NOTE)).color(look.dim));
+                        if more && halves::link(ui, look, pos2(r.right(), r.center().y), egui::Align2::RIGHT_CENTER, "Show all") {
+                            self.all = true;
+                            ui.ctx().request_repaint();
+                        }
                     }
                     Kind::Tiles(a, b) => {
                         for (column, c) in (a..b).enumerate() {
@@ -817,6 +921,15 @@ impl Picker {
                     }
                     Kind::Unseen(c) => {
                         self.tile(ui, Rect::from_min_size(at, vec2(PER_ROW as f32 * TILE, row.h)), c, moved, h);
+                    }
+                }
+            }
+            for row in self.list.rows.iter().skip(to).take(AHEAD).chain(self.list.rows.iter().take(from).rev().take(AHEAD)) {
+                if let Kind::Tiles(a, b) = row.kind {
+                    for c in &self.list.cells[a..b] {
+                        if let Some(e) = self.entry(c.item) {
+                            self.paint(ui, Rect::NOTHING, c.item, &e, h);
+                        }
                     }
                 }
             }
@@ -842,7 +955,7 @@ impl Picker {
             .find(|r| match r.kind {
                 Kind::Tiles(a, b) => (a..b).contains(&at),
                 Kind::Unseen(a) => a == at,
-                Kind::Heading(_) => false,
+                Kind::Heading(..) => false,
             })
             .map(|r| (r.y, r.h))
     }
@@ -850,7 +963,7 @@ impl Picker {
     fn tile(&mut self, ui: &Ui, r: Rect, cell: usize, moved: bool, h: &mut Host<'_>) {
         let look = h.look;
         let Some(cell) = self.list.cells.get(cell).copied() else { return };
-        let Some(e) = self.entry(h.library, cell.item) else { return };
+        let Some(e) = self.entry(cell.item) else { return };
         // The keyboard stays the box's or goes to the page: a tile itself never takes it.
         let id = Id::unique("starbase_character").with((cell.part, cell.item));
         let resp = ui.interact(r, id, Sense::CLICK);
@@ -871,7 +984,7 @@ impl Picker {
             focus_ring(ui.painter(), look, at, corner);
         }
         match e.about {
-            None => (h.paint)(ui, r, e.text, GLYPH, look.text),
+            None => self.paint(ui, r, cell.item, &e, h),
             Some(about) => {
                 let body = ui_font(ui.style(), text::BODY);
                 let note = ui_font(ui.style(), text::NOTE);
@@ -885,7 +998,13 @@ impl Picker {
         }
     }
 
-    /// The bar below: the character the pointer or the keys are on, its name and its code.
+    fn paint(&self, ui: &Ui, r: Rect, item: u32, e: &Entry, h: &mut Host<'_>) {
+        let half = half_of(item);
+        let size = if half == Half::Emoji { EMOJI_GLYPH } else { GLYPH };
+        (h.paint)(ui, r, half, &e.toned(h.tone), size, h.look.text);
+    }
+
+    /// The bar below: the character the pointer or the keys are on, its name and (not of an emoji) its code.
     fn preview(&mut self, ui: &mut Ui, bar: Rect, h: &mut Host<'_>) {
         let look = h.look;
         if let Some(words) = self.refused {
@@ -901,15 +1020,17 @@ impl Picker {
         if self.list.cells.is_empty() {
             self.shown = None;
         }
-        let Some(e) = self.shown.and_then(|i| self.entry(h.library, i)) else { return };
+        let Some((item, e)) = self.shown.and_then(|i| Some((i, self.entry(i)?))) else { return };
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("preview").max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
         ui.spacing_mut().item_spacing.x = space::M;
         if e.about.is_none() {
             let (r, _) = ui.allocate_exact_size(vec2(TILE, TILE), Sense::hover());
-            (h.paint)(&ui, r, e.text, GLYPH, look.text);
+            self.paint(&ui, r, item, &e, h);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(code(e.text)).size(text::NOTE).color(look.dim));
+            if half_of(item) == Half::Characters {
+                ui.label(egui::RichText::new(code(e.text)).size(text::NOTE).color(look.dim));
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(e.name).size(text::BODY).color(look.text)).truncate().selectable(false));
             });
@@ -918,22 +1039,19 @@ impl Picker {
 }
 
 impl List {
-    fn heading(&mut self, name: &'static str) {
-        self.row(HEADING, Kind::Heading(name));
-    }
-
     fn row(&mut self, h: f32, kind: Kind) {
         self.rows.push(Row { y: self.height, h, kind });
         self.height += h;
     }
 
     /// Adds `items`: characters side by side, those nobody can see as rows of their own.
-    fn add(&mut self, library: &Library, part: usize, items: impl Iterator<Item = u32>) {
+    fn add(&mut self, part: usize, items: impl Iterator<Item = u32>) {
         let mut from = self.cells.len();
         for item in items {
             let at = self.cells.len();
             self.cells.push(Cell { part, item });
-            if library.entries.get(item as usize).is_some_and(|e| e.about.is_some()) {
+            let unseen = item < EMOJI && special_characters().entries.get(item as usize).is_some_and(|e| e.about.is_some());
+            if unseen {
                 if from < at {
                     self.row(TILE, Kind::Tiles(from, at));
                 }

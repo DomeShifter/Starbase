@@ -34,6 +34,9 @@ wordcraft-fonts = { workspace = true }
 wordcraft-geom = { workspace = true }
 # Draws the top of page 1 for the home screen's preview picture.
 wordcraft-render = { workspace = true }
+# The panel of emoji (character_pictures.rs): their pictures, and how long a frame may take over them.
+image = { workspace = true }
+web-time = { workspace = true }
 kurbo = { workspace = true }
 # Reads the parts of a .docx as they stand (comments_only.rs); both already come with WordCraft.
 quick-xml = { workspace = true }

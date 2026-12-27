@@ -1,0 +1,240 @@
+"""Card 625: Insert > Emoji in Docs with a real keyboard and mouse. Own test server only.
+S625_MODE=checks (default): one browser. S625_MODE=pics: pictures, light and dark, at 1200 and 1440. S625_MODE=scroll: how long the frames take."""
+import json, os, subprocess, sys, time
+from starbase_ui import Session
+
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
+MODE = os.environ.get("S625_MODE") or (sys.argv[1] if len(sys.argv) > 1 else "checks")
+fails, seen, asked = [], 0, []
+
+
+def check(name, ok, detail=""):
+    global seen
+    seen += 1
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  ({str(detail)[:400]})"), flush=True)
+    if not ok:
+        fails.append(name)
+
+
+def panel(s):
+    p = s.snapshot("characters") or {}
+    # x, y, w, h -> the two corners
+    fix = lambda r: r and [r[0], r[1], r[0] + r[2], r[1] + r[3]]
+    if p.get("rect"):
+        p["rect"] = fix(p["rect"])
+    for t in p.get("tiles") or []:
+        t["rect"] = fix(t["rect"])
+    return p
+
+
+def text(s):
+    return (s.snapshot("text") or "").rstrip("\n")
+
+
+def typ(t, wait=0.6):
+    subprocess.run(["xdotool", "type", "--delay", "50", t], check=True)
+    time.sleep(wait)
+
+
+def doc(s, t=""):
+    s.open("docs")
+    s.click_xy(640, 600, name="the page")
+    if t:
+        typ(t)
+
+
+def open_menu(s, row="Emoji"):
+    s.click_text("menu:Insert"); time.sleep(0.6)
+    s.click_text(row)
+    s.wait_for(lambda: panel(s).get("open"), 10, 0.2)
+    time.sleep(0.4)
+
+
+def tile(s, t):
+    for x in panel(s).get("tiles") or []:
+        if x["text"] == t:
+            r = x["rect"]
+            return (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+    return None
+
+
+def pick(s, t, settle=0.5):
+    at = tile(s, t)
+    if at is None:
+        check(f"{t} is on the screen", False, panel(s)); return
+    s.click_xy(*at, settle=settle, name=t)
+
+
+def one(s):
+    """The first find, once the panel has made its list."""
+    time.sleep(0.4)
+    return panel(s).get("marked")
+
+
+def checks(s):
+    s.pg.on("request", lambda r: asked.append(r.url) if "NotoColorEmoji" in r.url else None)
+    with s.setup():
+        s.sign_in("ada", "adapassword")
+        doc(s, "Hi ")
+        s.need(text(s).startswith("Hi"), "typing reaches the page", text(s))
+    check("a text without emoji asks for no emoji font", not asked, asked)
+
+    open_menu(s)
+    p = panel(s)
+    check("the menu opens the emoji half, the search box has the keyboard", p.get("open") and p.get("keyboard") is True and p.get("half") == "Emoji", p)
+    if p.get("half") != "Emoji":
+        return
+    check("the font comes for the panel, once", s.wait_for(lambda: panel(s).get("font") == "Here", 20) and len(asked) == 1, (panel(s).get("font"), asked))
+    c, r = s.snapshot("caret"), p["rect"]
+    check("beside the text, not over the cursor", not (r[0] < c["x"] < r[2] and r[1] < c["y"] + c["h"] and c["y"] < r[3]), (c, r))
+    typ("uk")
+    check("uk finds the British flag first", one(s) == "🇬🇧", panel(s))
+    s.shot(f"uk-{s.br}")
+    pick(s, "🇬🇧", settle=0.0)
+    typ(" and")
+    check("click it and type on in the document", text(s) == "Hi 🇬🇧 and" and panel(s)["open"] and panel(s)["query"] == "uk", (text(s), panel(s).get("query")))
+    s.key("ctrl+z")
+    check("Undo takes back the typing", text(s).rstrip() == "Hi 🇬🇧", text(s))
+    s.key("ctrl+z")
+    check("and once more the emoji alone", text(s).rstrip() == "Hi", text(s))
+    s.key("ctrl+y")
+    check("Redo puts it back", text(s).rstrip() == "Hi 🇬🇧", text(s))
+
+    # The skin tone, and one sign for the arrows and Backspace.
+    r = panel(s)["rect"]
+    s.click_xy(r[0] + 150, r[1] + 66, name="the search box")
+    s.key("ctrl+a", settle=0.2); typ("thumbs up")
+    hand = (r[2] - 16 - 18, r[1] + 66)
+    s.click_xy(*hand, name="the hand"); s.shot(f"tones-{s.br}")
+    # Six hands of 40 in a row that ends where the button ends; the third from the left is Medium light.
+    s.click_xy(r[2] - 16 - 4 - 40 * 3 - 20, r[1] + 48 + 36 + 4 + 4 + 20, name="Medium light")
+    check("the tone is chosen", panel(s).get("tone") == 2 and panel(s).get("keyboard") is True, panel(s).get("tone"))
+    s.key("Return")
+    check("Enter puts in a toned one and closes", text(s) == "Hi 🇬🇧👍🏼" and not panel(s)["open"], text(s))
+    typ("x"); s.key("Left"); s.key("BackSpace")
+    check("Backspace takes it whole", text(s) == "Hi 🇬🇧x", text(s))
+    s.key("ctrl+z")
+    check("and Undo brings it back whole", text(s) == "Hi 🇬🇧👍🏼x", text(s))
+
+    # Both halves.
+    open_menu(s)
+    typ("star")
+    tiles = [t["text"] for t in panel(s)["tiles"]]
+    check("a search looks in both halves", one(s) == "⭐" and "★" in tiles, tiles)
+    s.key("Escape", settle=0.4); check("Esc empties the search", panel(s)["open"] and panel(s)["query"] == "", panel(s).get("query"))
+    s.click_xy(r[0] + 160, r[1] + 26, name="Special characters")
+    if panel(s).get("half") != "Special characters":
+        s.click_xy(panel(s)["rect"][0] + 160, panel(s)["rect"][1] + 26, name="Special characters")
+    typ("degree")
+    check("the switch, then the letters go into the search", panel(s)["half"] == "Special characters" and one(s) == "°" and "degree" not in text(s), panel(s))
+    s.key("Escape", settle=0.3); s.key("Escape")
+    check("Esc again closes", panel(s)["open"] is False, panel(s))
+    open_menu(s, "Special characters")
+    check("Insert > Special characters opens its own half", panel(s)["half"] == "Special characters", panel(s).get("half"))
+    s.key("Escape")
+
+    # Kept on the account, and in the saved file.
+    want = text(s)
+    s.wait_for(lambda: s.snapshot("shell.saved") == "saved", 30); time.sleep(3)
+    import io, urllib.parse, zipfile
+    fid = urllib.parse.parse_qs(urllib.parse.urlparse(s.pg.url).query)["file"][0]
+    raw = s.ctx.request.get(s.base + f"/api/files/{fid}").body()
+    try:
+        xml = zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode()
+    except Exception as e:
+        xml = f"{e} {raw[:60]}"
+    check("the saved file has the same letters and no emoji font", "🇬🇧👍🏼" in xml and "Emoji" not in xml, xml[-500:])
+    s.open("docs", path=f"/docs/?file={fid}&test")
+    s.wait_for(lambda: text(s) == want, 30)
+    s.wait_for(lambda: (panel(s).get("recentEmoji") or []), 15)
+    p = panel(s)
+    check("after a reload Recent and the tone are there", p.get("recentEmoji", [])[:2] == ["👍", "🇬🇧"] and p.get("tone") == 2, p)
+    open_menu(s); time.sleep(1)
+    check("Recent is the first row", [t["text"] for t in panel(s)["tiles"]][:2] == ["👍", "🇬🇧"], panel(s)["tiles"][:3])
+    s.key("Escape")
+
+    # The font can't be had.
+    s.ctx.route("**/NotoColorEmoji*", lambda route: route.abort())
+    doc(s, "a")
+    open_menu(s)
+    check("without the font the panel says so", s.wait_for(lambda: panel(s).get("font") == "Missing", 20), panel(s).get("font"))
+    time.sleep(0.5); s.shot(f"missing-{s.br}")
+    typ("tea"); s.key("Return")
+    check("and a pick still works", text(s) == "a☕", text(s))
+    s.ctx.unroute("**/NotoColorEmoji*")
+
+    # Who may only read or comment.
+    for right in ("view", "comment"):
+        s.sign_in("ada", "adapassword")
+        s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": right}, "link": "none"}), headers={"content-type": "application/json"})
+        s.sign_in("bob", "bobspassword")
+        s.open("docs", path=f"/docs/?file={fid}&test")
+        s.wait_for(lambda: text(s) == want, 30)
+        s.click_text("menu:Insert"); time.sleep(0.6); s.click_text("Emoji"); time.sleep(0.8)
+        check(f"{right} only: it can't be opened", panel(s).get("open") is False and text(s) == want, panel(s).get("open"))
+        s.key("Escape")
+
+
+FRAMES = """(() => { window.__f = []; let last = performance.now();
+ const go = () => { const n = performance.now(); window.__f.push(n - last); last = n; requestAnimationFrame(go); }; requestAnimationFrame(go);
+ window.__long = []; const r = window.requestAnimationFrame.bind(window);
+ window.requestAnimationFrame = f => r(t => { const a = performance.now(); f(t); window.__long.push(performance.now() - a); }); })()"""
+
+
+def scroll(s):
+    """How long the page's own work takes per frame: opening, and scrolling through everything once."""
+    s.ctx.add_init_script(FRAMES)
+    with s.setup():
+        s.sign_in("ada", "adapassword")
+        doc(s, "Hi ")
+    open_menu(s); s.wait_for(lambda: panel(s).get("font") == "Here", 20)
+    s.wait_for(lambda: panel(s).get("waiting") is False, 20); s.key("Escape")
+    # Again with the font there: nothing is drawn yet after a reload of the page only, so this is the second opening.
+    r = None
+    s.pg.evaluate("window.__long = []"); t = time.time()
+    open_menu(s); s.wait_for(lambda: panel(s).get("waiting") is False, 20, 0.02)
+    show("open again", s.pg.evaluate("window.__long"), t)
+    r = panel(s)["rect"]
+    s.pg.mouse.move(r[0] + 200, r[1] + 300); time.sleep(0.5)
+    s.pg.evaluate("window.__long = []"); t = time.time()
+    for n in range(150):
+        s.pg.mouse.wheel(0, 60); time.sleep(0.03)
+    s.wait_for(lambda: panel(s).get("waiting") is False, 20, 0.05)
+    show("scrolling through all", s.pg.evaluate("window.__long"), t)
+
+
+def show(what, ms, t):
+    ms = sorted(ms) or [0]
+    over = sum(1 for m in ms if m > 33)
+    print(f"  FRAMES {what}: {len(ms)} frames in {time.time() - t:.1f} s, middle {ms[len(ms) // 2]:.1f} ms, 95% {ms[int(len(ms) * .95)]:.1f}, worst {[round(m) for m in ms[-6:]]}, over 33 ms: {over}", flush=True)
+
+
+def shots(s, theme):
+    with s.setup():
+        s.sign_in("ada", "adapassword")
+    for w, h in ((1440, 900), (1200, 700)):
+        s.pg.set_viewport_size({"width": w, "height": h})
+        doc(s, "Thanks everyone, see you on Friday ")
+        open_menu(s); s.wait_for(lambda: panel(s).get("font") == "Here", 20); time.sleep(2)
+        r = panel(s)["rect"]
+        s.pg.mouse.move(r[0] + 16 + 4 * 40 + 20, r[1] + 48 + 36 + 8 + 36 + 28 * 2 + 40 * 4 + 20); time.sleep(0.6)
+        s.shot(f"{theme}-{w}-{s.br}-open")
+        if w == 1440:
+            s.click_xy(r[2] - 34, r[1] + 66, name="the hand"); time.sleep(0.8); s.shot(f"{theme}-{w}-{s.br}-tones"); s.key("Escape")
+            typ("star", 1.5); s.shot(f"{theme}-{w}-{s.br}-search")
+            s.key("ctrl+a", settle=0.2); typ("uk", 1.2); s.shot(f"{theme}-{w}-{s.br}-uk"); s.key("Escape")
+            s.click_xy(r[2] - 36, r[1] + 48 + 36 + 8 + 18, name="Flags"); time.sleep(1.5); s.shot(f"{theme}-{w}-{s.br}-flags")
+            s.click_xy(r[0] + 160, r[1] + 26, name="Special characters"); time.sleep(1.2); s.shot(f"{theme}-{w}-{s.br}-characters")
+    print("SHOTS", theme, flush=True)
+
+
+OUT = dict(outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"))
+if MODE in ("pics", "scroll"):
+    for theme in ("light", "dark") if MODE == "pics" else ("light",):
+        with Session(None, theme=theme, **OUT) as s:
+            shots(s, theme) if MODE == "pics" else scroll(s)
+else:
+    with Session(None, **OUT) as s:
+        checks(s)
+    print(f"{seen - len(fails)} of {seen} passed", flush=True)
+    sys.exit(1 if fails else 0)

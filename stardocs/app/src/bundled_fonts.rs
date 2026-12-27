@@ -6,6 +6,8 @@
 //! and Google Docs do, with no warning in the font box. They are added as a document's fonts are:
 //! for this run, not as user fonts.
 
+use starbase_design::ui::character_picker::Pictures;
+
 /// Arimo's four faces (app/fonts, Apache License 2.0), in the program: every new document uses it.
 const ARIMO: [&[u8]; 4] = [
     include_bytes!("../fonts/Arimo-Regular.ttf"),
@@ -189,6 +191,25 @@ pub fn want_emoji_now() {
     if let EmojiFont::Missing { tries, .. } = emoji_font() {
         EMOJI.with(|e| e.set(EmojiFont::Missing { tries, again: 0.0 }));
     }
+}
+
+/// A desktop has no server to ask.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn want_emoji_now() {}
+
+/// What the character panel shows its emoji with.
+#[cfg(target_arch = "wasm32")]
+pub fn emoji_pictures() -> Pictures {
+    match emoji_font() {
+        EmojiFont::Here => Pictures::Here,
+        EmojiFont::NotAsked | EmojiFont::Coming => Pictures::Coming,
+        EmojiFont::Missing { .. } => Pictures::Missing,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn emoji_pictures() -> Pictures {
+    if wordcraft_fonts::FontDb::global().color_emoji().is_some() { Pictures::Here } else { Pictures::Missing }
 }
 
 /// Card 625: fetches the colour emoji font when text that was laid out had an emoji. Until it is there

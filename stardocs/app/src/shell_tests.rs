@@ -1222,10 +1222,9 @@ fn insert_chart_drawing_emoji_and_ctrl_enter_page_break() {
     assert_eq!(objects(&h), 2, "a shape");
 
     menu(&mut h, &["Insert", "Emoji"]);
-    assert_eq!(h.state_mut().state()["dialogs"]["emoji"], true);
-    click(&mut h, "👍");
+    type_text(&mut h, "thumbs up");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
     steps(&mut h, 3);
-    assert_eq!(h.state_mut().state()["dialogs"]["emoji"], false);
     assert!(body_text(&mut h).contains('👍'));
 }
 

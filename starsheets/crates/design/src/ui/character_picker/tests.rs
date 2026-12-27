@@ -153,7 +153,7 @@ fn the_lists_are_whole() {
         assert!(t.items.len() >= 20, "{}: {}", t.name, t.items.len());
         assert!(l.find(t.icon).is_some(), "{}: its button's character", t.name);
     }
-    assert!(often_used().iter().all(|t| l.find(t).is_some()));
+    assert!(Half::Characters.often_used().len() == RECENT);
     let empty: Vec<_> = l.entries.iter().filter(|e| e.name.trim().is_empty() || e.text.is_empty()).collect();
     assert!(empty.is_empty(), "{empty:?}");
     let unseen = |c: char| c.is_whitespace() || c.is_control() || crate::settings::invisible(c);
@@ -200,19 +200,36 @@ fn it_never_opens_over_the_caret_and_always_inside_the_window() {
 }
 
 /// The picker over nothing: what it answers, and what it leaves for the page.
-struct Win {
-    p: Picker,
-    out: Vec<Answer>,
-    left: String,
-    epoch: u64,
-    missing: &'static str,
-    no_place: Option<&'static str>,
+pub(super) struct Win {
+    pub(super) p: Picker,
+    pub(super) out: Vec<Answer>,
+    pub(super) left: String,
+    pub(super) epoch: u64,
+    pub(super) missing: &'static str,
+    pub(super) no_place: Option<&'static str>,
     /// The header's name box, while a name is being changed.
-    name: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) recent: Vec<String>,
+    pub(super) tone: u8,
+    pub(super) pictures: Pictures,
+    /// What the panel had drawn in the last frame.
+    pub(super) painted: std::cell::RefCell<Vec<String>>,
 }
 
-fn window() -> Harness<'static, Win> {
-    let win = Win { p: Picker::default(), out: Vec::new(), left: String::new(), epoch: 1, missing: "", no_place: None, name: None };
+pub(super) fn window() -> Harness<'static, Win> {
+    let win = Win {
+        p: Picker::default(),
+        out: Vec::new(),
+        left: String::new(),
+        epoch: 1,
+        missing: "",
+        no_place: None,
+        name: None,
+        recent: Vec::new(),
+        tone: 0,
+        pictures: Pictures::Here,
+        painted: Default::default(),
+    };
     let mut h = Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
             let ctx = ui.ctx().clone();
@@ -220,19 +237,20 @@ fn window() -> Harness<'static, Win> {
             let missing = w.missing;
             let no_place = w.no_place;
             let page = Rect::from_min_max(pos2(0.0, 150.0), pos2(1200.0, 876.0));
+            let painted = std::mem::take(&mut w.painted);
+            painted.borrow_mut().clear();
             let answers = w.p.show(
                 &ctx,
                 Host {
                     look: Look::pick(false),
-                    title: "Special characters",
-                    hint: "Search by name",
                     nothing: "No character found",
                     no_font: "No font has this character",
-                    library: special_characters(),
-                    recent: &[],
+                    recent: [&w.recent, &[]],
+                    tone: w.tone,
+                    pictures: w.pictures,
                     epoch: w.epoch,
                     can_draw: &|t| !missing.contains(t),
-                    paint: &mut |_, _, _, _, _| {},
+                    paint: &mut |_, _, _, t, _, _| painted.borrow_mut().push(t.to_string()),
                     shortcut: &|_| None,
                     caret: Some(Rect::from_min_size(pos2(300.0, 200.0), vec2(2.0, 20.0))),
                     page,
@@ -240,6 +258,7 @@ fn window() -> Harness<'static, Win> {
                     no_place,
                 },
             );
+            w.painted = painted;
             w.out.extend(answers);
             if w.name.is_some() {
                 crate::header::name_box(ui, "Report", &mut w.name, 300.0, true, egui::Color32::BLACK);
@@ -258,34 +277,34 @@ fn window() -> Harness<'static, Win> {
         win,
     );
     h.step();
-    h.state_mut().p.open();
+    h.state_mut().p.open(Half::Characters);
     h
 }
 
-fn key(key: Key, modifiers: Modifiers) -> Event {
+pub(super) fn key(key: Key, modifiers: Modifiers) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
 }
 
-fn up(key: Key) -> Event {
+pub(super) fn up(key: Key) -> Event {
     Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }
 }
 
-fn frame(h: &mut Harness<'static, Win>, events: Vec<Event>) {
+pub(super) fn frame(h: &mut Harness<'static, Win>, events: Vec<Event>) {
     h.input_mut().events.extend(events);
     h.step();
 }
 
-fn text(t: &str) -> Event {
+pub(super) fn text(t: &str) -> Event {
     Event::Text(t.into())
 }
 
 fn insert(t: &str) -> Answer {
-    Answer::Insert(t.into())
+    Answer::Insert(t.into(), Half::Characters)
 }
 
 /// Presses on the first tile that shows `t` and gives back the release.
-fn press_on(h: &mut Harness<'static, Win>, t: &str) -> Event {
-    let at = h.state().p.tiles(special_characters()).into_iter().find(|(s, _)| *s == t).expect("on the screen").1.center();
+pub(super) fn press_on(h: &mut Harness<'static, Win>, t: &str) -> Event {
+    let at = h.state().p.tiles().into_iter().find(|(s, _)| *s == t).expect("on the screen").1.center();
     let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     frame(h, vec![Event::PointerMoved(at)]);
     frame(h, vec![button(true)]);
@@ -300,7 +319,7 @@ fn letters_in_the_first_frame_are_the_search() {
     // egui measures a new panel in its first frame; the letters are in the box in the next one.
     frame(&mut h, vec![]);
     assert_eq!(h.state().p.query(), "tick");
-    assert_eq!(h.state().p.marked(special_characters()), Some("✓"));
+    assert_eq!(h.state().p.marked(), Some("✓"));
 }
 
 #[test]
@@ -381,7 +400,7 @@ fn a_click_and_enter_in_one_frame_pick_once() {
         let mut h = window();
         frame(&mut h, vec![]);
         frame(&mut h, vec![text("equal")]);
-        let marked = h.state().p.marked(special_characters()).expect("the first find");
+        let marked = h.state().p.marked().expect("the first find");
         assert_ne!(marked, "≠", "the two would pick different ones");
         let release = press_on(&mut h, "≠");
         let enter = key(Key::Enter, Modifiers::NONE);
@@ -408,18 +427,23 @@ fn letters_typed_in_the_page_before_a_click_go_in_before_the_character() {
     assert_eq!(h.state().left, "ab");
 }
 
+fn often() -> Vec<&'static str> {
+    let l = special_characters();
+    Half::Characters.often_used().into_iter().map(|i| l.entries[i as usize].text).collect()
+}
+
 #[test]
 fn the_arrows_walk_through_the_list_and_back() {
     let mut h = window();
-    let marked = |h: &Harness<'static, Win>| h.state().p.marked(special_characters());
+    let marked = |h: &Harness<'static, Win>| h.state().p.marked();
     let press = |h: &mut Harness<'static, Win>, k| frame(h, vec![key(k, Modifiers::NONE), up(k)]);
     frame(&mut h, vec![]);
     assert_eq!(marked(&h), None);
     press(&mut h, Key::ArrowDown);
-    assert_eq!(marked(&h), Some(often_used()[0]));
+    assert_eq!(marked(&h), Some(often()[0]));
     press(&mut h, Key::ArrowRight);
     press(&mut h, Key::ArrowDown);
-    assert_eq!(marked(&h), Some(often_used()[PER_ROW + 1]));
+    assert_eq!(marked(&h), Some(often()[PER_ROW + 1]));
     press(&mut h, Key::ArrowDown);
     assert_eq!(marked(&h), Some("—"), "the next part, same column");
     press(&mut h, Key::ArrowUp);
@@ -428,7 +452,7 @@ fn the_arrows_walk_through_the_list_and_back() {
     assert_eq!(marked(&h), None, "in the box again");
     // Several in one frame, then Enter.
     frame(&mut h, vec![key(Key::ArrowDown, Modifiers::NONE), key(Key::ArrowRight, Modifiers::NONE), key(Key::Enter, Modifiers::NONE)]);
-    assert_eq!(h.state().out, [insert(often_used()[1])]);
+    assert_eq!(h.state().out, [insert(often()[1])]);
 }
 
 #[test]
@@ -439,7 +463,7 @@ fn typing_in_the_list_goes_on_in_the_search() {
     frame(&mut h, vec![key(Key::ArrowDown, Modifiers::NONE), key(Key::ArrowRight, Modifiers::NONE)]);
     frame(&mut h, vec![text(" acute")]);
     assert_eq!(h.state().p.query(), "e acute");
-    assert_eq!(h.state().p.marked(special_characters()), Some("é"));
+    assert_eq!(h.state().p.marked(), Some("é"));
 }
 
 #[test]
@@ -494,17 +518,17 @@ fn a_late_font_leaves_the_marked_one_and_the_search_alone() {
     h.state_mut().missing = "→⇒↦";
     frame(&mut h, vec![]);
     frame(&mut h, vec![text("right")]);
-    let marked = h.state().p.marked(special_characters());
-    let before = h.state().p.listed(special_characters()).len();
-    assert!(!h.state().p.listed(special_characters()).contains(&"→"), "what can't be drawn is not offered");
+    let marked = h.state().p.marked();
+    let before = h.state().p.listed().len();
+    assert!(!h.state().p.listed().contains(&"→"), "what can't be drawn is not offered");
     frame(&mut h, vec![key(Key::ArrowDown, Modifiers::NONE), key(Key::ArrowRight, Modifiers::NONE)]);
-    let second = h.state().p.marked(special_characters());
+    let second = h.state().p.marked();
     assert_ne!(marked, second);
     h.state_mut().missing = "";
     h.state_mut().epoch = 2;
     frame(&mut h, vec![]);
-    assert!(h.state().p.listed(special_characters()).len() > before, "the font's characters are there now");
-    assert_eq!(h.state().p.marked(special_characters()), second);
+    assert!(h.state().p.listed().len() > before, "the font's characters are there now");
+    assert_eq!(h.state().p.marked(), second);
     assert_eq!(h.state().p.query(), "right");
 }
 
@@ -559,10 +583,10 @@ fn a_tab_jumps_and_follows() {
         }
         assert_eq!(on(&h), Some(t.name));
         let first = special_characters().entries[t.items[0] as usize].text;
-        assert!(h.state().p.tiles(special_characters()).iter().any(|(s, r)| *s == first && r.height() > 30.0), "{}: {first} is in view", t.name);
+        assert!(h.state().p.tiles().iter().any(|(s, r)| *s == first && r.height() > 30.0), "{}: {first} is in view", t.name);
         assert!(h.state().p.has_keyboard(), "the search keeps the keyboard");
     }
-    let drawn = h.state().p.tiles(special_characters()).len();
+    let drawn = h.state().p.tiles().len();
     assert!(drawn < 120, "only the rows in view are drawn: {drawn}");
 }
 
@@ -605,7 +629,7 @@ fn the_name_box_stays_open_for_a_character() {
             frame(h, vec![e]);
         }
     };
-    let tile = h.state().p.tiles(special_characters())[0].1.center();
+    let tile = h.state().p.tiles()[0].1.center();
     press(&mut h, tile);
     assert!(h.state().name.is_some(), "a character");
     assert_eq!(h.state().out.len(), 1);
