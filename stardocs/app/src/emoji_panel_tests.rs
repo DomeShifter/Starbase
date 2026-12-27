@@ -235,4 +235,6 @@ fn every_offered_emoji_is_drawn_by_the_font_docs_brings() {
     for t in ["😀", "🇬🇧", "👍🏽", "🧑🏾‍🤝‍🧑🏾", "❤️"] {
         assert!((20..=40).contains(&side(t)), "{t}: {}", side(t));
     }
+    // What the font has no one picture of is no tile, rather than its first part.
+    assert!(crate::character_pictures::colours(&face, "🎉👍", 26.0).is_none());
 }
