@@ -19,6 +19,10 @@ pub(super) enum Response {
     Opened(Notebook, String),
     Saved(String),
     Failed(String),
+    /// A save got no answer (the server restarts, the network is away): sent again by itself.
+    Unreached(String),
+    /// A save was refused as out of date after one that got no answer: the notebook as the server has it, and its version.
+    Newer(Vec<u8>, String),
     /// The server has no such notebook for this person (card 647), in its words.
     NotHere(String),
     /// Refused with [`needs_sign_in`], in the server's words.
@@ -271,6 +275,14 @@ pub(in crate::home) struct Notes {
     pub(super) dirty: bool,
     /// What the save in flight carried (card 311 D): its answer only clears `dirty` if nothing changed since.
     pub(super) sent: Option<Vec<u8>>,
+    /// What was sent since the last answer that names a version. The server may hold any of it: only its answer was lost.
+    pub(super) unanswered: Vec<Vec<u8>>,
+    /// The save on its way follows one without an answer: a refusal may only mean that that one was stored.
+    pub(super) unsure: bool,
+    /// Sent again by itself: how often in a row there was no answer, the pause an answer asked for, and when it ends.
+    pub(super) tries: usize,
+    pub(super) again_in: Option<f64>,
+    pub(super) again_at: Option<f64>,
     pub(super) error: Option<String>,
     /// The save or Bin op was refused because the sign-in ended or is somebody else's now (card 424):
     /// sent again once the page's own person is signed in again.
@@ -630,6 +642,12 @@ impl Notes {
 /// What a notebook says when the server could not be reached (never "empty").
 pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your notebooks are safe.";
 
+/// Somebody else saved the notebook since it was opened here.
+pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version.";
+
+/// The most that is remembered of saves without an answer, in bytes.
+const UNANSWERED_MAX: usize = 50 << 20;
+
 /// How the open note is closed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Closing {
@@ -673,6 +691,11 @@ impl Notes {
     pub(super) fn begin_save(&mut self) -> Option<Vec<u8>> {
         let bytes = self.book.as_ref().and_then(Notebook::to_bytes)?;
         self.sent = Some(bytes.clone());
+        self.unsure = !self.unanswered.is_empty();
+        // Bounded: a long time offline with a large notebook must not fill the memory.
+        if self.unanswered.last() != Some(&bytes) && self.unanswered.iter().map(Vec::len).sum::<usize>() < UNANSWERED_MAX {
+            self.unanswered.push(bytes.clone());
+        }
         Some(bytes)
     }
 
@@ -690,6 +713,7 @@ impl Notes {
                 match response {
                     Response::Opened(book, version) => {
                         self.newer = book.newer();
+                        self.unanswered.clear();
                         self.typed_lost = false;
                         self.book = Some(book);
                         self.version = version;
@@ -702,6 +726,29 @@ impl Notes {
                         let now = self.book.as_ref().and_then(Notebook::to_bytes);
                         self.dirty = self.dirty && self.sent.is_some() && now.is_some() && now != self.sent;
                         self.sent = None;
+                        self.unanswered.clear();
+                        if std::mem::take(&mut self.tries) > 0 {
+                            self.error = None;
+                        }
+                    }
+                    Response::Unreached(error) => {
+                        self.sent = None;
+                        self.error = Some(error);
+                        self.waits_for_sign_in = false;
+                        self.try_again_later();
+                    }
+                    Response::Newer(bytes, version) => {
+                        self.sent = None;
+                        self.waits_for_sign_in = false;
+                        self.tries = 0;
+                        // This page's own save, of which only the answer was lost: go on from there (still `dirty`).
+                        // Anything else is somebody's: never written over.
+                        let ours = self.unanswered.contains(&bytes);
+                        self.unanswered.clear();
+                        if ours {
+                            self.version = version;
+                        }
+                        self.error = (!ours).then(|| CHANGED_ELSEWHERE.into());
                     }
                     Response::Failed(error) => {
                         self.sent = None;
@@ -849,10 +896,26 @@ impl Notes {
         }
     }
 
+    /// The server gave no answer: after a pause (longer each time) the same goes again, as "Try again" does.
+    fn try_again_later(&mut self) {
+        let waits = starbase_design::save::RETRY_SECS;
+        self.again_in = Some(waits[self.tries.min(waits.len() - 1)]);
+        self.tries += 1;
+    }
+
+    /// The pause of [`Self::try_again_later`] is over (`now`: seconds).
+    pub(super) fn again_due(&mut self, now: f64) -> bool {
+        if let Some(wait) = self.again_in.take() {
+            self.again_at = Some(now + wait);
+        }
+        !self.pending && !self.op_out && self.again_at.take_if(|at| *at <= now).is_some()
+    }
+
     /// What to send this frame (`retry` = "Try again" was clicked): the next queued Bin op first, and
     /// whether a save may go (only once no op is queued or out, never alongside one).
     pub(super) fn next_send(&mut self, retry: bool) -> (Option<ItemOp>, bool) {
         if retry {
+            (self.again_in, self.again_at) = (None, None);
             self.op_held = false;
             // What failed is being tried again: an old error must not stop the save that follows the ops.
             if !self.typed_lost {
@@ -973,12 +1036,14 @@ impl Notes {
     /// The server answered the first queued op.
     fn took_op(&mut self, status: u16, v: &serde_json::Value) {
         self.op_out = false;
-        if status == 0 || status == 503 {
-            // Offline: keep it (and every op after it) for "Try again"; deleting is never lost.
+        if matches!(status, 0 | 502..=504) {
+            // Offline: keep it (and every op after it), and send it again after a pause; deleting is never lost.
             self.op_held = true;
             self.error = Some(UNREACHABLE.into());
+            self.try_again_later();
             return;
         }
+        self.tries = 0;
         if self.ops.is_empty() {
             return;
         }

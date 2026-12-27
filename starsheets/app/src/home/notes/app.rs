@@ -99,29 +99,44 @@ impl Notes {
         self.pending = true;
         self.error = None;
         let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
+        let saves = method == Method::Put;
+        let unsure = saves && self.unsure;
         wasm_bindgen_futures::spawn_local(async move {
             let response = match fetch(method, &url, bytes, version).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
-                Ok((409, _, _)) => {
-                    Err("A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version."
-                        .into())
-                }
+                Ok((409, _, _)) if unsure => Ok(Self::as_it_is(&url).await),
+                Ok((409, _, _)) => Err(super::state::CHANGED_ELSEWHERE.into()),
                 Ok((status, _, bytes)) => {
                     let words = crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status);
                     if status == 401 {
                         crate::account::ask_sign_in();
                     }
                     match status {
+                        // A proxy's words for "no server there".
+                        502..=504 if saves => Ok(Response::Unreached(words)),
                         _ if needs_sign_in(status) => Ok(Response::SignIn(words)),
                         403 | 404 => Ok(Response::NotHere(words)),
                         _ => Err(words),
                     }
                 }
+                Err(error) if saves => Ok(Response::Unreached(error)),
                 Err(error) => Err(error),
             };
             inbox.borrow_mut().push_back((from, response.unwrap_or_else(Response::Failed)));
             ctx.request_repaint();
         });
+    }
+
+    /// The notebook as the server has it now.
+    async fn as_it_is(url: &str) -> Response {
+        match fetch(Method::Get, url, None, None).await {
+            Ok((200, headers, bytes)) => match headers.get("ETag").ok().flatten() {
+                Some(version) => Response::Newer(bytes, version.trim_matches('"').into()),
+                None => Response::Failed(super::state::CHANGED_ELSEWHERE.into()),
+            },
+            Ok(_) => Response::Failed(super::state::CHANGED_ELSEWHERE.into()),
+            Err(error) => Response::Unreached(error),
+        }
     }
 
     fn accept_reply(&mut self) {
@@ -285,7 +300,10 @@ impl Notes {
         if let Some(destination) = gone {
             return Some(destination);
         }
-        let (op, save_now) = self.next_send(save);
+        let again = self.again_due(ctx.input(|i| i.time));
+        // The words stay while it is sent again by itself: the page must not jump at every try.
+        let said = self.error.clone().filter(|_| again);
+        let (op, save_now) = self.next_send(save || again);
         if let Some(op) = op {
             let mut url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
             if let Some(b) = &op.binned {
@@ -295,6 +313,12 @@ impl Notes {
         }
         if save_now {
             self.save(&ctx);
+        }
+        if said.is_some() && (self.pending || self.op_out) {
+            self.error = said;
+        }
+        if let Some(at) = self.again_at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - ctx.input(|i| i.time)).max(0.05)));
         }
         if let Some(destination) = self.confirm_close.clone() {
             let (mut close, mut keep) = (false, false);

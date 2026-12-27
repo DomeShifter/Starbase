@@ -119,3 +119,93 @@ fn notes_unsaved_a_refused_delete_stays_queued() {
         assert_eq!(n.retry, waits, "{status}");
     }
 }
+
+/// Card 419: `n` sends its save now (what `request` in app.rs does, browser only); the bytes that went.
+fn send(n: &mut Notes, again: bool) -> Vec<u8> {
+    assert_eq!(n.next_send(again), (None, true), "a save goes");
+    let bytes = n.begin_save().unwrap();
+    n.pending = true;
+    bytes
+}
+
+fn answer(n: &mut Notes, a: Response) {
+    n.take_answers(vec![("f1".into(), a)]);
+}
+
+const AWAY: &str = "the file server can't be reached";
+
+#[test]
+fn notes_a_save_without_an_answer_goes_again_by_itself_with_longer_pauses() {
+    let mut n = open();
+    edit(&mut n);
+    let mut now = 100.0;
+    assert!(!n.again_due(now), "nothing failed");
+    send(&mut n, false);
+    for wait in [2.0, 4.0, 8.0, 16.0, 30.0, 30.0] {
+        answer(&mut n, Response::Unreached(AWAY.into()));
+        assert!(n.error.as_deref() == Some(AWAY) && n.unsaved_work(), "said, kept, and closing asks");
+        assert!(!n.again_due(now) && !n.again_due(now + wait - 0.1), "not before {wait} s");
+        now += wait;
+        assert!(n.again_due(now), "after {wait} s");
+        assert!(!n.again_due(now), "once");
+        // Typed meanwhile: the next try carries it.
+        n.book.as_mut().unwrap().notes[0].text.push('!');
+        let sent = send(&mut n, true);
+        assert!(!n.again_due(now + 99.0), "not while one is on its way");
+        assert_eq!(Some(sent), n.book.as_ref().unwrap().to_bytes());
+    }
+    answer(&mut n, Response::Saved("v2".into()));
+    assert!(n.error.is_none() && !n.unsaved_work(), "saved, and the message went by itself");
+    assert_eq!((n.next_send(false), n.again_due(now + 99.0)), ((None, false), false));
+    // The next time begins with the short pause again.
+    edit(&mut n);
+    n.book.as_mut().unwrap().notes[0].text.push('?');
+    send(&mut n, false);
+    answer(&mut n, Response::Unreached(AWAY.into()));
+    assert!(!n.again_due(now) && n.again_due(now + 2.0));
+}
+
+#[test]
+fn notes_a_stored_save_whose_answer_was_lost_is_not_somebody_elses() {
+    let mut n = open();
+    edit(&mut n);
+    let first = send(&mut n, false);
+    answer(&mut n, Response::Unreached(AWAY.into()));
+    n.book.as_mut().unwrap().notes[0].text = "typed meanwhile".into();
+    let second = send(&mut n, true);
+    assert!(n.unsure && first != second);
+    answer(&mut n, Response::Newer(first, "v2".into()));
+    assert_eq!((n.version.as_str(), n.error.as_deref()), ("v2", None), "goes on from its own save");
+    assert!(n.unsaved_work(), "what was typed meanwhile is not there yet");
+    assert_eq!(send(&mut n, false), second);
+    assert!(!n.unsure, "that one is settled");
+    answer(&mut n, Response::Saved("v3".into()));
+    assert!(!n.unsaved_work() && n.version == "v3");
+}
+
+#[test]
+fn notes_somebody_elses_newer_notebook_is_never_written_over() {
+    let mut n = open();
+    edit(&mut n);
+    send(&mut n, false);
+    answer(&mut n, Response::Unreached(AWAY.into()));
+    send(&mut n, true);
+    answer(&mut n, Response::Newer(b"{\"notes\":[]}".to_vec(), "v9".into()));
+    assert_eq!(n.version, "v1", "a later try is refused too");
+    assert!(n.error.as_deref().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work());
+    assert_eq!((n.next_send(false), n.again_due(1e9)), ((None, false), false), "never by itself");
+}
+
+#[test]
+fn notes_a_delete_without_an_answer_goes_again_by_itself() {
+    let mut n = open();
+    n.queue_op("a", "bin");
+    let (op, save) = n.next_send(false);
+    assert!(op.is_some() && !save);
+    answer(&mut n, Response::Reply("item", 502, serde_json::Value::Null));
+    assert!(n.op_held && n.error.is_some());
+    assert!(!n.again_due(10.0) && n.again_due(12.0));
+    assert_eq!(n.next_send(true).0, op, "the same one");
+    answer(&mut n, Response::Reply("item", 200, serde_json::json!({ "was": "v1", "etag": "v2" })));
+    assert!(n.error.is_none() && n.ops.is_empty() && n.version == "v2");
+}
