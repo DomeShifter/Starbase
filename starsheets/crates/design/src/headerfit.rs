@@ -87,12 +87,6 @@ fn word_tail(chars: &[char], n: usize) -> String {
     tail.iter().collect::<String>().trim_start().to_string()
 }
 
-/// Where the header's pieces go, left to right, for a header `width` wide inside a window
-/// `window_width` wide: the left block's room (logo excluded), given the right block's width.
-pub fn left_room(width: f32, logo: f32, right: f32, window_width: f32) -> f32 {
-    (width - logo - right - gap(window_width)).max(NAME_MIN)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,12 +149,5 @@ mod tests {
             assert!(width(&out) <= room, "{room}: {out}");
         }
         assert_eq!(middle_truncate(&name, |s| width(s) <= 4.0), "…");
-    }
-
-    #[test]
-    fn left_room_keeps_the_gap_and_a_minimum() {
-        assert_eq!(left_room(1280.0, 48.0, 400.0, 1280.0), 1280.0 - 48.0 - 400.0 - 32.0);
-        assert_eq!(left_room(640.0, 48.0, 200.0, 640.0), 640.0 - 48.0 - 200.0 - 24.0);
-        assert_eq!(left_room(300.0, 48.0, 400.0, 300.0), NAME_MIN);
     }
 }
