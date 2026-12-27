@@ -213,6 +213,8 @@ pub(crate) struct FakeDrive {
     pub(crate) panel: std::cell::Cell<bool>,
     /// The presentation is still being fetched: every change is refused.
     pub(crate) opening: std::cell::Cell<bool>,
+    /// The file on the server.
+    pub(crate) file: RefCell<String>,
 }
 
 impl Drive for FakeDrive {
@@ -240,7 +242,7 @@ impl Drive for FakeDrive {
     fn say_not_open(&self) {}
     fn home(&self) {}
     fn file_id(&self) -> Option<String> {
-        Some("f1".into())
+        Some(self.file.borrow().clone())
     }
     fn history(&self) {
         self.histories.set(self.histories.get() + 1);
@@ -301,6 +303,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 histories: Default::default(),
                 panel: Default::default(),
                 opening: Default::default(),
+                file: RefCell::new("f1".into()),
             },
         ),
     );
@@ -628,6 +631,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     histories: Default::default(),
                     panel: Default::default(),
                     opening: Default::default(),
+                    file: RefCell::new("f1".into()),
                 }),
                 egui::Rect::NOTHING,
             ),

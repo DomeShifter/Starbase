@@ -22,6 +22,7 @@
 mod comment_window;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
+mod find;
 mod fonts;
 mod icons;
 mod menu_keys;

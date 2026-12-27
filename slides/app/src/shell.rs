@@ -473,6 +473,8 @@ pub struct Shell {
     pub(crate) typed_after: Vec<egui::Event>,
     /// The window in which a comment is written (card 645).
     pub(crate) comment: crate::comment_window::CommentWindow,
+    /// The Find bar (card 645).
+    pub(crate) find: crate::find::Find,
     /// Keeps the keys from the slides while a window of ours lies over them.
     under: crate::under_window::UnderWindow,
     /// Nothing may be changed now (a viewer, a file that is moving): the keys of `menu_keys` rest.
@@ -578,6 +580,7 @@ impl Shell {
             self.history_key = false;
             self.shortcuts.open = false;
             self.under = crate::under_window::UnderWindow::default();
+            self.find.close(app, &ctx);
             return;
         }
         self.under.begin(app, &ctx, self.keys_rest);
@@ -623,6 +626,14 @@ impl Shell {
             }
             self.toolbar(app, ui, drive, &pal);
         });
+        let around = crate::find::Around {
+            look: starbase_design::ui::Look::pick(pal.dark),
+            file: drive.and_then(|d| d.file_id()),
+            can_replace: !self.keys_rest,
+            covered: covered || self.covered(app, &ctx) || self.search.is_open() || self.comment.is_open() || self.new_popup.is_some(),
+            away: no_slides(app, drive),
+        };
+        self.find.ui(app, ui, around);
         if let Some(d) = drive {
             d.dialogs(&ctx);
             self.new_popup_ui(&ctx, d, pal.dark);
@@ -671,6 +682,14 @@ impl Shell {
         if about {
             starbase_design::about::take_over(ctx);
         }
+        self.find.after_page(ctx);
+        if let Some(d) = app.dialog.take_if(|d| d.id == "find") {
+            // Not over the File view, which has no slides to search.
+            if app.show.is_none() && !app.backstage_open() {
+                self.find.open(app, d.fields.get("replace").is_some_and(|r| r == "1"));
+            }
+            ctx.request_discard("the Find bar instead of DeckCraft's window");
+        }
         if self.take_comment_dialog(app) {
             ctx.request_discard("our comment window instead of DeckCraft's");
         }
@@ -711,7 +730,7 @@ impl Shell {
             self.typed_after = crate::comment_window::split_keys(events, at);
             ctx.request_repaint();
         }
-        if app.show.is_none() && !self.keys_rest && !ctx.text_edit_focused() {
+        if app.show.is_none() && !self.keys_rest && !ctx.text_edit_focused() && !self.find.has_keyboard() {
             crate::menu_keys::translate(events, app.session.active().is_some_and(|d| d.selection.text.is_some()));
         }
         let taken = if self.shortcuts.open && app.show.is_none() { take_esc(events).map(|at| (Help::Esc, at)) } else { None };
@@ -1130,6 +1149,16 @@ impl Shell {
             self.search.open(starbase_cmdsearch::Mode::Search);
             return Ok(Value::Null);
         }
+        if matches!(id, "app.find" | "app.replace") {
+            if no_slides(app, drive) || app.show.is_some() {
+                return Err("there are no slides to search here".into());
+            }
+            self.find.open(app, id == "app.replace");
+            return Ok(Value::Null);
+        }
+        if id == "text.replace" && drive.is_some_and(|d| d.view_only()) {
+            return Err("you can only view this presentation".into());
+        }
         match id.strip_prefix("slides.") {
             Some(own) => self.own(app, drive, own, p),
             None => app.run(id, p),
@@ -1258,6 +1287,7 @@ impl Shell {
             "shareNotice": drive.map_or(Value::Null, |d| serde_json::from_str(&d.notice_snapshot()).unwrap_or(Value::Null)),
             "compact": self.compact,
             "comment": self.comment.state(app),
+            "find": self.find.state(app),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "toolbar": {"groupsInBar": self.tools_split.0, "groupsInMoreMenu": self.tools_split.1},
         })
@@ -1360,6 +1390,11 @@ pub fn targets(ctx: &egui::Context) -> Value {
     Value::Object(map)
 }
 
+/// The page shows no slides to search: version history, the File view, or the file isn't there.
+fn no_slides(app: &SlideApp, drive: Option<&dyn Drive>) -> bool {
+    drive.is_some_and(|d| d.history_open() || d.no_file().is_some()) || app.backstage_open()
+}
+
 /// Commands that don't change the presentation: a viewer may still use them.
 const READ_ONLY_OK: &[&str] = &[
     "slides.download",
@@ -1370,6 +1405,9 @@ const READ_ONLY_OK: &[&str] = &[
     "slides.new",
     "app.exportDialog",
     "app.palette",
+    "app.find",
+    "app.replace",
+    "text.find",
     "slides.shortcuts",
     "slides.about",
     "edit.copy",
@@ -1609,6 +1647,9 @@ fn take_help(events: &mut Vec<egui::Event>) -> Option<(Help, usize)> {
     hit
 }
 
+/// Keys of the Find bar that no menu has.
+const FIND_KEYS: &[(&str, &str)] = &[("Find", "Ctrl+F"), ("Next match", "F3"), ("Previous match", "Shift+F3")];
+
 /// The shortcuts window's rows: every menu entry with keys, by menu; one in a sub-menu reads "Align and
 /// indent › Left".
 pub(crate) fn shortcut_groups() -> Vec<starbase_design::ui::ShortcutGroup> {
@@ -1629,6 +1670,9 @@ pub(crate) fn shortcut_groups() -> Vec<starbase_design::ui::ShortcutGroup> {
         .map(|(menu, items)| {
             let mut rows = Vec::new();
             walk(items, "", &mut rows);
+            if *menu == "Edit" {
+                rows.extend(FIND_KEYS.iter().map(|(name, keys)| starbase_design::ui::Shortcut::new(*name, keys)));
+            }
             starbase_design::ui::ShortcutGroup { title: (*menu).to_string(), rows }
         })
         .collect()
