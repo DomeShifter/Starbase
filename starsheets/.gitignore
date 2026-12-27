@@ -2,6 +2,7 @@
 /target/
 /dist/
 /app/webfonts/
+/app/webfonts.json
 .DS_Store
 /app/dictionary/
 *.cj
