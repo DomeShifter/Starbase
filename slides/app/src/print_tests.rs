@@ -185,8 +185,8 @@ fn which_slides_a_range_means() {
     assert_eq!(some("12", false).slides(&doc, 0), Err("There are only 9 slides".into()));
     assert!(some("", false).slides(&doc, 0).is_err());
     let all = Choices::new(false);
-    for i in 0..9 {
-        std::sync::Arc::make_mut(&mut doc.slides[i]).hidden = true;
+    for s in &mut doc.slides {
+        Arc::make_mut(s).hidden = true;
     }
     assert_eq!(all.slides(&doc, 0), Err(ALL_HIDDEN.into()));
     doc.slides.clear();
