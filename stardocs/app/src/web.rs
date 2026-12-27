@@ -403,6 +403,7 @@ impl eframe::App for WebShell {
     /// then writes changed preferences to browser storage immediately, because a reload or closed
     /// tab never runs the exit path.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::bundled_fonts::fetch_emoji_if_met(ctx);
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
         // Spelling follows the account once it answers (card 142 slice 6b): another computer's

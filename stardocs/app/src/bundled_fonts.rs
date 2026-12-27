@@ -129,6 +129,21 @@ pub fn fetch_office(ctx: egui::Context) {
     fetch_batch(ctx, office, "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)");
 }
 
+/// Noto Color Emoji 2.057 beside the page. The server lets a browser keep a file for a year when its
+/// name ends in 16 digits of its fingerprint (SHA-256): a new version needs its new name.
+#[cfg(any(target_arch = "wasm32", test))]
+const COLOR_EMOJI: (&str, &str) = ("emoji/NotoColorEmoji-b8e25ea68db82f9e.ttf", "Noto Color Emoji");
+
+/// Card 625: fetches the colour emoji font, once, when text that was laid out had an emoji. Until it
+/// is there an emoji stands in black and white or as a grey disc, in the same box.
+#[cfg(target_arch = "wasm32")]
+pub fn fetch_emoji_if_met(ctx: &egui::Context) {
+    thread_local!(static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if wordcraft_fonts::emoji::emoji_met() && !ASKED.with(|a| a.replace(true)) {
+        fetch_batch(ctx.clone(), vec![(COLOR_EMOJI.0.to_string(), COLOR_EMOJI.1)], "Noto Color Emoji");
+    }
+}
+
 /// Fetches `files` (url, family) and adds them together once all have arrived (Roboto's italics
 /// first: until then italic text draws in the regular face, then the document is laid out again).
 #[cfg(target_arch = "wasm32")]
@@ -181,7 +196,7 @@ pub fn stand_in(font: &str) -> Option<&'static str> {
 }
 
 /// Fonts that are only a stand-in or a fallback: shown by the Word name (or not at all), never as a choice.
-const NOT_A_CHOICE: [&str; 8] = ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji", SYMBOLS.1];
+const NOT_A_CHOICE: [&str; 9] = ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji", "Noto Color Emoji", SYMBOLS.1];
 
 /// Weight words at the end of a family name: "Inter SemiBold" is Inter at one weight, not a font.
 const WEIGHTS: [&str; 10] = ["Thin", "ExtraLight", "Light", "Medium", "SemiBold", "Semibold", "ExtraBold", "Black", "Heavy", "Demi"];
@@ -280,6 +295,7 @@ mod menu_tests {
             "Inter SemiBold",
             "JetBrains Mono",
             "Noto Emoji",
+            "Noto Color Emoji",
             "Roboto",
             "Source Serif 4",
             "Source Serif 4 Semibold",
@@ -305,11 +321,21 @@ mod menu_tests {
         ] {
             assert!(m.iter().any(|f| f == want), "{want} missing from {m:?}");
         }
-        for gone in ["Noto Emoji", "Inter Medium", "Inter SemiBold", "Source Serif 4 Semibold", "Carlito", "Arimo"] {
+        for gone in ["Noto Emoji", "Noto Color Emoji", "Inter Medium", "Inter SemiBold", "Source Serif 4 Semibold", "Carlito", "Arimo"] {
             assert!(!m.iter().any(|f| f == gone), "{gone} should not be a choice: {m:?}");
         }
         assert_eq!(m.iter().filter(|f| *f == "Inter").count(), 1);
         assert_eq!(font_menu(&engine, false).iter().filter(|f| *f == "Calibri").count(), 0, "the desktop lists only the engine's own");
+    }
+
+    /// A browser keeps the file for a year by its name, so another file needs another name (card 625).
+    #[test]
+    fn the_colour_emoji_font_is_named_after_its_fingerprint() {
+        use sha2::Digest;
+        let path = format!("{}/fonts/{}", env!("CARGO_MANIFEST_DIR"), COLOR_EMOJI.0);
+        let sum = sha2::Sha256::digest(std::fs::read(path).unwrap());
+        let start: String = sum.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        assert_eq!(COLOR_EMOJI.0, format!("emoji/NotoColorEmoji-{start}.ttf"));
     }
 
     #[test]
