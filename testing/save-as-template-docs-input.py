@@ -233,10 +233,12 @@ def main():
         case("slow", slow)
 
         # A browser that is driven by a script goes on calling a page behind another tab visible, and gives it a frame now
-        # and then. So this case says so itself: from the click on, `document.hidden` is true and no frame comes.
+        # and then. So this case says so itself: from the new tab on, `document.hidden` is true and no frame comes.
         BEHIND = """(() => { const raf = window.requestAnimationFrame.bind(window), held = [];
             window.requestAnimationFrame = f => raf(t => window.__behind ? held.push(f) : f(t));
             Object.defineProperty(document, 'hidden', { get: () => !!window.__behind });
+            const open = window.open.bind(window);
+            window.open = (...a) => { const tab = open(...a); if (window.__armed) window.__behind = true; return tab };
             window.__heldFrames = () => held.length })()"""
 
         def behind():
@@ -260,12 +262,16 @@ def main():
                 t0 = time.time()
                 s.pg.keyboard.type("SINCE ")
                 s.pg.mouse.move(at[0], at[1]); s.pg.mouse.down(); s.pg.mouse.up()
-                s.pg.wait_for_timeout(250)
+                for _ in range(20):
+                    if "new:create" in targets(s): break
+                    s.pg.wait_for_timeout(50)
+                else: raise AssertionError("INVALID: the window did not open")
                 with s.ctx.expect_page() as opened:
+                    s.pg.evaluate("window.__armed = true")
                     s.pg.keyboard.press("Enter")
-                    s.pg.evaluate("window.__behind = true")
                     took = time.time() - t0
                 tab = opened.value; time.sleep(3)
+                assert s.pg.evaluate("document.hidden"), "INVALID: the page still gets frames"
                 assert not named(s, name + ".docx"), "nothing before the save"
             finally:
                 released.append(True)
