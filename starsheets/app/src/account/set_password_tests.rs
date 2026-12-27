@@ -154,13 +154,22 @@ fn nothing_is_sent_for_an_empty_box_or_a_closed_window() {
 fn the_next_window_is_empty_and_undo_brings_nothing_back() {
     let mut h = page(false);
     open(&mut h, ben());
+    // Shown, the box keeps an undo history: the password would stay in memory with it.
+    h.get_by_label("Show password").click();
+    h.run_steps(3);
+    let id = h.state().window.window.as_ref().and_then(|w| w.field).expect("the box");
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.run_steps(2);
     for part in ["horse", " battery"] {
         write(&mut h, part);
         // The box makes an undo step when the text rests for a second.
         h.run_steps(90);
     }
+    let kept = |h: &H| egui::text_edit::TextEditState::load(&h.ctx, id).is_some();
+    assert!(typed(&h) == Some("horse battery") && kept(&h), "there is something to forget");
     h.get_by_label("Cancel").click();
     h.run_steps(3);
+    assert!(!kept(&h), "closed: the box's history is gone too");
     open(&mut h, Who { username: "olga".into(), ..Who::default() });
     assert_eq!(typed(&h), Some(""));
     for _ in 0..3 {
