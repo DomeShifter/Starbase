@@ -484,3 +484,76 @@ fn notes_without_an_answer_a_rename_does_not_stop_the_saves() {
     assert_eq!(settle(&mut n, &mut s), ["save"]);
     all_well(&mut n, &mut s);
 }
+
+/// Everything typed here is saved, or "saved elsewhere" is said; somebody else's words in note "a" stay either way.
+fn theirs_stay(n: &mut Notes, s: &mut Server, when: &str) {
+    settle(n, s);
+    let theirs = s.notes().iter().any(|x| x["id"] == "a" && x["text"] == "theirs");
+    assert!(theirs, "{when}: written over");
+}
+
+/// Somebody else typed in a note that this page then deletes, and takes out of the Bin again with its own old words.
+#[test]
+fn notes_without_an_answer_words_in_a_note_deleted_here_are_never_written_over() {
+    for refused_first in [false, true] {
+        let (mut n, mut s) = page();
+        s.other(|b| b.notes[0].text = "theirs".into());
+        if refused_first {
+            type_in(&mut n, "b", "typed");
+            theirs_stay(&mut n, &mut s, "refused");
+            assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")));
+        }
+        delete(&mut n, "a");
+        theirs_stay(&mut n, &mut s, "deleted");
+        type_in(&mut n, "b", "typed");
+        n.retry = refused_first;
+        theirs_stay(&mut n, &mut s, "typed");
+        undo(&mut n, "a");
+        theirs_stay(&mut n, &mut s, "undone");
+        for id in ["b", "a"] {
+            type_in(&mut n, id, "typed again");
+            theirs_stay(&mut n, &mut s, "typed after the Undo");
+            n.retry = true;
+            theirs_stay(&mut n, &mut s, "Try again");
+        }
+        assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work(), "{:?}", n.problem());
+    }
+}
+
+/// Delete, a save, then an Undo of which the answer is lost: the page's own.
+#[test]
+fn notes_without_an_answer_an_undo_after_a_save_is_the_pages_own() {
+    let (mut n, mut s) = page();
+    delete(&mut n, "b");
+    type_in(&mut n, "a", "typed");
+    assert_eq!(settle(&mut n, &mut s), ["bin", "save"]);
+    undo(&mut n, "b");
+    assert_eq!(frame(&mut n, &mut s, Line::Lost, 0.0), "restore");
+    type_in(&mut n, "a", "typed more");
+    settle(&mut n, &mut s);
+    assert_eq!((s.text("a").as_deref(), s.text("b").as_deref()), (Some("typed more"), Some("six")));
+    all_well(&mut n, &mut s);
+}
+
+/// Typed in a note and deleted before that was saved: the server's Bin keeps the note without those words, whatever is
+/// saved later. The page knows, and doesn't take that for somebody else's change.
+#[test]
+fn notes_without_an_answer_a_note_typed_in_and_deleted_at_once_is_the_pages_own() {
+    for undo_lost in [false, true] {
+        let (mut n, mut s) = page();
+        type_in(&mut n, "b", "typed");
+        delete(&mut n, "b");
+        assert_eq!(settle(&mut n, &mut s), ["bin", "save"]);
+        type_in(&mut n, "a", "stored");
+        assert_eq!(frame(&mut n, &mut s, if undo_lost { Line::Fine } else { Line::Lost }, 0.0), "save");
+        if undo_lost {
+            undo(&mut n, "b");
+            assert_eq!(frame(&mut n, &mut s, Line::Lost, 50.0), "restore");
+        }
+        type_in(&mut n, "a", "stored, and more");
+        settle(&mut n, &mut s);
+        assert_eq!(s.text("a").as_deref(), Some("stored, and more"));
+        assert_eq!(s.text("b").as_deref(), undo_lost.then_some("typed"));
+        all_well(&mut n, &mut s);
+    }
+}
