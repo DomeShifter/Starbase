@@ -837,6 +837,8 @@ mod people_model_tests;
 mod people_offered_speed_tests;
 #[path = "people_offered_tests.rs"]
 mod people_offered_tests;
+#[path = "people_others_tests.rs"]
+mod people_others_tests;
 #[path = "people_page_tests.rs"]
 mod people_page_tests;
 #[path = "people_progress_tests.rs"]

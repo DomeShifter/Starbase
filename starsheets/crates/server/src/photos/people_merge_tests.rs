@@ -78,7 +78,7 @@ pub(super) async fn setup(what: &str) -> (Shared, std::sync::Arc<super::Photos>,
 }
 
 /// The list as (id, name, count), named then unnamed.
-async fn list(app: &Shared, who: &str) -> Vec<(String, String, u64)> {
+pub(super) async fn list(app: &Shared, who: &str) -> Vec<(String, String, u64)> {
     let v = get(app, "/api/photos/people", Some(who), &[]).await.json;
     let mut out = Vec::new();
     for k in ["people", "groups"] {
