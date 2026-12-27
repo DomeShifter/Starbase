@@ -4,8 +4,6 @@
 
 use starbase_design::fonts::roboto::{BOLD, BOLD_ITALIC, ITALIC, MEDIUM, REGULAR};
 
-#[cfg(target_arch = "wasm32")]
-use crate::pdf_wait::Load;
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::workbookmark::WorkbookMark;
 
@@ -90,24 +88,27 @@ impl WebFontLoader {
             return;
         }
         for name in app.used_fonts() {
-            if self.asked.asked(&name) {
+            let Some(menu) = crate::pdf_wait::menu_name(&name) else { continue };
+            let faces = self.asked.ask(&name);
+            if faces.is_empty() {
                 continue;
             }
-            let Some(menu) = crate::pdf_wait::menu_name(&name) else { continue };
-            self.asked.set(&name, Load::Coming);
             let folder = slug(menu);
             let (ctx, asked) = (ctx.clone(), self.asked.clone());
             // All four faces are handed over together: each addition makes GridCraft rebuild its
             // font set (and its glyph atlas), so one at a time cost four rebuilds per font.
             wasm_bindgen_futures::spawn_local(async move {
                 let mut got = Vec::new();
-                for (file, bold, italic) in [("regular", false, false), ("bold", true, false), ("italic", false, true), ("bolditalic", true, true)] {
-                    if let Ok((200, _, bytes)) = crate::files::get_bytes(&format!("webfonts/{folder}/{file}.ttf")).await {
-                        got.push((bold, italic, bytes));
-                    }
+                for face in faces {
+                    let answer = crate::files::get_bytes(&format!("webfonts/{folder}/{}.ttf", face.file())).await;
+                    got.push((face, answer.map_or((0, Vec::new()), |(status, _, bytes)| (status, bytes))));
                 }
-                asked.set(&name, if got.is_empty() { Load::Failed } else { Load::Got });
-                for (bold, italic, bytes) in got {
+                for (face, (status, bytes)) in got {
+                    asked.answered(&name, face, status);
+                    if status != 200 {
+                        continue;
+                    }
+                    let (bold, italic) = (face.bold, face.italic);
                     gridcraft_ui_egui::fonts::add_web_face(&name, bold, italic, bytes);
                 }
                 ctx.request_repaint();
