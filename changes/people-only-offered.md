@@ -3,6 +3,7 @@
 - The same goes for faces found later in an old photo, and for the faces of a photo you edit, also when nobody was found in it before you turned or cropped it.
 - After this update the faces already in your library are only offered too, whatever was answered before.
 - Turn a photo and turn it back: the people in it keep their names. Before, a named face was gone from the photo until it was turned again.
+- Two people in one photo who look alike keep their own names when it is turned or cropped. Before, the one without a name could take the other's.
 - Faces in new photos that clearly match somebody still join by themselves, as before.
 - A guess whose "Yes, this is Sam" you had taken back no longer gets that Yes again when somebody undoes a later change to the face.
 
