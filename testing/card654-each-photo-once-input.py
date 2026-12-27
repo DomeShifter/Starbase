@@ -9,6 +9,7 @@ written into the index of the own test server (it is stopped for that, and again
  3. Ticked, "Not Sam…", removed: exactly its four face rows change, and Undo puts every row back. The same for Yes.
  4. Ada's answers name nothing of Bob's, and Bob sees 2 copies of his own.
  5. No picture and no look-alike row was written or removed.
+ The part "light" is the same with the account set to Light: Photos stays dark.
 SBK_PART=dark|light|both, SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card654-each-photo-once-input.py
 Exit 1 on any FAIL, 3 (INVALID) when the test itself is broken."""
 import io, json, os, random, sqlite3, struct, subprocess, sys, time
@@ -171,7 +172,7 @@ def run(light):
         try:
             start = rows()
             if not api.post(base + "/api/me/appearance", data={"scheme": "light" if light else "dark"}).ok: invalid("no colour scheme")
-            up(); s.ensure_theme(not light)
+            up(); s.ensure_theme(True)  # Photos is always dark, also for somebody who chose Light
             t = to_faces()
             rec(f"{tag}: the tab says 7 faces, 11 files", t == "tab:Faces 7" and page().get("photos_total") == 11, (t, page()))
             marks = [k for k in tg() if k.startswith("people:face-copies:")]
