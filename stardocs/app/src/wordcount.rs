@@ -1,7 +1,8 @@
 //! The details bar at the bottom of the page (card #238), drawn with the shared
 //! `starbase_design::status_bar` part. Left: "Page 2 of 5 · 1,204 words" (the count is a button that
 //! opens Tools › Word count; with a selection it reads "11 of 1,204 words" in a pill, in a slot of
-//! fixed width so nothing moves). Right: "Spelling: English (UK) ⌄", a menu that sets the whole
+//! fixed width so nothing moves). The page is a button too (card 645): it turns into a box for a page
+//! number ([`PageBox`]). Right: "Spelling: English (UK) ⌄", a menu that sets the whole
 //! document's language (`review.language`, default: true, with Undo, saved in the file).
 //!
 //! One counting rule: the total is always WordCraft's `cached_status_counts()` (per revision), the
@@ -10,11 +11,11 @@
 //! endnotes and text boxes follow the engine's "count notes" option, which Docs switches off at
 //! start (as Google Docs counts), and which the Word count window's tick box can turn back on.
 
-use egui::Ui;
+use egui::text::{CCursorRange, CharIndex};
+use egui::{Event, Id, Key, Rect, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use starbase_design::status_bar::{self as bar, BarLook};
-use starbase_design::ui::MenuChoice;
-use starbase_design::ui::{Look, dialog_footer, segmented, tick_box};
+use starbase_design::ui::{Look, MenuChoice, dialog_footer, line_field_at, segmented, tick_box};
 use starbase_spell::Language;
 use wordcraft_ui_egui::{StatusCount, WordApp};
 
@@ -37,6 +38,60 @@ pub struct WordCount {
     /// Frames in which the page is still to be given the keyboard: egui refuses it to what lay under
     /// a window until the frame after the window's last.
     give_back: u8,
+    /// The page number as a box, while somebody types one.
+    page_box: Option<PageBox>,
+    /// The key that ended the typing, until it is let go: held down it repeats, and the page has the
+    /// keyboard by then.
+    held: Option<Key>,
+}
+
+/// The box's size, and the most digits it takes.
+const PAGE_BOX: egui::Vec2 = vec2(44.0, 26.0);
+const PAGE_DIGITS: usize = 6;
+
+/// "Page [2] of 5": a click on the page number. Enter goes there; Escape, Tab, Ctrl+F or a click
+/// elsewhere ends it with nothing changed.
+struct PageBox {
+    text: String,
+    /// The document it was opened in ([`wordcraft_engine::Session::document_id`]).
+    doc: u64,
+    /// The whole item on screen: a click in it is not a click elsewhere.
+    slot: Rect,
+    /// The last pass it was drawn in: covered or hidden since, it has no say over the keys.
+    pass: u64,
+    /// The key that ended the typing in this frame.
+    end: Option<Key>,
+}
+
+fn page_box_id() -> Id {
+    Id::unique("stardocs_page_box")
+}
+
+/// A page number being typed: digits only, whatever is typed or pasted.
+struct Digits<'a>(&'a mut String);
+
+impl egui::TextBuffer for Digits<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.0
+    }
+
+    fn insert_text(&mut self, text: &str, at: CharIndex) -> usize {
+        let room = PAGE_DIGITS.saturating_sub(self.0.len());
+        let digits: String = text.chars().filter(char::is_ascii_digit).take(room).collect();
+        self.0.insert_text(&digits, at)
+    }
+
+    fn delete_char_range(&mut self, range: std::ops::Range<CharIndex>) {
+        self.0.delete_char_range(range);
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<Digits<'static>>()
+    }
 }
 
 /// What the selection counts. Never more than the whole document's own figures.
@@ -207,6 +262,115 @@ impl WordCount {
         }
     }
 
+    /// Before anything reads the frame's keys: what ends the page box is taken here, so that neither the
+    /// engine nor the page sees it. egui has dropped the box's focus on Escape by now, so the press
+    /// itself is what counts.
+    pub fn before_keys(&mut self, ctx: &egui::Context) {
+        if let Some(k) = self.held {
+            let down = ctx.input_mut(|i| {
+                i.events.retain(|e| !matches!(e, Event::Key { key, pressed: true, repeat: true, .. } if *key == k));
+                i.key_down(k)
+            });
+            if !down {
+                self.held = None;
+            }
+        }
+        let Some(b) = &mut self.page_box else { return };
+        let slot = b.slot;
+        let found = ctx.input(|i| {
+            i.events.iter().enumerate().find_map(|(at, e)| match e {
+                Event::Key { key: key @ (Key::Enter | Key::Escape | Key::Tab), pressed: true, .. } => Some((at, Some(*key))),
+                Event::Key { key: Key::F, pressed: true, modifiers: m, .. } if m.command && !m.shift && !m.alt => Some((at, None)),
+                Event::PointerButton { pos, pressed: true, .. } if !slot.contains(*pos) => Some((at, None)),
+                _ => None,
+            })
+        });
+        let has_it = match ctx.memory(|m| m.focused()) {
+            Some(id) => id == page_box_id(),
+            None => matches!(found, Some((_, Some(Key::Escape)))),
+        };
+        if !has_it || b.pass + 1 < ctx.cumulative_pass_nr() {
+            self.page_box = None;
+            return;
+        }
+        match found {
+            Some((at, Some(key))) => {
+                b.end = Some(key);
+                ctx.input_mut(|i| crate::characters::drop_typing(&mut i.events, at..));
+            }
+            // A click elsewhere, or Find: that goes its own way, and what was typed before it is dropped.
+            Some((at, None)) => {
+                self.page_box = None;
+                ctx.memory_mut(|m| m.surrender_focus(page_box_id()));
+                ctx.input_mut(|i| crate::characters::drop_typing(&mut i.events, ..at));
+            }
+            None => {}
+        }
+    }
+
+    /// "Page 2 of 5", or the box in its place. Both take the wider one's room, so nothing beside it moves.
+    fn page_item(&mut self, app: &mut WordApp, ui: &mut Ui, look: &BarLook, page: usize, pages: usize) {
+        let (label, of) = (format!("Page {page} of {pages}"), format!("of {pages}"));
+        let before = bar::slot_width(ui, "Page");
+        let width = bar::slot_width(ui, &label).max(before + PAGE_BOX.x + bar::slot_width(ui, &of));
+        // The text stands where the bar's text begins, the pill around it reaches further.
+        let pad = bar::slot_width(ui, "") / 2.0;
+        ui.add_space(-pad);
+        let ctx = ui.ctx().clone();
+        let slot = if self.page_box.is_some() {
+            ui.allocate_exact_size(vec2(width, PAGE_BOX.y), egui::Sense::hover()).0
+        } else {
+            let r = bar::button_item(ui, look, &label, false, false, width).on_hover_text("Go to a page");
+            if r.clicked() {
+                let text = page.to_string();
+                let mut state = egui::text_edit::TextEditState::default();
+                state.cursor.set_char_range(Some(CCursorRange::select_all_str(&text)));
+                state.store(&ctx, page_box_id());
+                ctx.memory_mut(|m| m.request_focus(page_box_id()));
+                // Typed after the click in this same frame: not for the page any more.
+                ctx.input_mut(|i| {
+                    if let Some(at) = i.events.iter().position(|e| matches!(e, Event::PointerButton { .. })) {
+                        crate::characters::drop_typing(&mut i.events, at..);
+                    }
+                });
+                self.page_box = Some(PageBox { text, doc: app.session.document_id(), slot: r.rect, pass: 0, end: None });
+                ui.painter().rect_filled(r.rect, 0.0, look.fill);
+            }
+            r.rect
+        };
+        crate::shell::target(&ctx, "details bar: page", slot);
+        let Some(b) = &mut self.page_box else { return };
+        let font = egui::FontId::proportional(bar::TEXT);
+        let words = |x: f32, text: &str| ui.painter().text(pos2(x, slot.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), look.text);
+        words(slot.left() + pad, "Page");
+        let rect = Rect::from_min_size(pos2(slot.left() + before, slot.center().y - PAGE_BOX.y / 2.0), PAGE_BOX);
+        words(rect.right() + pad, &of);
+        let house = Look::pick(crate::theme::is_dark());
+        let r = line_field_at(ui, house, rect, &mut Digits(&mut b.text), page_box_id(), bar::TEXT, "");
+        ctx.accesskit_node_builder(r.id, |node| node.set_label("Page number"));
+        crate::shell::target(&ctx, "details bar: page box", rect);
+        (b.slot, b.pass) = (slot, ctx.cumulative_pass_nr());
+        if b.end.take().is_some() {
+            // Enter: the only key that comes this far. Without a page number the box stays.
+            if let Some(n) = b.text.parse::<usize>().ok().filter(|n| *n > 0) {
+                let n = n.min(pages);
+                self.page_box = None;
+                self.held = Some(Key::Enter);
+                crate::shell::run(app, "edit.goto", json!({ "page": n }));
+                app.canvas.show_page = Some(n - 1);
+                ctx.request_repaint();
+            }
+        } else if !r.has_focus() {
+            // The click that opened it, or one beside the box but in the same item: egui takes the focus away
+            // for it. A click elsewhere has closed the box by now; whatever else took the keyboard ends it.
+            if ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click()) {
+                r.request_focus();
+            } else {
+                self.page_box = None;
+            }
+        }
+    }
+
     /// The bar, as a bottom panel. Call before the page is drawn so it takes its own room.
     pub fn ui(&mut self, app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         self.update(app, ui.ctx());
@@ -223,6 +387,16 @@ impl WordCount {
         let page = app.canvas.viewed_page.map(|p| p + 1).unwrap_or(1).min(pages);
         // The page item is print layout only (spec): web layout has no pages.
         let print = app.run("view.state", json!({})).ok().is_some_and(|v| v["mode"] == "print");
+        if self.page_box.as_ref().is_some_and(|b| !print || b.doc != app.session.document_id()) {
+            self.page_box = None;
+        }
+        if let Some(key @ (Key::Escape | Key::Tab)) = self.page_box.as_ref().and_then(|b| b.end) {
+            self.page_box = None;
+            self.held = Some(key);
+            app.canvas.want_focus = true;
+            // One more frame at once: only then does the page keep Tab for itself when the key repeats.
+            ui.ctx().request_repaint();
+        }
         let usual = app.session.prefs.default_language.as_deref().and_then(Language::from_code).unwrap_or_default();
         let checked = caret_checked(app);
         let lang = if let Checked::By(l) = checked { Some(l) } else { None };
@@ -236,8 +410,7 @@ impl WordCount {
                 &look,
                 |ui| {
                     if print {
-                        let pr = bar::text_item(ui, &look, &format!("Page {page} of {pages}"));
-                        crate::shell::target(ui.ctx(), "details bar: page", pr.rect);
+                        self.page_item(app, ui, &look, page, pages);
                         bar::text_item(ui, &look, "·");
                     }
                     let slot = bar::slot_width(ui, WIDEST);
@@ -260,7 +433,7 @@ impl WordCount {
                         }
                         egui::ScrollArea::vertical().max_height(LANGUAGES_HEIGHT).show(ui, |ui| {
                             ui.add_enabled_ui(may_edit, |ui| {
-                                let house = starbase_design::ui::Look::pick(crate::theme::is_dark());
+                                let house = Look::pick(crate::theme::is_dark());
                                 let name = |l: &Language| if *l == usual { format!("{} (your usual)", l.label()) } else { l.label().to_owned() };
                                 let rows = Language::all().iter().map(|l| MenuChoice::new(&name(l), "", lang == Some(*l))).collect();
                                 for (l, item) in Language::all().iter().zip(starbase_design::ui::menu_choices(ui, &house, rows)) {

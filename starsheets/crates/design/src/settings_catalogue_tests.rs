@@ -14,6 +14,7 @@ const NOT_IN_SETTINGS: &[(&str, &str)] = &[
     ("compact", "a quick view switch: stays in the menus"),
     ("drive.view", "a Drive view switch: stays in Drive"),
     ("drive.sort", "a Drive view switch: stays in Drive"),
+    ("drive.group", "a Drive view switch: stays in Drive"),
     ("drive.hidden_columns", "a Drive view switch: stays in Drive"),
     ("drive.grid", "a Drive view switch: stays in Drive"),
     ("drive.tree_scope", "a Drive view switch: stays in Drive"),

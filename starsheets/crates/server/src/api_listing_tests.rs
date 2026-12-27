@@ -139,13 +139,18 @@ async fn the_route_reply_with_marks_is_byte_equal() {
     let row = &got.json["files"][0];
     let folder_id = got.json["folder_info"]["ann/Box"]["id"].as_str().expect("the folder's id").to_string();
     let home_id = got.json["folder_info"]["ann"]["id"].as_str().expect("her home folder's id").to_string();
-    let swaps = [
+    let mut swaps = vec![
         (format!("\"id\":\"{home_id}\""), "\"id\":\"HOME\""),
         (format!("\"id\":\"{file}\""), "\"id\":\"FILE\""),
         (format!("\"id\":\"{folder_id}\""), "\"id\":\"FOLDER\""),
-        (format!("\"modified\":{}", row["modified"]), "\"modified\":0"),
         (format!("\"version\":{}", row["version"]), "\"version\":\"V\""),
     ];
+    // The file's date and the two folders' own (often the same second).
+    let info = &got.json["folder_info"];
+    let dates = [&row["modified"], &info["ann"]["modified"], &info["ann/Box"]["modified"]].map(|d| d.as_i64().expect("a date"));
+    for d in std::collections::BTreeSet::from(dates) {
+        swaps.push((format!("\"modified\":{d}"), "\"modified\":0"));
+    }
     let text = steady(&got, &swaps);
     assert_eq!(text, EXPECTED_LISTING, "the whole reply, as stored");
     // The shared reply type still reads these very bytes (the app's side of the same text).
@@ -154,4 +159,32 @@ async fn the_route_reply_with_marks_is_byte_equal() {
 }
 
 /// The stored reply (ids, version and time swapped for fixed words by `steady`).
-const EXPECTED_LISTING: &str = r##"{"admin":false,"extra_folders":[],"files":[{"changed_by":"ann","folder":"ann","id":"FILE","modified":0,"name":"Sums.txt","owner":"ann","role":"owner","shared":false,"size":1,"starred":true,"version":"V"}],"folder_info":{"ann":{"colour":"","id":"HOME","owner":"ann","role":"owner","shared":false,"sharing":null,"starred":false},"ann/Box":{"colour":"#0000FF","id":"FOLDER","owner":"ann","role":"owner","shared":false,"sharing":null,"starred":true}},"folders":["ann","ann/Box"],"moving":{},"people":[{"colour":"#C2185B","name":"Boss","username":"boss"},{"colour":"#188038","name":"ann","username":"ann"}],"shared":{"files":[],"folders":[],"roles":{}},"space":"ann"}"##;
+const EXPECTED_LISTING: &str = r##"{"admin":false,"extra_folders":[],"files":[{"changed_by":"ann","folder":"ann","id":"FILE","modified":0,"name":"Sums.txt","owner":"ann","role":"owner","shared":false,"size":1,"starred":true,"version":"V"}],"folder_info":{"ann":{"colour":"","id":"HOME","modified":0,"owner":"ann","role":"owner","shared":false,"sharing":null,"starred":false},"ann/Box":{"colour":"#0000FF","id":"FOLDER","modified":0,"owner":"ann","role":"owner","shared":false,"sharing":null,"starred":true}},"folders":["ann","ann/Box"],"moving":{},"people":[{"colour":"#C2185B","name":"Boss","username":"boss"},{"colour":"#188038","name":"ann","username":"ann"}],"shared":{"files":[],"folders":[],"roles":{}},"space":"ann"}"##;
+
+/// Card 616: the list gives each folder's own date, to a person only for the folders they are given.
+#[tokio::test]
+async fn a_folders_own_date_comes_only_with_a_folder_the_person_is_given() {
+    use crate::store::file_list_tests::date_folder;
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    ok(&send(&app, &ip, "POST", "/api/folders?path=ann&name=Private", &ann, &[], vec![]).await, "make folder");
+    ok(&send(&app, &ip, "POST", "/api/folders?path=ann%2FPrivate&name=Box", &ann, &[], vec![]).await, "make folder in it");
+    ok(&post(&app, &ip, "/api/folders/sharing?path=ann%2FPrivate%2FBox", &ann, json!({"people": {"bob": "view"}})).await, "share the inner one");
+    let (outer, inner) = (1_600_000_001, 1_600_000_002);
+    date_folder(&app.store.full("ann/Private/Box"), inner);
+    date_folder(&app.store.full("ann/Private"), outer);
+    crate::listcache::changed();
+
+    let a = send(&app, &ip, "GET", "/api/files", &ann, &[], vec![]).await;
+    ok(&a, "ann lists");
+    assert_eq!(a.json["folder_info"]["ann/Private"]["modified"], outer);
+    assert_eq!(a.json["folder_info"]["ann/Private/Box"]["modified"], inner);
+
+    let b = send(&app, &ip, "GET", "/api/files", &bob, &[], vec![]).await;
+    ok(&b, "bob lists");
+    let text = String::from_utf8(b.bytes.clone()).unwrap();
+    assert!(text.contains(&inner.to_string()), "control: the folder he is given has its date: {text}");
+    assert!(!text.contains(&outer.to_string()), "the folder above it is not his to know: {text}");
+    assert!(!text.contains("folder_dates"), "the server's own list of dates never leaves it: {text}");
+}

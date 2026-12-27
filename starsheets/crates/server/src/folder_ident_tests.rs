@@ -314,3 +314,13 @@ async fn sharing_refuses_another_folder_with_the_chosen_ones_name() {
     let r = w.ask(&w.bob, "GET", &format!("/api/folders/sharing?path=ann%2FNowhere&id={chosen}"), json!(null)).await;
     assert_eq!(r.status, 404, "{}", r.json);
 }
+
+/// Card 616: a linked folder's listing gives the folders' own dates too.
+#[tokio::test]
+async fn a_linked_folders_listing_gives_the_folders_own_dates() {
+    let (app, ip, boss) = linked("set1", "keep1").await;
+    crate::store::file_list_tests::date_folder(&app.store.full(&format!("{LINKED}/Set")), 1_600_000_003);
+    let list = send(&app, &ip, "GET", &format!("/api/files?folder={}", enc(LINKED)), &boss, &[], vec![]).await;
+    assert_eq!(list.json["folder_info"][format!("{LINKED}/Set")]["modified"], 1_600_000_003, "{}", list.json);
+    assert!(list.json.get("folder_dates").is_none());
+}
