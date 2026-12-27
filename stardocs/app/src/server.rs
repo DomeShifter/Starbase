@@ -58,7 +58,7 @@ use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
 use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::template::Want;
 use crate::versions::Req;
-pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out};
+pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::browser_file::{
     enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };

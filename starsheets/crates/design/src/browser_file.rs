@@ -28,6 +28,13 @@ pub fn title(name: &str, app: &str) -> String {
     format!("{stem} - Starbase {app}")
 }
 
+/// Off the browser nobody is signed in; the tests read what was asked for.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
+    agreed.let_through_once();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("signed out"), true));
+}
+
 /// Why the server said no: its own words, else the bare status.
 pub fn reason(code: u16, body: &[u8]) -> String {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -43,6 +50,8 @@ pub fn restored_words(name: &str, copy: &str) -> String {
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::{api, home_address, sign_in_address, title};
+    use std::future::Future;
+    use std::task::Poll;
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen_futures::JsFuture;
 
@@ -145,17 +154,32 @@ mod web {
         Ok(resp.dyn_into().map_err(|_| "bad reply")?)
     }
 
+    /// `work`, or an error when it takes longer than `ms`.
+    async fn in_time<T>(work: impl Future<Output = Result<T, String>>, ms: i32) -> Result<T, String> {
+        let late = js_sys::Promise::new(&mut |done, _| {
+            if let Some(w) = web_sys::window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);
+            }
+        });
+        let (mut work, mut late) = (std::pin::pin!(work), std::pin::pin!(JsFuture::from(late)));
+        std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
+            Poll::Pending => late.as_mut().poll(cx).map(|_| Err("no answer in time".into())),
+            ready => ready,
+        })
+        .await
+    }
+
     /// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
     /// provider's sign-out page or the sign-in form (card 155). When the server can't, the page stays and says so.
-    /// `words_may_go`: the person was asked about what is half written, so the browser needn't ask again.
-    pub fn sign_out(ctx: &egui::Context, words_may_go: bool) {
+    /// A server that says nothing for 15 s counts as one that can't, so that Sign out can be chosen again.
+    pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
         thread_local!(static RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         if RUNS.replace(true) {
             return;
         }
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = fetch("POST", &api("api/logout"), None, None).await;
+            let answer = in_time(fetch("POST", &api("api/logout"), None, None), 15_000).await;
             RUNS.set(false);
             let Some(body) = answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(.., body)| body) else {
                 crate::ui::message_bar::say_until_closed(&ctx, "sign out", "Could not sign out. Check the connection and try again.");
@@ -165,9 +189,7 @@ mod web {
             // This browser's copy of the account's settings goes too (card 142): a shared computer.
             crate::settings_sync::forget();
             if let Some(w) = web_sys::window() {
-                if words_may_go {
-                    crate::half_written::let_through_once();
-                }
+                agreed.let_through_once();
                 let _ = w.location().set_href(&crate::account::signed_out_address(url.as_deref()));
             }
         });

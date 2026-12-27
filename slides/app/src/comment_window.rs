@@ -320,7 +320,7 @@ impl CommentWindow {
         } else if let Some(i) = self.kept.iter().position(lost) {
             (Draft::new(here, self.kept.remove(i).text), Back::Moved)
         } else {
-            (Draft::new(here, half_written::Draft::new("a comment", "")), Back::New)
+            (Draft::new(here, half_written::Draft::empty("a comment")), Back::New)
         };
         self.openings += 1;
         self.open = Some(Open { draft, back, error: None, number: self.openings, field: None, view: !may });

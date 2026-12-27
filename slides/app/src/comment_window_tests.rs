@@ -4,7 +4,7 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
-use starbase_design::half_written::{half_written, let_through_once};
+use starbase_design::half_written::half_written;
 use starbase_design::ui::message_bar;
 
 use crate::shell::{asks_on_leaving, unsaved_here};
@@ -819,14 +819,13 @@ fn a_comment_that_lost_its_slide_is_still_asked_about() {
     assert_eq!(half_written(), None);
 }
 
-/// What Sign out asked the server for: `Some(true)` when the words may go.
-fn signed_out(h: &Deck) -> Option<bool> {
-    h.ctx.data(|d| d.get_temp(egui::Id::unique("slides_sign_out")))
+fn signed_out(h: &Deck) -> bool {
+    h.ctx.data(|d| d.get_temp(egui::Id::unique("signed out"))).unwrap_or(false)
 }
 
 fn sign_out(h: &mut Deck) {
     let ctx = h.ctx.clone();
-    h.state_mut().0.shell.sign_out_chosen(&ctx);
+    h.state_mut().0.shell.sign_out.chosen(&ctx);
     steps(h, 3);
 }
 
@@ -837,7 +836,7 @@ fn sign_out_asks_before_a_comment_is_lost() {
     send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
     for no in ["Cancel", "Escape"] {
         sign_out(&mut h);
-        assert!(asks(&h) && signed_out(&h).is_none(), "{no}: nothing happens before the answer");
+        assert!(asks(&h) && !signed_out(&h), "{no}: nothing happens before the answer");
         comment(&mut h);
         assert!(!is_open(&h) && asks(&h), "{no}: no comment window under the question");
         if no == "Escape" {
@@ -845,33 +844,43 @@ fn sign_out_asks_before_a_comment_is_lost() {
         } else {
             click(&mut h, "signout:Cancel")
         }
-        assert!(!asks(&h) && signed_out(&h).is_none(), "{no}");
+        assert!(!asks(&h) && !signed_out(&h), "{no}");
         assert_eq!((state(&h)["kept"].as_u64(), half_written()), (Some(1), Some("a comment")), "{no}: the words stay");
     }
     sign_out(&mut h);
     click(&mut h, "signout:Sign out");
-    assert_eq!((asks(&h), signed_out(&h)), (false, Some(true)));
+    assert_eq!((asks(&h), signed_out(&h)), (false, true));
 }
 
 #[test]
 fn sign_out_with_nothing_half_written_asks_nothing() {
     let mut h = deck();
     sign_out(&mut h);
-    assert_eq!(signed_out(&h), Some(false));
-    assert!(h.query_by_label("Sign out?").is_none());
+    assert!(signed_out(&h) && h.query_by_label("Sign out?").is_none());
+}
+
+/// A change that isn't saved is asked about before the request too: afterwards it can't be saved any more.
+#[test]
+fn sign_out_asks_before_a_change_is_lost() {
+    let mut h = deck();
+    run(&mut h, "slide.new", json!({}));
+    sign_out(&mut h);
+    assert!(!signed_out(&h) && h.query_by_label("Your last changes aren't saved yet. Sign out and lose them?").is_some());
+    click(&mut h, "signout:Sign out");
+    assert!(signed_out(&h));
+    assert!(!asks_on_leaving(true, false), "it was given up");
+    assert!(asks_on_leaving(true, false), "only once");
 }
 
 /// Words given up don't hide a change of the presentation that isn't saved.
 #[test]
 fn the_let_through_is_only_for_the_words() {
-    let _h = typed("half");
-    let_through_once();
-    assert!(asks_on_leaving(true, false), "an unsaved presentation");
-    let_through_once();
-    assert!(asks_on_leaving(false, true), "a save on its way");
-    let_through_once();
-    assert!(!asks_on_leaving(false, false));
-    assert!(asks_on_leaving(false, false), "only once");
+    for (dirty, server) in [(true, false), (false, true), (false, false)] {
+        let mut h = typed("half");
+        sign_out(&mut h);
+        click(&mut h, "signout:Sign out");
+        assert_eq!(asks_on_leaving(dirty, server), dirty || server, "changed {dirty}, on its way {server}");
+    }
 }
 
 /// Card 679: the comment is nowhere but on this page, open or kept.

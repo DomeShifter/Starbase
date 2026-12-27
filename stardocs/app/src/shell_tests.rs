@@ -562,14 +562,24 @@ fn after_posting_a_reply_the_keyboard_is_back_on_the_page() {
     type_text(&mut h, "My reply");
     assert_eq!(h.state().app.replies_typed(), [root], "card 495: the page knows it is being answered");
     assert_eq!(crate::shell::half_written(&h.state().app), Some("a reply to a comment"), "card 583: Move to bin asks here");
+    // Sign out asks about it before anything is sent, and a no leaves the reply as it was.
+    h.state_mut().app.session.dirty = false;
+    let ctx = h.ctx.clone();
+    h.state_mut().shell.sign_out.chosen(&ctx);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("You are still writing a reply to a comment. Sign out and lose it?").is_some());
+    keys(&mut h, Modifiers::NONE, Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Sign out?").is_none());
+    assert_eq!(h.state().app.replies_typed(), [root], "Escape answers no and keeps the reply");
     h.get(By::new().role(Role::Button).label("Reply")).click();
     steps(&mut h, 3);
     steps(&mut h, 4);
     assert_eq!(h.state().app.session.doc.comments.len(), 2, "the reply was posted");
     assert!(h.state().app.replies_typed().is_empty(), "and is not being typed any more");
     assert_eq!(crate::shell::half_written(&h.state().app), None);
-    let mut own = starbase_design::half_written::Draft::new("a note", "");
-    own.set_text("words");
+    let mut own = starbase_design::half_written::Draft::empty("a note");
+    egui::TextBuffer::replace_with(&mut own, "words");
     assert_eq!(crate::shell::half_written(&h.state().app), Some("a note"), "the page's own words count there too");
     h.state_mut().app.run("caret.docStart", json!({})).unwrap();
     steps(&mut h, 2);
@@ -1390,6 +1400,21 @@ fn docx_keeps_chart_drawing_and_page_break() {
     assert_eq!(raw.matches(wordcraft_doc::para::OBJ).count(), 3, "three objects after reload: {raw:?}");
     assert!(raw.contains(wordcraft_doc::para::PAGE_BREAK), "the page break after reload");
     assert_eq!(canvas_members(&back), Some(1), "the canvas and its star after reload");
+}
+
+/// Card 583: Sign out asks about changes that aren't saved before anything is sent; with all saved it asks nothing.
+#[test]
+fn sign_out_asks_before_a_change_is_lost() {
+    let out = |h: &Harness<'_, _>| h.ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("signed out"))).is_some();
+    let mut h = window(1400.0);
+    type_text(&mut h, "Some words");
+    let ctx = h.ctx.clone();
+    h.state_mut().shell.sign_out.chosen(&ctx);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Your last changes aren't saved yet. Sign out and lose them?").is_some() && !out(&h));
+    h.state_mut().app.session.dirty = false;
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Sign out?").is_none() && out(&h), "saved while it asked");
 }
 
 #[test]

@@ -719,6 +719,7 @@ pub struct Shell {
     restart_focus: bool,
     /// Move to bin is asking, saving or on its way (card 679).
     bin_open: bool,
+    pub(crate) sign_out: starbase_design::half_written::SignOutQuestion,
     /// Insert › Emoji and Insert › Special characters: the panel beside the text (cards 625, 626, characters.rs).
     pub(crate) characters: crate::characters::Characters,
     /// How many toolbar groups didn't fit and are in the ⋮ menu.
@@ -1994,6 +1995,10 @@ impl Shell {
         }
         self.restart_numbering(app, ui.ctx());
         self.bin_open = link.is_some_and(|l| l.bin_ui(app, ui.ctx(), |window| to_bin_window(ui.ctx(), window)));
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        if let Some(agreed) = self.sign_out.ui(ui.ctx(), look, reply(app), unsaved(app), target) {
+            starbase_design::browser_file::sign_out(ui.ctx(), agreed);
+        }
         if std::mem::take(&mut self.flags.new_here)
             && let Some(link) = link
         {
@@ -2436,6 +2441,7 @@ impl Shell {
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.settings.is_open()
             || self.bin_open
+            || self.sign_out.is_open()
             || self.borders.is_open()
             || self.page_setup.is_open()
             || self.link_window.is_open()
@@ -3120,9 +3126,12 @@ impl Shell {
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
         // (People, Your profile…) open in Drive for now.
+        if out.account.action == Some(starbase_design::account::Action::SignOut) {
+            self.sign_out.chosen(ui.ctx());
+        }
         #[cfg(target_arch = "wasm32")]
         match out.account.action {
-            Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(ui.ctx(), false),
+            Some(starbase_design::account::Action::SignOut) => {} // above
             Some(starbase_design::account::Action::Settings) => self.flags.settings = true,
             Some(action) => {
                 if let Some(w) = web_sys::window() {
@@ -3350,11 +3359,24 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
     }
 }
 
-/// What is half written in this tab, for every question before it goes: the page's own words, and a reply in the
-/// engine's comments, which can't be a `Draft`.
+/// A reply being typed in the engine's comments, which can't be a `Draft`.
+fn reply(app: &WordApp) -> Option<&'static str> {
+    (!app.replies_typed().is_empty()).then_some("a reply to a comment")
+}
+
+/// Signing out now would lose a change: the same things the browser asks about.
+fn unsaved(app: &WordApp) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if crate::words::unsent() || crate::server::unsaved() {
+        return true;
+    }
+    app.session.dirty
+}
+
+/// What is half written in this tab, for Move to bin: the page's own words, or a [`reply`].
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn half_written(app: &WordApp) -> Option<&'static str> {
-    starbase_design::half_written::half_written().or_else(|| (!app.replies_typed().is_empty()).then_some("a reply to a comment"))
+    starbase_design::half_written::half_written().or_else(|| reply(app))
 }
 
 /// The windows of Move to bin (card 679).

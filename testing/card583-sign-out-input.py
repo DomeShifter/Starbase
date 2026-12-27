@@ -4,9 +4,11 @@ requests the page sends and the browser's own question, so that it also runs aga
  1  Sign out with half a comment: nothing is sent before the answer; Cancel keeps the words and the session
  2  Sign out and lose it: one request, and the browser doesn't ask again
  3  the server can't sign out (error, no answer): the page stays, says so, the words are there
- 4  a change of the presentation that isn't saved: the browser still asks
+ 4  a change of the presentation that can't be saved: asked about before the request too, and the browser doesn't ask on top
  5  nothing half written: signed out at once, no question
  6  the comment's slide is gone and the words came back: leaving the page still asks
+ 7  a comment sent, its save still on the way: nothing is sent until it is saved, then signed out by itself
+ 8  Docs: the same question about a change that can't be saved; Cancel stays signed in
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
 import os, sys, time
 
@@ -34,15 +36,15 @@ def check(name, ok, detail=""):
 
 
 class Page:
-    """A new presentation in ada's page, and what happens there in its order."""
+    """A new file in ada's page, and what happens there in its order."""
 
-    def __init__(self, s):
+    def __init__(self, s, app="slides"):
         self.s, self.seen, self.stay = s, [], False
         s.base = base  # plain http, as people have it
         s.sign_in("ada")
         s.pg.on("dialog", self.dialog)
         s.pg.on("request", lambda r: self.seen.append("logout") if r.url.endswith("/api/logout") else None)
-        s.open("slides"); time.sleep(3)
+        s.open(app); time.sleep(3)
         s.need(s.pg.evaluate("window.isSecureContext") is False, "plain http")
 
     def dialog(self, d):
@@ -123,10 +125,14 @@ def two(p, s):
 def three(p, s):
     p.stay = True
     p.half()
-    for how in ("error", "no answer"):
-        s.ctx.route("**/api/logout", (lambda r: r.fulfill(status=500, body="no")) if how == "error" else (lambda r: r.abort()))
+    answers = {"error": lambda r: r.fulfill(status=500, body="no"), "no answer": lambda r: r.abort(), "silence": lambda r: None}
+    for how, answer in answers.items():
+        s.ctx.route("**/api/logout", answer)
         p.seen.clear()
         answer_yes(p, s)
+        if how == "silence":
+            check("3 silence: it says nothing yet", "could not sign out" not in p.says().lower(), p.says())
+            p.watch(14)
         check(f"3 {how}: it was tried once, the page stays", p.seen == ["logout"] and p.comment().get("kept") == 1, (p.seen, p.comment()))
         check(f"3 {how}: it says so", "could not sign out" in p.says().lower(), p.says())
         s.shot(f"{br}-3-{how.replace(' ', '-')}")
@@ -134,14 +140,29 @@ def three(p, s):
     check("3 the words are still there", p.words_back() == "half a thought", p.comment())
 
 
+def no_saves(s):
+    s.ctx.route("**/api/files/**", lambda r: r.fulfill(status=500, body="no") if r.request.method in ("PUT", "POST") else r.continue_())
+
+
+def unsaved(n, p, s):
+    """Sign out with a change that can't be saved: the question comes before the request."""
+    p.seen.clear()
+    p.sign_out()
+    s.shot(f"{br}-{n}-asked")
+    check(f"{n} nothing is sent before the answer", p.seen == [] and "signout:Cancel" in p.targets(), (p.seen, sorted(p.targets())[:60]))
+    if "signout:Cancel" in p.targets():
+        s.click_text("signout:Cancel"); time.sleep(1)
+    check(f"{n} Cancel: still signed in, nothing sent", p.signed_in() and p.seen == [], p.seen)
+    answer_yes(p, s)
+    check(f"{n} yes: one request, and the browser doesn't ask on top", p.seen == ["logout"] and not p.signed_in(), p.seen)
+
+
 def four(p, s):
     p.stay = True
     p.half()
-    s.ctx.route("**/api/files/**", lambda r: r.fulfill(status=500, body="no") if r.request.method in ("PUT", "POST") else r.continue_())
+    no_saves(s)
     s.hook("slide.new"); time.sleep(3)
-    p.seen.clear()
-    answer_yes(p, s)
-    check("4 the browser asks about the unsaved change", p.seen == ["logout", "browser asks"], p.seen)
+    unsaved(4, p, s)
 
 
 def five(p, s):
@@ -169,10 +190,35 @@ def six(p, s):
     check("6 the browser asks", p.seen == ["browser asks"], p.seen)
 
 
-for n, case in enumerate((one, two, three, four, five, six), 1):
+def seven(p, s):
+    held = []
+    s.ctx.route("**/api/files/**", lambda r: held.append(r) if r.request.method in ("PUT", "POST") else r.continue_())
+    s.click_text(COMMENT); time.sleep(1)
+    s.pg.keyboard.type("a whole thought", delay=25)
+    s.pg.keyboard.press("Control+Enter"); p.watch(4)
+    s.need(held, "the save is on its way")
+    p.seen.clear()
+    p.sign_out()
+    s.shot(f"{br}-7-asked")
+    check("7 nothing is sent while the save is on its way", p.seen == [] and "signout:Cancel" in p.targets(), p.seen)
+    for r in held:
+        r.continue_()
+    p.watch(8)
+    check("7 saved: signed out by itself, no question of the browser", p.seen == ["logout"] and not p.signed_in(), p.seen)
+
+
+def eight(p, s):
+    p.stay = True
+    no_saves(s)
+    s.pg.keyboard.type("a few words", delay=25); p.watch(4)
+    s.need(s.snapshot("dirty"), "the document has a change")
+    unsaved(8, p, s)
+
+
+for n, case in enumerate((one, two, three, four, five, six, seven, eight), 1):
     if only and str(n) not in only:
         continue
     with U.Session(br, base=base, outdir="shots", theme="dark" if n == 2 else "light") as s:
-        case(Page(s), s)
+        case(Page(s, "docs" if n == 8 else "slides"), s)
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)
