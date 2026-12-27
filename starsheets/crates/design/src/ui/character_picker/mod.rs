@@ -105,6 +105,9 @@ enum Keyboard {
     List,
 }
 
+/// What goes into the text, and the half it is from.
+type Pick = (String, Half);
+
 /// One place in the list: the same character can be in Recent and in its tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cell {
@@ -194,7 +197,7 @@ pub struct Picker {
     /// Typed after a pick, for the box: read in the next frame.
     carry: Vec<Event>,
     /// A click on a character with letters typed before it in the same frame: those go in first.
-    waiting: Option<((String, Half), Vec<Event>)>,
+    waiting: Option<(Pick, Vec<Event>)>,
     /// Enter is still down from the pick: its repeats are nobody's.
     enter_down: bool,
 }
@@ -321,7 +324,7 @@ impl Picker {
     }
 
     /// What goes into the text for `item`, and its half.
-    fn picked(&self, item: u32, h: &Host<'_>) -> Option<(String, Half)> {
+    fn picked(&self, item: u32, h: &Host<'_>) -> Option<Pick> {
         Some((self.entry(item)?.toned(h.tone).into_owned(), half_of(item)))
     }
 
@@ -479,7 +482,7 @@ impl Picker {
     }
 
     /// A character was picked: answers it, or says in the bar that there is no place for it.
-    fn answer(&mut self, h: &Host<'_>, text: Option<(String, Half)>, out: &mut Vec<Answer>) -> bool {
+    fn answer(&mut self, h: &Host<'_>, text: Option<Pick>, out: &mut Vec<Answer>) -> bool {
         self.refused = h.no_place.filter(|_| text.is_some());
         if self.refused.is_some() {
             return false;
