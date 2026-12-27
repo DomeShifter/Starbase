@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Card 645: Replace in Sheets never changes more than the person can see (real keys and clicks in Find and replace, Ctrl+H).
+"""Card 645: Replace in Sheets never changes more than the person can see (real keys and clicks in the Find bar, Ctrl+H).
 setup: ada's new spreadsheet, shared with bob, open in both browsers. A1 = 3.14159 shown as 3.14, A2 = the TEXT 0012, A3 = "cat", A4 = "cats";
 "cat" stands on a hidden sheet too, and in a hidden row (A6). B1:B2 = text and number to change as always.
  1. A1, 3 -> 4, Replace: A1 stays 3.14159 (it became 4.14).
  2. A2, 2 -> 3, Replace: A2 is the text 0013 (it became the number 13).
  3. cat -> dog, Replace all, All sheets: A3 and A4 change, the hidden row and the hidden sheet don't.
  4. 7 -> 8, Replace all: the text "item 7" and the number 17 change, the number is still a number.
- 5. keep -> lose, Replace all, Specific range "Shet9!C1" (no such sheet): C1 of the open sheet stays (it was changed).
+ 5. keep -> lose, Replace all, Range "Shet9!C1" (no such sheet): C1 of the open sheet stays (it was changed).
 Every result is read in ada's window, in bob's window, and from the saved .xlsx (its XML: the kind of value and the value). What was read is printed.
-Pictures: the window after a Replace all with many reasons, more than 100 cells and bob in the file, light and dark.
+Pictures: the bar after a Replace all with many reasons, more than 100 cells and bob in the file, light and dark.
 Run: starbase-browser-kit run JOB testing/card645-sheets-replace-safe-input.py [firefox]"""
 import copy
 import io
@@ -82,20 +82,21 @@ def run(browser, base):
                 time.sleep(1)
 
         def replace(find, new, button, area=None):
-            """Ctrl+H, both boxes typed, one press, Done."""
+            """Ctrl+H, both boxes typed, where to search, one press."""
             s.pg.bring_to_front()
             s.key("ctrl+h", settle=1.0)
-            s.need(s.wait_for(lambda: shown("find:with"), secs=8), "Find and replace opens")
-            # The Find box has the keyboard when the window opens (the name find:find is its button's too).
-            for box, text in ((None, find), ("find:with", new)):
-                if box:
-                    s.click_text(box)
+            s.need(s.wait_for(lambda: shown("find:with"), secs=8), "the bar opens with Replace")
+            for box, text in (("find:box", find), ("find:with", new)):
+                s.click_text(box)
                 s.key("ctrl+a", settle=0.2)
                 s.pg.keyboard.type(text, delay=60)
                 time.sleep(0.3)
+            where = "Range" if area else "All sheets"
+            if not shown("select:find_scope"):
+                s.click("find:options", expect=lambda: shown("select:find_scope"))
+            s.click("select:find_scope", expect=lambda: shown(f"select:find_scope:{where}"))
+            s.click(f"select:find_scope:{where}", expect=lambda: not shown(f"select:find_scope:{where}"))
             if area:
-                s.click("select:find_scope", expect=lambda: shown("select:find_scope:Specific range"))
-                s.click("select:find_scope:Specific range", expect=lambda: shown("find:range"))
                 s.click_text("find:range")
                 s.pg.keyboard.type(area, delay=60)
                 time.sleep(0.3)
@@ -103,8 +104,8 @@ def run(browser, base):
             time.sleep(1.2)
 
         def done():
-            s.click_text("find:done")
-            s.need(s.wait_for(lambda: not shown("find:done"), secs=6), "Find and replace closes")
+            s.click_text("find:close")
+            s.need(s.wait_for(lambda: not shown("find:close"), secs=6), "the bar closes")
 
         def check(name, sheet_cells, a, want):
             """`sheet_cells`: what the file must hold; `want`: what both windows must show in range `a`."""
@@ -197,7 +198,7 @@ def run(browser, base):
 
 
 def pictures(browser, base, fid, other, theme, ok):
-    """The window with the longest realistic sentence: many reasons, more than 100 cells, bob in the file."""
+    """The bar with the longest realistic sentence: many reasons, more than 100 cells, bob in the file."""
     with Session(browser, base=base, outdir=os.environ.get("SBK_SHOTS", "shots"), theme=theme) as s:
         s.pg.set_viewport_size({"width": 1280, "height": 800})
         s.sign_in("ada")
@@ -217,14 +218,20 @@ def pictures(browser, base, fid, other, theme, ok):
         # A click first: bob's page was opened last, and in Firefox the keys still went there.
         s.click_xy(700, 600)
         s.key("ctrl+h", settle=1.0)
-        s.need(s.wait_for(lambda: "find:with" in (s.snapshot("targets") or {}), secs=8), "Find and replace opens")
+        s.need(s.wait_for(lambda: "find:with" in (s.snapshot("targets") or {}), secs=8), "the bar opens with Replace")
+        s.click("find:options", expect=lambda: "select:find_scope" in (s.snapshot("targets") or {}))
+        s.click("select:find_scope", expect=lambda: "select:find_scope:All sheets" in (s.snapshot("targets") or {}))
+        s.click_text("select:find_scope:All sheets")
+        time.sleep(0.5)
+        s.click_text("find:box")
+        s.key("ctrl+a", settle=0.2)
         s.pg.keyboard.type("5", delay=60)
         s.click_text("find:with")
         s.pg.keyboard.type("6", delay=60)
         s.click_text("find:all")
         time.sleep(1.5)
         s.shot(f"{browser}-c645-window-{theme}")
-        s.click_text("find:done")
+        s.click_text("find:close")
         s.hook("selection.set", range="E120")
         s.wait_for(lambda: s.snapshot("active") == "E120", secs=5)
         got = (s.snapshot("cell") or {}).get("input")

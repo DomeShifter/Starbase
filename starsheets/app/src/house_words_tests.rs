@@ -11,10 +11,11 @@
 use std::path::{Path, PathBuf};
 
 /// (source file ending, character, reason): a character the fonts lack but that is never drawn there.
-const CHAR_ALLOW: [(&str, char, &str); 3] = [
+const CHAR_ALLOW: [(&str, char, &str); 4] = [
     ("app/src/settings.rs", '日', "the language menu shows Japanese in its own name; the web build draws it from the browser's system fonts"),
     ("app/src/settings.rs", '本', "same Japanese language name"),
     ("app/src/settings.rs", '語', "same Japanese language name"),
+    ("app/src/print_letters.rs", '\u{0378}', "no font has it: drawn on a hidden canvas to know the browser's empty box again, never shown"),
 ];
 
 /// Invisible direction/format marks (bidi isolates, zero-width, joiners): they are never drawn, so need no glyph.
@@ -333,6 +334,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("slides/app/src/share.rs", include_str!("../../../slides/app/src/share.rs")),
     ("slides/app/src/share_wire.rs", include_str!("../../../slides/app/src/share_wire.rs")),
     ("slides/app/src/shell.rs", include_str!("../../../slides/app/src/shell.rs")),
+    ("slides/app/src/shell/tools.rs", include_str!("../../../slides/app/src/shell/tools.rs")),
     ("slides/app/src/spelling.rs", include_str!("../../../slides/app/src/spelling.rs")),
     ("slides/app/src/testhook.rs", include_str!("../../../slides/app/src/testhook.rs")),
     ("slides/app/src/theme.rs", include_str!("../../../slides/app/src/theme.rs")),
@@ -359,6 +361,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/grammar.rs", include_str!("../../../stardocs/app/src/grammar.rs")),
     ("stardocs/app/src/host.rs", include_str!("../../../stardocs/app/src/host.rs")),
     ("stardocs/app/src/icons.rs", include_str!("../../../stardocs/app/src/icons.rs")),
+    ("stardocs/app/src/joining.rs", include_str!("../../../stardocs/app/src/joining.rs")),
     ("stardocs/app/src/keys_out.rs", include_str!("../../../stardocs/app/src/keys_out.rs")),
     ("stardocs/app/src/line_spacing.rs", include_str!("../../../stardocs/app/src/line_spacing.rs")),
     ("stardocs/app/src/link_window.rs", include_str!("../../../stardocs/app/src/link_window.rs")),
@@ -373,6 +376,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/page_setup.rs", include_str!("../../../stardocs/app/src/page_setup.rs")),
     ("stardocs/app/src/paper_marks.rs", include_str!("../../../stardocs/app/src/paper_marks.rs")),
     ("stardocs/app/src/pasting.rs", include_str!("../../../stardocs/app/src/pasting.rs")),
+    ("stardocs/app/src/pdf_wait.rs", include_str!("../../../stardocs/app/src/pdf_wait.rs")),
     ("stardocs/app/src/prefs.rs", include_str!("../../../stardocs/app/src/prefs.rs")),
     ("stardocs/app/src/public.rs", include_str!("../../../stardocs/app/src/public.rs")),
     ("stardocs/app/src/save_answer.rs", include_str!("../../../stardocs/app/src/save_answer.rs")),
@@ -388,6 +392,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/style_match.rs", include_str!("../../../stardocs/app/src/style_match.rs")),
     ("stardocs/app/src/styles_panel.rs", include_str!("../../../stardocs/app/src/styles_panel.rs")),
     ("stardocs/app/src/synonyms.rs", include_str!("../../../stardocs/app/src/synonyms.rs")),
+    ("stardocs/app/src/template.rs", include_str!("../../../stardocs/app/src/template.rs")),
     ("stardocs/app/src/testhook.rs", include_str!("../../../stardocs/app/src/testhook.rs")),
     ("stardocs/app/src/theme.rs", include_str!("../../../stardocs/app/src/theme.rs")),
     ("stardocs/app/src/updates.rs", include_str!("../../../stardocs/app/src/updates.rs")),

@@ -99,7 +99,8 @@ pub fn start() {
                     session.system_region = region;
                     let messages = Rc::new(RefCell::new(Vec::new()));
                     let link = crate::server::Link::detect(cc.egui_ctx.clone());
-                    let mut services = services(inbox.clone(), cc.egui_ctx.clone(), dirty, saves.clone(), messages.clone());
+                    let pdf_wait = crate::pdf_wait::PdfWait::default();
+                    let mut services = services(inbox.clone(), cc.egui_ctx.clone(), dirty, saves.clone(), messages.clone(), pdf_wait.clone());
                     if let Some(link) = &link {
                         link.connect(&mut services);
                     }
@@ -181,6 +182,7 @@ pub fn start() {
                         app,
                         inbox,
                         messages,
+                        pdf_wait,
                         prefs,
                         shell: crate::shell::Shell::default(),
                         plain_who: (link.is_none() && app_bridge.is_none()).then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
@@ -224,6 +226,8 @@ struct WebShell {
     app: WordApp,
     inbox: Inbox,
     messages: Rc<RefCell<Vec<String>>>,
+    /// A PDF that waits for the colour emoji (card 625).
+    pdf_wait: crate::pdf_wait::PdfWait,
     prefs: crate::prefs::PrefsSync,
     shell: crate::shell::Shell,
     /// The Starbase server keeping this document, when opened from the home screen.
@@ -251,7 +255,7 @@ thread_local! {
 
 /// Starbase's one spelling choice (`{"on", "lang", "grammar"}`, written by Sheets' Spelling tab,
 /// following the account since card 142 slice 6b; `text` = its stored words, `None` = the
-/// default: on, British English, grammar on). Puts it in use and gives the grammar checker for it.
+/// default: on, the table's first language, grammar on). Puts it in use and gives the grammar checker for it.
 fn use_spell(app: &mut WordApp, text: Option<&str>) -> crate::grammar::Grammar {
     let (on, lang, grammar) = starbase_design::settings_view::spell_parts(text);
     SPELL.with(|s| *s.borrow_mut() = Some((on, lang.clone(), grammar)));
@@ -279,21 +283,19 @@ fn stored_prefs() -> Option<String> {
     local_storage()?.get_item(crate::prefs::KEY).ok()?
 }
 
-/// Download the shared English dictionaries, once per page: the default language's first, then
-/// the other (a document may hold text in both). The browser's cache keeps them for later visits.
+/// Download the shared dictionaries, once per page: the default language's first, then the others
+/// Docs can use (a document may hold text in both Englishes). The browser's cache keeps them for later visits.
 fn fetch_dictionaries(ctx: &egui::Context, default_language: Option<&str>) {
-    use starbase_spell::Language;
     thread_local! {
         static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     if STARTED.replace(true) {
         return;
     }
-    let first = default_language.and_then(Language::from_code).unwrap_or(Language::EnGb);
-    let second = if first == Language::EnGb { Language::EnUs } else { Language::EnGb };
+    let wanted = crate::dict::to_fetch(default_language);
     let ctx = ctx.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        for lang in [first, second] {
+        for lang in wanted {
             match starbase_spell::web::fetch_dictionary(lang).await {
                 Ok(speller) => crate::dict::install(speller),
                 Err(e) => crate::dict::failed(lang, &e),
@@ -403,6 +405,7 @@ impl eframe::App for WebShell {
     /// then writes changed preferences to browser storage immediately, because a reload or closed
     /// tab never runs the exit path.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::bundled_fonts::fetch_emoji_if_met(ctx);
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
         // Spelling follows the account once it answers (card 142 slice 6b): another computer's
@@ -450,8 +453,13 @@ impl eframe::App for WebShell {
                 self.prefs.keep_own_author(&self.app.session.author, &own);
             }
             link.tick(&mut self.app, ctx);
+            if let Some(before) = link.take_came() {
+                self.shell.comments_came(&self.app, &before);
+            }
             crate::shell::save_bars(ctx, link, self.app.session.dirty);
         }
+        // After the link has put the file's own document back on the page.
+        self.pdf_wait.tick(&mut self.app, ctx, crate::bundled_fonts::emoji_font());
         if let Some(author) = self.plain_who.as_ref().and_then(|w| w.borrow_mut().take()) {
             let own = self.app.session.author.clone();
             crate::host::Bridge::set_author(&mut self.app, &author);
@@ -578,7 +586,14 @@ fn listen_for_pasted_pictures(inbox: Inbox, ctx: egui::Context) -> Result<(), St
 }
 
 /// `dirty` is the flag the `beforeunload` guard reads ([`guard_unload`]).
-fn services(inbox: Inbox, ctx: egui::Context, dirty: Rc<Cell<bool>>, saves: AsyncSaves, messages: Rc<RefCell<Vec<String>>>) -> Services {
+fn services(
+    inbox: Inbox,
+    ctx: egui::Context,
+    dirty: Rc<Cell<bool>>,
+    saves: AsyncSaves,
+    messages: Rc<RefCell<Vec<String>>>,
+    pdf_wait: crate::pdf_wait::PdfWait,
+) -> Services {
     let open_inbox = inbox.clone();
     let save_ctx = ctx.clone();
     let font_ctx = ctx.clone();
@@ -620,6 +635,12 @@ fn services(inbox: Inbox, ctx: egui::Context, dirty: Rc<Cell<bool>>, saves: Asyn
         async_saves: Some(saves.clone()),
         download: Some(Box::new(move |path: &str, bytes: &[u8]| download(&saves, &save_ctx, path, bytes))),
         print: Some(Box::new(print_pdf)),
+        hold_pdf: Some(Box::new(move |ask| {
+            if ask.emoji {
+                crate::bundled_fonts::want_emoji_now();
+            }
+            pdf_wait.hold(ask, crate::bundled_fonts::emoji_font())
+        })),
         inbox: Some(inbox),
         on_dirty: Some(Box::new(move |d| dirty.set(d))),
         animations_enabled: Some(animations_enabled()),
@@ -829,6 +850,13 @@ fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool)
 fn download(saves: &AsyncSaves, ctx: &egui::Context, path: &str, bytes: &[u8]) -> Result<(), String> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "document".into());
     let window = web_sys::window().ok_or("no window")?;
+
+    // The save picker opens only just after a click. A PDF that waited for a font (card 625) is past
+    // that, and goes to the downloads.
+    let get = |o: &wasm_bindgen::JsValue, k: &str| js_sys::Reflect::get(o, &wasm_bindgen::JsValue::from_str(k)).unwrap_or_default();
+    if get(&get(&window.navigator(), "userActivation"), "isActive").as_bool() == Some(false) {
+        return trigger_anchor_download(&window, &name, bytes);
+    }
 
     // On browsers supporting the File System Access API (Chromium: Chrome, Edge, etc.),
     // `showSaveFilePicker` lets the user choose the save location and filename natively.

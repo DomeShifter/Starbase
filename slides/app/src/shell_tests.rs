@@ -56,16 +56,8 @@ fn every_menu_command_exists() {
 
 #[test]
 fn every_icon_the_window_uses_exists() {
-    let src = include_str!("shell.rs");
+    // The toolbar's own are in `shell/tools_tests.rs`.
     let mut missing = Vec::new();
-    for (i, _) in src.match_indices("icon_button(ui, \"").chain(src.match_indices("tool(ui, pal, \"")) {
-        let rest = &src[i..];
-        let start = rest.find('"').unwrap_or(0) + 1;
-        let name = &rest[start..start + rest[start..].find('"').unwrap_or(0)];
-        if !crate::icons::has(name) {
-            missing.push(name.to_string());
-        }
-    }
     for name in ["add", "undo", "redo", "slideshow", "check", "arrow_right", "comment", "shapes", "text_fields", "arrow_selector_tool"] {
         if !crate::icons::has(name) {
             missing.push(name.to_string());
@@ -327,7 +319,10 @@ fn the_title_row_shows_the_server_name_without_pptx_and_the_save_state() {
 #[test]
 fn a_viewer_gets_a_greyed_toolbar() {
     let h = harness_on_server(true);
-    assert!(h.query_all_by_label("View only").next().is_some());
+    assert!(
+        h.query_by_label("View only. You can read this file but not change it. Click for version history").is_some(),
+        "the chip says it, and what it means"
+    );
     let new_slide = h.get_by_label("New slide (Ctrl+M)");
     assert!(new_slide.accesskit_node().is_disabled(), "New slide is greyed for a viewer");
 }
@@ -356,14 +351,14 @@ fn a_presentation_in_a_moving_folder_shows_the_band_and_cannot_be_changed() {
 #[test]
 fn an_editor_made_a_viewer_while_open_goes_view_only_and_says_what_was_not_saved() {
     let mut h = harness_on_server(false);
-    assert!(h.query_all_by_label("View only").next().is_none(), "an editor first");
+    assert!(h.query_all_by_label_contains("View only").next().is_none(), "an editor first");
     assert!(!h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled());
     let d = &mut h.state_mut().1;
     d.view_only = true;
     d.reason = Some("You are a Viewer in Team".into());
     d.lost = Some(starbase_design::role_watch::NOT_SAVED.into());
     h.run_steps(3);
-    assert!(h.query_all_by_label("View only").next().is_some(), "the chip says View only");
+    assert!(h.query_by_label("View only. You are a Viewer in Team. Click for version history").is_some(), "the chip says View only, and why");
     assert!(h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled(), "the toolbar is greyed");
     assert!(h.query_by_label(starbase_design::role_watch::NOT_SAVED).is_some(), "the not-saved line shows");
 }

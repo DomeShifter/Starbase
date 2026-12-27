@@ -233,6 +233,31 @@ fn typing_in_the_font_size_box_sets_the_size() {
     assert_eq!(font_size(&mut h), json!(13.0));
 }
 
+/// Card 646: the page moves the caret on the press and the box loses the keyboard on the release, so a size
+/// that nobody confirmed was given to the text that was clicked.
+#[test]
+fn a_size_typed_and_then_a_click_on_the_page_changes_nothing() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "First");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    type_text(&mut h, "Second");
+    h.get(By::new().label("Font size")).focus();
+    steps(&mut h, 3);
+    type_text(&mut h, "40");
+    let page = h.state().app.canvas.page_rects[0];
+    let pos = egui::pos2(page.right() - 120.0, page.top() + 300.0);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    steps(&mut h, 1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        steps(&mut h, 2);
+    }
+    steps(&mut h, 3);
+    assert_eq!(font_size(&mut h), json!(12.0));
+    type_text(&mut h, "after");
+    assert!(body_text(&mut h).contains("after"), "the click went to the page");
+}
+
 #[test]
 fn the_font_size_list_still_works() {
     let mut h = window(1400.0);
@@ -529,11 +554,14 @@ fn after_posting_a_reply_the_keyboard_is_back_on_the_page() {
     // Open the reply box and type a reply, as a person does.
     h.get(By::new().role(Role::MultilineTextInput).label("Reply")).click();
     steps(&mut h, 3);
+    assert!(h.state().app.replies_typed().is_empty(), "an empty box is no reply");
     type_text(&mut h, "My reply");
+    assert_eq!(h.state().app.replies_typed(), [root], "card 495: the page knows it is being answered");
     h.get(By::new().role(Role::Button).label("Reply")).click();
     steps(&mut h, 3);
     steps(&mut h, 4);
     assert_eq!(h.state().app.session.doc.comments.len(), 2, "the reply was posted");
+    assert!(h.state().app.replies_typed().is_empty(), "and is not being typed any more");
     h.state_mut().app.run("caret.docStart", json!({})).unwrap();
     steps(&mut h, 2);
     for _ in 0..3 {
@@ -2083,12 +2111,12 @@ fn t23_docs_file_new_opens_the_popup_in_this_folder() {
     fn has_template_row(items: &[crate::shell::Item]) -> bool {
         use crate::shell::Item;
         items.iter().any(|i| match i {
-            Item::Cmd(label, id, ..) => label.contains("template") || id.contains("template"),
+            Item::Cmd(label, id, ..) => *id != "stardocs.saveTemplate" && (label.contains("template") || id.contains("template")),
             Item::Sub(_, inner) => has_template_row(inner),
             _ => false,
         })
     }
-    assert!(!crate::shell::MENUS.iter().any(|(_, items)| has_template_row(items)), "no menu row mentions templates any more");
+    assert!(!crate::shell::MENUS.iter().any(|(_, items)| has_template_row(items)), "the only row about templates is Save as template (card 629)");
     let mut h = window(1280.0);
     h.state_mut().shell.open_new("ann/Home projects", "ann");
     steps(&mut h, 6);

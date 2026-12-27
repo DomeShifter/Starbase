@@ -28,6 +28,8 @@ struct Page {
     /// Two of the cards and dialogs that are drawn over the bar.
     notes: crate::notes::Notes,
     find: crate::findreplace::FindReplace,
+    /// Two boxes in a dialog, when shown.
+    dialog: Option<[String; 2]>,
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
 }
@@ -59,6 +61,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         marker: None,
         notes: Default::default(),
         find: Default::default(),
+        dialog: None,
         spell: Default::default(),
         edit_menu: Default::default(),
     };
@@ -69,6 +72,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.app.logic(&ctx);
                 let focus = ctx.memory(|m| m.focused());
                 p.shell.ui(&mut p.app, ui);
+                let focus = p.find.ui(&mut p.app, ui, focus);
                 p.bottom.ui(&mut p.app, ui);
                 if let Some(text) = p.field.as_mut() {
                     egui::Panel::right("test_field").exact_size(200.0).show(ui, |ui| ui.add(egui::TextEdit::singleline(text).hint_text("Field")));
@@ -77,17 +81,24 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.messages.ui(&mut p.app, &ctx);
                 p.spell.before(&ctx);
                 p.edit_menu.before(&mut p.app, &ctx);
-                p.find.keys(&p.app, &ctx);
                 p.input.before_grid(&ctx, focus);
                 p.app.ui(ui);
                 p.messages.wake(&p.app, &ctx);
                 p.input.after_grid(&ctx);
+                p.find.after_page(&mut p.app, &ctx);
                 if let Some(at) = p.marker {
                     ctx.layer_painter(crate::linkcard::over_cells()).rect_filled(at, 0.0, MARKER);
                 }
                 p.notes.intercept(&mut p.app, &ctx);
                 p.notes.ui(&mut p.app, ui);
-                p.find.ui(&mut p.app, &ctx);
+                p.find.intercept(&mut p.app);
+                if let Some([one, two]) = &mut p.dialog {
+                    crate::house::dialog(&ctx, "test_dialog", 460.0, "Two boxes", None, |ui| {
+                        crate::house::text_box(ui, "one", one, "");
+                        crate::house::text_box(ui, "two", two, "");
+                        ui.add_space(270.0);
+                    });
+                }
                 p.spell.ui(&mut p.app, &ctx);
                 p.edit_menu.ui(&mut p.app, &ctx);
                 p.arrived.ui(&mut p.app, &ctx, None);
@@ -441,8 +452,10 @@ fn both_fields_of_a_dialog_over_the_bar_can_be_typed_in() {
             arrives(&h, LATE);
         }
         h.run_steps(3);
-        push(&mut h, Key::H, Modifiers::COMMAND);
+        h.state_mut().dialog = Some(Default::default());
         h.run_steps(3);
+        let first = fields(&h)[0].0.center();
+        click(&mut h, first);
         type_text(&mut h, "old");
         let second = fields(&h)[1].0.center();
         if with {
@@ -915,15 +928,16 @@ fn boxes(source: &str) -> Vec<String> {
     source.split("app.message =").skip(1).map(|p| title(p).unwrap_or("?".into())).collect()
 }
 
-/// live.rs and files.rs run only in a browser, so their source is read. Moved to the bin and No
-/// access stop the work, and "Saved as a copy" must be read before this page can load again: they
+/// live.rs and files.rs run only in a browser, so their source is read. Can't find this file (card 640), Moved to the bin
+/// and No access stop the work, and "Saved as a copy" must be read before this page can load again: they
 /// stay boxes until the next slice of card 516. "Not entered" is card 528's: it holds what was typed. So does the first of
 /// the two here, No access with changes that were still waiting (card 580).
 #[test]
 fn what_arrives_by_itself_is_never_a_box() {
     let control = "app.message = Some((title.into(), text)); app.message = Some((\"A\".into(), t)); app.message = other;";
     assert_eq!(boxes(control), ["title", "A", "?"], "control: all are found");
-    assert_eq!(boxes(include_str!("live.rs")), ["Moved to the bin", "No access", "crate::messages::NOT_ENTERED", "crate::messages::NOT_ENTERED"]);
+    let live = ["Can't find this file", "Moved to the bin", "No access", "crate::messages::NOT_ENTERED", "crate::messages::NOT_ENTERED"];
+    assert_eq!(boxes(include_str!("live.rs")), live);
     assert_eq!(boxes(include_str!("files.rs")), ["Version history", "Move to bin", "Saved as a copy"]);
 }
 
@@ -990,3 +1004,7 @@ fn a_refused_value_not_read_yet_holds_the_page() {
     arrived::refused(app, "Rows moved.", "Rows moved.\nNot put in: B1 (\u{201c}v\u{201d})".into(), None);
     assert!(arrived::unread_changes());
 }
+
+/// The Find bar on the same page (card 645).
+#[path = "findstrip_tests.rs"]
+mod find_strip;

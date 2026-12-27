@@ -76,7 +76,10 @@ pub fn start() {
         starbase_clipboard::install_html_paste();
         // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
         let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-        Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
+        let mut shell = WebShell { test, ..WebShell::new(app, inbox, prefs) };
+        let (wait, fonts, ctx) = (shell.pdf_wait.clone(), shell.webfonts.asked.clone(), cc.egui_ctx.clone());
+        shell.app.services.hold_pdf = Some(Box::new(move |app, id, params| wait.hold(app, id, params, &fonts, &ctx)));
+        Ok(Box::new(shell))
     }));
 }
 
@@ -177,6 +180,8 @@ struct WebShell {
     share: crate::share::Share,
     error_tip: crate::errortip::ErrorTip,
     webfonts: crate::fonts::WebFontLoader,
+    /// A PDF or a print that waits for a font.
+    pdf_wait: crate::pdf_wait::PdfWait,
     /// When preferences were last compared with what's stored, and whether last frame had input.
     prefs_checked: f64,
     prefs_input: bool,
@@ -218,6 +223,7 @@ impl WebShell {
             account: Default::default(),
             share: Default::default(),
             webfonts: Default::default(),
+            pdf_wait: Default::default(),
             prefs_checked: 0.0,
             prefs_input: false,
             test: None,
@@ -322,6 +328,7 @@ impl eframe::App for WebShell {
         let dark = crate::theme::drive_dark();
         self.app.ui.dark = dark;
         crate::theme::sync_dark(ctx, dark);
+        self.files.keep_one_sheet(&mut self.app, ctx);
         self.files.logic(&mut self.app, ctx);
         // External content (IMAGE pictures): blocked in spreadsheets that aren't this person's own.
         if let Some(d) = self.app.session.active() {
@@ -332,6 +339,7 @@ impl eframe::App for WebShell {
         }
         // Live editing: send this tab's changes, apply everyone else's (live.rs).
         self.live.logic(&mut self.app, &mut self.notes, ctx, &self.files);
+        self.files.one_sheet.note(&self.app.session);
         self.share.logic(&self.app, ctx, &self.files);
         self.copyto.logic(&self.app, ctx, &self.files);
         take_menu_paste(&mut self.app);
@@ -341,6 +349,7 @@ impl eframe::App for WebShell {
         self.inbox.lock().unwrap_or_else(|e| e.into_inner()).extend(late.into_iter().map(|(name, bytes, _)| (name, bytes)));
         self.files.take_imports(&mut self.app, &self.inbox, ctx);
         self.webfonts.logic(&self.app, ctx);
+        self.pdf_wait.tick(&mut self.app, &self.webfonts.asked, ctx);
         crate::spelling::logic(&self.app, ctx);
         crate::images::logic(&mut self.app, ctx);
         crate::house::keep(ctx);
@@ -465,6 +474,7 @@ impl eframe::App for WebShell {
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
+            self.find.close(&ctx);
             self.files.history_ui(&mut self.app, ui);
             self.messages.ui(&mut self.app, &ctx);
             self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
@@ -477,6 +487,7 @@ impl eframe::App for WebShell {
         let focus_at_start = ui.ctx().memory(|m| m.focused());
         // Our panels first, so they sit above GridCraft's formula bar and grid.
         self.shell.ui(&mut self.app, ui);
+        let focus_at_start = self.find.ui(&mut self.app, ui, focus_at_start);
         crate::moving::band(ui.ctx(), self.live.moving());
         self.bottom.ui(&mut self.app, ui);
         // Conditional formatting opens our Sheets-style side panel, not GridCraft's dialogs.
@@ -502,7 +513,6 @@ impl eframe::App for WebShell {
         }
         crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
-        self.find.keys(&self.app, &ctx);
         crate::dvpanel::delete_key(&mut self.app);
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).
@@ -515,6 +525,7 @@ impl eframe::App for WebShell {
         crate::shell::own_about(&mut self.app, &ctx);
         self.messages.wake(&self.app, &ctx);
         self.input.after_grid(&ctx);
+        self.find.after_page(&mut self.app, &ctx);
         browser_double_click(&mut self.app, &ctx);
         self.side_panels(&ctx);
         self.autolink.after_frame(&mut self.app);
@@ -540,8 +551,6 @@ impl eframe::App for WebShell {
         self.custom_date.ui(&mut self.app, &ctx);
         self.custom_number.ui(&mut self.app, &ctx);
         self.find.intercept(&mut self.app);
-        self.find.ui(&mut self.app, &ctx);
-        self.find.bar_ui(&mut self.app, &ctx);
         self.calc.ui(&self.app, &ctx);
         self.merge.ui(&mut self.app, &ctx);
         self.files.ui(&mut self.app, ui);
@@ -722,6 +731,8 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 log::error!("print failed: {e}");
             }
         })),
+        own_print_fonts: true,
+        draw_letter: Some(crate::print_letters::drawer()),
         open_url: Some(Box::new(|url: &str| {
             if let Some(w) = web_sys::window()
                 && let gridcraft_engine::links::LinkKind::External(url) = gridcraft_engine::links::classify(url)

@@ -6,6 +6,7 @@
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::text::BODY;
+use starbase_design::saved::{Facts, Info, Kind};
 use starbase_design::ui::{MENU_KEYS_SIZE, menu_words};
 use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
@@ -187,6 +188,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("New document", "file.new", NO, ""),
             Cmd("Open", "file.open", NO, "Ctrl+O"),
             Cmd("Make a copy", "stardocs.makeCopy", NO, ""),
+            Cmd("Save as template", "stardocs.saveTemplate", NO, ""),
             Sep,
             Sub(
                 "Download",
@@ -631,7 +633,6 @@ const STYLES: &[(&str, &str)] = &[
     ("Heading 2", "Heading 2"),
     ("Heading 3", "Heading 3"),
 ];
-const SIZES: &[f64] = &[8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0, 96.0];
 const ZOOMS: &[u32] = &[50, 75, 90, 100, 125, 150, 200];
 /// Google Docs' first palette row and its brighter row, enough for a prototype.
 const COLOURS: &[&str] = &[
@@ -664,7 +665,7 @@ pub struct Shell {
     /// The top bar's save state and its word, for the test hook (card #51).
     bar: Option<(&'static str, &'static str)>,
     /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
-    header: Option<(String, usize, usize, f32)>,
+    header: Option<(String, Vec<String>, usize, usize, f32)>,
     share: crate::share::Share,
     /// File › New document (card 293 S8): the shared New popup, while it is open.
     new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
@@ -769,6 +770,9 @@ struct Flags {
     without_names: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
+    /// Asks for File › Save as template, or for a new document from the open template (card 629).
+    save_template: bool,
+    from_template: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
     history: bool,
     name_version: bool,
@@ -1187,6 +1191,7 @@ fn is_own(id: &str) -> bool {
             | "stardocs.download"
             | "stardocs.downloadAs"
             | "stardocs.makeCopy"
+            | "stardocs.saveTemplate"
             | "stardocs.rename"
             | "stardocs.bin"
             | "stardocs.settings"
@@ -1293,6 +1298,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
             app.session.set_document(doc);
         }
         ("file.open", Some(link)) => link.home(),
+        ("stardocs.saveTemplate", Some(_)) => flags.save_template = true,
+        ("stardocs.saveTemplate", None) => app.status(crate::template::NO_SERVER),
         // File › Make a copy: the server's copy (or, on this computer, the file's) in a new tab or
         // window; without either, a download of the copy.
         ("stardocs.makeCopy", Some(link)) => link.make_copy(app),
@@ -1554,6 +1561,39 @@ pub fn say_copy_failed(ctx: &egui::Context, why: &str) {
     starbase_design::ui::message_bar::say(ctx, "copy-failed", &text, None);
 }
 
+/// What the page is, for [`save_kind`].
+#[derive(Clone, Copy, Default)]
+struct PageIs {
+    view_only: bool,
+    comment_only: bool,
+    /// Changed since the last save was made from it.
+    dirty: bool,
+    /// Never saved.
+    new: bool,
+    opening: bool,
+}
+
+/// Where saving stands, and the server's own words when it couldn't save.
+fn save_kind(saved: &Saved, facts: &Facts, page: PageIs) -> (Kind, String) {
+    let kind = match saved {
+        _ if facts.gone => Kind::Gone,
+        _ if page.view_only => Kind::ViewOnly,
+        Saved::Failed(why) => return facts.failed(why),
+        Saved::Saving => Kind::Saving,
+        Saved::Offline => Kind::Offline,
+        _ if page.dirty => Kind::Unsaved,
+        Saved::Done | Saved::Nothing if page.comment_only => Kind::CommentOnly,
+        Saved::Nothing if page.new => Kind::New,
+        Saved::Nothing if page.opening => Kind::Opening,
+        Saved::Done | Saved::Nothing => Kind::Saved,
+    };
+    (kind, String::new())
+}
+
+#[cfg(test)]
+#[path = "saved_message_tests.rs"]
+mod saved_message_tests;
+
 impl Shell {
     /// Forget the details bar count, so the next frame recounts at once (tests skip the debounce).
     #[cfg(test)]
@@ -1584,28 +1624,31 @@ impl Shell {
         Ok(json!(true))
     }
 
-    /// What the save-state icon shows for this document.
-    fn save_info(&self, app: &WordApp, link: &Link) -> starbase_savestate::SaveInfo {
-        use starbase_savestate::{SaveInfo, SaveKind};
+    /// The facts for the text beside the name.
+    fn save_info(app: &WordApp, link: &Link) -> Info {
         let local = link.saved_text().contains("this computer");
-        let (kind, detail) = match link.saved() {
-            _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
-            Saved::Failed(why) => (SaveKind::Problem, why),
-            Saved::Saving => (SaveKind::Saving, String::new()),
-            Saved::Offline => (
-                SaveKind::Offline,
-                link.offline_words(app.session.dirty).map(|w| starbase_design::save::offline_detail(&w).to_string()).unwrap_or_default(),
-            ),
-            _ if app.session.dirty => (SaveKind::Unsaved, String::new()),
-            Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
+        let facts = link.facts();
+        let page = PageIs {
+            view_only: link.view_only(),
+            comment_only: link.comment_only(),
+            dirty: app.session.dirty,
+            new: !local && link.id().is_none(),
+            opening: !local && link.name().is_empty(),
         };
-        // The latest version from the history list, once it has been loaded.
-        let version = self.history.list.as_ref().and_then(|list| {
-            let last = list.iter().max_by_key(|v| v.saved)?;
-            let by = if last.author.is_empty() { String::new() } else { last.author.clone() };
-            Some((u32::try_from(list.len()).unwrap_or(u32::MAX), by))
-        });
-        SaveInfo { kind, when: None, version, detail, local, history: !local }
+        let (kind, said) = save_kind(&link.saved(), &facts, page);
+        let not_open = kind == Kind::ViewOnly && link.not_open();
+        let back = if not_open { Some(starbase_design::saved::NOT_OPEN) } else { facts.back() };
+        let why = back.map(str::to_string).or_else(|| link.view_reason()).filter(|_| kind == Kind::ViewOnly).unwrap_or_default();
+        Info {
+            kind,
+            said,
+            why,
+            keeping: (kind == Kind::Offline).then(|| link.keeping(app.session.dirty)).flatten(),
+            retry: link.can_retry(),
+            local,
+            history: !local && kind != Kind::New,
+            last: facts.last,
+        }
     }
 
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]
@@ -1638,9 +1681,9 @@ impl Shell {
             // Card 174: the offline bar and the unsent-changes question (targets save:unsent-*).
             "offlineBar": link.and_then(|l| l.offline_words(app.session.dirty)),
             "unsent": link.and_then(Link::unsent_words),
-            "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
+            "saveIcon": link.map(|l| Self::save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
-            "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
+            "header": self.header.as_ref().map(|(chip, more, shown, all, gap)| json!({"chip": chip, "more": more, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
             // The line the save icon's hover card gives for a read-only file in a shared drive.
             "viewReason": link.and_then(Link::view_reason),
@@ -1657,7 +1700,7 @@ impl Shell {
             "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "wordCountShown": self.flags.words,
-            "detailsBar": { "recountMs": self.word_count.last_recount_ms, "countNotes": app.session.prefs.count_notes, "unit": format!("{:?}", app.ui.status_count), "language": crate::wordcount::caret_language(app).map(|l| l.code()) },
+            "detailsBar": { "recountMs": self.word_count.last_recount_ms, "countNotes": app.session.prefs.count_notes, "unit": format!("{:?}", app.ui.status_count), "language": crate::wordcount::caret_checked(app).code(), "spelling": crate::wordcount::caret_checked(app).line() },
             "pagesSideBySide": self.flags.pages.word(),
             "commentsMode": self.flags.comments.word(),
             "commentsPaneOpen": app.session.view.comments_pane,
@@ -1732,6 +1775,26 @@ impl Shell {
         self.new_popup = Some(starbase_design::ui::editor_new::EditorNew::open(NewKind::Document, folder, root, &token));
     }
 
+    /// File › Save as template, or (`from_it`) a new document from the open template: `file` is its id and name.
+    pub(crate) fn open_template(&mut self, folder: &str, root: &str, file: (&str, &str), from_it: bool) {
+        use starbase_design::ui::editor_new::EditorNew;
+        let (id, name) = file;
+        let token = new_token();
+        self.new_popup =
+            Some(if from_it { EditorNew::from_template(root, &token, id, name) } else { EditorNew::save_template(folder, root, &token, id, name) });
+    }
+
+    /// The strip above an open template.
+    fn template_strip(&mut self, ui: &mut Ui, link: Option<&Link>) {
+        let Some(link) = link.filter(|l| !l.previewing()) else { return };
+        let Some(words) = crate::template::strip_words(&link.name(), link.view_only(), link.comment_only()) else { return };
+        ui.add_space(6.0);
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let (at, clicked) = starbase_design::ui::notice_strip_button(ui, look, crate::icons::icon("description"), words, crate::template::FROM_IT);
+        target(ui.ctx(), "template:from-it", at);
+        self.flags.from_template |= clicked;
+    }
+
     /// The file is made. If the browser blocked its tab, the "Made … Open" bar offers it (card 293, test 30).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser makes the file; tests call it"))]
     pub(crate) fn new_made(&mut self, ctx: &egui::Context, id: &str, name: &str, opened: bool) {
@@ -1743,7 +1806,7 @@ impl Shell {
 
     /// The New popup, each frame while it is open; Create goes to the server link (browser only).
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser has a server to ask"))]
-    fn new_popup_ui(&mut self, ctx: &egui::Context, link: Option<&Link>) {
+    fn new_popup_ui(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
         use starbase_design::ui::editor_new::{EditorListing, EditorOut};
         #[cfg(target_arch = "wasm32")]
         if starbase_design::ui::editor_new::made_open_clicked(ctx)
@@ -1752,10 +1815,17 @@ impl Shell {
             link.open_file_tab(&id);
         }
         let Some(mut n) = self.new_popup.take() else { return };
+        // Opened from the strip, the page would take the keyboard back from the name (as after any click on the bars).
+        app.canvas.want_focus = false;
+        app.canvas.focused = false;
         #[cfg(target_arch = "wasm32")]
         let (folders, files) = link.map(Link::new_listing).unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         let (folders, files): (Vec<String>, Vec<(String, String)>) = (Vec::new(), Vec::new());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(own) = link.and_then(Link::own_templates) {
+            n.offer(&own);
+        }
         let l = EditorListing { folders: &folders, files: &files };
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
         let out = n.show(ctx, look, &|name, _| crate::icons::icon(name), &l);
@@ -1763,20 +1833,39 @@ impl Shell {
             target(ctx, name, *rect);
         }
         match out {
-            EditorOut::Cancel => return,
+            EditorOut::Cancel => {
+                #[cfg(target_arch = "wasm32")]
+                link.map(Link::forget_make);
+                return;
+            }
             #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser makes the file"))]
             EditorOut::Create(ask) =>
             {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = link {
-                    link.create_in_new_tab(ask);
+                    link.create_new(app, ask, n.state.purpose != starbase_design::ui::new_dialog::Purpose::New);
                 }
             }
             EditorOut::Nothing => {}
         }
         #[cfg(target_arch = "wasm32")]
-        if let Some(r) = link.and_then(Link::take_new_result) {
+        if let Some(link) = link
+            && !n.state.creating()
+            && link.forget_make()
+        {
+            // The popup gave up while the document was still being saved: nothing was sent, nothing will be.
+            n.not_sent();
+            ctx.request_repaint();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((token, r)) = link.and_then(Link::take_new_result)
+            && n.answers(&token)
+        {
             match r {
+                Ok((_, name, _)) if matches!(n.state.purpose, starbase_design::ui::new_dialog::Purpose::SaveTemplate { .. }) => {
+                    crate::template::made(ctx, &name);
+                    return;
+                }
                 Ok((id, name, opened)) => {
                     self.new_made(ctx, &id, &name, opened);
                     return;
@@ -1856,6 +1945,7 @@ impl Shell {
             // Google Docs' viewer. Only someone who may edit can leave Viewing.
             let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
             self.toolbar(app, ui, may_edit);
+            self.template_strip(ui, link);
         });
         // Card 177 B4: where the toolbar ends, for the "being moved" band.
         {
@@ -1882,7 +1972,7 @@ impl Shell {
         #[cfg(not(target_arch = "wasm32"))]
         let on_server = false;
         self.share.notices(ui.ctx(), on_server);
-        self.new_popup_ui(ui.ctx(), link);
+        self.new_popup_ui(app, ui.ctx(), link);
         self.custom_colour(app, ui.ctx());
         if std::mem::take(&mut self.flags.shortcuts) {
             self.shortcuts.open = true;
@@ -1904,6 +1994,15 @@ impl Shell {
                 None => link.new_document(),
                 #[cfg(target_arch = "wasm32")]
                 None => {}
+            }
+        }
+        let from_it = std::mem::take(&mut self.flags.from_template);
+        if (std::mem::take(&mut self.flags.save_template) || from_it)
+            && let Some(link) = link
+        {
+            match link.new_place() {
+                Some((folder, root)) => self.open_template(&folder, &root, (&link.id().unwrap_or_default(), &link.name()), from_it),
+                None => app.status(crate::template::NO_SERVER),
             }
         }
         self.emoji.ui(app, ui.ctx());
@@ -2060,6 +2159,13 @@ impl Shell {
         let begun = same && s.doc.comments.iter().any(|(id, c)| !seen.contains(id) && empty(c));
         self.comments_seen = (Some(s.document_id()), s.rev(), s.doc.comments.keys().copied().collect());
         begun
+    }
+
+    /// The page took in a colleague's comments; `before`: those there were till then. None of them was begun here, not
+    /// even an empty one, so what stands in the place of Comments stays, with what is half typed in it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn comments_came(&mut self, app: &WordApp, before: &std::collections::BTreeSet<u32>) {
+        self.comments_seen.2.extend(app.session.doc.comments.keys().filter(|id| !before.contains(id)));
     }
 
     /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
@@ -2937,9 +3043,7 @@ impl Shell {
     /// menus, comments, Share, account, always visible.
     fn title_and_menus(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-        let info = link
-            .map(|l| self.save_info(app, l))
-            .unwrap_or_else(|| starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() });
+        let info = link.map_or_else(|| Info::new(Kind::Offline), |l| Self::save_info(app, l));
         let share = match link {
             // Opening failed (or hasn't finished), or a share is being saved: greyed.
             Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
@@ -3034,13 +3138,18 @@ impl Shell {
         let tint = |n: &str, c: egui::Color32| icons::icon(n).map(|i| i.tint(c));
         // Before a `.doc`/`.rtf`'s first save there is nothing to leave behind: a folder can be picked
         // with edits waiting, and again after the server refused the last pick (card 340 S2d).
-        let may_move = info.kind == starbase_savestate::SaveKind::Saved || link.is_some_and(Link::first_pick_open);
+        let may_move = matches!(info.kind, Kind::Saved | Kind::New | Kind::CommentOnly) || link.is_some_and(Link::first_pick_open);
         starbase_design::ui::place_move::ui_with_bar(ui.ctx(), may_move, look, &tint, &target);
         if let Some(l) = link {
             l.take_first_pick();
         }
         self.bar = Some((info.kind.word(), ""));
-        self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        self.header = Some((out.chip.clone(), out.more.clone(), out.menus_shown, MENUS.len(), out.gap));
+        if out.retry
+            && let Some(l) = link
+        {
+            l.retry_save();
+        }
         if out.comments && (self.spelling.is_open() || self.styles.is_open()) {
             // Comments may be on already, behind the other panel: the button shows them.
             self.spelling.close(app);
@@ -3694,7 +3803,7 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
 fn size_box(app: &mut WordApp, ui: &mut Ui, size: f64) {
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     let shown = if size > 0.0 { starbase_design::ui::SizeShown::Size(size) } else { starbase_design::ui::SizeShown::Mixed };
-    let out = starbase_design::ui::size_box(ui, look, shown, SIZES);
+    let out = starbase_design::ui::size_box(ui, look, shown);
     if let Some(v) = out.chosen {
         run(app, "format.size", json!({ "size": v }));
     }

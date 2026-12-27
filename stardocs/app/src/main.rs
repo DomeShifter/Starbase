@@ -38,15 +38,17 @@ mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
-#[allow(dead_code, reason = "card 495 slice 1b2 (the writer's page) uses it")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod comment_merge;
-#[allow(dead_code, reason = "card 495 slice 1b2 (the writer's page) uses it")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod comments_only;
 mod details;
 mod download;
 mod emoji;
 mod find_row;
 mod icons;
+#[cfg(any(target_arch = "wasm32", test))]
+mod joining;
 // Card 631: the engine's keys that have no place in Docs; paper and unit from the account.
 #[cfg(any(target_arch = "wasm32", test))]
 mod keys_out;
@@ -57,6 +59,10 @@ mod mystyles;
 mod page_setup;
 mod paper_marks;
 mod pasting;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pdf_wait;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pdf_wait_tests;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]
 mod public;
@@ -66,6 +72,8 @@ mod spelling_panel;
 mod style_match;
 mod styles_panel;
 mod synonyms;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the waiting is the browser's; tests call it"))]
+mod template;
 mod theme;
 mod versions;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -136,6 +144,8 @@ mod copy_name_tests;
 mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod keys_out_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod languages_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_face_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

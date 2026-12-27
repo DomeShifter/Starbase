@@ -24,12 +24,18 @@ pub const SLOW: &str = "Starbase is slow to answer. Still trying…";
 pub const OFFLINE: &str = "Could not reach Starbase. Nothing was lost: press Create to try again.";
 /// [`OFFLINE`] where the button reads Save.
 pub const OFFLINE_SAVE: &str = "Could not reach Starbase. Nothing was lost: press Save to try again.";
+/// The popup gave up while the open document was still being saved, so nothing was asked of Starbase yet.
+pub const STILL_SAVING: &str = "This template is still being saved. Press Create to try again.";
+/// [`STILL_SAVING`] for Save as template.
+pub const STILL_SAVING_DOCUMENT: &str = "This document is still being saved. Press Save to try again.";
 pub const NEW_TAB: &str = "Opens in a new tab";
 /// The popup's width on a wide window; below [`BIG_DIALOG_NARROW`] it fills the window.
 pub const NEW_DIALOG_WIDTH: f32 = 540.0;
 const GUTTER: f32 = 16.0;
 const CARD_H: f32 = 148.0;
 const PREVIEW_H: f32 = 64.0;
+/// The popup's height without its cards, with a note and an error in it.
+const AROUND_CARDS: f32 = 460.0;
 /// Template descriptions show this many lines (then an ellipsis).
 const BLURB_ROWS: usize = 2;
 /// Names on the cards, the same.
@@ -144,6 +150,11 @@ impl Purpose {
     /// The words when Starbase did not answer: [`OFFLINE`], naming the button that is there.
     pub fn offline(&self) -> &'static str {
         if self.saves_template() { OFFLINE_SAVE } else { OFFLINE }
+    }
+
+    /// The words when the open document's own save took too long: [`STILL_SAVING`].
+    pub fn still_saving(&self) -> &'static str {
+        if self.saves_template() { STILL_SAVING_DOCUMENT } else { STILL_SAVING }
     }
 }
 
@@ -557,7 +568,17 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
             ui.add_space(space::L);
             ui.label(RichText::new(words).size(text::LABEL).color(look.text));
             ui.add_space(space::XS);
-            cards(ui, look, state, view, icon, inner_w, narrow, &mut out);
+            let count = if state.purpose == Purpose::New { view.choices.len() + 1 } else { 1 };
+            if count <= 2 * per_row(narrow) {
+                cards(ui, look, state, view, icon, inner_w, narrow, &mut out);
+            } else {
+                // Many templates of one's own: only the cards scroll, so the buttons stay in the window.
+                let row = CARD_H + space::M;
+                let room = (screen.height() - AROUND_CARDS).clamp(row, 2.5 * row);
+                egui::ScrollArea::vertical().id_salt("new_cards").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                    cards(ui, look, state, view, icon, inner_w, narrow, &mut out);
+                });
+            }
         }
         if state.purpose.saves_template() {
             ui.add_space(space::L);
@@ -648,6 +669,11 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
     out
 }
 
+/// Cards beside each other.
+fn per_row(narrow: bool) -> usize {
+    if narrow { 2 } else { 4 }
+}
+
 fn rhythm_footer() -> f32 {
     40.0 + 2.0 * space::S
 }
@@ -659,7 +685,7 @@ fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, ico
         _ => std::iter::once(Choice::blank()).chain(view.choices.iter().cloned()).collect(),
     };
     let blank_first = state.purpose == Purpose::New;
-    let per_row = if narrow { 2 } else { 4 };
+    let per_row = per_row(narrow);
     let gap = space::M;
     let w = ((inner_w - gap * (per_row as f32 - 1.0)) / per_row as f32).floor();
     let mut go: Option<usize> = None;
@@ -678,6 +704,9 @@ fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, ico
                 if r.clicked() {
                     state.pick(i, view.choices);
                     out.events.push(NewEvent::Picked(i));
+                }
+                if r.gained_focus() {
+                    r.scroll_to_me(None);
                 }
                 if r.has_focus() {
                     // Keep egui's own arrow-key focus walk off this card: we move the focus ourselves.

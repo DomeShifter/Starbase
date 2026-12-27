@@ -764,6 +764,8 @@ pub mod status_bar;
 /// Taken dates and places as the detail rules read them (earlier, same moment, how exact).
 pub mod taken;
 #[cfg(feature = "egui")]
+pub mod toolbar;
+#[cfg(feature = "egui")]
 pub mod topbar;
 /// "Is the person typing?": every app asks it before Escape closes anything (card 167).
 #[cfg(feature = "egui")]
@@ -814,6 +816,8 @@ pub mod save_rules;
 #[cfg(test)]
 mod save_rules_tests;
 pub mod save_sure;
+/// Card 640: what every app says beside a file's name about saving; no egui.
+pub mod saved;
 pub mod scheme;
 /// Settings that follow your account (card 142): the fixed list, limits and merge; no egui.
 #[cfg(feature = "settings")]

@@ -48,7 +48,7 @@ pub fn dictionary_for(lang: ProofLang) -> Dictionary {
     if !lang.is_english() || STATUS.load(Ordering::Relaxed) == BUILT_IN {
         return if lang.is_proofed() { Dictionary::Ready } else { Dictionary::None };
     }
-    let want = language_of(lang);
+    let Some(want) = language_of(lang) else { return Dictionary::None };
     if LOADED.read().unwrap_or_else(PoisonError::into_inner).spellers.iter().any(|s| s.language() == want) {
         Dictionary::Ready
     } else if FAILED_ONES.read().unwrap_or_else(PoisonError::into_inner).contains(&want) {
@@ -74,10 +74,19 @@ pub fn loaded_languages() -> Vec<&'static str> {
     LOADED.read().unwrap_or_else(PoisonError::into_inner).spellers.iter().map(|s| s.language().code()).collect()
 }
 
-/// The shared dictionary an English is checked with: American for `en-US`, British for the
-/// others (the two Starbase ships; Sheets and Slides offer the same two).
-pub fn language_of(lang: ProofLang) -> Language {
-    if lang == ProofLang::En { Language::EnUs } else { Language::EnGb }
+/// The shared dictionary text in `lang` is checked with ([`Language::for_tag`]): American for `en-US`,
+/// British for the other Englishes. `None`: Starbase has none for it.
+pub fn language_of(lang: ProofLang) -> Option<Language> {
+    Language::for_tag(&host_spell::language_tag(lang))
+}
+
+/// The dictionaries a page fetches, the person's usual one first. Only those WordCraft asks this module
+/// for: its hook is for English alone (host_spell), another language's words are never asked here.
+pub fn to_fetch(usual: Option<&str>) -> Vec<Language> {
+    let usual = usual.and_then(Language::from_code).unwrap_or_default();
+    let mut all: Vec<Language> = Language::all().iter().copied().filter(|l| ProofLang::from_tag(Some(l.code())).is_english()).collect();
+    all.sort_by_key(|l| *l != usual);
+    all
 }
 
 /// English spelling is this module's from now on; nothing is marked until [`install`].
@@ -108,8 +117,7 @@ pub fn failed(lang: Language, why: &str) {
 /// The dictionaries built into the desktop app (it has no server to fetch them from).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_embedded() {
-    install(Speller::embedded(Language::EnUs));
-    install(Speller::embedded(Language::EnGb));
+    to_fetch(None).into_iter().rev().for_each(|l| install(Speller::embedded(l)));
 }
 
 /// The own words (right-click "Add to Dictionary", the Proofing tab, the account's list) live in
@@ -130,7 +138,7 @@ fn refresh_own_words() {
 /// `f` on the dictionary `lang` is checked with, when it is loaded.
 fn with_speller<T>(lang: ProofLang, f: impl FnOnce(&Speller) -> T) -> Option<T> {
     refresh_own_words();
-    let want = language_of(lang);
+    let want = language_of(lang)?;
     LOADED.read().unwrap_or_else(PoisonError::into_inner).spellers.iter().find(|s| s.language() == want).map(f)
 }
 
@@ -171,6 +179,19 @@ mod tests {
 
     fn marked(text: &str, lang: ProofLang) -> Vec<&str> {
         check(text, lang, &proof::Options::default()).into_iter().map(|r| &text[r]).collect()
+    }
+
+    #[test]
+    fn s633_the_page_fetches_its_usual_language_first_and_none_it_cannot_use() {
+        let codes = |usual| to_fetch(usual).into_iter().map(Language::code).collect::<Vec<_>>();
+        starbase_spell::pretend::with(12, || {
+            assert_eq!(codes(None), ["en-GB", "en-US"]);
+            assert_eq!(codes(Some("en-US")), ["en-US", "en-GB"]);
+            assert_eq!(codes(Some("qx-QX")), ["en-GB", "en-US"], "English text in a document still has its dictionary");
+            assert_eq!(language_of(ProofLang::from_tag(Some("qx"))).map(Language::code), Some("qx-QX"));
+        });
+        assert_eq!(language_of(ProofLang::EnAu), Some(Language::EnGb));
+        assert_eq!(language_of(ProofLang::from_tag(Some("fr-FR"))), None);
     }
 
     /// One test: the state is process-wide (and the window tests install the desktop app's
