@@ -172,11 +172,11 @@ mod own_sheet_tests;
 mod ownsheet;
 mod panels;
 mod pasteprompt;
-mod pivotpanel;
 #[cfg(any(target_arch = "wasm32", test))]
 mod pdf_wait;
 #[cfg(test)]
 mod pdf_wait_tests;
+mod pivotpanel;
 mod placemove;
 mod prefetch;
 #[cfg(target_arch = "wasm32")]
