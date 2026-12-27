@@ -6,7 +6,7 @@
  3  somebody who may only look can do it too
 Against a build without it every one must fail (the menu has no such row).
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,2] [--pictures]. Needs starbase_ui.py (~/.claude/tools)."""
-import html, io, json, os, re, shutil, sys, traceback, zipfile
+import base64, html, io, json, os, re, shutil, sys, traceback, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
@@ -25,8 +25,11 @@ OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PACKAGE = "http://schemas.openxmlformats.org/package/2006"
 CT = "application/vnd.openxmlformats-officedocument"
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="' + OFFICE + '"'
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC")
+PICTURE = ('<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:inline><wp:extent cx="800000" cy="400000"/><wp:docPr id="7" name="zqphoto.png"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+           '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="7" name="zqphoto.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rPic"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="800000" cy="400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
 WHEN = 'w:date="2026-12-01T10:00:00Z"'
-NAMES = ["ZqCreator", "ZqLast", "ZqDescription", "ZqCompany", "ZqManager", "ZqCustom", "ZqComment", "ZqInitials", "ZqInsert", "ZqDelete", "ZqHeader", "ZqVariable", "ZqStore"]
+NAMES = ["ZqCreator", "ZqLast", "ZqDescription", "ZqCompany", "ZqManager", "ZqCustom", "ZqComment", "ZqInitials", "ZqInsert", "ZqDelete", "ZqHeader", "ZqVariable", "ZqStore", "zqphoto"]
 STAYS = ["Spring garden plan", "Tea is on the long table.", "Soil and pots.", "Which table?", "KxHeader"]
 
 
@@ -42,17 +45,17 @@ def word_file():
     p = lambda t: f"<w:p>{t}</w:p>"  # noqa: E731
     r = lambda t: f"<w:r><w:t>{t}</w:t></w:r>"  # noqa: E731
     body = (p(r("Spring garden plan")) + p('<w:commentRangeStart w:id="1"/>' + r(STAYS[1]) + '<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>')
-            + p(r(STAYS[2]) + f'<w:ins w:id="5" w:author="ZqInsert" {WHEN}>{r("More pots.")}</w:ins><w:del w:id="6" w:author="ZqDelete" {WHEN}><w:r><w:delText>Old</w:delText></w:r></w:del>'))
+            + p(r(STAYS[2]) + f'<w:ins w:id="5" w:author="ZqInsert" {WHEN}>{r("More pots.")}</w:ins><w:del w:id="6" w:author="ZqDelete" {WHEN}><w:r><w:delText>Old</w:delText></w:r></w:del>') + p(PICTURE))
     rel = lambda i, kind, to: f'<Relationship Id="{i}" Type="{kind if "://" in kind else OFFICE + "/" + kind}" Target="{to}"/>'  # noqa: E731
     rels = lambda *a: f'<Relationships xmlns="{PACKAGE}/relationships">{"".join(a)}</Relationships>'  # noqa: E731
     over = {"/word/document.xml": "wordprocessingml.document.main", "/word/comments.xml": "wordprocessingml.comments", "/word/header1.xml": "wordprocessingml.header",
             "/word/settings.xml": "wordprocessingml.settings", "/docProps/app.xml": "extended-properties", "/docProps/custom.xml": "custom-properties"}
     core = '<dc:title>Spring garden plan</dc:title><dc:creator>ZqCreator</dc:creator><dc:description>ZqDescription</dc:description><cp:lastModifiedBy>ZqLast</cp:lastModifiedBy>'
     parts = {
-        "[Content_Types].xml": f'<Types xmlns="{PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' + "".join(f'<Override PartName="{k}" ContentType="{CT}.{v}+xml"/>' for k, v in over.items()) + "</Types>",
+        "[Content_Types].xml": f'<Types xmlns="{PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' + "".join(f'<Override PartName="{k}" ContentType="{CT}.{v}+xml"/>' for k, v in over.items()) + "</Types>",
         "_rels/.rels": rels(rel("rId1", "officeDocument", "word/document.xml"), rel("rId2", PACKAGE + "/relationships/metadata/core-properties", "docProps/core.xml"), rel("rId3", "extended-properties", "docProps/app.xml"), rel("rId4", "custom-properties", "docProps/custom.xml")),
         "word/document.xml": f'<w:document {W}><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="rHead"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>',
-        "word/_rels/document.xml.rels": rels(rel("rCom", "comments", "comments.xml"), rel("rHead", "header", "header1.xml"), rel("rSet", "settings", "settings.xml"), rel("rXml", "customXml", "../customXml/item1.xml")),
+        "word/_rels/document.xml.rels": rels(rel("rCom", "comments", "comments.xml"), rel("rHead", "header", "header1.xml"), rel("rSet", "settings", "settings.xml"), rel("rPic", "image", "media/zqphoto.png"), rel("rXml", "customXml", "../customXml/item1.xml")),
         "word/comments.xml": f'<w:comments {W}><w:comment w:id="1" w:author="ZqComment" w:initials="ZqInitials" {WHEN}>{p(r("Which table?"))}</w:comment></w:comments>',
         "word/header1.xml": f'<w:hdr {W}>{p(r("KxHeader") + f"""<w:ins w:id="7" w:author="ZqHeader" {WHEN}>{r("new")}</w:ins>""")}</w:hdr>',
         "word/settings.xml": f'<w:settings {W}><w:docVars><w:docVar w:name="who" w:val="ZqVariable"/></w:docVars></w:settings>',
@@ -65,6 +68,7 @@ def word_file():
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for name, text in parts.items():
             z.writestr(name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + text)
+        z.writestr("word/media/zqphoto.png", PNG)
     return out.getvalue()
 
 
@@ -89,7 +93,7 @@ class Doc:
 
     def __init__(self, s, case, who="ada"):
         self.s, self.k, self.got = s, s.pg.keyboard, []
-        s.pg.on("download", self.got.append)
+        s.pg.on("download", lambda d: self.got.append(d))
         self.api = s.pw.request.new_context()
         a = self.api.post(base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=J)
         s.need(a.status == 200, "ada signed in", a.status)
@@ -138,6 +142,7 @@ def one_file(d, n):
     check(f"{n} one file, called as the document", [f[0] for f in files] == [d.name + ".docx"], [f[0] for f in files])
     data = files[0][1]
     check(f"{n} no name in any part of it", not found(data, ["Zq"]), found(data, NAMES))
+    check(f"{n} the picture is in it, under another name", [z.read(i) for z in [zipfile.ZipFile(io.BytesIO(data))] for i in z.namelist() if "/media/" in i] == [PNG])
     check(f"{n} all the words are", found(data, STAYS) == STAYS, found(data, STAYS))
     return data
 

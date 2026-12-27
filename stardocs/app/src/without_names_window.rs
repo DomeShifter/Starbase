@@ -19,8 +19,7 @@ const OUT: &str = "Left out";
 const PROPERTIES: &str = "Description, category, company, the file's own properties, and hidden data from other programs";
 const STILL: &str = "Still in it: check these yourself";
 const SEEN: &str = "Names you can see: in the text, in comments, in pictures and in the file name";
-const UNSEEN: &str =
-    "Names you can't see at once: in links, fields, bookmarks, styles and form boxes, in picture descriptions, and in what pictures carry inside";
+const UNSEEN: &str = "Names you can't see at once: in links, fields, sources, bookmarks, styles and form boxes, in the names and descriptions of pictures, and in what pictures carry inside";
 const FILES: &str = "Names in the files inside it, such as a chart's table";
 const TITLES: &str = "Title, subject and keywords";
 const DATES: &str = "Dates";
@@ -124,7 +123,8 @@ impl WithoutNames {
 impl Open {
     fn body(&self, ui: &mut Ui, look: &Look, name: &str) {
         let heading = |ui: &mut Ui, words: &str| {
-            ui.add(copyable(RichText::new(words).size(text::BODY).strong().color(look.text)));
+            let font = starbase_design::header::bold(ui.ctx(), text::BODY);
+            ui.add(copyable(RichText::new(words).font(font).color(look.text)));
         };
         let points = |ui: &mut Ui, points: &[&str]| {
             for p in points {

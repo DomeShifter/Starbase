@@ -353,7 +353,7 @@ impl Rules {
                         }
                     }
                     changed |= other;
-                    other.then(|| if is_start { Event::Start(el) } else { Event::Empty(el) })
+                    other.then_some(if is_start { Event::Start(el) } else { Event::Empty(el) })
                 }
                 Event::End(_) => {
                     depth = depth.saturating_sub(1);
