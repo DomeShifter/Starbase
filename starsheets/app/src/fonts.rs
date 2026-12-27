@@ -48,7 +48,8 @@ pub fn slug(menu: &str) -> String {
 #[cfg(target_arch = "wasm32")]
 #[derive(Default)]
 pub struct WebFontLoader {
-    requested: std::collections::HashSet<String>,
+    /// Shared with a PDF that waits for them (pdf_wait.rs).
+    pub asked: crate::pdf_wait::WebFonts,
     previews: bool,
     open: OpenWorkbooks,
 }
@@ -82,27 +83,32 @@ impl WebFontLoader {
         }
         // Looking through every style of every open workbook each frame is wasted work on a big
         // file: only when a workbook changed (or another was opened).
-        if !self.open.changed(app) {
+        let again = self.asked.take_again();
+        if !self.open.changed(app) && !again {
             return;
         }
         for name in app.used_fonts() {
-            if self.requested.contains(&name) {
+            let Some(menu) = crate::pdf_wait::menu_name(&name) else { continue };
+            let faces = self.asked.ask(&name);
+            if faces.is_empty() {
                 continue;
             }
-            let Some((menu, _)) = WEB_FONTS.iter().find(|(m, _)| m.eq_ignore_ascii_case(&name)) else { continue };
-            self.requested.insert(name.clone());
             let folder = slug(menu);
-            let ctx = ctx.clone();
+            let (ctx, asked) = (ctx.clone(), self.asked.clone());
             // All four faces are handed over together: each addition makes GridCraft rebuild its
             // font set (and its glyph atlas), so one at a time cost four rebuilds per font.
             wasm_bindgen_futures::spawn_local(async move {
                 let mut got = Vec::new();
-                for (file, bold, italic) in [("regular", false, false), ("bold", true, false), ("italic", false, true), ("bolditalic", true, true)] {
-                    if let Ok((200, _, bytes)) = crate::files::get_bytes(&format!("webfonts/{folder}/{file}.ttf")).await {
-                        got.push((bold, italic, bytes));
-                    }
+                for face in faces {
+                    let answer = crate::files::get_bytes(&format!("webfonts/{folder}/{}.ttf", face.file())).await;
+                    got.push((face, answer.map_or((0, Vec::new()), |(status, _, bytes)| (status, bytes))));
                 }
-                for (bold, italic, bytes) in got {
+                for (face, (status, bytes)) in got {
+                    asked.answered(&name, face, status);
+                    if status != 200 {
+                        continue;
+                    }
+                    let (bold, italic) = (face.bold, face.italic);
                     gridcraft_ui_egui::fonts::add_web_face(&name, bold, italic, bytes);
                 }
                 ctx.request_repaint();

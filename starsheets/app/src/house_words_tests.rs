@@ -11,10 +11,11 @@
 use std::path::{Path, PathBuf};
 
 /// (source file ending, character, reason): a character the fonts lack but that is never drawn there.
-const CHAR_ALLOW: [(&str, char, &str); 3] = [
+const CHAR_ALLOW: [(&str, char, &str); 4] = [
     ("app/src/settings.rs", '日', "the language menu shows Japanese in its own name; the web build draws it from the browser's system fonts"),
     ("app/src/settings.rs", '本', "same Japanese language name"),
     ("app/src/settings.rs", '語', "same Japanese language name"),
+    ("app/src/print_letters.rs", '\u{0378}', "no font has it: drawn on a hidden canvas to know the browser's empty box again, never shown"),
 ];
 
 /// Invisible direction/format marks (bidi isolates, zero-width, joiners): they are never drawn, so need no glyph.
@@ -373,6 +374,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/native_stubs.rs", include_str!("../../../stardocs/app/src/native_stubs.rs")),
     ("stardocs/app/src/opening.rs", include_str!("../../../stardocs/app/src/opening.rs")),
     ("stardocs/app/src/own_format.rs", include_str!("../../../stardocs/app/src/own_format.rs")),
+    ("stardocs/app/src/own_word_menu.rs", include_str!("../../../stardocs/app/src/own_word_menu.rs")),
     ("stardocs/app/src/page_setup.rs", include_str!("../../../stardocs/app/src/page_setup.rs")),
     ("stardocs/app/src/paper_marks.rs", include_str!("../../../stardocs/app/src/paper_marks.rs")),
     ("stardocs/app/src/pasting.rs", include_str!("../../../stardocs/app/src/pasting.rs")),

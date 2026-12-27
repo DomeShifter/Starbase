@@ -76,7 +76,10 @@ pub fn start() {
         starbase_clipboard::install_html_paste();
         // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
         let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-        Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
+        let mut shell = WebShell { test, ..WebShell::new(app, inbox, prefs) };
+        let (wait, fonts, ctx) = (shell.pdf_wait.clone(), shell.webfonts.asked.clone(), cc.egui_ctx.clone());
+        shell.app.services.hold_pdf = Some(Box::new(move |app, id, params| wait.hold(app, id, params, &fonts, &ctx)));
+        Ok(Box::new(shell))
     }));
 }
 
@@ -177,6 +180,8 @@ struct WebShell {
     share: crate::share::Share,
     error_tip: crate::errortip::ErrorTip,
     webfonts: crate::fonts::WebFontLoader,
+    /// A PDF or a print that waits for a font.
+    pdf_wait: crate::pdf_wait::PdfWait,
     /// When preferences were last compared with what's stored, and whether last frame had input.
     prefs_checked: f64,
     prefs_input: bool,
@@ -218,6 +223,7 @@ impl WebShell {
             account: Default::default(),
             share: Default::default(),
             webfonts: Default::default(),
+            pdf_wait: Default::default(),
             prefs_checked: 0.0,
             prefs_input: false,
             test: None,
@@ -343,6 +349,7 @@ impl eframe::App for WebShell {
         self.inbox.lock().unwrap_or_else(|e| e.into_inner()).extend(late.into_iter().map(|(name, bytes, _)| (name, bytes)));
         self.files.take_imports(&mut self.app, &self.inbox, ctx);
         self.webfonts.logic(&self.app, ctx);
+        self.pdf_wait.tick(&mut self.app, &self.webfonts.asked, ctx);
         crate::spelling::logic(&self.app, ctx);
         crate::images::logic(&mut self.app, ctx);
         crate::house::keep(ctx);
@@ -442,6 +449,7 @@ impl eframe::App for WebShell {
             self.account.ui(&ctx);
             return;
         }
+        crate::spelling::from_text(&ui.ctx().clone());
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
         set_tab_title(
             open.as_deref(),
@@ -724,6 +732,8 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 log::error!("print failed: {e}");
             }
         })),
+        own_print_fonts: true,
+        draw_letter: Some(crate::print_letters::drawer()),
         open_url: Some(Box::new(|url: &str| {
             if let Some(w) = web_sys::window()
                 && let gridcraft_engine::links::LinkKind::External(url) = gridcraft_engine::links::classify(url)

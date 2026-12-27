@@ -115,13 +115,15 @@ def menu_rows(s, before, cx):
 
 
 def pick(s, x, y, which):
-    """Right-click the word at (x, y), return the menu rows and click item `which`: an int from the top, or
-    'ignore' / 'add' (counted from the bottom: the menu ends with 8 fixed rows after those two)."""
+    """Right-click the word at (x, y), return the menu rows and click item `which`: an int from the top,
+    'ignore' (counted from the bottom: the menu ends with 10 fixed rows after it) or 'add'."""
     before = snap(s); s.right_click_xy(x, y); time.sleep(1)
+    if which == "add":
+        return s.click_text("word:add", settle=2)
     mx, rows = menu_rows(s, before, x)
     n = len(rows)
-    idx = which if isinstance(which, int) else {"ignore": n - 10, "add": n - 9}[which]
-    print(f"menu rows {n} ({n - 10} suggestions), clicking row {idx}", flush=True)
+    idx = which if isinstance(which, int) else n - 11
+    print(f"menu rows {n} ({n - 11} suggestions), clicking row {idx}", flush=True)
     s.shot(f"{s.br}-menu-{which}")
     s.click_xy(mx, rows[idx]); time.sleep(2)
     return n

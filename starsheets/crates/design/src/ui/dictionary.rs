@@ -17,6 +17,7 @@ use starbase_spell::word_lists::{self, Found, fold};
 use starbase_spell::word_sync::{Book, Kept, Shelf};
 
 use super::fold_row::{plural, thousands};
+use super::word_menu::quoted;
 use super::{Confirm, DIALOG_RADIUS, Dropdown, Look, MenuChoice, Message, SELECTION_BAR_H, SelectionAction, secondary_button, text_button};
 use crate::current::{radius, size, space, text};
 
@@ -205,6 +206,8 @@ pub struct DictionaryWindow {
     open: bool,
     /// It was asked for, and not drawn yet.
     opening: bool,
+    /// What had the keyboard before it was drawn, once it is: a text gets it back.
+    before: Option<Option<Id>>,
     find: String,
     find_id: Option<Id>,
     newest: bool,
@@ -265,13 +268,6 @@ fn sentence(says: &str) -> String {
     rest.next().map(|c| c.to_uppercase().chain(rest).chain(['.']).collect()).unwrap_or_default()
 }
 
-/// A word in a sentence, not longer than a line.
-fn quoted(word: &str) -> String {
-    let cut: String = word.chars().take(40).collect();
-    let more = if cut.len() < word.len() { "\u{2026}" } else { "" };
-    format!("\u{201c}{cut}{more}\u{201d}")
-}
-
 fn quoted_or_count(words: &[String]) -> String {
     if let [w] = words { quoted(w) } else { count(words.len()) }
 }
@@ -287,7 +283,7 @@ fn same_look(app: &Look) -> Look {
 }
 
 /// The words can't be shown or changed now.
-fn locked(book: &Book) -> bool {
+pub(super) fn locked(book: &Book) -> bool {
     !matches!(book.kept(), Kept::Server | Kept::SignedOut)
 }
 
@@ -347,6 +343,7 @@ impl DictionaryWindow {
         }
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|d| d.insert_temp(open_id(), pass));
+        let before = *self.before.get_or_insert_with(|| ctx.memory(|m| m.focused()));
         let look = same_look(parts.look);
         let parts = &DictionaryParts { look: &look, ..*parts };
         let now = ctx.input(|i| i.time);
@@ -380,6 +377,9 @@ impl DictionaryWindow {
             if self.open && self.ask.is_none() {
                 self.act(ctx, act, book, shelf);
             }
+        }
+        if !self.open {
+            super::beside_text::gives_back(ctx, before);
         }
     }
 

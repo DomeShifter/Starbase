@@ -1,7 +1,7 @@
 //! Spell check for the Kanban card dialog (title, description, checklist items). The same shared
 //! checker, language/On-Off setting and account word list as Sheets (`crate::spelling`); every word
 //! is checked, Capitalised ones too (as in Docs). Misspelt words get a red wavy underline; a right
-//! click on one opens suggestions, "Ignore All" and "Add to Dictionary".
+//! click on one opens suggestions, "Ignore all" and the dictionary's rows; on any other word only those rows.
 //!
 //! The checker runs once per text version (cached per field), not every frame.
 
@@ -9,9 +9,27 @@
 
 use std::{cell::RefCell, collections::HashMap, ops::Range};
 
+use starbase_design::ui::word_menu::{WORD_MENU_WIDTH, WordHere};
+
 use egui::{Pos2, Rect, Ui, text::CCursor, vec2};
 
 use crate::{house, spelling};
+
+/// Gives the notes editor the shared checker and the person's dictionary.
+pub(super) fn lend_spelling() {
+    starbase_design::rich_note::edit::link::set_spell(starbase_design::rich_note::edit::link::SpellHook {
+        generation: spelling::generation,
+        check: spelling::check_ranges,
+        suggest: spelling::suggestions,
+        ignore: spelling::ignore_word,
+        ignore_icon: || crate::icons::icon("close"),
+        rows: |ui, word, marked| {
+            let here = WordHere { word: word.into(), marked };
+            spelling::menu_rows(ui, &here, "kanban:spell:")
+        },
+        act: spelling::word_act,
+    });
+}
 
 /// One underlined word of the field being edited (for the test hook).
 struct Mark {
@@ -27,6 +45,7 @@ struct Menu {
     a: usize,
     b: usize,
     word: String,
+    marked: bool,
     list: Vec<String>,
     rect: Option<Rect>,
 }
@@ -197,10 +216,12 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
         && let Some(pos) = response.interact_pointer_pos()
     {
         let at = galley.cursor_from_pos(pos - output.galley_pos).index.0;
-        if let Some((a, b)) = mark_at(&spans, at) {
+        let mark = mark_at(&spans, at);
+        let over = |&(a, b): &(usize, usize)| starbase_design::rich_note::edit::link::over_word(galley, a, b, pos - output.galley_pos);
+        if let Some((a, b)) = mark.or_else(|| starbase_spell::word_at(text, at).filter(over)) {
             let word: String = text.chars().skip(a).take(b - a).collect();
-            let list = spelling::suggestions(&word);
-            with(|s| s.menu = Some(Menu { field: name.to_string(), pos, a, b, word, list, rect: None }));
+            let list = if mark.is_some() { spelling::suggestions(&word) } else { Vec::new() };
+            with(|s| s.menu = Some(Menu { field: name.to_string(), pos, a, b, word, marked: mark.is_some(), list, rect: None }));
         }
     }
     with(|s| {
@@ -212,43 +233,47 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
 }
 
 /// One menu row that is also a test target.
-fn row(ui: &mut Ui, target: &str, label: &str) -> bool {
+fn row(ui: &mut Ui, target: &str, icon: Option<&str>, label: &str) -> bool {
     let top = ui.next_widget_position();
-    let hit = house::menu_row(ui, None, label, "", true);
+    let hit = house::menu_row(ui, icon, label, "", true);
     let bottom = ui.next_widget_position();
-    house::target(ui.ctx(), target, Rect::from_min_max(top, Pos2::new(top.x + 220.0, bottom.y)));
+    house::target(ui.ctx(), target, Rect::from_min_max(top, Pos2::new(top.x + WORD_MENU_WIDTH, bottom.y)));
     hit
 }
 
 /// The right-click menu for the field `name`, when it is open for that field.
 fn menu(ctx: &egui::Context, name: &str, text: &mut String) {
-    let Some(open) = with(|s| s.menu.as_ref().filter(|m| m.field == name).map(|m| (m.pos, m.a, m.b, m.word.clone(), m.list.clone(), m.rect))) else {
+    let Some(open) =
+        with(|s| s.menu.as_ref().filter(|m| m.field == name).map(|m| (m.pos, m.a, m.b, m.word.clone(), m.marked, m.list.clone(), m.rect)))
+    else {
         return;
     };
-    let (pos, a, b, word, list, last) = open;
+    let (pos, a, b, word, marked, list, last) = open;
     // Esc closes the menu only (not the card); a click outside closes it too.
     let esc = starbase_design::typing::consume_escape_over_text(ctx);
     let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.input(|i| i.pointer.interact_pos()).zip(last).is_some_and(|(p, r)| !r.contains(p));
     let mut pick: Option<String> = None;
     let mut ignore = false;
-    let mut add = false;
+    let mut act = None;
     let shown = egui::Area::new(egui::Id::NULL.with(("kanban_spell_menu", name)))
         .fixed_pos(pos + vec2(0.0, 4.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(0, house::S as i8)).show(ui, |ui| {
-                house::menu(ui, 220.0);
-                if list.is_empty() {
+                house::menu(ui, WORD_MENU_WIDTH);
+                if marked && list.is_empty() {
                     house::menu_inset(ui, |ui| house::note(ui, "No suggestions"));
                 }
                 for (i, s) in list.iter().enumerate() {
-                    if row(ui, &format!("kanban:spell:suggest:{i}"), s) {
+                    if row(ui, &format!("kanban:spell:suggest:{i}"), None, s) {
                         pick = Some(s.clone());
                     }
                 }
-                house::menu_sep(ui);
-                ignore = row(ui, "kanban:spell:ignore-all", "Ignore All");
-                add = row(ui, "kanban:spell:add", "Add to Dictionary");
+                if marked {
+                    house::menu_sep(ui);
+                    ignore = row(ui, "kanban:spell:ignore-all", Some("close"), "Ignore all");
+                }
+                act = spelling::menu_rows(ui, &WordHere { word: word.clone(), marked }, "kanban:spell:");
             });
         });
     let mut close = esc || outside;
@@ -260,8 +285,8 @@ fn menu(ctx: &egui::Context, name: &str, text: &mut String) {
         spelling::ignore_word(&word);
         close = true;
     }
-    if add {
-        spelling::add_word(&word);
+    if let Some(act) = act {
+        spelling::word_act(ctx, &act);
         close = true;
     }
     with(|s| {
@@ -336,6 +361,132 @@ mod tests {
         assert_eq!(mark_at(&marks, 2), Some((0, 3)));
         assert_eq!(mark_at(&marks, 4), Some((4, 8)));
         assert_eq!(mark_at(&[(0, 3)], 5), None);
+    }
+
+    /// Card 634: the person's dictionary from a word in a card; the text of the card stays as it is.
+    #[test]
+    fn s634_the_dictionary_from_a_word_of_a_card() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        const REMOVE: &str = "Remove \u{201c}Qzcard\u{201d} from dictionary";
+        const OPEN: &str = "My dictionary\u{2026}";
+        spelling::install_for_tests();
+        spelling::add_word("Qzcard");
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_ui_state(
+            |ui, text: &mut String| {
+                egui_extras::install_image_loaders(ui.ctx());
+                spelling::from_text(ui.ctx());
+                edit(ui, "title", text, Kind::Line);
+                house::show_message(ui.ctx());
+            },
+            String::from("house Qzcards qzwrld"),
+        );
+        h.run_steps(3);
+        // Right-click over the middle of the letters `a..b`.
+        let menu = |h: &mut Harness<'_, String>, a: usize, b: usize| {
+            let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+            let st = egui::TextEdit::load_state(&h.ctx, egui::Id::NULL.with(("kanban_field", "title")));
+            assert!(st.is_some(), "the field is there");
+            let text = h.state().clone();
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            let wide = |n: usize| h.ctx.fonts_mut(|f| f.layout_no_wrap(text.chars().take(n).collect(), font.clone(), egui::Color32::BLACK).size().x);
+            let pos = Pos2::new(field.left() + 8.0 + (wide(a) + wide(b)) / 2.0, field.center().y);
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+                h.run_steps(1);
+            }
+            h.run_steps(3);
+        };
+        // A row is named by its words and its (empty) shortcut, hence the space at the end.
+        let has = |h: &Harness<'_, String>, l: &str| h.query_by(|n| n.label().is_some_and(|x| x.trim_end() == l)).is_some();
+        let click = |h: &mut Harness<'_, String>, l: &str| {
+            h.get_by(|n| n.label().is_some_and(|x| x.trim_end() == l)).click();
+            h.run_steps(4);
+        };
+        // Typing goes on in the field at once.
+        let goes_on = |h: &mut Harness<'_, String>, after: &str| {
+            let before = h.state().clone();
+            h.event(egui::Event::Text("!".into()));
+            h.run_steps(2);
+            assert!(*h.state() != before && h.state().replace('!', "") == before, "after {after}: {:?}", h.state());
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(2);
+            assert_eq!(*h.state(), before);
+        };
+        menu(&mut h, 0, 5);
+        assert!(has(&h, OPEN) && !has(&h, REMOVE) && !has(&h, "Ignore all") && !has(&h, "No suggestions"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!has(&h, OPEN));
+        menu(&mut h, 6, 13);
+        assert!(has(&h, OPEN) && !has(&h, "Add to dictionary"));
+        click(&mut h, REMOVE);
+        assert!(!has(&h, OPEN) && !spelling::check_ranges("Qzcards").is_empty());
+        goes_on(&mut h, "Remove");
+        click(&mut h, "Undo");
+        assert!(spelling::check_ranges("Qzcards").is_empty());
+        goes_on(&mut h, "Undo");
+        menu(&mut h, 14, 20);
+        assert!(has(&h, "Ignore all") && has(&h, OPEN) && !has(&h, REMOVE));
+        click(&mut h, "Add to dictionary");
+        assert!(
+            spelling::known("qzwrld") && starbase_design::ui::message_bar::current(&h.ctx).is_some_and(|m| m.text == "\u{201c}qzwrld\u{201d} added")
+        );
+        click(&mut h, "My dictionary");
+        assert!(spelling::dictionary_open());
+        // Out of the search box, then out of the window.
+        for _ in 0..2 {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        assert!(!spelling::dictionary_open());
+        goes_on(&mut h, "the window");
+        assert_eq!(h.state(), "house Qzcards qzwrld");
+    }
+
+    /// Card 634: "My dictionary" opened from the notes has the keyboard, and gives it back to them.
+    #[test]
+    fn s634_the_dictionary_from_the_notes_of_a_card() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        spelling::install_for_tests();
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (text, at): &mut (String, Option<Rect>)| {
+                egui_extras::install_image_loaders(ui.ctx());
+                spelling::from_text(ui.ctx());
+                lend_spelling();
+                *at = starbase_design::rich_note::edit::rich_note_edit(ui, "s634", text, crate::theme::look(), "", 300.0).rect;
+                house::show_message(ui.ctx());
+            },
+            (String::from("house two"), None),
+        );
+        h.run_steps(3);
+        let pos = h.state().1.expect("the notes").left_top() + vec2(14.0, 10.0);
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+                h.run_steps(1);
+            }
+            h.run_steps(3);
+        }
+        h.get_by(|n| n.label().is_some_and(|x| x.trim_end() == "My dictionary\u{2026}")).click();
+        h.run_steps(5);
+        assert!(spelling::dictionary_open());
+        h.event(egui::Event::Text("qzs".into()));
+        h.run_steps(3);
+        assert_eq!((spelling::dictionary_find().as_str(), h.state().0.as_str()), ("qzs", "house two"));
+        // Out of the search box, then the window closes. One more would leave the notes.
+        for _ in 0..2 {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+        }
+        assert!(!spelling::dictionary_open());
+        h.event(egui::Event::Text("!".into()));
+        h.run_steps(3);
+        assert_eq!(h.state().0.replace('!', ""), "house two");
+        assert!(h.state().0.contains('!'), "typing goes on in the notes");
     }
 
     /// Card #112 (S2 flake): typing in the card panel keeps going when a poll brings someone else's

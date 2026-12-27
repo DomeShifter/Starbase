@@ -480,6 +480,14 @@ impl Photos {
         Some(active)
     }
 
+    /// Notes that every photo was looked at once: no new one is left (`none_new`), nothing waits to
+    /// be read, and all folders were gone through since the start.
+    pub(super) fn note_first_scan(&self, none_new: bool) {
+        if none_new && self.queued() == (0, 0) && self.last_scan.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            self.with_db(|ix| super::same_faces::first_scan_over(ix.conn())).ok();
+        }
+    }
+
     pub(super) fn face_worker(self: Arc<Self>) {
         super::low_priority();
         let model = self.face_model().to_string();
@@ -547,6 +555,7 @@ impl Photos {
             // New pictures first; then, once, pictures an older face finder looked at
             // (faces::DETECT_VERSION): only faces it missed are added, nothing is changed.
             let (recheck, todo) = self.face_jobs(active.as_ref(), &model);
+            self.note_first_scan(recheck);
             if todo.is_empty() {
                 self.ml.say("Up to date.");
                 // Faces are done: AI tags get the thread (and the memory: the face models are
