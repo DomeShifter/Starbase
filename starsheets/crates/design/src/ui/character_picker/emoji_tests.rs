@@ -370,3 +370,128 @@ fn an_emoji_shows_its_name_and_no_code() {
     assert!(h.query_all_by_label("flag: United Kingdom").count() > 1, "on the tile and in the bar");
     assert!(h.query_by_label_contains("U+1F1EC").is_none());
 }
+
+const NOT_LOADED: &str = "The colour emoji did not load.";
+
+fn place_of(h: &H, t: &str) -> Rect {
+    h.state().p.tiles().into_iter().find(|(s, _)| *s == t).unwrap_or_else(|| panic!("{t} is on the screen")).1
+}
+
+/// The search in Special characters shows a row of emoji too.
+#[test]
+fn the_other_halfs_emoji_need_their_pictures_too() {
+    let mut h = window();
+    h.state_mut().pictures = Pictures::Missing;
+    frame(&mut h, vec![]);
+    frame(&mut h, vec![]);
+    assert!(!h.state().p.shows_emoji() && h.query_by_label(NOT_LOADED).is_none(), "characters alone need none");
+    search(&mut h, "star");
+    assert!(h.state().p.half() == Half::Characters && h.state().p.listed().contains(&"⭐"));
+    assert!(h.state().p.shows_emoji() && h.query_by_label(NOT_LOADED).is_some());
+    click(&mut h, "Try again");
+    assert_eq!(h.state().out, [Answer::Retry]);
+    search(&mut h, "e acute");
+    assert!(!h.state().p.shows_emoji() && h.query_by_label(NOT_LOADED).is_none());
+    h.state_mut().p.close();
+    assert!(!h.state().p.shows_emoji());
+}
+
+/// The fetch is tried again by itself, so nothing on the screen may move under a hand that is about to click.
+#[test]
+fn no_emoji_moves_when_their_pictures_fail_are_fetched_again_or_come() {
+    // At the top, in a search, and at the very end of the list.
+    for (what, tile) in [("top", "😀"), ("search", "⭐"), ("end", "🏴󠁧󠁢󠁷󠁬󠁳󠁿")] {
+        let mut h = emoji_window();
+        h.state_mut().pictures = Pictures::Coming;
+        match what {
+            "search" => search(&mut h, "star"),
+            "end" => {
+                let at = h.state().p.rect().unwrap().center();
+                frame(&mut h, vec![Event::PointerMoved(at)]);
+                h.input_mut().events.push(Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -1.0e6),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                });
+                h.run_steps(30);
+            }
+            _ => frame(&mut h, vec![]),
+        }
+        let before = place_of(&h, tile);
+        assert!(before.is_positive(), "{what}: {before:?}");
+        for now in [Pictures::Missing, Pictures::Again, Pictures::Missing, Pictures::Again, Pictures::Here] {
+            h.state_mut().pictures = now;
+            h.run_steps(3);
+            // The end of the list may go under the line of words, but not elsewhere.
+            assert_eq!(place_of(&h, tile).left_top(), before.left_top(), "{what}: {now:?}");
+            let words = h.query_by_label(NOT_LOADED).is_some();
+            assert_eq!(words, now == Pictures::Missing, "{what}: {now:?}");
+            assert_eq!(h.query_by_label("Loading the colour emoji again…").is_some(), now == Pictures::Again, "{what}: {now:?}");
+        }
+    }
+}
+
+/// Tab goes from the search into the list and back. The switch, the hand and the X are for the pointer.
+#[test]
+fn tab_goes_between_the_search_and_the_list_and_nowhere_else() {
+    let tab = |h: &mut H, m: Modifiers| {
+        frame(h, vec![key(Key::Tab, m), up(Key::Tab)]);
+        frame(h, vec![]);
+        assert!(h.state().p.has_keyboard(), "never nobody's");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(Picker::box_id()));
+    };
+    let mut h = emoji_window();
+    for m in [Modifiers::NONE, Modifiers::SHIFT] {
+        assert_eq!(h.state().p.marked(), None);
+        tab(&mut h, m);
+        assert_eq!(h.state().p.marked(), Some("😀"), "the first of the list");
+        frame(&mut h, vec![key(Key::ArrowRight, Modifiers::NONE)]);
+        assert_ne!(h.state().p.marked(), Some("😀"), "the arrows walk on");
+        tab(&mut h, m);
+        assert_eq!(h.state().p.marked(), None, "back in the box");
+    }
+    tab(&mut h, Modifiers::NONE);
+    frame(&mut h, vec![text("tea")]);
+    frame(&mut h, vec![]);
+    assert_eq!((h.state().p.query(), h.state().p.marked(), h.state().left.as_str()), ("tea", Some("☕"), ""));
+    // Tab and the next key in one frame.
+    frame(&mut h, vec![key(Key::Tab, Modifiers::NONE), key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(h.state().out, [emoji_answer("☕")]);
+}
+
+#[test]
+fn after_tab_escape_closes_and_the_next_letter_is_the_pages() {
+    for tabs in 0..6 {
+        for together in [false, true] {
+            let mut h = emoji_window();
+            let mut keys: Vec<Event> = (0..tabs).flat_map(|_| [key(Key::Tab, Modifiers::NONE), up(Key::Tab)]).collect();
+            if !together {
+                for e in keys.drain(..) {
+                    frame(&mut h, vec![e]);
+                }
+            }
+            keys.push(key(Key::Escape, Modifiers::NONE));
+            frame(&mut h, keys);
+            assert!(!h.state().p.is_open(), "{tabs} {together}");
+            frame(&mut h, vec![text("x")]);
+            assert_eq!(h.state().left, "x", "{tabs} {together}");
+        }
+    }
+}
+
+/// The keyboard can also come from somewhere else on the page (Tab in a box there).
+#[test]
+fn the_keyboard_on_the_switch_or_the_x_is_the_searchs() {
+    for label in ["Emoji", "Special characters", "Close"] {
+        let mut h = emoji_window();
+        let release = press_on(&mut h, "😀");
+        frame(&mut h, vec![release]);
+        assert!(!h.state().p.has_keyboard());
+        h.get(By::new().role(egui::accesskit::Role::Button).label(label)).focus();
+        h.run_steps(2);
+        assert!(h.state().p.has_keyboard(), "{label}");
+        frame(&mut h, vec![text("uk")]);
+        assert_eq!((h.state().p.query(), h.state().left.as_str()), ("uk", ""), "{label}");
+    }
+}

@@ -200,8 +200,15 @@ pub fn want_emoji_now() {}
 /// What the character panel shows its emoji with.
 #[cfg(target_arch = "wasm32")]
 pub fn emoji_pictures() -> Pictures {
-    match emoji_font() {
+    pictures_of(emoji_font(), wordcraft_fonts::emoji::color_font_missing())
+}
+
+/// `failed`: the last try did not bring it.
+#[cfg(any(target_arch = "wasm32", test))]
+fn pictures_of(font: EmojiFont, failed: bool) -> Pictures {
+    match font {
         EmojiFont::Here => Pictures::Here,
+        EmojiFont::Coming if failed => Pictures::Coming,
         EmojiFont::NotAsked | EmojiFont::Coming => Pictures::Coming,
         EmojiFont::Missing { .. } => Pictures::Missing,
     }
@@ -439,6 +446,14 @@ mod menu_tests {
         assert!(!first.due(true, 104.9) && first.due(true, 105.0));
         assert_eq!(EmojiFont::failed(1, 100.0), EmojiFont::Missing { tries: 2, again: 110.0 });
         assert_eq!(EmojiFont::failed(400, 100.0), EmojiFont::Missing { tries: 401, again: 400.0 });
+    }
+
+    #[test]
+    fn a_fetch_after_a_failed_one_is_told_from_the_first() {
+        let missing = EmojiFont::failed(0, 1.0);
+        let all = [(EmojiFont::NotAsked, false), (EmojiFont::Coming, false), (missing, true), (EmojiFont::Coming, true), (EmojiFont::Here, false)];
+        let want = [Pictures::Coming, Pictures::Coming, Pictures::Missing, Pictures::Again, Pictures::Here];
+        assert_eq!(all.map(|(font, failed)| pictures_of(font, failed)), want);
     }
 
     #[test]

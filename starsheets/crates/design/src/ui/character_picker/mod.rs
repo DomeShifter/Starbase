@@ -309,6 +309,11 @@ impl Picker {
         self.half
     }
 
+    /// Whether there are emoji in the list, so that their pictures are needed: also in the other half's search.
+    pub fn shows_emoji(&self) -> bool {
+        self.open && (self.half == Half::Emoji || self.list.cells.iter().any(|c| half_of(c.item) == Half::Emoji))
+    }
+
     pub fn marked(&self) -> Option<&'static str> {
         self.mark.and_then(|m| self.entry(m.item)).map(|e| e.text)
     }

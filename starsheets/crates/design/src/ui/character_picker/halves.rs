@@ -19,6 +19,8 @@ pub enum Pictures {
     Here,
     Coming,
     Missing,
+    /// They could not be had, and are being fetched once more.
+    Again,
 }
 
 /// The emoji half's hand, in skin `tone`.

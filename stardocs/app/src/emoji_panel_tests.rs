@@ -238,3 +238,49 @@ fn every_offered_emoji_is_drawn_by_the_font_docs_brings() {
     // What the font has no one picture of is no tile, rather than its first part.
     assert!(crate::character_pictures::colours(&face, "🎉👍", 26.0).is_none());
 }
+
+/// Whether a new document with one search in Special characters asks for the colour font. What was laid out before
+/// counts for the whole program, so this runs alone: the test below starts it.
+#[test]
+#[ignore = "started by a_search_in_special_characters_asks_for_the_emoji_font, in a program of its own"]
+fn alone_the_emoji_font_is_asked_for() {
+    let met = wordcraft_fonts::emoji::emoji_met;
+    let mut h = window(1400.0);
+    type_text(&mut h, "a");
+    menu(&mut h, &["Insert", "Special characters"]);
+    steps(&mut h, 2);
+    assert!(h.state().shell.characters.picker.half() == Half::Characters && !met(), "characters alone need no emoji font");
+    type_text(&mut h, "star");
+    steps(&mut h, 2);
+    assert!(h.state().shell.characters.picker.listed().contains(&"⭐") && met());
+}
+
+#[test]
+fn a_search_in_special_characters_asks_for_the_emoji_font() {
+    let me = std::env::current_exe().unwrap();
+    let out =
+        std::process::Command::new(me).args(["--exact", "emoji_panel_tests::alone_the_emoji_font_is_asked_for", "--ignored"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[test]
+fn escape_after_tab_gives_the_page_its_keyboard_back() {
+    for half in ["Emoji", "Special characters"] {
+        for tabs in 0..6 {
+            let mut h = window(1400.0);
+            type_text(&mut h, "Hi");
+            menu(&mut h, &["Insert", half]);
+            steps(&mut h, 2);
+            for _ in 0..tabs {
+                keys(&mut h, Modifiers::NONE, Key::Tab);
+                steps(&mut h, 1);
+                assert!(h.state().shell.characters.picker.has_keyboard(), "{half}, {tabs}");
+            }
+            keys(&mut h, Modifiers::NONE, Key::Escape);
+            assert!(!h.state().shell.characters.picker.is_open(), "{half}, {tabs}");
+            type_text(&mut h, "x");
+            assert_eq!(text(&mut h), "Hix", "{half}, {tabs}");
+        }
+    }
+}
