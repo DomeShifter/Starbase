@@ -456,11 +456,10 @@ fn one_keyboard_shortcuts_window() {
 /// Card 645: windows that draw their own frame, with how many. A new window uses `ui::PickForm` (or
 /// `ui::pick_dialog`), which knows Enter, Escape, a click outside and where the keyboard goes afterwards.
 /// The list may only get shorter: a window that moved to the form goes off it.
-const OWN_WINDOWS: [(&str, usize); 12] = [
+const OWN_WINDOWS: [(&str, usize); 11] = [
     ("slides/app/src/connect.rs", 1),
     ("slides/app/src/dialogs.rs", 1),
     ("stardocs/app/src/connect.rs", 1),
-    ("stardocs/app/src/emoji.rs", 1),
     ("stardocs/app/src/shell.rs", 2),
     ("stardocs/app/src/versions.rs", 1),
     ("stardocs/app/src/wordcount.rs", 1),

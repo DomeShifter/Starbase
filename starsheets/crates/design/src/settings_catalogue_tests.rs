@@ -22,6 +22,8 @@ const NOT_IN_SETTINGS: &[(&str, &str)] = &[
     ("docs.flags", "Docs' View switches: stay in View"),
     ("docs.my_styles", "Docs' lasting choice: moves in at card 397 slice 7"),
     ("docs.recent_characters", "what was used last, not a choice: shown in Insert > Special characters"),
+    ("docs.recent_emoji", "what was used last, not a choice: shown in Insert > Emoji"),
+    ("docs.emoji_tone", "chosen where it is used: beside the search of Insert > Emoji"),
     ("photos.on", "not read by any app code"),
     ("sheets.custom_colours", "not read by any app code"),
     ("sheets.formula_help_open", "the arrow in Sheets' formula help box: remembered as it was left"),
