@@ -9,7 +9,7 @@
 
 use deckcraft_engine::spell::{self, Dictionary};
 use starbase_design::ui::word_menu::{WordHere, WordParts, WordSays, word_rows};
-use starbase_design::ui::{DictionaryParts, DictionaryWindow, Look};
+use starbase_design::ui::{DictionaryParts, DictionaryWindow, Look, message_bar};
 use starbase_spell::Language;
 use starbase_spell::own_words::{Entry, both_apostrophes};
 #[cfg(target_arch = "wasm32")]
@@ -92,6 +92,10 @@ pub fn from_text(ctx: &egui::Context, dark: bool) {
         SAYS.with_borrow_mut(|s| s.added(ctx, id, &word));
     }
     says(|s, b| s.follow(ctx, b, &Browser));
+    // Instead of "added", which would no longer be true.
+    if let Some(news) = take_news() {
+        message_bar::say(ctx, "words", &news, None);
+    }
     if dictionary_open() {
         let icon = |name: &str, colour| crate::icons::icon_px(name, 18.0, colour);
         let parts = DictionaryParts { look: Look::pick(dark), icon: &icon, target: crate::shell::target };

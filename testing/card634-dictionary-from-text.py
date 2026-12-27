@@ -8,7 +8,8 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, re
  slides   the same in a text box.
  kanban   the same in a card's title and its notes; the card stays open, with the text as it was typed.
  sheets   a marked word in a cell being edited: Add, Undo, the window; the half typed cell stays open and as it was.
- lost     Docs: the server adds the word but its answer never comes; Undo still takes it out on the server.
+ lost     Docs: the server adds the word but its answer never comes. Undo before that is known still takes it out on the
+          server; afterwards the message says what is the matter, and Remove in the menu takes it out.
  typing   each app: after Undo, after closing the message and after My dictionary, what is typed at once goes on in the
           text, at the caret.
  refused  each app: the server refuses the word; the message says it was not added and why, and it stays marked.
@@ -348,24 +349,38 @@ def run(case):
             with s.setup():
                 a = App("docs")
                 a.open()
-                gone = []
+                held = []
 
-                def lose(x):
-                    if x.request.method != "GET" and not gone:
-                        x.fetch()
-                        gone.append(1)
-                        return x.abort()
-                    x.continue_()
-                pg.route(re.compile("/api/words"), lose)
+                def hold(x):
+                    if x.request.method != "GET" and not held:
+                        x.fetch()  # the server does it
+                        held.append(x)  # and the page doesn't hear of it yet
+                    else:
+                        x.continue_()
+                pg.route(re.compile("/api/words"), hold)
                 a.pre = "context: "
                 assert a.menu("Add to Dictionary"), list(tg())[-20:]
             press("context: Add to Dictionary")
-            s.need(s.wait_for(lambda: gone and len(words()) == 1, 15), "the server has the word, the page never heard", words())
+            s.need(s.wait_for(lambda: held and len(words()) == 1, 15), "the server has the word, the page doesn't know", words())
             s.need(says_any(bar, "added"), "the message", bar())
             press("message-bar:action")
-            rec("Undo takes it out on the server as well", on_account(), words())
+            held[0].abort()
+            rec("Undo before the answer is lost takes it out on the server as well", s.wait_for(lambda: words() == [], 40), words())
             time.sleep(4)
             rec("and it stays out", words() == [], words())
+            held.clear()
+            s.need(a.menu("Add to Dictionary"), "it is marked again", list(tg())[-20:])
+            press("context: Add to Dictionary")
+            s.need(s.wait_for(lambda: held and len(words()) == 1, 15), "the server has it once more", words())
+            held[0].abort()
+            rec("the message says that the answer was lost", says_any(bar, "kept in this browser"), bar())
+            s.shot(f"{BR}-docs-lost")
+            time.sleep(12)  # it asks again by itself
+            rec("the word is there once", len(words()) == 1, words())
+            a.pre = PRE["docs"]
+            s.need(a.menu("remove"), "it is one of their own words", list(tg())[-20:])
+            press(a.pre + "remove")
+            rec("Remove takes it out", on_account(), words())
             return
 
         if case == "refused":

@@ -93,4 +93,12 @@ fn s634_the_dictionary_from_the_notes_of_a_slide() {
     esc(&mut h);
     assert!(!spelling::dictionary_open());
     assert_eq!(text(&h), "house Qzslide qzwrld");
+
+    // A word that isn't taken: the message says so, instead of "added".
+    h.run_steps(4);
+    spelling::add_for_tests(&"q".repeat(500));
+    h.run_steps(2);
+    let said = starbase_design::ui::message_bar::current(&h.ctx).expect("a message");
+    assert!(said.owner == "words" && said.action.is_none(), "{said:?}");
+    assert!(spelling::own().is_empty() && spelling::take_news().is_none());
 }
