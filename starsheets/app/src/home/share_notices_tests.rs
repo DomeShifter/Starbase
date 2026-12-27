@@ -65,9 +65,6 @@ impl crate::store::Store for Rec {
         self.opened.borrow_mut().push((id.to_string(), name.to_string()));
         Ok(())
     }
-    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-        Ok(())
-    }
     fn pick_files(&self, _: crate::store::GotFile) {}
     fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
         Ok(())
