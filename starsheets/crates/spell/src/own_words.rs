@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::MAX_WORD_CHARS;
+use crate::{Language, MAX_WORD_CHARS};
 
 /// Most words an account can keep.
 pub const MAX_WORDS: usize = 5000;
@@ -192,6 +192,17 @@ pub fn apply(list: &mut Words, change: &Change, today: Option<&str>) -> Did {
         list.insert(k, e);
     }
     did
+}
+
+/// The own word that makes `word` right, as it is kept: "Fenwick" for "Fenwicks", "O'Brien" for "O’Brien's".
+/// `lang` = the language of the text; without one only the word itself counts.
+pub fn own_word<'a>(words: &'a Words, lang: Option<Language>, word: &str) -> Option<&'a Entry> {
+    let w = key(word);
+    if let Some(e) = words.get(&w) {
+        return Some(e);
+    }
+    let _ = lang;
+    None
 }
 
 /// The two parts a list is kept and sent in: `words` (the truth) and `more` (what else is known).

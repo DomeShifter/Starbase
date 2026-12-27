@@ -37,6 +37,7 @@ mod setting_rows;
 mod settings_frame;
 mod settings_window;
 mod spelling_section;
+pub mod word_menu;
 #[cfg(feature = "settings")]
 mod units;
 #[cfg(feature = "settings")]

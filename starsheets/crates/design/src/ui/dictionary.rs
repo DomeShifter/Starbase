@@ -17,6 +17,7 @@ use starbase_spell::word_lists::{self, Found, fold};
 use starbase_spell::word_sync::{Book, Kept, Shelf};
 
 use super::fold_row::{plural, thousands};
+use super::word_menu::quoted;
 use super::{Confirm, DIALOG_RADIUS, Dropdown, Look, MenuChoice, Message, SELECTION_BAR_H, SelectionAction, secondary_button, text_button};
 use crate::current::{radius, size, space, text};
 
@@ -265,13 +266,6 @@ fn sentence(says: &str) -> String {
     rest.next().map(|c| c.to_uppercase().chain(rest).chain(['.']).collect()).unwrap_or_default()
 }
 
-/// A word in a sentence, not longer than a line.
-fn quoted(word: &str) -> String {
-    let cut: String = word.chars().take(40).collect();
-    let more = if cut.len() < word.len() { "\u{2026}" } else { "" };
-    format!("\u{201c}{cut}{more}\u{201d}")
-}
-
 fn quoted_or_count(words: &[String]) -> String {
     if let [w] = words { quoted(w) } else { count(words.len()) }
 }
@@ -287,7 +281,7 @@ fn same_look(app: &Look) -> Look {
 }
 
 /// The words can't be shown or changed now.
-fn locked(book: &Book) -> bool {
+pub(super) fn locked(book: &Book) -> bool {
     !matches!(book.kept(), Kept::Server | Kept::SignedOut)
 }
 
