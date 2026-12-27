@@ -526,9 +526,22 @@ def live(s, res):
     res["not sent by the page"] = not f.puts
 
 
+def go(s, keys, cell):
+    """Moves the cursor with the keyboard and waits until it is seen in `cell`. A browser on a busy machine can put a moving
+    key and the letter after it in one frame; the grid then drops the letter or leaves the cell after it."""
+    for k in keys:
+        s.pg.keyboard.press(k)
+    s.need(s.wait_for(lambda: cursor(s) == cell, 20, 0.2), f"the cursor is in {cell}", cursor(s))
+
+
+def cursor(s):
+    return (s.snapshot() or {}).get("active")
+
+
 def first_cell(s):
     s.click_xy(300, 300)
-    s.pg.keyboard.press("Control+Home")
+    s.need(s.wait_for(lambda: cursor(s) not in (None, "A1", "A2"), 20, 0.2), "the click has moved the cursor", cursor(s))
+    go(s, ["Control+Home"], "A1")
 
 
 def dates(s, res, block=True):
@@ -543,8 +556,7 @@ def dates(s, res, block=True):
     res["only the cell is another"] = b == want
     s.pg.wait_for_timeout(1000)
     first_cell(s)
-    for _ in range(4):
-        s.pg.keyboard.press("ArrowDown")
+    go(s, ["ArrowDown"] * 4, "A5")
     s.pg.keyboard.type("7/8/2026", delay=25)
     s.pg.keyboard.press("Enter")
     s.wait_for(lambda: b"/2026,,," in f.bytes_quiet(), 45, 1)
