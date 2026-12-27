@@ -12,7 +12,7 @@ use super::people_undo_tests::{Ix, M, open};
 use crate::photos::decisions::Line;
 use crate::photos::faces::{self, Found, Who};
 use crate::photos::people_page::MoveTo;
-use crate::photos::{decisions_apply, service};
+use crate::photos::{decisions_apply, decisions_ix, service};
 
 const SAM: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 const BO: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
@@ -306,6 +306,114 @@ fn a_face_of_a_photo_edited_since_is_only_offered() {
     only_offered(&t, "edited", face_at(&t, "k3", 0.1), sam, SAM);
 }
 
+/// Photo `hash` has the thumbnail `key` now (its edits); one picture of the library.
+fn photo(t: &Ix, hash: &str, key: &str) {
+    t.with(|ix| {
+        if ix.conn().execute("UPDATE photos SET thumb = ?2 WHERE hash = ?1", [hash, key])? == 0 {
+            ix.conn().execute(
+                "INSERT INTO photos(path, folder, name, size, mtime_ns, media, state, hash, thumb) VALUES ('f/' || ?1, 'f', ?1, 1, 1, 'image', 1, ?1, ?2)",
+                [hash, key],
+            )?;
+        }
+        Ok(())
+    });
+}
+
+/// The face worker's round: every photo not looked at yet; `see` says what is found in one.
+fn scan(t: &Ix, see: &dyn Fn(&str) -> Vec<Found>) -> Vec<String> {
+    let todo = t.with(|ix| faces::todo(ix, M, 100));
+    for key in &todo {
+        t.with(|ix| faces::keep(ix, key, M, &see(key)));
+    }
+    todo
+}
+
+/// An old photo in which nobody was found (sideways, too small) is turned after the answer, and now
+/// a face is found: in the picture as it came, in one edited before its first scan, and when a
+/// version before this one looked at it first.
+#[test]
+fn a_face_first_found_after_an_edit_is_only_offered() {
+    for (first, older) in [("h", false), ("k1", false), ("h", true), ("k1", true)] {
+        let t = open();
+        photo(&t, "h", first);
+        assert_eq!(scan(&t, &|_| vec![]), [first]);
+        let s = t.face("s", 0.1, SAM);
+        let sam = t.with(|ix| faces::name(ix, Who::Loose(s), "ada", "Sam"));
+        if older {
+            t.restart(true);
+        }
+        photo(&t, "h", "k2");
+        assert_eq!(scan(&t, &|_| vec![found(0.1, SAM)]), ["k2"]);
+        only_offered(&t, &format!("{first} {older}"), face_at(&t, "k2", 0.1), sam, SAM);
+    }
+}
+
+/// A named photo is turned, looked at, and turned back: the face is still with Sam, also in an index
+/// made again from the decisions file. `older`: a version before this one saw the first turn.
+#[test]
+fn a_named_face_stays_when_its_photo_is_turned_and_turned_back() {
+    for older in [false, true] {
+        let t = open();
+        let see = |_: &str| vec![found(0.1, SAM), found(0.6, TOM)];
+        photo(&t, "h", "h");
+        scan(&t, &see);
+        let f = face_at(&t, "h", 0.1);
+        let sam = t.with(|ix| faces::name(ix, Who::Loose(f), "ada", "Sam"));
+        for round in 0..2 {
+            photo(&t, "h", "k2");
+            scan(&t, &see);
+            assert_eq!(t.state(face_at(&t, "k2", 0.1)).person, Some(sam), "control: turned, {round}");
+            if older {
+                t.with(|ix| ix.conn().execute("INSERT OR IGNORE INTO faces_done(thumb, model, detect) VALUES ('h', ?1, 2)", [M]));
+                t.restart(true);
+            }
+            photo(&t, "h", "h");
+            scan(&t, &see);
+            let now = t.state(face_at(&t, "h", 0.1));
+            assert_eq!((now.person, now.auto), (Some(sam), 0), "turned back, older {older}, {round}");
+            assert_eq!(t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM faces WHERE person = ?1", [sam], |r| r.get::<_, i64>(0))), 1);
+        }
+        let lines = lines_of(&t);
+        let anew = open();
+        anew.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
+        anew.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+        photo(&anew, "h", "h");
+        scan(&anew, &see);
+        assert_eq!(anew.state(face_at(&anew, "h", 0.1)).person, Some(sam_of(&anew)), "made anew");
+    }
+}
+
+/// Named only after the turn: turned back, the name is there too.
+#[test]
+fn a_face_named_after_a_turn_stays_when_turned_back() {
+    let t = open();
+    let see = |_: &str| vec![found(0.1, SAM)];
+    photo(&t, "h", "h");
+    scan(&t, &see);
+    photo(&t, "h", "k2");
+    scan(&t, &see);
+    let f = face_at(&t, "k2", 0.1);
+    let sam = t.with(|ix| faces::name(ix, Who::Loose(f), "ada", "Sam"));
+    photo(&t, "h", "h");
+    scan(&t, &see);
+    assert_eq!(t.state(face_at(&t, "h", 0.1)).person, Some(sam));
+}
+
+/// The first start of this version: nothing is known about earlier answers, so the faces that are
+/// there are only offered (a grouping the update cut off, a name that still waits). Only that once.
+#[test]
+fn the_first_start_of_this_version_only_offers_the_faces_that_are_there() {
+    let t = open();
+    let (s, x) = (t.face("s", 0.1, SAM), small(&t, "x", 0.1, SAM));
+    let sam = t.person("Sam", &[s], &[]);
+    t.restart(true);
+    only_offered(&t, "first start", x, sam, SAM);
+    let new = small(&t, "not grouped yet", 0.1, SAM);
+    t.restart(false);
+    t.regroup();
+    assert_eq!(t.state(new).person, Some(sam), "a later start is no answer");
+}
+
 /// The grouping had worked out who joins before the answer, and writes it after.
 #[test]
 fn a_plan_made_before_the_answer_joins_nobody_after_it() {
@@ -355,17 +463,21 @@ fn a_new_face_with_a_number_used_before_joins() {
     assert!(last > late, "control: every number was given again");
 }
 
+fn lines_of(t: &Ix) -> Vec<Line> {
+    t.with(|ix| {
+        let mut st = ix.conn().prepare("SELECT line FROM decision_line ORDER BY id")?;
+        let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v.iter().map(|l| serde_json::from_str(l).unwrap()).collect())
+    })
+}
+
 /// The lines of an index in which Ada named `s` Sam.
 fn named_elsewhere() -> Vec<Line> {
     let t = open();
     t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
     let s = face_at(&t, "s", 0.1);
     t.with(|ix| faces::name(ix, Who::Loose(s), "ada", "Sam"));
-    t.with(|ix| {
-        let mut st = ix.conn().prepare("SELECT line FROM decision_line ORDER BY id")?;
-        let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(v.iter().map(|l| serde_json::from_str(l).unwrap()).collect())
-    })
+    lines_of(&t)
 }
 
 fn sam_of(t: &Ix) -> i64 {
@@ -377,8 +489,12 @@ fn sam_of(t: &Ix) -> i64 {
 fn an_index_put_back_only_offers_the_faces_that_were_there(there: bool) {
     let lines = named_elsewhere();
     let t = open();
-    let b = t.face("b", 0.1, BO);
+    photo(&t, "b", "b");
+    scan(&t, &|_| vec![found(0.1, BO)]);
+    let b = face_at(&t, "b", 0.1);
     t.with(|ix| faces::name(ix, Who::Loose(b), "ada", "Bo"));
+    // The copy was made after its first scan, by a version that kept no notes.
+    t.restart(true);
     let look = || t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
     if there {
         look();
@@ -412,6 +528,7 @@ fn an_older_versions_index_put_back_only_offers_too() {
     let t = open();
     t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
     let x = small(&t, "x", 0.1, SAM);
+    t.restart(true);
     nobodys(&t, "older copy", x);
     t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
     t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
@@ -445,6 +562,54 @@ fn without_faces_there_is_no_answer() {
     let t = open();
     assert_eq!(t.undo("ada", "x"), (0, 0, 1));
     assert!(!t.with(|ix| crate::photos::same_faces::any_answer(ix.conn())));
+}
+
+/// Somebody answers while an index made again from nothing is still being filled. Whom that answer
+/// could have pulled in stays a question, also when photos bring more names after it; and it
+/// doesn't turn the photos looked at later into questions, neither do the lines a "Delete all face
+/// data" has cleared, which are gone through again and again.
+#[test]
+fn an_answer_during_the_filling_guards_what_was_there_and_no_more() {
+    let lines = {
+        let t = open();
+        for (key, e) in [("s", SAM), ("s2", BOTH), ("gone", TOM)] {
+            t.with(|ix| faces::keep(ix, key, M, &[found(0.1, e)]));
+        }
+        let of = |key: &str| Who::Loose(face_at(&t, key, 0.1));
+        let (s, s2, gone) = (of("s"), of("s2"), of("gone"));
+        t.with(|ix| faces::name(ix, s, "ada", "Old"));
+        t.with(|ix| faces::name(ix, gone, "ada", "Theo"));
+        t.with(|ix| decisions_ix::note_reset(ix.conn(), "ada"));
+        let sam = t.with(|ix| faces::name(ix, s, "ada", "Sam"));
+        t.with(|ix| faces::merge_many(ix, "ada", &[s2], Who::Person(sam)));
+        lines_of(&t)
+    };
+    let t = open();
+    let apply = || t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+    t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
+    apply();
+    for key in ["x", "s", "g", "x2", "s2", "y", "waits"] {
+        photo(&t, key, key);
+    }
+    let look = |key: &str, e: [f32; 4]| {
+        t.with(|ix| faces::keep(ix, key, M, &[found(0.1, e)]));
+        face_at(&t, key, 0.1)
+    };
+    let (x, g) = (look("x", SAM), look("g", BO));
+    // Ada names Bo; then the photo comes that brings Sam's name back.
+    t.with(|ix| faces::name(ix, Who::Loose(g), "ada", "Bo"));
+    let x2 = look("x2", SAM);
+    look("s", SAM);
+    look("s2", BOTH);
+    apply();
+    t.regroup();
+    let sam = sam_of(&t);
+    assert_eq!((t.state(x).person, t.state(x).suggest), (None, Some(sam)), "there at the answer: a question");
+    assert_eq!(t.state(x2).person, Some(sam), "looked at after it: joins as in a first scan");
+    let y = look("y", SAM);
+    apply();
+    t.regroup();
+    assert_eq!((t.state(y).person, t.state(x).person), (Some(sam), None), "and so does the next");
 }
 
 /// Going back one version and forth: no schema step, and what card 650 reads and writes still works.

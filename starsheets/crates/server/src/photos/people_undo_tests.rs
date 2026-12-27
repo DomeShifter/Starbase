@@ -35,6 +35,18 @@ pub(super) fn open() -> Ix {
 }
 
 impl Ix {
+    /// The server stops and starts again. `older`: it was a version before card 653, which kept no
+    /// notes about answers and scans.
+    pub(super) fn restart(&self, older: bool) {
+        let mut ix = self.lock.lock().unwrap();
+        if older {
+            let gone = "DROP TABLE IF EXISTS face_answered; DROP TABLE IF EXISTS face_late; DROP TABLE IF EXISTS face_seen; DROP TABLE IF EXISTS face_first;";
+            ix.conn().execute_batch(gone).unwrap();
+        }
+        // The file is held by one index at a time.
+        *ix = Index::open(&self.path.with_extension("other")).unwrap();
+        *ix = Index::open(&self.path).unwrap();
+    }
     pub(super) fn with<T>(&self, f: impl FnOnce(&Index) -> rusqlite::Result<T>) -> T {
         f(&self.lock.lock().unwrap()).unwrap()
     }
@@ -491,16 +503,19 @@ fn after_a_rebuild_a_yes_confirms_no_new_guess() {
         })
     };
     let t = open();
-    let (s, x, b) = (t.face("s", 0.1, SAM), t.face("x", 0.1, ADA), t.face("b", 0.1, ADA));
-    let bo = t.person("Bo", &[b], &[]);
     t.with(|ix| crate::photos::decisions_apply::take_in(ix.conn(), &lines));
     t.with(|ix| crate::photos::decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+    // Then the photos are looked at, as in a first scan.
+    let look = |thumb: &str, e: [f32; 4]| {
+        let f = Found { x: 0.1, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: e.to_vec() };
+        t.with(|ix| faces::keep(ix, thumb, M, &[f]));
+        t.with(|ix| ix.conn().query_row("SELECT id FROM faces WHERE thumb = ?1", [thumb], |r| r.get::<_, i64>(0)))
+    };
+    let (s, x, b) = (look("s", SAM), look("x", ADA), look("b", ADA));
+    let bo = t.person("Bo", &[b], &[]);
     let rows: i64 = t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM face_confirmed", [], |r| r.get(0)));
     assert_eq!(rows, 2, "both came back from the file");
     assert!(t.state(s).ok && t.state(s).person.is_some(), "given by hand: whom is known");
-    // As in an index made again from nothing, where its photo is looked at after the file is read:
-    // there a clear match joins by itself (card 653).
-    t.with(|ix| ix.conn().execute("DELETE FROM face_answered", []));
     t.regroup();
     assert_eq!((t.state(x).person, t.state(x).auto, t.state(x).ok), (Some(bo), 1, false), "a guess at Bo, to be checked");
     let line = t.with(|ix| crate::photos::decisions_ix::face_now(ix.conn(), x));
