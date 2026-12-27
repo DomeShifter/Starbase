@@ -1369,24 +1369,31 @@ fn faces_that_changed_meanwhile_are_counted_in_the_bar() {
     assert!(!on_screen(&d, "message-bar:action"));
 }
 
-/// Hide in the page's menu: faces another account named stay, and the page says so.
+/// Hide in the page's menu when the server left `theirs` faces to another account; the page after it.
+fn hidden_with_left(theirs: usize) -> Driver {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, "api/photos/people/faces/ignore", json!({"changed": 0, "left": theirs, "theirs": theirs, "record": null}));
+    press(&mut d, "people:more");
+    press(&mut d, "people:menu-hide");
+    d.frames(6);
+    assert_eq!(w.server.sent(Method::Post, "api/photos/people/faces/ignore").len(), 1);
+    d
+}
+
+// One page per test: a second one in the same test draws its first frame without fonts.
+#[test]
+fn hide_says_nothing_when_nothing_was_left() {
+    assert!(!painted(&hidden_with_left(0), "someone else"));
+}
+
+#[test]
+fn hide_says_one_was_left_for_someone_else() {
+    says(&hidden_with_left(1), "1 was left as it is: someone else has named it.");
+}
+
 #[test]
 fn hide_says_what_was_left_for_someone_else() {
-    for (theirs, text) in
-        [(0, ""), (1, "1 was left as it is: someone else has named it."), (5, "5 were left as they are: someone else has named them.")]
-    {
-        let (w, mut d) = page_of("p1");
-        w.server.on(Method::Post, "api/photos/people/faces/ignore", json!({"changed": 0, "left": theirs, "theirs": theirs, "record": null}));
-        press(&mut d, "people:more");
-        press(&mut d, "people:menu-hide");
-        d.frames(6);
-        assert_eq!(w.server.sent(Method::Post, "api/photos/people/faces/ignore").len(), 1);
-        if text.is_empty() {
-            assert!(!painted(&d, "someone else"), "nothing was left: nothing is said");
-        } else {
-            says(&d, text);
-        }
-    }
+    says(&hidden_with_left(5), "5 were left as they are: someone else has named them.");
 }
 
 /// Hide for several people in the list: one message with the sum of all the answers.

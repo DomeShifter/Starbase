@@ -4,9 +4,10 @@
 //! account hides faces, takes them out, joins two people or undoes that, this is asked:
 //! - a face is *theirs* when its person has a name by another account that has the picture too
 //!   ([`theirs`]): it is left alone and counted. Whoever named the person themselves may still take a
-//!   wrong face out or move it: otherwise two accounts that named the same person could neither of
-//!   them correct her;
-//! - two people stay two when another account gave them different names ([`both_named`]);
+//!   wrong face out, move it or say it is not a face: otherwise two accounts that named the same person
+//!   could neither of them correct her;
+//! - two people stay two when another account gave them different names and has a picture of the one
+//!   that would go ([`both_named`]);
 //! - an Undo leaves a face with a person that another account named since ([`named_since`]).
 //!
 //! Asked inside the index lock and the action's own savepoint. Without a sign-in, or when nobody else
@@ -44,7 +45,7 @@ fn name_of(c: &Connection, p: i64, user: &str) -> rusqlite::Result<Option<String
 }
 
 /// Which of the faces `ids` are another account's, for `me`. `person`: only faces with them (0: with
-/// anybody). `correct`: faces of a person `me` named are not (taking a wrong one out).
+/// anybody). `correct`: faces of a person `me` named are not (taking a wrong one out, "Not a face").
 pub(super) fn theirs(c: &Connection, me: &str, person: i64, correct: bool, ids: &[i64]) -> rusqlite::Result<HashSet<i64>> {
     let mut out = HashSet::new();
     if !any(c, me)? {
@@ -66,18 +67,31 @@ pub(super) fn theirs(c: &Connection, me: &str, person: i64, correct: bool, ids: 
     Ok(out)
 }
 
-/// Whether another account gave people `a` and `b` two different names (capitals and spaces aside).
-pub(super) fn both_named(c: &Connection, me: &str, a: i64, b: i64) -> rusqlite::Result<bool> {
+/// Whether joining `from` into `into` would change what another account calls a face in its pictures: it
+/// gave the two different names (capitals and spaces aside) and has a picture of `from`, whose name goes.
+/// Without one it sees no difference. Names given while there was no sign-in are nobody's.
+pub(super) fn both_named(c: &Connection, me: &str, from: i64, into: i64) -> rusqlite::Result<bool> {
     if me.is_empty() {
         return Ok(false);
     }
     let mut st = c.prepare_cached(
-        "SELECT x.name, y.name FROM person_names x JOIN person_names y ON y.user = x.user AND y.person = ?2
-         WHERE x.person = ?1 AND x.user != ?3 AND x.name != '' AND y.name != ''",
+        "SELECT x.user, x.name, y.name FROM person_names x JOIN person_names y ON y.user = x.user AND y.person = ?2
+         WHERE x.person = ?1 AND x.user NOT IN (?3, '') AND x.name != '' AND y.name != ''",
     )?;
-    for r in st.query_map(params![a, b, me], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-        let (x, y) = r?;
-        if x.trim().to_lowercase() != y.trim().to_lowercase() {
+    for r in st.query_map(params![from, into, me], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+        let (user, x, y) = r?;
+        if x.trim().to_lowercase() != y.trim().to_lowercase() && has_picture_of(c, me, &user, from)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether account `user`, who named person `p`, has a picture with one of their faces.
+fn has_picture_of(c: &Connection, me: &str, user: &str, p: i64) -> rusqlite::Result<bool> {
+    let mut st = c.prepare_cached("SELECT id FROM faces WHERE person = ?1")?;
+    for id in st.query_map([p], |r| r.get(0))? {
+        if whose(c, me, id?)?.iter().any(|w| w.1 == user) {
             return Ok(true);
         }
     }

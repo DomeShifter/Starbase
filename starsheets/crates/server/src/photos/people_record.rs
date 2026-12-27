@@ -135,10 +135,11 @@ pub(super) fn sent(c: &Connection, user: &str, send: &str) -> rusqlite::Result<O
 /// the faces it may change: those another account named are taken out here, for every action.
 pub fn recorded<T>(ix: &Index, a: &Action, ids: &[i64], change: impl FnOnce(&mut Kept, &[i64]) -> rusqlite::Result<T>) -> rusqlite::Result<Recorded> {
     let c = ix.conn();
-    // A Yes takes no face away. Taking out and moving is a correction for whoever named the person.
+    // A Yes takes no face away. Taking out, moving and "Not a face" are corrections for whoever named
+    // the person: they say something about the face. Hide is about the list, and stays closed.
     let theirs = |ids: &[i64]| match a.act {
         "confirm" => Ok(HashSet::new()),
-        act => others::theirs(c, a.user, a.person, act == "remove", ids),
+        act => others::theirs(c, a.user, a.person, matches!(act, "remove" | "notface"), ids),
     };
     faces::atomic(ix, "recorded", || {
         if let Some((id, undone, k)) = sent(c, a.user, a.send)? {

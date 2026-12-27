@@ -349,8 +349,8 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
   `/notface`: what they change is put down first (person, given or matched, group, question,
   hidden, confirmed). They answer `"changed"`, `"left"` (faces that had changed meanwhile and were
   left alone), `"theirs"` and `"record"`. `"theirs"` is how many of `left` stayed because another account
-  that has the same picture named their person: `/ignore` and `/notface` always leave those, `/remove`
-  only while the caller has not named that person too. No name or account is given. `"send"` (1 to 64 letters and digits) is the page's own name for the action:
+  that has the same picture named their person: `/ignore` always leaves those, `/remove` and
+  `/notface` only while the caller has not named that person too. No name or account is given. `"send"` (1 to 64 letters and digits) is the page's own name for the action:
   sent again it is not done twice and gets the first answer.
 - `POST /api/photos/people/undo {"sends": [..]}`: undoes the caller's actions with those names.
   `{"back", "left", "yes", "early"}`: faces put back exactly as they were; faces left alone because

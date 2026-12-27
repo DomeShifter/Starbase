@@ -111,8 +111,8 @@ async fn an_edited_copy_is_still_her_picture() {
     assert_eq!((n(&r.json, "changed"), n(&r.json, "theirs"), of(&ph, &p)), (0, 2, f), "{}", r.json);
 }
 
-/// Someone who named the person may take a wrong face out or move it, whether it was put there by
-/// hand or by the computer; hiding stays closed. Undo puts it back.
+/// Someone who named the person may take a wrong face out, move it or say it is not a face, whether it
+/// was put there by hand or by the computer; hiding stays closed. Undo puts it back.
 #[tokio::test]
 async fn whoever_named_the_person_takes_a_wrong_face_out() {
     let (app, ph, ids, p, f) = mum("others-correct").await;
@@ -123,18 +123,26 @@ async fn whoever_named_the_person_takes_a_wrong_face_out() {
         ix.conn().execute("UPDATE faces SET person = ?1, auto = 1, grp = NULL WHERE id = ?2", params![p[1..].parse::<i64>().unwrap(), ids.z])
     })
     .unwrap();
-    for (who, face, body) in
-        [("bob", f[0], json!({})), ("ada", f[0], json!({})), ("bob", ids.z, json!({"move_to_name": "Eva"})), ("ada", ids.z, json!({}))]
+    for (k, (who, act, face, body)) in [
+        ("bob", "remove", f[0], json!({})),
+        ("ada", "remove", f[0], json!({})),
+        ("bob", "remove", ids.z, json!({"move_to_name": "Eva"})),
+        ("ada", "remove", ids.z, json!({})),
+        ("bob", "notface", f[0], json!({})),
+        ("ada", "notface", ids.z, json!({})),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let hide = post(&app, &format!("/api/photos/people/{p}/ignore"), who, json!({"faces": [face]})).await;
         assert_eq!((n(&hide.json, "changed"), n(&hide.json, "theirs")), (0, 1), "{who}: {}", hide.json);
         let before = rows(&ph);
         let mut b = body;
-        (b["faces"], b["send"]) = (json!([face]), json!(format!("{who}{face}")));
-        let r = post(&app, &format!("/api/photos/people/{p}/remove"), who, b).await;
+        (b["faces"], b["send"]) = (json!([face]), json!(format!("press{k}")));
+        let r = post(&app, &format!("/api/photos/people/{p}/{act}"), who, b).await;
         assert_eq!((n(&r.json, "changed"), n(&r.json, "left"), n(&r.json, "theirs")), (1, 0, 0), "{who}: {}", r.json);
         assert!(!of(&ph, &p).contains(&face));
-        let u = post(&app, "/api/photos/people/undo", who, json!({"sends": [format!("{who}{face}")]})).await;
+        let u = post(&app, "/api/photos/people/undo", who, json!({"sends": [format!("press{k}")]})).await;
         assert_eq!((n(&u.json, "back"), n(&u.json, "left")), (1, 0), "{who}: {}", u.json);
         let only = |v: Vec<String>| v.into_iter().filter(|l| !l.contains("lines") && !l.contains("records")).collect::<Vec<_>>();
         assert_eq!(only(rows(&ph)), only(before), "{who}");
@@ -164,6 +172,31 @@ async fn a_merge_never_joins_two_people_another_account_named() {
     // Ada may join her own two.
     let r = post(&app, "/api/photos/people/merge", "ada", json!({"ids": [dad], "into": mum})).await;
     assert_eq!((r.status, n(&r.json, "left"), n(&r.json, "theirs")), (200, 0, 0), "Bob named only one of them: {}", r.json);
+}
+
+/// Joining is refused only when it would change what somebody calls a face in their own pictures.
+#[test]
+fn a_merge_asks_only_who_would_see_another_name() {
+    let joined = |names: &[(&str, &str, &str)], photos: &[(&str, usize)]| {
+        let t = open();
+        let ids: Vec<i64> = (0..2).map(|k| t.face(&format!("k{k}"), 0.1, [1.0, k as f32, 0.0, 0.0])).collect();
+        photos.iter().for_each(|(who, k)| photo(&t, &format!("{who}/{k}"), &format!("h{k}"), &format!("k{k}")));
+        let (p, q) = (t.person("One", &ids[..1], &[]), t.person("Two", &ids[1..], &[]));
+        t.with(|ix| ix.conn().execute("DELETE FROM person_names", []));
+        for (who, one, two) in names {
+            call(&t, who, p, one);
+            call(&t, who, q, two);
+        }
+        t.with(|ix| Ok(faces::merge_told(ix, "ada", &[Who::Person(p)], Who::Person(q))?.is_some()))
+    };
+    let ada = [("ada", 0), ("ada", 1)];
+    // The owner alone, with names from before there was a sign-in.
+    assert!(joined(&[("", "Mum", "Dad"), ("ada", "Mum", "Mother")], &ada));
+    let bob = [("bob", "Mum", "Dad")];
+    assert!(joined(&bob, &ada), "Bob has no picture of either any more");
+    assert!(joined(&bob, &[ada[0], ada[1], ("bob", 1)]), "he has only the kept one, still called Dad");
+    assert!(!joined(&bob, &[ada[0], ada[1], ("bob", 0)]), "his Mum would be called Dad");
+    assert!(!joined(&bob, &[ada[0], ada[1], ("bob", 0), ("bob", 1)]));
 }
 
 /// The same name twice (capitals and spaces aside) is one person: joining loses nothing.
@@ -428,7 +461,7 @@ fn has_name(t: &Ix, u: usize, p: i64) -> bool {
 
 /// Three accounts, each with some of the pictures, press anything in any order. After every press, for
 /// everybody else and each face in one of their pictures: it is called what it was. Only two things
-/// may change that: somebody who named the person takes the face out, and an Undo may bring back what
+/// may change that: somebody who named the person takes the face out (or says it is none), and an Undo may bring back what
 /// was before the press it undoes, unless that account has named the person since.
 #[test]
 fn whatever_the_others_press_my_names_stay() {
@@ -512,7 +545,7 @@ fn whatever_the_others_press_my_names_stay() {
                         ("move", None) => continue,
                         _ => t.act(WHO[me], p, act, &send, &here),
                     };
-                    if matches!(act, "remove" | "move") && named {
+                    if matches!(act, "remove" | "move" | "notface") && named {
                         taken = got.faces.clone();
                     }
                     if got.faces.len() < here.len() && act != "confirm" {
@@ -675,7 +708,7 @@ fn a_turn_keeps_the_names_of_both() {
         assert_eq!(at(&t, "h"), before, "{who} turned it: the other one's is as it was");
         assert_eq!(at(&t, "h|turned"), [(Some(p), true, 0), (None, true, 0)], "{who} turned it, and Mum's sister is not Mum");
         let lines: i64 = t.with(|ix| {
-            ix.conn().query_row("SELECT COUNT(*) FROM decision_line WHERE k LIKE 'face:%|h|turned|%' AND v LIKE '%sid%'", [], |r| r.get(0))
+            ix.conn().query_row("SELECT COUNT(*) FROM decision_line WHERE k LIKE 'face:%|h|turned|%' AND line LIKE '%sid%'", [], |r| r.get(0))
         });
         let alias: i64 = t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line WHERE k LIKE 'alias:%'", [], |r| r.get(0)));
         assert_eq!((lines, alias), (1, 0), "a line of its own, and none that leads the other's away");
@@ -732,6 +765,7 @@ fn without_another_account_at_the_old_key_nothing_is_copied() {
         scan(&t, "h", &[MUM]);
         let id: i64 = t.with(|ix| ix.conn().query_row("SELECT id FROM faces", [], |r| r.get(0)));
         let p = t.person("", &[id], &[]);
+        t.with(|ix| ix.conn().execute("DELETE FROM person_names", []));
         call(&t, user, p, "Mum");
         photo(&t, one, "h", "h|turned");
         scan(&t, "h|turned", &[MUM]);

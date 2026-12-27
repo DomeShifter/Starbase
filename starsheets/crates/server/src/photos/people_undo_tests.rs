@@ -112,8 +112,10 @@ impl Ix {
     }
     pub(super) fn merge(&self, user: &str, from: i64, into: i64) -> i64 {
         // Somebody who gave the two different names would keep them apart (people_others_tests.rs);
-        // these tests are about Undo, so nobody else did.
-        self.with(|ix| ix.conn().execute("UPDATE person_names SET name = 'Same' WHERE user != ?1 AND person IN (?2, ?3)", params![user, from, into]));
+        // these tests are about Undo, so whoever named both gave them one name.
+        let sql = "UPDATE person_names SET name = 'Same' WHERE user != ?1 AND person IN (?2, ?3)
+                   AND user IN (SELECT user FROM person_names WHERE person IN (?2, ?3) GROUP BY user HAVING COUNT(*) = 2)";
+        self.with(|ix| ix.conn().execute(sql, params![user, from, into]));
         self.with(|ix| faces::merge_many(ix, user, &[Who::Person(from)], Who::Person(into))).1
     }
     pub(super) fn move_to(&self, user: &str, p: i64, to: &MoveTo, send: &str, ids: &[i64]) -> Recorded {

@@ -1,7 +1,7 @@
 ### Fixed
 - Photos › People: on a server with several accounts that have the same pictures, what one person hides or merges leaves the names another person gave alone. "Hide" and "Not a face" skip faces somebody else has named, and People tells you how many stayed. Nothing says who named them, or what.
-- If you named a person yourself, you can still take a wrong face out or move it, also when somebody else named that person too.
-- Two people that somebody else gave two different names are not merged into one.
+- If you named a person yourself, you can still take a wrong face out, move it or mark it "Not a face", also when somebody else named that person too.
+- Two people that somebody else gave two different names are not merged into one while they have a picture of the one that would lose its name.
 - Undo leaves a face alone when somebody else has named its person since.
 - When the same picture disappears from one account's folder and appears in another's at the same moment, that is no longer taken for one picture that moved.
 
