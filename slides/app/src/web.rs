@@ -228,9 +228,8 @@ impl eframe::App for WebShell {
         let mac = ctx.os().is_mac();
         if let Some(link) = &self.link
             && let Some(door) = ctx.input_mut(|i| starbase_design::own_doc::take_doors(&mut i.events, mac))
-            && !starbase_design::about::is_open(ctx)
         {
-            self.shell.door(&mut self.app, link, door);
+            self.shell.door_key(&mut self.app, link, door, ctx);
         }
         self.app.logic(ctx);
         if let Some(link) = &self.link {
@@ -241,7 +240,7 @@ impl eframe::App for WebShell {
         }
         let no_file = self.link.as_ref().is_some_and(|l| l.no_file().is_some());
         self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
-        self.fullscreen.tick(&mut self.app, ctx, no_file);
+        self.fullscreen.tick(&mut self.app, ctx, no_file, self.shell.window_over(&self.app, ctx));
         if self.app.show.is_none()
             && let Some(host) = self.app.services.presenter.as_mut()
         {
@@ -311,6 +310,7 @@ impl eframe::App for WebShell {
         let look = starbase_design::ui::Look::pick(self.shell.mode.is_dark());
         crate::waiting::page(&mut self.app, &mut self.shell, ui, drive, look);
         self.shell.own_windows(&mut self.app, ui.ctx());
+        self.fullscreen.cover(self.shell.window_over(&self.app, ui.ctx()));
         self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);

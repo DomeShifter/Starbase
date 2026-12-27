@@ -333,6 +333,170 @@ fn a_viewer_prints_too() {
     assert!(!choices(&h).header_footer);
 }
 
+/// The keys of `all`, each pressed and let go, in one frame; then some frames more.
+fn at_once(h: &mut Deck, before: &str, all: &[&str]) {
+    if !before.is_empty() {
+        h.input_mut().events.push(Event::Text(before.into()));
+    }
+    for keys in all {
+        h.input_mut().events.extend(starbase_design::menus::press(keys).unwrap());
+    }
+    steps(h, 6);
+}
+
+/// The words on the pages that print.
+fn words(h: &Deck) -> String {
+    let laid = h.state().0.shell.print.open.as_ref().unwrap().laid.as_ref().unwrap();
+    laid.pages.as_ref().unwrap().iter().flat_map(|p| &p.texts).map(|t| t.body.text() + "\n").collect()
+}
+
+/// A note in which the person is still typing is printed as it stands, whichever way the screen is opened, and
+/// is not taken for somebody else's change.
+#[test]
+fn a_note_being_typed_is_in_the_print() {
+    let ways: [(&str, fn(&mut Deck)); 3] = [
+        ("Ctrl+P in the frame of the last letters", |h| at_once(h, " and wave", &["Ctrl+P"])),
+        ("the toolbar", |h| {
+            type_text(h, " and wave");
+            h.get_by_label("Print").click();
+            steps(h, 6);
+        }),
+        ("the command", |h| {
+            type_text(h, " and wave");
+            let (s, d) = h.state_mut();
+            s.shell.run(&mut s.app, Some(&*d), "slides.print", json!({}));
+            steps(h, 6);
+        }),
+    ];
+    for page_view in [false, true] {
+        for (name, way) in ways {
+            let (mut h, _) = deck();
+            let app = &mut h.state_mut().0.app;
+            app.run("slide.go", json!({"index": 0})).unwrap();
+            if page_view {
+                app.run("view.notesPage", json!({})).unwrap();
+            }
+            steps(&mut h, 3);
+            let field = if page_view { egui::Id::unique(("notespage-edit", 0usize)) } else { egui::Id::unique("notes_edit") };
+            h.ctx.memory_mut(|m| m.request_focus(field));
+            steps(&mut h, 2);
+            press(&mut h, "Ctrl+End");
+            way(&mut h);
+            assert!(open(&h), "{name}, page view {page_view}");
+            assert!(h.query_by_label("Refresh").is_none(), "{name}, page view {page_view}: the person's own words");
+            pick(&mut h, "What to print", "Notes pages");
+            let seen = words(&h);
+            assert!(seen.contains("Say hello") && seen.contains(" and wave"), "{name}, page view {page_view}: {seen}");
+        }
+    }
+}
+
+#[test]
+fn a_text_box_being_typed_in_is_in_the_print() {
+    let mut h = ready();
+    h.state_mut().0.app.run("text.edit", json!({})).unwrap();
+    steps(&mut h, 2);
+    at_once(&mut h, "garden", &["Ctrl+P"]);
+    assert!(open(&h) && h.query_by_label("Refresh").is_none());
+    let held = format!("{:?}", h.state().0.shell.print.open.as_ref().unwrap().doc.slides);
+    assert!(held.contains("garden"));
+}
+
+/// A comment that is being written stays, whatever asks for the print screen.
+#[test]
+fn a_comment_being_written_is_kept() {
+    let (mut h, _) = deck();
+    h.state_mut().0.app.run("app.dialog", json!({"id": "comment"})).unwrap();
+    steps(&mut h, 4);
+    type_text(&mut h, "Nice slide");
+    at_once(&mut h, "", &["Ctrl+P"]);
+    let comment = h.state().0.shell.comment.state(&h.state().0.app);
+    assert!(!open(&h) && comment["open"] == true && comment["text"] == "Nice slide", "{comment}");
+}
+
+/// Everything typed after Ctrl+P is the screen's, also when it all comes in one slow frame.
+#[test]
+fn keys_after_ctrl_p_in_one_frame_never_reach_the_slides() {
+    for editing in [false, true] {
+        let mut h = ready();
+        if editing {
+            h.state_mut().0.app.run("text.edit", json!({})).unwrap();
+            steps(&mut h, 2);
+        }
+        let before = slides(&h);
+        at_once(&mut h, "", &["Ctrl+P", "Delete", "Ctrl+M", "Ctrl+V", "Ctrl+X"]);
+        assert!(open(&h), "editing {editing}");
+        press(&mut h, "Escape");
+        steps(&mut h, 3);
+        assert!(!open(&h) && slides(&h) == before, "editing {editing}");
+        at_once(&mut h, "", &["Ctrl+P", "Escape"]);
+        assert!(!open(&h) && slides(&h) == before, "editing {editing}: Escape is the screen's too");
+        if !editing {
+            press(&mut h, "Delete");
+            assert!(slides(&h) != before, "control");
+        }
+    }
+}
+
+/// Nothing starts, opens or hides behind the screen, from the moment it is asked for.
+#[test]
+fn nothing_happens_behind_the_screen() {
+    use starbase_design::own_doc::Door;
+    let compact = |h: &Deck| h.state().0.shell.state(&h.state().0.app, None)["compact"].clone();
+    let over = |h: &Deck| h.state().0.shell.window_over(&h.state().0.app, &h.ctx);
+    let new = |h: &mut Deck| {
+        let ctx = h.ctx.clone();
+        let (s, d) = h.state_mut();
+        s.shell.door_key(&mut s.app, &*d, Door::New, &ctx);
+    };
+    let (mut h, _) = deck();
+    let menus = compact(&h);
+    assert!(!over(&h), "control");
+    h.input_mut().events.extend(starbase_design::menus::press("Ctrl+P").unwrap());
+    for frame in 0..4 {
+        steps(&mut h, 1);
+        assert!(over(&h), "frame {frame}");
+    }
+    for keys in ["F5", "Shift+F5", "Ctrl+Enter", "Ctrl+Shift+Enter", "Ctrl+Shift+F"] {
+        press(&mut h, keys);
+        assert!(open(&h) && h.state().0.app.show.is_none() && compact(&h) == menus, "{keys}");
+    }
+    let at = crate::shell::targets(&h.ctx)["Slideshow"].clone();
+    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.input_mut().events.push(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        steps(&mut h, 1);
+    }
+    steps(&mut h, 3);
+    assert!(open(&h) && h.state().0.app.show.is_none(), "the hidden Slideshow button");
+    new(&mut h);
+    press(&mut h, "Escape");
+    steps(&mut h, 2);
+    assert!(!open(&h) && !over(&h), "and no New window was waiting");
+    new(&mut h);
+    assert!(over(&h), "control: the key works again, and that window covers too");
+}
+
+/// The one rule about windows knows every window of ours.
+#[test]
+fn every_window_of_ours_covers_the_slides() {
+    for (name, id, p) in [
+        ("shortcuts", "slides.shortcuts", json!({})),
+        ("about", "slides.about", json!({})),
+        ("menu search", "app.palette", json!({})),
+        ("comment", "app.dialog", json!({"id": "comment"})),
+        ("new", "slides.new", json!({})),
+        ("print", "slides.print", json!({})),
+    ] {
+        let mut h = ready();
+        let (s, d) = h.state_mut();
+        s.shell.run(&mut s.app, Some(&*d), id, p);
+        steps(&mut h, 4);
+        assert!(h.state().0.shell.window_over(&h.state().0.app, &h.ctx), "{name}");
+    }
+}
+
 /// How long the parts take, for the record: `cargo test hundred_slides -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]

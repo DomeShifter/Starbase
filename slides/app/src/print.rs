@@ -267,10 +267,19 @@ impl PrintSource for Source<'_> {
     }
 }
 
+/// On its way to opening. A note being typed is the file's only once its box has lost the keys and DeckCraft
+/// has drawn again, so the copy that is printed is taken after that.
+struct Coming {
+    /// The box has let go of the keys.
+    let_go: bool,
+    file: Option<String>,
+}
+
 /// The print screen of the window, and what was chosen in it last.
 #[derive(Default)]
 pub(crate) struct Print {
     open: Option<Open>,
+    coming: Option<Coming>,
     choices: Option<Choices>,
     more: bool,
     /// The presentation the choices are for.
@@ -282,22 +291,48 @@ impl Print {
         self.open.is_some()
     }
 
-    /// Opens the screen. `file`: the presentation's id on the server; the choices of another one don't count.
+    /// Asked for, and not there yet: what is typed now waits for it.
+    pub(crate) fn is_coming(&self) -> bool {
+        self.coming.is_some()
+    }
+
+    /// Asks for the screen. `file`: the presentation's id on the server; the choices of another one don't count.
     pub(crate) fn start(&mut self, app: &SlideApp, file: Option<String>) -> Result<(), String> {
-        if self.open.is_some() {
-            return Ok(());
+        app.session.active().ok_or("no presentation open")?;
+        if self.open.is_none() && self.coming.is_none() {
+            self.coming = Some(Coming { let_go: false, file });
         }
-        let open = Open::new(app).ok_or("no presentation open")?;
+        Ok(())
+    }
+
+    /// Each frame, before anything is drawn: one step towards the open screen.
+    pub(crate) fn come(&mut self, app: &SlideApp, ctx: &egui::Context) {
+        let Some(mut coming) = self.coming.take() else { return };
+        if coming.let_go {
+            self.open_now(app, coming.file);
+        } else {
+            coming.let_go = true;
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            self.coming = Some(coming);
+        }
+        ctx.request_repaint();
+    }
+
+    fn open_now(&mut self, app: &SlideApp, file: Option<String>) {
+        let Some(open) = Open::new(app) else { return };
         let of = file.unwrap_or_else(|| open.of.0.to_string());
         if self.of.as_ref() != Some(&of) {
             (self.choices, self.more, self.of) = (None, false, Some(of));
         }
         self.open = Some(open);
-        Ok(())
     }
 
     pub(crate) fn close(&mut self) {
-        self.open = None;
+        (self.open, self.coming) = (None, None);
     }
 
     /// Fonts arrived: the pages are laid out and drawn again.

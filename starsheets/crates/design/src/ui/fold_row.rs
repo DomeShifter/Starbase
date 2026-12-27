@@ -51,7 +51,7 @@ pub fn fold_row(ui: &mut Ui, look: &Look, title: &str, note: &str, open: &mut bo
         if words.is_empty() {
             continue;
         }
-        let g = p.layout_no_wrap(words.to_string(), egui::FontId::proportional(size), look.dim);
+        let g = p.layout_no_wrap(words.to_string(), crate::header::font(ui.ctx(), size), look.dim);
         p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), look.dim);
         x += g.size().x + space::S;
     }
@@ -177,5 +177,22 @@ mod tests {
         h.run();
         open = *h.state();
         assert!(open);
+    }
+
+    /// Its words have the letters of everything around it, not egui's own.
+    #[test]
+    fn fold_row_has_the_house_letters() {
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            fold_row(ui, &Look::DARK, "More", "3", &mut false);
+        });
+        h.ctx.set_fonts(egui::FontDefinitions::default());
+        h.run_steps(4);
+        let mut seen = Vec::new();
+        for s in &h.output().shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                seen.extend(t.galley.job.sections.iter().map(|s| s.format.font_id.family.clone()));
+            }
+        }
+        assert_eq!(seen, vec![egui::FontFamily::Name(crate::header::FAMILY.into()); 2]);
     }
 }
