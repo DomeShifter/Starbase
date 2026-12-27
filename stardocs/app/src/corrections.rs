@@ -68,7 +68,12 @@ fn two_capitals() -> Vec<String> {
 /// The line under My abbreviations in Settings. They are the one thing here that isn't on the account.
 pub fn own_line(app: &WordApp) -> String {
     let own = app.session.prefs.autocorrect.entries.len();
-    match (own, chosen().ticked("words")) {
+    let chosen = chosen();
+    if !chosen.ticked(ON) {
+        // The row itself adds that they are not used now.
+        return if own == 0 { "None of your own yet. Yours are kept in this browser".into() } else { format!("{own} of your own, kept in this browser") };
+    }
+    match (own, chosen.ticked("words")) {
         (0, true) => "None of your own yet, only those from Docs. Yours are kept in this browser".into(),
         (0, false) => "None of your own yet. Yours are kept in this browser. Those from Docs are off".into(),
         (n, true) => format!("{n} of your own, kept in this browser, and those from Docs"),

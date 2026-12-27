@@ -9,7 +9,8 @@ use egui::{Align, FontId, Layout, Rect, Sense, Stroke, Ui, UiBuilder, vec2};
 
 /// From one tick to the next.
 const TICK_ROW: f32 = 28.0;
-/// Under the switch while a choice waits for the account.
+/// Instead of the second line under the switch while a choice waits for the account: it comes by itself,
+/// so nothing may move for it.
 const WAITS: &str = "What you chose counts on this page, but could not be saved to your account yet.";
 /// Where the examples start.
 const EXAMPLES: f32 = 282.0;
@@ -27,18 +28,23 @@ pub struct CorrectionsOut {
 pub fn corrections_row(ui: &mut Ui, look: &Look, label: &str, sentence: &str, abbreviations: &str, more: &mut bool) -> CorrectionsOut {
     let mut out = CorrectionsOut::default();
     let mut on = chosen().ticked(ON);
-    let switch = super::setting_row(ui, look, label, sentence, |ui| super::switch(ui, look, &mut on, &format!("{label} switch")));
+    let waits = stuck();
+    let sentence = match sentence.split_once('\n') {
+        _ if !waits => sentence.to_string(),
+        Some((first, _)) => format!("{first}\n{WAITS}"),
+        None => format!("{sentence}\n{WAITS}"),
+    };
+    let switch = super::setting_row(ui, look, label, &sentence, |ui| super::switch(ui, look, &mut on, &format!("{label} switch")));
     if switch.changed() {
         choose(ON, on);
         ui.ctx().request_repaint();
     }
     out.parts.push((ON.into(), switch.rect));
+    if waits {
+        out.parts.push(("waits".into(), switch.rect));
+    }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if stuck() {
-            ui.add_space(space::XS);
-            ui.label(egui::RichText::new(WAITS).size(text::NOTE).color(look.text));
-        }
         ui.add_space(space::XS);
         ticks(ui, look, &FIRST, on, &mut out);
         ui.add_space(space::M);
