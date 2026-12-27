@@ -58,7 +58,12 @@ def main(browser, theme):
             def right(what):
                 r = ada.post(f"{s.base}/api/folders/sharing?path={quote(team)}", data=json.dumps({"people": {"bob": what}}), headers=J)
                 assert r.ok, (r.status, r.text()[:200])
+            tops = lambda: set(bob.get(s.base + "/api/files").json()["shared"]["folders"])
+            before = tops()
             right("edit")
+            new = tops() - before
+            s.need(len(new) == 1, "bob sees the shared folder", new)
+            team_of_bob = new.pop()  # his own name for it ("~id"): ada's path means nothing to him
             disk = os.path.abspath(os.path.join(s.outdir, s.unique("disk")))
 
             def put(path, data):
@@ -119,7 +124,7 @@ def main(browser, theme):
 
         # 3: a sub-folder the server refuses
         mine = listing(bob, s.base, "bob")
-        open_folder(team)
+        open_folder(team_of_bob)
 
         def secret(route):
             q = parse_qs(urlparse(route.request.url).query)
