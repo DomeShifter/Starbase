@@ -618,7 +618,9 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             // A guess stays a guess: only a face given by hand is an example for new ones.
             let (person, hidden, auto) = match inherit {
                 Some(l) if l.decided => (l.person, if hidden == 0 { l.hidden } else { hidden }, l.auto),
-                _ => (None, hidden, 0),
+                // Taken out of its group (2) is an answer too.
+                Some(l) => (None, if hidden == 0 { l.hidden } else { hidden }, 0),
+                None => (None, hidden, 0),
             };
             c.execute(
                 "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hidden, person, hash, auto) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",

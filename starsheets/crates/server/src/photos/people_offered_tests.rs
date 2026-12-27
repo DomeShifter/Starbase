@@ -606,9 +606,9 @@ fn forget_mine(t: &Ix, key: &str) {
     t.with(|ix| crate::photos::forget::delete_faces(ix, &mine, "ada", M));
 }
 
-/// She deleted her face data, and her photo is away during the update: back again, it isn't looked at.
+/// She deleted her face data, and her photo is away during the update: back again, no new scan runs.
 #[test]
-fn face_data_deleted_before_the_update_stays_deleted() {
+fn no_new_scan_after_the_update_when_face_data_was_deleted() {
     let t = open();
     let see = |_: &str| vec![found(0.1, SAM)];
     photo(&t, "h", "k2");
@@ -620,10 +620,10 @@ fn face_data_deleted_before_the_update_stays_deleted() {
     assert!(scan(&t, &see).is_empty());
 }
 
-/// She deleted her face data while the photo was turned: turned back it isn't looked at again,
-/// whatever was found in it before. The same when she deletes it first and turns the photo then.
+/// She deleted her face data while the photo was turned, or before the turn: turned back, no new
+/// scan runs.
 #[test]
-fn deleted_face_data_stays_deleted_when_a_photo_is_turned_back() {
+fn no_new_scan_when_a_photo_is_turned_back_after_face_data_was_deleted() {
     for (found_there, forget_at) in [(true, "k2"), (false, "k2"), (true, "h")] {
         let t = open();
         let see = |key: &str| if key == "k2" && !found_there { vec![] } else { vec![found(0.1, SAM)] };
@@ -666,6 +666,34 @@ fn a_decided_face_not_found_again_in_the_same_picture_stays() {
             let toms: i64 = t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM faces WHERE abs(x - 0.6) < 0.01", [], |r| r.get(0)));
             assert_eq!(toms, again.len() as i64, "an open one is what was found now ({tom})");
         }
+    }
+}
+
+/// "Not in this group" is an answer: the face stays out of the group when its photo is turned, and
+/// when it is turned back.
+#[test]
+fn a_face_taken_out_of_its_group_stays_out_when_its_photo_is_turned() {
+    let t = open();
+    let see = |_: &str| vec![Found { score: 0.95, ..found(0.1, SAM) }];
+    for hash in ["h", "other", "third"] {
+        photo(&t, hash, hash);
+    }
+    scan(&t, &see);
+    t.regroup();
+    let f = face_at(&t, "h", 0.1);
+    let g = t.state(f).grp.expect("control: in a group");
+    t.with(|ix| faces::remove(ix, Who::Group(g), f));
+    let out = |key: &str| {
+        t.regroup();
+        assert!(t.state(face_at(&t, "other", 0.1)).grp.is_some(), "control: {key}: the others are a group");
+        let hidden: i64 = t.with(|ix| ix.conn().query_row("SELECT hidden FROM faces WHERE thumb = ?1", [key], |r| r.get(0)));
+        assert_eq!((t.state(face_at(&t, key, 0.1)).grp, hidden), (None, 2), "{key}: still out of the group");
+    };
+    out("h");
+    for key in ["k2", "h"] {
+        photo(&t, "h", key);
+        assert_eq!(scan(&t, &see), [key]);
+        out(key);
     }
 }
 

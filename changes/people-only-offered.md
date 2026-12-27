@@ -23,5 +23,5 @@ Data checklist:
 - At the same time: the note is written in the same step as the answer; a grouping worked out before the answer and written after it adds nobody.
 - Partly failed: answer and note are saved together or not at all.
 - Through the route: naming, merging and Undo are tested through the server's own routes.
-- Privacy: face data somebody deleted doesn't return when a photo is turned back; nothing new leaves the server or goes into a log.
+- Privacy: nothing new leaves the server or goes into a log.
 - Old data: four small tables of its own, made when first used; no new index version, so the version before opens it. The first start puts down once which photos were looked at and that the faces there are only offered; it deletes nothing.
