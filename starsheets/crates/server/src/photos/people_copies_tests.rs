@@ -175,7 +175,7 @@ fn any_set_of_pairs_gives_tiles_whose_faces_all_match() {
         let (mut ids, mut at) = (Vec::new(), HashMap::new());
         for t in &names {
             for x in [0.1, 0.13, 0.6] {
-                if rng(&mut s) % 3 != 0 {
+                if !rng(&mut s).is_multiple_of(3) {
                     let id = ix.face(t, x, E);
                     ids.push(id);
                     at.insert(id, (t.clone(), x));
@@ -226,7 +226,7 @@ fn undo_on_a_tile_gives_each_face_its_own_state() {
             copy(&ix, x, y);
         }
         let t = seen(&ix, "ada", p, None);
-        assert_eq!(t, [f.clone()]);
+        assert_eq!(t, std::slice::from_ref(&f));
         let was: Vec<_> = f.iter().map(|&i| ix.state(i)).collect();
         assert!(was[0].auto == 0 && was[1].auto == 1 && was[2].auto == 1 && was[1].ok != was[2].ok, "three different ones: {was:?}");
         ix.act("ada", p, act, "s1", &t[0]);
