@@ -9,6 +9,8 @@ ada types and clicks in a real browser; bob saves through the API.
   theme : a slide clicked in the list, then Edit theme, then Delete, Backspace and Ctrl+X. WANTED: every slide is still there.
   list : a slide clicked in the list, then Delete. WANTED: that slide goes, and Undo brings it back.
   history : an older version is picked while the server is slow. WANTED: Restore cannot be pressed until it is shown.
+  wayback : an older version was shown, and the file is slow to come back; notes typed meanwhile. WANTED: the page says they
+    are not taken, the notes box lets go when the file is there, and notes typed after a click are saved.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
 
@@ -16,7 +18,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["pause", "leave", "ctrls", "colleague", "twice", "theme", "list", "history"]
+CASES = ["pause", "leave", "ctrls", "colleague", "twice", "theme", "list", "history", "wayback"]
 J = {"content-type": "application/json"}
 THUMB2 = (130, 315)  # slide 2 in the list
 
@@ -237,6 +239,40 @@ def history(d):
     d.res["and restored"] = bool(s.wait_for(lambda: "NEWEST" not in d.file("slides"), 20))
 
 
+def wayback(d):
+    s = d.s
+    held = []
+    page = lambda: ((s.snapshot("shell") or {}).get("history") or {}).get("page")  # noqa: E731
+    with s.setup():
+        s.hook("insert.textBox", rect=[100, 100, 300, 40], text="NEWEST")
+        s.need(s.wait_for(lambda: "NEWEST" in d.file("slides") and d.saved(), 40), "a newer version")
+        s.click_text("save-icon")
+        rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
+        s.need(s.wait_for(rows, 20, 0.2), "an older version in the panel")
+        s.click_text(rows()[-1])
+        s.need(s.wait_for(lambda: "NEWEST" not in (s.snapshot("shapeDump") or "") and page() == "older", 20, 0.2), "the older version is shown")
+        s.pg.route(re.compile(rf"/api/files/{d.fid}$"), lambda route: held.append(route) if route.request.method == "GET" else route.continue_())
+        s.click_text("history:close")
+        s.need(s.wait_for(lambda: held and page() == "returning", 10, 0.2), "the file is asked for")
+    d.notes("TOOEARLY")
+    s.pg.wait_for_timeout(300)
+    s.shot("wayback-waiting")
+    d.res["the page says it is not open yet"] = page() == "returning" and "isn't open yet" in json.dumps(s.snapshot("shell"), ensure_ascii=False).replace("\u2019", "'")
+    s.pg.unroute(re.compile(rf"/api/files/{d.fid}$"))
+    for r in held:
+        r.continue_()
+    s.need(s.wait_for(lambda: page() == "live", 20, 0.2), "the file is back")
+    s.pg.wait_for_timeout(500)
+    d.type("STRAY")
+    s.pg.wait_for_timeout(1000)
+    d.notes("KEPT")
+    d.res["notes typed after a click are saved"] = bool(s.wait_for(lambda: "KEPT" in d.file("notesSlides"), 20))
+    now = d.file("notesSlides")
+    d.res["nothing typed before that went into a slide"] = "TOOEARLY" not in now and "STRAY" not in now
+    print("  notes in the file:", now, flush=True)
+    s.shot("wayback")
+
+
 def main():
     pos = sys.argv[1:]
     br = pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")
@@ -249,7 +285,7 @@ def main():
                     s.sign_in("ada")
                     d = Deck(s, case)
                 res = d.res
-                {"pause": pause, "leave": leave, "ctrls": ctrls, "colleague": colleague, "twice": twice, "theme": theme, "list": in_list, "history": history}[case](d)
+                {"pause": pause, "leave": leave, "ctrls": ctrls, "colleague": colleague, "twice": twice, "theme": theme, "list": in_list, "history": history, "wayback": wayback}[case](d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

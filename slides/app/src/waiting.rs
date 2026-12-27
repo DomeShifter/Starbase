@@ -51,7 +51,7 @@ pub(crate) fn from_keyboard(e: &Event) -> bool {
 /// its own boxes and shortcuts have had their keys.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
 pub fn page(app: &mut SlideApp, shell: &mut crate::shell::Shell, ui: &mut Ui, drive: Option<&dyn Drive>, look: &Look) {
-    let Some((drive, none)) = drive.and_then(|d| d.no_file().map(|n| (d, n))) else { return app.ui(ui) };
+    let Some((drive, none)) = drive.and_then(|d| d.no_file().map(|n| (d, n))) else { return slides(app, ui) };
     let typed = ui.input_mut(|i| {
         let typed = i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::PasteImage(_)));
         i.events.retain(|e| !from_keyboard(e));
@@ -61,7 +61,7 @@ pub fn page(app: &mut SlideApp, shell: &mut crate::shell::Shell, ui: &mut Ui, dr
         drive.say_not_open();
     }
     let area = ui.available_rect_before_wrap();
-    app.ui(ui);
+    slides(app, ui);
     // Over all of it, so it takes every click.
     let _ = ui.interact(area, egui::Id::unique("slides_no_file"), Sense::click_and_drag());
     let mut over = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -90,13 +90,42 @@ pub fn page(app: &mut SlideApp, shell: &mut crate::shell::Shell, ui: &mut Ui, dr
     }
 }
 
-/// Whether the keyboard is in a box of the window itself (the name, Share…).
-pub fn in_own_box(ctx: &egui::Context) -> bool {
-    starbase_design::typing::is_typing(ctx)
+/// Where [`slides`] leaves which text box of the slides has the keyboard.
+fn slides_box_id() -> egui::Id {
+    egui::Id::unique("slides_box_with_the_keys")
 }
 
-/// Another presentation goes on the page.
-pub fn let_go(_ctx: &egui::Context) {}
+/// The slides with all that DeckCraft draws around them. A text box that has the keyboard says so
+/// when it is drawn, so one that speaks up in here is DeckCraft's.
+fn slides(app: &mut SlideApp, ui: &mut Ui) {
+    let speaks = |ui: &Ui| ui.ctx().output(|o| o.ime.as_ref().map(|i| i.owner));
+    let above = speaks(ui);
+    app.ui(ui);
+    let here = speaks(ui).filter(|id| above != Some(*id));
+    ui.data_mut(|d| d.insert_temp(slides_box_id(), here));
+}
+
+/// The text box of the slides (notes, outline, alt text…) that has the keyboard.
+fn box_of_the_slides(ctx: &egui::Context) -> Option<egui::Id> {
+    let here = ctx.data(|d| d.get_temp::<Option<egui::Id>>(slides_box_id())).flatten();
+    here.filter(|id| ctx.memory(|m| m.has_focus(*id)))
+}
+
+/// Whether the keyboard is in a box of the window itself (the name, Share…). What is typed in one
+/// of the slides' boxes belongs to the presentation on the page, and goes when that one goes.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+pub fn in_own_box(ctx: &egui::Context) -> bool {
+    starbase_design::typing::is_typing(ctx) && box_of_the_slides(ctx).is_none()
+}
+
+/// Another presentation goes on the page: the slides' boxes are the same ones for it, so they let go
+/// of the keyboard, or the next letters would go into its first slide.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+pub fn let_go(ctx: &egui::Context) {
+    if let Some(id) = box_of_the_slides(ctx) {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+}
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "waiting_tests.rs"]
