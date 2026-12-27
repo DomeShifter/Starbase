@@ -92,7 +92,9 @@ fn regroup_and_round_at_20000_faces() {
     let id: i64 = lock.lock().unwrap().conn().query_row("SELECT MAX(id) FROM faces WHERE person IS NULL", [], |r| r.get(0)).unwrap();
     faces::name(&lock.lock().unwrap(), faces::Who::Loose(id), "ada", "Sam").unwrap();
     for run in 0..3 {
-        let (all, wait) = timed(&lock, || drop(faces::regroup(&lock, M).unwrap()));
+        let (all, wait) = timed(&lock, || {
+            faces::regroup(&lock, M).unwrap();
+        });
         eprintln!("SPEED regroup {run}: {all:?}, index held at most {wait:?}");
         let mut scan = Duration::ZERO;
         let (all, wait) = timed(&lock, || {
@@ -103,7 +105,7 @@ fn regroup_and_round_at_20000_faces() {
                 faces::keep(&lock.lock().unwrap(), &format!("n{n}"), M, &[found]).unwrap();
             }
             scan = t.elapsed();
-            drop(faces::regroup(&lock, M).unwrap());
+            faces::regroup(&lock, M).unwrap();
         });
         eprintln!("SPEED round of 16 {run}: {all:?} (writing faces {scan:?}), index held at most {wait:?}");
     }
