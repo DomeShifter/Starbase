@@ -30,6 +30,8 @@ struct Page {
     find: crate::findreplace::FindReplace,
     /// Two boxes in a dialog, when shown.
     dialog: Option<[String; 2]>,
+    /// The file is not open: the page that says so, in place of the cells (as web.rs).
+    absent: Option<crate::notopen::Absent>,
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
 }
@@ -62,6 +64,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         notes: Default::default(),
         find: Default::default(),
         dialog: None,
+        absent: None,
         spell: Default::default(),
         edit_menu: Default::default(),
     };
@@ -82,7 +85,10 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.spell.before(&ctx);
                 p.edit_menu.before(&mut p.app, &ctx);
                 p.input.before_grid(&ctx, focus);
-                p.app.ui(ui);
+                match &mut p.absent {
+                    Some(absent) => drop(absent.ui(ui)),
+                    None => p.app.ui(ui),
+                }
                 p.messages.wake(&p.app, &ctx);
                 p.input.after_grid(&ctx);
                 p.find.after_page(&mut p.app, &ctx);

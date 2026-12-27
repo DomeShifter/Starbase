@@ -5,7 +5,9 @@
 //! so with an Open button: a fresh click, which the browser allows. An app calls [`frame`] once a frame.
 //!
 //! No browser tells the page when its print window closes, and a long print can still be reading the frame then.
-//! So the last PDF's frame stays until the next print, never more than one.
+//! So the last PDF's frame stays until the next print, never more than one. The last tab's PDF stays too: that
+//! tab can be loaded again, or save the PDF from its viewer. The next print takes its address back, though not in
+//! the tab's first minute, when it may still be reading; the tab goes on showing its pages.
 
 #![cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code, reason = "the rules are used in the browser and in tests"))]
 
@@ -18,9 +20,12 @@ pub const OPEN: &str = "Open";
 /// Said when the PDF could not be handed over at all.
 pub const FAILED: &str = "Couldn't print, try again";
 
-/// How long (ms) a second press counts as the same one while the PDF still loads. After that the frame is not
-/// going to load, and a press starts again.
-const LOADS: f64 = 10_000.0;
+/// How long (ms) another press for the same pages is the same press: a double one, or a key that bounced.
+const AGAIN: f64 = 1_000.0;
+/// How long (ms) a frame gets to load its PDF, which is in the browser already. Then the PDF goes to a tab.
+const LOADS: f64 = 5_000.0;
+/// When (ms) a tab or a frame has surely read its PDF.
+const READ: f64 = 60_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -28,14 +33,30 @@ enum Stage {
     Loading,
     /// The browser was asked to print the frame.
     Printing,
-    /// The new tab was blocked: the message is up.
-    Blocked,
+    /// Open in a tab.
+    Tab,
+    /// The new tab was blocked. `told`: the message was up at some time; `up`: it was up last frame.
+    Blocked { told: bool, up: bool },
+}
+
+/// What is on the message bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bar {
+    Free,
+    /// The message about the blocked tab.
+    Ours,
+    /// One that goes by itself ("Moved to the bin   Undo").
+    Passing,
+    /// One that stays until it is closed: something was not saved. Nothing here takes its place.
+    Stays,
 }
 
 struct Job {
     n: u64,
     /// The PDF's address in the browser.
     url: String,
+    /// Which PDF: the same pages have the same one.
+    pages: u64,
     since: f64,
     stage: Stage,
     framed: bool,
@@ -50,6 +71,8 @@ enum Do {
     GiveBack(String),
     /// Once the tab or the frame has surely read it.
     GiveBackLater(String),
+    /// Draw a frame: [`Rules::frame`] has something to say.
+    Wake,
     Say,
 }
 
@@ -61,17 +84,20 @@ struct Rules {
 }
 
 impl Rules {
-    /// Whether a press at `now` starts a print; `false`: the one that is still loading is its answer.
-    fn starts(&self, now: f64) -> bool {
-        !self.job.as_ref().is_some_and(|j| j.stage == Stage::Loading && now - j.since < LOADS)
+    /// Whether a press for `pages` at `now` starts a print; `false`: it belongs to the press just before.
+    fn starts(&self, pages: u64, now: f64) -> bool {
+        !self.job.as_ref().is_some_and(|j| (j.pages == pages || j.stage == Stage::Loading) && j.stage == Stage::Loading && now - j.since < 10_000.0)
     }
 
-    fn start(&mut self, url: String, now: f64, framed: bool) -> Vec<Do> {
-        let mut out = self.finish();
+    fn start(&mut self, url: String, pages: u64, now: f64, framed: bool) -> Vec<Do> {
+        // Asked again for pages whose frame isn't there yet: a tab answers this press at once.
+        let stuck = self.job.as_ref().is_some_and(|_| false);
+        let framed = framed && !stuck;
+        let mut out = self.finish(now);
         self.count += 1;
         let n = self.count;
         out.push(if framed { Do::Frame(n, url.clone()) } else { Do::Tab(n, url.clone()) });
-        self.job = Some(Job { n, url, since: now, stage: Stage::Loading, framed });
+        self.job = Some(Job { n, url, pages, since: now, stage: Stage::Loading, framed });
         out
     }
 
@@ -80,9 +106,9 @@ impl Rules {
         self.job.as_mut().filter(|j| j.n == n && j.stage == Stage::Loading)
     }
 
-    /// The frame has loaded and was asked to print; `false`: the browser refused.
+    /// The frame has loaded and was asked to print; `false`: the browser refused, or it never loaded.
     fn framed(&mut self, n: u64, asked: bool) -> Vec<Do> {
-        let Some(j) = self.loading(n) else { return Vec::new() };
+        let Some(j) = self.loading(n).filter(|j| j.framed) else { return Vec::new() };
         if asked {
             j.stage = Stage::Printing;
             return vec![Do::GiveBackLater(j.url.clone())];
@@ -94,45 +120,57 @@ impl Rules {
     /// The new tab opened, or was blocked.
     fn tabbed(&mut self, n: u64, opened: bool) -> Vec<Do> {
         let Some(j) = self.loading(n) else { return Vec::new() };
-        if !opened {
-            j.stage = Stage::Blocked;
-            return vec![Do::Say];
-        }
-        let url = j.url.clone();
-        self.job = None;
-        vec![Do::GiveBackLater(url)]
-    }
-
-    fn blocked(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.stage == Stage::Blocked)
+        j.stage = if opened { Stage::Tab } else { Stage::Blocked { told: false, up: false } };
+        if opened { vec![Do::GiveBackLater(j.url.clone())] } else { vec![Do::Wake] }
     }
 
     /// Open was pressed on the message.
     fn open(&mut self, now: f64) -> Vec<Do> {
-        let Some(j) = self.job.as_mut().filter(|j| j.stage == Stage::Blocked) else { return Vec::new() };
+        let Some(j) = self.job.as_mut().filter(|j| matches!(j.stage, Stage::Blocked { .. })) else { return Vec::new() };
         (j.stage, j.since) = (Stage::Loading, now);
         vec![Do::Tab(j.n, j.url.clone())]
     }
 
     /// Ends the job: nothing of it stays in the browser.
-    fn finish(&mut self) -> Vec<Do> {
+    fn finish(&mut self, now: f64) -> Vec<Do> {
         let Some(j) = self.job.take() else { return Vec::new() };
         let mut out = Vec::new();
         if j.framed {
             out.push(Do::RemoveFrame);
         }
-        out.push(Do::GiveBack(j.url));
+        let reading = j.stage == Stage::Tab && now - j.since < READ;
+        out.push(if reading { Do::GiveBackLater(j.url) } else { Do::GiveBack(j.url) });
         out
     }
 
-    /// Once a frame: Open was pressed (`open`), or the message is gone (`shown`: it is still up).
-    fn frame(&mut self, now: f64, open: bool, shown: bool) -> Vec<Do> {
+    /// Once a frame: Open was pressed (`open`), and what the message bar shows.
+    fn frame(&mut self, now: f64, open: bool, bar: Bar) -> Vec<Do> {
         if open {
-            self.open(now)
-        } else if self.blocked() && !shown {
-            self.finish()
-        } else {
-            Vec::new()
+            return self.open(now);
+        }
+        let Some(j) = self.job.as_mut() else { return Vec::new() };
+        match &mut j.stage {
+            Stage::Loading if j.framed && now - j.since >= LOADS * 1e9 => {
+                let n = j.n;
+                self.framed(n, false)
+            }
+            Stage::Blocked { told, up } => match bar {
+                Bar::Ours => {
+                    (*told, *up) = (true, true);
+                    Vec::new()
+                }
+                // Closed.
+                Bar::Free if *up => self.finish(now),
+                Bar::Free => vec![Do::Say],
+                // The answer to a press just made comes before a passing one; one that comes by later goes first.
+                Bar::Passing if !*told => vec![Do::Say],
+                Bar::Stays if !*told => vec![Do::Say],
+                Bar::Passing | Bar::Stays => {
+                    *up = false;
+                    self.finish(now)
+                }
+            },
+            _ => Vec::new(),
         }
     }
 }
@@ -142,9 +180,14 @@ fn say_blocked(ctx: &egui::Context) {
     crate::ui::message_bar::say_until_closed_with(ctx, OWNER, BLOCKED, OPEN);
 }
 
-/// Whether the message about the blocked tab is up.
-fn shown(ctx: &egui::Context) -> bool {
-    crate::ui::message_bar::current(ctx).is_some_and(|m| m.owner == OWNER)
+/// What the message bar shows now.
+fn bar(ctx: &egui::Context) -> Bar {
+    match crate::ui::message_bar::current(ctx) {
+        None => Bar::Free,
+        Some(m) if m.owner == OWNER => Bar::Ours,
+        Some(m) if m.until.is_infinite() => Bar::Stays,
+        Some(_) => Bar::Passing,
+    }
 }
 
 /// Once a frame, beside the message bar: answers its Open button.
@@ -160,7 +203,7 @@ pub use web::{in_tab, print};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{Do, FAILED, OWNER, Rules, say_blocked, shown};
+    use super::{Bar, Do, FAILED, LOADS, OWNER, READ, Rules, bar, say_blocked};
     use crate::ui::message_bar;
     use std::cell::RefCell;
     use std::collections::VecDeque;
@@ -169,8 +212,6 @@ mod web {
     use wasm_bindgen::closure::Closure;
 
     const FRAME_ID: &str = "starbase-print-frame";
-    /// When (ms) a tab or a frame has surely read its PDF.
-    const READ: i32 = 60_000;
 
     thread_local! {
         static RULES: RefCell<Rules> = RefCell::default();
@@ -189,17 +230,34 @@ mod web {
     }
 
     fn start(pdf: &[u8], framed: bool) {
-        let now = js_sys::Date::now();
-        if !RULES.with_borrow(|r| r.starts(now)) {
+        let (now, pages) = (now(), pages(pdf));
+        if !RULES.with_borrow(|r| r.starts(pages, now)) {
             return;
         }
         match address(pdf) {
-            Ok(url) => run(RULES.with_borrow_mut(|r| r.start(url, now, framed))),
+            Ok(url) => run(RULES.with_borrow_mut(|r| r.start(url, pages, now, framed))),
             Err(e) => {
                 log::error!("print: {e:?}");
-                with_ctx(|ctx| message_bar::say(ctx, OWNER, FAILED, None));
+                with_ctx(|ctx| {
+                    if bar(ctx) != Bar::Stays {
+                        message_bar::say(ctx, OWNER, FAILED, None);
+                    }
+                });
             }
         }
+    }
+
+    /// Milliseconds since the page came. Not the clock on the wall, which can be set back.
+    fn now() -> f64 {
+        web_sys::window().and_then(|w| w.performance()).map_or(0.0, |p| p.now())
+    }
+
+    /// Which PDF it is. The apps write no time or number of their own in it: the same pages are the same bytes.
+    fn pages(pdf: &[u8]) -> u64 {
+        use std::hash::{DefaultHasher, Hasher as _};
+        let mut h = DefaultHasher::new();
+        h.write(pdf);
+        h.finish()
     }
 
     pub fn frame(ctx: &egui::Context) {
@@ -209,8 +267,8 @@ mod web {
             }
         });
         let open = message_bar::take_action(ctx, OWNER);
-        let shown = shown(ctx);
-        run(RULES.with_borrow_mut(|r| r.frame(js_sys::Date::now(), open, shown)));
+        let bar = bar(ctx);
+        run(RULES.with_borrow_mut(|r| r.frame(now(), open, bar)));
     }
 
     fn with_ctx(say: impl FnOnce(&egui::Context)) {
@@ -227,6 +285,8 @@ mod web {
         while let Some(what) = list.pop_front() {
             match what {
                 Do::Frame(n, url) => {
+                    // A page at rest draws nothing: looked at again when the frame should have loaded.
+                    with_ctx(|ctx| ctx.request_repaint_after(std::time::Duration::from_millis(LOADS as u64 + 50)));
                     if let Err(e) = load(n, &url) {
                         log::warn!("print frame: {e:?}");
                         list.extend(RULES.with_borrow_mut(|r| r.framed(n, false)));
@@ -245,9 +305,10 @@ mod web {
                 Do::GiveBackLater(url) => {
                     let later = Closure::once_into_js(move || give_back(&url));
                     if let Some(w) = web_sys::window() {
-                        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(later.unchecked_ref(), READ);
+                        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(later.unchecked_ref(), READ as i32);
                     }
                 }
+                Do::Wake => with_ctx(|_| ()),
                 Do::Say => with_ctx(say_blocked),
             }
         }

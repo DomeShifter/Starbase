@@ -97,6 +97,8 @@ impl Absent {
 
     /// Draws the page where the cells would be. The button pressed, if any.
     pub fn ui(&mut self, ui: &mut Ui) -> Option<Act> {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(STANDS_IN), pass));
         let look = crate::theme::look();
         match &self.state {
             State::Opening => {
@@ -121,6 +123,15 @@ impl Absent {
             }
         }
     }
+}
+
+const STANDS_IN: &str = "starsheets_file_not_open";
+
+/// Whether the page of a file that isn't open is up (drawn in this pass or the one before). Printing the empty
+/// spreadsheet under it would give a blank page (card 648).
+pub fn stands_in(ctx: &egui::Context) -> bool {
+    let drawn = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(STANDS_IN)));
+    drawn.is_some_and(|pass| pass + 1 >= ctx.cumulative_pass_nr())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

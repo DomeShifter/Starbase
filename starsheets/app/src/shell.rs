@@ -1667,6 +1667,9 @@ pub fn run_entry(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
 
 /// `run_entry` with the parameters a menu entry carries (Freeze 2 rows, Sort sheet Z to A…).
 pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
+    if id == "file.print?" && crate::notopen::stands_in(ctx) {
+        return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
+    }
     if crate::menuactions::handles(id) {
         return run_steps(app, id, &params);
     }
@@ -1759,10 +1762,18 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 
 /// Ctrl+P does what File > Print does wherever the keyboard is. The grid's own key is deaf while a cell or a box is
 /// being typed in, so that press had no answer (card 648). The print comes a frame later: letters of this frame
-/// are in the cell then, and like every File command it enters the cell first.
-fn print_key(app: &mut SheetApp, ctx: &egui::Context) {
+/// are in the cell then, and like every File command it enters the cell first. `covered`: a window came over the
+/// page, so what was asked is dropped; printing when it closes would come out of nowhere.
+fn print_key(app: &mut SheetApp, ctx: &egui::Context, covered: bool) {
     let asked = egui::Id::unique("starsheets_print_key");
-    if ctx.data_mut(|d| d.remove_temp::<bool>(asked)).is_some() {
+    let print = ctx.data_mut(|d| d.remove_temp::<bool>(asked)).is_some();
+    if covered {
+        if print {
+            ctx.data_mut(|d| d.insert_temp(asked, true));
+        }
+        return;
+    }
+    if print {
         run_entry(app, ctx, "file.print");
     }
     let pressed = ctx.input_mut(|i| {
@@ -1790,7 +1801,7 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartf
     use egui::{Key, KeyboardShortcut, Modifiers};
     // Behind the About window they would change cells or open something on top of it.
     if starbase_design::about::is_open(ctx) {
-        return;
+        return print_key(app, ctx, true);
     }
     // Over an open window (Insert function, Share) the two Help keys do nothing (card 639).
     let covered = !help_windows.palette.is_open()
@@ -1801,11 +1812,9 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartf
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::Slash));
         });
     }
+    print_key(app, ctx, covered || help_windows.shortcuts.open || app.message.is_some());
     if help_windows.shortcuts.open {
         return;
-    }
-    if !covered && app.message.is_none() {
-        print_key(app, ctx);
     }
     // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.
     let held = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: true, .. })));

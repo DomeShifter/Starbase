@@ -89,3 +89,124 @@ fn ctrl_p_on_a_value_the_sheet_refuses_says_why() {
     assert!(h.query_all_by_label("Close").count() > 0, "the box with the reason is on the screen");
     assert!(h.state().app.editor.as_ref().is_some_and(|e| e.text == "5"), "what was typed is still there");
 }
+
+/// While the file is being read, or can't be opened, an empty spreadsheet stands there: a blank page came out.
+#[test]
+fn a_file_that_is_not_open_is_not_printed() {
+    for (key, failed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut h, got) = printing();
+        let mut absent = crate::notopen::Absent::opening();
+        if failed {
+            absent.failed(starbase_design::ui::not_open::Why::Away);
+        }
+        h.state_mut().absent = Some(absent);
+        h.run_steps(2);
+        if key {
+            ctrl_p(&mut h, false);
+        } else {
+            let ctx = h.ctx.clone();
+            crate::shell::run_entry(&mut h.state_mut().app, &ctx, "file.print");
+        }
+        h.run_steps(3);
+        assert_eq!(got.borrow().len(), 0, "key: {key}");
+        assert!(h.query_by_label(crate::notopen::NOT_OPEN).is_some(), "key: {key}");
+        // Once the file is there it prints.
+        h.state_mut().absent = None;
+        h.run_steps(2);
+        ctrl_p(&mut h, false);
+        h.run_steps(3);
+        assert_eq!(got.borrow().len(), 1, "key: {key}");
+    }
+}
+
+/// Nor does File > Download give an empty file with the name of the one that isn't there. Everything of the File
+/// menu that hands out the workbook is in `MENUS`: a new row is tried here by itself.
+#[test]
+fn a_file_that_is_not_open_is_not_downloaded() {
+    fn commands(items: &'static [crate::shell::Item], out: &mut Vec<&'static str>) {
+        for item in items {
+            match item {
+                crate::shell::Item::Cmd(_, id, _) if id.starts_with("file.") && *id != "file.open" => out.push(id),
+                crate::shell::Item::Sub(_, inner) => commands(inner, out),
+                _ => {}
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    for (_, items) in crate::shell::MENUS {
+        commands(items, &mut ids);
+    }
+    assert!(ids.len() >= 5, "the four downloads and Print: {ids:?}");
+    let mut wrong = Vec::new();
+    for id in ids {
+        let (mut h, printed) = printing();
+        let got = Rc::new(RefCell::new(0));
+        let keep = got.clone();
+        h.state_mut().app.services.download = Some(Box::new(move |_: &str, _: &[u8]| *keep.borrow_mut() += 1));
+        let run = |h: &mut Sheets| {
+            let ctx = h.ctx.clone();
+            crate::shell::run_entry(&mut h.state_mut().app, &ctx, id);
+            h.run_steps(3);
+            *got.borrow() + printed.borrow().len()
+        };
+        h.state_mut().absent = Some(crate::notopen::Absent::opening());
+        h.run_steps(2);
+        let files = run(&mut h);
+        if files != 0 || h.query_by_label(crate::notopen::NOT_OPEN).is_none() {
+            wrong.push(format!("{id}: {files} given out, or not said why"));
+        }
+        // With a spreadsheet on the page it works as always.
+        h.state_mut().absent = None;
+        h.run_steps(2);
+        let files = run(&mut h);
+        if files != 1 {
+            wrong.push(format!("{id}: {files} given out once the file is there"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Pressed in the very frame a window opened: it must not print when that window is closed.
+#[test]
+fn a_window_that_opens_in_between_drops_the_print() {
+    let (mut h, got) = printing();
+    ctrl_p(&mut h, false);
+    h.state_mut().dialog = Some(Default::default());
+    h.run_steps(3);
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    assert_eq!(got.borrow().len(), 0);
+}
+
+/// A slow page gets Ctrl+P and what is typed after it in one frame, or that in the very frame the print comes.
+#[test]
+fn letters_after_an_arrow_go_in_the_next_cell() {
+    for later in [false, true] {
+        let (mut h, got) = printing();
+        text(&mut h, "half");
+        h.run_steps(2);
+        ctrl_p(&mut h, false);
+        if later {
+            h.run_steps(1);
+        }
+        push(&mut h, Key::ArrowRight, Modifiers::NONE);
+        text(&mut h, "next");
+        h.run_steps(4);
+        press(&mut h, Key::Enter);
+        h.run_steps(2);
+        assert_eq!((cell(&h, "B3").as_str(), cell(&h, "C3").as_str()), ("half", "next"), "in the next frame: {later}");
+        assert_eq!(got.borrow().len(), 1, "in the next frame: {later}");
+    }
+}
+
+/// The browser knows a double press by its bytes (`starbase_design::browser_print`).
+#[test]
+fn the_same_page_gives_the_same_pdf() {
+    let (mut h, got) = printing();
+    for _ in 0..2 {
+        ctrl_p(&mut h, false);
+        h.run_steps(3);
+    }
+    let got = got.borrow();
+    assert!(got.len() == 2 && got[0] == got[1]);
+}
