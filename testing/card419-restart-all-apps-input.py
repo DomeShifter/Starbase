@@ -14,7 +14,7 @@ it is opened again).
 Notes saves a note when it is added, so there each round adds notes one after another.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card419-restart-all-apps-input.py
      [apps=docs,slides,notes,kanban] [cases=typing,...] [lose]
-`lose` is the check of the check: from the first restart on no save gets through any more, and every case must say FAIL.
+`lose` is the check of the check: from the moment of the restart on no save gets through any more, and every case must say FAIL.
 Exit 1 on any FAIL, 3 when the test itself is broken (no restart seen, the moment was missed)."""
 import base64, html, io, json, os, re, secrets, socket, struct, sys, threading, time, traceback, urllib.request, zipfile, zlib
 
@@ -60,7 +60,7 @@ class Relay:
     def arm(self, mode, least=0): self.caught.clear(); self.stored = False; self.least = least; self.mode = mode
 
     def restart(self):
-        self.n += 1; self.note("asked for restart", self.n); print(f"RESTART NOW {self.n}", flush=True); self.caught.set()
+        self.n += 1; self.note("asked for restart", self.n); self.block = True; print(f"RESTART NOW {self.n}", flush=True); self.caught.set()
 
     def accept(self):
         while True:
@@ -212,11 +212,17 @@ class Notes(App):
     def click(self, name):
         r = self.s.wait_for(lambda: self.s.snapshot("targets").get(name), 10, 0.1)
         self.s.need(r, f"{name} is on the page"); self.s.pg.mouse.click(r[0], r[1])
+    def until(self, what, name, done):
+        """Clicks `name()` until `done`: the line "can't be reached" comes and goes above the wall, so what was read may have moved since."""
+        for _ in range(4):
+            if done() or (self.click(name()) or self.s.wait_for(done, 2, 0.1)): return
+            print(f"  clicked again: {what}", flush=True)
+        self.s.need(False, what, self.me())
     def add(self, word):
-        self.click("notes:new" if not self.me().get("draftOpen") else "notes:new-text")
-        self.s.wait_for(lambda: self.s.snapshot("targets").get("notes:new-text"), 5, 0.1); self.click("notes:new-text")
-        self.s.pg.keyboard.type(word, delay=25); self.click("notes:add"); self.want.append(word)
-        self.s.wait_for(lambda: not self.me().get("draftChars"), 5, 0.1)
+        self.until("the box is open with the cursor in it", lambda: "notes:new-text" if "notes:new-text" in self.s.snapshot("targets") else "notes:new", lambda: self.me().get("draftFocus"))
+        self.s.pg.keyboard.type(word, delay=25); chars = lambda: self.me().get("draftChars")  # noqa: E731
+        self.s.need(self.s.wait_for(lambda: chars() == len(word), 5, 0.1), "every letter typed is in the box", chars())
+        self.want.append(word); self.until("the note is added", lambda: "notes:add", lambda: not chars())
     def copies(self): return [f["name"] for f in self.ask("GET", "/api/notes").json().get("notebooks", []) if self.stem in f["name"] and f["id"] != self.fid]
     def on_server(self): return self.api.get(f"{self.direct}/api/notes/{self.fid}").json()["notes"]
     def stored(self): return sorted(n["text"] for n in self.on_server() if n["state"] == "active")
@@ -224,8 +230,10 @@ class Notes(App):
     def message(self): m = self.me(); return [m.get("error"), m.get("waiting"), "dirty" if m.get("dirty") else "", *m.get("itemOps", [])]
     def delete(self, word, undo):
         """Opens the note that says `word` and deletes it; `undo`: and brings it back from the message bar."""
-        at = next(i for i, n in enumerate(self.me()["notes"]) if n["text"] == word)
-        self.click(f"notes:card:{at}"); self.s.pg.wait_for_timeout(300); self.click("notes:note-delete"); self.want.remove(word)
+        nid = next(n["id"] for n in self.me()["notes"] if n["text"] == word)
+        card = lambda: f"notes:card:{[n['id'] for n in self.me()['notes']].index(nid)}"  # noqa: E731
+        self.until("that note is open", card, lambda: self.me().get("noteDialog") == nid); self.s.pg.wait_for_timeout(300)
+        self.until("the note is deleted", lambda: "notes:note-delete", lambda: not self.me().get("noteDialog")); self.want.remove(word)
         self.s.need(self.s.wait_for(lambda: word not in [n["text"] for n in self.me()["notes"]], 10, 0.1), "the note is off the wall")
         if undo:
             self.click("message:undo"); self.want.append(word)
@@ -290,7 +298,6 @@ def one_round(a, moment, word):
     s.need(r.caught.is_set(), f"{moment}: the moment came", r.log[-12:])
     s.need(back, f"{moment}: a restart was seen", r.log[-12:])
     s.need(moment not in ("answer", "delete", "undo") or r.stored, "the save was stored and its answer held", r.log[-12:])
-    r.block = True
     a.finish(); wrong = {}
     want = sorted(a.want) if isinstance(a.want, list) else a.want
     if not s.wait_for(lambda: shown(a.stored()) == shown(want) and a.calm(), SETTLE, 0.5):
