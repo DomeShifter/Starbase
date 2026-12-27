@@ -309,6 +309,7 @@ fn body_text_of(doc: &wordcraft_doc::Document) -> String {
 
 #[test]
 fn ignore_and_add_leave_the_text_as_it_is() {
+    let _alone = crate::words::alone_with_the_list();
     for (n, button) in ["Ignore", "Ignore all", "Add to dictionary"].into_iter().enumerate() {
         let word = format!("zqcardsix{}", ["a", "b", "c"][n]);
         let mut h = open(&format!("The {word} cat.\nA {word} dog."));

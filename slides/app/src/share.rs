@@ -159,6 +159,13 @@ impl Share {
         let bar = starbase_design::ui::message_bar::show_editor(ctx);
         if let Some(b) = bar.action {
             crate::shell::target(ctx, "share: undo", b);
+            crate::shell::target(ctx, "message-bar:action", b);
+        }
+        if let Some(b) = bar.second {
+            crate::shell::target(ctx, "message-bar:second", b);
+        }
+        if let Some(b) = bar.close {
+            crate::shell::target(ctx, "message-bar:close", b);
         }
         if starbase_design::ui::message_bar::take_action(ctx, BAR)
             && let Some(b) = self.undo.take()

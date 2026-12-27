@@ -2698,9 +2698,14 @@ fn s574_file_settings_opens_over_the_document() {
 
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
 fn serve(server: &mut starbase_spell::own_words::Words) {
+    serve_with(server, "The Qzclick word");
+}
+
+/// The same with `text` as the document's: a new word is kept as it is written there.
+pub(crate) fn serve_with(server: &mut starbase_spell::own_words::Words, text: &str) {
     use starbase_spell::word_sync::{List, Op};
     let mut answer = None;
-    while let Some(op) = crate::words::step(answer.take(), || "The Qzclick word".into()) {
+    while let Some(op) = crate::words::step(answer.take(), || text.into()) {
         let did = match op {
             Op::Read | Op::New { .. } => Default::default(),
             Op::Change { change, .. } => starbase_spell::own_words::apply(server, &change, Some("2026-12-25")),
@@ -2735,6 +2740,7 @@ fn open_spelling(h: &mut Harness<'static, Win>) {
 #[test]
 fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
     use crate::words::Browser;
+    let _alone = crate::words::alone_with_the_list();
     crate::dict::install_embedded();
     crate::words::start_again();
     let mut server: starbase_spell::own_words::Words = [("qzaccount".to_string(), starbase_spell::own_words::Entry::new("Qzaccount"))].into();

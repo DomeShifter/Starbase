@@ -220,6 +220,7 @@ mod tests {
     /// these preferences. A copy from an earlier version is taken out.
     #[test]
     fn s634_own_words_stay_out_of_the_preferences() {
+        let _alone = crate::words::alone_with_the_list();
         let mut a = app();
         wordcraft_engine::proof::add_word("qzprefsword");
         let with = PrefsSync::new(None).changed(&a).unwrap();
