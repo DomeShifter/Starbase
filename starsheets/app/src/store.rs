@@ -35,12 +35,42 @@ pub(crate) struct Pasted {
 /// The answer to one call: the status and the body, or why there was none.
 pub(crate) type Answer = Result<(u16, Vec<u8>), String>;
 /// What to do with the answer; it runs on the UI thread, during [`Store::poll`] or straight away.
-/// The files of a picked folder: path from the folder, bytes, last-modified time (ms; 0 = unknown).
-pub(crate) type PickedFolder = Vec<(String, Vec<u8>, u64)>;
-/// Gets each picked file: name, bytes and its last-modified time (ms since 1970; 0 = unknown).
-/// The date travels with the bytes, never through a shared list (card 193 S4 data review 3).
-pub(crate) type GotFile = Box<dyn Fn(String, Vec<u8>, u64)>;
 pub(crate) type Done = Box<dyn FnOnce(Answer)>;
+/// The bytes of a picked or dropped file; `None` when the browser could not read it. Such a file is
+/// handed on all the same, so that the person is told its name (card 675).
+pub(crate) type FileRead = Option<Vec<u8>>;
+/// Gets a file's bytes, once they are read.
+pub(crate) type GotRead = Box<dyn FnOnce(FileRead)>;
+/// Gets the files picked in one go, before any of them is read.
+pub(crate) type GotFile = Box<dyn Fn(Vec<PickedFile>)>;
+
+/// A file the person picked or dropped. What it is, is known at once; its bytes come when they are
+/// asked for ([`PickedFile::read`]), which can take long or never answer (card 675). Its date travels
+/// with it, never through a shared list (card 193 S4 data review 3).
+pub(crate) struct PickedFile {
+    /// Its name, or its path from the folder picked (`Pics/2024/a.jpg`).
+    pub name: String,
+    pub size: u64,
+    /// Last-modified time (ms since 1970; 0 = unknown).
+    pub modified: u64,
+    read: Box<dyn FnOnce(GotRead)>,
+}
+
+impl PickedFile {
+    pub fn new(name: String, size: u64, modified: u64, read: Box<dyn FnOnce(GotRead)>) -> Self {
+        Self { name, size, modified, read }
+    }
+    /// A file whose bytes are here already (`None`: it could not be read).
+    #[cfg_attr(all(target_arch = "wasm32", not(test)), allow(dead_code))]
+    pub fn here(name: String, bytes: FileRead, modified: u64) -> Self {
+        let size = bytes.as_ref().map_or(0, |b| b.len() as u64);
+        Self::new(name, size, modified, Box::new(move |got| got(bytes)))
+    }
+    /// Reads it; `got` is called with the bytes, now or later.
+    pub fn read(self, got: GotRead) {
+        (self.read)(got);
+    }
+}
 
 /// `?a=1&new=doc&dir=X` without `key`: `?a=1&dir=X` ("" when nothing is left).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -101,12 +131,16 @@ pub(crate) trait Store {
     /// Starts a new spreadsheet, or a new document, saved in `folder`.
     #[allow(dead_code)] // card 293 S5: Drive uses the New popup now; the editors still use it until S8
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
-    /// Asks which files to upload; `got` gets each one picked (name, bytes, modified).
+    /// Asks which files to upload; `got` gets all those picked at once.
     fn pick_files(&self, got: GotFile);
+    /// Asks for one file (a new version of a file); a drop on the chooser can still hand over more.
+    fn pick_one(&self, got: GotFile) {
+        self.pick_files(got);
+    }
     /// Asks for a folder to upload; `got` gets all its files at once, named by path from the folder
     /// picked (`Pics/2024/a.jpg`). Only the web app offers it.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    fn pick_folder(&self, _got: Box<dyn Fn(PickedFolder)>) {}
+    fn pick_folder(&self, _got: GotFile) {}
     /// Asks for pictures and videos (a phone offers its camera roll and camera); default: any file.
     fn pick_media(&self, got: GotFile) {
         self.pick_files(got);
@@ -404,7 +438,11 @@ impl Store for ServerStore {
         crate::web::pick_any(got);
     }
 
-    fn pick_folder(&self, got: Box<dyn Fn(PickedFolder)>) {
+    fn pick_one(&self, got: GotFile) {
+        crate::web::pick_one(got);
+    }
+
+    fn pick_folder(&self, got: GotFile) {
         crate::web::pick_folder(got);
     }
 

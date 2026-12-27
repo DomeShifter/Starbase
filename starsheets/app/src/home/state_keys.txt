@@ -154,6 +154,7 @@
 # not filled: home photos.tree.tree.unreachable
 # not filled: home photos.types
 # not filled: home photos.upload.files
+# not filled: home photos.upload.left_out
 # not filled: home photos.viewer.info_detail
 # not filled: home photos.viewer.info_edit
 # not filled: home photos.viewer.moving
@@ -185,6 +186,8 @@
 # not filled: home tree.share_blocked
 # not filled: home tree.unreachable
 # not filled: home undo
+# not filled: home uploads.files
+# not filled: home uploads.left_out
 # not filled: home version_panel.cursor
 # not filled: home version_panel.expanded
 # not filled: home version_panel.menu
@@ -317,6 +320,7 @@
 # not filled: photomode tree.tree.unreachable
 # not filled: photomode types
 # not filled: photomode upload.files
+# not filled: photomode upload.left_out
 # not filled: photomode viewer.info_detail
 # not filled: photomode viewer.info_edit
 # not filled: photomode viewer.moving
@@ -850,6 +854,7 @@ home photos.upload.bytes_total
 home photos.upload.done
 home photos.upload.failed
 home photos.upload.files
+home photos.upload.left_out
 home photos.upload.skipped
 home photos.upload.total
 home photos.viewer
@@ -1020,6 +1025,16 @@ home undoDone
 home undoQueued
 home undoWaiting
 home undoing
+home uploads
+home uploads.busy
+home uploads.bytes_done
+home uploads.bytes_total
+home uploads.done
+home uploads.failed
+home uploads.files
+home uploads.left_out
+home uploads.skipped
+home uploads.total
 home version_panel
 home version_panel.can_compare
 home version_panel.can_copy
@@ -1418,6 +1433,7 @@ photomode upload.bytes_total
 photomode upload.done
 photomode upload.failed
 photomode upload.files
+photomode upload.left_out
 photomode upload.skipped
 photomode upload.total
 photomode viewer
