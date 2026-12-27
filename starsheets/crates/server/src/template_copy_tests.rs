@@ -336,4 +336,7 @@ fn the_list_of_content_types_loses_the_comments_whatever_their_case() {
     let odd = types(MAIN).replace("/word/comments.xml", "/Word/Comments.XML");
     let out = part(&made(&file(&[("[Content_Types].xml", &odd)]), true), "[Content_Types].xml");
     assert!(!out.contains("Comments.XML") && !out.contains("people"), "{out}");
+    let gone = BTreeSet::from(["word/Comments.xml".to_string()]);
+    let out = fresh_types(&types(MAIN), "word/document.xml", true, &gone).unwrap_or_default();
+    assert!(!out.contains("comments.xml") && out.contains("people"), "the part's own name has the capital: {out}");
 }

@@ -1700,7 +1700,17 @@ pub fn status_chip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, labe
 /// colour with an icon and one line of text, e.g. "You can view this folder. To add or change
 /// files, ask Sam, who owns it."
 pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str) -> Response {
-    Frame::NONE
+    strip(ui, look, icon, words, None).0
+}
+
+/// [`notice_strip`] with a button after the words: its place, and whether it was clicked.
+pub fn notice_strip_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, button: &str) -> (Rect, bool) {
+    strip(ui, look, icon, words, Some(button)).1.map_or((Rect::NOTHING, false), |b| (b.rect, b.clicked()))
+}
+
+fn strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, button: Option<&str>) -> (Response, Option<Response>) {
+    let mut pressed = None;
+    let r = Frame::NONE
         .fill(look.hover)
         .corner_radius(radius::BUTTON)
         .inner_margin(Margin::symmetric(12, 10))
@@ -1708,19 +1718,38 @@ pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, wor
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
+                if button.is_some() {
+                    // The words stand in the middle of the button's height.
+                    ui.set_min_height(size::BUTTON_HEIGHT);
+                }
                 if let Some(img) = icon {
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
                 ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                if let Some(b) = button {
+                    ui.add_space(space::S);
+                    pressed = Some(ui.add(secondary_button(look, b)));
+                }
             });
         })
-        .response
+        .response;
+    (r, pressed)
 }
 
 #[cfg(test)]
 mod reason_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn a_strips_words_stand_in_the_middle_of_its_button() {
+        let mut h = Harness::builder().with_size(vec2(600.0, 90.0)).build_ui(|ui| {
+            notice_strip_button(ui, &Look::LIGHT, None, "This is a template.", "New document from it");
+        });
+        h.run();
+        let (words, button) = (h.get_by_label("This is a template.").rect(), h.get_by_label("New document from it").rect());
+        assert!((words.center().y - button.center().y).abs() < 1.5, "{words:?} {button:?}");
+    }
 
     /// The segmented switch: one part per label, a click on the other part reports it.
     #[test]
