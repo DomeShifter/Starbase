@@ -134,3 +134,22 @@ fn a_viewer_gets_no_replace() {
     h.run_steps(2);
     assert_eq!((h.state().bar.find.as_str(), h.state().bar.with.as_str(), h.state().bar.replace), ("ab", "", false));
 }
+
+#[test]
+fn zz_probe() {
+    let mut out = String::new();
+    for evs in [
+        vec![key(Key::F, CTRL), letters("b"), key(Key::F, CTRL), letters("c")],
+        vec![key(Key::F, CTRL), letters("b"), select_all(), letters("c")],
+        vec![key(Key::F, CTRL), letters("b"), letters("x"), key(Key::ArrowLeft, egui::Modifiers::NONE), letters("c")],
+    ] {
+        let mut h = strip();
+        frame(&mut h, evs);
+        out += &format!("{:?} ", h.state().bar.find);
+        frame(&mut h, vec![key(Key::F, CTRL), letters("m")]);
+        out += &format!("{:?} ", h.state().bar.find);
+        frame(&mut h, vec![letters("n"), key(Key::F, CTRL), letters("o")]);
+        out += &format!("{:?} | ", h.state().bar.find);
+    }
+    panic!("{out}");
+}
