@@ -227,7 +227,8 @@ def busy(s):
 
 
 def quick(s):
-    """Letters and a whole click while the page is held up: they reach it in one go."""
+    """Letters and a whole click while the page is held up. The page takes the letters and the press in
+    one go; it runs once more for the release of a mouse button. All three in one go: see tap."""
     for what in ["cell, right", "cell", "row header", "column header", "filter button", "+"]:
         for n in range(2):
             fresh(s)
@@ -259,6 +260,47 @@ def quick(s):
             check(f"quick click, {what}, try {n + 1}: every letter in its cell, nothing replaced", c.get("C" + row) == "type" and names == sorted(NAMES), c)
 
 
+def tap(s):
+    """Letters and a whole tap in one go. The keys are real; the tap is made in the page as the last key comes up."""
+    if s.b.browser_type.name != "chromium":
+        return print("tap: left out, Firefox on a desktop has no touch events", flush=True)
+    for what in ["cell", "row header", "column header", "filter button", "+"]:
+        fresh(s)
+        a = at(s, "A2")
+        typing(s, "C4", "ty")
+        t = targets(s)
+        where = {"row header": (18, a[1]), "column header": (a[0], a[1] - HEADER_ABOVE_A2), "filter button": t.get("toolbar:filter_alt", ())[:2],
+                 "+": t.get("tabs:add", ())[:2]}.get(what, a)
+        s.need(where, f"{what} is on the screen")
+        s.pg.evaluate("""([x, y]) => {
+            const on = document.querySelector("canvas");
+            window.addEventListener("keyup", e => {
+                if (e.key !== "e") return;
+                const touch = new Touch({ identifier: 7, target: on, clientX: x, clientY: y });
+                const send = (kind, down) => on.dispatchEvent(new TouchEvent(kind, { bubbles: true, cancelable: true, touches: down, targetTouches: down, changedTouches: [touch] }));
+                send("touchstart", [touch]);
+                send("touchend", []);
+                window.tapped = true;
+            }, { capture: true });
+            setTimeout(() => { const t = performance.now(); while (performance.now() - t < 1500); }, 150);
+        }""", list(where))
+        time.sleep(0.4)
+        os.system("xdotool type --delay 5 pe")
+        time.sleep(2.2)
+        s.need(s.pg.evaluate("() => window.tapped === true"), "the tap was made")
+        s.shot(f"card674-tap-{what.replace(' ', '')}")
+        if what == "+":
+            new = s.snapshot("sheetIndex")
+            c = cells(s)
+            check("tap, +: the new sheet is empty", new == 1 and not c, (new, c))
+            s.hook("sheet.activate", sheet=0)
+        else:
+            done(s)
+        c = cells(s)
+        names = sorted(t for a, t in c.items() if a[0] == "A")
+        check(f"tap, {what}: every letter in its cell, nothing replaced", c.get("C4") == "type" and names == sorted(NAMES), c)
+
+
 HEADER_ABOVE_A2 = 32
 
 
@@ -271,7 +313,7 @@ def main():
     with Session(o.browser, testn=o.testn, outdir="shots", theme="light") as s:
         with s.setup("sign in"):
             s.sign_in("ada", "adapassword")
-        for part in [menus, right_clicks, headers, sums, undo, plus, heads_up, busy, quick]:
+        for part in [menus, right_clicks, headers, sums, undo, plus, heads_up, busy, quick, tap]:
             if o.only and o.only not in part.__name__:
                 continue
             try:
