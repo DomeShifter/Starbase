@@ -27,7 +27,8 @@ const GRID_KEYS: &[(&str, &str)] = &[
     ("Go to the start of the sheet", "Ctrl+Home"),
     ("Go to the last cell with data", "Ctrl+End"),
     ("Find", "Ctrl+F"),
-    ("Next match, Previous match", "F3, Shift+F3"),
+    ("Next match", "F3"),
+    ("Previous match", "Shift+F3"),
 ];
 
 /// Whether a menu's right-hand text is a key combination (Number formats show examples there).
