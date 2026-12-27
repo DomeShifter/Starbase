@@ -37,6 +37,8 @@ pub struct Local {
     /// The server has answered a read in this page's life (a cached copy alone is not enough to
     /// reset from: it may miss choices made elsewhere since).
     fresh: bool,
+    /// The server didn't take the last save.
+    failed: bool,
 }
 
 /// Reads `{name: {"v", "t"}}` strictly: `None` if anything in it is not a valid entry.
@@ -134,6 +136,12 @@ impl Local {
     /// Names chosen here and not yet taken by the server.
     pub fn pending(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
+    }
+
+    /// Whether a choice for `name` waits because the account could not be read or the last save failed,
+    /// not only because its save is about to go.
+    pub fn stuck(&self, name: &str) -> bool {
+        self.pending.contains_key(name) && (self.failed || !self.fresh)
     }
 
     /// Chooses `v` for `name` (`Value::Null` = back to the default) at `now` (millis). Refused,
@@ -234,6 +242,7 @@ impl Local {
             self.drop_all();
             return;
         }
+        self.failed = false;
         let unchanged = |p: &Map<String, Value>, n: &str, e: &Value| p.get(n) == Some(e);
         match (status, body.map(|b| &b["settings"])) {
             (200, Some(s)) if read_area(s).is_some() => {
@@ -251,7 +260,7 @@ impl Local {
                     }
                 }
             }
-            _ => self.retry_after = now + RETRY_MS,
+            _ => (self.failed, self.retry_after) = (true, now + RETRY_MS),
         }
     }
 }
@@ -260,8 +269,49 @@ impl Local {
 pub fn forget() {
     crate::settings_view::forget_early();
     crate::units::forget_early();
+    crate::corrections::forget_early();
     #[cfg(target_arch = "wasm32")]
     web::forget();
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    stand_in::put(None);
+}
+
+/// Off the browser there is no copy, except the one a test puts here: [`get`], [`set`], [`owner`] and
+/// [`with_local`] then work on it as on the browser's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod stand_in {
+    use super::Local;
+
+    #[cfg(test)]
+    thread_local! {
+        static LOCAL: std::cell::RefCell<(Option<Local>, u64)> = const { std::cell::RefCell::new((None, 0)) };
+    }
+
+    /// Puts `l` in place of the copy that was there, which it gives back.
+    #[cfg(test)]
+    pub fn put(l: Option<Local>) -> Option<Local> {
+        LOCAL.with(|x| std::mem::replace(&mut x.borrow_mut().0, l))
+    }
+
+    /// The time from now on.
+    #[cfg(test)]
+    pub fn set_time(now: u64) {
+        LOCAL.with(|x| x.borrow_mut().1 = now);
+    }
+
+    /// Runs `f` on the copy and the time.
+    pub fn with<R>(f: impl FnOnce(&mut Local, u64) -> R) -> Option<R> {
+        #[cfg(test)]
+        return LOCAL.with(|x| {
+            let (l, now) = &mut *x.borrow_mut();
+            l.as_mut().map(|l| f(l, *now))
+        });
+        #[cfg(not(test))]
+        {
+            let _ = f;
+            None
+        }
+    }
 }
 
 /// The value in use for `name` for the person signed in here (`None` = default or not known yet).
@@ -269,10 +319,7 @@ pub fn get(name: &str) -> Option<Value> {
     #[cfg(target_arch = "wasm32")]
     return web::with(|l| l.get(name)).flatten();
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = name;
-        None
-    }
+    stand_in::with(|l, _| l.get(name)).flatten()
 }
 
 /// [`get`], and until it is known who is signed in the copy kept in this browser (cleared on signing
@@ -296,15 +343,25 @@ pub fn raw(name: &str) -> Option<Value> {
     }
 }
 
+/// See [`Local::stuck`].
+pub fn stuck(name: &str) -> bool {
+    with_local(|l| l.stuck(name)).unwrap_or(false)
+}
+
+/// Whether the question who is signed in here got no answer (offline, or the server had a fault).
+pub fn unanswered() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web::unanswered();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
 /// Runs `f` on the copy of the person signed in here (`None` = no copy yet, or off the browser).
 pub fn with_local<R>(f: impl FnOnce(&mut Local) -> R) -> Option<R> {
     #[cfg(target_arch = "wasm32")]
     return web::with(f);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = f;
-        None
-    }
+    stand_in::with(|l, _| f(l))
 }
 
 /// Keeps the copy in this browser now (after a change made through [`with_local`]).
@@ -318,7 +375,7 @@ pub fn owner() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     return web::with(|l| l.owner().to_string()).filter(|o| !o.is_empty());
     #[cfg(not(target_arch = "wasm32"))]
-    None
+    stand_in::with(|l, _| l.owner().to_string()).filter(|o| !o.is_empty())
 }
 
 /// Resets every setting of the person signed in here (see [`Local::reset`]); the values that
@@ -347,10 +404,7 @@ pub fn set(name: &str, v: Value) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     return web::set(name, v);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (name, v);
-        Err("Settings are kept by the browser build.".into())
-    }
+    stand_in::with(|l, now| l.set(name, v, now)).unwrap_or_else(|| Err("Settings are kept by the browser build.".into()))
 }
 
 /// Call every frame from each app: `base` is the way to the server's `api/` from this page
@@ -407,6 +461,12 @@ mod web {
         static WAS_FOCUSED: Cell<bool> = const { Cell::new(true) };
         /// Who `api/info` last said is signed in here.
         static KNOWN: RefCell<String> = const { RefCell::new(String::new()) };
+        /// The last `api/info` that asked who is signed in got no answer.
+        static UNANSWERED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn unanswered() -> bool {
+        UNANSWERED.with(Cell::get)
     }
 
     fn now() -> u64 {
@@ -532,7 +592,9 @@ mod web {
             // Who is signed in, and their settings for the first answer.
             let url = format!("{base}api/info");
             spawn(async move {
-                let Ok((200, Some(info))) = call("GET", url, None).await else { return };
+                let answer = call("GET", url, None).await;
+                UNANSWERED.with(|u| u.set(!matches!(answer, Ok((200, Some(_))))));
+                let Ok((200, Some(info))) = answer else { return };
                 let Some(owner) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else { return };
                 let cached = storage().and_then(|s| s.get_item(CACHE_KEY).ok().flatten());
                 // Another person's (or a damaged) copy reads as empty and is written over now.
