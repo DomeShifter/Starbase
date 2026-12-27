@@ -387,7 +387,7 @@ fn open_tabs_hear_about_moves_and_get_copied_sheets() {
     // Renamed (by the files API, or anyone): the tab is told the new name and folder.
     std::fs::create_dir_all(dir.join("Work")).unwrap();
     {
-        let _g = app.lock.lock().unwrap();
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
         crate::listcache::changed();
         let q: HashMap<String, String> = [("folder".to_string(), "Work".to_string())].into();
         app.store.route_said("POST", &["files".into(), file.clone(), "move".into()], &q, None, b"").unwrap();
@@ -1365,7 +1365,7 @@ fn a_partial_walk_in_a_recheck_is_unreadable_and_drops_no_id() {
 fn a_save_of_a_file_in_the_bin_says_so() {
     let (app, id, dir) = app();
     {
-        let _g = app.lock.lock().unwrap();
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
         app.store.route_said("DELETE", &["files".to_string(), id.clone()], &HashMap::new(), None, b"").unwrap();
     }
     let r = save_file(&app, &id, (&Workbook::default(), 0), &Default::default(), (None, false), None, None);
@@ -1485,7 +1485,7 @@ fn away_and_back(name: &str) {
         if from.exists() {
             std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
         }
-        let _g = app2.lock.lock().unwrap();
+        let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.synced_index().map(|_| ()).map_err(|e| e.to_string())
     };
     set_on_save(&dir, back.clone());
@@ -1540,7 +1540,7 @@ fn joining_says_whether_the_file_is_in_the_bin() {
     let (app, file, dir) = app();
     let mut a = join(&app, &file, "a");
     let route = |method: &str, path: &[&str], q: &[(&str, String)]| {
-        let _g = app.lock.lock().unwrap();
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
         crate::listcache::changed();
         let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
         let q: HashMap<String, String> = q.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
