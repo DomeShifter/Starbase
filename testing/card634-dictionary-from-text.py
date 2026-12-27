@@ -5,7 +5,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, re
  docs     the page: right-click on a word of the language, on one of their own ("...s" at its end), on a marked word; Remove and
           Add at once, with Undo; Ctrl+Z is the document's; the window opens from the menu and the message and gives the
           keyboard back; the Spelling panel's Add says the same.
- slides   the same in a text box.
+ slides   the same in a text box, and with the Find bar open beside it (card 645).
  kanban   the same in a card's title and its notes; the card stays open, with the text as it was typed.
  sheets   a marked word in a cell being edited: Add, Undo, the window; the half typed cell stays open and as it was.
  lost     Docs: the server adds the word but its answer never comes. Undo before that is known still takes it out on the
@@ -215,6 +215,49 @@ def run(case):
             rec("My dictionary opens from the menu", s.wait_for(window_open, 10))
             close_window()
 
+        def beside_find(a):
+            """The same with the Find bar open (card 645). A click on the message leaves the keyboard in the bar."""
+            find = lambda k: s.snapshot(f"shell.find.{k}")
+            start, slides = a.text(), s.snapshot("slides")
+
+            def search():
+                s.key("ctrl+f", settle=0.6)
+                s.key("ctrl+a", settle=0.2)
+                pg.keyboard.type("Hous", delay=60)
+                s.need(s.wait_for(lambda: find("find") == "Hous" and find("onSlide"), 10), "found", s.snapshot("shell.find"))
+
+            search()
+            x0, y0, x1, y1 = find("onSlide")[0]["rect"]
+            a.y, a.x0, a.x1 = (y0 + y1) / 2, x1 + 20, x1 + 340
+            s.need(a.menu("remove"), "the menu beside the bar", list(tg())[-20:])
+            s.key("Escape")
+            rec("Escape closes the menu and not the bar", find("open") and not rows(a), rows(a))
+            s.need(a.menu("remove"), "the menu again")
+            press(a.pre + "remove")
+            search()
+            press("message-bar:action")
+            pg.keyboard.type("e", delay=60)
+            rec("after Undo in the message typing goes on in the bar", s.wait_for(lambda: find("find") == "House", 5), s.snapshot("shell.find"))
+            s.need(a.menu("remove"), "it is back")
+            press(a.pre + "remove")
+            s.need(a.menu("add"), "it is marked")
+            press(a.pre + "add")
+            search()
+            press("message-bar:second")
+            s.need(s.wait_for(window_open, 10), "My dictionary opens")
+            pg.keyboard.type("qz", delay=40)
+            rec("its letters are not the bar's", find("find") == "Hous", find("find"))
+            rec("Escape closes the window and not the bar", close_window() and find("open"), s.snapshot("shell.find"))
+            pg.keyboard.type("e", delay=60)
+            rec("after My dictionary too", s.wait_for(lambda: find("find") == "House", 5), s.snapshot("shell.find"))
+            s.shot(f"{BR}-slides-beside-find")
+            pg.keyboard.press("Enter")
+            time.sleep(0.6)
+            rec("Enter is the bar's: no new slide", s.snapshot("slides") == slides, s.snapshot("slides"))
+            s.key("Escape")
+            rec("Escape closes the bar", s.wait_for(lambda: find("open") is False, 5))
+            rec("the text is as it was", a.text() == start, (start, a.text()))
+
         if case == "docs":
             with s.setup():
                 put(own)
@@ -259,6 +302,8 @@ def run(case):
                 a = App(case)
                 a.open()
             main_case(a)
+            if case == "slides":
+                beside_find(a)
             if case == "kanban":
                 rec("the card is still open", "kanban:card-title" in tg())
                 js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": new}), headers=H))

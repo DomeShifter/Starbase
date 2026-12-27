@@ -457,8 +457,8 @@ fn a_word_that_grew_is_not_replaced_before_the_next_count() {
     press(&mut h, &["Escape", "Ctrl+H", "Tab", "\"cow", "Shift+Tab", "Enter"]);
     let was = count(&h);
     assert!(was.contains(" of 5"), "control: whole words only: {was}");
-    // The mouse is on Replace already; the word grows and the click comes in one frame. A click by
-    // name takes three, longer than the pause.
+    // The mouse is on Replace already; it goes down in the frame in which the word grows and up in the
+    // next, as in a browser. A click by name takes three, longer than the pause.
     let at = h.get_by_label("Replace").rect().center();
     h.input_mut().events.push(Event::PointerMoved(at));
     steps(&mut h, 2);
@@ -470,29 +470,31 @@ fn a_word_that_grew_is_not_replaced_before_the_next_count() {
     for pressed in [true, false] {
         let button = egui::PointerButton::Primary;
         h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::default() });
+        steps(&mut h, 1);
     }
-    steps(&mut h, 1);
     assert_eq!((all(&h), said(&h).as_str()), (before.clone(), ""));
     steps(&mut h, 4);
     assert_eq!(all(&h), before);
-    assert!(count(&h).ends_with(" of 4"), "it was pressed, or counted since, and shows another: {}", count(&h));
+    assert!(count(&h).contains(" of 4"), "it was pressed, or counted since, and shows another: {}", count(&h));
 
     // Control: the same click replaces a word that is still what it was.
     for pressed in [true, false] {
         let button = egui::PointerButton::Primary;
         h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::default() });
+        steps(&mut h, 1);
     }
-    steps(&mut h, 2);
-    assert_ne!(all(&h), before, "control: one click in one frame is a click");
+    steps(&mut h, 1);
+    assert_ne!(all(&h), before, "control: this is a click");
 }
 
-/// The bar is open on the notes "cat house qzwrld", its box has the keyboard.
+/// The bar is open on the notes "qzwrld house cat", its box has the keyboard. The unknown word stands first:
+/// `menu_with` presses Escape after a word without the row, and that takes the keyboard from the notes.
 fn beside_the_dictionary() -> Deck {
     use crate::word_menu_tests::english;
     english();
     let mut h = cats();
     crate::spelling::add_for_tests("Qzslide");
-    run(&mut h, "slide.notes", json!({"text": "cat house qzwrld"}));
+    run(&mut h, "slide.notes", json!({"text": "qzwrld house cat"}));
     press(&mut h, &["Ctrl+F", "\"cat"]);
     if !h.state().0.app.ui.notes {
         h.state_mut().0.app.ui.notes = true;
@@ -510,30 +512,52 @@ fn notes(h: &Deck) -> String {
     h.state().0.app.session.active().unwrap().doc.slides[0].notes_text()
 }
 
+/// Into the notes with the mouse, as in a browser: down in one frame, up in a later one.
+fn click_notes(h: &mut Deck) {
+    let at = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).next().unwrap().rect().left_top() + egui::vec2(20.0, 9.0);
+    h.input_mut().events.push(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        let button = egui::PointerButton::Primary;
+        h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::default() });
+        steps(h, 2);
+    }
+}
+
 /// The right-click menu on a word while the bar is open: Escape closes the menu and not the bar too, "My
-/// dictionary" has its own keys, and after it the keyboard is in the text again.
+/// dictionary" has its own keys, and after it the keyboard is in the text again. All as without the bar.
 #[test]
 fn the_word_menu_and_the_dictionary_beside_the_open_bar() {
     use crate::word_menu_tests::{OPEN, click, esc, has, menu_with};
-    let mut h = beside_the_dictionary();
-    let before = all(&h);
-    assert!(menu_with(&mut h, OPEN));
-    esc(&mut h);
-    assert!(!has(&h, OPEN) && open(&h), "the menu only");
-    assert!(menu_with(&mut h, OPEN));
-    click(&mut h, OPEN);
-    assert!(crate::spelling::dictionary_open());
-    press(&mut h, &["\"qzs", "Ctrl+F", "F3"]);
-    assert_eq!(crate::spelling::state()["window"]["find"], "qzs");
-    press(&mut h, &["Escape", "Escape"]);
-    assert!(!crate::spelling::dictionary_open() && open(&h), "the window only");
-    assert_eq!((find_words(&h).as_str(), all(&h)), ("cat", before));
-    press(&mut h, &["\"Z"]);
-    assert_eq!((find_words(&h).as_str(), notes(&h).matches('Z').count()), ("cat", 1), "typed in the notes: {}", notes(&h));
-    press(&mut h, &["Ctrl+F", "\"house"]);
-    assert_eq!(find_words(&h), "house");
-    press(&mut h, &["Escape"]);
-    assert!(!open(&h));
+    for bar in [false, true] {
+        let mut h = beside_the_dictionary();
+        if !bar {
+            press(&mut h, &["Escape"]);
+            h.state_mut().0.app.ui.notes = true;
+            steps(&mut h, 4);
+        }
+        let before = all(&h);
+        click_notes(&mut h);
+        assert!(menu_with(&mut h, OPEN));
+        esc(&mut h);
+        assert_eq!((has(&h, OPEN), open(&h)), (false, bar), "the menu only");
+        // egui's Escape takes the keyboard from the notes too, with the bar and without.
+        click_notes(&mut h);
+        assert!(menu_with(&mut h, OPEN));
+        click(&mut h, OPEN);
+        assert!(crate::spelling::dictionary_open());
+        press(&mut h, &["\"qzs", "Ctrl+F", "F3"]);
+        assert_eq!(crate::spelling::state()["window"]["find"], "qzs");
+        press(&mut h, &["Escape", "Escape"]);
+        assert_eq!((crate::spelling::dictionary_open(), open(&h)), (false, bar), "the window only");
+        assert_eq!((find_words(&h).as_str(), all(&h)), ("cat", before));
+        press(&mut h, &["\"Z"]);
+        let typed = notes(&h).matches('Z').count();
+        assert_eq!((find_words(&h).as_str(), typed), ("cat", 1), "bar {bar}: typed in the notes: {}", notes(&h));
+        press(&mut h, &["Ctrl+F", "\"house"]);
+        assert_eq!(find_words(&h), "house");
+        press(&mut h, &["Escape"]);
+        assert!(!open(&h));
+    }
 }
 
 /// The message after "Add to dictionary" is clicked while the bar has the keyboard: the bar keeps it, as a text

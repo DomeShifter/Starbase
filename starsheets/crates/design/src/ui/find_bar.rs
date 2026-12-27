@@ -571,7 +571,8 @@ impl FindBar {
         if down {
             let in_menu = self.holds.is_some() && egui::Popup::is_any_open(&ctx);
             self.pressed = !covered && (in_menu || pos.is_some_and(|p| panel.response.rect.contains(p)));
-            if !self.pressed {
+            // The message bar leaves the keyboard where it is: Undo or "My dictionary" there, and typing goes on here.
+            if !self.pressed && !beside_text::at_work(&ctx) {
                 self.let_go(&ctx);
                 self.holds = None;
             }
