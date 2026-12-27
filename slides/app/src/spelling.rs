@@ -230,8 +230,7 @@ mod tests {
         install_language(lang, starbase_spell::pretend::FILES.0, starbase_spell::pretend::FILES.1);
         let own = |w| spell::dictionary("qx-QX").map(|d| spell::is_correct(&d, w));
         assert_eq!((own("stra\u{df}e"), own("haus"), own("the")), (Some(true), Some(true), Some(false)), "its own dictionary");
-        // Other tests here may put English in at any moment: ask for the word, not for whether English is there.
-        assert!(spell::dictionary("en-US").is_none_or(|d| !spell::is_correct(&d, "stra\u{df}e")), "English text has no part in it");
+        assert!(!lang.row().deck_tags.iter().any(|t| t.starts_with("en")), "English text has no part in it");
     }
 
     /// A list that can't be read is not an empty one: the word waits, is said, and goes up later.
