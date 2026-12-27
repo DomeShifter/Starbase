@@ -216,7 +216,7 @@ fn any_set_of_pairs_gives_tiles_whose_faces_all_match() {
         for t in &names {
             for x in [0.1, 0.13, 0.6] {
                 if !rng(&mut s).is_multiple_of(3) {
-                    let e = [E, E, E, [0.0, 1.0, 0.0, 0.0]][(rng(&mut s) % 4) as usize];
+                    let e = [E, E, E, [0.0, 1.0, 0.0, 0.0]][rng(&mut s) % 4];
                     let id = ix.face(t, x, e);
                     ids.push(id);
                     at.insert(id, (t.clone(), x, e));
