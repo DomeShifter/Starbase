@@ -195,7 +195,7 @@ modules:
       # two equal (pin-engines.sh). slides/Cargo.toml is committed, so gen-cargo.py need not run.
       - type: git
         url: https://github.com/DomeShifter/deckcraft.git
-        commit: 1808615ae98dbc51d6993cdf1cb5fdc91f01021e
+        commit: f81386b9a752cef15981e2cb83ffa9ec52814449
         dest: slides/upstream/deckcraft
       - cargo-sources-slides.json
 

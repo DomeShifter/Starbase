@@ -38,7 +38,7 @@ def run(case):
         letters = lambda: "".join(chr(97 + b % 26) for b in secrets.token_bytes(6))
         own, new = "Qq" + letters(), "qz" + letters()
         # Slides knows a word of theirs only as it is kept, not with an "s" at its end.
-        line = f"House {own}{'' if 'slides' in case or case in ('pictures', 'cross', 'refused') else 's'} {new} two"
+        line = f"House {own}{'s' if case in ('docs', 'kanban') else ''} {new} two"
 
         def rec(what, ok, d=""):
             res.append(bool(ok))

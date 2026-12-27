@@ -126,7 +126,7 @@ fn s634_an_own_word_is_removed_by_the_name_it_is_kept_under() {
 #[test]
 fn s634_a_word_of_the_language_has_only_the_window() {
     let mut h = on("house", false, &["Fenwick"]);
-    assert!(!has(&h, REMOVE) && !has(&h, "Add to dictionary"));
+    assert!(h.query_by(|n| n.label().is_some_and(|l| l.starts_with("Remove"))).is_none() && !has(&h, "Add to dictionary"));
     click(&mut h, OPEN);
     assert_eq!((h.state().opened, server(&h)), (1, vec!["Fenwick"]));
 }
