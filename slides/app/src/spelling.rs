@@ -229,8 +229,8 @@ mod tests {
         assert_eq!((on, lang.code()), (true, "qx-QX"));
         let english = spell::dictionary("en-US").is_some();
         install_language(lang, starbase_spell::pretend::FILES.0, starbase_spell::pretend::FILES.1);
-        let d = spell::dictionary("qx-QX").expect("its own dictionary");
-        assert!(spell::is_correct(&d, "stra\u{df}e") && spell::is_correct(&d, "haus") && !spell::is_correct(&d, "the"));
+        let own = |w| spell::dictionary("qx-QX").map(|d| spell::is_correct(&d, w));
+        assert_eq!((own("stra\u{df}e"), own("haus"), own("the")), (Some(true), Some(true), Some(false)), "its own dictionary");
         assert_eq!(spell::dictionary("en-US").is_some(), english, "English text has no part in it");
     }
 
