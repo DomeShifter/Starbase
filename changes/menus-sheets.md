@@ -5,7 +5,7 @@
 
 ### Changed
 - Sheets: the File, Edit, View, Insert and Format menus are the shared ones: the same names, icons, keys and order as in the other apps wherever they mean the same. Search in the menus still finds the old names.
-- Sheets: Share, Rename and Move to bin are grey in a spreadsheet that you may only view.
+- Sheets: Share, Rename and Move to bin are grey in a spreadsheet that you may only view, and in one that can't be found any more (pointing at them says why).
 - Sheets and Docs: after Move to bin, Drive opens in the folder where your file was and says what went to the bin. For a file in your own Drive, Undo brings it back.
 
 ### Fixed
