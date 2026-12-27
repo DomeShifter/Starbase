@@ -240,14 +240,26 @@ def answers(d):
 def typing(d):
     d.caret_after_memory()
     d.ada.type(" ADA")
-    d.bob.comment("While she types")  # his page saves it after a moment, when ada's is in front again
+    d.s.need(d.comes(lambda: "memory ADA in" in d.text()), "control: ada's words are saved")
+    d.bob.pg.close(run_before_unload=False)  # the server takes his comment only on the newest version
+    d.bob = Page(d.s, "bob", d.bob.ctx, d.fid)
+    # His save is held on its way until she types: a page in the background may not save at all.
+    held = []
+    d.bob.pg.route("**/api/files/*", lambda r: held.append(r) if r.request.method == "PUT" else r.continue_())
+    d.bob.comment("While she types")
+    d.s.need(d.comes(lambda: held or d.bob.pg.wait_for_timeout(50)), "bob's save is on its way")
     d.ada.front()
     word, seen, began = "abcdefghij" * 16, None, time.monotonic()
     for i in range(0, len(word), 4):
         d.ada.pg.keyboard.type(word[i:i + 4], delay=90)
+        if i == 0:  # before her page saves this
+            d.bob.pg.on("response", lambda r: print("  bob's save:", r.status, r.text()[:200], flush=True) if r.request.method == "PUT" else None)
+            held.pop(0).continue_()
+            d.bob.pg.unroute("**/api/files/*")
         if seen is None and d.s.snapshot("balloons"):
             seen = time.monotonic() - began
     print(f"  typed for {time.monotonic() - began:.1f} s; his comment was on her page after {seen and round(seen, 1)} s", flush=True)
+    d.s.need(d.comes(lambda: on(d.bytes(), "While she types") is not None or len(d.files()) > 1), "control: bob's comment reached the file")
     d.res["his comment came while she typed"] = seen is not None
     d.wanted(f"memory ADA{word} in", {"While she types": "Sleep"})
     d.s.shot("typing-ada")
