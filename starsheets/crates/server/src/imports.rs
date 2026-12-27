@@ -243,17 +243,18 @@ fn workbook(app: &Shared, id: &str) -> Result<Arc<Workbook>, Fail> {
     if let Some(wb) = app.rooms.live_workbook(id) {
         return Ok(wb);
     }
-    let (name, bytes) = {
+    let (path, bytes) = {
         let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
         let path = app.store.path_of(id).ok().flatten().ok_or(Fail::NotFound)?;
         let full = app.store.full(&path);
         if std::fs::metadata(&full).map_err(|_| Fail::NotFound)?.len() > MAX_FILE {
             return Err(Fail::TooLarge);
         }
-        (crate::store::base_of(&path), std::fs::read(&full).map_err(|_| Fail::NotFound)?)
+        let bytes = std::fs::read(&full).map_err(|_| Fail::NotFound)?;
+        (path, bytes)
     };
-    let mut s = Session::new();
-    s.execute("file.open", json!({ "name": name, "base64": gridcraft_engine::io::base64_encode(&bytes) })).map_err(|_| Fail::NotFound)?;
+    let region = crate::text_region::of_file(&app.store, &path);
+    let mut s = crate::text_region::open(&crate::store::base_of(&path), &bytes, &region).map_err(|_| Fail::NotFound)?;
     // The imports the file last showed are part of its values: another file importing these
     // cells (a chain of imports, card #73) reads them as the file shows them.
     starsheets_sync::from_host_recalc(&mut s);

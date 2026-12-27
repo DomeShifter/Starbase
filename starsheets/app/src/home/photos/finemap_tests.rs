@@ -383,6 +383,18 @@ fn pictures_left_behind_are_freed() {
         most = most.max(r.pm.map.fine.bytes);
     }
     assert!(most <= (32 + 16) << 20, "{} MB", most >> 20);
+    // The ring around the view is read outside the frames: wait until its last picture is in.
+    for n in 0.. {
+        let before = r.fine()["asking"].as_u64();
+        r.frame();
+        if before == Some(0) {
+            break;
+        }
+        assert!(n < 3000, "pictures still on their way: {before:?}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // (two go to the graphics card in a frame, and what is too much goes in the next one)
+    (0..4).for_each(|_| r.frame());
     // A tab hidden for a while: the map is there at once.
     let held = r.pm.map.fine.bytes;
     r.t += 30.0;
