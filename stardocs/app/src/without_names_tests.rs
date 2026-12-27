@@ -349,11 +349,16 @@ fn a_file_that_cannot_be_read_through_gives_no_copy() {
     let scrub = |xml: &[u8]| Rules::default().scrub("word/x.xml", xml);
     assert!(scrub(b"\xFF\xFE<\0a\0/\0>\0").is_err(), "another encoding");
     assert!(scrub(b"<!DOCTYPE a [<!ENTITY n 'Zq'>]><a>&n;</a>").is_err());
+    // Each part by itself is within this limit, all of them together are not.
     let made = copy_of(&opened());
-    let all: usize = everything(&made).iter().map(|(_, t)| t.len()).sum();
-    let mut parts = Parts::open(&made, 3000).unwrap();
-    let read: Vec<bool> = parts.names.clone().iter().map(|n| parts.read(n).is_ok()).collect();
-    assert!(all > 3000 && read.contains(&true) && read.contains(&false), "one limit for all parts together: {read:?}");
+    let sizes = |limit: u64| {
+        let mut parts = Parts::open(&made, limit).unwrap();
+        parts.names.clone().iter().map(|n| parts.read(n).map(|b| b.len() as u64)).collect::<Result<Vec<_>, _>>()
+    };
+    let all = sizes(MAX_TOTAL).unwrap();
+    let (largest, sum) = (*all.iter().max().unwrap(), all.iter().sum::<u64>());
+    assert!(largest < sum && sizes(largest).is_err());
+    assert!(sizes(sum).is_ok());
 }
 
 /// The check by itself: it finds each kind of name in a file that wasn't cleaned.
