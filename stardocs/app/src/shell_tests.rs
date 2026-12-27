@@ -2706,6 +2706,7 @@ fn open_spelling(h: &mut Harness<'static, Win>) {
 /// One test: WordCraft's word list is one per process.
 #[test]
 fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
+    use crate::words::Browser;
     crate::dict::install_embedded();
     crate::words::start_again();
     let mut server: starbase_spell::own_words::Words = [("qzaccount".to_string(), starbase_spell::own_words::Entry::new("Qzaccount"))].into();
@@ -2719,8 +2720,11 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     serve(&mut server);
     steps(&mut h, 2);
 
-    h.get(By::new().label("Remove Qzaccount")).click();
-    steps(&mut h, 3);
+    click_target(&mut h, "spell:dictionary");
+    serve(&mut server);
+    steps(&mut h, 2);
+    click(&mut h, "Qzaccount");
+    keys(&mut h, Modifiers::NONE, Key::Delete);
     assert!(red("qzaccount"), "red again at once");
     serve(&mut server);
     assert!(!server.contains_key("qzaccount") && red("qzaccount"));
@@ -2738,21 +2742,28 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     serve(&mut server);
     assert!(red("qzaccount") && !server.contains_key("qzaccount"));
 
-    click_target(&mut h, "spell:new");
+    click(&mut h, "Add a word");
     type_text(&mut h, "qznew");
     keys(&mut h, Modifiers::NONE, Key::Enter);
     assert!(!red("qznew"), "no red line any more");
+    assert_eq!(crate::words::dictionary_state()["line"], "", "the line stays, for the next word");
+    // Escape closes one thing at a time: the line, "My dictionary", and only then Settings.
+    for open in [true, false] {
+        keys(&mut h, Modifiers::NONE, Key::Escape);
+        assert_eq!(crate::words::dictionary_state()["open"], open);
+        assert!(crate::shell::targets(&h.ctx).get("spell:dictionary").is_some(), "Settings is still there");
+    }
     serve(&mut server);
     assert!(server.contains_key("qznew"));
     // Right-click, Add to Dictionary: WordCraft's own list. Kept as the document writes it.
     wordcraft_engine::proof::add_word("Qzclick");
     serve(&mut server);
     assert_eq!(server["qzclick"].text, "Qzclick");
-    crate::words::remove("qzclick");
+    crate::words::change(|b| drop(b.remove("qzclick", &Browser)));
     serve(&mut server);
     assert!(!server.contains_key("qzclick") && red("qzclick"));
     // WordCraft's list has it with both apostrophes; handing it over and back must not lose it.
-    crate::words::add("O\u{2019}Qzbrien", false);
+    crate::words::change(|b| drop(b.add(&[starbase_spell::own_words::Entry::new("O\u{2019}Qzbrien")], &Browser)));
     for _ in 0..3 {
         serve(&mut server);
         crate::words::ask_read();
@@ -2762,16 +2773,17 @@ fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_serv
     wordcraft_engine::proof::add_word("Qzother");
     serve(&mut server);
     assert!(server.contains_key("o'qzbrien") && server.contains_key("qzother"), "nor does a change beside it");
-    crate::words::remove("o'qzbrien");
-    crate::words::remove("qzother");
+    crate::words::change(|b| drop(b.remove("o'qzbrien", &Browser)));
+    crate::words::change(|b| drop(b.remove("qzother", &Browser)));
     serve(&mut server);
     assert_eq!(body_text(&mut h), before, "nothing typed in the window reached the document");
-    crate::words::remove("qznew");
+    crate::words::change(|b| drop(b.remove("qznew", &Browser)));
     s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(&mut h);
 }
 
 /// Card 632: called by the test above (WordCraft's word list is one per process).
 fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut Harness<'static, Win>) {
+    use crate::words::Browser;
     use starbase_spell::word_sync::{List, Op};
     const WHY: &str = "Your dictionary can't be read";
     let step = |a| crate::words::step(a, String::new);
@@ -2815,8 +2827,8 @@ fn s632_a_word_that_did_not_reach_the_account_is_said_on_the_message_bar(h: &mut
     assert!(crate::words::info().words.contains(&"qzlater".to_string()) && !red("qzlater"), "the word stays in this document's list");
     // The account's id is not known here, so the word is nowhere else: closing the page asks.
     assert!(crate::words::unsent());
-    crate::words::remove("qzlater");
-    crate::words::remove("qzmore");
+    crate::words::change(|b| drop(b.remove("qzlater", &Browser)));
+    crate::words::change(|b| drop(b.remove("qzmore", &Browser)));
 }
 
 /// Keys pressed over the window never reach the document, in the frame it opens and closes too.

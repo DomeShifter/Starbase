@@ -134,6 +134,7 @@ pub fn compact_write(on: bool) -> bool {
 pub const KEYS: &[(&str, &str)] = &[
     ("starsheets_home_list", "drive.view"),
     ("starsheets_home_sort", "drive.sort"),
+    ("starsheets_home_group", "drive.group"),
     ("starsheets_home_cols", "drive.hidden_columns"),
     ("starsheets_home_grid", "drive.grid"),
     ("tree_scope_drive", "drive.tree_scope"),

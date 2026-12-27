@@ -24,6 +24,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, dig
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import my_dictionary as D
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
@@ -83,17 +85,15 @@ def run(case):
                 s.open("sheets")
                 s.click_xy(71, 44)
                 time.sleep(0.5)
-                s.click_text("Settings"); s.click_text("settings:section:spelling")
+                s.click_text("Settings"); s.click_text("settings:section:spelling"); D.open_window(s)
                 assert s.wait_for(lambda: spell("source") == "Server" and spell("words") == ["keptword"], 20), s.snapshot("spell")
                 held, done = [], []
                 # Card 634: every change is a POST to /api/words/change.
                 pg.route(re.compile(r"/api/words(/change)?$"), lambda x: held.append(x) if x.request.method == "POST" and not held else x.continue_())
                 pg.on("response", lambda r: done.append((r.request.method, r.status)) if "/api/words" in r.url else None)
-                s.click_text("spell:new")
-                pg.keyboard.type(w, delay=40)
-                s.click_text("spell:add")
+                D.add(s, w)
                 assert s.wait_for(lambda: held and w in spell("words"), 15), "the adding is on its way"
-            s.click_text(f"spell:remove:{w}")
+            D.remove(s, w)
             time.sleep(2)
             held[0].continue_()
             both = s.wait_for(lambda: sum(m != "GET" for m, _ in done) >= 2, 20)
@@ -108,20 +108,18 @@ def run(case):
                 s.open("sheets")
                 s.click_xy(71, 44)
                 time.sleep(0.5)
-                s.click_text("Settings"); s.click_text("settings:section:spelling")
+                s.click_text("Settings"); s.click_text("settings:section:spelling"); D.open_window(s)
                 assert s.wait_for(lambda: spell("source") == "Server", 20), s.snapshot("spell")
 
             def add(word):
-                s.click_text("spell:new")
-                pg.keyboard.type(word, delay=40)
-                s.click_text("spell:add")
+                D.add(s, word)
 
         if case == "import":
             with s.setup():
                 put("keptword")
                 put("import")
                 settings()
-            s.click_text("spell:remove:import")
+            D.remove(s, "import")
             rec("the word is gone on the server", s.wait_for(lambda: on_server() == ["keptword"], 10), on_server())
             add(w)
             rec("a word after it goes up", s.wait_for(lambda: w in on_server(), 10), on_server())
@@ -134,8 +132,8 @@ def run(case):
                 s.open("sheets")
                 pg.evaluate("w => localStorage.setItem('starsheets_words', w)", NAMELESS)
                 settings()
-                rq.post(s.base + "/api/logout", data="{}", headers=H)
-            add(w)
+            # Signed out elsewhere: Sheets shows its sign-in page about a second later, so the word is typed already.
+            D.add(s, w, lambda: rq.post(s.base + "/api/logout", data="{}", headers=H))
             time.sleep(3)
             s.shot(f"{BR}-persons-first")
             with s.setup():
@@ -157,8 +155,8 @@ def run(case):
             waiting = lambda: pg.evaluate("w => Object.entries(localStorage).filter(([k, v]) => v.includes(w))", w)
             with s.setup():
                 settings()
-                rq.post(s.base + "/api/logout", data="{}", headers=H)
-            add(w)
+            # Signed out elsewhere: Sheets shows its sign-in page about a second later, so the word is typed already.
+            D.add(s, w, lambda: rq.post(s.base + "/api/logout", data="{}", headers=H))
             s.need(s.wait_for(waiting, 10), "the word waits in the browser", s.snapshot("spell"))
             before = waiting()
             with s.setup():
@@ -183,14 +181,12 @@ def run(case):
                 s.open("docs")
                 s.click_text("menu:File")
                 time.sleep(0.5)
-                s.click_text("Settings"); s.click_text("settings:section:spelling")
+                s.click_text("Settings"); s.click_text("settings:section:spelling"); D.open_window(s)
                 assert s.wait_for(lambda: spell("userWords") == ["keptword"], 30), s.snapshot("spell")
                 full = json.dumps({"words": sorted("w" + str(100000 + i) for i in range(5000))}).encode()
                 inside(f"cat > {file}", full)
-            s.click_text("spell:new")
-            pg.keyboard.type(w, delay=40)
-            s.click_text("spell:add")
-            rec("the message bar says that the dictionary is full", s.wait_for(lambda: "full" in json.dumps(s.snapshot("bar") or {}), 10), s.snapshot("bar"))
+            D.add(s, w)
+            rec("the window says that the dictionary is full", s.wait_for(lambda: "full" in json.dumps(spell("myDictionary") or {}), 10), spell("myDictionary"))
             s.shot(f"{BR}-docsfull")
             return
 
@@ -206,7 +202,7 @@ def run(case):
                 else:
                     s.click_xy(71, 44)
                 time.sleep(0.5)
-                s.click_text("Settings"); s.click_text("settings:section:spelling")
+                s.click_text("Settings"); s.click_text("settings:section:spelling"); D.open_window(s)
                 assert s.wait_for(lambda: here() == ["keptword"], 30), s.snapshot("spell")
                 gone, again = [], []
                 def lose(x):
@@ -217,11 +213,11 @@ def run(case):
                         return gone.append(x)
                     x.continue_()
                 pg.route(re.compile("/api/words"), lose)
-            s.click_text("spell:remove:keptword")
+            D.remove(s, "keptword")
             s.need(s.wait_for(lambda: gone and on_server() == [], 15), "the server took the word out, the page never heard", on_server())
             time.sleep(0.5)
             # As a person does it: aimed before the note that no answer came, clicked after it. It must not move Undo.
-            at = (s.snapshot("targets") or {}).get("spell:undo")
+            at = (s.snapshot("targets") or {}).get("dict:undo")
             s.need(at, "Undo is offered", s.snapshot("targets"))
             gone[0].abort()
             s.need(s.wait_for(lambda: spell("failed") if app == "docs" else spell("error"), 10), "the page knows that no answer came", s.snapshot("spell"))
@@ -238,9 +234,7 @@ def run(case):
             with s.setup():
                 pg.unroute(re.compile("/api/words"))
                 s.ctx.set_offline(True)
-            s.click_text("spell:new")
-            pg.keyboard.type(w, delay=40)
-            s.click_text("spell:add")
+            D.add(s, w)
             time.sleep(5)
             s.shot(f"{BR}-{case}-offline")
             rec("without a connection the word stays on the page", w in here(), here())
