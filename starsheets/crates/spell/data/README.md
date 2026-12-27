@@ -10,3 +10,12 @@
 Files are copied unchanged. To update: copy the same paths from a newer craft-i18n commit and
 change the commit above. The web build serves `<lang>/spelling.aff` and `<lang>/spelling.dic`
 as static files and loads only the language the user picked (about 183 KB gzip each).
+
+## Another language
+
+1. Put its `spelling.aff` and `spelling.dic` in a folder here, unchanged, with its licence, and add a line to the table above.
+2. Add a row to `ROWS` in `src/languages.rs`. Settings, the menus, what the server accepts, the downloads and grammar read it from there.
+3. Add a line for the folder to `starsheets/app/index.html`, as for `en-gb`: it puts the files under the site's `/spell/`, where every app fetches them.
+
+Docs still asks this checker about English only: text in another language is checked by the engine (card 633, step L2a).
+`src/pretend.rs` holds languages that don't exist, for tests only; a program for the browser with them doesn't compile.

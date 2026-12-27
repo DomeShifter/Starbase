@@ -372,7 +372,7 @@ fn s397c_tab_goes_date_time_numbers() {
 #[test]
 fn s633_spelling_offers_every_language_of_the_table() {
     use starbase_spell::Language;
-    let field = |h: &egui_kittest::Harness<'static, State>| crate::house::target_rect(&h.ctx, "select:spell_lang").unwrap();
+    let field = |h: &egui_kittest::Harness<'static, State>| h.get_by_label_contains(Language::default().name()).rect();
     let open = || {
         let mut h = harness_of(egui::vec2(1200.0, 800.0));
         tab(&h, "Spelling").click();

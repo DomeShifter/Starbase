@@ -41,6 +41,7 @@ fn s633_the_details_bar_offers_every_language_of_the_table() {
             delta: egui::vec2(0.0, -100.0),
             phase: egui::TouchPhase::Move,
             modifiers: Default::default(),
+            source: egui::MouseWheelSource::Unknown,
         });
         steps(&mut h, 3);
     }
