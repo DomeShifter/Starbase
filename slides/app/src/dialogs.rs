@@ -8,6 +8,7 @@ use egui::{RichText, Ui, vec2};
 use serde_json::Value as Json;
 
 use starbase_design::current::{radius, space, text};
+use starbase_design::half_written::Search;
 
 use crate::dialog_kit::{self as kit, look};
 use crate::server::{api, fetch};
@@ -138,7 +139,7 @@ impl Pick {
             ui.set_width(460.0);
             title(ui, "Insert image from Drive");
             ui.add_space(8.0);
-            kit::text_box(ui, "Search your images", &mut self.filter, "Search your images");
+            kit::text_box(ui, "Search your images", &mut Search(&mut self.filter), "Search your images");
             ui.add_space(8.0);
             let needle = self.filter.trim().to_lowercase();
             if !self.loaded {

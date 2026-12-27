@@ -211,7 +211,7 @@ impl eframe::App for WebShell {
             link.tick(&mut self.app, ctx);
         }
         let no_file = self.link.as_ref().is_some_and(|l| l.no_file().is_some());
-        self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
+        self.dirty.set(crate::shell::unsaved_here(&self.app));
         self.fullscreen.tick(&mut self.app, ctx, no_file);
         if self.app.show.is_none()
             && let Some(host) = self.app.services.presenter.as_mut()
@@ -282,7 +282,7 @@ impl eframe::App for WebShell {
         let look = starbase_design::ui::Look::pick(self.shell.mode.is_dark());
         crate::waiting::page(&mut self.app, &mut self.shell, ui, drive, look);
         self.shell.own_windows(&mut self.app, ui.ctx());
-        self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
+        self.dirty.set(crate::shell::unsaved_here(&self.app));
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
         }
@@ -381,9 +381,7 @@ fn send_preview_on_leave() -> Result<(), String> {
 fn guard_unload(dirty: Rc<Cell<bool>>) -> Result<(), String> {
     let window = web_sys::window().ok_or("no window")?;
     let guard = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
-        if !starbase_design::crash::reloading()
-            && crate::shell::should_guard_unload(dirty.get() || crate::spelling::unsent(), crate::server::unsaved())
-        {
+        if !starbase_design::crash::reloading() && crate::shell::asks_on_leaving(dirty.get() || crate::spelling::unsent(), crate::server::unsaved()) {
             e.prevent_default();
             e.set_return_value("unsaved");
         }

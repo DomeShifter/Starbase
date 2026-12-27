@@ -8,6 +8,7 @@ use egui::{Rect, RichText, Ui, vec2};
 use super::share_dialog::{Kind, ShareDialog};
 use super::{Look, secondary_button, toggle_switch};
 use crate::current::{space, text};
+use crate::half_written::WindowField;
 
 /// A file's public link as the server has it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -253,8 +254,7 @@ impl ShareDialog {
                 out.expires_label = Some(ui.label(RichText::new("Expires").size(text::BODY).color(look.text)).rect);
                 let b = box_area(ui, 120.0);
                 let id = ui.scope_id().with("share_public_expires");
-                out.expires =
-                    Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
+                out.expires = Some(super::line_field_at(ui, look, b, &mut WindowField(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
                 ui.label(RichText::new("Format: YYYY-MM-DD").size(text::NOTE).color(look.dim));
             });
             ui.vertical(|ui| {
@@ -263,7 +263,7 @@ impl ShareDialog {
                 let b = box_area(ui, 150.0);
                 let hint = if p.start.has_password { "Set: type to change" } else { "None" };
                 let id = ui.scope_id().with("share_public_password");
-                out.password = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.password), id, text::BODY, hint).rect);
+                out.password = Some(super::line_field_at(ui, look, b, &mut WindowField(&mut p.password), id, text::BODY, hint).rect);
             });
         };
         if side_by_side {

@@ -3118,7 +3118,7 @@ impl Shell {
         // (People, Your profile…) open in Drive for now.
         #[cfg(target_arch = "wasm32")]
         match out.account.action {
-            Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(),
+            Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(ui.ctx(), false),
             Some(starbase_design::account::Action::Settings) => self.flags.settings = true,
             Some(action) => {
                 if let Some(w) = web_sys::window() {

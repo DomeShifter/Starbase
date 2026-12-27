@@ -463,7 +463,7 @@ pub fn field<'t>(text: &'t mut dyn egui::TextBuffer, size: f32) -> egui::TextEdi
 
 /// A one-line text box the shared way (rounded, padded, BODY text, dim hint). `salt` keeps two
 /// boxes in one dialog apart. Named as a house target so tests can find it.
-pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn starbase_design::half_written::Kept, hint: &str) -> egui::Response {
     let r = ui::text_field(ui, &look(), salt, text, hint);
     target(ui.ctx(), salt, r.rect);
     r
@@ -546,7 +546,7 @@ pub fn share_pill(ui: &mut Ui, share: &str, chip: &str, access_icon: &str, acces
 
 /// [`text_box`] for a password (dots instead of the text).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub fn password_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+pub fn password_box(ui: &mut Ui, salt: &str, text: &mut dyn starbase_design::half_written::Kept, hint: &str) -> egui::Response {
     let r = ui::password_field(ui, &look(), salt, text, hint);
     target(ui.ctx(), salt, r.rect);
     r

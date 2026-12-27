@@ -493,6 +493,8 @@ pub struct Shell {
     pub(crate) typed_after: Vec<egui::Event>,
     /// The window in which a comment is written (card 645).
     pub(crate) comment: crate::comment_window::CommentWindow,
+    /// Asks before Sign out loses something half written (card 583).
+    sign_out: starbase_design::half_written::SignOutQuestion,
     /// The Find bar (card 645).
     pub(crate) find: crate::find::Find,
     /// Keeps the keys from the slides while a window of ours lies over them.
@@ -690,7 +692,17 @@ impl Shell {
         for (name, rect) in starbase_design::about::ui(&ctx, starbase_design::ui::Look::pick(pal.dark), "../") {
             target(&ctx, &name, rect);
         }
+        if self.sign_out.ui(&ctx, starbase_design::ui::Look::pick(pal.dark), target) {
+            sign_out(&ctx, true);
+        }
         self.under.end(app, &ctx);
+    }
+
+    /// Sign out in the account menu: a half-written comment is asked about first (card 583).
+    pub(crate) fn sign_out_chosen(&mut self, ctx: &egui::Context) {
+        if self.sign_out.chosen() {
+            sign_out(ctx, false);
+        }
     }
 
     /// DeckCraft's own About (a box, and a page of its File view) and its own command list, which names
@@ -954,15 +966,15 @@ impl Shell {
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
         // (Settings, People…) open in Drive for now.
+        let action = out.account.action;
+        if action == Some(starbase_design::account::Action::SignOut) {
+            self.sign_out_chosen(ui.ctx());
+        }
         #[cfg(target_arch = "wasm32")]
-        match out.account.action {
-            Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(),
-            Some(action) => {
-                if let Some(w) = web_sys::window() {
-                    let _ = w.location().set_href(&starbase_design::account::drive_address(action));
-                }
-            }
-            None => {}
+        if let Some(action) = action.filter(|a| *a != starbase_design::account::Action::SignOut)
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().set_href(&starbase_design::account::drive_address(action));
         }
         if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
@@ -1650,10 +1662,27 @@ pub(crate) fn should_guard_unload(dirty: bool, server_unsaved: bool) -> bool {
     dirty || server_unsaved
 }
 
-/// Something in this page would be lost with it: changes not saved, or a comment not sent.
+/// The browser's question before the page is left: [`should_guard_unload`], or something is half written.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn unsaved_here(app: &SlideApp, shell: &Shell) -> bool {
-    app.session.documents().iter().any(|d| d.is_dirty()) || shell.comment.unsent()
+pub(crate) fn asks_on_leaving(dirty: bool, server_unsaved: bool) -> bool {
+    // First, whatever else is unsaved: it uses up the once that Sign out was let through.
+    let words = starbase_design::half_written::asks_on_leaving();
+    words || should_guard_unload(dirty, server_unsaved)
+}
+
+/// A presentation in this page has changes that aren't saved.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn unsaved_here(app: &SlideApp) -> bool {
+    app.session.documents().iter().any(|d| d.is_dirty())
+}
+
+#[cfg(target_arch = "wasm32")]
+use crate::server::sign_out;
+
+/// Off the browser nobody is signed in; the tests read what was asked for.
+#[cfg(not(target_arch = "wasm32"))]
+fn sign_out(ctx: &egui::Context, words_may_go: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("slides_sign_out"), words_may_go));
 }
 
 /// The keys [`Shell::help_keys`] takes out of the raw input.

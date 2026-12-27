@@ -1396,6 +1396,19 @@ fn leave_page_guard_only_while_something_is_unsaved() {
     }
 }
 
+/// Card 583: a new field that takes bare text doesn't compile, its maker has to choose. It does not hold in Sheets yet.
+#[test]
+fn plain_text_is_no_choice() {
+    // Two answers for something that is `Kept`: then this doesn't compile.
+    trait Choice<A> {
+        const NONE: bool = true;
+    }
+    struct Kept;
+    impl<T> Choice<()> for T {}
+    impl<T: starbase_design::half_written::Kept> Choice<Kept> for T {}
+    const { assert!(<String as Choice<_>>::NONE) };
+}
+
 /// The Paste standard (pasting.rs): menu Paste pastes our own current copy once; without one it
 /// asks for Ctrl+V (no stale copy pasted), which then pastes exactly once and closes the prompt (#114).
 #[test]

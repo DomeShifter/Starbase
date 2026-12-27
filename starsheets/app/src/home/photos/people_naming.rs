@@ -11,7 +11,7 @@ use egui::{Pos2, Rect, Ui, vec2};
 #[cfg(any(test, target_arch = "wasm32"))]
 use serde_json::Value as Json;
 use serde_json::json;
-use starbase_design::ui::{SuggestRow, match_order, suggest_keys, suggest_list, text_field_at};
+use starbase_design::ui::{SuggestRow, line_field_at, match_order, suggest_keys, suggest_list};
 
 use super::super::PhotoMode;
 use super::super::albums::Card;
@@ -112,10 +112,10 @@ impl PhotoMode {
         let n = name_rows(&self.alb.ppl.named, &c.id, &self.alb.ppl.text).len();
         let enter = had_focus && suggest_keys(ui, n, &mut self.alb.ppl.pick, false);
         let before = self.alb.ppl.text.clone();
-        let edit = egui::TextEdit::singleline(&mut self.alb.ppl.text);
+        let text = &mut self.alb.ppl.text;
         let t = match at {
-            Some(r) => text_field_at(ui, theme::look(), r, edit, id, size, "Name"),
-            None => ui.add(edit.id(id).hint_text("Name").desired_width(280.0).font(egui::FontId::proportional(size))),
+            Some(r) => line_field_at(ui, theme::look(), r, text, id, size, "Name"),
+            None => ui.add(egui::TextEdit::singleline(text).id(id).hint_text("Name").desired_width(280.0).font(egui::FontId::proportional(size))),
         };
         if self.alb.ppl.text != before {
             self.alb.ppl.pick = 0;

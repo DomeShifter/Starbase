@@ -146,18 +146,28 @@ mod web {
     }
 
     /// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
-    /// provider's sign-out page or the sign-in form (card 155).
-    pub fn sign_out() {
-        // This browser's copy of the account's settings goes first (card 142): a shared computer.
-        crate::settings_sync::forget();
-        wasm_bindgen_futures::spawn_local(async {
-            let url = match fetch("POST", &api("api/logout"), None, None).await {
-                Ok((_, _, body)) => {
-                    serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string))
-                }
-                Err(_) => None,
+    /// provider's sign-out page or the sign-in form (card 155). When the server can't, the page stays and says so.
+    /// `words_may_go`: the person was asked about what is half written, so the browser needn't ask again.
+    pub fn sign_out(ctx: &egui::Context, words_may_go: bool) {
+        thread_local!(static RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if RUNS.replace(true) {
+            return;
+        }
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = fetch("POST", &api("api/logout"), None, None).await;
+            RUNS.set(false);
+            let Some(body) = answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(.., body)| body) else {
+                crate::ui::message_bar::say_until_closed(&ctx, "sign out", "Could not sign out. Check the connection and try again.");
+                return;
             };
+            let url = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string));
+            // This browser's copy of the account's settings goes too (card 142): a shared computer.
+            crate::settings_sync::forget();
             if let Some(w) = web_sys::window() {
+                if words_may_go {
+                    crate::half_written::let_through_once();
+                }
                 let _ = w.location().set_href(&crate::account::signed_out_address(url.as_deref()));
             }
         });

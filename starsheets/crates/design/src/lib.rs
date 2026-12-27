@@ -725,6 +725,10 @@ pub mod copy_out;
 #[cfg(all(test, feature = "egui"))]
 mod copy_out_tests;
 #[cfg(feature = "egui")]
+pub mod half_written;
+#[cfg(all(test, feature = "egui"))]
+mod half_written_tests;
+#[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
 /// What a typed address becomes (Docs' Link window, links in notes), pure.

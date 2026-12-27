@@ -15,7 +15,7 @@ gridcraft-engine = { workspace = true }
 gridcraft-ui-egui = { workspace = true }
 # The save-state icon on the title row (shared with Docs and Slides).
 starbase-savestate = { path = "../crates/savestate" }
-starbase-design = { path = "../crates/design", features = ["egui", "note", "history-client", "settings"] }
+starbase-design = { path = "../crates/design", features = ["egui", "note", "history-client", "settings", "unsorted-fields"] }
 starbase-cmdsearch = { path = "../crates/cmdsearch" }
 # The server's reply shapes (card 347): the file list is read through them.
 starbase-api = { path = "../crates/api" }
