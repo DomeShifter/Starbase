@@ -70,8 +70,10 @@ fn online() -> bool {
 
 impl Grammar {
     /// `on`: Starbase's spelling switch and its grammar switch are both on. `lang`: the one
-    /// spelling language (`en-GB` or `en-US`).
+    /// spelling language (`en-GB`, `en-US`…).
     pub fn new(on: bool, lang: &str) -> Grammar {
+        // A language without grammar rules isn't checked as if it were English.
+        let on = on && starbase_spell::Language::from_code(lang).unwrap_or_default().row().grammar.is_some();
         engine::set_external_grammar(on);
         let mut g = Grammar { dialect: Dialect::from_code(lang), ..Default::default() };
         g.feeder.ready();

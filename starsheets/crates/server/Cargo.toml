@@ -96,6 +96,8 @@ tokenizers = { version = "0.21", default-features = false, features = ["fancy-re
 ml = ["dep:ort", "dep:tokenizers"]
 
 [dev-dependencies]
+# Languages that don't exist: a new row in the table reaches the settings and the grammar route (card 633).
+starbase-spell = { path = "../spell", features = ["pretend"] }
 # Already in the build through axum; lets the tests send requests through the router.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # The pretend identity provider in oidc's tests signs its ID tokens with a key made per run.
