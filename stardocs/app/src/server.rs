@@ -427,8 +427,10 @@ impl Link {
 
     /// Saves what is on screen, for what is made of the file on the server.
     fn save_first(&self, app: &mut WordApp) {
-        if (app.session.dirty || self.id().is_none()) && !self.view_only() && !self.previewing() {
-            self.save_now(app);
+        let busy = self.state.borrow().saves.busy();
+        if crate::template::save_at_click(app.session.dirty, self.id().is_some(), busy) && !self.view_only() && !self.previewing() {
+            self.state.borrow_mut().dirty_since = None;
+            crate::shell::run(app, "file.save", serde_json::json!({}));
         }
         self.state.borrow_mut().clean = !app.session.dirty;
         self.ctx.request_repaint();
@@ -452,13 +454,7 @@ impl Link {
                 None => return,
                 Some((Want::Copy, true)) => self.copy_file(),
                 Some((Want::Copy, false)) => self.news("Couldn't make a copy: the document isn't saved yet".to_string()),
-                Some((Want::Make(mut ask, tab), true)) => {
-                    // A `.doc` is a file of ours only since that save.
-                    if ask.as_template {
-                        ask.template = Purpose::file_key(&self.id().unwrap_or_default());
-                    }
-                    self.send_new(ask, tab);
-                }
+                Some((Want::Make(ask, tab), true)) => self.send_new(crate::template::of_open_file(ask, &self.id().unwrap_or_default()), tab),
                 Some((Want::Make(ask, tab), false)) => {
                     if let Some(t) = tab {
                         let _ = t.close();

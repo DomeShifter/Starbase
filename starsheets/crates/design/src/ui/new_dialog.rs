@@ -151,6 +151,11 @@ impl Purpose {
     pub fn offline(&self) -> &'static str {
         if self.saves_template() { OFFLINE_SAVE } else { OFFLINE }
     }
+
+    /// The words when the open document's own save took too long: [`STILL_SAVING`].
+    pub fn still_saving(&self) -> &'static str {
+        if self.saves_template() { STILL_SAVING_DOCUMENT } else { STILL_SAVING }
+    }
 }
 
 /// What the host knows about the place and the choices (redrawn every frame).

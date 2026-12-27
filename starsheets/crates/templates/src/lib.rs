@@ -60,7 +60,7 @@ pub const ALL: &[Template] = &[
     Template { key: "cv", name: "CV", kind: Kind::Document, icon: "description", blurb: "Profile, experience, education, skills" },
     Template { key: "letter", name: "Letter", kind: Kind::Document, icon: "description", blurb: "A formal letter with both addresses" },
     Template { key: "meeting-notes", name: "Meeting notes", kind: Kind::Document, icon: "description", blurb: "Agenda, notes and action items" },
-    Template { key: "report", name: "Report", kind: Kind::Document, icon: "description", blurb: "Contents list, findings and references" },
+    Template { key: "report", name: "Report", kind: Kind::Document, icon: "description", blurb: "Contents, findings, sources" },
     Template {
         key: "monthly-budget",
         name: "Monthly budget",

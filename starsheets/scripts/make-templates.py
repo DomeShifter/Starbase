@@ -250,7 +250,7 @@ def report(width):
     return [
         styled("Title", "Report title"),
         styled("Subtitle", "What the report is about, in one line"),
-        para("Your Name  ·  1 January 2026", after=360, colour=GREY),
+        para("Your Name · 1 January 2026", after=360, colour=GREY),
         contents(width),
         section(0),
         styled("Normal", "Write this part last. In three or four sentences, say what the report is about, what you found and what you recommend. "

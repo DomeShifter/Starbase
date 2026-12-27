@@ -1819,6 +1819,7 @@ impl Shell {
         {
             // The popup gave up while the document was still being saved: nothing was sent, nothing will be.
             n.not_sent();
+            ctx.request_repaint();
         }
         #[cfg(target_arch = "wasm32")]
         if let Some((token, r)) = link.and_then(Link::take_new_result)
