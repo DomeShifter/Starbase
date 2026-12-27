@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Card 628, real input: File > Download > Word, without names, in Docs. Judged by the file the browser saved, unpacked and searched.
+"""Card 628, real input: File > Download > Word (and PDF), without names, in Docs. Judged by the file the browser saved, unpacked and searched.
  1  the menu, the window, Download: one file under the document's name, no `Zq...` in any part, the words and the title still there;
     the ordinary Word download right after it has the names; after a reload the document on the server has them all
  2  Cancel, Escape and a click outside give no file; Enter gives one, and what is typed next goes on in the page, not in the copy
  3  somebody who may only look can do it too
+ 4  the PDF: no `Zq...` in any object, also the packed ones; the ordinary PDF right after it has the author, and the same pages;
+    the server's file and the document stay as they are; with comments printed it is another PDF, still without names
+ 5  the PDF for somebody who may only look
+ 6  the PDF while the colour emoji font is still on its way: it waits, and what comes is the one without names
 Against a build without it every one must fail (the menu has no such row).
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,2] [--pictures]. Needs starbase_ui.py (~/.claude/tools)."""
-import base64, html, io, json, os, re, shutil, sys, traceback, zipfile
+import base64, html, io, json, os, re, shutil, sys, traceback, zipfile, zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
@@ -41,11 +45,11 @@ def check(name, ok, detail=""):
         fails.append(name)
 
 
-def word_file():
+def word_file(more=""):
     p = lambda t: f"<w:p>{t}</w:p>"  # noqa: E731
     r = lambda t: f"<w:r><w:t>{t}</w:t></w:r>"  # noqa: E731
     body = (p(r("Spring garden plan")) + p('<w:commentRangeStart w:id="1"/>' + r(STAYS[1]) + '<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>')
-            + p(r(STAYS[2]) + f'<w:ins w:id="5" w:author="ZqInsert" {WHEN}>{r("More pots.")}</w:ins><w:del w:id="6" w:author="ZqDelete" {WHEN}><w:r><w:delText>Old</w:delText></w:r></w:del>') + p(PICTURE))
+            + p(r(STAYS[2]) + f'<w:ins w:id="5" w:author="ZqInsert" {WHEN}>{r("More pots.")}</w:ins><w:del w:id="6" w:author="ZqDelete" {WHEN}><w:r><w:delText>Old</w:delText></w:r></w:del>') + p(PICTURE) + (p(more if more.startswith("<") else r(more)) if more else ""))
     rel = lambda i, kind, to: f'<Relationship Id="{i}" Type="{kind if "://" in kind else OFFICE + "/" + kind}" Target="{to}"/>'  # noqa: E731
     rels = lambda *a: f'<Relationships xmlns="{PACKAGE}/relationships">{"".join(a)}</Relationships>'  # noqa: E731
     over = {"/word/document.xml": "wordprocessingml.document.main", "/word/comments.xml": "wordprocessingml.comments", "/word/header1.xml": "wordprocessingml.header",
@@ -83,6 +87,27 @@ def everything(data):
     return out
 
 
+def packed(pdf):
+    """Every packed part of a PDF, unpacked; the page's drawing orders, pictures, letters."""
+    out, at = [], 0
+    while (m := re.compile(rb"stream\r?\n").search(pdf, at)):
+        end = pdf.index(b"endstream", m.end())
+        if b"FlateDecode" in pdf[pdf.rindex(b" obj", 0, m.start()):m.start()]:
+            out.append(zlib.decompressobj().decompress(pdf[m.end():end]))
+        at = end + 9
+    return out
+
+
+def names_in_pdf(pdf):
+    """Made-up names in it, in one-byte and two-byte letters. (Two letters by themselves also come up in a font's tag.)"""
+    assert pdf.startswith(b"%PDF") and b"%%EOF" in pdf[-64:], "a damaged PDF"
+    parts = packed(pdf)
+    assert len(parts) > 3, "nothing was unpacked"
+    texts = [t.replace(b"\0", b"") for t in [pdf] + parts]
+    texts += [bytes.fromhex(h.decode()).replace(b"\0", b"") for t in [pdf] + parts for h in re.findall(rb"<((?:[0-9A-Fa-f]{2}){4,})>", t)]
+    return sorted({m.decode() for t in texts for m in re.findall(rb"[Zz]q[A-Za-z]{3,}", t)})
+
+
 def found(data, words):
     parts = everything(data)
     return [w for w in words if any(w.lower() in t.lower() for t in parts.values())]
@@ -91,14 +116,14 @@ def found(data, words):
 class Doc:
     """A new copy of the document, ada's; open in the page of `who`. `got`: what the browser saved."""
 
-    def __init__(self, s, case, who="ada"):
+    def __init__(self, s, case, who="ada", more=""):
         self.s, self.k, self.got = s, s.pg.keyboard, []
         s.pg.on("download", lambda d: self.got.append(d))
         self.api = s.pw.request.new_context()
         a = self.api.post(base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=J)
         s.need(a.status == 200, "ada signed in", a.status)
         self.name = s.unique("c628n-" + case)
-        r = self.api.post(f"{base}/api/files?folder=ada&name={self.name}.docx", data=word_file())
+        r = self.api.post(f"{base}/api/files?folder=ada&name={self.name}.docx", data=word_file(more))
         s.need(r.status == 201, "document made", (r.status, r.text()[:200]))
         self.fid = r.json()["id"]
         if who != "ada":
@@ -122,8 +147,8 @@ class Doc:
         self.s.click_text(row)
         self.s.pg.wait_for_timeout(700)
 
-    def open(self):
-        self.menu("Word, without names")
+    def open(self, kind="Word"):
+        self.menu(kind + ", without names")
         self.s.need(self.s.wait_for(self.window, 10, 0.2), "the window is open")
         self.s.pg.wait_for_timeout(500)
 
@@ -139,7 +164,7 @@ class Doc:
 
 def one_file(d, n):
     files = d.files(1)
-    check(f"{n} one file, called as the document", [f[0] for f in files] == [d.name + ".docx"], [f[0] for f in files])
+    check(f"{n} one file, called as the document and \"without names\"", [f[0] for f in files] == [d.name + " without names.docx"], [f[0] for f in files])
     data = files[0][1]
     check(f"{n} no name in any part of it", not found(data, ["Zq"]), found(data, NAMES))
     check(f"{n} the picture is in it, under another name", [z.read(i) for z in [zipfile.ZipFile(io.BytesIO(data))] for i in z.namelist() if "/media/" in i] == [PNG])
@@ -200,6 +225,68 @@ def three(d):
     check("3 the file is as it was", d.server() == before)
 
 
+def pdf_file(d, n):
+    files = d.files(1)
+    check(f"{n} one file, called as the document and \"without names\"", [f[0] for f in files] == [d.name + " without names.pdf"], [f[0] for f in files])
+    data = files[0][1]
+    check(f"{n} no name in any object of the PDF", names_in_pdf(data) == [], names_in_pdf(data))
+    check(f"{n} the title is in it", b"Spring garden plan" in data)
+    return data
+
+
+def four(d):
+    before = d.server()
+    d.open("PDF")
+    d.s.shot("pdf-window")
+    w = d.window()
+    check("4 the window is the PDF's", w["pdf"] and (w["comments"], w["suggestions"], w["problem"]) == (1, 3, ""), w)
+    d.press("download")
+    check("4 Download closes it", not d.window(), d.window())
+    data = pdf_file(d, 4)
+    shutil.copy(d.got[0].path(), f"shots/{br}-without-names.pdf")
+    d.menu("PDF document (.pdf)")
+    files = d.files(2)
+    check("4 the ordinary PDF names the author (the search finds it)", len(files) == 2 and "ZqCreator" in names_in_pdf(files[1][1]), [names_in_pdf(f[1]) for f in files[1:]])
+    check("4 its pages are the same", len(files) == 2 and packed(files[1][1]) == packed(data), [len(packed(f[1])) for f in files])
+    check("4 the file on the server is as it was", d.server() == before)
+    check("4 the document still has its names", "ZqComment" in str(d.s.hook("review.comments")))
+    d.s.hook("file.printMarkup", value=True)
+    d.open("PDF")
+    d.s.shot("pdf-window-comments")
+    d.press("download")
+    files = d.files(3)
+    check("4 with comments printed: another PDF, no name in it", len(files) == 3 and packed(files[2][1]) != packed(data) and names_in_pdf(files[2][1]) == [], len(files))
+    shutil.copy(d.got[-1].path(), f"shots/{br}-without-names-comments.pdf")
+
+
+def five(d):
+    before = d.server()
+    d.open("PDF")
+    d.s.shot("pdf-window-fields")
+    check("5 the window says that fields come out empty", d.window()["fields"], d.window())
+    d.press("download")
+    pdf_file(d, 5)
+    shutil.copy(d.got[0].path(), f"shots/{br}-without-names-fields.pdf")
+    check("5 the file is as it was", d.server() == before)
+
+
+def six(d):
+    bar = lambda: (d.s.snapshot("bar") or {}).get("text") or ""  # noqa: E731
+    d.open("PDF")
+    d.press("download")
+    d.s.need(d.s.wait_for(lambda: HELD, 8, 0.2), "the font is on its way")
+    check("6 it says that it is preparing, and nothing is made yet", d.s.wait_for(lambda: "Preparing the PDF" in bar(), 5, 0.1) and not d.got, (bar(), len(d.got)))
+    for r in HELD:
+        r.continue_()
+    pdf_file(d, 6)
+    check("6 nothing is left in the bar", bar() == "", bar())
+
+
+HELD = []
+# As Word writes a field: with the text it last showed.
+FIELDS = "".join(f"""<w:r><w:t xml:space="preserve">{label}</w:t></w:r><w:fldSimple w:instr=" {code} "><w:r><w:t>{shown}</w:t></w:r></w:fldSimple>""" for label, code, shown in (("By: ", "AUTHOR", "ZqShownAuthor"), (" For: ", "DOCPROPERTY Company", "ZqShownCompany"), (" End", "TITLE", "Spring garden plan")))
+
+
 def session(theme, who, size=(1200, 700)):
     s = U.Session(br, base=base, outdir="shots", theme=theme)
     with s.setup():
@@ -216,6 +303,9 @@ if "--pictures" in args:
                 d = Doc(s, "pic")
                 d.open()
                 s.shot(f"{theme}-{size[0]}")
+                d.press("cancel")
+                d.open("PDF")
+                s.shot(f"{theme}-{size[0]}-pdf")
                 if size[0] == 1440:
                     d.press("cancel")
                     s.click_text("menu:File")
@@ -224,7 +314,7 @@ if "--pictures" in args:
                     s.shot(f"{theme}-menu")
     sys.exit(0)
 
-for who, cases in (("ada", (("1", one), ("2", two))), ("bob", (("3", three),))):
+for who, cases in (("ada", (("1", one), ("2", two), ("4", four), ("6", six))), ("bob", (("3", three), ("5", five)))):
     if only and not any(n in only for n, _ in cases):
         continue
     with session("light", who) as s:
@@ -233,7 +323,9 @@ for who, cases in (("ada", (("1", one), ("2", two))), ("bob", (("3", three),))):
                 continue
             try:
                 with s.setup():
-                    d = Doc(s, n, who)
+                    if n == "6":
+                        s.ctx.route("**/emoji/*.ttf", lambda r: HELD.append(r))
+                    d = Doc(s, n, who, {"6": "Party \U0001F389", "5": FIELDS}.get(n, ""))
                 fn(d)
             except Exception as e:
                 traceback.print_exc()
