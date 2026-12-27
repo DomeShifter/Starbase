@@ -41,7 +41,7 @@ def main():
             s.open("sheets")
             s.pg.evaluate("() => { window.showSaveFilePicker = undefined; }")
             files, late = [], []
-            s.pg.on("download", files.append)
+            s.pg.on("download", lambda d: files.append(d))
             s.pg.route("**/webfonts/georgia/*.ttf", lambda r: r.continue_() if "menu" in r.request.url else late.append(r))
             s.pg.route("**/webfonts/verdana/*.ttf", lambda r: r.continue_() if "menu" in r.request.url else r.abort())
             s.hook("range.setValues", range="A1", values=[["Dvořák Αθήνα 😀 ≠"]], parse=False)
@@ -66,7 +66,7 @@ def main():
         s.need(files, "the font came, and so did the PDF")
         made = Path(files.pop().path()).read_bytes()
         s.need(b"Gelasio" in made, "the look-alike of Georgia is inside")
-        lost = set("řάή😀≠") - letters(made)
+        lost = set("řθή😀≠") - letters(made)
         s.need(not lost, f"every letter can be copied out of it (lost: {lost})")
 
         s.hook("home.fontName", range="A1", name="Verdana")
