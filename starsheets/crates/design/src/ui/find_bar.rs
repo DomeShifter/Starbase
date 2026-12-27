@@ -389,7 +389,10 @@ impl FindBar {
         let look = parts.look;
         let mut out = FindBarOut::default();
         let covered = self.covered;
-        let wants = self.wants.take().filter(|_| !covered);
+        let (down, up, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released(), i.pointer.interact_pos()));
+        // A click may be on another box: the one that has the keyboard doesn't ask for it again.
+        let has = boxed(ctx.memory(|m| m.focused()));
+        let wants = self.wants.take().filter(|n| !covered && !((down || up) && has == Some(*n)));
         let mut lanes = std::mem::take(&mut self.lanes);
         let mut boxes = FindBoxes { lanes: &mut lanes, wants, changed: [false; 3], drawn: [false; 3] };
         let mut close = false;
@@ -403,7 +406,11 @@ impl FindBar {
                     ui.set_width(room);
                     ui.vertical(|ui| self.first_row(ui, &parts, &mut boxes, &mut out));
                 });
-                let r = icon_toggle(ui, look, parts.icons.close.clone(), "Close (Esc)", false);
+                // Level with the first row, also when that has wrapped.
+                let (_, r) = ui.allocate_space(vec2(size::BUTTON_HEIGHT, size::BUTTON_HEIGHT));
+                let level = out.parts.first().map_or(r.center().y, |(_, b)| b.center().y);
+                let at = egui::Rect::from_center_size(egui::pos2(r.center().x, level), r.size());
+                let r = icon_toggle(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), look, parts.icons.close.clone(), "Close (Esc)", false);
                 out.parts.push(("find:close", r.rect));
                 close = r.clicked();
             });
@@ -426,7 +433,6 @@ impl FindBar {
         }
         // A click on the strip beside a box, or in its menu, is no click on the page: the keyboard goes
         // back to the box. egui takes it away as the button comes up.
-        let (down, up, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released(), i.pointer.interact_pos()));
         if down {
             let in_menu = self.holds.is_some() && egui::Popup::is_any_open(&ctx);
             self.pressed = !covered && (in_menu || pos.is_some_and(|p| panel.response.rect.contains(p)));

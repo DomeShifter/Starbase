@@ -305,6 +305,20 @@ fn replace_changes_the_match_that_is_shown_and_no_other() {
     says(&h, "1 of 2");
 }
 
+/// A click in the other box takes the keyboard there, both ways.
+#[test]
+fn a_click_on_the_other_box_goes_there() {
+    let mut h = cats();
+    replacing(&mut h, "cat", "dog");
+    for (name, label, held) in [("find:box", "Find", "cat"), ("find:with", "Replace with", "dog"), ("find:box", "Find", "cats")] {
+        let r = spot(&h, name).unwrap();
+        click(&mut h, r.right_center() - vec2(12.0, 0.0));
+        h.run_steps(2);
+        type_text(&mut h, "s");
+        assert_eq!(value(&h, label), format!("{held}s"), "{name}");
+    }
+}
+
 /// A cell that is being typed in is entered first. One that is refused: nothing is replaced.
 #[test]
 fn a_half_typed_cell_is_entered_first() {
