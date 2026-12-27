@@ -1,0 +1,444 @@
+//! Card 653, first part: after somebody answered anything about faces, the faces that were in the
+//! index then are only offered to a person, never put there unseen; a new photo's clear match still
+//! joins by itself. One test for each way in: every one of them failed before, except the "Yes" to
+//! a question, which card 650 had done already.
+
+use rusqlite::params;
+use serde_json::json;
+
+use super::http::send;
+use super::people_tests::one_picture;
+use super::people_undo_tests::{Ix, M, open};
+use crate::photos::decisions::Line;
+use crate::photos::faces::{self, Found, Who};
+use crate::photos::people_page::MoveTo;
+use crate::photos::{decisions_apply, service};
+
+const SAM: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+const BO: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
+const TOM: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
+/// Clearly like Sam (0.75) and, without him, clearly like Bo (0.66).
+const BOTH: [f32; 4] = [0.75, 0.66, 0.0, 0.0];
+
+/// A small face: it is compared with people, and never in a group.
+fn small(t: &Ix, thumb: &str, x: f32, e: [f32; 4]) -> i64 {
+    let id = t.face(thumb, x, e);
+    t.with(|ix| ix.conn().execute("UPDATE faces SET score = 0.5 WHERE id = ?1", [id]));
+    id
+}
+
+/// `x` was there at the answer: it stays with nobody, however often the faces are grouped, and `p`
+/// is asked about it. A new photo's face like `e` joins `p`.
+fn only_offered(t: &Ix, way: &str, x: i64, p: i64, e: [f32; 4]) {
+    for _ in 0..2 {
+        t.regroup();
+        let s = t.state(x);
+        assert_eq!((s.person, s.suggest), (None, Some(p)), "{way}: a question, never joined unseen");
+    }
+    let new = small(t, &format!("new photo {way}"), 0.1, e);
+    t.regroup();
+    assert_eq!((t.state(new).person, t.state(new).auto), (Some(p), 1), "{way}: a new photo's clear match joins by itself");
+    assert_eq!(t.state(x).person, None, "{way}: and the old one still doesn't");
+}
+
+/// Before the answer nothing puts `x` with anybody.
+fn nobodys(t: &Ix, way: &str, x: i64) {
+    t.regroup();
+    assert_eq!(t.state(x).person, None, "{way}: control: with nobody before the answer");
+}
+
+#[test]
+fn naming_only_offers_the_faces_that_were_there() {
+    let t = open();
+    let (a, b, x) = (t.face("a", 0.1, SAM), t.face("b", 0.1, SAM), small(&t, "x", 0.1, SAM));
+    nobodys(&t, "name", x);
+    let g = t.state(a).grp.unwrap();
+    assert_eq!(t.state(b).grp, Some(g), "control: one group");
+    let sam = t.with(|ix| faces::name(ix, Who::Group(g), "ada", "Sam"));
+    only_offered(&t, "name", x, sam, SAM);
+}
+
+#[test]
+fn merging_only_offers_the_faces_that_were_there() {
+    // An unnamed group into Sam, and a group named by the merge itself.
+    for into_group in [false, true] {
+        let t = open();
+        let (s, g, x) = (t.face("s", 0.1, SAM), t.face("g", 0.1, BO), small(&t, "x", 0.1, BO));
+        nobodys(&t, "merge", x);
+        let into = if into_group { Who::Loose(s) } else { Who::Person(t.person("Sam", &[s], &[])) };
+        let p = t.with(|ix| faces::merge_many(ix, "ada", &[Who::Loose(g)], into)).0;
+        only_offered(&t, "merge", x, p, BO);
+    }
+}
+
+/// "Is this Sam?" yes: Sam has a new face to compare with.
+#[test]
+fn a_yes_to_a_question_only_offers_the_faces_that_were_there() {
+    let t = open();
+    let (s, q, x) = (t.face("s", 0.1, SAM), t.face("q", 0.1, BO), small(&t, "x", 0.1, BO));
+    let sam = t.person("Sam", &[s], &[]);
+    nobodys(&t, "yes", x);
+    t.batch("ada", sam, &[q], &[q]).unwrap();
+    only_offered(&t, "yes", x, sam, BO);
+}
+
+/// "Yes, this is Sam" about a guess: another face of that picture can't be Sam now, and is most
+/// like Bo then.
+#[test]
+fn confirming_only_offers_the_faces_that_were_there() {
+    let t = open();
+    let (s, b) = (t.face("s", 0.1, SAM), t.face("b", 0.1, BO));
+    let (guess, x) = (t.face("two", 0.1, SAM), small(&t, "two", 0.6, BOTH));
+    let (sam, bo) = (t.person("Sam", &[s], &[guess]), t.person("Bo", &[b], &[]));
+    nobodys(&t, "confirm", x);
+    t.act("ada", sam, "confirm", "", &[guess]);
+    only_offered(&t, "confirm", x, bo, BO);
+}
+
+/// "Not Sam": to a question, on Sam's page, or by hiding: the next best is Bo, who is offered.
+#[test]
+fn a_no_only_offers_the_faces_that_were_there() {
+    for way in ["question", "remove", "ignore", "notface"] {
+        let t = open();
+        let (s, b) = (t.face("s", 0.1, SAM), t.face("b", 0.1, BO));
+        let (sam, bo) = (t.person("Sam", &[s], &[]), t.person("Bo", &[b], &[]));
+        let x = match way {
+            "question" => {
+                let x = small(&t, "x", 0.1, BOTH);
+                t.batch("ada", sam, &[x], &[]).unwrap();
+                x
+            }
+            "remove" => {
+                let x = small(&t, "x", 0.1, BOTH);
+                t.regroup();
+                assert_eq!(t.state(x).person, Some(sam), "control: a guess at Sam");
+                t.act("ada", sam, way, "", &[x]);
+                x
+            }
+            _ => {
+                // Hiding Sam's face in a picture: the other face there is the one most like him now.
+                let (h, x) = (t.face("two", 0.1, SAM), small(&t, "two", 0.6, BOTH));
+                nobodys(&t, way, x);
+                assert_eq!(t.state(h).person, Some(sam), "control: a guess at Sam");
+                t.act("ada", sam, way, "", &[h]);
+                only_offered(&t, way, x, sam, SAM);
+                continue;
+            }
+        };
+        only_offered(&t, way, x, bo, BO);
+    }
+}
+
+/// Moving a face to somebody else ("Not Sam, it is Bo").
+#[test]
+fn moving_only_offers_the_faces_that_were_there() {
+    let t = open();
+    let (s, m, b, x) = (t.face("s", 0.1, SAM), t.face("m", 0.1, TOM), t.face("b", 0.1, BO), small(&t, "x", 0.1, TOM));
+    let (sam, bo) = (t.person("Sam", &[s], &[m]), t.person("Bo", &[b], &[]));
+    nobodys(&t, "move", x);
+    t.move_to("ada", sam, &MoveTo::Person(bo), "", &[m]);
+    only_offered(&t, "move", x, bo, TOM);
+}
+
+/// A hidden face given to Sam, and one that is only shown again. Both were hidden by a version
+/// before this one, which put nothing down about it.
+#[test]
+fn giving_and_showing_a_hidden_face_only_offers() {
+    for fresh in [None, Some(false), Some(true)] {
+        let t = open();
+        let (s, h, x) = (t.face("s", 0.1, SAM), t.face("h", 0.1, BO), small(&t, "x", 0.1, BO));
+        let sam = t.person("Sam", &[s], &[]);
+        t.with(|ix| ix.conn().execute("UPDATE faces SET hidden = 3 WHERE id = ?1", [h]));
+        nobodys(&t, "assign", x);
+        match fresh {
+            None => {
+                t.with(|ix| faces::assign(ix, &[h], sam));
+                only_offered(&t, "assign", x, sam, BO);
+            }
+            Some(fresh) => {
+                t.with(|ix| ix.conn().execute("UPDATE faces SET emb = ?1 WHERE id = ?2", params![faces::emb_to_blob(&SAM), h]));
+                assert_eq!(t.with(|ix| faces::unmark(ix, &[h], faces::IGNORED, fresh)), 1);
+                only_offered(&t, "shown again", h, sam, SAM);
+            }
+        }
+    }
+}
+
+/// The photo came after the answer, and that answer is undone: its person has that face to compare
+/// with again.
+#[test]
+fn undo_only_offers_the_faces_that_were_there() {
+    for way in ["remove", "ignore", "merge", "question"] {
+        let t = open();
+        let (a, b) = (t.face("a", 0.1, SAM), t.face("b", 0.1, BO));
+        let bo = t.person("Bo", &[b], &[]);
+        if way == "question" {
+            // Undo of a No: Theo may be asked about it again, and the group is as it was.
+            let theo = t.person("Theo", &[a], &[]);
+            let q = small(&t, "q", 0.1, SAM);
+            let m = t.batch("ada", theo, &[q], &[]).unwrap();
+            let x = small(&t, "x", 0.1, SAM);
+            t.undo_record("ada", m);
+            only_offered(&t, way, x, theo, SAM);
+            assert_eq!(t.state(q).person, None);
+            continue;
+        }
+        let sam = t.person("Sam", &[a], &[]);
+        let m = match way {
+            "merge" => Some(t.merge("ada", sam, bo)),
+            _ => {
+                t.act("ada", sam, way, "x", &[a]);
+                None
+            }
+        };
+        let x = small(&t, "x", 0.1, SAM);
+        match m {
+            Some(m) => assert_eq!(t.undo_record("ada", m).1, 1),
+            None => {
+                nobodys(&t, way, x);
+                assert_eq!(t.undo("ada", "x"), (1, 0, 0));
+            }
+        }
+        assert_eq!(t.state(a).person, Some(sam), "{way}: control: undone");
+        only_offered(&t, way, x, sam, SAM);
+    }
+}
+
+fn found(x: f32, e: [f32; 4]) -> Found {
+    Found { x, y: 0.1, w: 0.2, h: 0.2, score: 0.5, px: 80.0, emb: e.to_vec() }
+}
+
+fn face_at(t: &Ix, thumb: &str, x: f32) -> i64 {
+    t.with(|ix| ix.conn().query_row("SELECT id FROM faces WHERE thumb = ?1 AND abs(x - ?2) < 0.01", params![thumb, x], |r| r.get(0)))
+}
+
+/// A better face finder looks at old photos again and finds a face it had missed: it gets a new
+/// number, and is an old face all the same.
+#[test]
+fn a_face_found_late_in_an_old_photo_is_only_offered() {
+    let t = open();
+    t.with(|ix| faces::keep(ix, "old", M, &[found(0.1, BO)]));
+    let s = t.face("s", 0.1, SAM);
+    let sam = t.with(|ix| faces::name(ix, Who::Loose(s), "ada", "Sam"));
+    assert_eq!(t.with(|ix| faces::add_new(ix, "old", M, &[found(0.1, BO), found(0.6, SAM)])), 1);
+    only_offered(&t, "late", face_at(&t, "old", 0.6), sam, SAM);
+}
+
+/// The photo is edited after the answer: its faces get new numbers, and are the same old faces.
+/// One that was a guess at Sam stays with him.
+#[test]
+fn a_face_of_a_photo_edited_since_is_only_offered() {
+    let t = open();
+    let edit = |key: &str| {
+        t.with(|ix| ix.conn().execute("UPDATE photos SET thumb = ?1 WHERE hash = 'h'", [key]));
+        t.with(|ix| faces::keep(ix, key, M, &[found(0.1, SAM), found(0.6, TOM)]));
+    };
+    t.with(|ix| {
+        ix.conn().execute(
+            "INSERT INTO photos(path, folder, name, size, mtime_ns, media, state, hash, thumb) VALUES ('f/a.jpg', 'f', 'a.jpg', 1, 1, 'image', 1, 'h', 'k1')",
+            [],
+        )
+    });
+    edit("k1");
+    let s = t.face("s", 0.1, SAM);
+    let sam = t.with(|ix| faces::name(ix, Who::Loose(s), "ada", "Sam"));
+    let guess = face_at(&t, "k1", 0.6);
+    t.with(|ix| ix.conn().execute("UPDATE faces SET person = ?1, auto = 1, emb = ?2 WHERE id = ?3", params![sam, faces::emb_to_blob(&TOM), guess]));
+    for key in ["k2", "k3"] {
+        edit(key);
+        let x = face_at(&t, key, 0.1);
+        t.regroup();
+        assert_eq!((t.state(x).person, t.state(x).suggest), (None, Some(sam)), "{key}");
+    }
+    only_offered(&t, "edited", face_at(&t, "k3", 0.1), sam, SAM);
+}
+
+/// The grouping had worked out who joins before the answer, and writes it after.
+#[test]
+fn a_plan_made_before_the_answer_joins_nobody_after_it() {
+    let t = open();
+    let (s, b, x) = (t.face("s", 0.1, SAM), t.face("b", 0.1, BO), small(&t, "x", 0.1, SAM));
+    let sam = t.person("Sam", &[s], &[]);
+    let plan = t.with(|ix| faces::snapshot_in(ix, M, None).map(|s| faces::plan(&s, faces::thresholds(M))));
+    assert!(plan.iter().any(|r| (r.0, r.1) == (x, Some(sam))), "control: {plan:?}");
+    t.with(|ix| faces::name(ix, Who::Loose(b), "ada", "Bo"));
+    t.apply(&plan);
+    assert_eq!(t.state(x).person, None);
+    only_offered(&t, "plan", x, sam, SAM);
+}
+
+/// A guess from before the answer stays a guess; it is not taken away and asked about.
+#[test]
+fn a_guess_from_before_the_answer_stays() {
+    let t = open();
+    let (s, b, x) = (t.face("s", 0.1, SAM), t.face("b", 0.1, BO), small(&t, "x", 0.1, SAM));
+    let sam = t.person("Sam", &[s], &[]);
+    t.regroup();
+    t.with(|ix| faces::name(ix, Who::Loose(b), "ada", "Bo"));
+    t.regroup();
+    assert_eq!((t.state(x).person, t.state(x).auto), (Some(sam), 1));
+}
+
+/// The numbers of deleted faces are given out again: a new photo's face with such a number is new.
+#[test]
+fn a_new_face_with_a_number_used_before_joins() {
+    let t = open();
+    t.with(|ix| faces::keep(ix, "old", M, &[found(0.1, BO)]));
+    let gone: Vec<i64> = (0..5).map(|k| t.face(&format!("t{k}"), 0.1, TOM)).collect();
+    t.with(|ix| faces::name(ix, Who::Loose(gone[4]), "ada", "Theo"));
+    t.with(|ix| faces::add_new(ix, "old", M, &[found(0.6, TOM)]));
+    let late = face_at(&t, "old", 0.6);
+    t.with(|ix| ix.conn().execute("DELETE FROM faces", []));
+    let s = t.face("s", 0.1, SAM);
+    let sam = t.with(|ix| faces::name(ix, Who::Loose(s), "ada", "Sam"));
+    let mut last = 0;
+    for k in 0..=late {
+        let key = format!("n{k}");
+        t.with(|ix| faces::keep(ix, &key, M, &[found(0.1, SAM)]));
+        last = face_at(&t, &key, 0.1);
+        t.regroup();
+        assert_eq!(t.state(last).person, Some(sam), "number {last}");
+    }
+    assert!(last > late, "control: every number was given again");
+}
+
+/// The lines of an index in which Ada named `s` Sam.
+fn named_elsewhere() -> Vec<Line> {
+    let t = open();
+    t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
+    t.with(|ix| faces::name(ix, Who::Loose(face_at(&t, "s", 0.1)), "ada", "Sam"));
+    t.with(|ix| {
+        let mut st = ix.conn().prepare("SELECT line FROM decision_line ORDER BY id")?;
+        let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v.iter().map(|l| serde_json::from_str(l).unwrap()).collect())
+    })
+}
+
+fn sam_of(t: &Ix) -> i64 {
+    t.with(|ix| ix.conn().query_row("SELECT person FROM person_names WHERE name = 'Sam'", [], |r| r.get(0)))
+}
+
+/// An index put back from an older copy gets a name back from the decisions file: at once for a
+/// face that is there, or when its photo is looked at.
+#[test]
+fn an_index_put_back_only_offers_the_faces_that_were_there() {
+    let lines = named_elsewhere();
+    for there in [true, false] {
+        let t = open();
+        let b = t.face("b", 0.1, BO);
+        t.with(|ix| faces::name(ix, Who::Loose(b), "ada", "Bo"));
+        let look = || t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
+        if there {
+            look();
+        }
+        let x = small(&t, "x", 0.1, SAM);
+        nobodys(&t, "put back", x);
+        t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
+        t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+        if !there {
+            look();
+        }
+        let sam = sam_of(&t);
+        assert_eq!(t.state(face_at(&t, "s", 0.1)).person, Some(sam), "control: the name is back");
+        only_offered(&t, "put back", x, sam, SAM);
+    }
+}
+
+/// An index put back from a copy of a version that kept no note of answers at all.
+#[test]
+fn an_older_versions_index_put_back_only_offers_too() {
+    let lines = named_elsewhere();
+    let t = open();
+    t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
+    let x = small(&t, "x", 0.1, SAM);
+    nobodys(&t, "older copy", x);
+    t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
+    t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+    only_offered(&t, "older copy", x, sam_of(&t), SAM);
+}
+
+/// An index made again from nothing: each photo comes with its names as it is looked at, and the
+/// clear matches join as they do in a first scan; the whole library doesn't become questions.
+#[test]
+fn an_index_made_anew_fills_itself_as_a_first_scan_does() {
+    let lines = named_elsewhere();
+    let t = open();
+    t.with(|ix| decisions_apply::take_in(ix.conn(), &lines));
+    t.with(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+    t.with(|ix| faces::keep(ix, "x", M, &[found(0.1, SAM)]));
+    t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
+    t.regroup();
+    let x = face_at(&t, "x", 0.1);
+    assert_eq!((t.state(x).person, t.state(x).auto), (Some(sam_of(&t)), 1));
+    // From the first answer on the rule holds here too.
+    let y = small(&t, "y", 0.1, TOM);
+    let g = t.face("g", 0.1, TOM);
+    let tom = t.with(|ix| faces::name(ix, Who::Loose(g), "ada", "Tom"));
+    only_offered(&t, "after", y, tom, TOM);
+}
+
+/// Going back one version and forth: no schema step, and what card 650 reads and writes still works.
+#[test]
+fn the_version_before_opens_this_index() {
+    let t = open();
+    t.with(|ix| faces::keep(ix, "old", M, &[found(0.1, BO)]));
+    let (s, x) = (t.face("s", 0.1, SAM), small(&t, "x", 0.1, SAM));
+    let sam = t.with(|ix| faces::name(ix, Who::Loose(s), "ada", "Sam"));
+    t.with(|ix| faces::add_new(ix, "old", M, &[found(0.6, SAM)]));
+    let v: i32 = t.with(|ix| ix.conn().query_row("PRAGMA user_version", [], |r| r.get(0)));
+    assert_eq!(v, 18, "no schema step: a higher number is refused by the version before");
+    // Its own statements (same_faces.rs at 3776130b).
+    let there: Vec<i64> = t.with(|ix| {
+        let mut st = ix
+            .conn()
+            .prepare("SELECT id, person FROM faces WHERE model = ?1 AND id <= (SELECT upto FROM face_answered) AND (person IS NULL OR auto = 1)")?;
+        st.query_map([M], |r| r.get(0))?.collect()
+    });
+    assert!(there.contains(&x));
+    t.with(|ix| {
+        ix.conn().execute_batch("CREATE TABLE IF NOT EXISTS face_answered(one INTEGER PRIMARY KEY CHECK (one = 1), upto INTEGER NOT NULL)")?;
+        ix.conn().execute(
+            "INSERT INTO face_answered(one, upto) SELECT 1, MAX(id) FROM faces WHERE true ON CONFLICT(one) DO UPDATE SET upto = MAX(upto, excluded.upto)",
+            [],
+        )
+    });
+    only_offered(&t, "back again", x, sam, SAM);
+}
+
+/// Through the page's own routes: a name for one face, then a merge, then Undo. The other faces of
+/// the library stay with nobody until somebody says so.
+#[tokio::test]
+async fn the_routes_only_offer() {
+    let embs = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]];
+    let (app, _root, model) = one_picture("offered", &embs, false).await;
+    let ph = service(&app.store).unwrap();
+    let mut ids: Vec<i64> = ph.with_db(|ix| faces::faces(ix, &model)).unwrap().iter().map(|f| f.id).collect();
+    ids.sort_unstable();
+    let old = |thumb: &str, e: [f32; 4]| {
+        ph.with_db(|ix| {
+            faces::keep(ix, thumb, &model, &[found(0.1, e)])?;
+            ix.conn().query_row("SELECT id FROM faces WHERE thumb = ?1", [thumb], |r| r.get::<_, i64>(0))
+        })
+        .unwrap()
+    };
+    let person = |id: i64| {
+        faces::regroup(ph.db_lock(), &model).unwrap();
+        ph.with_db(|ix| faces::face(ix, id)).unwrap().unwrap().person
+    };
+    let post = async |uri: String, b: serde_json::Value| {
+        let g = send(&app, "POST", &uri, Some("ada"), &[], &b.to_string()).await;
+        assert_eq!(g.status, 200, "{uri}: {}", g.json);
+        g.json
+    };
+    let x = old("x", SAM);
+    let sam = post(format!("/api/photos/people/f{}/name", ids[0]), json!({"name": "Sam"})).await["id"].as_str().unwrap().to_string();
+    assert_eq!(person(x), None, "name");
+    let y = old("y", BO);
+    assert_eq!(person(y), None, "control");
+    let m = post(format!("/api/photos/people/f{}/merge", ids[1]), json!({"into": sam})).await["merge"].as_i64().unwrap();
+    assert_eq!(person(y), None, "merge");
+    post(format!("/api/photos/people/merges/{m}/undo"), json!({})).await;
+    assert_eq!((person(x), person(y)), (None, None), "undo");
+    let n = old("n", SAM);
+    assert_eq!(person(n), sam[1..].parse().ok(), "a new photo joins");
+}

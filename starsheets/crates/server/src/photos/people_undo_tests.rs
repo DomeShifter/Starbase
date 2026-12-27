@@ -121,6 +121,10 @@ impl Ix {
     pub(super) fn regroup(&self) {
         faces::regroup(&self.lock, M).unwrap();
     }
+    /// Writes a plan the grouping made earlier.
+    pub(super) fn apply(&self, plan: &faces::Plan) {
+        faces::apply(&self.lock, plan).unwrap();
+    }
 }
 
 const SAM: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
