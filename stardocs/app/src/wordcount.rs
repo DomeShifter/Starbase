@@ -436,7 +436,7 @@ impl WordCount {
                                 let house = Look::pick(crate::theme::is_dark());
                                 let name = |l: &Language| if *l == usual { format!("{} (your usual)", l.label()) } else { l.label().to_owned() };
                                 let rows = Language::all().iter().map(|l| MenuChoice::new(&name(l), "", lang == Some(*l))).collect();
-                                for (l, item) in Language::all().iter().zip(starbase_design::ui::menu_choices(ui, &house, rows)) {
+                                for (l, item) in Language::all().iter().zip(starbase_design::ui::menu_choices(ui, house, rows)) {
                                     let item =
                                         if may_edit { item } else { item.on_disabled_hover_text("You can view this document but not change it") };
                                     crate::shell::target(ui.ctx(), &format!("details bar language: {}", l.label()), item.rect);
