@@ -63,6 +63,45 @@ fn value(h: &Sheets, name: &str) -> String {
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, name).accesskit_node().value().unwrap_or_default()
 }
 
+/// What stands in the open cell; nothing when none is open.
+fn typing(h: &Sheets) -> String {
+    h.state().app.editor.as_ref().map(|e| e.text.clone()).unwrap_or_default()
+}
+
+/// Sheet1 as `cats`, Sheet2 with `rows` from A1 down; Sheet1 is open.
+fn two_sheets(rows: &[&str]) -> Sheets {
+    let mut h = cats();
+    h.state_mut().app.session.execute("home.insertSheet", json!({})).unwrap();
+    for (i, v) in rows.iter().enumerate() {
+        put(&mut h, &format!("A{}", i + 1), v);
+    }
+    sheet(&mut h, 0);
+    select(&mut h, "D9");
+    h
+}
+
+fn sheet(h: &mut Sheets, n: usize) {
+    h.state_mut().app.session.execute("sheet.activate", json!({ "sheet": n })).unwrap();
+    h.run_steps(2);
+}
+
+/// The open sheet and the selected cell.
+fn place(h: &Sheets) -> (usize, String) {
+    (h.state().app.session.active().unwrap().wb.active_sheet(), active(h))
+}
+
+/// "All sheets" or "Range" in the options, and what stands in the range's box.
+fn search_in(h: &mut Sheets, what: &str, range: &str) {
+    hit(h, "find:options");
+    hit(h, "select:find_scope");
+    hit(h, &format!("select:find_scope:{what}"));
+    if !range.is_empty() {
+        hit(h, "find:range");
+        type_text(h, range);
+        h.run_steps(2);
+    }
+}
+
 #[track_caller]
 fn says(h: &Sheets, t: &str) {
     assert!(h.query_by_label(t).is_some(), "the bar should say {t:?}");
@@ -132,23 +171,24 @@ fn ctrl_f_parts_the_letters_of_one_frame() {
     text(&mut h, "cat");
     h.run_steps(4);
     assert_eq!(value(&h, "Find"), "cat");
-    assert_eq!(cell(&h, "D9"), "one", "entered before the match was selected");
+    assert_eq!((typing(&h), active(&h), cell(&h, "D9")), ("one".into(), "D9".into(), String::new()), "the cell waits");
+    says(&h, "3 found");
     type_text(&mut h, "s");
     assert_eq!(value(&h, "Find"), "cats", "the box has the keyboard");
 }
 
 #[test]
-fn tab_goes_round_the_boxes() {
+fn tab_goes_between_the_boxes() {
     let mut h = cats();
     push(&mut h, Key::H, CTRL);
     text(&mut h, "cat");
     push(&mut h, Key::Tab, Modifiers::NONE);
     text(&mut h, "dog");
-    push(&mut h, Key::Tab, Modifiers::NONE);
+    push(&mut h, Key::Tab, Modifiers::SHIFT);
     text(&mut h, "s");
     h.run_steps(3);
     assert_eq!((value(&h, "Find"), value(&h, "Replace with")), ("cats".into(), "dog".into()));
-    push(&mut h, Key::Tab, Modifiers::SHIFT);
+    push(&mut h, Key::Tab, Modifiers::NONE);
     h.step();
     text(&mut h, "!");
     h.run_steps(2);
@@ -177,13 +217,15 @@ fn f3_steps_and_opens_with_the_last_words() {
     h.run_steps(2);
     assert_eq!((active(&h), value(&h, "Find")), ("B5".into(), "cat".into()), "the last words, not the selected ones");
     assert!(h.state().app.dialog.is_none(), "no other window");
-    // On the page with the bar open.
+    // On the page with the bar open, both ways from the bird between the cats.
     let at = spot(&h, "find:box").unwrap().center() + vec2(0.0, 300.0);
-    click(&mut h, at);
-    push(&mut h, Key::F3, Modifiers::SHIFT);
-    h.run_steps(2);
-    let d = h.state().app.session.active().unwrap();
-    assert!(["A1", "A2", "B5"].contains(&d.selection.active.a1().as_str()), "{}", active(&h));
+    for (modifiers, to) in [(Modifiers::SHIFT, "A2"), (Modifiers::NONE, "B5")] {
+        click(&mut h, at);
+        select(&mut h, "A3");
+        push(&mut h, Key::F3, modifiers);
+        h.run_steps(2);
+        assert_eq!(active(&h), to, "{modifiers:?}");
+    }
     type_text(&mut h, "z");
     assert_eq!(value(&h, "Find"), "cat", "the page kept the keyboard");
 }
@@ -263,7 +305,269 @@ fn a_dialog_has_the_keyboard() {
     assert_eq!((value(&h, "Find"), active(&h), shown(&h, "find:box")), ("cat".into(), "A1".into(), true), "a modal: {dialog}");
 }
 
+/// Every button can be reached and pressed with the keyboard alone, and Tab goes round.
+#[test]
+fn tab_reaches_every_button() {
+    let mut h = cats();
+    replacing(&mut h, "cat", "dog");
+    hit(&mut h, "find:options");
+    let on = |h: &Sheets| {
+        let id = h.ctx.memory(|m| m.focused()).expect("something has the keyboard");
+        let at = h.ctx.read_response(id).expect("it is drawn").rect.center();
+        let names =
+            ["find:box", "find:with", "find:replace", "find:all", "find:prev", "find:next", "find:open-replace", "find:options", "find:close"];
+        let named = names.iter().find(|n| spot(h, n).is_some_and(|r| r.contains(at)));
+        let row = ["Match case", "Whole cell", "Regular expressions", "Search in formulas"];
+        let named = named.or_else(|| row.iter().find(|n| h.get_by_label(n).rect().contains(at)));
+        named.copied().unwrap_or(if spot(h, "select:find_scope").unwrap().contains(at) { "scope" } else { "?" })
+    };
+    let round = [
+        "find:box",
+        "find:with",
+        "find:replace",
+        "find:all",
+        "find:prev",
+        "find:next",
+        "find:open-replace",
+        "find:options",
+        "find:close",
+        "scope",
+        "Match case",
+        "Whole cell",
+        "Regular expressions",
+        "Search in formulas",
+        "find:box",
+    ];
+    hit(&mut h, "find:box");
+    for (i, name) in round.iter().enumerate() {
+        assert_eq!(on(&h), *name, "after {i} times Tab");
+        press(&mut h, Key::Tab);
+    }
+    for name in ["find:box", "Search in formulas", "Regular expressions"] {
+        push(&mut h, Key::Tab, Modifiers::SHIFT);
+        h.run_steps(2);
+        assert_eq!(on(&h), name, "Shift+Tab");
+    }
+    // Letters on a button are nobody's; Space and Enter press it.
+    type_text(&mut h, "x");
+    assert!(h.state().app.editor.is_none() && value(&h, "Find") == "cat");
+    hit(&mut h, "find:with");
+    press(&mut h, Key::Tab);
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    assert_eq!((cell(&h, "A1"), cell(&h, "A2"), on(&h)), ("dog".into(), "a cat".into(), "find:replace"), "one Enter, one Replace");
+    press(&mut h, Key::Tab);
+    press(&mut h, Key::Space);
+    h.run_steps(2);
+    assert_eq!((cell(&h, "A2"), cell(&h, "B5")), ("a dog".into(), "dog".into()));
+    press(&mut h, Key::Escape);
+    assert!(!shown(&h, "find:box"), "Escape closes from a button too");
+}
+
+/// The list of "Search in" with the keyboard: it opens, a choice is taken, and the keyboard stays in the bar.
+#[test]
+fn the_list_works_with_the_keyboard() {
+    let mut h = cats();
+    open(&mut h, "cat");
+    hit(&mut h, "find:options");
+    // The arrows, Replace, Options and the cross are before it.
+    for _ in 0..6 {
+        press(&mut h, Key::Tab);
+    }
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    assert!(shown(&h, "select:find_scope:All sheets"), "Enter opens it");
+    press(&mut h, Key::Escape);
+    h.run_steps(3);
+    assert!(!shown(&h, "select:find_scope:All sheets") && shown(&h, "find:box"), "Escape closes the list only");
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    press(&mut h, Key::Tab);
+    press(&mut h, Key::Tab);
+    press(&mut h, Key::Enter);
+    h.run_steps(3);
+    says(&h, "1 of 3, all sheets");
+    type_text(&mut h, "x");
+    assert!(h.state().app.editor.is_none(), "nothing is typed on the page");
+}
+
+/// A click on an arrow that is grey does nothing, and the box keeps the keyboard.
+#[test]
+fn a_click_on_a_grey_arrow_does_nothing() {
+    let mut h = cats();
+    open(&mut h, "zebra");
+    for name in ["find:next", "find:prev"] {
+        assert!(h.get_by_label(if name == "find:next" { "Next match" } else { "Previous match" }).accesskit_node().is_disabled());
+        hit(&mut h, name);
+        assert_eq!(active(&h), "D9", "{name}");
+    }
+    type_text(&mut h, "s");
+    assert_eq!((value(&h, "Find"), h.state().app.editor.is_none()), ("zebras".into(), true));
+}
+
+/// A formula that isn't finished is never entered from the bar, whatever is done there; Esc in the cell
+/// still brings back what the cell held.
+#[test]
+fn an_open_formula_waits_in_the_bar_whatever_is_done() {
+    for way in ["letters", "enter", "shift+enter", "f3", "find:next", "find:prev", "find:replace", "find:all"] {
+        for typed in ["=A1*", "=1+1"] {
+            let mut h = cats();
+            put(&mut h, "B2", "1000");
+            select(&mut h, "B2");
+            type_text(&mut h, typed);
+            replacing(&mut h, "cat", "dog");
+            match way {
+                "letters" => {}
+                "enter" => press(&mut h, Key::Enter),
+                "shift+enter" => push(&mut h, Key::Enter, Modifiers::SHIFT),
+                "f3" => press(&mut h, Key::F3),
+                button => hit(&mut h, button),
+            }
+            h.run_steps(3);
+            let held = h.state().app.session.active().unwrap().wb.sheets[0].input_text(CellRef::parse("B2").unwrap());
+            assert_eq!((held.as_str(), active(&h).as_str(), typing(&h).as_str()), ("1000", "B2", typed), "{way}");
+            assert_eq!((cell(&h, "A1"), cell(&h, "B5")), ("cat".into(), "cat".into()), "{way}: nothing replaced");
+            if way == "letters" {
+                says(&h, "3 found");
+                assert!(h.query_by_label("Finish the formula first.").is_none());
+            } else {
+                says(&h, "Finish the formula first.");
+            }
+            press(&mut h, Key::Escape);
+            assert!(!shown(&h, "find:box") && typing(&h) == typed, "{way}: the first Escape closes the bar");
+            press(&mut h, Key::Escape);
+            assert!(h.state().app.editor.is_none(), "{way}: the second is the cell's");
+            assert_eq!(cell(&h, "B2"), "1000", "{way}");
+        }
+    }
+}
+
+/// Text in an open cell: typing in the box only counts, a step enters it as a click on another cell does.
+#[test]
+fn an_open_text_waits_until_a_step() {
+    let mut h = cats();
+    type_text(&mut h, "one");
+    open(&mut h, "cat");
+    assert_eq!((typing(&h), active(&h), cell(&h, "D9")), ("one".into(), "D9".into(), String::new()));
+    says(&h, "3 found");
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    assert_eq!((typing(&h), active(&h), cell(&h, "D9")), (String::new(), "A1".into(), "one".into()));
+}
+
+/// The sentence goes when the formula does.
+#[test]
+fn finish_the_formula_goes_away() {
+    let mut h = cats();
+    type_text(&mut h, "=1+");
+    open(&mut h, "cat");
+    press(&mut h, Key::Enter);
+    says(&h, "Finish the formula first.");
+    h.state_mut().app.cancel_edit();
+    h.run_steps(2);
+    assert!(h.query_by_label("Finish the formula first.").is_none());
+}
+
+/// Once the page was edited, Ctrl+Z in the box is the box's own again: that edit stays.
+#[test]
+fn an_edit_on_the_page_ends_the_pages_undo_in_the_bar() {
+    let mut h = cats();
+    replacing(&mut h, "cat", "dog");
+    hit(&mut h, "find:replace");
+    put(&mut h, "D1", "later");
+    h.run_steps(2);
+    for key in [Key::Z, Key::Y] {
+        push(&mut h, key, CTRL);
+        h.run_steps(2);
+        assert_eq!((cell(&h, "A1"), cell(&h, "D1")), ("dog".into(), "later".into()), "{key:?}");
+    }
+}
+
+/// Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z) in the bar after a Replace: back and forth, one frame or more.
+#[test]
+fn redo_in_the_bar_is_the_pages_too() {
+    for same_frame in [true, false] {
+        for again in [(Key::Y, CTRL), (Key::Z, Modifiers { shift: true, ..CTRL })] {
+            let mut h = cats();
+            replacing(&mut h, "cat", "dog");
+            hit(&mut h, "find:replace");
+            push(&mut h, Key::Z, CTRL);
+            if !same_frame {
+                h.run_steps(2);
+                assert_eq!(cell(&h, "A1"), "cat");
+            }
+            push(&mut h, again.0, again.1);
+            h.run_steps(3);
+            assert_eq!((cell(&h, "A1"), value(&h, "Replace with")), ("dog".into(), "dog".into()), "{again:?}");
+            push(&mut h, Key::Z, CTRL);
+            h.run_steps(3);
+            assert_eq!(cell(&h, "A1"), "cat", "and back once more");
+        }
+    }
+}
+
 // ---- which cell ----
+
+/// All sheets: typing goes to the match nearest after the selected cell on this sheet, and to another
+/// sheet only when this one has none.
+#[test]
+fn typing_stays_on_this_sheet_while_it_has_a_match() {
+    let mut h = two_sheets(&["cat", "cow", "zebra"]);
+    open(&mut h, "x");
+    search_in(&mut h, "All sheets", "");
+    sheet(&mut h, 1);
+    select(&mut h, "A2");
+    hit(&mut h, "find:box");
+    press(&mut h, Key::Backspace);
+    type_text(&mut h, "c");
+    assert_eq!(place(&h), (1, "A2".into()), "the selected cell itself");
+    type_text(&mut h, "at");
+    assert_eq!(place(&h), (1, "A1".into()), "round, on this sheet; not the first of the file");
+    sheet(&mut h, 0);
+    hit(&mut h, "find:box");
+    push(&mut h, Key::A, CTRL);
+    type_text(&mut h, "z");
+    assert_eq!(place(&h), (1, "A3".into()), "none here: the next sheet that has one");
+}
+
+/// A range on another sheet: the match it went to is the one that is shown, so Replace changes it.
+#[test]
+fn a_range_on_another_sheet_keeps_its_match() {
+    let mut h = two_sheets(&["cat", "bird", "cat"]);
+    push(&mut h, Key::H, CTRL);
+    h.run_steps(2);
+    search_in(&mut h, "Range", "Sheet2!A1:A9");
+    hit(&mut h, "find:with");
+    type_text(&mut h, "dog");
+    hit(&mut h, "find:box");
+    type_text(&mut h, "cat");
+    h.run_steps(3);
+    assert_eq!(place(&h), (1, "A1".into()));
+    says(&h, "1 of 2, range");
+    hit(&mut h, "find:replace");
+    assert_eq!((cell(&h, "A1"), cell(&h, "A3"), place(&h)), ("dog".into(), "cat".into(), (1, "A3".into())), "the first press replaces");
+}
+
+/// This sheet has none and others do: the bar says so, with how many.
+#[test]
+fn none_here_names_the_other_sheets() {
+    let mut h = two_sheets(&["zebra", "a zebra", "cow"]);
+    open(&mut h, "zebra");
+    says(&h, "None on this sheet, 2 on others");
+    assert_eq!(place(&h), (0, "D9".into()), "it stays here");
+    type_text(&mut h, "s");
+    says(&h, "0 of 0");
+    // Found there after an edit, and with a hidden sheet, which is named apart.
+    let mut h = two_sheets(&["zebra"]);
+    h.state_mut().app.session.execute("sheet.hide", json!({"sheet": 1})).unwrap();
+    open(&mut h, "zebra");
+    says(&h, "0 of 0");
+    says(&h, "1 on hidden sheets.");
+    // A match here: nothing about the others.
+    let mut h = two_sheets(&["cat"]);
+    open(&mut h, "cat");
+    says(&h, "1 of 3");
+}
 
 #[test]
 fn it_starts_with_the_selected_words() {
