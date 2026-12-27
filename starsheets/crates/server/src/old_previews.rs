@@ -155,6 +155,16 @@ fn turned(light: &[u8]) -> Option<Vec<u8>> {
     png_of(&image::DynamicImage::ImageRgba8(img)).ok()
 }
 
+/// The grey of Docs' usual dark page.
+const PAPER: i32 = 51;
+
+/// Docs' rule for a colour on that page (`RenderOptions::ink` in its engine, which the server doesn't
+/// have): the lightness turned and the hue kept, then lifted so that black is the paper.
+fn ink(c: [u8; 3]) -> [u8; 3] {
+    let shift = 255 - i32::from(c[0].max(c[1]).max(c[2])) - i32::from(c[0].min(c[1]).min(c[2]));
+    c.map(|v| (PAPER + (i32::from(v) + shift).clamp(0, 255) * (255 - PAPER) / 255) as u8)
+}
+
 /// For the tests: something that happens to the file while its preview is made, and how many are made at once.
 #[cfg(test)]
 pub(crate) mod watch {
@@ -186,14 +196,4 @@ pub(crate) mod watch {
             NOW.fetch_sub(1, SeqCst);
         }
     }
-}
-
-/// The grey of Docs' usual dark page.
-const PAPER: i32 = 51;
-
-/// Docs' rule for a colour on that page (`RenderOptions::ink` in its engine, which the server doesn't
-/// have): the lightness turned and the hue kept, then lifted so that black is the paper.
-fn ink(c: [u8; 3]) -> [u8; 3] {
-    let shift = 255 - i32::from(c[0].max(c[1]).max(c[2])) - i32::from(c[0].min(c[1]).min(c[2]));
-    c.map(|v| (PAPER + (i32::from(v) + shift).clamp(0, 255) * (255 - PAPER) / 255) as u8)
 }
