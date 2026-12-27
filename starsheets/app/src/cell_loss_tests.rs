@@ -238,13 +238,13 @@ fn dont_show_this_again_counts_for_every_way_in() {
 fn search_the_menus_greys_out_what_the_menu_does() {
     let mut h = page(&BOTH, "A1");
     for id in ["home.mergeCells", "home.mergeDown", "home.mergeAcross", "home.unmergeCells"] {
-        assert!(!entry_enabled(&h.state().0, id), "{id}: one cell, nothing merged");
+        assert!(!entry_enabled(&h.state().0, &h.ctx, id), "{id}: one cell, nothing merged");
     }
     choose(&mut h, Search, "Merge all");
     assert!(!asked(&h) && merges(&h).is_empty(), "a greyed row does nothing");
     h.state_mut().0.session.execute("home.mergeCells", json!({"range": "D1:E2"})).unwrap();
     h.state_mut().0.session.execute("selection.set", json!({"range": "D1:E2"})).unwrap();
-    assert!(entry_enabled(&h.state().0, "home.unmergeCells"));
+    assert!(entry_enabled(&h.state().0, &h.ctx, "home.unmergeCells"));
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
     choose(&mut h, Search, "Unmerge");
@@ -286,7 +286,7 @@ fn every_row_does_the_same_from_search_the_menus_as_from_a_click() {
         clicked.run_steps(6);
         let entry = entries().into_iter().find(|e| e.path == format!("{} › {label}", path.join(" › "))).unwrap();
         let ctx = searched.ctx.clone();
-        if entry_enabled(&searched.state().0, entry.id) {
+        if entry_enabled(&searched.state().0, &searched.ctx, entry.id) {
             run_found(&mut searched.state_mut().0, &ctx, &entry);
         }
         searched.run_steps(6);

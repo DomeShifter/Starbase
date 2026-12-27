@@ -137,6 +137,8 @@ mod notopen;
 #[cfg(test)]
 mod about_tests;
 #[cfg(test)]
+mod after_history_tests;
+#[cfg(test)]
 mod help_menu_tests;
 mod label_targets;
 mod linkcard;
@@ -156,6 +158,8 @@ mod menu_help_tests;
 #[cfg(test)]
 mod menu_hover_tests;
 mod menuactions;
+#[cfg(test)]
+mod menus_tests;
 mod merge;
 mod messages;
 mod moving;

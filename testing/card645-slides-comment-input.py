@@ -68,8 +68,8 @@ def end_show(s):
 
 def toolbar(s):
     # No target of its own in older builds: the button is found by its name in the page's accessibility data, or by the hook.
-    if "tool:Add comment" in tgts(s):
-        s.click_text("tool:Add comment")
+    if "tool:Add comment (Ctrl+Alt+M)" in tgts(s):
+        s.click_text("tool:Add comment (Ctrl+Alt+M)")
     else:
         s.hook("app.dialog", id="comment")
     time.sleep(1)
@@ -117,7 +117,7 @@ def right_taken_away(how, body, only):
         if only: s.shot(f"{br}-8-{how}-open")
         s.key("Escape"); time.sleep(0.5)
         check(f"8 {how}: control: Esc closed the window", win(s).get("open") is False and win(s).get("kept") == 1, win(s))
-        s.click_text("tool:Add comment"); time.sleep(1)
+        s.click_text("tool:Add comment (Ctrl+Alt+M)"); time.sleep(1)
         check(f"8 {how}: Comment again shows the text", win(s).get("open") is True and win(s).get("text") == "bobs own words", win(s))
         s.shot(f"{br}-8-{how}-again")
         subprocess.run(["xclip", "-selection", "clipboard"], input=b"stale", check=True)

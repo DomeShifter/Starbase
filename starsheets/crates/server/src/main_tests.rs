@@ -896,6 +896,41 @@ async fn a_viewer_cannot_rename_or_bin() {
     assert_eq!(l.json["folder_info"][&shown]["role"], "view", "{:?}", l.json["folder_info"]);
 }
 
+/// Card 639: File › Rename and Move to bin are grey in Sheets for who may only view or comment; a request made
+/// without the menu is refused here. An editor of only the file can't take it back out of the owner's Bin.
+#[tokio::test]
+async fn only_an_editor_of_a_shared_spreadsheet_renames_or_bins_it() {
+    let (app, ip, boss) = owned().await;
+    let mut cookies = Vec::new();
+    for name in ["vic", "com", "eve"] {
+        let pw = format!("{name}password");
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": name, "name": name, "password": pw})).await.status, 200);
+        cookies.push(cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": name, "password": pw})).await));
+    }
+    let r = send(&app, &ip, "POST", "/api/files?name=Plan.xlsx&as_is=1", &boss, &[], b"one".to_vec()).await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let to = json!({"people": {"vic": "view", "com": "comment", "eve": "edit"}});
+    assert_eq!(post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, to).await.status, 200);
+    let (rename, file) = (format!("/api/files/{id}/rename?name=Mine.xlsx"), format!("/api/files/{id}"));
+    for (who, cookie) in ["viewer", "commenter"].iter().zip(&cookies) {
+        assert_eq!(send(&app, &ip, "POST", &rename, cookie, &[], vec![]).await.status, 403, "{who} renames");
+        assert_eq!(send(&app, &ip, "DELETE", &file, cookie, &[], vec![]).await.status, 403, "{who} bins");
+    }
+    let named = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+    assert!(named.json["files"].as_array().unwrap().iter().any(|f| f["id"] == id.as_str() && f["name"] == "Plan.xlsx"), "{:?}", named.json["files"]);
+    let gone = send(&app, &ip, "DELETE", &file, &cookies[2], &[], vec![]).await;
+    assert_eq!(gone.status, 200, "control: an editor may");
+    let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let of = |k: &str| enc(gone.json[k].as_str().unwrap());
+    let undo = format!("/api/bin/restore?name={}&expect={}&exact=1&space={}", of("bin"), of("original"), of("space"));
+    let r = send(&app, &ip, "POST", &undo, &cookies[0], &[], vec![]).await;
+    assert!([403, 404].contains(&r.status), "not by the viewer: {}", r.status);
+    // Eve may write in the file, not in the boss's folder. The answer names whose Bin it is: Drive offers an Undo
+    // only for a person's own (home/undo.rs).
+    assert_ne!(gone.json["space"], "eve");
+    assert_eq!(send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await.status, 403);
+}
+
 /// Card #124 (A1): a Kanban board is saved as a whole-file PUT. Someone who may only view the
 /// board (shared directly, or through its folder) is refused, with or without the current
 /// version, and the board is unchanged; an editor's save of the same kind goes through.

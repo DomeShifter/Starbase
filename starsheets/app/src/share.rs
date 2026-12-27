@@ -15,7 +15,7 @@ use crate::files::{Method, fetch};
 use crate::house;
 
 /// Asks for the Share dialog (the Share button sets it in egui memory).
-pub const REQUEST: &str = "starsheets_share_request";
+pub const REQUEST: &str = crate::shell::SHARE_REQUEST;
 /// Set when the Share dialog saved a change: the home screen lists again (its "Sharing" view and
 /// the shared marks then show the change at once).
 pub const SAVED: &str = "starsheets_share_saved";

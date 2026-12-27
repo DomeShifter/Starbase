@@ -50,9 +50,10 @@ pub fn ours(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> boo
     if key == "f3" {
         return !command && !alt;
     }
-    // Ctrl+Alt is AltGr on many keyboards, where it types letters: only Version history's key is ours.
+    // Ctrl+Alt is AltGr on many keyboards, where it types letters: only the keys of Version history and Comment
+    // are ours. (Where AltGr+M types µ, the browser names that letter, not m.)
     if !command || alt {
-        return command && shift && key == "h";
+        return command && key == if shift { "h" } else { "m" };
     }
     let letters = if shift { "efgjlrxz" } else { "abdfghikmopsuyz" };
     (key.len() == 1 && letters.contains(&key))
