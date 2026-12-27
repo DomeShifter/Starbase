@@ -81,7 +81,7 @@ class Index:
 
 def run(light):
     tag = f"{B}-{'light' if light else 'dark'}"
-    os.environ["SBK_LIGHT"] = "1" if light else ""; os.environ["SBK_SEED_LOCAL_SCHEME"] = "1"
+    os.environ["SBK_LIGHT"] = "1" if light else ""
     with session(browser=B, verify_theme=False, fresh_user=True) as s:
         p, base = s.page, s.base; api = p.context.request
         p.set_viewport_size({"width": 1440, "height": 900})
@@ -170,6 +170,7 @@ def run(light):
 
         try:
             start = rows()
+            if not api.post(base + "/api/me/appearance", data={"scheme": "light" if light else "dark"}).ok: invalid("no colour scheme")
             up(); s.ensure_theme(not light)
             t = to_faces()
             rec(f"{tag}: the tab says 7 faces, 11 files", t == "tab:Faces 7" and page().get("photos_total") == 11, (t, page()))
