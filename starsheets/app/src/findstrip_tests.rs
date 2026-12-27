@@ -312,7 +312,7 @@ fn a_half_typed_cell_is_entered_first() {
         for (typed, held) in [("new cat", "new dog"), ("a cat too many", "")] {
             let mut h = cats();
             if held.is_empty() {
-                let rule = json!({"range": "A1:Z99", "kind": "textLength", "op": "lessThan", "formula1": "9", "errorStyle": "stop"});
+                let rule = json!({"range": "A1:Z99", "type": "textLength", "operator": "lessThan", "formula1": "9", "errorStyle": "stop"});
                 h.state_mut().app.session.execute("data.validation", rule).unwrap();
             }
             replacing(&mut h, "cat", "dog");
