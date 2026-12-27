@@ -619,6 +619,35 @@ fn joining_when_the_file_has_half_of_what_she_did() {
     assert!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_err());
 }
 
+/// Both deleted one comment; and to another one she gave new words while he resolved it, or gave it others. That the
+/// first is gone doesn't mean that her save is what he worked on: her words would go for his.
+#[test]
+fn joining_when_both_did_the_same_to_one_comment() {
+    let start = bob(&file("One two three"), |b| {
+        comment_on(b, "One", "A");
+        comment_on(b, "two", "B");
+    });
+    let resolve = |s: &mut Session, id: u32| _ = s.run("review.resolveComment", &json!({ "id": id, "value": true })).unwrap();
+    let other = |s: &mut Session, id: u32| edit(s, id, "His words");
+    for his in [&resolve as &dyn Fn(&mut Session, u32), &other] {
+        let mut s = session(&start, "Ada");
+        let mut j = Joins::default();
+        j.read("v1", start.clone());
+        let ids: Vec<u32> = s.doc.comments.keys().copied().collect();
+        let delete = |s: &mut Session| _ = s.run("review.deleteComment", &json!({ "id": ids[0] })).unwrap();
+        delete(&mut s);
+        edit(&mut s, ids[1], "Her words");
+        let sent = save("v1", &saved(&mut s));
+        j.heard(&sent, &Ok(409));
+        let server = bob(&start, |b| {
+            delete(b);
+            his(b, ids[1]);
+        });
+        assert!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_err());
+        assert_eq!(said(&s.doc), ["Her words"]);
+    }
+}
+
 /// Both did something else to one comment, so the file shows it neither as it was nor as she has it.
 #[test]
 fn joining_when_nothing_tells_whether_a_save_got_there() {
@@ -707,11 +736,13 @@ fn touched(base: &Notes, now: &Notes, id: u32) -> bool {
 }
 
 /// `after` is what the page shows once `newer` came in; `base` is the last thing both sides knew, `page` what she had
-/// made of it. What one side did stands, and of two wordings none goes. `unsure`: an answer was lost in between; then
-/// a comment she made or kept may be there again, and "resolved" may be as she has it.
-fn check_join(base: &Notes, page: &Notes, newer: &Notes, after: &Notes, unsure: bool, ctx: &str) {
+/// made of it, and `sent` her save that was refused. What one side did stands, and of two wordings none goes. `unsure`: an
+/// answer was lost in between; then a comment she made or kept may be there again, and "resolved" may be as she has it.
+/// So too when both did the same to it and she took that back.
+fn check_join(base: &Notes, [page, sent]: [&Notes; 2], newer: &Notes, after: &Notes, unsure: bool, ctx: &str) {
     let ids: BTreeSet<u32> = [base, page, newer, after].iter().flat_map(|n| n.keys().copied()).collect();
     for id in ids {
+        let unsure = unsure || (touched(base, sent, id) && !touched(sent, newer, id));
         let [b, p, n, a] = [base, page, newer, after].map(|x| x.get(&id).map(|c| c.0.as_str()));
         let wanted = match () {
             () if p == b => n,
@@ -862,7 +893,7 @@ fn random_run(seed: u64) -> Tally {
                 Ok(_) => {
                     assert_eq!(body(&s.doc), text, "{ctx}: the text is the writer's");
                     assert_eq!(known_text, there_text, "{ctx}: their words would be lost");
-                    check_join(&known, &page, &there, &notes(&s.doc), unsure, &ctx);
+                    check_join(&known, [&page, &notes(&opened(&newer.save.bytes))], &there, &notes(&s.doc), unsure, &ctx);
                     n.joined += 1;
                     n.unsure_joined += usize::from(unsure);
                     version = newer.version;
