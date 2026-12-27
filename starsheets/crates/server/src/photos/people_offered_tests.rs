@@ -215,7 +215,7 @@ fn undo_only_offers_the_faces_that_were_there(way: &str) {
         t.undo_record("ada", m);
         only_offered(&t, way, x, theo, SAM);
         assert_eq!(t.state(q).person, None);
-        continue;
+        return;
     }
     let sam = t.person("Sam", &[a], &[]);
     let m = match way {
@@ -396,7 +396,7 @@ fn an_index_put_back_only_offers_the_faces_that_were_there(there: bool) {
 }
 
 #[test]
-fn an_index_put_back_only_offers_the_faces_that_were_there_there() {
+fn an_index_put_back_only_offers_the_faces_that_were_there_at_once() {
     an_index_put_back_only_offers_the_faces_that_were_there(true);
 }
 
