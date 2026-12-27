@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use starbase_design::browser_file::query_param;
 use wasm_bindgen::JsCast as _;
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::async_saves::{AsyncSaves, SaveOutcome};
@@ -132,7 +131,7 @@ pub fn start() {
                         crate::shell::docs_defaults(&mut doc);
                         app.session.set_document(doc);
                     }
-                    let mut prefs = crate::prefs::PrefsSync::new(stored).without_words(words_left.unwrap_or_default());
+                    let prefs = crate::prefs::PrefsSync::new(stored).without_words(words_left.unwrap_or_default());
                     // No document to show: start on File › Home, as the desktop app does (#766).
                     // StarDocs opens on a blank document, as Google Docs does (no File › Home page).
                     if let Some(link) = &link {
