@@ -229,7 +229,8 @@ impl FindBar {
         if at.is_some() {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        eprintln!("keys focused {focused:?} box {:?} holds {:?} at {at:?} ev {:?}", boxed(focused), self.holds, ctx.input(|i| i.events.clone()));
+        let dbg = format!("keys focused {focused:?} box {:?} holds {:?} at {at:?} ev {:?} || ", boxed(focused), self.holds, ctx.input(|i| i.events.clone());
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<String>(Id::unique("dbg")).push_str(&dbg));
         let menu = egui::Popup::is_any_open(ctx);
         let replaces = with.can_replace;
         let mut page: Vec<Event> = vec![];
@@ -389,7 +390,8 @@ impl FindBar {
         let mut out = FindBarOut::default();
         let covered = self.covered;
         let before = ctx.memory(|m| m.focused());
-        eprintln!("show wants {:?} before {:?} clicked {}", self.wants, boxed(before), ctx.input(|i| i.pointer.primary_pressed()));
+        let dbg = format!("show wants {:?} before {:?} clicked {} || ", self.wants, boxed(before), ctx.input(|i| i.pointer.primary_pressed());
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<String>(Id::unique("dbg")).push_str(&dbg));
         let wants = self.wants.take().filter(|_| !covered);
         let mut lanes = std::mem::take(&mut self.lanes);
         let mut boxes = FindBoxes { lanes: &mut lanes, wants, changed: [false; 3], drawn: [false; 3] };
