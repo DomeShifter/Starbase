@@ -759,197 +759,241 @@ fn comment_work(s: &mut Session, d: &mut Dice, words: &str) -> Option<u32> {
     Some(id)
 }
 
+/// How often each thing happened in the random runs.
+#[derive(Default)]
+struct Tally {
+    joined: usize,
+    by_deadline: usize,
+    same: usize,
+    unsure_joined: usize,
+    of_their_text: usize,
+    of_a_lost_answer: usize,
+    of_one_comment: usize,
+    of_many_rounds: usize,
+}
+
+impl Tally {
+    fn all(&self) -> [usize; 8] {
+        [
+            self.joined,
+            self.by_deadline,
+            self.same,
+            self.unsure_joined,
+            self.of_their_text,
+            self.of_a_lost_answer,
+            self.of_one_comment,
+            self.of_many_rounds,
+        ]
+    }
+}
+
 /// A writer who types, comments, rewords, deletes, resolves, undoes, pauses and drags; a second person who does the same
 /// to the comments, and now and then somebody who writes in the text. The network is slow and loses questions and
 /// answers, brings a save late or twice. Nobody's words go but by somebody's own hand, or there is a copy.
+fn random_run(seed: u64) -> Tally {
+    let mut n = Tally::default();
+    let mut d = Dice(seed * 7919 + 1);
+    let start = file("One two three\nFour five six\nSeven eight nine");
+    let mut server = Server { n: 1, bytes: start.clone() };
+    let mut s = session(&start, "Ada");
+    s.random_comment_ids = true;
+    let (mut j, mut saves, mut version) = (Joins::default(), Saves::default(), server.version());
+    j.read(&version, start.clone());
+    // The last file her page and the server both know, as the test sees it: its version and content.
+    let mut base = (version.clone(), start);
+    let mut base_says = None::<(String, String, Notes)>;
+    let (mut now, mut hands, mut dirty) = (100.0, Hands::default(), None::<f64>);
+    let (mut way, mut late) = (None::<Sent>, None::<Save>);
+    // The versions over which a save had no answer, another one's, or a refusal that led to nothing.
+    let mut odd: BTreeSet<String> = BTreeSet::new();
+    let mut hers: BTreeSet<u32> = BTreeSet::new();
+    let (writer, bad_network) = (seed % 6 == 0, seed % 3 != 0);
+    for step in 0..400 {
+        let ctx = format!("JOINING_SEED={seed} JOINING_ROUNDS=1, step {step}");
+        let calm = step >= 150;
+        now += 0.1 + d.roll(8) as f64 / 10.0;
+        hands.busy = !calm && d.roll(6) == 0;
+        if !calm {
+            let mut worked = true;
+            match d.roll(16) {
+                0..=3 => write(&mut s, &format!("w{step}")),
+                4..=6 => hers.extend(comment_work(&mut s, &mut d, &format!("a{step}"))),
+                7 | 8 => {
+                    let before = notes(&s.doc);
+                    worked = if d.roll(3) > 0 { s.undo() } else { s.redo() };
+                    let after = notes(&s.doc);
+                    let other = before.keys().chain(after.keys()).find(|id| touched(&before, &after, **id) && !hers.contains(id));
+                    assert_eq!(other, None, "{ctx}: Undo changed what she never touched");
+                }
+                9 | 10 => {
+                    worked = false;
+                    server.put(&bob(&server.bytes, |b| _ = comment_work(b, &mut d, &format!("b{step}"))));
+                }
+                11 if writer && d.roll(8) == 0 => {
+                    worked = false;
+                    server.put(&bob(&server.bytes, |b| write(b, "THEIRS")));
+                }
+                _ => worked = false,
+            }
+            if worked {
+                (hands.last_work, dirty) = (now, dirty.or(Some(now)));
+            }
+        }
+        // A save that was long on its way.
+        if d.roll(6) == 0
+            && let Some(sent) = late.take().filter(|l| l.base == server.version())
+        {
+            server.put(&sent.bytes);
+            base = (server.version(), sent.bytes);
+        }
+        // The page's frame: a newer file, then its own saves.
+        let mut copy = None;
+        if j.turn(LIVE, true, hands, now) == Turn::PutIn {
+            let since = j.newer.as_ref().unwrap().1;
+            let newer = j.take().unwrap();
+            assert!(!hands.busy, "{ctx}: in the middle of something");
+            n.by_deadline += usize::from(now - hands.last_work < PAUSE);
+            assert!(now - hands.last_work >= PAUSE || now - since >= LONGEST, "{ctx}: too early");
+            let (text, page) = (body(&s.doc), notes(&s.doc));
+            let (known, there) = (opened(&base.1), opened(&newer.bytes));
+            let (known_text, known, there_text, there) = (body(&known), notes(&known), body(&there), notes(&there));
+            let unsure = odd.contains(&newer.save.base);
+            match j.put_in(&mut s, &newer, &[]) {
+                Ok(_) => {
+                    assert_eq!(body(&s.doc), text, "{ctx}: the text is the writer's");
+                    assert_eq!(known_text, there_text, "{ctx}: their words would be lost");
+                    check_join(&known, &page, &there, &notes(&s.doc), unsure, &ctx);
+                    n.joined += 1;
+                    n.unsure_joined += usize::from(unsure);
+                    version = newer.version;
+                    base = (version.clone(), newer.bytes);
+                    assert_eq!(saves.answered(newer.save, Answer::Joined, now), None, "{ctx}: an old save is sent");
+                    let next = save(&version, &page_bytes(&mut s, "t.docx").unwrap());
+                    way = saves.queue(next).map(Sent::Save);
+                    assert!(way.is_some(), "{ctx}: the page isn't saved");
+                }
+                Err(why) => {
+                    let sent = notes(&opened(&newer.save.bytes));
+                    let one = [&page, &sent]
+                        .iter()
+                        .any(|h| there.keys().chain(h.keys()).chain(known.keys()).any(|id| touched(&known, h, *id) && touched(&known, &there, *id)));
+                    match () {
+                        () if known_text != there_text => n.of_their_text += 1,
+                        () if unsure => n.of_a_lost_answer += 1,
+                        () if one => n.of_one_comment += 1,
+                        () => panic!("{ctx}: a copy without a reason: {why}"),
+                    }
+                    copy = Some(newer.save);
+                }
+            }
+        }
+        if dirty.is_some_and(|since| now - since >= 2.0) {
+            dirty = None;
+            if let Some(next) = saves.queue(save(&version, &saved(&mut s))) {
+                way = Some(Sent::Save(next));
+            }
+        }
+        if way.is_none() && copy.is_none() {
+            way = saves.due(now, false).map(Sent::Save);
+        }
+        // The network is slow, and a bad one loses, delays and repeats.
+        let sent = if d.roll(2) == 0 && copy.is_none() { None } else { way.take() };
+        let bad = |d: &mut Dice| if bad_network && !calm { d.roll(12) } else { 12 };
+        let mut answered = None;
+        match sent {
+            None => {}
+            Some(Sent::Save(sent)) => {
+                let luck = bad(&mut d);
+                let stored = sent.base == server.version() && luck != 0 && luck != 1;
+                if stored {
+                    assert_eq!(base.0, server.version(), "{ctx}: she saves over a file she doesn't know");
+                    check_once(&notes(&opened(&sent.bytes)), &ctx);
+                    server.put(&sent.bytes);
+                    base = (server.version(), sent.bytes.clone());
+                }
+                let answer = match luck {
+                    0..=2 => Err("lost".to_string()),
+                    _ if stored && luck != 3 => Ok(200),
+                    _ => Ok(409),
+                };
+                if luck == 1 {
+                    late = Some(sent.clone());
+                }
+                if luck <= 3 {
+                    odd.insert(sent.base.clone());
+                }
+                j.heard(&sent, &answer);
+                match answer {
+                    Err(why) => answered = Some((sent, Answer::TryAgain(Reply::Offline(why)))),
+                    Ok(200) => {
+                        version = server.version();
+                        j.stored(&version, sent.bytes.clone());
+                        answered = Some((sent, Answer::Stored(version.clone())));
+                    }
+                    Ok(_) if j.refused(&sent, LIVE) == Refused::Read => way = Some(Sent::Read(sent)),
+                    Ok(_) => {
+                        assert_eq!(j.rounds, ROUNDS, "{ctx}: a copy without a reason");
+                        n.of_many_rounds += 1;
+                        copy = Some(sent);
+                    }
+                }
+            }
+            Some(Sent::Read(sent)) if bad(&mut d) == 0 => {
+                // Refused, and nothing came of it: perhaps another save is the next one.
+                odd.insert(sent.base.clone());
+                answered = Some((sent, Answer::TryAgain(Reply::Offline("lost".into()))));
+            }
+            Some(Sent::Read(sent)) if sent.bytes == server.bytes => {
+                n.same += 1;
+                version = server.version();
+                j.stored(&version, sent.bytes.clone());
+                answered = Some((sent, Answer::Stored(version.clone())));
+            }
+            Some(Sent::Read(sent)) => j.came(newer(sent, &server.version(), &server.bytes), now),
+        }
+        // A copy: the page goes on with that, and the other file stays as the others have it.
+        if let Some(sent) = copy {
+            server.put(&sent.bytes);
+            version = server.version();
+            j.stored(&version, sent.bytes.clone());
+            base = (version.clone(), sent.bytes.clone());
+            late = None;
+            answered = Some((sent, Answer::Stored(version.clone())));
+        }
+        if let Some((sent, answer)) = answered
+            && let Some(next) = saves.answered(sent, answer, now)
+        {
+            way = Some(Sent::Save(next));
+        }
+        if dirty.is_none() && !saves.unsaved() {
+            let says = base_says.take().filter(|b| b.0 == base.0).unwrap_or_else(|| {
+                let there = opened(&base.1);
+                (base.0.clone(), body(&there), notes(&there))
+            });
+            assert_eq!((&says.1, &says.2), (&body(&s.doc), &notes(&s.doc)), "{ctx}: it says Saved");
+            base_says = Some(says);
+            if calm && late.is_none() {
+                break;
+            }
+        }
+        check_once(&notes(&s.doc), &ctx);
+    }
+    assert!(!saves.unsaved() && dirty.is_none(), "JOINING_SEED={seed}: never saved");
+    assert!(base.0 == server.version() || version == base.0, "JOINING_SEED={seed}: the page is behind");
+    n
+}
+
 #[test]
 fn joining_random_page_and_server() {
     let env = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
     let (first, rounds) = (env("JOINING_SEED").unwrap_or(0), env("JOINING_ROUNDS").unwrap_or(60));
-    let (mut joined, mut by_deadline, mut same, mut unsure_joined) = (0, 0, 0, 0);
-    let (mut of_their_text, mut of_a_lost_answer, mut of_one_comment, mut of_many_rounds) = (0, 0, 0, 0);
-    for seed in first..first + rounds {
-        let mut d = Dice(seed * 7919 + 1);
-        let start = file("One two three\nFour five six\nSeven eight nine");
-        let mut server = Server { n: 1, bytes: start.clone() };
-        let mut s = session(&start, "Ada");
-        s.random_comment_ids = true;
-        let (mut j, mut saves, mut version) = (Joins::default(), Saves::default(), server.version());
-        j.read(&version, start.clone());
-        // The last file her page and the server both know, as the test sees it: its version and content.
-        let mut base = (version.clone(), start);
-        let (mut now, mut hands, mut dirty) = (100.0, Hands::default(), None::<f64>);
-        let (mut way, mut late) = (None::<Sent>, None::<Save>);
-        // The versions over which a save had no answer, another one's, or a refusal that led to nothing.
-        let mut odd: BTreeSet<String> = BTreeSet::new();
-        let mut hers: BTreeSet<u32> = BTreeSet::new();
-        let (writer, bad_network) = (seed % 6 == 0, seed % 3 != 0);
-        for step in 0..400 {
-            let ctx = format!("JOINING_SEED={seed} JOINING_ROUNDS=1, step {step}");
-            let calm = step >= 150;
-            now += 0.1 + d.roll(8) as f64 / 10.0;
-            hands.busy = !calm && d.roll(6) == 0;
-            if !calm {
-                let mut worked = true;
-                match d.roll(16) {
-                    0..=3 => write(&mut s, &format!("w{step}")),
-                    4..=6 => hers.extend(comment_work(&mut s, &mut d, &format!("a{step}"))),
-                    7 | 8 => {
-                        let before = notes(&s.doc);
-                        worked = if d.roll(3) > 0 { s.undo() } else { s.redo() };
-                        let after = notes(&s.doc);
-                        let other = before.keys().chain(after.keys()).find(|id| touched(&before, &after, **id) && !hers.contains(id));
-                        assert_eq!(other, None, "{ctx}: Undo changed what she never touched");
-                    }
-                    9 | 10 => {
-                        worked = false;
-                        server.put(&bob(&server.bytes, |b| _ = comment_work(b, &mut d, &format!("b{step}"))));
-                    }
-                    11 if writer && d.roll(8) == 0 => {
-                        worked = false;
-                        server.put(&bob(&server.bytes, |b| write(b, "THEIRS")));
-                    }
-                    _ => worked = false,
-                }
-                if worked {
-                    (hands.last_work, dirty) = (now, dirty.or(Some(now)));
-                }
-            }
-            // A save that was long on its way.
-            if d.roll(6) == 0
-                && let Some(sent) = late.take().filter(|l| l.base == server.version())
-            {
-                server.put(&sent.bytes);
-                base = (server.version(), sent.bytes);
-            }
-            // The page's frame: a newer file, then its own saves.
-            let mut copy = None;
-            if j.turn(LIVE, true, hands, now) == Turn::PutIn {
-                let since = j.newer.as_ref().unwrap().1;
-                let newer = j.take().unwrap();
-                assert!(!hands.busy, "{ctx}: in the middle of something");
-                by_deadline += usize::from(now - hands.last_work < PAUSE);
-                assert!(now - hands.last_work >= PAUSE || now - since >= LONGEST, "{ctx}: too early");
-                let (text, page) = (body(&s.doc), notes(&s.doc));
-                let (known, there) = (opened(&base.1), opened(&newer.bytes));
-                let (known_text, known, there_text, there) = (body(&known), notes(&known), body(&there), notes(&there));
-                let unsure = odd.contains(&newer.save.base);
-                match j.put_in(&mut s, &newer, &[]) {
-                    Ok(_) => {
-                        assert_eq!(body(&s.doc), text, "{ctx}: the text is the writer's");
-                        assert_eq!(known_text, there_text, "{ctx}: their words would be lost");
-                        check_join(&known, &page, &there, &notes(&s.doc), unsure, &ctx);
-                        joined += 1;
-                        unsure_joined += usize::from(unsure);
-                        version = newer.version;
-                        base = (version.clone(), newer.bytes);
-                        assert_eq!(saves.answered(newer.save, Answer::Joined, now), None, "{ctx}: an old save is sent");
-                        let next = save(&version, &page_bytes(&mut s, "t.docx").unwrap());
-                        way = saves.queue(next).map(Sent::Save);
-                        assert!(way.is_some(), "{ctx}: the page isn't saved");
-                    }
-                    Err(why) => {
-                        let sent = notes(&opened(&newer.save.bytes));
-                        let one = [&page, &sent].iter().any(|h| {
-                            there.keys().chain(h.keys()).chain(known.keys()).any(|id| touched(&known, h, *id) && touched(&known, &there, *id))
-                        });
-                        match () {
-                            () if known_text != there_text => of_their_text += 1,
-                            () if unsure => of_a_lost_answer += 1,
-                            () if one => of_one_comment += 1,
-                            () => panic!("{ctx}: a copy without a reason: {why}"),
-                        }
-                        copy = Some(newer.save);
-                    }
-                }
-            }
-            if dirty.is_some_and(|since| now - since >= 2.0) {
-                dirty = None;
-                if let Some(next) = saves.queue(save(&version, &saved(&mut s))) {
-                    way = Some(Sent::Save(next));
-                }
-            }
-            if way.is_none() && copy.is_none() {
-                way = saves.due(now, false).map(Sent::Save);
-            }
-            // The network is slow, and a bad one loses, delays and repeats.
-            let sent = if d.roll(2) == 0 && copy.is_none() { None } else { way.take() };
-            let bad = |d: &mut Dice| if bad_network && !calm { d.roll(12) } else { 12 };
-            let mut answered = None;
-            match sent {
-                None => {}
-                Some(Sent::Save(sent)) => {
-                    let luck = bad(&mut d);
-                    let stored = sent.base == server.version() && luck != 0 && luck != 1;
-                    if stored {
-                        assert_eq!(base.0, server.version(), "{ctx}: she saves over a file she doesn't know");
-                        check_once(&notes(&opened(&sent.bytes)), &ctx);
-                        server.put(&sent.bytes);
-                        base = (server.version(), sent.bytes.clone());
-                    }
-                    let answer = match luck {
-                        0..=2 => Err("lost".to_string()),
-                        _ if stored && luck != 3 => Ok(200),
-                        _ => Ok(409),
-                    };
-                    if luck == 1 {
-                        late = Some(sent.clone());
-                    }
-                    if luck <= 3 {
-                        odd.insert(sent.base.clone());
-                    }
-                    j.heard(&sent, &answer);
-                    match answer {
-                        Err(why) => answered = Some((sent, Answer::TryAgain(Reply::Offline(why)))),
-                        Ok(200) => {
-                            version = server.version();
-                            j.stored(&version, sent.bytes.clone());
-                            answered = Some((sent, Answer::Stored(version.clone())));
-                        }
-                        Ok(_) if j.refused(&sent, LIVE) == Refused::Read => way = Some(Sent::Read(sent)),
-                        Ok(_) => {
-                            assert_eq!(j.rounds, ROUNDS, "{ctx}: a copy without a reason");
-                            of_many_rounds += 1;
-                            copy = Some(sent);
-                        }
-                    }
-                }
-                Some(Sent::Read(sent)) if bad(&mut d) == 0 => {
-                    // Refused, and nothing came of it: perhaps another save is the next one.
-                    odd.insert(sent.base.clone());
-                    answered = Some((sent, Answer::TryAgain(Reply::Offline("lost".into()))));
-                }
-                Some(Sent::Read(sent)) if sent.bytes == server.bytes => {
-                    same += 1;
-                    version = server.version();
-                    j.stored(&version, sent.bytes.clone());
-                    answered = Some((sent, Answer::Stored(version.clone())));
-                }
-                Some(Sent::Read(sent)) => j.came(newer(sent, &server.version(), &server.bytes), now),
-            }
-            // A copy: the page goes on with that, and the other file stays as the others have it.
-            if let Some(sent) = copy {
-                server.put(&sent.bytes);
-                version = server.version();
-                j.stored(&version, sent.bytes.clone());
-                base = (version.clone(), sent.bytes.clone());
-                late = None;
-                answered = Some((sent, Answer::Stored(version.clone())));
-            }
-            if let Some((sent, answer)) = answered
-                && let Some(next) = saves.answered(sent, answer, now)
-            {
-                way = Some(Sent::Save(next));
-            }
-            if dirty.is_none() && !saves.unsaved() {
-                let there = opened(&base.1);
-                assert_eq!((body(&there), notes(&there)), (body(&s.doc), notes(&s.doc)), "{ctx}: it says Saved");
-            }
-            check_once(&notes(&s.doc), &ctx);
-        }
-        assert!(!saves.unsaved() && dirty.is_none(), "JOINING_SEED={seed}: never saved");
-        assert!(base.0 == server.version() || version == base.0, "JOINING_SEED={seed}: the page is behind");
-    }
+    let runs = |thread: u64| (first..first + rounds).filter(move |seed| seed % 4 == thread).map(random_run).collect::<Vec<_>>();
+    let done: Vec<Tally> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|t| s.spawn(move || runs(t))).collect();
+        threads.into_iter().flat_map(|t| t.join().expect("the run whose seed is named above")).collect()
+    });
+    let sum = |i: usize| done.iter().map(|n| n.all()[i]).sum::<usize>();
+    let [joined, by_deadline, same, unsure_joined, of_their_text, of_a_lost_answer, of_one_comment, of_many_rounds] = std::array::from_fn(sum);
     let tally = format!(
         "seeds {first}..{}: {joined} joined ({by_deadline} without a pause, {unsure_joined} after a lost or doubled answer), {same} answers found again; copies: {of_their_text} their text, {of_a_lost_answer} a lost answer, {of_one_comment} one comment on both sides, {of_many_rounds} too many rounds",
         first + rounds
