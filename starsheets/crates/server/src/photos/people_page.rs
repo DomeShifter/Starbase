@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use super::decisions_ix;
 use super::faces::{self, Face, Who};
 use super::people::{Answer, Entries, Vis, face_json, user};
+use super::people_record::{self, Action, Recorded};
 use super::routes::photo_json;
 use crate::{App, auth, error};
 
@@ -304,40 +305,49 @@ pub(super) fn remove_and_move(
     list: &[i64],
     to: Option<&MoveTo>,
     user: &str,
-) -> rusqlite::Result<(usize, Option<i64>)> {
+    send: &str,
+) -> rusqlite::Result<(Recorded, usize)> {
     let c = ix.conn();
-    let tx = c.unchecked_transaction()?;
-    let gone = faces::remove_in(c, who, list)?;
-    let p = match to {
-        None => None,
-        Some(MoveTo::Person(p)) => Some(*p),
-        Some(MoveTo::Name(n)) => {
-            let not = if let Who::Person(p) = who { p } else { -1 };
-            let have: Option<i64> = c.query_row(
-                "SELECT min(n.person) FROM person_names n JOIN people p ON p.id = n.person WHERE n.user = ?1 AND n.name = ?2 AND n.person != ?3",
-                params![user, n, not],
-                |r| r.get(0),
-            )?;
-            match have {
-                Some(p) => Some(p),
-                // Nothing moved and no such person: no new, empty person either.
-                None if gone.is_empty() => None,
-                None => {
-                    let p = faces::new_person(c)?;
-                    c.execute("INSERT OR REPLACE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![p, user, n])?;
-                    Some(p)
+    let from = if let Who::Person(p) = who { p } else { 0 };
+    let (mut left, mut target) = (0, None);
+    let mut r = people_record::recorded(ix, &Action { user, person: from, act: "remove", send }, list, |k| {
+        let gone = faces::remove_in(c, who, list)?;
+        left = list.len() - gone.len();
+        let p = match to {
+            None => None,
+            Some(MoveTo::Person(p)) => Some(*p),
+            Some(MoveTo::Name(n)) => {
+                let not = if let Who::Person(p) = who { p } else { -1 };
+                let have: Option<i64> = c.query_row(
+                    "SELECT min(n.person) FROM person_names n JOIN people p ON p.id = n.person WHERE n.user = ?1 AND n.name = ?2 AND n.person != ?3",
+                    params![user, n, not],
+                    |r| r.get(0),
+                )?;
+                match have {
+                    Some(p) => Some(p),
+                    // Nothing moved and no such person: no new, empty person either.
+                    None if gone.is_empty() => None,
+                    None => {
+                        let p = faces::new_person(c)?;
+                        k.made = Some(p);
+                        c.execute("INSERT OR REPLACE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![p, user, n])?;
+                        Some(p)
+                    }
                 }
             }
+        };
+        target = p;
+        if let Some(p) = p {
+            for id in &gone {
+                c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![id, p])?;
+                c.execute("UPDATE faces SET person = ?2, auto = 0, grp = NULL, suggest = NULL, hidden = 0 WHERE id = ?1", params![id, p])?;
+            }
+            decisions_ix::note_names(c, p, user)?; // s3-move
         }
-    };
-    if let Some(p) = p {
-        for id in &gone {
-            c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![id, p])?;
-            c.execute("UPDATE faces SET person = ?2, auto = 0, grp = NULL, suggest = NULL, hidden = 0 WHERE id = ?1", params![id, p])?;
-        }
-        decisions_ix::note_names(c, p, user)?; // s3-move
-    }
-    decisions_ix::note_faces(c, &gone, user)?; // s3-move
-    tx.commit()?;
-    Ok((gone.len(), p))
+        decisions_ix::note_faces(c, &gone, user)?; // s3-move
+        Ok(())
+    })?;
+    // Sent again without a name: nothing changes, and the answer still says where they are.
+    r.to = target.or(r.to);
+    Ok((r, left))
 }

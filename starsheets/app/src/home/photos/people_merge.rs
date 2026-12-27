@@ -16,6 +16,7 @@ use serde_json::{Value as Json, json};
 
 use super::super::albums::{self, Card};
 use super::super::{Got, PhotoMode};
+use super::fix::done_and_left;
 use super::{one_line, pictures};
 use crate::house;
 use crate::store::{Backend, Method};
@@ -691,7 +692,9 @@ impl PhotoMode {
             && let Some(m) = undo
         {
             self.alb.ppl.merge.note = None;
-            self.merge_call(ctx, store, format!("api/photos/people/merges/{m}/undo"), json!({}), None, move |_| Got::Unmerged(undone));
+            self.merge_call(ctx, store, format!("api/photos/people/merges/{m}/undo"), json!({}), None, move |v| {
+                Got::Unmerged(done_and_left(undone, &v))
+            });
         } else if out.closed || msg.is_none() {
             self.alb.ppl.merge.note = None;
         } else if let (Some(n), Some(m)) = (self.alb.ppl.merge.note.as_mut(), msg) {

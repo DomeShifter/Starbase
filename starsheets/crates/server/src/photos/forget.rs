@@ -80,8 +80,11 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
     let out = (|| match scope {
         Scope::Everyone => {
             super::decisions_ix::note_reset(c, user)?; // s3-forget
+            faces::confirmed_table(c)?;
             let n = c.execute("DELETE FROM faces", [])?;
-            c.execute_batch("DELETE FROM face_not; DELETE FROM faces_done; DELETE FROM person_names; DELETE FROM people;")?;
+            c.execute_batch(
+                "DELETE FROM face_confirmed; DELETE FROM face_not; DELETE FROM faces_done; DELETE FROM person_names; DELETE FROM people;",
+            )?;
             faces::set_setting(ix, "faces", "off")?;
             Ok((n, None))
         }
@@ -102,6 +105,8 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
             super::decisions_ix::note_forget(c, user, &ids, &waiting, user)?; // s3-forget
             c.execute("DELETE FROM face_not WHERE face IN (SELECT id FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys))", [])?;
             let n = c.execute("DELETE FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
+            faces::confirmed_table(c)?;
+            c.execute("DELETE FROM face_confirmed WHERE face NOT IN (SELECT id FROM faces)", [])?;
             // Looked at already: the worker leaves these pictures alone.
             c.execute(
                 "INSERT OR REPLACE INTO faces_done(thumb, model, detect) SELECT thumb, ?1, ?2 FROM forget_keys",
