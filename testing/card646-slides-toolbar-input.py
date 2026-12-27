@@ -2,7 +2,7 @@
 """Card 646, real input: the Slides toolbar in the order the apps share, and the font size box of Slides and Docs.
 Judged by the slides and the document, so that it also runs against a build without the change (and fails there).
 Args: BASE_URL --browser chromium|firefox [--shots DIR]. Needs starbase_ui.py (~/.claude/tools)."""
-import json, os, sys, time
+import json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
@@ -15,6 +15,8 @@ if "--remote" not in args:
 base = next(a for a in args if a.startswith("http"))
 br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
 fails, ran = [], 0
+PURPLE = "r: 112, g: 48, b: 160"
+WEIGHT = 97  # from the Border weight row to "3 pt"
 # In the bar before this card, at every width from 1200 (the last five from 1280).
 BEFORE = ["New slide", "Undo", "Redo", "Select", "Text box", "Insert image", "Shape", "Insert table", "Add comment", "Font family",
           "Decrease font size", "Increase font size", "Bold", "Italic", "Underline", "Left align", "Centre align", "Right align",
@@ -31,6 +33,7 @@ def check(name, ok, detail=""):
 
 
 def tgts(s): return (s.snapshot() or {}).get("targets") or {}
+def fills(s): return re.findall(r"fill: .{0,90}", dump(s))
 def dump(s): return s.snapshot("shapeDump") or ""
 
 
@@ -103,10 +106,19 @@ def slides(s):
     tool(s, "Fill colour"); s.pg.mouse.move(row[0] + 4, row[1]); time.sleep(0.8)
     s.shot(f"{br}-more-fill")
     check("its list and the menu stay open", bool(at(s, "tool:Fill colour")), sorted(tgts(s)))
-    if at(s, "tool:Fill colour"):
-        pts = s.pg.evaluate("[innerWidth, innerHeight]")
-        print("viewport", pts, "row", row, "more", tgts(s).get("toolbar:more"), flush=True)
-        dx, dy = json.loads(os.environ.get("C646_DROP", "[0,0]")) or (0, 0)
+    # Real clicks in the lists (places at 900x800, from the picture above).
+    s.click_xy(265, 403); time.sleep(0.6)
+    check("a colour picked in it is used", PURPLE in dump(s), fills(s))
+    if not at(s, "tool:Border weight"): s.click_xy(*tgts(s)["toolbar:more"]); time.sleep(0.8)
+    now = dump(s)
+    tool(s, "Border weight"); s.shot(f"{br}-more-weight")
+    if at(s, "tool:Border weight"): s.click_xy(at(s, "tool:Border weight")[0] - 230, at(s, "tool:Border weight")[1] + WEIGHT); time.sleep(0.6)
+    check("a border weight picked in it is used", dump(s) != now, dump(s)[-300:])
+    if not at(s, "tool:Fill colour"): s.click_xy(*tgts(s)["toolbar:more"]); time.sleep(0.8)
+    tool(s, "Fill colour"); s.click_xy(116, 505); time.sleep(1); s.shot(f"{br}-eyedropper")
+    now = dump(s)
+    s.click_xy(880, 300); time.sleep(1.5); s.shot(f"{br}-eyedropped")
+    check("the Eyedropper gives the colour under it to the fill", dump(s) != now and PURPLE not in dump(s), fills(s))
     s.key("Escape"); s.key("Escape"); time.sleep(0.5)
     wide(s, 1440)
 
@@ -126,16 +138,17 @@ def viewer(br_, s2ctx=None):
         wide(s, 1440)
         s.open("slides", path=f"/slides/?file={fid}&test"); time.sleep(3)
         check("viewer: control: it is view-only", (s.snapshot("shell") or {}).get("viewOnly") is True)
-        pages = len(s.pg.context.pages)
-        p = at(s, "tool:Print")
-        if p:
-            s.click_xy(*p); time.sleep(4)
-        check("viewer: Print opens the slides as a PDF", len(s.pg.context.pages) > pages, (p, s.snapshot("status")))
-        s.pg.bring_to_front(); time.sleep(0.5)
         n = s.snapshot("slides")
         tool(s, "New slide")
         check("viewer: New slide does nothing", s.snapshot("slides") == n)
         s.shot(f"{br}-viewer")
+        pages = len(s.pg.context.pages)
+        p = at(s, "tool:Print")
+        if p:
+            s.click_xy(*p); s.pg.wait_for_timeout(5000)  # (not time.sleep: the new tab is only seen while the browser may speak)
+        new = s.pg.context.pages[pages:]
+        check("viewer: Print opens the slides as a PDF", len(new) == 1 and new[0].url.startswith("blob:"), (p, [x.url for x in new], s.snapshot("status")))
+        for x in new: x.close()
 
 
 def docs(s):

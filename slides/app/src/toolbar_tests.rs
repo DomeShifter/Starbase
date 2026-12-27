@@ -280,8 +280,9 @@ fn a_colour_typed_inside_the_more_menu_is_used() {
     click(&mut h, "Fill colour");
     // The box for a colour's number stands just above the Eyedropper.
     let below = find(&h, "Eyedropper").unwrap().0;
-    let boxes = h.query_all(By::new().role(Role::TextInput)).map(|n| n.rect()).filter(|r| r.bottom() <= below.top() && r.top() > below.top() - 40.0);
-    let at = boxes.last().unwrap().center();
+    let mut boxes =
+        h.query_all(By::new().role(Role::TextInput)).map(|n| n.rect()).filter(|r| r.bottom() <= below.top() && r.top() > below.top() - 40.0);
+    let at = boxes.next_back().unwrap().center();
     click_at(&mut h, at);
     assert!(find(&h, "Eyedropper").is_some(), "a click in the box leaves the list open");
     h.input_mut().events.push(Event::Text("12AB34".into()));

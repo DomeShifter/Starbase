@@ -98,7 +98,7 @@ pub fn size_box(ui: &mut Ui, look: &Look, shown: SizeShown) -> SizeBoxOut {
     let focused = ui.memory(|m| m.has_focus(id));
     let was_open = egui::Popup::is_id_open(ui.ctx(), list);
     let mut typed = if focused { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone()) } else { value.clone() };
-    let r = number_field(ui, look, id, &mut typed, NumberField { name: SIZE_BOX_LABEL, width: 30.0, chars: 5, ink, right: ARROW });
+    let r = number_field(ui, look, id, &mut typed, NumberField { name: SIZE_BOX_LABEL, width: 30.0 + ARROW, chars: 5, ink, right: ARROW });
     let arrow = r.rect.with_min_x(r.rect.right() - ARROW - 4.0);
     paint_dropdown_arrow(ui.painter(), pos2(arrow.center().x, r.rect.center().y), if ui.is_enabled() { look.text } else { look.dim });
     if r.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| arrow.contains(p)) {
@@ -188,6 +188,17 @@ mod tests {
         let mut h = window(SizeShown::Mixed);
         h.run();
         assert_eq!(h.get_by_label(SIZE_BOX_LABEL).value().as_deref().unwrap_or(""), "", "mixed sizes: blank");
+    }
+
+    /// The arrow has room of its own: it takes nothing from the number's.
+    #[test]
+    fn the_arrow_does_not_cover_the_number() {
+        let mut h = window(SizeShown::Size(88.0));
+        h.run();
+        let r = h.get_by_label(SIZE_BOX_LABEL).rect();
+        let number = ui_font(&h.ctx.global_style(), text::BODY);
+        let wide = h.ctx.fonts_mut(|f| f.layout_no_wrap("88".into(), number, Color32::BLACK).size().x);
+        assert!(r.width() - 8.0 - ARROW >= wide, "{} px box, {wide} px number", r.width());
     }
 
     /// Only Enter applies what was typed (Tab moves on, as a click elsewhere does).
