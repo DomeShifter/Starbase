@@ -521,7 +521,10 @@ impl FindBar {
         let replace = self.replace && parts.can_replace;
         let frame = Frame::NONE.fill(look.card).inner_margin(Margin::symmetric(space::L as i8, 6));
         let panel = egui::Panel::top(Id::unique("starbase_find_bar_panel")).show_separator_line(true).frame(frame).show(ui, |ui| {
+            // Only its typeface: with its spacing the round buttons are oval.
+            let spacing = ui.spacing().clone();
             shared_style(ui);
+            *ui.spacing_mut() = spacing;
             ui.spacing_mut().item_spacing = vec2(space::S, space::S);
             let whole = ui.available_width();
             ui.horizontal_top(|ui| {

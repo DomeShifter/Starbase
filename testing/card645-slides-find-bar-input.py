@@ -259,6 +259,8 @@ def pictures(browser, base, theme, ok):
             s.pg.set_viewport_size({"width": width, "height": 800})
             time.sleep(1.0)
             s.shot(f"{browser}-sheets-{width}-{theme}")
+            at = {n: x for n, x, _ in got["slide", width]}
+            ok(f"10. the buttons are round, {width} wide, {theme}", at["find:next"] - at["find:prev"] == 40, at)
             ok(f"10. as in Sheets, {width} wide, {theme}", len(got["slide", width]) == 9 and got["slide", width] == parts(s), (got["slide", width], parts(s)))
 
 
