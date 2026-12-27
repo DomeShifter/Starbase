@@ -5,6 +5,7 @@ Original content only. Run from anywhere: python3 starsheets/scripts/make-templa
 The output is deterministic (fixed zip dates), so re-running changes nothing unless this does.
 """
 import os
+import re
 import zipfile
 from xml.sax.saxutils import escape
 
@@ -73,7 +74,10 @@ def docx(name, paras, us_page=A4):
     docx_in(f"{name}-us.docx", paras, STYLES.replace(BRITISH, '<w:lang w:val="en-US"'), us_page)
 
 
-def docx_in(name, paras, styles, sect):
+def docx_in(name, paras, styles, sect, footer=None):
+    """`footer`: what stands at the foot of every page."""
+    if footer is not None:
+        return with_footer(name, paras, styles, sect, footer)
     body = "".join(paras)
     write(name, [
         ("[Content_Types].xml", f'<Types xmlns="{CT}">{RELS_CT}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'),
@@ -139,6 +143,144 @@ docx("meeting-notes", [
 # The blank document behind "New › Document" (card 293): one empty paragraph. The American one is US
 # Letter, as Docs' own new page (card 631).
 docx("blank-document", [para("")], us_page=LETTER)
+
+# ---- the report: real headings, a contents list, a table and page numbers
+
+DARK_BLUE, GREY = "1F4E79", "595959"
+
+
+def with_footer(name, paras, styles, sect, footer):
+    doc_ns = f'xmlns:w="{W}" xmlns:r="{REL}"'
+    wml = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    sect = sect.replace("<w:sectPr>", '<w:sectPr><w:footerReference w:type="default" r:id="rId2"/>')
+    write(name, [
+        ("[Content_Types].xml", f'<Types xmlns="{CT}">{RELS_CT}<Override PartName="/word/document.xml" ContentType="{wml}.document.main+xml"/>'
+                                f'<Override PartName="/word/styles.xml" ContentType="{wml}.styles+xml"/>'
+                                f'<Override PartName="/word/footer1.xml" ContentType="{wml}.footer+xml"/></Types>'),
+        ("_rels/.rels", rels([(f"{REL}/officeDocument", "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([(f"{REL}/styles", "styles.xml"), (f"{REL}/footer", "footer1.xml")])),
+        ("word/styles.xml", styles),
+        ("word/document.xml", f'<w:document {doc_ns}><w:body>{"".join(paras)}{sect}</w:body></w:document>'),
+        ("word/footer1.xml", f'<w:ftr {doc_ns}>{footer}</w:ftr>'),
+    ])
+
+
+def restyled(styles):
+    """The look the other templates give their lines by hand (`para`, `title`, `heading`), as styles:
+    a heading somebody adds later, and the contents list, then look the same."""
+    def look(sid, ppr, rpr):
+        nonlocal styles
+        start = styles.index(f'w:styleId="{sid}"')
+        end = styles.index("</w:style>", start)
+        head = re.sub(r"<w:pPr>.*?</w:pPr>|<w:rPr>.*?</w:rPr>", "", styles[start:end])
+        styles = styles[:start] + head + (f"<w:pPr>{ppr}</w:pPr>" if ppr else "") + (f"<w:rPr>{rpr}</w:rPr>" if rpr else "") + styles[end:]
+
+    def spaced(before, after):
+        return f'<w:spacing w:before="{before}" w:after="{after}"/>'
+
+    look("Normal", spaced(0, 120), "")
+    look("Title", spaced(0, 80), '<w:b/><w:sz w:val="40"/>')
+    look("Subtitle", spaced(0, 120), f'<w:color w:val="{GREY}"/><w:sz w:val="28"/>')
+    for level, (before, size) in enumerate([(240, 28), (200, 24), (160, 22)]):
+        look(f"Heading{level + 1}", f'<w:keepNext/><w:keepLines/>{spaced(before, 80)}<w:outlineLvl w:val="{level}"/>',
+             f'<w:b/><w:color w:val="{DARK_BLUE}"/><w:sz w:val="{size}"/>')
+    look("Caption", f"<w:keepNext/>{spaced(120, 80)}", f'<w:color w:val="{GREY}"/><w:sz w:val="20"/>')
+    return styles
+
+
+def styled(style, text, ppr=""):
+    return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{ppr}</w:pPr><w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>'
+
+
+def field(instr, result):
+    return ('<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            f'<w:r><w:instrText xml:space="preserve"> {escape(instr)} </w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            f'<w:r><w:t>{result}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>')
+
+
+# (level, words); all of them stand on the page after the contents list. Docs' own test
+# (`the_reports_contents_list_is_right_as_it_opens`) holds the list and its page numbers to what Docs makes of it.
+SECTIONS = [(1, "Summary"), (1, "Introduction"), (1, "Findings"), (2, "First finding"), (2, "Second finding"), (1, "Conclusions"), (1, "References")]
+HEADINGS_PAGE = 2
+
+
+def section(i):
+    level, words = SECTIONS[i]
+    first = "<w:pageBreakBefore/>" if i == 0 else ""
+    return (f'<w:p><w:pPr><w:pStyle w:val="Heading{level}"/>{first}</w:pPr><w:bookmarkStart w:id="{i}" w:name="_Toc{i + 1:09}"/>'
+            f'<w:r><w:t>{words}</w:t></w:r><w:bookmarkEnd w:id="{i}"/></w:p>')
+
+
+def contents(width):
+    """Word's own contents list, as its References tab makes one, with its entries filled in."""
+    begin = ('<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r>'
+             '<w:r><w:fldChar w:fldCharType="separate"/></w:r>')
+    out = [styled("TOCHeading", "Contents")]
+    for i, (level, words) in enumerate(SECTIONS):
+        mark = f"_Toc{i + 1:09}"
+        out.append(f'<w:p><w:pPr><w:pStyle w:val="TOC{level}"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="{width - 10}"/></w:tabs></w:pPr>'
+                   f'{begin if i == 0 else ""}<w:hyperlink w:anchor="{mark}" w:history="1"><w:r><w:t>{words}</w:t></w:r><w:r><w:tab/></w:r>'
+                   f'{field(f"PAGEREF {mark} " + chr(92) + "h", HEADINGS_PAGE)}</w:hyperlink>'
+                   f'{"<w:r><w:fldChar w:fldCharType=" + chr(34) + "end" + chr(34) + "/></w:r>" if i == len(SECTIONS) - 1 else ""}</w:p>')
+    return ('<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj></w:sdtPr>'
+            f'<w:sdtContent>{"".join(out)}</w:sdtContent></w:sdt>')
+
+
+def table(rows, widths):
+    edges = "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>' for e in ["top", "left", "bottom", "right", "insideH", "insideV"])
+    out = []
+    for r, row in enumerate(rows):
+        cells = []
+        for text, w in zip(row, widths):
+            shade = '<w:shd w:val="clear" w:color="auto" w:fill="DEEAF6"/>' if r == 0 else ""
+            bold = "<w:rPr><w:b/></w:rPr>" if r == 0 else ""
+            cells.append(f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{shade}</w:tcPr><w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr>'
+                         f'<w:r>{bold}<w:t>{escape(text)}</w:t></w:r></w:p></w:tc>')
+        head = "<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>" if r == 0 else "<w:trPr><w:cantSplit/></w:trPr>"
+        out.append(f'<w:tr>{head}{"".join(cells)}</w:tr>')
+    grid = "".join(f'<w:gridCol w:w="{w}"/>' for w in widths)
+    return (f'<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="{sum(widths)}" w:type="dxa"/><w:tblBorders>{edges}</w:tblBorders>'
+            f'<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(out)}</w:tbl>')
+
+
+def report(width):
+    """`width`: the text's, in twentieths of a point."""
+    third = width * 3 // 10
+    return [
+        styled("Title", "Report title"),
+        styled("Subtitle", "What the report is about, in one line"),
+        para("Your Name · 1 January 2026", after=360, colour=GREY),
+        contents(width),
+        section(0),
+        styled("Normal", "Write this part last. In three or four sentences, say what the report is about, what you found and what you recommend. "
+                         "Some people will read only this."),
+        section(1),
+        styled("Normal", "Say why the report was written, who asked for it and which question it answers."),
+        styled("Normal", "Then say what you looked at, what you left out, and where your information comes from."),
+        section(2),
+        styled("Normal", "Give each finding its own heading, the most important one first. A small table helps when there is something to compare."),
+        f'<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t xml:space="preserve">Table </w:t></w:r>'
+        f'{field("SEQ Table " + chr(92) + "* ARABIC", 1)}<w:r><w:t>: What the table shows</w:t></w:r></w:p>',
+        table([["What you compared", "Result", "Source"], ["First item", "Number or short answer", "Where it comes from"],
+               ["Second item", "Number or short answer", "Where it comes from"]], [third, third, width - 2 * third]),
+        section(3),
+        styled("Normal", "Say what you found in one sentence. Then give the facts behind it: figures, dates, or what people told you."),
+        section(4),
+        styled("Normal", "Do the same here, and say how it fits with the first."),
+        section(5),
+        styled("Normal", "Answer the question from the introduction, and say how sure you are."),
+        styled("Normal", "End with what should happen next, who should do it, and by when."),
+        section(6),
+        styled("Normal", "List every source you used, so that a reader can find it."),
+        styled("Normal", "Author (year). Title. Publisher or web address."),
+        styled("Normal", "Author (year). Title. Publisher or web address."),
+    ]
+
+
+PAGE_NUMBER = f'<w:p><w:pPr><w:pStyle w:val="Footer"/><w:jc w:val="center"/></w:pPr>{field("PAGE", 1)}</w:p>'
+docx_in("report.docx", report(9638), restyled(STYLES), A4, PAGE_NUMBER)
+docx_in("report-us.docx", report(9360), restyled(STYLES.replace(BRITISH, '<w:lang w:val="en-US"')), LETTER, PAGE_NUMBER)
 
 # ------------------------------------------------------------------ spreadsheets
 
