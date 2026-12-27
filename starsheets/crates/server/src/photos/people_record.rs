@@ -70,7 +70,7 @@ fn is_zero(n: &usize) -> bool {
 }
 
 /// Face `id` as it is now, with its key; none when it is gone.
-fn state(c: &Connection, id: i64) -> rusqlite::Result<Option<(String, State)>> {
+pub(super) fn state(c: &Connection, id: i64) -> rusqlite::Result<Option<(String, State)>> {
     let found = c
         .prepare_cached(&format!("SELECT model, thumb, x, y, w, h, person, auto, grp, suggest, hidden, {CONFIRMED_NOW} FROM faces WHERE id = ?1"))?
         .query_row([id], |r| {
@@ -240,16 +240,30 @@ pub(super) fn changed_since(c: &Connection, id: i64) -> rusqlite::Result<HashSet
 /// if it was left there ([`Kept::stayed`]). When a record left the face with somebody else than the
 /// next one found it with, it was given by hand in between without a record (a name for a group).
 pub(super) fn unfounded(c: &Connection, id: i64, want: &[(i64, i64)]) -> rusqlite::Result<HashSet<i64>> {
+    no_word(c, id, want, true)
+}
+
+/// Of the faces `want` (number, person), which record `id` found as the computer's guess: those
+/// whose "Yes, this is …" nobody says any more. Somebody asked it back, was refused as the face had
+/// changed, and now that change is undone: the guess comes back without the Yes.
+pub(super) fn yes_taken_back(c: &Connection, id: i64, want: &[(i64, i64)]) -> rusqlite::Result<HashSet<i64>> {
+    no_word(c, id, want, false)
+}
+
+/// [`unfounded`] (`by_hand`) and [`yes_taken_back`].
+fn no_word(c: &Connection, id: i64, want: &[(i64, i64)], by_hand: bool) -> rusqlite::Result<HashSet<i64>> {
     struct Back {
         key: String,
         person: i64,
         /// Who it was with by hand, as the record after the ones still to read found it.
         found: Option<i64>,
+        /// A record that gave its "Yes" was asked back.
+        yes_back: bool,
     }
     let mut open: HashMap<i64, Back> = HashMap::new();
     for &(face, person) in want {
         if let Some((key, _)) = state(c, face)? {
-            open.insert(face, Back { key, person, found: Some(person) });
+            open.insert(face, Back { key, person, found: by_hand.then_some(person), yes_back: false });
         }
     }
     let mut out = HashSet::new();
@@ -259,15 +273,16 @@ pub(super) fn unfounded(c: &Connection, id: i64, want: &[(i64, i64)]) -> rusqlit
         && let Some(r) = rows.next()?
     {
         let (into, undone, k) = (r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, faces::kept(&r.get::<_, String>(2)?)?);
-        // Of each face: number, key, with whom by hand before and after, and who the record says it is.
+        // Of each face: number, key, with whom by hand before and after, who the record says it is, and
+        // whether it gave the "Yes".
         let hand = |p: Option<i64>, auto: i64| p.filter(|_| auto == 0);
-        let merged = k.faces.iter().map(|f| (f.0, None, hand(f.1, f.2), Some(into), Some(into)));
-        let no = k.no.iter().map(|f| (f.0, None, None, None, None));
+        let merged = k.faces.iter().map(|f| (f.0, None, hand(f.1, f.2), Some(into), Some(into), false));
+        let no = k.no.iter().map(|f| (f.0, None, None, None, None, false));
         let fixed = k.fix.iter().flat_map(|f| &f.faces).map(|f| {
             let now = hand(f.now.person, f.now.auto);
-            (f.id, Some(&f.key), hand(f.was.person, f.was.auto), now, now.or(f.now.person.filter(|_| f.now.ok)))
+            (f.id, Some(&f.key), hand(f.was.person, f.was.auto), now, now.or(f.now.person.filter(|_| f.now.ok)), f.now.ok && !f.was.ok)
         });
-        for (n, key, was, now, says) in merged.chain(no).chain(fixed) {
+        for (n, key, was, now, says, yes) in merged.chain(no).chain(fixed) {
             let Some(b) = open.get_mut(&n).filter(|b| key.is_none_or(|k| *k == b.key)) else { continue };
             // An older version didn't note what its Undo left.
             let there = k.stayed.as_ref().map_or(!undone || b.found == now, |s| s.contains(&n));
@@ -278,18 +293,20 @@ pub(super) fn unfounded(c: &Connection, id: i64, want: &[(i64, i64)]) -> rusqlit
                 b.found
             } else if undone || k.stayed.is_some() {
                 b.found = was;
+                b.yes_back |= yes;
                 continue;
             } else {
                 says
             };
-            if word != Some(b.person) {
+            if word != Some(b.person) && (by_hand || b.yes_back) {
                 out.insert(n);
             }
             open.remove(&n);
         }
     }
-    // Before all records: by hand, or it was the computer's guess.
-    out.extend(open.iter().filter(|(_, b)| b.found != Some(b.person)).map(|(n, _)| *n));
+    // Before all records: by hand, or it was the computer's guess. A "Yes" from before there were
+    // records stands: nobody can have asked it back.
+    out.extend(open.iter().filter(|(_, b)| b.found != Some(b.person) && (by_hand || b.yes_back)).map(|(n, _)| *n));
     Ok(out)
 }
 
@@ -319,9 +336,12 @@ pub(super) fn keep_up(c: &Connection, old: i64, new: i64) -> rusqlite::Result<()
     Ok(())
 }
 
-/// Notes that somebody asked to undo record `id`, whether that did anything, and the faces it left
-/// where they are.
+/// Notes that somebody asked to undo record `id`, whether that did anything (then faces are only
+/// offered from here on, as after any answer), and the faces it left where they are.
 pub(super) fn mark_asked(c: &Connection, id: i64, undone: bool, stayed: &HashSet<i64>) -> rusqlite::Result<()> {
+    if undone {
+        super::same_faces::answered(c)?;
+    }
     c.execute(
         "UPDATE merges SET undone = MAX(undone, ?2), kept = json_set(kept, '$.stayed', json(?3)) WHERE id = ?1",
         params![id, undone, serde_json::json!(stayed).to_string()],
@@ -339,8 +359,9 @@ fn person_exists(c: &Connection, p: i64) -> rusqlite::Result<bool> {
     Ok(c.prepare_cached("SELECT 1 FROM people WHERE id = ?1")?.query_row([p], |_| Ok(())).optional()?.is_some())
 }
 
-/// Puts face `f.id` back as it was. `not` rows: only the ones the action itself added or took away.
-fn put_back(c: &Connection, f: &Changed) -> rusqlite::Result<()> {
+/// Puts face `f.id` back as it was, its "Yes" only with `yes`. `not` rows: only the ones the action
+/// itself added or took away.
+fn put_back(c: &Connection, f: &Changed, yes: bool) -> rusqlite::Result<()> {
     for p in f.now.not.iter().filter(|p| !f.was.not.contains(p)) {
         c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![f.id, p])?;
     }
@@ -353,7 +374,7 @@ fn put_back(c: &Connection, f: &Changed) -> rusqlite::Result<()> {
         params![f.id, w.person, w.auto, w.grp, w.suggest, w.hidden],
     )?;
     c.execute("DELETE FROM face_confirmed WHERE face = ?1", [f.id])?;
-    if w.ok {
+    if w.ok && yes {
         c.execute("INSERT INTO face_confirmed(face, person) VALUES(?1, ?2)", params![f.id, w.person])?;
     }
     Ok(())
@@ -386,6 +407,8 @@ pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix) -> rusqlite::
     let since = changed_since(c, id)?;
     let hand: Vec<(i64, i64)> = fix.faces.iter().filter(|f| f.was.auto == 0).filter_map(|f| Some((f.id, f.was.person?))).collect();
     let nobodys = unfounded(c, id, &hand)?;
+    let guesses: Vec<(i64, i64)> = fix.faces.iter().filter(|f| f.was.auto != 0 && f.was.ok).filter_map(|f| Some((f.id, f.was.person?))).collect();
+    let no_yes = yes_taken_back(c, id, &guesses)?;
     let (mut back, mut stayed, mut yes) = (Vec::new(), HashSet::new(), 0);
     let mut to = HashSet::new();
     for f in &fix.faces {
@@ -404,7 +427,7 @@ pub(super) fn undo(c: &Connection, user: &str, id: i64, fix: &Fix) -> rusqlite::
                 continue;
             }
         }
-        put_back(c, f)?;
+        put_back(c, f, !no_yes.contains(&f.id))?;
         stayed.remove(&f.id);
         back.push(f.id);
         to.extend(f.now.person);

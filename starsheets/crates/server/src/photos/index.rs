@@ -409,6 +409,8 @@ fn migrate(conn: &Connection, upto: i32) -> rusqlite::Result<()> {
     super::decisions_ix::applied_flag(conn)?;
     // Card 666: who each "Yes, this is …" was about, the same way (no schema step).
     super::faces::confirmed_table(conn)?;
+    // Card 653: what is known of earlier answers and scans, the same way (no schema step).
+    super::same_faces::start(conn)?;
     // Card 390 S3a: each picture's date fact for Look-alikes, the same way (no schema step).
     super::date_facts::create(conn)?;
     // Card 390 S3b: each picture's details file bytes for Look-alikes, the same way.

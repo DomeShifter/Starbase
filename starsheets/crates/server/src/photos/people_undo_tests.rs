@@ -35,6 +35,18 @@ pub(super) fn open() -> Ix {
 }
 
 impl Ix {
+    /// The server stops and starts again. `older`: it was a version before card 653, which kept no
+    /// notes about answers and scans.
+    pub(super) fn restart(&self, older: bool) {
+        let mut ix = self.lock.lock().unwrap();
+        if older {
+            let gone = "DROP TABLE IF EXISTS face_answered; DROP TABLE IF EXISTS face_late; DROP TABLE IF EXISTS face_seen; DROP TABLE IF EXISTS face_first; DROP TABLE IF EXISTS face_again;";
+            ix.conn().execute_batch(gone).unwrap();
+        }
+        // The file is held by one index at a time.
+        *ix = Index::open(&self.path.with_extension("other")).unwrap();
+        *ix = Index::open(&self.path).unwrap();
+    }
     pub(super) fn with<T>(&self, f: impl FnOnce(&Index) -> rusqlite::Result<T>) -> T {
         f(&self.lock.lock().unwrap()).unwrap()
     }
@@ -121,6 +133,10 @@ impl Ix {
     pub(super) fn regroup(&self) {
         faces::regroup(&self.lock, M).unwrap();
     }
+    /// Writes a plan the grouping made earlier.
+    pub(super) fn apply(&self, plan: &faces::Plan) {
+        faces::apply(&self.lock, plan).unwrap();
+    }
 }
 
 const SAM: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
@@ -187,7 +203,8 @@ fn undo_leaves_a_face_that_moved_on() {
     assert_eq!(t.state(a).person, Some(bo));
 }
 
-/// Point 2: a face the grouping itself gave to somebody else has moved on as well.
+/// Point 2: a face the grouping itself gave to somebody else has moved on as well (the version before
+/// card 653 did that with faces that were there at the answer; now they are only offered).
 #[test]
 fn undo_leaves_a_face_the_grouping_gave_to_somebody() {
     let t = open();
@@ -195,7 +212,10 @@ fn undo_leaves_a_face_the_grouping_gave_to_somebody() {
     let (sam, ada) = (t.person("Sam", &[a, s], &[]), t.person("Ada", &[c], &[]));
     t.act("ada", sam, "remove", "x", &[a]);
     t.regroup();
-    assert_eq!((t.state(a).person, t.state(a).auto), (Some(ada), 1), "the grouping put it with Ada");
+    assert_eq!((t.state(a).person, t.state(a).suggest), (None, Some(ada)), "only offered");
+    t.with(|ix| ix.conn().execute("UPDATE faces SET person = ?1, auto = 1, suggest = NULL WHERE id = ?2", [ada, a]));
+    t.regroup();
+    assert_eq!((t.state(a).person, t.state(a).auto), (Some(ada), 1), "an earlier version's grouping put it with Ada");
     assert_eq!(t.undo("ada", "x"), (0, 1, 0));
     assert_eq!(t.state(a).person, Some(ada));
 }
@@ -483,10 +503,16 @@ fn after_a_rebuild_a_yes_confirms_no_new_guess() {
         })
     };
     let t = open();
-    let (s, x, b) = (t.face("s", 0.1, SAM), t.face("x", 0.1, ADA), t.face("b", 0.1, ADA));
-    let bo = t.person("Bo", &[b], &[]);
     t.with(|ix| crate::photos::decisions_apply::take_in(ix.conn(), &lines));
     t.with(|ix| crate::photos::decisions_apply::apply_batch(ix.conn(), "", 1_000, true));
+    // Then the photos are looked at, as in a first scan.
+    let look = |thumb: &str, e: [f32; 4]| {
+        let f = Found { x: 0.1, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: e.to_vec() };
+        t.with(|ix| faces::keep(ix, thumb, M, &[f]));
+        t.with(|ix| ix.conn().query_row("SELECT id FROM faces WHERE thumb = ?1", [thumb], |r| r.get::<_, i64>(0)))
+    };
+    let (s, x, b) = (look("s", SAM), look("x", ADA), look("b", ADA));
+    let bo = t.person("Bo", &[b], &[]);
     let rows: i64 = t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM face_confirmed", [], |r| r.get(0)));
     assert_eq!(rows, 2, "both came back from the file");
     assert!(t.state(s).ok && t.state(s).person.is_some(), "given by hand: whom is known");
@@ -558,6 +584,52 @@ fn undo_gives_no_face_to_a_person_an_undone_change_put_it_with() {
         let hid = t.state(c);
         assert_eq!(t.undo("bob", "x"), (0, 1, 0), "{how}");
         assert_eq!(t.state(c), hid, "{how}: it stays hidden, with nobody");
+    }
+}
+
+/// Ada says "Yes, this is Sam" about a guess; it is hidden, or merged into Bo; Ada takes her Yes back,
+/// which is refused as the face changed since. Once that change is undone the face is a guess at Sam
+/// again, without the Yes nobody says any more. A Yes nobody took back does come back.
+#[test]
+fn a_guess_comes_back_without_a_yes_that_was_taken_back() {
+    for (how, asked) in [("ignore", true), ("merge", true), ("ignore", false), ("merge", false)] {
+        let t = open();
+        let (s, x, b) = (t.face("s", 0.1, SAM), t.face("x", 0.1, SAMISH), t.face("b", 0.1, ADA));
+        let (sam, bo) = (t.person("Sam", &[s], &[x]), t.person("Bo", &[b], &[]));
+        t.act("ada", sam, "confirm", "yes", &[x]);
+        let m = (how == "merge").then(|| t.merge("bob", sam, bo));
+        if m.is_none() {
+            t.act("bob", sam, "ignore", "hide", &[x]);
+        }
+        if asked {
+            assert_eq!(t.undo("ada", "yes"), (0, 1, 0), "{how}: refused");
+        }
+        match m {
+            Some(m) => assert_eq!(t.undo_record("bob", m), (Undo::Done(bo), 2, 0)),
+            None => assert_eq!(t.undo("bob", "hide"), (1, 0, 0)),
+        }
+        let now = t.state(x);
+        assert_eq!((now.person, now.auto, now.ok), (Some(sam), 1, !asked), "{how}");
+    }
+}
+
+/// A Yes from a version that kept no records comes back with its guess: nobody took it back.
+#[test]
+fn a_yes_without_a_record_comes_back() {
+    for merge in [false, true] {
+        let t = open();
+        let (s, x, b) = (t.face("s", 0.1, SAM), t.face("x", 0.1, SAMISH), t.face("b", 0.1, ADA));
+        let (sam, bo) = (t.person("Sam", &[s], &[x]), t.person("Bo", &[b], &[]));
+        assert_eq!(t.with(|ix| faces::confirm(ix, sam, &[x])), 1);
+        if merge {
+            let m = t.merge("bob", sam, bo);
+            assert_eq!(t.undo_record("bob", m).1, 2);
+        } else {
+            t.act("bob", sam, "ignore", "hide", &[x]);
+            assert_eq!(t.undo("bob", "hide"), (1, 0, 0));
+        }
+        let now = t.state(x);
+        assert_eq!((now.person, now.auto, now.ok), (Some(sam), 1, true), "merge {merge}");
     }
 }
 
@@ -646,10 +718,12 @@ fn a_yes_and_a_guess_follow_the_face_to_an_edited_photo() {
     assert_eq!(is(now[0]), (Some(sam), 1, true), "confirmed, and no example");
     assert_eq!(is(now[1]), (Some(sam), 1, false), "a guess");
     assert_eq!(is(now[2]), (Some(sam), 0, false), "given by hand");
-    // Looked at again under the same key: other faces, no Yes under their numbers.
-    t.with(|ix| faces::keep(ix, "k2", M, &[found(0.1, ADA)]));
-    let rows: i64 = t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM face_confirmed", [], |r| r.get(0)));
-    assert_eq!(rows, 0);
+    // Looked at again under the same key, and only another face is found: the Yes stays with its own
+    // face, and there is none under the new number.
+    t.with(|ix| faces::keep(ix, "k2", M, &[found(0.1, [0.0, 0.0, 0.0, 1.0])]));
+    let rows: Vec<i64> = t.with(|ix| ix.conn().prepare("SELECT face FROM face_confirmed WHERE person != 0")?.query_map([], |r| r.get(0))?.collect());
+    assert_eq!(rows, [now[0]]);
+    assert_eq!(is(now[0]), (Some(sam), 1, true));
 }
 
 /// The photo is edited after somebody said "not Ann" and somebody else hid another face of it: Ann
@@ -795,10 +869,18 @@ fn may_go_back(t: &Ix, first: &State, all: &[Press], k: usize, id: i64, now: &St
     !decided_since && !taken_back && !not_since && there && same(now, after)
 }
 
+/// Whether the "Yes, this is …" that press `k` found on a guess still stands: the newest earlier press
+/// about that face that nobody asked to undo left it there.
+fn yes_stands(all: &[Press], k: usize, id: i64) -> bool {
+    let was = &all[k].faces[&id].0;
+    let word = all[..k].iter().rev().find(|q| !q.asked && q.about.contains(&id)).and_then(|q| q.faces.get(&id));
+    word.is_some_and(|f| f.1.ok && f.1.person == was.person)
+}
+
 /// The machine searches: two people press anything in any order (also merges, moves and "Is this
 /// …?" answers), the grouping runs in between, presses are sent twice and Undo comes early or late.
-/// Each Undo must give back every face nobody decided about since exactly as it was, and leave all
-/// others as they are.
+/// Each Undo must give back every face nobody decided about since exactly as it was (a guess without a
+/// Yes that somebody took back), and leave all others as they are.
 #[test]
 fn any_order_of_presses_undoes_exactly_its_own() {
     let mut seen: HashMap<&str, usize> = HashMap::new();
@@ -830,6 +912,8 @@ fn any_order_of_presses_undoes_exactly_its_own() {
                 let k = open[rng(&mut r) % open.len()];
                 let back: HashSet<i64> = ids.iter().copied().filter(|i| may_go_back(&t, &first[i], &all, k, *i, &before[i])).collect();
                 all[k].asked = true;
+                let no_yes: HashSet<i64> =
+                    back.iter().copied().filter(|i| all[k].faces[i].0.auto != 0 && all[k].faces[i].0.ok && !yes_stands(&all, k, *i)).collect();
                 let press = &all[k];
                 let done = match &press.send {
                     Some(send) => {
@@ -854,8 +938,12 @@ fn any_order_of_presses_undoes_exactly_its_own() {
                 *seen.entry(if done { "undone" } else { "nothing to undo" }).or_default() += 1;
                 for id in &ids {
                     let now = t.state(*id);
-                    let want = if back.contains(id) { &press.faces[id].0 } else { &before[id] };
-                    assert!(same(&now, want), "{at} face {id}: {now:?} instead of {want:?}");
+                    let mut want = if back.contains(id) { press.faces[id].0.clone() } else { before[id].clone() };
+                    if no_yes.contains(id) {
+                        want.ok = false;
+                        *seen.entry("back without its yes").or_default() += 1;
+                    }
+                    assert!(same(&now, &want), "{at} face {id}: {now:?} instead of {want:?}");
                     if !merged && press.send.is_some() {
                         assert_eq!(now.not, want.not, "{at} face {id}");
                     }
