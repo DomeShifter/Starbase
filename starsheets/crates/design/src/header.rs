@@ -849,12 +849,18 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         .scope(|ui| {
             let v = ui.visuals_mut();
             let accent = v.selection.bg_fill;
-            v.selection.stroke = Stroke::new(2.0, accent);
+            // egui gives the selected letters the colour of the outline, which it draws too: the letters get a colour
+            // that reads on the selection, and the outline is drawn below.
+            let picked = if v.dark_mode { crate::deep_space::DARK } else { crate::deep_space::LIGHT };
+            v.selection.bg_fill = crate::ui::rgb(picked.sel);
+            v.selection.stroke = Stroke::new(0.0, crate::ui::rgb(picked.sel_text));
             for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
                 w.bg_stroke = Stroke::new(2.0, accent);
                 w.corner_radius = egui::CornerRadius::same(4);
             }
-            ui.add(egui::TextEdit::singleline(text).font(font).text_color(colour).margin(vec2(6.0, 0.0)).desired_width(width))
+            let r = ui.add(egui::TextEdit::singleline(text).font(font).text_color(colour).margin(vec2(6.0, 0.0)).desired_width(width));
+            ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(2.0, accent), egui::StrokeKind::Inside);
+            r
         })
         .inner;
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(NAME_TEXT_KEY), r.rect.shrink2(vec2(6.0, 0.0))));
@@ -1348,6 +1354,35 @@ mod tests {
         }
         assert_eq!(renamed.as_deref(), Some("New"));
         assert!(draft.is_none(), "Enter closes the box");
+    }
+
+    /// The name is selected as its box opens: its letters had the colour of the selection behind them.
+    #[test]
+    fn the_selected_name_can_be_read() {
+        for dark in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+            let mut draft = Some("Report".to_string());
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    name_box(ui, "Report", &mut draft, 300.0, true, Color32::BLACK);
+                });
+                out.textures_delta.clear();
+                seen = out
+                    .shapes
+                    .iter()
+                    .filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.galley.clone()) } else { None })
+                    .flat_map(|g| g.rows.iter().flat_map(|r| r.row.visuals.mesh.vertices.iter().map(|v| v.color)).collect::<Vec<_>>())
+                    .collect();
+                seen.sort_by_key(|c| c.to_array());
+                seen.dedup();
+            }
+            let hex = |c: &Color32| (u32::from(c.r()) << 16) | (u32::from(c.g()) << 8) | u32::from(c.b());
+            assert_eq!(seen.len(), 2, "the selection and the letters on it, dark: {dark}: {seen:?}");
+            assert!(crate::contrast(hex(&seen[0]), hex(&seen[1])) >= 4.5, "dark: {dark}: {seen:?}");
+        }
     }
 
     /// Card 639: version history covers the box for a while. The name is picked as the box opens, not again when the
