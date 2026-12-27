@@ -45,6 +45,7 @@ fn big_fills(which: usize, look: &'static Look) -> Vec<Color32> {
                     main_on: true,
                     new_folder: true,
                     error: None,
+                    note: None,
                 };
                 folder_picker(&ctx, look, &mut search, &v, &no_icon);
             }

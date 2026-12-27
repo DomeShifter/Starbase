@@ -77,6 +77,8 @@ pub(in crate::home) enum Act {
     Download,
     /// Onto Starbase's own clipboard (Drive's), for Paste in a folder.
     Copy,
+    /// Copies of others' pictures into a folder of mine (card 586).
+    CopyToMine,
     Info,
     Delete,
     /// Into the Locked folder, and back out of it (locked.rs).
@@ -104,6 +106,7 @@ pub(super) fn menu_rows(in_album: bool, in_locked: bool) -> Vec<(Act, &'static s
     }
     let mut v = vec![
         (Act::Open, "open_in_new", "Open"),
+        (Act::CopyToMine, "content_copy", "Copy to my files\u{2026}"),
         (Act::AddTo, "photo_library", "Add to album…"),
         (Act::Favourite, "star", "Favourite"),
         (Act::Download, "download", "Download"),
@@ -154,6 +157,7 @@ pub(in crate::home) enum Out {
     Info(String),
     /// Onto Starbase's clipboard (the same one Drive's Copy fills).
     Copy(Vec<String>),
+    CopyToMine(crate::home::photo_copy::Wanted),
     /// Right-click in the folder: New folder, Paste (Starbase's copy, else pictures on the computer's clipboard).
     NewFolder,
     /// Paste (true: Ctrl+V, whose paste event carries the computer's pictures; false: the menu).
@@ -380,14 +384,17 @@ impl PhotoMode {
     /// Whether `act` is offered here: what an album shared with me allows, and in a drive I can
     /// only view nothing that changes or shares its pictures (the server refuses those).
     pub(in crate::home) fn may(&self, act: Act) -> bool {
+        if act == Act::CopyToMine {
+            return self.copy_offer;
+        }
         self.guest().is_none_or(|edit| guest_may(act, edit) || (act == Act::Download && self.shared_page().is_some()))
             && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
     }
 
-    /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded (card 586).
-    pub(super) fn offers(&self, act: Act) -> bool {
+    /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded or copied (card 586).
+    pub(in crate::home) fn offers(&self, act: Act) -> bool {
         let ids = &self.alb.selected;
-        self.may(act) && !(act == Act::Download && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
+        self.may(act) && !(matches!(act, Act::Download | Act::CopyToMine) && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
     }
 
     /// Runs `act` on `ids` (square `at` for Open).
@@ -434,9 +441,29 @@ impl PhotoMode {
                 let n = ids.len();
                 let mut said = if n == 1 { "Downloading 1 picture".to_string() } else { format!("Downloading {n} pictures") };
                 if left > 0 {
-                    said.push_str(&format!(". {left} can\u{2019}t be downloaded: from a shared album, only to look at"));
+                    said.push_str(&format!(". {left} left out: from a shared album, only to look at"));
                 }
                 self.say(ctx, said, None);
+            }
+            Act::CopyToMine => {
+                let all = ids.len();
+                let ids: Vec<String> = ids.into_iter().filter(|id| !self.shared.look_only.contains(id)).collect();
+                if ids.is_empty() {
+                    self.say(ctx, super::sharedpage::LOOK_ONLY.into(), None);
+                    return;
+                }
+                let mut want = crate::home::photo_copy::Wanted { pictures: ids.len(), left_out: all - ids.len(), ..Default::default() };
+                for id in &ids {
+                    let Some(p) = self.pics.iter().find(|p| &p.id == id) else {
+                        want.ids.push(id.clone());
+                        continue;
+                    };
+                    want.ids.extend(p.with_stack());
+                    want.names.insert(p.id.clone(), p.name.clone());
+                    want.names.extend(p.stack.iter().map(|f| (f.id.clone(), f.name.clone())));
+                }
+                self.out.push(Out::CopyToMine(want));
+                ctx.request_repaint();
             }
             // The viewer's own Info panel; Drive's Details only for a picture not listed here.
             Act::Copy => {
@@ -1054,6 +1081,7 @@ impl PhotoMode {
                 "favourite" => Act::Favourite,
                 "download" => Act::Download,
                 "copy" => Act::Copy,
+                "copytomine" => Act::CopyToMine,
                 "info" => Act::Info,
                 "delete" => Act::Delete,
                 "lock" => Act::Lock,

@@ -822,6 +822,7 @@ fn picker(ctx: &egui::Context, look: &Look, state: &mut NewState, view: &NewView
         main_on: b.main_on(),
         new_folder: true,
         error: None,
+        note: None,
     };
     let mut search = std::mem::take(&mut state.picker_search);
     let mut actions = folder_picker(ctx, look, &mut search, &pv, icon).actions;

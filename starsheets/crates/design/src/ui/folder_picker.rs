@@ -40,6 +40,8 @@ pub struct PickView<'a> {
     pub new_folder: bool,
     /// The folders could not be loaded: the list says so with "Try again" (never an empty list).
     pub error: Option<&'a str>,
+    /// What to know about the folder the main button would use, above the buttons (card 586).
+    pub note: Option<&'a str>,
 }
 
 /// What was done this frame.
@@ -89,6 +91,7 @@ pub fn folder_picker(
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
     let shown = egui::Modal::new(egui::Id::unique("starbase_folder_picker")).frame(frame).backdrop_color(super::scrim()).show(ctx, |ui| {
         ui.set_width(width - 2.0 * space::XL);
+        let note_id = egui::Id::unique("starbase_folder_picker_note");
         let top = ui.cursor().min;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -122,10 +125,12 @@ pub fn folder_picker(
                     out.actions.push(PickAction::Back);
                 }
             }
-            ui.label(RichText::new(view.here).size(text::BODY).strong().color(look.text));
+            ui.add(egui::Label::new(RichText::new(view.here).size(text::BODY).strong().color(look.text)).truncate());
         });
         ui.add_space(space::XS);
-        let height = (ctx.content_rect().height() - 360.0).clamp(96.0, ROW * 6.0);
+        // The note takes its room from the list, so the window keeps its size when it comes and goes.
+        let note_h = if view.note.is_some() { ui.data(|d| d.get_temp(note_id)).unwrap_or(ROW) + space::S } else { 0.0 };
+        let height = (ctx.content_rect().height() - 360.0).clamp(96.0, ROW * 6.0) - note_h;
         let list_top = ui.cursor().min;
         super::window_scroll("picker_list", height).auto_shrink([false, false]).show(ui, |ui| {
             if let Some(err) = view.error {
@@ -157,6 +162,13 @@ pub fn folder_picker(
             }
         });
         out.targets.push(("picker:list".into(), egui::Rect::from_min_size(list_top, vec2(ui.available_width(), height))));
+        if let Some(r) = view.note.and_then(|n| {
+            ui.add_space(space::S);
+            super::inline_message(ui, look, super::MessageTone::Warning, n)
+        }) {
+            ui.data_mut(|d| d.insert_temp(note_id, r.rect.height()));
+            out.targets.push(("picker:note".into(), r.rect));
+        }
         ui.add_space(space::S);
         ui.separator();
         ui.add_space(space::S);

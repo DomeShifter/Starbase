@@ -115,6 +115,7 @@ fn pick_harness(w: f32, hgt: f32, look: &'static Look, main_on: bool) -> Harness
                 main_on,
                 new_folder: true,
                 error: None,
+                note: None,
             };
             st.1 = Some(folder_picker(&ui.ctx().clone(), look, &mut st.0, &v, &no_icon));
         },

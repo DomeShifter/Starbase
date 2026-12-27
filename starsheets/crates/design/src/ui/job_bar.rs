@@ -61,6 +61,8 @@ pub struct JobBar {
     /// Card 177 B4: one line per move when several run together ("Moving 3 items"), each with its
     /// own button. Empty: the bar is one job, as always.
     pub rows: Vec<JobRow>,
+    /// Card 586: a × at the end of the first line, for a bar that stays until it is closed.
+    pub close: bool,
 }
 
 /// One move on the combined card (mockup card177-b, picture 4).
@@ -84,6 +86,8 @@ pub struct JobBarOut {
     pub row_actions: Vec<(usize, Rect)>,
     /// The row whose button was clicked.
     pub row_clicked: Option<usize>,
+    pub close: Option<Rect>,
+    pub closed: bool,
 }
 
 /// 5000 → "5,000".
@@ -147,6 +151,7 @@ pub fn job_words(
                 refused: vec![],
                 sweep: false,
                 rows: vec![],
+                close: false,
             }
         }
         JobState::Cancelled => {
@@ -167,6 +172,7 @@ pub fn job_words(
                 refused: vec![],
                 sweep: false,
                 rows: vec![],
+                close: false,
             }
         }
         JobState::Finished => {
@@ -184,7 +190,7 @@ pub fn job_words(
                 }
             });
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
-            JobBar { state, title, detail, warn: n > 0, action: undo, progress: None, refused: refused_rows, sweep: false, rows: vec![] }
+            JobBar { state, title, detail, warn: n > 0, action: undo, progress: None, refused: refused_rows, sweep: false, rows: vec![], close: false }
         }
     }
 }
@@ -225,6 +231,7 @@ pub fn big_move_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u
         refused: vec![],
         sweep,
         rows: vec![],
+        close: false,
     };
     match phase {
         "done" => match kind {
@@ -316,6 +323,7 @@ pub fn big_moves_bar(rows: Vec<JobRow>, copying: bool) -> JobBar {
         refused: vec![],
         sweep: false,
         rows,
+        close: false,
     }
 }
 
@@ -359,20 +367,38 @@ pub fn job_bar_width(content_width: f32) -> f32 {
 /// the message bar sits above it, so that the job bar's own buttons stay in reach (card 539).
 pub(super) fn job_bar_top(ctx: &egui::Context) -> Option<f32> {
     let now = ctx.cumulative_pass_nr();
-    let (pass, top) = ctx.data(|d| d.get_temp::<(u64, f32)>(egui::Id::unique("starbase_job_bar_top")))?;
-    (pass + 1 >= now).then_some(top)
+    drawn_top(ctx).filter(|(pass, _)| pass + 1 >= now).map(|(_, top)| top)
+}
+
+/// The pass in which a job bar was drawn last, and the top of the highest one.
+fn drawn_top(ctx: &egui::Context) -> Option<(u64, f32)> {
+    ctx.data(|d| d.get_temp(egui::Id::unique("starbase_job_bar_top")))
 }
 
 /// Draws `bar` with its bottom-left corner at `bottom_left` (the page content's left edge, a gap
 /// above the window's bottom), `width` wide, floating over the page.
 pub fn job_bar(ctx: &egui::Context, bottom_left: Pos2, width: f32, bar: &JobBar) -> JobBarOut {
+    job_bar_at(ctx, "starbase_job_bar", bottom_left, width, bar)
+}
+
+/// Another job's bar (`id`, its own) in the same corner: above the ones drawn in this pass already, so
+/// that a job never takes the place of another one's news or buttons (card 586).
+pub fn job_bar_above(ctx: &egui::Context, id: &str, bottom_left: Pos2, width: f32, bar: &JobBar) -> JobBarOut {
+    let top = drawn_top(ctx).filter(|(pass, _)| *pass == ctx.cumulative_pass_nr()).map(|(_, top)| top - space::S);
+    job_bar_at(ctx, id, pos2(bottom_left.x, top.map_or(bottom_left.y, |t| t.min(bottom_left.y))), width, bar)
+}
+
+fn job_bar_at(ctx: &egui::Context, id: &str, bottom_left: Pos2, width: f32, bar: &JobBar) -> JobBarOut {
     let mut out = JobBarOut::default();
-    let area = egui::Area::new(egui::Id::unique("starbase_job_bar")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(bottom_left);
+    let area = egui::Area::new(egui::Id::unique(id)).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(bottom_left);
     let shown = area.show(ctx, |ui| {
         out = job_bar_in(ui, width, bar);
     });
     out.bar = Some(shown.response.rect);
-    let (pass, top) = (ctx.cumulative_pass_nr(), shown.response.rect.top());
+    let pass = ctx.cumulative_pass_nr();
+    // The highest one drawn in this pass: the message bar goes above them all.
+    let before = drawn_top(ctx).filter(|(p, _)| *p == pass).map(|(_, top)| top);
+    let top = shown.response.rect.top().min(before.unwrap_or(f32::INFINITY));
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("starbase_job_bar_top"), (pass, top)));
     if bar.state == JobState::Running {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -406,17 +432,25 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                             .action
                             .as_ref()
                             .map_or(0.0, |a| ui.fonts_mut(|f| f.layout_no_wrap(a.clone(), bold.clone(), link).size().x) + space::L);
+                        let close_w = if bar.close { ICON + space::S } else { 0.0 };
                         ui.add_sized(
-                            vec2(text_w - act_w, ICON),
+                            vec2(text_w - act_w - close_w, ICON),
                             egui::Label::new(RichText::new(&bar.title).font(bold.clone()).color(fg)).truncate().halign(egui::Align::LEFT),
                         );
-                        if let Some(a) = &bar.action {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if bar.close {
+                                // As the message bar's (`message_bar::bar_row`).
+                                let x = egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false);
+                                let x = ui.add_sized(vec2(ICON, ICON), x).on_hover_text("Close");
+                                out.close = Some(x.rect);
+                                out.closed = x.clicked();
+                            }
+                            if let Some(a) = &bar.action {
                                 let b = ui.add(egui::Button::new(RichText::new(a).font(bold).color(link)).frame(false));
                                 out.action = Some(b.rect);
                                 out.action_clicked = b.clicked();
-                            });
-                        }
+                            }
+                        });
                     });
                     if let Some(d) = &bar.detail {
                         let c = if bar.warn { amber } else { dim };

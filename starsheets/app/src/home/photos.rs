@@ -600,6 +600,8 @@ pub(super) struct PhotoMode {
     pub search_tab: albums::Tab,
     /// The shared viewer opened from Drive, independently of the photo library.
     pub drive_viewer: bool,
+    /// "Copy to my files" is offered: the pictures here are others' (Home says so each frame).
+    pub copy_offer: bool,
     booted: bool,
     /// The one-time "how to hide pictures" note: Got it was pressed (a setting, kept).
     hint_dismissed: bool,

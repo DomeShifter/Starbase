@@ -31,6 +31,7 @@ mod batch;
 #[cfg(test)]
 mod batch_tests;
 mod bigmove;
+mod photo_copy;
 #[cfg(test)]
 mod bigmove_tests;
 mod bin;
@@ -368,6 +369,8 @@ enum Reply {
     Batch(batch::BatchAsk, Result<Json, String>),
     /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
     Big(bigmove::BigAsk, Result<Json, String>),
+    /// Copies of others' pictures into my own files (photo_copy.rs).
+    Copies(photo_copy::CopyAsk, Result<Json, (u16, String)>),
     Moving(bigmove::BigStart, Json),
     /// One request of an undo answered.
     Undone(Result<Option<(String, Option<String>)>, String>),
@@ -539,6 +542,8 @@ pub struct Home {
     batch: batch::Batches,
     /// The big moves on the job bar and their failure note (card 348 H3a, bigmove.rs).
     big: bigmove::BigMoves,
+    /// "Copy to my files" in Photos: its window, its question and the copies' bars.
+    copies: photo_copy::Copies,
     /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.
     /// Those items (and all inside) show greyed, "Moving to ...", read-only for everyone.
     moving: HashMap<String, String>,
@@ -1338,6 +1343,7 @@ impl Home {
             self.answer_move_browse(&mut mv.flow, &mv.items);
             self.moves.move_to = Some(mv);
         }
+        self.copy_window_listed();
     }
 
     fn person(&self, username: &str) -> String {
@@ -2534,6 +2540,7 @@ impl Home {
                     self.refresh(ctx);
                     if !path.is_empty() {
                         self.undo.made(path.clone());
+                        self.copies.made_folder(&path);
                         if let Some(mv) = self.moves.move_to.as_mut() {
                             mv.flow.select_when_listed(path);
                         }
@@ -2624,6 +2631,7 @@ impl Home {
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
+                Reply::Copies(ask, r) => self.copies_reply(ctx, ask, r),
                 Reply::Moving(start, v) => {
                     // The move is done when its job is (big_ui); an Undo is on its way.
                     if let Some(g) = start.group {
@@ -2899,6 +2907,7 @@ impl Home {
             self.music = None;
         }
         self.newest_message();
+        self.set_copy_offer();
         let page =
             egui::CentralPanel::default()
                 .frame(
@@ -2922,7 +2931,7 @@ impl Home {
         self.job_ui(&ctx, page);
         self.big_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
-        let dialog = self.photos.pick_busy();
+        let dialog = self.photos.pick_busy() || self.copies.window_open();
         let editing = self.photos.editor.is_some();
         let viewer_open = viewer::ui(&mut self.photos, &ctx, &self.store);
         // The photo editor opened or closed this frame (from Drive too): its dark look follows at once (card 178).
@@ -2941,6 +2950,7 @@ impl Home {
         }
         // Photos' Add to album, Add photos and its note: over the grid and the viewer.
         self.photos.overlays(&ctx, &self.store);
+        self.copies_ui(&ctx, page);
         // Connected to a server, or disconnected: the Drive starts again over the new files.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = self.connect.ui(&ctx) {

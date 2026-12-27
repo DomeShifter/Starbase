@@ -1,0 +1,704 @@
+//! "Copy to my files" (card 586): pictures others shared with me become copies I own, in a folder of
+//! mine. Photos asks where ([`Home::copy_window_ui`], the house's Move to… window), the server copies
+//! in the background (`POST api/files/batch`, op "copy") and this file follows each job on a bar of its
+//! own, above the bars of a big Move or Bin. Pictures that are in that folder already are never copied
+//! by themselves: the bar asks, and stays until it is answered or closed. After a page reload the bars
+//! come back from `GET api/files/batch` (running ones, and ended ones nobody has seen the end of).
+
+use super::*;
+use starbase_design::ui::{CopyAnswer, CopyEnd, CopyRun, CopyStop, JobBar, copy_words};
+
+/// The folder the last copies went to; the window opens in it.
+const LAST_FOLDER: &str = "starsheets_home_photos_copy_folder";
+/// How often a running copy is asked how far it got.
+const POLL_EVERY: f64 = 1.0;
+/// How long after a lost answer the server is asked again.
+const ASK_AGAIN: f64 = 5.0;
+/// What Ctrl+Z says after a copy (there may be work on the copies already).
+pub(super) const NO_UNDO: &str = "Delete the copies instead.";
+
+/// What is asked to be copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::home) struct Wanted {
+    /// The files (a picture with a RAW file beside it is both).
+    pub ids: Vec<String>,
+    /// How many pictures that is.
+    pub pictures: usize,
+    /// Ticked, but from a shared album: only to look at, so not among `ids`.
+    pub left_out: usize,
+    /// File id → name.
+    pub names: HashMap<String, String>,
+}
+
+/// The window that asks where.
+struct Chooser {
+    want: Wanted,
+    flow: starbase_design::ui::move_file::MoveFlow,
+    /// Opened from the open picture, which covers the page and its bars.
+    from_viewer: bool,
+}
+
+/// What a request's answer is for.
+pub(super) enum CopyAsk {
+    /// The start of the copy with this key.
+    Started(u64),
+    /// How far a job got.
+    Status(String),
+    Cancel(String),
+    /// "Copy anyway" (true) or "Skip" / closed (false) about a job's pictures that were there already.
+    There(String, bool),
+}
+
+/// One copy, from the click to the end of its bar.
+#[derive(Clone, Debug, Default)]
+struct CopyJob {
+    key: u64,
+    /// The server's job id ("" until the start is answered).
+    id: String,
+    folder: String,
+    /// `folder` as the bar names it.
+    place: String,
+    total: usize,
+    done: usize,
+    copied: usize,
+    /// (name, the name of the one that is there).
+    there: Vec<(String, String)>,
+    there_n: usize,
+    locked: usize,
+    left_out: usize,
+    skipped: usize,
+    refused: Vec<(String, String)>,
+    in_photos: bool,
+    /// "running", "done", "cancelled", "failed".
+    state: String,
+    waiting: bool,
+    stop: Option<CopyStop>,
+    names: HashMap<String, String>,
+    /// The copy whose "Copy anyway" this one is: at the end both are told as one.
+    before: Option<Box<CopyEnd>>,
+    from_viewer: bool,
+    reloaded: bool,
+    cancelling: bool,
+    /// The answer about the ones already there is on its way.
+    answering: bool,
+    polling: bool,
+    next_poll: f64,
+    settled: bool,
+    /// When the ended bar goes away (None: it hasn't been drawn yet).
+    until: Option<f64>,
+}
+
+impl CopyJob {
+    fn running(&self) -> bool {
+        self.state == "running"
+    }
+
+    /// Takes in a status answer. `name`: a file's name, if it is known here.
+    fn update(&mut self, v: &Json, name: impl Fn(&str) -> Option<String>) {
+        let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
+        self.total = n("total");
+        self.done = n("done");
+        self.copied = n("copied");
+        self.locked = n("locked_left");
+        self.waiting = v["waiting"] == true;
+        self.in_photos = v["in_photos"] == true;
+        self.state = v["state"].as_str().unwrap_or("failed").to_string();
+        let words = |r: &Json, k: &str| r[k].as_str().unwrap_or("").to_string();
+        self.there = v["there"].as_array().into_iter().flatten().map(|r| (words(r, "name"), words(r, "there_name"))).collect();
+        self.there_n = n("there_n").max(self.there.len());
+        self.refused = v["failed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let id = words(r, "id");
+                (self.names.get(&id).cloned().or_else(|| name(&id)).unwrap_or_default(), words(r, "why"))
+            })
+            .collect();
+        self.stop = (self.state == "failed").then(|| stop_of(v));
+    }
+
+    fn run(&self) -> CopyRun {
+        CopyRun {
+            place: self.place.clone(),
+            total: self.total,
+            done: self.done,
+            waiting: self.waiting,
+            cancelling: self.cancelling,
+            reloaded: self.reloaded,
+        }
+    }
+
+    /// How it ended, together with the copy it goes on from.
+    fn end(&self) -> CopyEnd {
+        let mut e = CopyEnd {
+            place: self.place.clone(),
+            cancelled: self.state == "cancelled",
+            stop: self.stop.clone(),
+            total: self.total,
+            copied: self.copied,
+            there: self.there_n,
+            skipped: self.skipped,
+            refused: self.refused.clone(),
+            left_out: self.left_out,
+            locked: self.locked,
+            in_photos: self.in_photos,
+        };
+        if let Some(b) = &self.before {
+            e.total = b.total;
+            e.copied += b.copied;
+            e.left_out += b.left_out;
+            e.locked += b.locked;
+            e.refused.splice(0..0, b.refused.iter().cloned());
+        }
+        e
+    }
+
+    /// Its pictures that are there already are still to be answered for.
+    fn asks(&self) -> bool {
+        !self.running() && self.state == "done" && self.there_n > 0
+    }
+}
+
+/// Why the server stopped, from its status.
+fn stop_of(v: &Json) -> CopyStop {
+    let message = v["message"].as_str().unwrap_or("");
+    if let (Some(needed), Some(free)) = (v["needed"].as_u64(), v["free"].as_u64()) {
+        return CopyStop::NoRoom(needed, free);
+    }
+    match message {
+        m if m.starts_with("The disk is full") => CopyStop::DiskFull,
+        m if m.starts_with("The folder for the copies is gone") => CopyStop::FolderGone,
+        m if m.starts_with("Starbase couldn't read who shares what") => CopyStop::Unsure,
+        "" => CopyStop::Other("Copying stopped.".into()),
+        m => CopyStop::Other(m.to_string()),
+    }
+}
+
+/// Every copy this page knows of.
+#[derive(Default)]
+pub(super) struct Copies {
+    jobs: Vec<CopyJob>,
+    chooser: Option<Chooser>,
+    /// The job whose question is open.
+    asking: Option<String>,
+    next: u64,
+    /// A start's answer was lost: when to ask the server which copies it has.
+    recheck: Option<f64>,
+}
+
+impl Copies {
+    /// One of its windows is open: the keys are for that one.
+    pub(super) fn window_open(&self) -> bool {
+        self.chooser.is_some() || self.asking.is_some()
+    }
+
+    fn by_id(&mut self, id: &str) -> Option<&mut CopyJob> {
+        self.jobs.iter_mut().find(|j| !id.is_empty() && j.id == id)
+    }
+
+    fn drop_id(&mut self, id: &str) {
+        self.jobs.retain(|j| j.id != id);
+        self.asking.take_if(|a| a == id);
+    }
+
+    /// The new folder `path` made in the window, if that is open.
+    pub(super) fn made_folder(&mut self, path: &str) {
+        if let Some(c) = self.chooser.as_mut() {
+            c.flow.select_when_listed(path.to_string());
+        }
+    }
+}
+
+pub(super) fn copy_body(ids: &[String], folder: &str) -> Vec<u8> {
+    serde_json::json!({ "op": "copy", "folder": folder, "ids": ids }).to_string().into_bytes()
+}
+
+impl Home {
+    /// Whether the pictures of the folder open in Photos are others' to copy: in a drive I'm in or a
+    /// folder shared with me. (Shared with me and Shared drives themselves: always.)
+    pub(super) fn photos_of_others(&self, folder: &str) -> bool {
+        self.accounts && (folder.starts_with('+') || self.shared_folders.iter().any(|t| under(folder, t)))
+    }
+
+    /// Tells Photos, each frame, whether it offers "Copy to my files" where it is now.
+    pub(super) fn set_copy_offer(&mut self) {
+        let here = match self.photos.shared_page() {
+            Some(_) => self.accounts,
+            None => self.photos.alb.tab == photos::albums::Tab::Photos && self.photo_folder().is_some_and(|f| self.photos_of_others(&f)),
+        };
+        self.photos.copy_offer = here && !self.photos.drive_viewer;
+    }
+
+    /// The top of my own files: the only place copies go.
+    fn copy_root(&self) -> String {
+        self.mine_root().unwrap_or(&self.space).to_string()
+    }
+
+    /// Asks which folder `want` is copied to, opened inside the one used last.
+    pub(super) fn open_copy_window(&mut self, ctx: &egui::Context, want: Wanted) {
+        use starbase_design::ui::move_file::MoveFlow;
+        if want.ids.is_empty() || self.copies.window_open() {
+            return;
+        }
+        let root = self.copy_root();
+        let last = self.store.setting(LAST_FOLDER).filter(|f| under(f, &root) && self.folder(f).is_some());
+        let title = match (want.pictures, want.names.get(&want.ids[0])) {
+            (1, Some(name)) => format!("Copy \u{201c}{name}\u{201d}"),
+            (1, None) => "Copy 1 picture".to_string(),
+            (n, _) if want.ids.len() > n => {
+                let t = starbase_design::ui::job_bar::thousands;
+                format!("Copy {} pictures ({} files)", t(n), t(want.ids.len()))
+            }
+            (n, _) => format!("Copy {} pictures", starbase_design::ui::job_bar::thousands(n)),
+        };
+        let now_in = match self.photos.shared_page() {
+            Some(p) => p.title().to_string(),
+            None => self.photo_place_words(),
+        };
+        let places = vec![crate::folderpick::Place { id: root.clone(), label: "My files".into() }];
+        let mut flow = MoveFlow::copy_into(&title, "photos:copy", places, &last.unwrap_or(root), &now_in);
+        self.answer_move_browse(&mut flow, &[]);
+        self.copies.chooser = Some(Chooser { want, flow, from_viewer: self.photos.viewer.is_some() });
+        ctx.request_repaint();
+    }
+
+    /// The list of folders came in again: an open window shows it.
+    pub(super) fn copy_window_listed(&mut self) {
+        if let Some(mut c) = self.copies.chooser.take() {
+            self.answer_move_browse(&mut c.flow, &[]);
+            self.copies.chooser = Some(c);
+        }
+    }
+
+    /// Others can open `folder`: by itself or by a folder it is in.
+    fn others_can_open(&self, folder: &str) -> bool {
+        let mut at = folder;
+        loop {
+            if matches!(self.access_of(at), foldertree::Access::Shared(_)) {
+                return true;
+            }
+            let up = parent_of(at);
+            if up.is_empty() || up == at {
+                return false;
+            }
+            at = up;
+        }
+    }
+
+    /// The window that asks where.
+    fn copy_window_ui(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::move_file::MoveEvent;
+        let Some(mut c) = self.copies.chooser.take() else { return };
+        crate::input::note_modal(ctx);
+        c.flow.note = self
+            .others_can_open(&c.flow.target())
+            .then(|| "Others can open this folder, so they will see the copies.".to_string());
+        let (asked, targets) = c.flow.ui(ctx, theme::look(), true, &|n, col| crate::icons::icon_in(n, col));
+        for (n, r) in targets {
+            house::target(ctx, &n, r);
+        }
+        match asked {
+            Some(MoveEvent::Browse) => {
+                self.answer_move_browse(&mut c.flow, &[]);
+                ctx.request_repaint();
+            }
+            Some(MoveEvent::Cancel) => return,
+            Some(MoveEvent::NewFolder { parent }) => {
+                let url = format!("api/folders?path={}&name=New%20folder", enc(&parent));
+                call(&self.store, &self.inbox, ctx, Method::Post, url, None, |b| {
+                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                    Reply::MoveNewFolder(v["path"].as_str().unwrap_or("").to_string())
+                });
+            }
+            Some(MoveEvent::Use { to, .. }) => return self.start_copy(ctx, c.want, &to, c.from_viewer),
+            None => {}
+        }
+        self.copies.chooser = Some(c);
+    }
+
+    fn copy_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Vec<u8>>, ask: CopyAsk) {
+        call_any(&self.store, &self.inbox, ctx, method, url, body, move |r| {
+            Reply::Copies(ask, r.map(|b| serde_json::from_slice(&b).unwrap_or_default()))
+        });
+    }
+
+    fn start_copy(&mut self, ctx: &egui::Context, want: Wanted, folder: &str, from_viewer: bool) {
+        self.store.set_setting(LAST_FOLDER, folder);
+        self.copies.next += 1;
+        let key = self.copies.next;
+        self.copy_call(ctx, Method::Post, "api/files/batch".into(), Some(copy_body(&want.ids, folder)), CopyAsk::Started(key));
+        self.copies.jobs.push(CopyJob {
+            key,
+            folder: folder.to_string(),
+            place: self.folder_label(folder),
+            total: want.ids.len(),
+            left_out: want.left_out,
+            names: want.names,
+            state: "running".into(),
+            // Only "waiting" once the server says so.
+            from_viewer,
+            ..Default::default()
+        });
+        // Ctrl+Z is now about this, not about what was done before it.
+        self.undo.for_good(NO_UNDO);
+        self.photos.clear_selection();
+        ctx.request_repaint();
+    }
+
+    /// The server's list of my jobs (batch.rs asks for it when the page opens, and again after a lost
+    /// answer): the copies among them that this page doesn't know yet.
+    pub(super) fn copies_found(&mut self, ctx: &egui::Context, list: &Json) {
+        let after_loss = self.copies.recheck.take().is_some();
+        for v in list.as_array().into_iter().flatten().filter(|v| v["op"] == "copy") {
+            let id = v["job"].as_str().unwrap_or("");
+            let shown = v["state"] == "running" || v["to_show"] == true;
+            if id.is_empty() || !shown || self.copies.jobs.iter().any(|j| j.id == id) {
+                continue;
+            }
+            self.copies.next += 1;
+            let folder = v["folder"].as_str().unwrap_or("").to_string();
+            let mut job = CopyJob {
+                key: self.copies.next,
+                id: id.to_string(),
+                place: if folder.is_empty() { "your files".into() } else { self.folder_label(&folder) },
+                folder,
+                reloaded: !after_loss,
+                ..Default::default()
+            };
+            job.update(v, |id| self.file(id).map(|f| f.name.clone()));
+            // It ended before this page was there: the lists were read after it.
+            job.settled = !job.running();
+            self.copies.jobs.push(job);
+        }
+        ctx.request_repaint();
+    }
+
+    /// The list of my jobs couldn't be read.
+    pub(super) fn copies_not_found(&mut self, now: f64) {
+        if self.copies.recheck.is_some() {
+            self.copies.recheck = Some(now + ASK_AGAIN);
+        }
+    }
+
+    /// An answer about a copy.
+    pub(super) fn copies_reply(&mut self, ctx: &egui::Context, ask: CopyAsk, r: Result<Json, (u16, String)>) {
+        let now = ctx.input(|i| i.time);
+        match (ask, r) {
+            (CopyAsk::Started(key), Ok(v)) => {
+                let id = v["job"].as_str().unwrap_or("").to_string();
+                // The list of my jobs may have come first and shown it already: this one knows the names.
+                self.copies.jobs.retain(|j| j.key == key || j.id != id);
+                let Some(j) = self.copies.jobs.iter_mut().find(|j| j.key == key) else { return };
+                j.id = id.clone();
+                j.total = v["total"].as_u64().map_or(j.total, |n| n as usize);
+                j.in_photos = v["in_photos"] == true;
+                j.next_poll = now + POLL_EVERY / 2.0;
+                if j.cancelling {
+                    self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/cancel"), None, CopyAsk::Cancel(id));
+                }
+            }
+            (CopyAsk::Started(key), Err((status, e))) => {
+                let Some(at) = self.copies.jobs.iter().position(|j| j.key == key) else { return };
+                let job = self.copies.jobs.remove(at);
+                if undo::lost(status) {
+                    // The server may have begun it all the same: then its bar comes back.
+                    self.copies.recheck = Some(now + 1.0);
+                    self.error = Some(format!("The connection was lost, so it isn't known whether copying began. Look in {}.", job.place));
+                } else {
+                    self.error = Some(e);
+                }
+            }
+            (CopyAsk::Status(id), Ok(v)) => {
+                let names: HashMap<String, String> = v["failed"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r["id"].as_str().and_then(|id| self.file(id)))
+                    .map(|f| (f.id.clone(), f.name.clone()))
+                    .collect();
+                if let Some(j) = self.copies.by_id(&id).filter(|j| j.running()) {
+                    j.polling = false;
+                    j.next_poll = now + POLL_EVERY;
+                    j.update(&v, |id| names.get(id).cloned());
+                }
+            }
+            (CopyAsk::Status(id), Err((404, _))) => {
+                let Some(j) = self.copies.by_id(&id) else { return };
+                let words = format!("The server no longer knows how this copy ended. Look in {} to see what is there.", j.place);
+                self.copies.drop_id(&id);
+                self.error = Some(words);
+                self.refresh(ctx);
+            }
+            (CopyAsk::Status(id), Err(_)) => {
+                if let Some(j) = self.copies.by_id(&id) {
+                    j.polling = false;
+                    j.next_poll = now + POLL_EVERY * 3.0;
+                }
+            }
+            // "It has already finished": the next status says how.
+            (CopyAsk::Cancel(_), Ok(_) | Err((409, _))) => {}
+            (CopyAsk::Cancel(id), Err((_, e))) => {
+                if let Some(j) = self.copies.by_id(&id).filter(|j| j.running()) {
+                    j.cancelling = false;
+                    self.error = Some(e);
+                }
+            }
+            (CopyAsk::There(id, true), Ok(v)) => {
+                let new = v["job"].as_str().unwrap_or("").to_string();
+                self.copies.jobs.retain(|j| j.id == id || j.id != new);
+                let Some(j) = self.copies.by_id(&id) else { return };
+                let before = CopyEnd { there: 0, ..j.end() };
+                *j = CopyJob {
+                    key: j.key,
+                    id: new,
+                    folder: j.folder.clone(),
+                    place: j.place.clone(),
+                    total: v["total"].as_u64().map_or(j.there_n, |n| n as usize),
+                    in_photos: j.in_photos,
+                    names: std::mem::take(&mut j.names),
+                    state: "running".into(),
+                    before: Some(Box::new(before)),
+                    from_viewer: j.from_viewer,
+                    next_poll: now + POLL_EVERY / 2.0,
+                    ..Default::default()
+                };
+                self.undo.for_good(NO_UNDO);
+            }
+            (CopyAsk::There(id, false), Ok(_)) => {
+                if let Some(j) = self.copies.by_id(&id) {
+                    j.skipped = std::mem::take(&mut j.there_n);
+                    j.there.clear();
+                    j.answering = false;
+                    j.until = None;
+                }
+            }
+            // Answered in another tab, or the server forgot it: nothing is left to ask here.
+            (CopyAsk::There(id, _), Err((404 | 409, e))) => {
+                if self.copies.by_id(&id).is_some() {
+                    self.copies.drop_id(&id);
+                    self.error = Some(e);
+                }
+            }
+            (CopyAsk::There(id, again), Err((status, e))) => {
+                if let Some(j) = self.copies.by_id(&id) {
+                    j.answering = false;
+                    if again && undo::lost(status) {
+                        // Asked again, the server says whether it had heard it.
+                        self.copies.recheck = Some(now + 1.0);
+                    }
+                    self.error = Some(e);
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Answers for the pictures of job `id` that were there already.
+    fn answer_there(&mut self, ctx: &egui::Context, id: &str, again: bool) {
+        let Some(j) = self.copies.by_id(id).filter(|j| !j.answering) else { return };
+        j.answering = true;
+        let body = serde_json::json!({ "again": again }).to_string().into_bytes();
+        self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/there"), Some(body), CopyAsk::There(id.to_string(), again));
+    }
+
+    /// Asks after the running copies, and settles each once when it has ended: the lists show the copies.
+    fn copies_follow(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if self.copies.recheck.is_some_and(|t| now >= t) {
+            // Kept until an answer comes (`copies_found`).
+            self.copies.recheck = Some(f64::INFINITY);
+            self.batch.checked = false;
+        }
+        let mut poll = Vec::new();
+        for j in self.copies.jobs.iter_mut().filter(|j| j.running() && !j.id.is_empty() && !j.polling && now >= j.next_poll) {
+            j.polling = true;
+            poll.push(j.id.clone());
+        }
+        for id in poll {
+            self.copy_call(ctx, Method::Get, format!("api/files/batch/{id}"), None, CopyAsk::Status(id));
+        }
+        let mut into = Vec::new();
+        for j in self.copies.jobs.iter_mut().filter(|j| !j.running() && !j.settled) {
+            j.settled = true;
+            if j.copied > 0 {
+                into.push(j.folder.clone());
+            }
+        }
+        if !into.is_empty() {
+            self.refresh(ctx);
+            self.reload_access(ctx);
+            // Photos lists again only a folder that shows them: anything else would lose its place for nothing.
+            if let Some(f) = self.photos.folder.clone().filter(|f| self.photos.on && into.iter().any(|to| under(to, f))) {
+                self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
+                self.photos.months.fresh = true;
+                self.photos.list(ctx, &self.store, &f);
+            }
+        }
+        if self.copies.jobs.iter().any(|j| j.running() || j.until.is_some()) || self.copies.recheck.is_some_and(f64::is_finite) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
+    /// The bars, the window that asks where and the question, over everything else on the page. An open
+    /// picture covers the page: over it only the copies begun from it are told.
+    pub(super) fn copies_ui(&mut self, ctx: &egui::Context, page: egui::Rect) {
+        self.copies_follow(ctx);
+        let over = self.photos.viewer.is_some();
+        self.copy_run_bar(ctx, page, over);
+        self.copy_end_bar(ctx, page, over);
+        self.copy_window_ui(ctx);
+        self.copy_question_ui(ctx);
+    }
+
+    /// Draws one bar above those drawn already. Also: whether the mouse is on it.
+    fn copy_bar(&self, ctx: &egui::Context, page: egui::Rect, over: bool, id: &str, bar: &JobBar) -> (starbase_design::ui::JobBarOut, bool) {
+        let at = egui::pos2(
+            page.left() + starbase_design::ui::job_bar::JOB_BAR_INSET,
+            ctx.content_rect().bottom() - starbase_design::ui::message_bar::MESSAGE_BAR_MARGIN,
+        );
+        let out = starbase_design::ui::job_bar_above(ctx, id, at, starbase_design::ui::job_bar_width(page.width()), bar);
+        // A click on the open picture brings that to the front.
+        if over && !self.copies.window_open() {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(id)));
+        }
+        let mut hovered = false;
+        if let Some(r) = out.bar {
+            house::target(ctx, id, r);
+            hovered = ctx.pointer_hover_pos().is_some_and(|p| r.contains(p));
+        }
+        if let Some(r) = out.close {
+            house::target(ctx, &format!("{id}:close"), r);
+        }
+        (out, hovered)
+    }
+
+    fn cancel_copy(&mut self, ctx: &egui::Context, key: u64) {
+        let Some(j) = self.copies.jobs.iter_mut().find(|j| j.key == key && !j.cancelling) else { return };
+        j.cancelling = true;
+        let id = j.id.clone();
+        // No id yet: the answer to the start sends it.
+        if !id.is_empty() {
+            self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/cancel"), None, CopyAsk::Cancel(id));
+        }
+    }
+
+    /// The copies on their way: one bar, or one card with a line for each.
+    fn copy_run_bar(&mut self, ctx: &egui::Context, page: egui::Rect, over: bool) {
+        let app = if self.photos.on { "Photos" } else { "Drive" };
+        let runs: Vec<(u64, CopyRun)> =
+            self.copies.jobs.iter().filter(|j| j.running() && (j.from_viewer || !over)).map(|j| (j.key, j.run())).collect();
+        let bar = match runs.as_slice() {
+            [] => return,
+            [(_, one)] => copy_words::copy_run_words(one, app),
+            many => copy_words::copy_runs_words(&many.iter().map(|(_, r)| r.clone()).collect::<Vec<_>>()),
+        };
+        let (out, _) = self.copy_bar(ctx, page, over, "copy-bar", &bar);
+        if let Some(r) = out.action {
+            house::target(ctx, "copy-bar:cancel", r);
+        }
+        for (n, r) in &out.row_actions {
+            house::target(ctx, &format!("copy-bar:cancel{n}"), *r);
+        }
+        let clicked = if out.action_clicked { Some(0) } else { out.row_clicked };
+        if let Some((key, _)) = clicked.and_then(|n| runs.get(n)) {
+            self.cancel_copy(ctx, *key);
+        }
+    }
+
+    /// The copy that ended first and whose bar is still up; the next one's comes after it.
+    fn copy_end_bar(&mut self, ctx: &egui::Context, page: egui::Rect, over: bool) {
+        let now = ctx.input(|i| i.time);
+        let Some(at) = self.copies.jobs.iter().position(|j| !j.running() && (j.from_viewer || !over)) else { return };
+        let end = self.copies.jobs[at].end();
+        let bar = copy_words::copy_end_words(&end);
+        let (out, hovered) = self.copy_bar(ctx, page, over, "copied-bar", &bar);
+        let job = &mut self.copies.jobs[at];
+        let (key, id, folder) = (job.key, job.id.clone(), job.folder.clone());
+        let until = job.until.get_or_insert_with(|| starbase_design::ui::Message::new(now, "copied-bar", "", Some("Open folder")).until);
+        if hovered {
+            *until = until.max(now + 1.0);
+        }
+        let gone = !bar.close && now >= *until;
+        let asks = bar.action.as_deref() == Some(copy_words::CHOOSE);
+        if let Some(r) = out.action {
+            house::target(ctx, if asks { "copied-bar:choose" } else { "copied-bar:open" }, r);
+        }
+        if out.closed {
+            // Seen: it doesn't come back with the next page load. Nothing more is copied.
+            let body = serde_json::json!({ "again": false }).to_string().into_bytes();
+            let asked = self.copies.jobs[at].answering;
+            self.copies.jobs.retain(|j| j.key != key);
+            self.copies.asking.take_if(|a| *a == id);
+            if !asked {
+                self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/there"), Some(body), CopyAsk::There(id, false));
+            }
+        } else if out.action_clicked && asks {
+            if !self.copies.jobs[at].answering {
+                self.copies.asking = Some(id);
+            }
+        } else if out.action_clicked {
+            self.open_copies_folder(ctx, &folder, end.in_photos);
+        } else if gone {
+            self.copies.jobs.retain(|j| j.key != key);
+            ctx.request_repaint();
+        }
+    }
+
+    /// The question about the pictures that were there already (from the bar's Choose).
+    fn copy_question_ui(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.copies.asking.clone() else { return };
+        let Some((end, there)) = self.copies.by_id(&id).filter(|j| j.asks()).map(|j| (j.end(), j.there.clone())) else {
+            self.copies.asking = None;
+            return;
+        };
+        crate::input::note_modal(ctx);
+        let (answer, rects) = copy_words::copy_question(ctx, theme::look(), &end, &there);
+        for (r, name) in rects.iter().zip(["copy-there:again", "copy-there:skip"]) {
+            house::target(ctx, name, *r);
+        }
+        match answer {
+            CopyAnswer::Open => return,
+            CopyAnswer::Again => self.answer_there(ctx, &id, true),
+            CopyAnswer::Skip => self.answer_there(ctx, &id, false),
+            CopyAnswer::Later => {}
+        }
+        self.copies.asking = None;
+        ctx.request_repaint();
+    }
+
+    /// The bar's "Open folder": in Photos when Photos shows the folder, else in Drive.
+    fn open_copies_folder(&mut self, ctx: &egui::Context, folder: &str, in_photos: bool) {
+        self.photos.viewer = None;
+        if self.photos.on && in_photos {
+            return self.photo_open_tree_folder(ctx, folder);
+        }
+        if self.photos.on {
+            #[cfg(target_arch = "wasm32")]
+            self.switch_workspace(ctx, header::Workspace::Drive);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.photos.set_on(&self.store, false);
+        }
+        self.navigate(View::Mine(folder.to_string()));
+        ctx.request_repaint();
+    }
+
+    /// The tests' and the test hook's look at the bars: (running, ended) as (title, detail, action).
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn copies_state(&self) -> Json {
+        let bar = |b: JobBar| serde_json::json!({ "title": b.title, "detail": b.detail, "action": b.action, "close": b.close,
+            "refused": b.refused.iter().map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>() });
+        let runs = self.copies.jobs.iter().filter(|j| j.running()).map(|j| bar(copy_words::copy_run_words(&j.run(), "Photos")));
+        let ended = self.copies.jobs.iter().filter(|j| !j.running()).map(|j| bar(copy_words::copy_end_words(&j.end())));
+        serde_json::json!({
+            "running": runs.collect::<Vec<_>>(),
+            "ended": ended.collect::<Vec<_>>(),
+            "asking": self.copies.asking.is_some(),
+            "window": self.copies.chooser.as_ref().map(|c| serde_json::json!({ "in": c.flow.target(), "note": c.flow.note })),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "photo_copy_tests.rs"]
+mod tests;
