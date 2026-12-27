@@ -35,6 +35,8 @@ const FAILED_SHOWN: usize = 20;
 pub(in crate::home) const CHUNK: usize = 8 * 1024 * 1024;
 /// The largest file (James, card 193 Q5: every type; the server's `MAX_UPLOAD_BYTES`).
 pub(in crate::home) const MAX_FILE: u64 = 20 * 1000 * 1000 * 1000;
+/// The list of files left out scrolls when it is taller than this.
+const LEFT_OUT_HEIGHT: f32 = 160.0;
 /// Why a file over [`MAX_FILE`] is left out.
 const TOO_BIG: &str = "over 20 GB, the largest file that can be uploaded";
 /// Why a file is left out that the browser could not read (a dropped folder is one too).
@@ -511,6 +513,10 @@ impl UploadBatch {
                 u.upload = None;
                 Next::Go(Step::Start)
             }
+            // Not allowed there (any more), or that folder is gone: no later try changes that, so the
+            // server's words show at once instead of "waiting to resume" (card 675).
+            (_, Ok((403, b))) => Next::Fail(said(403, &b)),
+            (Step::Whole | Step::Start, Ok((404, b))) => Next::Fail(said(404, &b)),
             (_, Ok((c, b))) => Next::Error(said(c, &b)),
             (_, Err(e)) => Next::Error(e),
         };
@@ -723,7 +729,9 @@ impl UploadBatch {
         if self.items.is_empty() && self.refused.is_empty() && !self.drop_failed {
             return;
         }
-        let (total, resumable) = (self.total(), self.resumable());
+        // The files left out count too: "Uploaded 97 of 99 · 2 left out" (card 675).
+        let left = self.refused.len();
+        let (total, resumable) = (self.total() + left, self.resumable());
         let (done, skipped, failed) = (self.done(), self.skipped(), self.failed());
         let busy = self.busy();
         let (mut retry, mut clear, mut cancel) = (None, false, false);
@@ -732,7 +740,7 @@ impl UploadBatch {
         house::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let mut head = if busy {
-                format!("Uploading {} of {}", commas(done + skipped + failed), commas(total))
+                format!("Uploading {} of {}", commas(done + skipped + failed + left), commas(total))
             } else {
                 format!("Uploaded {} of {}", commas(done), commas(total))
             };
@@ -742,8 +750,14 @@ impl UploadBatch {
             if failed > 0 {
                 head.push_str(&format!(" · {} failed", commas(failed)));
             }
+            if left > 0 {
+                head.push_str(&format!(" · {} left out", commas(left)));
+            }
             ui.label(RichText::new(head).size(house::BODY).color(theme::text()));
-            ui.add(egui::ProgressBar::new(self.fraction()).desired_height(8.0).fill(super::ACCENT));
+            // (nothing was sent when every file was left out)
+            if !self.items.is_empty() {
+                ui.add(egui::ProgressBar::new(self.fraction()).desired_height(8.0).fill(super::ACCENT));
+            }
             if self.bytes_total() > 0 {
                 let words = format!("{} of {}", bytes_words(self.bytes_done()), bytes_words(self.bytes_total()));
                 ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
@@ -769,11 +783,7 @@ impl UploadBatch {
             if failed > FAILED_SHOWN {
                 ui.label(RichText::new(format!("and {} more failed", commas(failed - FAILED_SHOWN))).size(house::NOTE).color(house::ERROR));
             }
-            if !self.refused.is_empty() {
-                let names: Vec<&str> = self.refused.iter().map(|(n, _)| n.as_str()).collect();
-                let words = format!("Left out ({TOO_BIG}): {}", names.join(", "));
-                ui.add(starbase_design::ui::copyable(RichText::new(words).size(house::NOTE).color(house::ERROR)));
-            }
+            self.show_left_out(ui);
             if self.drop_failed {
                 ui.add(starbase_design::ui::copyable(RichText::new(DROP_FAILED).size(house::NOTE).color(house::ERROR)));
             }
@@ -821,6 +831,27 @@ impl UploadBatch {
         if clear {
             self.clear();
         }
+    }
+
+    /// The files left out, by name, one line for each reason. Every name is there (a long list
+    /// scrolls): this is the only place that says which files are missing.
+    fn show_left_out(&self, ui: &mut Ui) {
+        if self.refused.is_empty() {
+            return;
+        }
+        let mut lines: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (name, why) in &self.refused {
+            match lines.iter_mut().find(|(w, _)| w == why) {
+                Some((_, names)) => names.push(name),
+                None => lines.push((why, vec![name])),
+            }
+        }
+        egui::ScrollArea::vertical().id_salt("upload_left_out").max_height(LEFT_OUT_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            for (why, names) in lines {
+                let words = format!("Left out ({why}): {}", names.join(", "));
+                ui.add(starbase_design::ui::copyable(RichText::new(words).size(house::NOTE).color(house::ERROR)));
+            }
+        });
     }
 
     /// The test hook's view of the batch (web test scripts read it).
@@ -1172,6 +1203,19 @@ mod tests {
         let t = 100.0 * (TRIES - 1) as f64;
         assert!(b.next_to_send(t + 1.0).is_empty(), "waits");
         assert!(one(&mut b, t + PARKED_RETRY + 1.0).url.starts_with("api/files/uploads?"));
+    }
+
+    /// Card 675: a big file for a folder that takes nothing from me any more says so, in the
+    /// server's words; it does not wait to resume for ever.
+    #[test]
+    fn a_big_file_that_is_refused_says_why_instead_of_waiting() {
+        for (code, words) in [(403, "You can only view that."), (404, "no such folder")] {
+            let (mut b, id) = big();
+            one(&mut b, 0.0);
+            b.answer(id, reply(code, serde_json::json!({"error": words})), 0.0);
+            assert_eq!((b.resumable(), b.failed()), (0, 1), "{code}");
+            assert_eq!(b.items[0].status, Status::Failed(words.into()));
+        }
     }
 
     /// The server's part does not match (its bytes differ, or another size): that part is deleted

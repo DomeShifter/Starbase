@@ -1,6 +1,7 @@
 //! Files dropped on the home screen (uploads). A dropped file carries the folder that was open at
 //! the moment of the drop: its bytes arrive later, and another folder may be open by then (card 675).
 
+use super::upload_batch::UNREAD;
 use super::*;
 use crate::store::FileRead;
 
@@ -35,22 +36,28 @@ impl Home {
         {
             return DropTo::Photos(folder);
         }
-        if self.view_only_here() {
+        if self.view_only() || self.view_only_here() {
             return DropTo::Nowhere(VIEW_ONLY.into());
         }
-        match self.here().or_else(|| self.mine_root().map(str::to_string)) {
-            Some(folder) => DropTo::Drive(folder),
-            None => DropTo::Nowhere("My files is unavailable.".into()),
+        match self.view.as_ref() {
+            // The folder on screen, also while my rights in it are not known yet: then the server
+            // decides, and its refusal shows. Never My files instead.
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Drive(_, p)) => DropTo::Drive(p.clone()),
+            Some(View::Everyone(p)) if !p.is_empty() => DropTo::Drive(p.clone()),
+            // No folder on screen (Recent, Starred, ...): My files, as the Upload menu does.
+            _ => self.mine_root().map_or_else(|| DropTo::Nowhere("My files is unavailable.".into()), |p| DropTo::Drive(p.to_string())),
         }
     }
 
-    /// A dropped file's bytes are here: saved under its own name, any type (`as_is`: photo.jpg stays photo.jpg).
+    /// A dropped file's bytes are here (or could not be read: the bar names it): saved in the
+    /// folder it was dropped on, under its own name, any type (`as_is`: photo.jpg stays photo.jpg).
     pub fn take_drop(&mut self, ctx: &egui::Context, file: Dropped) {
-        let Some(bytes) = file.bytes else { return };
-        match self.drop_target() {
-            DropTo::Photos(folder) => self.photos.upload_add(&folder, file.name, bytes, file.modified),
-            DropTo::Drive(folder) => self.uploads.add(&folder, file.name, bytes, file.modified, false),
-            DropTo::Nowhere(why) => self.error = Some(why),
+        match (file.to, file.bytes) {
+            (DropTo::Photos(folder), Some(bytes)) => self.photos.upload_add(&folder, file.name, bytes, file.modified),
+            (DropTo::Photos(_), None) => self.photos.up.batch.leave_out(file.name, UNREAD.into()),
+            (DropTo::Drive(folder), Some(bytes)) => self.uploads.add(&folder, file.name, bytes, file.modified, false),
+            (DropTo::Drive(_), None) => self.uploads.leave_out(file.name, UNREAD.into()),
+            (DropTo::Nowhere(why), _) => self.error = Some(why),
         }
         ctx.request_repaint();
     }

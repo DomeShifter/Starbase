@@ -52,8 +52,10 @@ impl Home {
     pub(super) fn upload_files_to(&self, ctx: &egui::Context, folder: &str) {
         let (inbox, ctx, folder) = (self.inbox.clone(), ctx.clone(), folder.to_string());
         self.store.pick_files(Box::new(move |name, bytes, modified| {
-            let Some(bytes) = bytes else { return };
-            inbox.borrow_mut().push(Reply::UploadFiles(vec![(folder.clone(), name, bytes, modified)]));
+            inbox.borrow_mut().push(match bytes {
+                Some(bytes) => Reply::UploadFiles(vec![(folder.clone(), name, bytes, modified)]),
+                None => Reply::NotUploaded(vec![(name, super::upload_batch::UNREAD.into())]),
+            });
             ctx.request_repaint();
         }));
     }

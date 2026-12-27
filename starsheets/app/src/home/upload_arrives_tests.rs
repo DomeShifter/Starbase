@@ -13,8 +13,15 @@ use crate::store::{FileRead, Method, PickedFolder};
 /// gets the path asked for; a file sent is saved.
 fn server() -> Rc<FakeServer> {
     let s = FakeServer::new();
-    let folder = |p: &str, role: &str| json!({"path": p, "name": p, "role": role});
-    s.on(Method::Get, "api/files", json!({"files": [], "folders": [folder("ada/A", "owner"), folder("ada/B", "owner"), folder("team/Look", "viewer")]}));
+    let folders = [("ada", "owner"), ("ada/A", "owner"), ("ada/B", "owner"), ("team/Look", "viewer")];
+    let info: serde_json::Map<_, _> =
+        folders.iter().map(|(p, role)| (p.to_string(), json!({"id": p, "owner": "ada", "role": role, "shared": false, "starred": false}))).collect();
+    s.on(
+        Method::Get,
+        "api/files",
+        json!({"files": [], "folders": folders.map(|f| f.0), "folder_info": info, "admin": false, "space": "ada", "people": [], "moving": {},
+            "extra_folders": [], "shared": {"roles": {}, "folders": [], "files": []}}),
+    );
     s.on_fn(Method::Post, "api/folders", |r| {
         let (parent, name) = (r.query("path").unwrap_or_default().replace("%2F", "/"), r.query("name").unwrap_or_default());
         Reply::Json(201, json!({"path": if parent.is_empty() { name } else { format!("{parent}/{name}") }}))

@@ -1423,8 +1423,9 @@ impl PhotoMode {
                 Got::Nothing => {}
                 Got::Picked(name, bytes, modified) => {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
-                    if let Some(bytes) = bytes {
-                        self.upload_add(&f, name, bytes, modified);
+                    match bytes {
+                        Some(bytes) => self.upload_add(&f, name, bytes, modified),
+                        None => self.up.batch.leave_out(name, super::upload_batch::UNREAD.into()),
                     }
                 }
                 Got::OsPaste(f, got) => {
