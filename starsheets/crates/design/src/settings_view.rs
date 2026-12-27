@@ -307,7 +307,11 @@ pub fn formats_save(text: &str) {
 /// language code and grammar. Anything unreadable gives the default, as before.
 pub fn spell_parts(text: Option<&str>) -> (bool, String, bool) {
     let v = text.and_then(spell_value).unwrap_or_else(spell_default);
-    (v["on"].as_bool().unwrap_or(true), v["lang"].as_str().unwrap_or(starbase_spell::Language::default().code()).to_string(), v["grammar"].as_bool().unwrap_or(true))
+    (
+        v["on"].as_bool().unwrap_or(true),
+        v["lang"].as_str().unwrap_or(starbase_spell::Language::default().code()).to_string(),
+        v["grammar"].as_bool().unwrap_or(true),
+    )
 }
 
 /// The account's spelling choice when the engine answers (`Some(None)` = never chosen or reset:

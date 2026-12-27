@@ -133,6 +133,8 @@ mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod keys_out_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod languages_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_face_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_rows_tests;
@@ -140,8 +142,6 @@ mod menu_rows_tests;
 mod page_dark_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_units_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod languages_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod word_count_tests;
 // Card 626: Insert > Special characters.

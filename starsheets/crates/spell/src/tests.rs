@@ -167,7 +167,9 @@ fn language_codes_round_trip() {
 
 #[test]
 fn bad_data_is_an_error_not_a_panic() {
-    assert!(Speller::from_hunspell(Language::EnGb, b"FLAG nonsense\n", b"x").is_err() || Speller::from_hunspell(Language::EnGb, b"", b"1\nok\n").is_ok());
+    assert!(
+        Speller::from_hunspell(Language::EnGb, b"FLAG nonsense\n", b"x").is_err() || Speller::from_hunspell(Language::EnGb, b"", b"1\nok\n").is_ok()
+    );
 }
 
 /// Run by hand to size the add-on: which common tech words the data lacks.
@@ -195,8 +197,15 @@ fn s633_a_pretend_language_is_read_checked_and_offered() {
         assert_eq!((Language::for_tag("qx-AT"), Language::for_tag("nl-NL")), (Some(qx), None));
         let mut s = web::speller_from(qx, pretend::FILES.0, pretend::FILES.1).unwrap();
         let bad = |s: &Speller, text: &str| s.check(text, &Options::default()).into_iter().map(|r| text[r].to_string()).collect::<Vec<_>>();
-        assert_eq!(bad(&s, "Haust\u{fc}r und stra\u{df}enhaus, stra\u{df}ehaus; l'\u{e9}cole L\u{2019}\u{e9}cole d'\u{e9}cole emoji"), ["stra\u{df}enhaus", "d'\u{e9}cole"]);
-        assert_eq!(bad(&s, "haus's kitas \u{5e9}\u{5dc}\u{5d5}\u{5dd}"), ["haus's", "kitas", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"], "no English endings, no English extra words");
+        assert_eq!(
+            bad(&s, "Haust\u{fc}r und stra\u{df}enhaus, stra\u{df}ehaus; l'\u{e9}cole L\u{2019}\u{e9}cole d'\u{e9}cole emoji"),
+            ["stra\u{df}enhaus", "d'\u{e9}cole"]
+        );
+        assert_eq!(
+            bad(&s, "haus's kitas \u{5e9}\u{5dc}\u{5d5}\u{5dd}"),
+            ["haus's", "kitas", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"],
+            "no English endings, no English extra words"
+        );
         s.set_user_words(["Kita", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"]);
         assert_eq!(bad(&s, "kita l'kita kitaen \u{5e9}\u{5dc}\u{5d5}\u{5dd} kitas"), ["kitas"], "its own endings, not the English ones");
     });
@@ -206,7 +215,10 @@ fn s633_a_pretend_language_is_read_checked_and_offered() {
 #[test]
 fn s633_a_tag_without_a_row_is_checked_as_its_own_language_or_not_at_all() {
     let of = |t| Language::for_tag(t).map(Language::code);
-    assert_eq!([of("en"), of("en-US"), of("en_gb"), of("en-AU"), of("fr-FR"), of("eng"), of("")], [Some("en-US"), Some("en-US"), Some("en-GB"), Some("en-GB"), None, None, None]);
+    assert_eq!(
+        [of("en"), of("en-US"), of("en_gb"), of("en-AU"), of("fr-FR"), of("eng"), of("")],
+        [Some("en-US"), Some("en-US"), Some("en-GB"), Some("en-GB"), None, None, None]
+    );
     let codes: std::collections::HashSet<_> = Language::all().iter().map(|l| l.code()).collect();
     assert_eq!(codes.len(), Language::all().len(), "a code names one row");
 }

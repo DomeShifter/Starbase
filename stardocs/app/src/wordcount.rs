@@ -13,8 +13,8 @@
 use egui::Ui;
 use serde_json::{Value, json};
 use starbase_design::status_bar::{self as bar, BarLook};
-use starbase_design::ui::{Look, dialog_footer, segmented, tick_box};
 use starbase_design::ui::MenuChoice;
+use starbase_design::ui::{Look, dialog_footer, segmented, tick_box};
 use starbase_spell::Language;
 use wordcraft_ui_egui::{StatusCount, WordApp};
 
@@ -252,7 +252,8 @@ impl WordCount {
                     egui::Popup::menu(&r).show(|ui| {
                         ui.label(egui::RichText::new("Spelling language for this document").strong());
                         if let Checked::NoDictionary(name) = &checked {
-                            let words = format!("This text is in {name}. There is no dictionary for it, so nothing is marked. It keeps its language.");
+                            let words =
+                                format!("This text is in {name}. There is no dictionary for it, so nothing is marked. It keeps its language.");
                             ui.set_max_width(300.0);
                             ui.label(egui::RichText::new(words).weak());
                         }
@@ -262,7 +263,8 @@ impl WordCount {
                                 let name = |l: &Language| if *l == usual { format!("{} (your usual)", l.label()) } else { l.label().to_owned() };
                                 let rows = Language::all().iter().map(|l| MenuChoice::new(&name(l), "", lang == Some(*l))).collect();
                                 for (l, item) in Language::all().iter().zip(starbase_design::ui::menu_choices(ui, &house, rows)) {
-                                    let item = if may_edit { item } else { item.on_disabled_hover_text("You can view this document but not change it") };
+                                    let item =
+                                        if may_edit { item } else { item.on_disabled_hover_text("You can view this document but not change it") };
                                     crate::shell::target(ui.ctx(), &format!("details bar language: {}", l.label()), item.rect);
                                     if item.clicked() {
                                         set_lang = Some(*l);
