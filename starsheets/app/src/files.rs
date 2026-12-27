@@ -927,6 +927,9 @@ impl Files {
             p.logic(ui.ctx());
         }
         self.history.ui(ui);
+        if !self.history.open {
+            crate::versions::back_to_the_cell(app);
+        }
         for ask in self.history.take_reqs() {
             self.history_ask(app, ui.ctx(), ask);
         }

@@ -554,6 +554,26 @@ fn a_cell_being_typed_in_keeps_its_words_at_the_history_key() {
     assert!(book(&h).contains("half a word"), "{}", book(&h));
 }
 
+/// History stands in the grid's place, so the open cell loses the keyboard; closing it gives it back.
+#[test]
+fn after_history_typing_goes_on_in_the_cell() {
+    let mut h = on_server(SaveState::Saved);
+    type_text(&mut h, "half a wor");
+    press(&mut h, HISTORY);
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.focused()).is_none(), "control: the cell has lost it");
+    crate::versions::back_to_the_cell(&mut h.state_mut().0);
+    h.run_steps(3);
+    type_text(&mut h, "d");
+    press(&mut h, "Enter");
+    assert!(book(&h).contains("half a word"), "{}", book(&h));
+}
+
 /// Ctrl+H stays Find and replace's.
 #[test]
 fn the_key_without_alt_and_shift_is_not_the_historys() {

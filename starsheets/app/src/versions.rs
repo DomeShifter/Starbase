@@ -81,6 +81,14 @@ fn take_toast() -> Option<String> {
     None
 }
 
+/// History has closed. A cell that was being typed in when it opened (its key works there) lost the keyboard
+/// while history was in its place: typing goes on where it stopped.
+pub fn back_to_the_cell(app: &mut SheetApp) {
+    if let Some(e) = app.editor.as_mut() {
+        e.request_focus = true;
+    }
+}
+
 impl History {
     /// File › Version history (and the clock beside Share).
     pub fn show(&mut self) {

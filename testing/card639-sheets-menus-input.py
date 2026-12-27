@@ -38,7 +38,9 @@ def check(name, ok, detail=""):
 def targets(s): return s.snapshot("targets") or {}
 def history(s): return bool((s.snapshot("history") or {}).get("open"))
 def compact(s): return bool(s.snapshot("compact"))
-def bar(s): return s.snapshot("message_bar") or {}
+def note(s):
+    """Drive's own message, and whether Undo is on it."""
+    return {"text": (s.snapshot("home") or {}).get("note"), "undo": "message:undo" in targets(s), "over it": s.snapshot("message_bar")}
 
 
 def keep_test(s):
@@ -143,7 +145,7 @@ def keys(s, name):
     if check(f"{name}: Ctrl+Alt+Shift+H opens Version history", s.wait_for(lambda: history(s), 8)):
         s.shot(f"card639s-{name}-history")
         close_history(s)
-    said = heard(s)
+    said = [k for k in heard(s) if k[0] == "H"]
     check(f"{name}: that key is not also the browser's", len(s.pg.context.pages) == 1 and said and all(p for _, p in said), said)
     s.click_xy(x, y)
     s.pg.keyboard.type("half a wor")
@@ -220,11 +222,11 @@ def binned(s, name):
         s.need(s.wait_for(lambda: "file=" not in s.pg.url, 15), "Drive opens", s.pg.url)
         s.pg.wait_for_function("window.starsheets", timeout=60000)
         s.hookname = "starsheets"
-        said = s.wait_for(lambda: "moved to bin" in str(bar(s).get("text")), 6)
+        said = s.wait_for(lambda: "moved to bin" in str(note(s)["text"]), 6)
         s.shot(f"card639s-{name}-{kind}-binned")
         s.need(not listed(s, fid), "it is in the bin")
-        if check(f"{name}: after a {kind}'s Move to bin Drive says so", said and file in bar(s)["text"], bar(s)):
-            check(f"{name}: with Undo ({kind})", bar(s).get("action") == "Undo", bar(s))
+        if check(f"{name}: after a {kind}'s Move to bin Drive says so", said and file in note(s)["text"], note(s)):
+            check(f"{name}: with Undo ({kind})", note(s)["undo"], note(s))
             s.click_text("message:undo")
             check(f"{name}: one click puts the {kind} back", s.wait_for(lambda: listed(s, fid), 10))
             time.sleep(1.5)
@@ -232,7 +234,7 @@ def binned(s, name):
             s.pg.reload()
             s.pg.wait_for_function("window.starsheets", timeout=60000)
             time.sleep(3)
-            check(f"{name}: it is said once ({kind})", "moved to bin" not in str(bar(s).get("text")), bar(s))
+            check(f"{name}: it is said once ({kind})", "moved to bin" not in str(note(s)["text"]), note(s))
 
 
 def share(s, fid, role):
@@ -278,7 +280,7 @@ def others(o, name):
             s.pg.wait_for_function("window.starsheets", timeout=60000)
             what, called = ("shared by itself", file) if fid == mine else ("in a shared folder", together)
             check(f"{name}: {what}: Drive says it went to the bin, and offers no Undo",
-                  s.wait_for(lambda: f"{called}.xlsx\u201d moved to bin" in str(bar(s).get("text")), 8) and not bar(s).get("action"), bar(s))
+                  s.wait_for(lambda: f"{called}.xlsx\u201d moved to bin" in str(note(s)["text"]), 8) and not note(s)["undo"] and not note(s)["over it"], note(s))
             s.shot(f"card639s-{name}-owners-bin")
             s.need(not listed(s, fid), "it is in ada's bin")
 

@@ -20,14 +20,25 @@ impl Home {
     pub(super) fn share_notices_arrived(&mut self, ctx: &egui::Context, list: Option<Vec<Notice>>) {
         if let Some(list) = list {
             self.drv.share_notices.arrived(ctx, list);
+            self.share_notice_waits(ctx);
         }
     }
 
     /// Every frame, after the message bar was drawn: a click on the notice sends ONE DELETE for
     /// that item and key, and Open then opens the item.
     pub(super) fn share_notice_ui(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.drv.share_notices.ui(ctx) else { return };
-        self.share_notice_acted(ctx, action);
+        let action = self.drv.share_notices.ui(ctx);
+        self.share_notice_waits(ctx);
+        if let Some(action) = action {
+            self.share_notice_acted(ctx, action);
+        }
+    }
+
+    /// Drive's own message ("... moved to bin   Undo") has the same place: the notice waits until that has gone.
+    fn share_notice_waits(&mut self, ctx: &egui::Context) {
+        if self.undo.note.is_some() {
+            self.drv.share_notices.wait(ctx);
+        }
     }
 
     /// What a click does: ONE DELETE for that item and key; Open then opens the item.

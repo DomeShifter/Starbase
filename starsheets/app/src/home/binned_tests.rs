@@ -124,3 +124,26 @@ fn without_its_name_in_the_bin_there_is_no_undo_to_press() {
     assert_eq!(d.home().note_text(), Some("Moved to bin"));
     assert!(d.h.query_by_label("Undo").is_none());
 }
+
+/// "Ada shared ... with you" has the same place, and comes with the same page: it waits until this has gone.
+#[test]
+fn a_shared_notice_waits_for_the_message() {
+    use starbase_design::ui::message_bar;
+    let s = server(&["ada"]);
+    s.with_binned(plan("~c1/Plan.xlsx", "ben"));
+    let mut d = Driver::drive(&s);
+    let ctx = d.h.ctx.clone();
+    let list = json!({"notices": [{"item": "folder", "key": "d2", "name": "Plans", "by": "Ben", "role": "edit", "at": 1}]});
+    d.home_mut().accounts = true;
+    d.home_mut().share_notices_arrived(&ctx, Some(starbase_design::ui::share_notice::parse(&list)));
+    d.frames(4);
+    assert_eq!(d.home().note_text(), Some(SAID));
+    assert!(message_bar::current(&ctx).is_none(), "one message at a time");
+    d.home_mut().undo.note = None;
+    d.frames(4);
+    assert_eq!(message_bar::current(&ctx).map(|m| m.text).as_deref(), Some("Ben shared Plans with you"));
+    d.home_mut().binned = Some(plan("~c1/Plan.xlsx", "ben"));
+    d.home_mut().say_binned(&ctx);
+    d.frames(2);
+    assert!(message_bar::current(&ctx).is_none(), "also when the notice was there first");
+}
