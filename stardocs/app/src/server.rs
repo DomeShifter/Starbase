@@ -1741,7 +1741,7 @@ impl Link {
             let ctx = ctx.clone();
             move |words: String| to_bin::say(&ctx, &words)
         };
-        steps.frame(ctx, self.bin_page(app, &id), draw, |id| api(&format!("api/files/{id}")), &home, say, || {});
+        steps.frame(ctx, self.bin_page(app, &id), draw, (&api("api/files"), &home), say, || {});
         steps.running()
     }
 

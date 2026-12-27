@@ -223,15 +223,14 @@ impl ToBin {
     }
 
     /// Every frame, while [`Self::running`]: [`Self::step`], and the request to the bin when it is time for it.
-    /// `file_url` makes the file's address from its id; `say` shows words; `leave` clears the page's own question
+    /// `files` is the address of the server's files; `say` shows words; `leave` clears the page's own question
     /// about unsaved changes before it goes to `home`.
     pub fn frame(
         &self,
         ctx: &egui::Context,
         page: Page,
         draw: impl FnOnce(Window) -> Confirm,
-        file_url: impl FnOnce(&str) -> String,
-        home: &str,
+        (files, home): (&str, &str),
         say: impl Fn(String) + 'static,
         leave: impl FnOnce() + 'static,
     ) {
@@ -245,7 +244,7 @@ impl ToBin {
             Do::Stop(why) => say(why.into()),
             Do::Bin { id, number } => {
                 let (this, ctx) = (self.clone(), ctx.clone());
-                crate::drive::move_to_bin_then_go(&file_url(&id), home, move |answer| {
+                crate::drive::move_to_bin_then_go(&format!("{files}/{id}"), home, move |answer| {
                     ctx.request_repaint();
                     match this.answered(number, answer) {
                         Heard::Leave => {

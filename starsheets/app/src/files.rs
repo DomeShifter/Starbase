@@ -952,7 +952,7 @@ impl Files {
             again.request_repaint();
         };
         let draw = |window| crate::house::to_bin(ctx, window);
-        self.to_bin.frame(ctx, page, draw, |id| format!("{API}/{id}"), &page_url(""), say, || set_unsaved_flag(false));
+        self.to_bin.frame(ctx, page, draw, (API, &page_url("")), say, || set_unsaved_flag(false));
     }
 
     /// The New popup, each frame while it is open. Create opens the blank tab on the click itself
