@@ -4,7 +4,7 @@
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::book::{Notebook, State};
-use super::state::{Editor, ItemOp, Leave, Notes, Response, ShelfRow};
+use super::state::{Closing, Editor, ItemOp, Leave, Notes, Response, ShelfRow, Words};
 
 const TYPED: &str = "words typed just now";
 
@@ -282,7 +282,7 @@ fn notes_leave_a_note_being_put_back_is_the_same_note() {
         n.queue_op("a", "restore");
         type_into(&mut n, "a");
         op(&mut n, 200, serde_json::json!({ "was": "v1", "etag": "v2", "note": { "id": "a", "state": "binned", "binned": "t2" } }));
-        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("t2".into()) }));
+        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("t2".into()), words: Words::Saved }));
         assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned, "the restore is on its way");
         if done {
             n = press_done(n);
@@ -363,9 +363,9 @@ fn notes_leave_a_held_delete_asks_even_without_an_error() {
 fn undone_offline() -> Notes {
     let mut n = typing();
     n.editor = None;
-    n.dirty = true;
     assert!(n.book.as_mut().unwrap().bin("a", "t2"));
     n.queue_op("a", "bin");
+    n.dirty = true;
     assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
     op(&mut n, 0, serde_json::Value::Null);
     undo(&mut n);
@@ -389,7 +389,7 @@ fn try_again(n: &mut Notes) -> Option<&'static str> {
     op.map(|o| o.what)
 }
 
-/// Card 576: the server never had the note (its first save failed too), so the delete is answered "gone" while the
+/// Card 576: the server doesn't have the note any more, so the delete is answered "gone" while the
 /// Undo waits behind it. The note stays, and the same "Try again" saves it. Also typed in since, and still open.
 #[test]
 fn notes_kept_a_delete_answered_gone_keeps_the_note_that_was_undone() {
@@ -422,7 +422,9 @@ fn notes_kept_a_delete_answered_gone_keeps_the_note_that_was_undone() {
     n.queue_op("a", "bin");
     assert_eq!(try_again(&mut n), Some("bin"));
     op(&mut n, 404, gone());
-    assert!(n.book.as_ref().unwrap().get("a").is_none());
+    // It stays in the Bin here, with whatever was typed in it, and that delete still waits for the save.
+    assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned);
+    assert!(n.ops.iter().map(|o| (o.what, o.words)).eq([("restore", Words::Saved), ("bin", Words::Unsaved)]) && n.said.is_none());
 }
 
 /// Note "a" (from the Archive if `archived`) deleted on the server, its Undo held: "Try again" sends the restore.
@@ -616,4 +618,107 @@ fn notes_kept_leaving_asks_while_the_changes_cannot_be_saved() {
     renamed(&mut n);
     assert!(!leave(&mut n, Leave::Drive));
     assert!(n.confirm_close.is_some() && n.leave_after_save.is_none(), "asked at once");
+}
+
+/// Typed in the open note, then its own "Delete": the words go to the Bin with it, and Undo has them.
+#[test]
+fn notes_typed_then_deleted_in_the_open_note_keeps_the_words() {
+    let press_delete = |n: Notes| {
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 700.0)).build_ui_state(|ui, n: &mut Notes| n.edit_ui(ui.ctx()), n);
+        h.run_steps(2);
+        h.get_by_label("Delete").click();
+        h.run_steps(2);
+        h.into_state()
+    };
+    let mut n = press_delete(typing());
+    let a = n.book.as_ref().unwrap().get("a").unwrap();
+    assert_eq!((a.text.as_str(), a.state), (TYPED, State::Binned));
+    assert_eq!(n.undo.as_deref(), Some("a"));
+    sends_it(&mut n);
+    // Nothing typed: deleted at once.
+    let mut n = typing();
+    n.editor = Some(Editor::of(n.book.as_ref().unwrap().get("a").unwrap()));
+    let mut n = press_delete(n);
+    assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
+    // Emptied of all its words: it goes as it was.
+    let mut n = typing();
+    let e = n.editor.as_mut().unwrap();
+    (e.title, e.text) = (String::new(), String::new());
+    let n = press_delete(n);
+    let a = n.book.as_ref().unwrap().get("a").unwrap();
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.state), ("Milk", "words", State::Binned));
+}
+
+/// "Move to bin" on the wall while something typed isn't saved: the save goes first. Nothing unsaved: at once.
+#[test]
+fn notes_typed_then_deleted_on_the_wall_saves_first() {
+    for typed in [false, true] {
+        let mut n = typing();
+        n.editor = None;
+        // The Archive has the button on the card.
+        n.view = super::book::View::Archive;
+        assert!(n.book.as_mut().unwrap().archive("a", "t1"));
+        if typed {
+            n.book.as_mut().unwrap().notes[0].text = TYPED.into();
+            n.dirty = true;
+        }
+        let mut h = body(n);
+        h.get_by_label("Move to bin").click();
+        h.run_steps(2);
+        let mut n = h.into_state();
+        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned, "gone from the wall at once");
+        if typed {
+            sends_it(&mut n);
+        } else {
+            assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
+        }
+    }
+}
+
+/// "Delete" in an open note that is gone already (another tab, another person): the words typed there go to the Bin.
+#[test]
+fn delete_in_an_open_note_that_is_gone_keeps_the_words() {
+    for forgotten in [false, true] {
+        let mut n = typing();
+        let book = n.book.as_mut().unwrap();
+        if forgotten {
+            book.notes.clear();
+        } else {
+            assert!(book.bin("a", "t2"));
+        }
+        assert!(n.close_note(Closing::Delete) && n.editor.is_none());
+        let kept = n.book.as_ref().unwrap().notes.iter().find(|x| x.text == TYPED).expect("the words are kept");
+        assert_eq!(kept.state, State::Binned);
+        assert_eq!((n.undo.as_ref(), n.said.as_ref()), (Some(&kept.id), None), "with its Undo");
+        assert!(n.ops.iter().any(|o| o.note == kept.id && o.what == "bin" && o.words == Words::Unsaved));
+        sends_a_new_note(&mut n, if forgotten { 1 } else { 2 });
+        // Nothing typed: nothing to keep.
+        let mut n = typing();
+        n.editor.as_mut().unwrap().text = "words".into();
+        n.book.as_mut().unwrap().notes.clear();
+        assert!(n.close_note(Closing::Delete) && n.book.as_ref().unwrap().notes.is_empty() && !n.unsent());
+    }
+}
+
+/// A delete that waits for a refused save isn't called done; once the save goes through, it is.
+#[test]
+fn a_delete_that_waits_for_a_refused_save_says_so() {
+    let theirs = br#"{"format":1,"notes":[]}"#.to_vec();
+    for refusal in [Response::Failed("The disk is full.".into()), Response::Newer(theirs, "v2".into())] {
+        let mut n = typing();
+        assert!(n.close_note(Closing::Delete));
+        sends_it(&mut n);
+        answer(&mut n, refusal);
+        let mut h = body(n);
+        h.run_steps(3);
+        assert!(h.query_by_label("Note moved to the bin.").is_none());
+        assert!(h.query_by_label("The note goes to the bin once your changes are saved.").is_some());
+        assert!(h.query_by_label("The note you deleted isn't in the bin yet: it goes there once your changes are saved.").is_some());
+        h.state_mut().retry = true;
+        assert!(h.state_mut().sends_now(0.0).1.is_some());
+        answer(h.state_mut(), Response::Saved("v3".into()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Note moved to the bin.").is_some());
+        assert!(h.query_by_label("The note goes to the bin once your changes are saved.").is_none());
+    }
 }
