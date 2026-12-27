@@ -514,6 +514,85 @@ fn a_face_named_after_a_turn_by_the_version_before_stays_when_turned_back() {
     assert_eq!(t.state(face_at(&t, "h", 0.1)).person, Some(sam));
 }
 
+/// The version before kept the note that it had looked at a picture when the photo got another key.
+fn looked_at_by_the_version_before(t: &Ix, keys: &[&str]) {
+    for key in keys {
+        t.with(|ix| ix.conn().execute("INSERT OR IGNORE INTO faces_done(thumb, model, detect) VALUES (?1, ?2, 2)", [key, M]));
+    }
+    t.restart(true);
+}
+
+/// A photo with open faces was turned under the version before, and nobody was found in it then:
+/// turned back after the update, all its faces are there again, and are old ones.
+#[test]
+fn open_faces_are_back_when_a_photo_turned_before_the_update_is_turned_back() {
+    let t = open();
+    let see = |key: &str| if key == "k2" { vec![] } else { vec![found(0.1, SAM), found(0.6, TOM)] };
+    let s = t.face("s", 0.1, SAM);
+    let sam = t.person("Sam", &[s], &[]);
+    photo(&t, "h", "h");
+    scan(&t, &see);
+    photo(&t, "h", "k2");
+    scan(&t, &see);
+    looked_at_by_the_version_before(&t, &["h"]);
+    photo(&t, "h", "h");
+    assert_eq!(scan(&t, &see), ["h"]);
+    face_at(&t, "h", 0.6);
+    only_offered(&t, "turned back", face_at(&t, "h", 0.1), sam, SAM);
+}
+
+/// Sam's photo was turned twice under the version before: back at the first turn after the update,
+/// he and the others are there, though no face was left at that key.
+#[test]
+fn a_name_is_back_at_every_key_the_photo_had_before_the_update() {
+    for back in ["h", "k90"] {
+        let t = open();
+        let see = |_: &str| vec![found(0.1, SAM), found(0.6, TOM)];
+        photo(&t, "h", "h");
+        scan(&t, &see);
+        let f = face_at(&t, "h", 0.1);
+        let sam = t.with(|ix| faces::name(ix, Who::Loose(f), "ada", "Sam"));
+        for key in ["k90", "k180"] {
+            photo(&t, "h", key);
+            scan(&t, &see);
+        }
+        looked_at_by_the_version_before(&t, &["h", "k90"]);
+        photo(&t, "h", back);
+        assert_eq!(scan(&t, &see), [back]);
+        assert_eq!([0.1, 0.6].map(|x| t.state(face_at(&t, back, x)).person), [Some(sam), None], "{back}");
+    }
+}
+
+/// An edited photo in which nobody was found was away during the update. Back again, a face found
+/// in it now is an old one.
+#[test]
+fn a_face_in_a_photo_that_was_away_during_the_update_is_only_offered() {
+    let t = open();
+    photo(&t, "h", "k2");
+    scan(&t, &|_| vec![]);
+    let s = t.face("s", 0.1, SAM);
+    let sam = t.person("Sam", &[s], &[]);
+    t.with(|ix| ix.conn().execute("DELETE FROM photos", []));
+    looked_at_by_the_version_before(&t, &["k2"]);
+    photo(&t, "h", "k2");
+    t.with(|ix| faces::keep(ix, "k2", M, &[found(0.1, SAM)]));
+    only_offered(&t, "was away", face_at(&t, "k2", 0.1), sam, SAM);
+}
+
+/// "Not in this group" is somebody's answer: the first start leaves that face, and takes only the
+/// second copy of one nobody said anything about.
+#[test]
+fn the_first_start_leaves_a_face_taken_out_of_its_group() {
+    let t = open();
+    photo(&t, "h", "k2");
+    scan(&t, &|_| vec![found(0.1, SAM), found(0.6, TOM)]);
+    let (out, open_one) = (t.face("h", 0.1, SAM), t.face("h", 0.6, TOM));
+    t.with(|ix| ix.conn().execute("UPDATE faces SET hash = 'h', hidden = IIF(id = ?1, 2, 0) WHERE thumb = 'h'", [out]));
+    t.restart(true);
+    let there = |id: i64| t.with(|ix| ix.conn().query_row("SELECT EXISTS(SELECT 1 FROM faces WHERE id = ?1)", [id], |r| r.get::<_, bool>(0)));
+    assert_eq!((there(out), there(open_one)), (true, false));
+}
+
 /// Made-up photos of two to four people who look alike (0.6 to the first), turned and cropped at
 /// random, their faces found in any order and named at any moment: a name is only ever on the face
 /// that got it, and every named face that can be seen has its name.
