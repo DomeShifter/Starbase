@@ -233,6 +233,31 @@ fn typing_in_the_font_size_box_sets_the_size() {
     assert_eq!(font_size(&mut h), json!(13.0));
 }
 
+/// Card 646: the page moves the caret on the press and the box loses the keyboard on the release, so a size
+/// that nobody confirmed was given to the text that was clicked.
+#[test]
+fn a_size_typed_and_then_a_click_on_the_page_changes_nothing() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "First");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    type_text(&mut h, "Second");
+    h.get(By::new().label("Font size")).focus();
+    steps(&mut h, 3);
+    type_text(&mut h, "40");
+    let page = h.state().app.canvas.page_rects[0];
+    let pos = egui::pos2(page.right() - 120.0, page.top() + 300.0);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    steps(&mut h, 1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        steps(&mut h, 2);
+    }
+    steps(&mut h, 3);
+    assert_eq!(font_size(&mut h), json!(12.0));
+    type_text(&mut h, "after");
+    assert!(body_text(&mut h).contains("after"), "the click went to the page");
+}
+
 #[test]
 fn the_font_size_list_still_works() {
     let mut h = window(1400.0);
