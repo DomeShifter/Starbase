@@ -2732,6 +2732,7 @@ fn open_spelling(h: &mut Harness<'static, Win>) {
 #[test]
 fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
     use crate::words::Browser;
+    let _alone = crate::words::alone_with_the_list();
     crate::dict::install_embedded();
     crate::words::start_again();
     let mut server: starbase_spell::own_words::Words = [("qzaccount".to_string(), starbase_spell::own_words::Entry::new("Qzaccount"))].into();

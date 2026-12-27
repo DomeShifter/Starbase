@@ -70,6 +70,7 @@ fn goes_on(h: &mut H, before: &str) {
 /// One test: WordCraft's word list is one per process.
 #[test]
 fn s634_the_dictionary_from_the_page() {
+    let _alone = crate::words::alone_with_the_list();
     crate::dict::install_embedded();
     crate::words::start_again();
     let mut server: Words = [(key("Qzmenu"), Entry::new("Qzmenu"))].into();

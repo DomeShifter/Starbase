@@ -200,6 +200,18 @@ pub fn start_again() {
     SAYS.set(WordSays::default());
 }
 
+/// WordCraft's list is one for all tests at once, and a word another test puts there looks like one added on
+/// this page: a test that changes the list holds this meanwhile. The list is empty then.
+#[cfg(test)]
+pub fn alone_with_the_list() -> std::sync::MutexGuard<'static, ()> {
+    static LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let alone = LIST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for word in proof::user_dictionary() {
+        proof::remove_word(&word);
+    }
+    alone
+}
+
 /// How `word` (WordCraft gives it in small letters) is written in `text`: with capitals only when it
 /// never stands there without them.
 fn as_typed(word: &str, text: &str) -> String {
