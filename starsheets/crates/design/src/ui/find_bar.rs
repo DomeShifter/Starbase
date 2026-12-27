@@ -50,6 +50,8 @@ pub struct FindBar {
     later: Option<usize>,
     /// The words are selected when the Find box gets the keyboard.
     select_all: bool,
+    /// The mouse button went down on the strip.
+    pressed: bool,
     /// The app's own box is in the options.
     own: bool,
     /// A dialog has the keyboard.
@@ -395,8 +397,6 @@ impl FindBar {
         let mut out = FindBarOut::default();
         let covered = self.covered;
         let before = ctx.memory(|m| m.focused());
-        let dbg = format!("show wants {:?} before {:?} clicked {} || ", self.wants, boxed(before), ctx.input(|i| i.pointer.primary_pressed()));
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<String>(Id::unique("dbg")).push_str(&dbg));
         let wants = self.wants.take().filter(|_| !covered);
         let mut lanes = std::mem::take(&mut self.lanes);
         let mut boxes = FindBoxes { lanes: &mut lanes, wants, changed: [false; 3], drawn: [false; 3] };
@@ -428,15 +428,21 @@ impl FindBar {
         if boxes.changed.contains(&true) {
             self.page_undo = false;
         }
-        // A click on the strip beside a box is no click on the page: the keyboard goes (back) to the box.
-        let clicked = ctx.input(|i| i.pointer.primary_pressed().then(|| i.pointer.interact_pos()).flatten());
-        if let Some(n) = wants.filter(|_| clicked.is_none()) {
-            // Another box may have had keys of this frame too.
+        // Another box may have had keys of this frame too: the last one keeps the keyboard.
+        if let Some(n) = wants.filter(|_| boxed(ctx.memory(|m| m.focused())).is_some()) {
             ctx.memory_mut(|m| m.request_focus(find_box_id(n)));
         }
-        let on_strip = clicked.is_some_and(|p| panel.response.rect.contains(p)) && !covered;
-        let focused = boxed(ctx.memory(|m| m.focused()));
-        if on_strip && focused.is_none() {
+        // A click on the strip beside a box, or in its menu, is no click on the page: the keyboard goes
+        // back to the box. egui takes it away as the button comes up.
+        let (down, up, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released(), i.pointer.interact_pos()));
+        if down {
+            let in_menu = self.holds.is_some() && egui::Popup::is_any_open(&ctx);
+            self.pressed = !covered && (in_menu || pos.is_some_and(|p| panel.response.rect.contains(p)));
+            if !self.pressed {
+                ctx.memory_mut(|m| (0..BOX_NAMES.len()).for_each(|n| m.surrender_focus(find_box_id(n))));
+            }
+        }
+        if (down || up) && self.pressed && boxed(ctx.memory(|m| m.focused())).is_none() {
             self.wants = Some(self.last_box(parts.can_replace));
         }
         if let Some(n) = self.wants.take() {
