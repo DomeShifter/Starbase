@@ -2006,6 +2006,7 @@ impl Shell {
     /// Before the app reads its keys (each host calls it first): while the spelling panel has the keyboard, a
     /// letter must not reach the text. Not while Print covers them both: its keys are its own.
     pub fn before_keys(&mut self, app: &WordApp, ctx: &egui::Context) {
+        self.word_count.before_keys(ctx);
         if self.window_over(ctx) {
             // F7 works from anywhere, so it would open the panel behind the window.
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::F7, .. })));

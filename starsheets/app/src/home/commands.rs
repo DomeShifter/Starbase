@@ -12,7 +12,7 @@ impl Home {
         let up = self.up_view().is_some();
         let mixed = self.sort.mixed;
         let c = |id: &str, label: &str, keys: &str| Command::new(id, label, keys);
-        vec![
+        let mut all = vec![
             c("go.mine", "Go › My Drive", ""),
             c("go.shared", "Go › Shared with me", ""),
             c("go.sharing", "Go › Shared by me", ""),
@@ -32,7 +32,22 @@ impl Home {
             c("help.search", "Help › Search every command", "Alt+/"),
             c("help.shortcuts", "Help › Keyboard shortcuts", "Ctrl+/"),
             c("help.about", "Help › About Starbase", ""),
-        ]
+        ];
+        if !self.sort_works() {
+            all.retain(|c| !c.id.starts_with("sort."));
+        } else if !self.has_folders() {
+            all.retain(|c| c.id != "sort.folders");
+        }
+        // Group by, the choices of the Sort menu here (card 616), after the Sort commands.
+        let offers = self.group_offers();
+        if !offers.is_empty() {
+            let at = all.iter().rposition(|c| c.id.starts_with("sort.")).map_or(all.len(), |i| i + 1);
+            let none = c("group.none", "Sort › Don't group", "").enabled(self.grouped_by().is_some());
+            let by = offers.iter().map(|by| c(&format!("group.{}", by.word()), &format!("Sort › Group by {}", by.label().to_lowercase()), ""));
+            let rows: Vec<Command> = std::iter::once(none).chain(by).collect();
+            all.splice(at..at, rows);
+        }
+        all
     }
 
     /// Takes Alt+/ and Ctrl+/, draws the box and runs what was picked.
@@ -114,6 +129,8 @@ impl Home {
                 self.sort.mixed = !self.sort.mixed;
                 self.save_sort();
             }
+            "group.none" => self.set_group(None),
+            id if let Some(by) = id.strip_prefix("group.").and_then(starbase_design::group::GroupBy::from_word) => self.set_group(Some(by)),
             "help.search" => self.finder.palette.open(Mode::Search),
             "help.shortcuts" => self.finder.palette.open(Mode::Shortcuts),
             "help.about" => starbase_design::about::open(ctx),
@@ -122,9 +139,13 @@ impl Home {
         ctx.request_repaint();
     }
 
-    /// For the test hook: the sort now in force.
+    /// For the test hook: the sort now in force, and the headings it stands under.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn commands_state(&self) -> serde_json::Value {
-        serde_json::json!({ "sortBy": self.sort.sort_by, "descending": self.sort.descending, "mixed": self.sort.mixed })
+        serde_json::json!({ "sortBy": self.sort.sort_by, "descending": self.sort.descending, "mixed": self.sort.mixed,
+            "group": self.grouped_by().map(|by| by.word()),
+            "groups": self.shown_groups().iter().map(|g| serde_json::json!({ "words": g.words, "n": g.n })).collect::<Vec<_>>(),
+            // The first names in the order shown, folders included.
+            "order": self.shown_order().iter().take(200).map(|i| self.label_of(i)).collect::<Vec<_>>() })
     }
 }

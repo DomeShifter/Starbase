@@ -82,6 +82,17 @@ fn shortcut(text: &str) -> Option<&'static str> {
     }
 }
 
+/// Takes the typing at those places in the frame's events out: keys pressed, text, a paste. What was typed
+/// after the key or click that ended a box is nobody's.
+pub fn drop_typing(events: &mut Vec<Event>, at: impl std::ops::RangeBounds<usize>) {
+    let mut n = 0;
+    events.retain(|e| {
+        n += 1;
+        !at.contains(&(n - 1))
+            || !matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Cut | Event::Ime(_))
+    });
+}
+
 impl Characters {
     /// Opens the panel with the keyboard in its search box.
     pub fn open(&mut self, app: &WordApp) {
@@ -104,11 +115,7 @@ impl Characters {
             && ctx.input_mut(|i| {
                 let f7 = |e: &Event| matches!(e, Event::Key { key: Key::F7, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none());
                 let Some(at) = i.events.iter().position(f7) else { return false };
-                let mut n = 0;
-                i.events.retain(|e| {
-                    n += 1;
-                    n <= at || !matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_))
-                });
+                drop_typing(&mut i.events, at..);
                 true
             })
     }

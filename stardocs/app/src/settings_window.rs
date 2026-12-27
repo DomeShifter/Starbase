@@ -6,9 +6,7 @@ use egui::{Context, RichText};
 use serde_json::json;
 use starbase_design::current::text;
 use starbase_design::settings_catalogue::{App, SECTIONS, Where, first_section, with_state};
-use starbase_design::ui::{
-    self, Extra, FrameCfg, Look, SPELLING_WORDS, SpellingAct, SpellingForm, SpellingParts, SpellingView, WordsKept, settings_frame,
-};
+use starbase_design::ui::{self, Extra, FrameCfg, Look, SPELLING_WORDS, SpellingAct, SpellingForm, SpellingParts, SpellingView, settings_frame};
 use starbase_spell::Language;
 use starbase_spell::word_sync::Kept;
 use wordcraft_ui_egui::WordApp;
@@ -73,6 +71,8 @@ impl SettingsWindow {
             }
             return;
         }
+        // Before this window: while it is open the keys are its own.
+        words::dictionary(ctx);
         let look = Look::pick(crate::theme::is_dark());
         let (_, owner) = starbase_design::account::remembered();
         let (section, mut search) = with_state(ctx, |s| (s.section, s.search.clone()));
@@ -164,30 +164,16 @@ fn in_drive(ui: &mut egui::Ui, look: &Look, id: &str, title: &str) {
 
 fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
     let (on, lang, grammar) = starbase_design::settings_view::spell_parts(starbase_design::settings_view::spell_text().as_deref());
-    let info = words::info();
-    let kept = match info.kept {
-        Kept::Server => WordsKept::Account,
-        Kept::SignedOut if info.named => WordsKept::ThisBrowser,
-        Kept::SignedOut => WordsKept::ThisVisit,
-        Kept::Unread if !info.words.is_empty() => WordsKept::BrowserMeanwhile,
-        Kept::Unread | Kept::SomeoneElse => WordsKept::Unread,
-        Kept::Unasked | Kept::Loading => WordsKept::Loading,
-    };
-    let failed = info.error.filter(|_| kept != WordsKept::ThisVisit);
-    let old = if kept == WordsKept::Account { words::old() } else { Vec::new() };
+    let dictionary = words::about();
+    let old = if words::info().kept == Kept::Server { words::old() } else { Vec::new() };
     let view = SpellingView {
         on,
         grammar,
         languages: &Language::ALL.map(Language::name),
         language: Language::ALL.iter().position(|l| l.code() == lang).unwrap_or_default(),
-        words: &info.words,
-        kept,
-        error: failed.as_deref(),
-        can_retry: failed.is_some(),
-        damaged: info.damaged,
+        dictionary: &dictionary,
+        error: None,
         old: &old,
-        // The book sends one change at a time, in order.
-        busy: false,
     };
     let parts = SpellingParts {
         look: *look,
@@ -214,15 +200,10 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
                 starbase_design::settings_view::spell_save(&text);
                 PICKED.with(|p| *p.borrow_mut() = Some(text));
             }
-            SpellingAct::Add(w) => words::add(&w, false),
-            SpellingAct::Remove(w) => form.undo = words::remove(&w),
-            SpellingAct::Undo => form.undo.take().into_iter().for_each(words::undo),
-            SpellingAct::Import(t) => words::add(&t, true),
-            SpellingAct::StartNew => words::start_new(),
+            SpellingAct::Dictionary => words::open_dictionary(),
             SpellingAct::AddOld(l) => words::add_old(&l),
             SpellingAct::ForgetOld(l) => words::forget_old(&l),
             SpellingAct::PutBackOld(l) => words::put_back_old(&l),
-            SpellingAct::TryAgain => words::ask_read(),
         }
     }
 }

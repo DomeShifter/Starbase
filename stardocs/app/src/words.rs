@@ -9,7 +9,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use starbase_spell::own_words::{Entry, both_apostrophes, import_words, key};
+use starbase_design::ui::{DictionaryParts, DictionaryWindow, Look, dictionary_is_open, dictionary_words};
+use starbase_spell::own_words::{Entry, both_apostrophes, key};
 #[cfg(target_arch = "wasm32")]
 pub use starbase_spell::web::Browser;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +32,7 @@ struct Desk {
 
 thread_local! {
     static DESK: RefCell<Desk> = RefCell::new(Desk::default());
+    static DICTIONARY: RefCell<DictionaryWindow> = RefCell::default();
 }
 
 /// What the page has done so far: for Settings and for the test hook's snapshot.
@@ -39,28 +41,13 @@ pub struct Info {
     /// As typed, sorted.
     pub words: Vec<String>,
     pub kept: Kept,
-    /// The account's id is known: words that can't be sent wait for it in this browser.
-    pub named: bool,
     pub sent_add: u32,
     pub sent_remove: u32,
     pub failed: u32,
-    /// Why the last request failed, in words.
-    pub error: Option<String>,
-    /// The file is damaged: only a new dictionary helps.
-    pub damaged: bool,
 }
 
 pub fn info() -> Info {
-    DESK.with_borrow(|d| Info {
-        words: d.book.texts(),
-        kept: d.book.kept(),
-        named: d.book.keeps(),
-        sent_add: d.sent_add,
-        sent_remove: d.sent_remove,
-        failed: d.failed,
-        error: d.book.error().map(str::to_string),
-        damaged: d.book.damaged(),
-    })
+    DESK.with_borrow(|d| Info { words: d.book.texts(), kept: d.book.kept(), sent_add: d.sent_add, sent_remove: d.sent_remove, failed: d.failed })
 }
 
 /// Read the account's list again (and send what could not be sent before).
@@ -68,11 +55,7 @@ pub fn ask_read() {
     DESK.with_borrow_mut(|d| d.book.ask_read());
 }
 
-/// [`Book::start_new`], [`Book::due`] and [`Book::unsent`] of the person's words.
-pub fn start_new() {
-    DESK.with_borrow_mut(|d| d.book.start_new());
-}
-
+/// [`Book::due`] and [`Book::unsent`] of the person's words.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn due(now: f64, back: bool) -> Option<f64> {
     DESK.with_borrow_mut(|d| d.book.due(now, back))
@@ -86,6 +69,10 @@ pub fn unsent() -> bool {
 /// Once a frame: a word that didn't reach the account is said on the message bar.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn tell(ctx: &egui::Context) {
+    // While "My dictionary" is open it says that itself.
+    if dictionary_is_open(ctx) {
+        return;
+    }
     if let Some(news) = take_news() {
         starbase_design::ui::message_bar::say(ctx, "words", &news, None);
     }
@@ -102,14 +89,34 @@ pub fn take_news() -> Option<String> {
     DESK.with_borrow_mut(|d| d.book.take_news())
 }
 
-/// Adds the words of `text`, as typed: one word (Settings, Add) or many (Import).
-pub fn add(text: &str, many: bool) {
-    let words = if many { import_words(text, 0) } else { vec![text.to_string()] };
-    let words: Vec<Entry> = words.iter().map(|w| Entry::new(w)).collect();
+/// The line about these words in Settings.
+pub fn about() -> String {
+    DESK.with_borrow(|d| dictionary_words(&d.book))
+}
+
+/// Opens the window "My dictionary", with the words as they are now on the account.
+pub fn open_dictionary() {
+    ask_read();
+    DICTIONARY.with_borrow_mut(DictionaryWindow::open);
+}
+
+/// Draws "My dictionary" while it is open. Call it before the window or page it lies on.
+pub fn dictionary(ctx: &egui::Context) {
+    if !DICTIONARY.with_borrow(DictionaryWindow::is_open) {
+        return;
+    }
+    let look = Look::pick(crate::theme::is_dark());
+    let parts = DictionaryParts { look, icon: &|name, colour| crate::icons::icon(name).map(|i| i.tint(colour)), target: crate::shell::target };
     DESK.with_borrow_mut(|d| {
-        d.book.add(&words, &Browser);
+        DICTIONARY.with_borrow_mut(|w| w.ui(ctx, &parts, &mut d.book, &Browser));
         d.give();
     });
+}
+
+/// What the window shows, for the test hook.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn dictionary_state() -> serde_json::Value {
+    DICTIONARY.with_borrow(DictionaryWindow::test_state)
 }
 
 /// Words of an older version, in this browser without an owner ([`word_sync::old_words`]).
@@ -133,19 +140,11 @@ pub fn put_back_old(words: &[String]) {
     word_sync::put_back_old(words, &Browser);
 }
 
-/// Removes a word; gives what [`undo`] takes.
-pub fn remove(word: &str) -> Option<u64> {
+/// Changes the words as another part of the page would.
+#[cfg(test)]
+pub fn change(f: impl FnOnce(&mut Book)) {
     DESK.with_borrow_mut(|d| {
-        let id = d.book.remove(word, &Browser);
-        d.give();
-        id
-    })
-}
-
-/// Puts back what change `id` really did.
-pub fn undo(id: u64) {
-    DESK.with_borrow_mut(|d| {
-        d.book.undo(id, &Browser);
+        f(&mut d.book);
         d.give();
     });
 }
@@ -153,6 +152,7 @@ pub fn undo(id: u64) {
 #[cfg(test)]
 pub fn start_again() {
     DESK.set(Desk::default());
+    DICTIONARY.set(DictionaryWindow::default());
 }
 
 /// How `word` (WordCraft gives it in small letters) is written in `text`: with capitals only when it

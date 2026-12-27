@@ -187,6 +187,8 @@ pub struct Book {
     known: bool,
     /// By word.
     wishes: BTreeMap<String, Wish>,
+    /// What waited in this browser when [`hold_shelf`](Self::hold_shelf) looked last; `None` = look again.
+    held: Option<Option<String>>,
     out: Option<Op>,
     /// The change that is out: [`Wish::by`], and its words, each with what [`Wish::sent`] was before.
     sending: (u64, Vec<(String, bool)>),
@@ -207,6 +209,8 @@ pub struct Book {
     version: u64,
     error: Option<String>,
     news: Option<String>,
+    /// What [`stop`](Self::stop) said last: that changes wait.
+    waits: String,
     /// Words refused for good, until the others that wait have had their answer: said together, with
     /// the last reason.
     refused: Vec<String>,
@@ -230,6 +234,8 @@ fn shelf_name(account: &str) -> String {
 /// left alone, never taken for an empty one.
 fn waiting(shelf: &dyn Shelf, account: &str) -> Option<Words> {
     let Some(text) = shelf.get(&shelf_name(account)) else { return Some(Words::new()) };
+    #[cfg(test)]
+    tests::PARSED.set(tests::PARSED.get() + 1);
     let list: Value = serde_json::from_str(&text).ok()?;
     let list: Option<Vec<Entry>> = list.as_array()?.iter().map(Entry::from_json).collect();
     Some(list?.into_iter().map(|e| (e.key(), e)).collect())
@@ -284,8 +290,25 @@ impl Book {
         self.news.take()
     }
 
+    /// [`take_news`](Self::take_news) for a window that always shows [`error`](Self::error) and that changes
+    /// wait: only what it doesn't show already.
+    pub fn take_other_news(&mut self) -> Option<String> {
+        self.news.take().filter(|n| self.error.is_none() || *n != self.waits)
+    }
+
     pub fn out(&self) -> Option<&Op> {
         self.out.as_ref()
+    }
+
+    /// Some change is still on its way to the account.
+    pub fn pending(&self) -> bool {
+        !self.wishes.is_empty()
+    }
+
+    /// The word was added here just now: the day it gets isn't known yet, and that is not an old word
+    /// without one.
+    pub fn is_new(&self, key: &str) -> bool {
+        self.wishes.get(key).and_then(|w| w.want.as_ref()).is_some_and(|e| !e.extra.contains_key("added"))
     }
 
     /// The account's file is damaged: only [`start_new`](Self::start_new) helps.
@@ -363,8 +386,14 @@ impl Book {
     }
 
     pub fn remove(&mut self, word: &str, shelf: &dyn Shelf) -> Option<u64> {
-        let there = self.shown.get(&key(word))?.text.clone();
-        Some(self.act(&Change { remove: vec![Take::Word(there)], add: vec![] }, shelf))
+        self.remove_all(&[word.to_string()], shelf)
+    }
+
+    /// Removes several words in one change, so one [`undo`](Self::undo) brings all of them back.
+    pub fn remove_all(&mut self, words: &[String], shelf: &dyn Shelf) -> Option<u64> {
+        let there = words.iter().filter_map(|w| self.shown.get(&key(w)));
+        let remove: Vec<Take> = there.map(|e| Take::Word(e.text.clone())).collect();
+        (!remove.is_empty()).then(|| self.act(&Change { remove, add: vec![] }, shelf))
     }
 
     /// Spells a word differently, in one request: there is no moment without the word. If the new
@@ -425,6 +454,10 @@ impl Book {
         let (removed, added) = (by_key(&did.removed), by_key(&did.added));
         let waits = |k: &String| self.wishes.get(k).is_some_and(|w| w.want.is_some());
         let waited = removed.keys().filter(|k| waits(k)).cloned().collect();
+        if self.local && did.left_out > 0 {
+            // The server says it for an account.
+            self.full(did.left_out);
+        }
         if !self.local {
             for t in change.remove.iter().filter(|t| removed.contains_key(&t.key())) {
                 self.set(t.key(), None, Some(t), id);
@@ -471,6 +504,7 @@ impl Book {
 
     /// Keeps these wishes in this browser too. Only what is just to be added can be kept there.
     fn shelve(&mut self, keys: &[String], shelf: &dyn Shelf) {
+        self.held = None;
         let add: Vec<Entry> = keys.iter().filter_map(|k| self.wishes.get(k)?.want.clone()).collect();
         let put = self.put(&add, shelf);
         let waited = self.waits_here(shelf);
@@ -547,9 +581,20 @@ impl Book {
         if !self.wishes.values().any(|w| w.stored && !w.tried) {
             return;
         }
-        let Some(there) = self.account.as_deref().and_then(|a| waiting(shelf, a)) else { return };
+        let Some(account) = self.account.as_deref() else { return };
+        // It is asked in every frame, and reading out thousands of words takes long.
+        let text = shelf.get(&shelf_name(account));
+        if self.held.as_ref() == Some(&text) {
+            return;
+        }
+        let there = waiting(shelf, account);
+        self.held = Some(text);
+        let Some(there) = there else { return };
         let gone = |(k, w): &(&String, &Wish)| !w.tried && w.stored && !there.contains_key(*k);
         let gone: Vec<String> = self.wishes.iter().filter(gone).map(|(k, _)| k.clone()).collect();
+        if gone.is_empty() {
+            return;
+        }
         self.sending.1.iter_mut().filter(|(k, _)| gone.contains(k)).for_each(|(_, before)| *before = true);
         for k in &gone {
             if let Some(w) = self.wishes.get_mut(k) {
@@ -814,7 +859,8 @@ impl Book {
                 has(true, " Words you add are kept in this browser until then."),
                 has(false, " Keep this page open, so that your change can still be sent."),
             );
-            self.news = Some(format!("{why}{kept}{open}"));
+            self.waits = format!("{why}{kept}{open}");
+            self.news = Some(self.waits.clone());
         }
     }
 

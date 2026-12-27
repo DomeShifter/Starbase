@@ -32,6 +32,25 @@ pub const MAX_NAME_LEN: usize = 40;
 pub const FORMATS_LOCALES: u64 = 12;
 pub const FORMATS_SEPARATORS: u64 = 4;
 
+/// The kinds of page Drive keeps a Group by choice for, and the words of `drive.group` for them
+/// ("folders=date,sheet=owner"). Also those that get their Group by later: a setting's form is not
+/// to change under an older page that is still open.
+pub const GROUP_PLACES: [&str; 10] = ["folders", "sheet", "doc", "slides", "board", "starred", "search", "shared", "recent", "bin"];
+
+/// "place=choice" parts with commas between them, each place at most once; "" = nothing chosen.
+fn group_rule(v: &Value) -> bool {
+    let Some(s) = v.as_str() else { return false };
+    let mut seen = Vec::new();
+    s.is_empty()
+        || s.split(',').all(|part| {
+            part.split_once('=').is_some_and(|(place, by)| {
+                let first = !seen.contains(&place);
+                seen.push(place);
+                first && GROUP_PLACES.contains(&place) && crate::group::GroupBy::from_word(by).is_some()
+            })
+        })
+}
+
 /// What a value must look like for one setting.
 pub type Rule = fn(&Value) -> bool;
 
@@ -61,10 +80,11 @@ pub const NAMES: &[(&str, Rule)] = &[
     ("corrections.full_stop", Value::is_boolean),
     // Compact mode, one for every app.
     ("compact", Value::is_boolean),
-    // Drive: list or grid; sort (3 digits: by, descending, folders mixed); list columns hidden;
+    // Drive: list or grid; sort (3 digits: by, descending, folders mixed); Group by; list columns hidden;
     // grid cards (previews 0/1, dates 0/1, size 0-2); folder tree scope.
     ("drive.view", |v| one_of(v, &["list", "grid"])),
     ("drive.sort", |v| v.as_str().is_some_and(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))),
+    ("drive.group", group_rule),
     ("drive.hidden_columns", |v| words_from(v, &["owner", "modified", "type", "size"])),
     ("drive.grid", |v| v.as_str().is_some_and(|s| matches!(s.as_bytes(), [a, b, c] if b"01".contains(a) && b"01".contains(b) && b"012".contains(c)))),
     ("drive.tree_scope", |v| one_of(v, &["this", "all"])),
