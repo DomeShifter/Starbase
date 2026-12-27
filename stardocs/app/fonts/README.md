@@ -49,7 +49,7 @@ Noto Emoji (monochrome), Copyright The Noto Project Authors, SIL Open Font Licen
 
 Noto Color Emoji 2.057 (COLRv1: drawings, not pictures), Copyright The Noto Project Authors, SIL Open Font
 License 1.1 (`emoji/LICENSE-OFL-NotoColorEmoji.txt`, https://github.com/googlefonts/noto-emoji), unmodified.
-5.0 MB, 1.6 MB as sent. Fetched only when a document has an emoji. The name ends in the first 16 digits of
+5.0 MB, 2.4 MB as sent (brotli). Fetched only when a document has an emoji. The name ends in the first 16 digits of
 the file's SHA-256, so that a browser may keep it for a year: a new version gets its own name.
 
 ## web/ (card 283: fetched on demand, never at start)
