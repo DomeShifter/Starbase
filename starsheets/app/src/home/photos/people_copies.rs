@@ -205,8 +205,8 @@ pub(super) fn mark(ui: &Ui, ctx: &egui::Context, rect: Rect, i: usize, f: &FaceC
     // It may stand out of the face into the gap, but never out of the grid.
     let p = ui.painter().with_clip_rect(at.expand(1.0).intersect(ui.clip_rect()));
     let look = theme::look();
-    let (fill, ink) = if r.hovered() { (look.accent, look.on_accent) } else { (Color32::from_black_alpha(225), Color32::WHITE) };
-    p.rect(at, MARK_H / 2.0, fill, Stroke::new(1.0, if r.hovered() { fill } else { Color32::from_white_alpha(200) }), egui::StrokeKind::Inside);
+    let (fill, ink, edge) = if r.hovered() { (look.accent, look.on_accent, look.accent) } else { (look.dialog, look.text, look.text_dim) };
+    p.rect(at, MARK_H / 2.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let icon = Rect::from_center_size(pos2(at.left() + 7.0 + MARK_ICON / 2.0, at.center().y), vec2(MARK_ICON, MARK_ICON));
     if let Some(img) = crate::icons::icon_in("content_copy", ink) {
         img.paint_at(&ui.new_child(egui::UiBuilder::new().max_rect(at).layer_id(ui.layer_id())), icon);
