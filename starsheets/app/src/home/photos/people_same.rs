@@ -15,6 +15,7 @@ use egui::{Rect, Sense, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
 
 use super::super::{Got, LARGE, PhotoMode, SMALL};
+use super::fix::{done_and_left, left_words};
 use super::{FaceCard, Question, face_card, who_label};
 use crate::house;
 use crate::store::{Backend, Method};
@@ -436,12 +437,16 @@ impl PhotoMode {
     pub(in crate::home) fn sheet_undone(&mut self, ctx: &egui::Context, store: &Backend, opening: u64, r: Result<Json, Refused>) {
         let Some(s) = self.sheet_of(opening) else {
             match r {
-                Ok(_) => self.unmerged(ctx, store, "Undone"),
+                Ok(v) => self.unmerged(ctx, store, &done_and_left("Undone", &v)),
                 Err((_, e)) => self.error = Some(e),
             }
             return;
         };
         s.busy = false;
+        // The window shows the batch again: a face that stayed where it was is named.
+        if let Ok(Some(n)) = r.as_ref().map(|v| v["left"].as_u64().filter(|n| *n > 0)) {
+            s.error = Some(left_words(n as usize).trim_start().into());
+        }
         match r {
             Err((code, e)) if !(code == 409 && s.undo_unsure && e.contains("undone already")) => {
                 s.error = Some(e);

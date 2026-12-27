@@ -15,12 +15,12 @@ pub(in crate::home) mod merge;
 pub(in crate::home) mod tags;
 
 #[cfg(target_arch = "wasm32")]
-fn random_52_bits() -> u64 {
+pub(in crate::home) fn random_52_bits() -> u64 {
     (js_sys::Math::random() * 2f64.powi(52)) as u64
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn random_52_bits() -> u64 {
+pub(in crate::home) fn random_52_bits() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new().build_hasher().finish() >> 12
 }
