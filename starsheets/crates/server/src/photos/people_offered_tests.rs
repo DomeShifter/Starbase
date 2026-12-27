@@ -306,7 +306,8 @@ fn a_new_face_with_a_number_used_before_joins() {
 fn named_elsewhere() -> Vec<Line> {
     let t = open();
     t.with(|ix| faces::keep(ix, "s", M, &[found(0.1, SAM)]));
-    t.with(|ix| faces::name(ix, Who::Loose(face_at(&t, "s", 0.1)), "ada", "Sam"));
+    let s = face_at(&t, "s", 0.1);
+    t.with(|ix| faces::name(ix, Who::Loose(s), "ada", "Sam"));
     t.with(|ix| {
         let mut st = ix.conn().prepare("SELECT line FROM decision_line ORDER BY id")?;
         let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
