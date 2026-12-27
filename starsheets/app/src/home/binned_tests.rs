@@ -75,7 +75,7 @@ fn the_files_folder_is_shown() {
         }
         s.with_binned(plan(original, space));
         let d = Driver::drive(&s);
-        assert_eq!(d.home().view, super::View::Mine(want.into()), "{original}, {dir:?}");
+        assert_eq!(d.home().view, Some(super::View::Mine(want.into())), "{original}, {dir:?}");
     }
 }
 
