@@ -395,6 +395,15 @@ fn the_list_works_with_the_keyboard() {
     assert_eq!((active(&h).as_str(), h.state().find.count_words().as_str()), ("A1", "1 of 3, all sheets"));
     type_text(&mut h, "x");
     assert!(h.state().app.editor.is_none(), "nothing is typed on the page");
+    // A click on the page closes the list and has the keyboard.
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    assert!(shown(&h, "select:find_scope:All sheets"), "the button still has the keyboard");
+    let page = spot(&h, "find:box").unwrap().center() + vec2(500.0, 400.0);
+    click(&mut h, page);
+    h.run_steps(2);
+    type_text(&mut h, "y");
+    assert_eq!((typing(&h).as_str(), shown(&h, "select:find_scope:All sheets")), ("y", false));
 }
 
 /// A click on an arrow that is grey does nothing, and the box keeps the keyboard.

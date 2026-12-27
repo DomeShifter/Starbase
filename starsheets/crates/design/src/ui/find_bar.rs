@@ -268,9 +268,13 @@ impl FindBar {
         let focused = ctx.memory(|m| m.focused());
         let moved = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape | Key::Tab, pressed: true, .. })));
         let menu = egui::Popup::is_any_open(ctx);
-        self.menu = menu;
-        // A button also had it when it is gone since (a menu that closed, an arrow that became grey).
-        let lost = self.holds.filter(|h| focused.is_none() && (moved || matches!(h, Place::Button(_))));
+        // A button also had it when an arrow became grey, and when its menu closed: by then the page may have
+        // taken the keyboard.
+        let closed = std::mem::replace(&mut self.menu, menu) && !menu;
+        let lost = self.holds.filter(|h| match h {
+            Place::Box(_) => focused.is_none() && moved,
+            Place::Button(_) => focused.is_none() || closed,
+        });
         let mut at = self.place(focused).or(lost).or(self.wants.map(Place::Box)).filter(|_| self.open);
         // The arrows, Tab and Enter in an open menu are egui's; after an Escape the button has the keyboard.
         if menu && focused.is_some() && matches!(at, Some(Place::Button(_))) {
@@ -553,6 +557,7 @@ impl FindBar {
             self.pressed = !covered && (in_menu || pos.is_some_and(|p| panel.response.rect.contains(p)));
             if !self.pressed {
                 self.let_go(&ctx);
+                self.holds = None;
             }
         }
         if (down || up) && self.pressed && boxed(ctx.memory(|m| m.focused())).is_none() {
