@@ -40,8 +40,9 @@ pub struct Library {
 const ICONS: [&str; 9] = ["–", "±", "Ω", "ə", "é", "£", "→", "■", "Ж"];
 /// How many recent ones are kept in each half.
 pub const RECENT: usize = 18;
-/// The five skin tones Unicode has, light to dark.
-const TONES: [char; 5] = ['\u{1F3FB}', '\u{1F3FC}', '\u{1F3FD}', '\u{1F3FE}', '\u{1F3FF}'];
+/// The five skin tones Unicode has, light to dark. By their numbers: they only go into a text behind another
+/// character, and are never drawn by the fonts of our buttons.
+const TONES: std::ops::RangeInclusive<u32> = 0x1F3FB..=0x1F3FF;
 const AS_EMOJI: char = '\u{FE0F}';
 
 /// The two halves of the panel.
@@ -79,7 +80,7 @@ impl Half {
 
 /// `text` without its skin tone and without the sign that only asks for the emoji's picture.
 fn plain(text: &str) -> String {
-    text.chars().filter(|c| *c != AS_EMOJI && !TONES.contains(c)).collect()
+    text.chars().filter(|c| *c != AS_EMOJI && !TONES.contains(&u32::from(*c))).collect()
 }
 
 /// The emoji (card 625). Read from the program's own list the first time.
@@ -207,7 +208,8 @@ fn rank(e: &Entry, query: &str, tokens: &[&str]) -> Option<u8> {
 impl Entry {
     /// The text with skin tone `tone` (1 to 5, light to dark; 0 = yellow). Two people get the same one twice.
     pub fn toned(&self, tone: u8) -> std::borrow::Cow<'static, str> {
-        let Some(tone) = usize::from(tone).checked_sub(1).and_then(|t| TONES.get(t)).filter(|_| !self.tones.is_empty()) else {
+        let sign = usize::from(tone).checked_sub(1).and_then(|t| TONES.clone().nth(t)).and_then(char::from_u32);
+        let Some(tone) = sign.filter(|_| !self.tones.is_empty()) else {
             return self.text.into();
         };
         let takes = |i: usize| self.tones.bytes().any(|d| usize::from(d.wrapping_sub(b'0')) == i);
@@ -218,7 +220,7 @@ impl Entry {
                 out.push(c);
             }
             if takes(i) {
-                out.push(*tone);
+                out.push(tone);
             }
         }
         out.into()
