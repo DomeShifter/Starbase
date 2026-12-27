@@ -187,8 +187,7 @@ pub(super) fn tiles_of(
         return Ok((people_copies::apart(mine), version));
     }
     let cover = if let Who::Person(p) = who { chosen_cover(s, p, user(me)) } else { None };
-    let tiles =
-        s.with_db(|ix| people_copies::tiles(ix, model, user(me), mine, cover)).map_err(|_| error(500, "couldn't read the faces"))?;
+    let tiles = s.with_db(|ix| people_copies::tiles(ix, model, user(me), mine, cover)).map_err(|_| error(500, "couldn't read the faces"))?;
     let version = format!("{version}{}", people_copies::version(mine, &tiles));
     Ok((tiles, version))
 }

@@ -437,7 +437,10 @@ fn grouping_20000_faces() {
                 for b in a + 1..5 {
                     let (x, y) = (t(i + a).min(t(i + b)), t(i + a).max(t(i + b)));
                     for (x, y) in [(x.clone(), y.clone()), (format!("z{x}"), format!("z{y}"))] {
-                        c.execute("INSERT INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES(?1, ?2, 0, 1, ?3, 1, 'saved')", params![x, y, CHECK_VERSION])?;
+                        c.execute(
+                            "INSERT INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES(?1, ?2, 0, 1, ?3, 1, 'saved')",
+                            params![x, y, CHECK_VERSION],
+                        )?;
                     }
                 }
             }
