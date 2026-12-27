@@ -15,6 +15,22 @@ use egui::{Pos2, Rect, Ui, text::CCursor, vec2};
 
 use crate::{house, spelling};
 
+/// Gives the notes editor the shared checker and the person's dictionary.
+pub(super) fn lend_spelling() {
+    starbase_design::rich_note::edit::link::set_spell(starbase_design::rich_note::edit::link::SpellHook {
+        generation: spelling::generation,
+        check: spelling::check_ranges,
+        suggest: spelling::suggestions,
+        ignore: spelling::ignore_word,
+        ignore_icon: || crate::icons::icon("close"),
+        rows: |ui, word, marked| {
+            let here = WordHere { word: word.into(), marked };
+            spelling::menu_rows(ui, &here, "kanban:spell:")
+        },
+        act: spelling::word_act,
+    });
+}
+
 /// One underlined word of the field being edited (for the test hook).
 struct Mark {
     field: String,
@@ -439,7 +455,7 @@ mod tests {
             |ui, (text, at): &mut (String, Option<Rect>)| {
                 egui_extras::install_image_loaders(ui.ctx());
                 spelling::from_text(ui.ctx());
-                crate::home::kanban::lend_spelling();
+                lend_spelling();
                 *at = starbase_design::rich_note::edit::rich_note_edit(ui, "s634", text, crate::theme::look(), "", 300.0).rect;
                 house::show_message(ui.ctx());
             },

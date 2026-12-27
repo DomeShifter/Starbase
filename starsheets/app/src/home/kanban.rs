@@ -310,22 +310,6 @@ fn toolbar_icons() -> starbase_design::rich_note::edit::toolbar::ToolbarIcons {
     }
 }
 
-/// Gives the notes editor the shared checker and the person's dictionary.
-pub(super) fn lend_spelling() {
-    starbase_design::rich_note::edit::link::set_spell(starbase_design::rich_note::edit::link::SpellHook {
-        generation: crate::spelling::generation,
-        check: crate::spelling::check_ranges,
-        suggest: crate::spelling::suggestions,
-        ignore: crate::spelling::ignore_word,
-        ignore_icon: || crate::icons::icon("close"),
-        rows: |ui, word, marked| {
-            let here = starbase_design::ui::word_menu::WordHere { word: word.into(), marked };
-            crate::spelling::menu_rows(ui, &here, "kanban:spell:")
-        },
-        act: crate::spelling::word_act,
-    });
-}
-
 /// Writers edit the notes as a page (card 171 slice 2, frames r2-1 and r2-3): same box as the
 /// read view, accent border while typing, "Add notes…" while empty, long notes scroll inside.
 /// Every change goes into the card's notes text at once, so the card's own save path saves it.
@@ -333,7 +317,7 @@ pub(super) fn lend_spelling() {
 fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
     let look = theme::look();
     crate::spelling::ensure_loaded();
-    lend_spelling();
+    super::kanban_spell::lend_spelling();
     ui.label("Notes");
     let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
     let focused = starbase_design::rich_note::edit::has_focus(ui.ctx(), NOTE_EDIT);
