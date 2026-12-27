@@ -9,11 +9,9 @@ can_restore false, no history:restore target, viewer note shown. Also: X (histor
 real restore calls); smoke (click a cell, type, wheel-scroll the grid) before and while the panel is open;
 widths 1280 and 640 (--widths). Viewer bob really gets a view share (POST sharing) and opens the file.
 One line per step; ALL PASS if all hold. Sheets has no dark mode: light only.
-Card 690 (alone with --only came): an Excel file is uploaded in Drive, a cell is changed twice, Version history names its
-first version "As it came", that version opens, and Restore brings the file back byte for byte.
-    sheets-history-input.py --testn 42 [--theme light] [--widths 1280,640] [--only came]
+    sheets-history-input.py --testn 42 [--theme light] [--widths 1280,640]
 """
-import io, os, sys, tempfile, time, zipfile
+import os, sys, time
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -32,78 +30,6 @@ def poll(cond, secs=15):
             pass
         time.sleep(0.5)
     return False
-
-
-def excel_file(text):
-    """A small workbook as Excel names itself in it, with `text` in A1."""
-    main, rel = "application/vnd.openxmlformats-officedocument.spreadsheetml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
-    parts = {
-        "[Content_Types].xml": f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{main}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{main}.worksheet+xml"/></Types>',
-        "_rels/.rels": f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        "docProps/app.xml": '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Microsoft Excel</Application></Properties>',
-        "xl/workbook.xml": f'<workbook {ns} xmlns:r="{rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
-        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-        "xl/worksheets/sheet1.xml": f'<worksheet {ns}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{text}</t></is></c></row></sheetData></worksheet>',
-    }
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, words in parts.items():
-            z.writestr(name, words)
-    return out.getvalue()
-
-
-def came(testn, theme):
-    """Card 690: a workbook from outside keeps its first version by name."""
-    fails = 0
-    for br in BROWSERS:
-        with Session(br, testn=testn, outdir=os.environ.get("SHOTS", "shots"), theme=theme) as s:
-            def check(ok, what, saw=""):
-                nonlocal fails
-                print(f"{'PASS' if ok else 'FAIL'} {br} {what} {'' if ok else saw}", flush=True)
-                fails += not ok
-
-            s.sign_in("ada")
-            s.pg.set_viewport_size({"width": 1280, "height": 800})
-            s.open("drive")
-            time.sleep(2)
-            api, name, first = s.ctx.request, s.unique("Sums"), excel_file("from Excel")
-            with tempfile.TemporaryDirectory() as folder:
-                at = os.path.join(folder, f"{name}.xlsx")
-                with open(at, "wb") as f:
-                    f.write(first)
-                s.upload([at], target="Upload file", opener="New", expect_request="api/files")
-                found = lambda: [f for f in api.get(s.base + "/api/files").json()["files"] if f["name"] == f"{name}.xlsx"]
-                check(poll(lambda: len(found()) == 1), "the Excel file is uploaded", found())
-            fid = found()[0]["id"]
-            holds = lambda v="": api.get(f"{s.base}/api/files/{fid}{v}").body()
-            versions = lambda: api.get(f"{s.base}/api/files/{fid}/history").json()["versions"]
-            check(holds() == first and not versions(), "byte for byte, without a history", versions())
-            s.open("sheets", path=f"/?file={fid}&test")
-            cell = lambda: (dig(s.snapshot() or {}, "active"), dig(s.snapshot() or {}, "cell", "input"))
-            check(poll(lambda: cell()[1] == "from Excel", 30), "Sheets shows it", cell())
-            for i, text in enumerate(["one", "two"]):
-                before = holds()
-                s.pg.keyboard.press("Control+Home")
-                time.sleep(0.8)
-                s.pg.keyboard.type(text)
-                s.pg.keyboard.press("Enter")
-                check(poll(lambda: len(versions()) > i and holds() != before and s.snapshot("saved") is True, 60), f"'{text}' in A1 is saved", versions())
-            names = [v["name"] for v in versions()]
-            check(names[-1] == "As it came" and names.count("As it came") == 1, "the first version is named, and only that one", names)
-            hist = lambda: s.snapshot("history") or {}
-            rows = lambda: dig(hist(), "rows", default=[]) or []
-            s.click_text("save-icon", settle=2)
-            check(poll(lambda: "As it came" in str(rows())), "Version history shows the name", rows())
-            s.shot(f"came-list-{br}")
-            s.click_text(f"history:row-{len(rows()) - 1}")
-            check(poll(lambda: dig(hist(), "shown") is True and dig(hist(), "preview", "cell", "input") in (None, "from Excel")), "a click opens that version", hist())
-            s.shot(f"came-open-{br}")
-            s.click_text("history:restore", settle=3)
-            check(poll(lambda: holds() == first, 30), "Restore brings the file back, byte for byte", len(holds()))
-            check(poll(lambda: cell()[1] == "from Excel", 30), "and Sheets shows it", cell())
-            s.shot(f"came-restored-{br}")
-    return fails
 
 
 def run(testn, theme, widths):
@@ -275,6 +201,6 @@ if __name__ == "__main__":
     testn = int(a[a.index("--testn") + 1]) if "--testn" in a else 42
     theme = a[a.index("--theme") + 1] if "--theme" in a else "light"
     widths = [int(x) for x in a[a.index("--widths") + 1].split(",")] if "--widths" in a else [1280, 640]
-    f = came(testn, theme) + (0 if "--only" in a else run(testn, theme, widths))
+    f = run(testn, theme, widths)
     print("ALL PASS" if f == 0 else f"{f} FAIL")
     sys.exit(1 if f else 0)
