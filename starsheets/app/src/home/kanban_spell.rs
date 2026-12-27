@@ -477,7 +477,8 @@ mod tests {
         h.event(egui::Event::Text("qzs".into()));
         h.run_steps(3);
         assert_eq!((spelling::dictionary_find().as_str(), h.state().0.as_str()), ("qzs", "house two"));
-        for _ in 0..3 {
+        // Out of the search box, then the window closes. One more would leave the notes.
+        for _ in 0..2 {
             h.key_press(egui::Key::Escape);
             h.run_steps(4);
         }
