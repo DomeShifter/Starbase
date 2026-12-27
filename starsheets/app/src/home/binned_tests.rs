@@ -148,6 +148,53 @@ fn a_shared_notice_waits_for_the_message() {
     assert!(message_bar::current(&ctx).is_none(), "also when the notice was there first");
 }
 
+/// The same for every message a page draws itself, and for both notices. Waiting doesn't keep the page drawing.
+#[test]
+fn both_notices_wait_for_any_message_of_the_page() {
+    use starbase_design::ui::message_bar;
+    let share = json!({"notices": [{"item": "folder", "key": "d2", "name": "Plans", "by": "Ben", "role": "edit", "at": 1}]});
+    for failed_move in [true, false] {
+        for drive in [true, false] {
+            let s = server(&["ada"]);
+            let mut d = Driver::drive(&s);
+            let ctx = d.h.ctx.clone();
+            d.home_mut().accounts = true;
+            d.frames(4);
+            let mut photos = (!failed_move).then(|| starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "Kept", Some("Undo")));
+            if failed_move {
+                let m = starbase_design::ui::Message::new(ctx.input(|i| i.time), "drive", "Not moved", Some("Try again"));
+                d.home_mut().big.message = Some((m, Default::default()));
+            }
+            // Photos' bars all go through this one call.
+            let mut frames = |d: &mut Driver, photos: &mut Option<starbase_design::ui::Message>| {
+                for _ in 0..4 {
+                    if photos.is_some() {
+                        let pass = ctx.cumulative_pass_nr();
+                        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("starbase_message_bar_own"), pass));
+                    }
+                    d.frames(1);
+                }
+            };
+            frames(&mut d, &mut photos);
+            let calm = ctx.has_requested_repaint();
+            if drive {
+                d.home_mut().drive_notice_arrived(&ctx, vec![("d9".into(), "Team".into(), "ben".into())]);
+            } else {
+                d.home_mut().share_notices_arrived(&ctx, Some(starbase_design::ui::share_notice::parse(&share)));
+            }
+            frames(&mut d, &mut photos);
+            let what = format!("failed move: {failed_move}, drive: {drive}");
+            assert!(message_bar::current(&ctx).is_none(), "{what}: it waits");
+            assert_eq!(ctx.has_requested_repaint(), calm, "{what}: without drawing all the time");
+            d.home_mut().big.message = None;
+            photos = None;
+            frames(&mut d, &mut photos);
+            let said = message_bar::current(&ctx).map(|m| m.text).unwrap_or_default();
+            assert!(said.contains(if drive { "Team" } else { "Plans" }), "{what}: {said:?}");
+        }
+    }
+}
+
 /// The page opens with it, and on a slow computer it stands still for seconds meanwhile: that takes nothing off the
 /// time to read it.
 #[test]

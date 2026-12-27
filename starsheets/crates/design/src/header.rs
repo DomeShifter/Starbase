@@ -814,6 +814,8 @@ const NAME_TEXT_KEY: &str = "starbase_header_name_text";
 /// The open name box: missing before all of its name was selected, `false` once it is, `true` from the first move or
 /// letter in it.
 const NAME_PICKED_KEY: &str = "starbase_header_name_picked";
+/// The name as the open box began.
+const NAME_FROM_KEY: &str = "starbase_header_name_from";
 
 /// The file name in the header, shared by every app so the name's text starts at the same x
 /// everywhere: shown, it is a plain click-to-rename label (no button padding); renaming, a text
@@ -831,9 +833,15 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         if may_rename && r.clicked() {
             *draft = Some(name.to_string());
         }
-        ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(NAME_PICKED_KEY)));
+        ui.data_mut(|d| {
+            d.remove_temp::<bool>(egui::Id::unique(NAME_PICKED_KEY));
+            d.remove_temp::<String>(egui::Id::unique(NAME_FROM_KEY));
+        });
         return None;
     };
+    // The file can get its real name under the open box (it was still opening, or somebody renamed it): a box in which
+    // nobody typed anything must not put the old one back.
+    let from = ui.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique(NAME_FROM_KEY), || text.clone()).clone());
     // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
     let font = font(ui.ctx(), NAME_TEXT);
     let width = (text_width(ui, text, NAME_TEXT) + 18.0).clamp(40.0, room.max(40.0));
@@ -891,8 +899,11 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
         let new = text.trim().to_string();
         *draft = None;
-        ui.data_mut(|d| d.remove_temp::<bool>(picked));
-        if !cancel && !new.is_empty() && new != name {
+        ui.data_mut(|d| {
+            d.remove_temp::<bool>(picked);
+            d.remove_temp::<String>(egui::Id::unique(NAME_FROM_KEY));
+        });
+        if !cancel && !new.is_empty() && new != name && new != from.trim() {
             return Some(new);
         }
     }
@@ -1376,6 +1387,40 @@ mod tests {
         }
         frame(vec![text("s")], false, &mut draft);
         assert_eq!(draft.as_deref(), Some("s"), "the next opening picks all of it again");
+    }
+
+    /// Card 639, all three apps: the box opened over the stand-in of a file still coming. Untouched, it renames nothing;
+    /// a name that was typed counts.
+    #[test]
+    fn a_name_nobody_typed_never_replaces_the_files_own() {
+        for (typed, want) in [(None, None), (Some("Trips"), Some("Trips"))] {
+            let ctx = egui::Context::default();
+            let mut draft = Some("Untitled".to_string());
+            let mut renamed = None;
+            let mut frame = |events: Vec<egui::Event>, name: &str| {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    if let Some(new) = name_box(ui, name, &mut draft, 300.0, true, Color32::BLACK) {
+                        renamed = Some(new);
+                    }
+                });
+                out.textures_delta.clear();
+            };
+            for _ in 0..3 {
+                frame(vec![], "Untitled");
+            }
+            if let Some(t) = typed {
+                frame(vec![egui::Event::Text(t.into())], "Untitled");
+            }
+            for _ in 0..2 {
+                frame(vec![], "Budget");
+            }
+            let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            frame(vec![enter], "Budget");
+            frame(vec![], "Budget");
+            assert_eq!(renamed.as_deref(), want, "typed: {typed:?}");
+            assert_eq!(draft, None);
+        }
     }
 
     /// Card 284: a press on the page (which grabs the keyboard in the same frame) saves the new

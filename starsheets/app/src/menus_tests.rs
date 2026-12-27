@@ -318,10 +318,10 @@ fn a_viewer_cannot_share_rename_or_bin_and_keeps_every_other_row() {
     assert_eq!(viewer, editor);
 }
 
-/// While the file loads or its live link is coming up, the sheet takes no typing yet; it is still the owner's.
+/// While its live link is coming up the sheet takes no typing yet; it is still the owner's.
 #[test]
 fn an_owner_whose_file_is_still_coming_keeps_the_rows() {
-    for state in [SaveState::Opening, SaveState::Connecting, SaveState::Offline] {
+    for state in [SaveState::Connecting, SaveState::Offline] {
         let mut h = on_server(state);
         h.state_mut().0.session.read_only = true;
         h.run_steps(2);
@@ -336,7 +336,7 @@ fn rename_and_move_to_bin_are_grey_only_when_they_cannot_work() {
     let all = [
         (SaveState::Saved, true),
         (SaveState::Saving, true),
-        (SaveState::Opening, true),
+        (SaveState::Opening, false),
         (SaveState::Connecting, true),
         (SaveState::Offline, true),
         (SaveState::SignedOut, true),
@@ -349,7 +349,8 @@ fn rename_and_move_to_bin_are_grey_only_when_they_cannot_work() {
         for id in ["panel:rename", "panel:bin"] {
             assert_eq!(shell::entry_enabled(&h.state().0, &h.ctx, id), can, "{state:?} {id}");
         }
-        assert_eq!(shell::entry_enabled(&h.state().0, &h.ctx, "panel:share"), can, "{state:?} Share");
+        let share = can || state == SaveState::Opening; // its own rule: CAN_SHARE
+        assert_eq!(shell::entry_enabled(&h.state().0, &h.ctx, "panel:share"), share, "{state:?} Share");
     }
 }
 
@@ -480,6 +481,41 @@ fn an_escaped_rename_changes_nothing_and_does_not_come_back() {
         press(&mut h, menus::SHOW_MENUS.keys);
         assert_eq!(h.state().1.renaming(), None);
     }
+}
+
+/// An empty spreadsheet stands for a file that is still coming: its name must never become the file's.
+#[test]
+fn nothing_is_renamed_while_the_file_is_still_coming() {
+    for click in [false, true] {
+        let mut h = on_server(SaveState::Opening);
+        let old = title(&h);
+        if click {
+            let at = h.get_all_by_label(&old).next().unwrap().rect().center();
+            for pressed in [true, false] {
+                h.event(Event::PointerMoved(at));
+                h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                h.step();
+            }
+        } else {
+            let ctx = h.ctx.clone();
+            shell::run_entry(&mut h.state_mut().0, &ctx, "panel:rename");
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().1.renaming(), None, "click: {click}");
+    }
+}
+
+#[test]
+fn a_name_being_typed_goes_with_its_document() {
+    let mut h = on_server(SaveState::Saved);
+    choose(&mut h, "File", "Rename");
+    type_text(&mut h, "Budget");
+    assert_eq!(h.state().1.renaming(), Some("Budget"), "control");
+    h.state_mut().0.session.new_workbook();
+    let new = title(&h);
+    h.run_steps(3);
+    press(&mut h, "Enter");
+    assert_eq!((title(&h), h.state().1.renaming()), (new, None));
 }
 
 /// Asked while the file became view only: nothing opens, then or when it can be changed again.

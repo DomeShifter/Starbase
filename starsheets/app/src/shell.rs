@@ -606,6 +606,8 @@ pub struct Shell {
     size_draft: Option<String>,
     /// The spreadsheet's name while it's being renamed (click the title).
     title_draft: Option<String>,
+    /// The document `title_draft` names; the draft goes when another one is on the page.
+    title_doc: Option<u64>,
     /// The custom colour picker (⊕ in the colour menus).
     custom: crate::colourpicker::CustomPicker,
     /// Format › Number › Custom currency.
@@ -758,6 +760,11 @@ impl Shell {
         // View › Show the menus, and its key (`sheets_keys`).
         if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(COMPACT_REQUEST))).is_some() {
             self.set_compact(!self.compact);
+        }
+        let doc = app.session.active().map(|d| d.uid);
+        if self.title_doc != doc {
+            self.title_doc = doc;
+            self.title_draft = None;
         }
         // File › Rename: the name stands above the menus, so they show again.
         if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(RENAME_REQUEST))).is_some() && can_rename(save_info(&ctx, false).kind) {
@@ -1293,9 +1300,10 @@ fn views_only(ctx: &egui::Context) -> bool {
 }
 
 /// Whether Rename and Move to bin can do anything: not for somebody who may not change the file, nor for a file that
-/// can't be found any more. Saving that waits (offline, signed out, a problem) takes nothing away from its owner.
+/// can't be found any more, nor while it is still coming: an empty spreadsheet stands for it then, and its name would
+/// become the file's. Saving that waits (offline, signed out, a problem) takes nothing away from its owner.
 fn can_rename(kind: Kind) -> bool {
-    !matches!(kind, Kind::ViewOnly | Kind::CommentOnly | Kind::Refused | Kind::Gone)
+    !matches!(kind, Kind::Opening | Kind::ViewOnly | Kind::CommentOnly | Kind::Refused | Kind::Gone)
 }
 
 /// Why a row is grey, where its sentence alone would leave somebody guessing.

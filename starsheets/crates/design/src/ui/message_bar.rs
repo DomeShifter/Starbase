@@ -87,7 +87,23 @@ fn colours(look: &Look) -> (Color32, Color32, Color32) {
 /// Draws `msg` (if it hasn't run out; `None` once it has, and the caller drops it). Hovering keeps
 /// it up. The caller acts on `action_clicked` / `closed` and drops its message then.
 pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) -> MessageBarOut {
-    message_bar_at(ctx, look, msg, None)
+    let out = message_bar_at(ctx, look, msg, None);
+    if out.bar.is_some() {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(own_id(), pass));
+    }
+    out
+}
+
+fn own_id() -> egui::Id {
+    egui::Id::unique("starbase_message_bar_own")
+}
+
+/// Whether a page draws a message of its own ([`message_bar`]) in this frame or the last one. The app-wide message
+/// ([`say`]) has the same place: one that can wait, waits.
+pub fn own_showing(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(own_id())).is_some_and(|p| p + 1 >= pass)
 }
 
 /// Like [`message_bar`], but with `inside` set it sits centred on that rect's bottom edge (a dialog
