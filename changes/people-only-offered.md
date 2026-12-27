@@ -3,7 +3,8 @@
 - The same goes for faces found later in an old photo, and for the faces of a photo you edit, also when nobody was found in it before you turned or cropped it.
 - After this update the faces already in your library are only offered too, whatever was answered before.
 - Turn a photo and turn it back: the people in it keep their names. Before, a named face was gone from the photo until it was turned again.
-- That also goes for photos turned before this update.
+- A photo turned before this update shows what it showed before when it is turned back; nothing is taken away.
+- When a photo is looked at again and no face is found, the names given in it stay.
 - Two people in one photo who look alike keep their own names when it is turned or cropped. Before, the one without a name could take the other's.
 - Faces in new photos that clearly match somebody still join by themselves, as before.
 - A guess whose "Yes, this is Sam" you had taken back no longer gets that Yes again when somebody undoes a later change to the face.
@@ -22,5 +23,5 @@ Data checklist:
 - At the same time: the note is written in the same step as the answer; a grouping worked out before the answer and written after it adds nobody.
 - Partly failed: answer and note are saved together or not at all.
 - Through the route: naming, merging and Undo are tested through the server's own routes.
-- Privacy: nothing new leaves the server or goes into a log.
-- Old data: three small tables of its own, made when first used; no new index version, so the version before opens it. The first start puts down once which photos were looked at and that the faces there are only offered.
+- Privacy: face data somebody deleted doesn't return when a photo is turned back; nothing new leaves the server or goes into a log.
+- Old data: four small tables of its own, made when first used; no new index version, so the version before opens it. The first start puts down once which photos were looked at and that the faces there are only offered; it deletes nothing.
