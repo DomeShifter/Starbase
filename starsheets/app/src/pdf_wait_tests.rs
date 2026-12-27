@@ -80,6 +80,16 @@ fn it_waits_while_a_font_is_coming_and_says_which_one_never_came() {
     }
 }
 
+/// The server has sent the font, but the screen doesn't draw in it yet: the PDF would have another one.
+#[test]
+fn a_font_that_has_only_just_come_is_waited_for() {
+    let mut b = bench(Load::Got);
+    b.app.run_or_alert("file.exportPdf", json!({}));
+    b.frame(0.1);
+    b.frame(0.1);
+    assert!(b.made.borrow().is_empty());
+}
+
 /// A font that failed before is asked for again, and the PDF doesn't wait once it failed again.
 #[test]
 fn a_font_that_failed_gets_one_more_try() {
