@@ -7,12 +7,17 @@ use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::json;
 use starbase_spell::own_words::{Entry, Words, key};
 
-use crate::shell_tests::{Win, body_text, keys, serve, steps, type_text, window};
+use crate::shell_tests::{Win, body_text, keys, serve_with, steps, type_text, window};
 
 type H = Harness<'static, Win>;
 
 const REMOVE: &str = "Remove \u{201c}Qzmenu\u{201d} from dictionary";
 const OPEN: &str = "My dictionary\u{2026}";
+const TEXT: &str = "House Qzmenus Qzadd two";
+
+fn serve(server: &mut Words) {
+    serve_with(server, TEXT);
+}
 
 /// Right-click in the middle of the letters `a..b` of the only line, with the mouse.
 fn right_click(h: &mut H, a: usize, b: usize) {
@@ -77,8 +82,7 @@ fn s634_the_dictionary_from_the_page() {
     let mut h = window(1400.0);
     crate::words::ask_read();
     serve(&mut server);
-    let text = "House Qzmenus Qzadd two";
-    type_text(&mut h, text);
+    type_text(&mut h, TEXT);
     let before = body_text(&mut h);
 
     // A word of the language: only the window.
