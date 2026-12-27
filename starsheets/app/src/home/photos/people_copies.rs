@@ -196,7 +196,7 @@ fn mark_words(files: usize) -> String {
 
 /// The mark at the lower right of a face at `rect`: the copy sign and how many files. Filled under the pointer.
 /// It takes its own clicks, not the face's.
-pub(super) fn mark(ui: &Ui, ctx: &egui::Context, rect: Rect, i: usize, f: &FaceCard) -> egui::Response {
+pub(super) fn mark(ui: &mut Ui, ctx: &egui::Context, rect: Rect, i: usize, f: &FaceCard) -> egui::Response {
     let n = mark_words(f.files());
     let text = |c| ui.painter().layout_no_wrap(n.clone(), egui::FontId::proportional(house::NOTE), c);
     let w = MARK_ICON + text(Color32::WHITE).size().x + 20.0;
@@ -217,7 +217,7 @@ pub(super) fn mark(ui: &Ui, ctx: &egui::Context, rect: Rect, i: usize, f: &FaceC
     if shown.height() >= MARK_H / 2.0 {
         house::target(ctx, &format!("people:face-copies:{i}"), shown);
     }
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} copies", f.files())));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} copies", f.files())));
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} copies", thousands(f.files() as u64)))
 }
 
