@@ -4,7 +4,7 @@
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::book::{Notebook, State};
-use super::state::{Editor, ItemOp, Leave, Notes, Response, ShelfRow, Words};
+use super::state::{Closing, Editor, ItemOp, Leave, Notes, Response, ShelfRow, Words};
 
 const TYPED: &str = "words typed just now";
 
@@ -670,5 +670,53 @@ fn notes_typed_then_deleted_on_the_wall_saves_first() {
         } else {
             assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
         }
+    }
+}
+
+/// "Delete" in an open note that is gone already (another tab, another person): the words typed there go to the Bin.
+#[test]
+fn delete_in_an_open_note_that_is_gone_keeps_the_words() {
+    for forgotten in [false, true] {
+        let mut n = typing();
+        let book = n.book.as_mut().unwrap();
+        if forgotten {
+            book.notes.clear();
+        } else {
+            assert!(book.bin("a", "t2"));
+        }
+        assert!(n.close_note(Closing::Delete) && n.editor.is_none());
+        let kept = n.book.as_ref().unwrap().notes.iter().find(|x| x.text == TYPED).expect("the words are kept");
+        assert_eq!(kept.state, State::Binned);
+        assert_eq!((n.undo.as_ref(), n.said.as_ref()), (Some(&kept.id), None), "with its Undo");
+        assert!(n.ops.iter().any(|o| o.note == kept.id && o.what == "bin" && o.words == Words::Unsaved));
+        sends_a_new_note(&mut n, if forgotten { 1 } else { 2 });
+        // Nothing typed: nothing to keep.
+        let mut n = typing();
+        n.editor.as_mut().unwrap().text = "words".into();
+        n.book.as_mut().unwrap().notes.clear();
+        assert!(n.close_note(Closing::Delete) && n.book.as_ref().unwrap().notes.is_empty() && !n.unsent());
+    }
+}
+
+/// A delete that waits for a refused save isn't called done; once the save goes through, it is.
+#[test]
+fn a_delete_that_waits_for_a_refused_save_says_so() {
+    let theirs = br#"{"format":1,"notes":[]}"#.to_vec();
+    for refusal in [Response::Failed("The disk is full.".into()), Response::Newer(theirs, "v2".into())] {
+        let mut n = typing();
+        assert!(n.close_note(Closing::Delete));
+        sends_it(&mut n);
+        answer(&mut n, refusal);
+        let mut h = body(n);
+        h.run_steps(3);
+        assert!(h.query_by_label("Note moved to the bin.").is_none());
+        assert!(h.query_by_label("The note goes to the bin once your changes are saved.").is_some());
+        assert!(h.query_by_label("The note you deleted isn't in the bin yet: it goes there once your changes are saved.").is_some());
+        h.state_mut().retry = true;
+        assert!(h.state_mut().sends_now(0.0).1.is_some());
+        answer(h.state_mut(), Response::Saved("v3".into()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Note moved to the bin.").is_some());
+        assert!(h.query_by_label("The note goes to the bin once your changes are saved.").is_none());
     }
 }

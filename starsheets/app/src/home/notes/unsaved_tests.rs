@@ -732,6 +732,70 @@ fn notes_typed_then_deleted_undo_brings_the_words_back() {
     }
 }
 
+/// Deleted, undone, typed in and deleted again while the server is away: the answers to the first two don't bring the
+/// note back on the wall, and pressing Delete again (or the Undo) does what it says.
+#[test]
+fn notes_typed_then_deleted_twice_the_bin_holds_the_words() {
+    let again = |line| {
+        let (mut n, mut s) = page();
+        delete(&mut n, "a");
+        assert_eq!(frame(&mut n, &mut s, Line::Away, 0.0), "bin");
+        undo(&mut n, "a");
+        n.dirty = true;
+        type_in(&mut n, "a", "typed");
+        delete(&mut n, "a");
+        n.dirty = true;
+        for (now, went) in [(100.0, "bin"), (101.0, "restore")] {
+            assert_eq!(frame(&mut n, &mut s, Line::Fine, now), went);
+        }
+        assert_eq!(frame(&mut n, &mut s, line, 102.0), "save");
+        (n, s)
+    };
+    for line in [Line::Away, Line::Lost, Line::Fine] {
+        let (mut n, mut s) = again(line);
+        let shows = n.book.as_ref().unwrap().get("a").unwrap().state;
+        if shows != State::Binned {
+            // On the wall again: the person deletes it once more.
+            delete(&mut n, "a");
+        }
+        settle(&mut n, &mut s);
+        assert_eq!(stored(&s, "a"), is("binned", "typed"));
+        assert_eq!(shows, State::Binned, "it was deleted");
+        all_well(&mut n, &mut s);
+        let (mut n, mut s) = again(line);
+        undo(&mut n, "a");
+        n.dirty = true;
+        settle(&mut n, &mut s);
+        assert_eq!(stored(&s, "a"), is("active", "typed"));
+        all_well(&mut n, &mut s);
+    }
+    // The page asks a second time for a delete that waits: that is no reason to send it without the words.
+    let (mut n, mut s) = page();
+    type_in(&mut n, "a", "typed");
+    delete(&mut n, "a");
+    n.queue_op("a", "bin");
+    n.dirty = true;
+    settle(&mut n, &mut s);
+    assert_eq!(stored(&s, "a"), is("binned", "typed"));
+}
+
+/// The same, and somebody else deleted the note forever meanwhile: the words typed here still reach the Bin.
+#[test]
+fn notes_typed_then_deleted_twice_and_gone_on_the_server() {
+    let (mut n, mut s) = page();
+    delete(&mut n, "a");
+    assert_eq!(frame(&mut n, &mut s, Line::Fine, 0.0), "bin");
+    undo(&mut n, "a");
+    n.dirty = true;
+    type_in(&mut n, "a", "typed");
+    delete(&mut n, "a");
+    n.dirty = true;
+    s.other(|b| b.notes.retain(|x| x.id != "a"));
+    settle(&mut n, &mut s);
+    assert_eq!(stored(&s, "a"), is("binned", "typed"));
+    assert!(n.problem().is_none() && !n.unsaved_work() && n.said.is_none(), "{:?} {:?}", n.problem(), n.said);
+}
+
 /// "Delete forever" straight after the delete: gone, and nothing is said about it.
 #[test]
 fn notes_typed_then_deleted_forever_is_gone() {
@@ -802,34 +866,36 @@ fn notes_typed_then_deleted_at_random() {
         for step in 0..30 {
             let i = dice(want.len());
             let (id, state) = (want[i].0.clone(), want[i].1);
-            let live = matches!(state, Some(State::Active | State::Archived));
-            // For a moment an answer can show a note where it was before the Undo: nothing to click then.
-            let shown = n.book.as_ref().unwrap().get(&id).map(|x| x.state) == state;
+            // Clicks go by what the page shows. For a moment an answer can show a note in the Bin that was undone.
+            let seen = n.book.as_ref().unwrap().get(&id).map(|x| x.state);
+            let live = |s: Option<State>| matches!(s, Some(State::Active | State::Archived));
+            assert!(live(state) || !live(seen), "round {round}: {id} was deleted and is back on the wall: {log:?}");
             match dice(12) {
-                0..=2 if live => {
+                0..=2 if live(state) => {
                     want[i].2 = format!("typed {step}");
                     type_in(&mut n, &id, &want[i].2);
                     log.push(format!("type {id} {step}"));
                 }
-                3 | 4 if live && shown => {
+                3 | 4 if live(seen) => {
                     delete(&mut n, &id);
                     n.dirty = true;
                     want[i].1 = Some(State::Binned);
                     log.push(format!("delete {id}"));
                 }
-                3..=5 if state == Some(State::Binned) && shown => {
+                3..=5 if seen == Some(State::Binned) => {
                     undo(&mut n, &id);
                     n.dirty = true;
                     want[i].1 = Some(n.book.as_ref().unwrap().get(&id).unwrap().state);
                     log.push(format!("undo {id}"));
                 }
-                6 if state == Some(State::Binned) && shown => {
+                // Not while an Undo of it waits: the server refuses that, and the note goes to the Bin.
+                6 if state == Some(State::Binned) && seen == state => {
                     forget(&mut n, &id);
                     want[i].1 = None;
                     log.push(format!("forget {id}"));
                 }
                 // Not while an Undo of it waits: its answer puts the note back where the server has it.
-                6 if state == Some(State::Active) && shown && n.ops.iter().all(|o| o.note != id) => {
+                6 if state == Some(State::Active) && seen == state && n.ops.iter().all(|o| o.note != id) => {
                     assert!(n.book.as_mut().unwrap().archive(&id, "t5"));
                     n.dirty = true;
                     want[i].1 = Some(State::Archived);
