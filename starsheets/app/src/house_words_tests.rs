@@ -312,6 +312,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("slides/app/src/connect.rs", include_str!("../../../slides/app/src/connect.rs")),
     ("slides/app/src/dialog_kit.rs", include_str!("../../../slides/app/src/dialog_kit.rs")),
     ("slides/app/src/dialogs.rs", include_str!("../../../slides/app/src/dialogs.rs")),
+    ("slides/app/src/find.rs", include_str!("../../../slides/app/src/find.rs")),
     ("slides/app/src/fonts.rs", include_str!("../../../slides/app/src/fonts.rs")),
     ("slides/app/src/fullscreen.rs", include_str!("../../../slides/app/src/fullscreen.rs")),
     ("slides/app/src/history_web.rs", include_str!("../../../slides/app/src/history_web.rs")),
