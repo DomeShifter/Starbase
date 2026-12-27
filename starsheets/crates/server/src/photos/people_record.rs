@@ -263,7 +263,7 @@ fn no_word(c: &Connection, id: i64, want: &[(i64, i64)], by_hand: bool) -> rusql
     let mut open: HashMap<i64, Back> = HashMap::new();
     for &(face, person) in want {
         if let Some((key, _)) = state(c, face)? {
-            open.insert(face, Back { key, person, found: Some(person).filter(|_| by_hand), yes_back: false });
+            open.insert(face, Back { key, person, found: by_hand.then_some(person), yes_back: false });
         }
     }
     let mut out = HashSet::new();

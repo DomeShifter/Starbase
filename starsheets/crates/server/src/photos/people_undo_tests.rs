@@ -895,11 +895,8 @@ fn any_order_of_presses_undoes_exactly_its_own() {
                 let k = open[rng(&mut r) % open.len()];
                 let back: HashSet<i64> = ids.iter().copied().filter(|i| may_go_back(&t, &first[i], &all, k, *i, &before[i])).collect();
                 all[k].asked = true;
-                let no_yes: HashSet<i64> = back
-                    .iter()
-                    .copied()
-                    .filter(|i| Some(&all[k].faces[i].0).is_some_and(|w| w.auto != 0 && w.ok) && !yes_stands(&all, k, *i))
-                    .collect();
+                let no_yes: HashSet<i64> =
+                    back.iter().copied().filter(|i| all[k].faces[i].0.auto != 0 && all[k].faces[i].0.ok && !yes_stands(&all, k, *i)).collect();
                 let press = &all[k];
                 let done = match &press.send {
                     Some(send) => {
