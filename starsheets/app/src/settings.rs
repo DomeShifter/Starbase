@@ -18,27 +18,8 @@ pub const REQUEST: &str = "starsheets_settings";
 /// This app's own tab in the shared Settings window (card 130), after the account's tabs.
 pub const APP_TAB: &str = "This spreadsheet";
 
-/// How numbers are written: label, decimal mark, thousands separator.
-const SEPARATORS: &[(&str, char, char)] = &[("1,234.56", '.', ','), ("1.234,56", ',', '.'), ("1 234,56", ',', '\u{202f}'), ("1'234.56", '.', '\'')];
-
-/// Each locale's way of writing numbers (an index into SEPARATORS), in LOCALES order.
-const LOCALE_SEPARATORS: &[usize] = &[0, 0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 0];
-
-/// A locale: name, day first?, date, time and date-time formats.
-const LOCALES: &[(&str, bool, &str, &str, &str)] = &[
-    ("English (United Kingdom)", true, "dd/mm/yyyy", "hh:mm:ss", "dd/mm/yyyy hh:mm:ss"),
-    ("English (United States)", false, "m/d/yyyy", "h:mm:ss AM/PM", "m/d/yyyy h:mm:ss"),
-    ("English (Ireland)", true, "dd/mm/yyyy", "hh:mm:ss", "dd/mm/yyyy hh:mm:ss"),
-    ("English (Australia)", true, "d/mm/yyyy", "h:mm:ss AM/PM", "d/mm/yyyy h:mm:ss"),
-    ("English (Canada)", false, "yyyy-mm-dd", "h:mm:ss AM/PM", "yyyy-mm-dd h:mm:ss"),
-    ("Deutsch (Deutschland)", true, "dd.mm.yyyy", "hh:mm:ss", "dd.mm.yyyy hh:mm:ss"),
-    ("Español (España)", true, "d/m/yyyy", "hh:mm:ss", "d/m/yyyy hh:mm:ss"),
-    ("Français (France)", true, "dd/mm/yyyy", "hh:mm:ss", "dd/mm/yyyy hh:mm:ss"),
-    ("Italiano (Italia)", true, "dd/mm/yyyy", "hh:mm:ss", "dd/mm/yyyy hh:mm:ss"),
-    ("Nederlands (Nederland)", true, "d-m-yyyy", "hh:mm:ss", "d-m-yyyy hh:mm:ss"),
-    ("Português (Brasil)", true, "dd/mm/yyyy", "hh:mm:ss", "dd/mm/yyyy hh:mm:ss"),
-    ("日本語 (日本)", false, "yyyy/mm/dd", "hh:mm:ss", "yyyy/mm/dd hh:mm:ss"),
-];
+// One table for the page and the server, which reads a .csv with its owner's region.
+use starsheets_sync::region::{LOCALE_SEPARATORS, LOCALES, SEPARATORS};
 
 const DATE_FORMATS: &[&str] = &[
     "dd/mm/yyyy",
@@ -242,7 +223,7 @@ fn program() -> Where {
     if cfg!(any(target_arch = "wasm32", test)) { Where::Web } else { Where::Desktop }
 }
 
-/// GridCraft's input locale is one for the whole program: tests that set it take turns.
+/// Tests that set the input locale take turns (it is each thread's own since card 668; the turn also puts it back).
 #[cfg(test)]
 pub(crate) static INPUT_LOCALE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

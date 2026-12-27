@@ -24,6 +24,11 @@ Cases (each reads the BYTES the server has afterwards):
   undosheet: such a file, live: the second sheet is deleted and Ctrl+Z brings it back: both sheets and the word are in a copy.
   blankleft: such a file whose first sheet is blank, live: the other one is deleted: the .csv stays byte for byte as it was.
   live     : positive control: live editing works, the server saves the .csv; the page sends no save of its own.
+  dates    : (card 668) live editing blocked, a .csv with UK dates in several forms: a word in the first cell changes only that cell,
+             and a date typed below is written the way the file writes them.
+  dateslive: the same with live editing on.
+  cut      : (card 668) a .csv with more columns than a sheet has: it opens to read only and typing changes no byte.
+  cutblocked: the same with live editing blocked.
 Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case]."""
 import io, json, os, secrets, sys, time, traceback, urllib.parse, zipfile
 
@@ -31,11 +36,13 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live"]
+CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live", "dates", "dateslive", "cut", "cutblocked"]
 J = {"content-type": "application/json"}
 # Every line to the server fails, as behind a proxy that doesn't let WebSockets through.
 BLOCK = "(()=>{const W=WebSocket;window.__tries=0;window.WebSocket=class extends W{constructor(u,...a){window.__tries++;super('ws://127.0.0.1:9/none',...a)}}})()"
 CSV = b"name;amount\r\nrent;1200\r\nfood;300\r\n"
+DATES = b"Day,Due,Seen,Sent\r\n31/05/2026,03/04/2026,2026-03-04,31.5.26\r\n01/06/2026,05/04/2026,2026-12-14,1.6.26\r\n12/11/2026,06/07/2026,2026-01-01,12.11.26\r\n"
+CUT = b"name" + b"," * 16384 + b"last\r\nrent,1200\r\n"
 TSV = b"name\tamount\r\nrent\t1200\r\n"
 
 
@@ -517,6 +524,55 @@ def live(s, res):
     f.type(w)
     text_kept(res, f.saved(CSV, 60), w, b";", [b"rent;1200"])
     res["not sent by the page"] = not f.puts
+
+
+def first_cell(s):
+    s.click_xy(300, 300)
+    s.pg.keyboard.press("Control+Home")
+
+
+def dates(s, res, block=True):
+    f = File(s, "csv", DATES).open(block=block)
+    w = word()
+    first_cell(s)
+    s.pg.keyboard.type(w, delay=25)
+    s.pg.keyboard.press("Enter")
+    b, want = f.saved(DATES, 60), DATES.replace(b"Day", w.encode(), 1)
+    res["only the cell is another"] = b == want
+    s.pg.wait_for_timeout(1000)
+    first_cell(s)
+    for _ in range(4):
+        s.pg.keyboard.press("ArrowDown")
+    s.pg.keyboard.type("7/8/2026", delay=25)
+    s.pg.keyboard.press("Enter")
+    s.wait_for(lambda: b"/2026,,," in f.bytes_quiet(), 45, 1)
+    b = f.bytes()
+    print(f"    after a new date: {b!r}", flush=True)
+    res["a new date in the file's form, nothing else"] = b == want + b"07/08/2026,,,\r\n"
+    s.shot(f"{s.br}-dates-{'blocked' if block else 'live'}")
+
+
+def dateslive(s, res):
+    dates(s, res, block=False)
+
+
+def cut(s, res, block=False):
+    f = File(s, "csv", CUT).open(block=block)
+    s.shot(f"{s.br}-cut-opened-{'blocked' if block else 'live'}")
+    s.pg.keyboard.press("Escape")
+    s.pg.wait_for_timeout(1000)
+    first_cell(s)
+    s.pg.keyboard.type(word(), delay=25)
+    s.pg.keyboard.press("Enter")
+    s.pg.wait_for_timeout(12000)
+    print(f"    sent by the page: {f.puts}; the page says {f.chip()!r} ({f.more()})", flush=True)
+    s.shot(f"{s.br}-cut-{'blocked' if block else 'live'}")
+    res["the file is the same"] = f.bytes() == CUT
+    res["says so"] = f.chip() in ("View only", "Can't save")
+
+
+def cutblocked(s, res):
+    cut(s, res, block=True)
 
 
 def main():

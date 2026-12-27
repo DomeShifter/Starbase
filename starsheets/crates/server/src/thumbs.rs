@@ -162,7 +162,8 @@ pub fn forget(store: &Store, file: &str) {
 }
 
 /// Opens a spreadsheet file's bytes (xlsx, csv, ods…) or a Kanban board's and draws it.
-pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// `region`: whose dates a text file holds ([`crate::text_region`]).
+pub fn from_bytes(name: &str, bytes: &[u8], region: &starsheets_sync::InputLocale) -> Result<Vec<u8>, String> {
     // Each waiting request holds its file's bytes (up to MAX_READ): past a few, say "not now"
     // (the app shows a plain icon and asks again another time).
     let waiting = Waiting::enter(&WAITING)?;
@@ -171,9 +172,7 @@ pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     if crate::store::is_board(name) {
         return starsheets_sync::thumb::draw_board(bytes);
     }
-    let mut s = gridcraft_engine::Session::new();
-    let b64 = gridcraft_engine::io::base64_encode(bytes);
-    s.execute("file.open", serde_json::json!({ "name": name, "base64": b64 })).map_err(|e| e.to_string())?;
+    let s = crate::text_region::open(name, bytes, region)?;
     let wb = s.active().map(|d| d.wb.clone()).ok_or("nothing opened")?;
     drop(s);
     draw_one(&wb)
@@ -323,7 +322,7 @@ mod tests {
 
     #[test]
     fn draws_a_small_png() {
-        let png = super::from_bytes("t.csv", b"Name,Amount\nRent,1200\nFood,350.5\nA long piece of text that runs on,\n").unwrap();
+        let png = super::from_bytes("t.csv", b"Name,Amount\nRent,1200\nFood,350.5\nA long piece of text that runs on,\n", &Default::default()).unwrap();
         assert_eq!(&png[1..4], b"PNG");
         assert!(png.len() < 60_000, "{} bytes", png.len());
         // Something dark was drawn (the text), not just a white page with lines.
@@ -391,7 +390,7 @@ mod tests {
             let name = e.file_name().to_string_lossy().to_string();
             if name.ends_with(".xlsx") {
                 let t = std::time::Instant::now();
-                let png = super::from_bytes(&name, &std::fs::read(e.path()).unwrap()).unwrap();
+                let png = super::from_bytes(&name, &std::fs::read(e.path()).unwrap(), &Default::default()).unwrap();
                 eprintln!("{name}: {} bytes in {:?}", png.len(), t.elapsed());
                 std::fs::write(format!("{dir}/{name}.png"), png).unwrap();
             }

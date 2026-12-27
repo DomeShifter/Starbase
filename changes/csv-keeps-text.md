@@ -1,0 +1,10 @@
+### Fixed
+- Sheets: changing one cell of a .csv or .tsv no longer rewrites the dates in the rest of the file the American way (31/05/2026 became 5/31/2026). Every date is saved the way it was written, also years first, two-digit years, dots and month names.
+- Sheets: a date such as 03/04/2026 in a .csv is read the way the file's owner writes dates (their region in Sheets' settings), and as 3 April when they never chose one. It is the same day for everybody who opens the file.
+- Sheets: a new date in a .csv is written the way the file writes its other dates.
+- Sheets: a .csv with more rows or columns than a sheet can hold opens to read only and says so. Until now the part that did not fit was lost at the next save.
+
+Known limits: numbers with zeros in front (007), zeros at the end (1.50) and very long numbers in a .csv are still shortened when the file is saved. That follows in the next change.
+
+Can now: change a cell in a .csv without its dates being rewritten
+Area: Sheets

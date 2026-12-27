@@ -7,6 +7,12 @@ use starbase_design::saved::Facts;
 
 use crate::shell::SaveState;
 
+/// Whether the open file is a text file with more in it than a sheet can hold (card 668). Only its first part is here,
+/// so it is there to read only, with live editing or without.
+pub(crate) fn cut_on_opening(session: &gridcraft_engine::Session) -> bool {
+    session.active().is_some_and(|d| d.wb.csv_cut)
+}
+
 /// A viewer's tab says "View only" (inside a shared drive, with why); only a tab that has joined
 /// AND may edit says "Saving…" or "Saved". `dirty`: something is not in the file on the server yet;
 /// `unsaved`: this tab holds changes the server has not confirmed. `problem`: why the server

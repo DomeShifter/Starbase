@@ -661,7 +661,7 @@ impl Files {
                         let (saved, by) = last_save(last);
                         self.link = Some(Link { doc, id, name, version, folder, saved, by });
                         self.absent = None;
-                        app.session.read_only = false;
+                        app.session.read_only = crate::liveline::cut_on_opening(&app.session);
                         self.restore = Some(doc);
                         app.after_engine();
                     }
