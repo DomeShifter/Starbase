@@ -1,6 +1,8 @@
 ### Fixed
 - Photos › People: after you name somebody, merge, answer Yes or No, hide a face, give a face to somebody or press Undo, faces that were already found in your photos are never added to a person without you seeing them. They come up as a question ("Is this Sam?"), however much they look alike. Before, one answer could pull in faces nobody had looked at (card 653).
-- The same goes for faces found later in an old photo, and for the faces of a photo you edit.
+- The same goes for faces found later in an old photo, and for the faces of a photo you edit, also when nobody was found in it before you turned or cropped it.
+- After this update the faces already in your library are only offered too, whatever was answered before.
+- Turn a photo and turn it back: the people in it keep their names. Before, a named face was gone from the photo until it was turned again.
 - Faces in new photos that clearly match somebody still join by themselves, as before.
 - A guess whose "Yes, this is Sam" you had taken back no longer gets that Yes again when somebody undoes a later change to the face.
 
@@ -19,4 +21,4 @@ Data checklist:
 - Partly failed: answer and note are saved together or not at all.
 - Through the route: naming, merging and Undo are tested through the server's own routes.
 - Privacy: nothing new leaves the server or goes into a log.
-- Old data: one small table of its own, made when first used; no new index version, so the version before opens it.
+- Old data: three small tables of its own, made when first used; no new index version, so the version before opens it. The first start puts down once which photos were looked at and that the faces there are only offered.
