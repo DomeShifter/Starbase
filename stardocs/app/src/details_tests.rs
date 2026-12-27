@@ -517,7 +517,7 @@ fn who_saved_it_last_and_when() {
 /// The one sentence, whatever is in the file: nothing is counted, so it can't be wrong.
 #[test]
 fn an_emptied_author_says_that_names_can_still_be_in_the_file() {
-    const LINE: &str = "Names can still be in this file: each save adds yours as Last saved by, and comments and suggestions carry names.";
+    const LINE: &str = "Names can still be in this file: each save adds yours as Last saved by, and comments and suggestions carry names. For a copy without names: File > Download > Word, without names.";
     let alone: Change = |_| ();
     let commented: Change = |h| {
         run(h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 3}}));
