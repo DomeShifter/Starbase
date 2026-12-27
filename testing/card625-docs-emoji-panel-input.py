@@ -1,6 +1,6 @@
 """Card 625: Insert > Emoji in Docs with a real keyboard and mouse. Own test server only.
 S625_MODE=checks (default): one browser. S625_MODE=pics: pictures, light and dark, at 1200 and 1440. S625_MODE=scroll: how long the frames take."""
-import json, os, subprocess, sys, time
+import io, json, os, re, subprocess, sys, time, urllib.parse, zipfile
 from starbase_ui import Session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
@@ -71,6 +71,70 @@ def one(s):
     return panel(s).get("marked")
 
 
+def saved(s):
+    """The document's number, and its text part as the server has it."""
+    s.wait_for(lambda: s.snapshot("shell.saved") == "saved", 30); time.sleep(3)
+    fid = urllib.parse.parse_qs(urllib.parse.urlparse(s.pg.url).query)["file"][0]
+    raw = s.ctx.request.get(s.base + f"/api/files/{fid}").body()
+    try:
+        return fid, zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode()
+    except Exception as e:
+        return fid, f"{e} {raw[:60]}"
+
+
+def long_file():
+    """300 pages of plain text."""
+    ct, rel = "application/vnd.openxmlformats", "http://schemas.openxmlformats.org"
+    line = "The quick brown fox jumps over the lazy dog. " * 6
+    brk = '<w:r><w:br w:type="page"/></w:r>'
+    body = "".join(f'<w:p>{brk if i and i % 10 == 0 else ""}<w:r><w:t>{i} {line}</w:t></w:r></w:p>' for i in range(3000))
+    parts = {
+        "[Content_Types].xml": f'<Types xmlns="{rel}/package/2006/content-types"><Default Extension="rels" ContentType="{ct}-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{ct}-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "_rels/.rels": f'<Relationships xmlns="{rel}/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/document.xml": f'<w:document xmlns:w="{rel}/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>',
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, t in parts.items():
+            z.writestr(n, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + t)
+    return out.getvalue()
+
+
+def more(s):
+    """A selected word, Shift+Enter, Suggesting, and a long document."""
+    doc(s, "good word")
+    s.key("ctrl+shift+Left")
+    open_menu(s); typ("party popper"); one(s); s.key("shift+Return")
+    p = panel(s)
+    check("Shift+Enter replaces the selected word, the panel and its box stay", text(s) == "good 🎉" and p["open"] and p["keyboard"] is True, (text(s), p.get("query")))
+    typ("rocket"); one(s); s.key("Return")
+    check("the next word typed was a new search", text(s) == "good 🎉🚀" and not panel(s)["open"], text(s))
+    s.key("ctrl+z"); s.key("ctrl+z")
+    check("two Undos give the word back", text(s) == "good word", text(s))
+
+    doc(s, "keep word"); saved(s)
+    s.click_text("mode:dropdown"); time.sleep(0.6); s.click_text("mode:Suggesting"); time.sleep(0.8)
+    check("Suggesting is on", s.snapshot("mode") == "suggesting" or s.snapshot("shell.mode") == "suggesting", s.snapshot("shell"))
+    s.key("ctrl+shift+Left")
+    open_menu(s); typ("rocket"); one(s); s.key("Return")
+    xml = saved(s)[1]
+    ins, gone = re.findall(r"<w:ins .*?</w:ins>", xml), re.findall(r"<w:del .*?</w:del>", xml)
+    check("in Suggesting it is suggested, and the word struck out", any("🚀" in i for i in ins) and any("word" in d for d in gone), xml[-600:])
+
+    r = s.ctx.request.post(s.base + f"/api/files?name={s.unique('c625-long')}.docx&folder=ada&as_is=1", data=long_file(), headers={"content-type": "application/octet-stream"})
+    s.open("docs", path=f"/docs/?file={r.json()['id']}&test")
+    s.need(s.wait_for(lambda: "2999 The quick" in text(s), 90), "300 pages are open")
+    s.click_xy(640, 600, name="the page"); s.key("ctrl+End", settle=2)
+    open_menu(s); typ("party popper"); one(s)
+    t = time.time(); s.key("Return", settle=0)
+    ok = s.wait_for(lambda: text(s).endswith("🎉"), 10, 0.05)
+    print(f"  LONG the pick is in the text after {time.time() - t:.2f} s", flush=True)
+    typ("ab")
+    check("300 pages: it goes in at the end, and typing goes on", ok and text(s).endswith("🎉ab"), text(s)[-40:])
+    s.key("ctrl+z"); s.key("ctrl+z")
+    check("300 pages: Undo takes it back", text(s).endswith("dog."), text(s)[-40:])
+
+
 def checks(s):
     s.pg.on("request", lambda r: asked.append(r.url) if "NotoColorEmoji" in r.url else None)
     with s.setup():
@@ -135,14 +199,7 @@ def checks(s):
 
     # Kept on the account, and in the saved file.
     want = text(s)
-    s.wait_for(lambda: s.snapshot("shell.saved") == "saved", 30); time.sleep(3)
-    import io, urllib.parse, zipfile
-    fid = urllib.parse.parse_qs(urllib.parse.urlparse(s.pg.url).query)["file"][0]
-    raw = s.ctx.request.get(s.base + f"/api/files/{fid}").body()
-    try:
-        xml = zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode()
-    except Exception as e:
-        xml = f"{e} {raw[:60]}"
+    fid, xml = saved(s)
     check("the saved file has the same letters and no emoji font", "🇬🇧👍🏼" in xml and "Emoji" not in xml, xml[-500:])
     s.open("docs", path=f"/docs/?file={fid}&test")
     s.wait_for(lambda: text(s) == want, 30)
@@ -171,6 +228,8 @@ def checks(s):
         check("the pick goes in at my own cursor", mine.rstrip().endswith(want.rstrip() + "🎉"), mine)
         check("and bob has it", b.wait_for(lambda: text(b) == mine, 20), text(b))
         want = mine
+
+    more(s)
 
     # The font can't be had.
     s.ctx.route("**/NotoColorEmoji*", lambda route: route.abort())
