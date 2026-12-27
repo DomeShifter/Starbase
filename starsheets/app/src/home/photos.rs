@@ -2718,9 +2718,6 @@ mod tests {
         fn open(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-            Ok(())
-        }
         fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
@@ -2765,9 +2762,6 @@ mod tests {
             done(Ok((200, serde_json::to_vec(&body).unwrap())));
         }
         fn open(&self, _: &str, _: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
         fn pick_files(&self, _: crate::store::GotFile) {}

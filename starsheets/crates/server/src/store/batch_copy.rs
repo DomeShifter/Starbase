@@ -37,6 +37,8 @@ const FOLDER_GONE: &str = "The folder for the copies is gone.";
 const ACCOUNT_GONE: &str = "The account this was copied for is gone.";
 const UNREAD: &str = "Starbase couldn't read who shares what a moment ago, so the rest wasn't copied. Try again.";
 const FULL: &str = "The disk is full, so the rest wasn't copied.";
+/// Shown while a job is open and has no thread.
+pub(super) const DEAD: &str = "It stopped, and Starbase couldn't save that. The rest is copied the next time Starbase starts.";
 const NO_WRITE: &str = "The copies couldn't be written, so the rest wasn't copied. Try again.";
 
 /// The job stops, and this is what the person reads.
@@ -165,6 +167,42 @@ pub(super) struct Round {
     room_checked: bool,
 }
 
+/// The copy jobs of this process that have a thread, or are about to get one. A record that is still open
+/// without one can't go on before a restart: nobody waits for it.
+static LIVE: std::sync::Mutex<BTreeMap<(PathBuf, String), usize>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Its job has a thread for as long as this is there, however the thread ends.
+pub(super) struct Alive((PathBuf, String));
+
+impl Alive {
+    pub(super) fn new(store: &Store, id: &str) -> Alive {
+        let key = (store.root.clone(), id.to_string());
+        *LIVE.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
+        Alive(key)
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = live.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                live.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Also true while a new copy is being recorded ([`STARTING`]): its record is there before its thread.
+pub(super) fn alive(store: &Store, id: &str) -> bool {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    [id, STARTING].iter().any(|k| live.contains_key(&(store.root.clone(), k.to_string())))
+}
+
+/// Stands in [`LIVE`] for a copy that has no id yet.
+const STARTING: &str = "";
+
 /// Whether the job has dealt with this picture.
 fn dealt(rec: &Value, id: &str) -> bool {
     ["results", "failed", "there", "locked"].iter().any(|k| rec[*k].get(id).is_some())
@@ -182,12 +220,16 @@ pub(super) fn count(rec: &Value, what: &str) -> usize {
     rec[format!("{what}_n")].as_u64().map_or_else(|| rec[what].as_object().map_or(0, Map::len), |n| n as usize)
 }
 
-/// The file at `f` from its start and the one at `with`, read in pieces.
-fn same_bytes(f: &mut fs::File, with: &mut fs::File) -> io::Result<bool> {
+/// The file at `f` from its start and the one at `with`, read in pieces. `stop` (Cancel) ends it: not known to
+/// be the same.
+fn same_bytes(f: &mut fs::File, with: &mut fs::File, stop: &dyn Fn() -> bool) -> io::Result<bool> {
     use std::io::{Read, Seek};
     f.rewind()?;
     let (mut a, mut b) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
     loop {
+        if stop() {
+            return Ok(false);
+        }
         let n = f.read(&mut a)?;
         if n == 0 {
             return Ok(with.read(&mut b[..1])? == 0);
@@ -241,6 +283,7 @@ impl Store {
             "state": COPYING, "account": account, "folder": to["folder"], "folder_id": to["folder_id"], "again": again, "turn": turn,
             "there": {}, "locked": {}, "in_photos": in_photos,
         });
+        let _starting = Alive::new(self, STARTING);
         let id = self.new_batch(who, "copy", ids, &Map::new(), extra)?;
         let total = self.batch_rec(&id).map_or(0, |r| ids_of(&r, "ids").len());
         self.spawn_batch(&id);
@@ -265,6 +308,14 @@ impl Store {
         answered(&mut rec);
         self.save_batch(id, &rec)?;
         Ok(reply)
+    }
+
+    /// Cancel for a job that has no thread to see it: closed here.
+    pub(super) fn cancel_dead(&self, id: &str, mut rec: Value) -> io::Result<()> {
+        if rec["pending"].is_object() {
+            self.recover_copy_chunk(&mut rec)?;
+        }
+        self.close_cancelled(id, rec)
     }
 
     /// Cancelled: what is copied stays, and nothing is asked any more.
@@ -309,6 +360,13 @@ impl Store {
         })
     }
 
+    /// The path of the job's folder as it is now, for the person to open; where it was if it is gone or no
+    /// longer in their own files.
+    pub(super) fn copy_folder_now(&self, rec: &Value) -> String {
+        let now = rec["folder_id"].as_str().and_then(|id| self.folder_index().get(id).cloned());
+        now.filter(|f| space_of(f) == s(rec, "who")).unwrap_or_else(|| s(rec, "folder").to_string())
+    }
+
     /// The path of the picture `id` if this person may copy it.
     fn copy_source(&self, acc: &Access, locked: &HashMap<String, String>, id: &str) -> Result<String, Left> {
         if locked.get(id).is_some_and(|owner| owner == acc.me()) {
@@ -324,12 +382,47 @@ impl Store {
         if self.not_busy(path).is_err() { Err(Left::Why(crate::place::SOMETHING_MOVING)) } else { Ok(path.clone()) }
     }
 
-    /// A refusal is only sure when every shared drive could be read, and `acc` knows all of mine.
-    fn copy_refusals_sure(&self, acc: &Access) -> io::Result<()> {
-        match crate::drives::try_mine(self, acc.me()) {
-            Ok((mine, false)) if mine.iter().all(|(id, ..)| acc.in_my_drive(id)) => Ok(()),
-            _ => Err(told(UNREAD)),
+    /// "Not for you" about a picture in a shared drive is only sure when that drive's record could be read,
+    /// and `acc` knows it if I'm in it. Another drive's damaged record says nothing about this picture.
+    fn copy_refusals_sure(&self, acc: &Access, refused: &[String]) -> io::Result<()> {
+        if refused.is_empty() {
+            return Ok(());
         }
+        // Not from `acc`: a drive it couldn't read has no pictures there.
+        let index = self.raw_index();
+        let mut drives: Vec<&str> = refused.iter().filter_map(|id| space_of(index.get(id)?).strip_prefix('+')).collect();
+        drives.sort_unstable();
+        drives.dedup();
+        for id in drives {
+            match crate::drives::am_in(self, id, acc.me()) {
+                Ok(mine) if !mine || acc.in_my_drive(id) => {}
+                _ => return Err(told(UNREAD)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the hidden files of a job into `target` go: as high above it in the space as its disk reaches,
+    /// so that giving a copy its name is a rename, and the folder may move meanwhile.
+    fn stage_home(&self, target: &str) -> String {
+        let (disk, space) = (self.disk_of(target), space_of(target));
+        let mut home = target;
+        while home != space
+            && let Some((up, _)) = home.rsplit_once('/')
+            && self.disk_of(up) == disk
+        {
+            home = up;
+        }
+        home.to_string()
+    }
+
+    fn disk_of(&self, folder: &str) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(test)]
+        if tests::OTHER_DISK.with(|d| d.borrow().as_ref().is_some_and(|d| folder == d || folder.starts_with(&format!("{d}/")))) {
+            return Some(0);
+        }
+        fs::metadata(self.full(folder)).ok().map(|m| m.dev())
     }
 
     /// One chunk of the copy job `id`. Takes the store lock itself, twice, and copies in between.
@@ -393,7 +486,7 @@ impl Store {
         let turn = rec["turn"].as_u64();
         let earlier =
             |r: &Value| s(r, "state") == COPYING && s(r, "who") == s(&rec, "who") && r["turn"].as_u64() < turn && r["cancel"] != json!(true);
-        let mut wait = self.batches().values().any(earlier);
+        let mut wait = self.batches().iter().any(|(other, r)| earlier(r) && alive(self, other));
         if !wait {
             let before = failed_reads::count_here();
             let locked = crate::photolink::locked_owners(self).map_err(|_| failed_reads::locked_unknown())?;
@@ -401,13 +494,16 @@ impl Store {
             let target = self.copy_target(&rec, &acc)?;
             wait = self.not_busy_into(&target).is_err();
             if !wait {
-                let (mut items, mut bytes, mut to, mut refused) = (Vec::new(), 0u64, next, false);
+                let (mut items, mut bytes, mut to, mut refused) = (Vec::new(), 0u64, next, Vec::new());
+                let home = self.stage_home(&target);
                 for (k, fid) in ids.iter().enumerate().skip(next) {
                     if !dealt(&rec, fid) {
                         match self.copy_source(&acc, &locked, fid) {
                             Err(Left::Locked) => note(&mut rec, "locked", fid, json!(true)),
                             Err(Left::Why(why)) => {
-                                refused = true;
+                                if why == NOT_FOR_YOU {
+                                    refused.push(fid.clone());
+                                }
                                 note(&mut rec, "failed", fid, json!(why));
                             }
                             Ok(path) => {
@@ -416,7 +512,7 @@ impl Store {
                                     break;
                                 }
                                 bytes += size;
-                                items.push(Item { id: fid.clone(), path, stage: join(space_of(&target), &format!(".starbase-moving-{id}-{k}")) });
+                                items.push(Item { id: fid.clone(), path, stage: join(&home, &format!(".starbase-moving-{id}-{k}")) });
                             }
                         }
                     }
@@ -424,9 +520,7 @@ impl Store {
                         to = k + 1;
                     }
                 }
-                if refused {
-                    self.copy_refusals_sure(&acc)?;
-                }
+                self.copy_refusals_sure(&acc, &refused)?;
                 if failed_reads::count_here() != before {
                     return Err(told(UNREAD));
                 }
@@ -465,11 +559,15 @@ impl Store {
                 in_folder(&chunk.acc, &chunk.target).map(|p| (p.to_string(), round.sizes.get(p).copied().unwrap_or_else(|| look(p)))).collect();
         }
         let size = |p: &str| self.lstat(p).map_or(0, |m| m.len());
+        // With the edits file, which is copied too.
+        let whole = |p: &str| size(p) + size(&format!("{p}.xmp"));
         let needed: u64 = if round.room_checked {
-            chunk.items.iter().map(|i| size(&i.path)).sum()
+            chunk.items.iter().map(|i| whole(&i.path)).sum()
         } else {
             let known: HashSet<u64> = round.sizes.values().copied().collect();
-            chunk.rest.iter().filter_map(|i| chunk.acc.file_paths.get(i)).map(|p| size(p)).filter(|n| !known.contains(n)).sum()
+            // Only what will be copied counts.
+            let copied = chunk.rest.iter().filter(|i| chunk.acc.may_copy(i)).filter_map(|i| chunk.acc.file_paths.get(i));
+            copied.filter(|p| !chunk.acc.is_mine(p) && !known.contains(&size(p))).map(|p| whole(p)).sum()
         };
         if let Err(free) = place.room(&self.full(&chunk.target), needed) {
             let why = format!("There isn't enough space: it needs {} and {} is free.", transfer::gb(needed), transfer::gb(free));
@@ -500,13 +598,13 @@ impl Store {
             let mut same: Vec<&String> = round.sizes.iter().filter(|(_, n)| **n == m.len()).map(|(p, _)| p).collect();
             same.sort();
             for p in same {
-                if self.open_safe(p).is_some_and(|mut w| same_bytes(&mut f, &mut w).unwrap_or(false)) {
+                if self.open_safe(p).is_some_and(|mut w| same_bytes(&mut f, &mut w, &|| place.cancelled()).unwrap_or(false)) {
                     return Ok(Got::There { seen: seen_, path: p.clone() });
                 }
             }
             twin = before.iter().zip(&chunk.items).position(|(g, j)| {
                 matches!(g, Got::Staged { seen, twin: None, .. } if seen.2 == m.len())
-                    && fs::File::open(self.full(&j.stage)).is_ok_and(|mut w| same_bytes(&mut f, &mut w).unwrap_or(false))
+                    && fs::File::open(self.full(&j.stage)).is_ok_and(|mut w| same_bytes(&mut f, &mut w, &|| place.cancelled()).unwrap_or(false))
             });
         }
         let stage = self.full(&i.stage);
@@ -590,7 +688,7 @@ impl Store {
         // The folder moved, or is moving: the chunk is done again there.
         let here = target == chunk.target && self.not_busy_into(&target).is_ok();
         let listed: HashSet<&str> = in_folder(&acc, &target).collect();
-        let (mut refused, mut ready) = (false, Vec::new());
+        let (mut refused, mut ready) = (Vec::new(), Vec::new());
         for (k, (i, g)) in chunk.items.iter().zip(got).enumerate().filter(|_| here) {
             let path = match self.copy_source(&acc, &locked, &i.id) {
                 Err(Left::Locked) => {
@@ -598,7 +696,9 @@ impl Store {
                     continue;
                 }
                 Err(Left::Why(why)) => {
-                    refused = true;
+                    if why == NOT_FOR_YOU {
+                        refused.push(i.id.clone());
+                    }
                     note(&mut rec, "failed", &i.id, json!(why));
                     continue;
                 }
@@ -626,9 +726,7 @@ impl Store {
                 Got::Why(_) | Got::Changed => {}
             }
         }
-        if refused {
-            self.copy_refusals_sure(&acc)?;
-        }
+        self.copy_refusals_sure(&acc, &refused)?;
         // Names, each made on the disk at once so that nobody else takes it.
         let mut planned: Vec<(usize, String, String, u64, bool)> = Vec::new();
         // Of pictures with the same bytes the first one that may go does; the others are there then.
@@ -798,4 +896,4 @@ fn result(new: &str, to: &str) -> Value {
 
 #[cfg(test)]
 #[path = "batch_copy_tests.rs"]
-mod tests;
+pub(crate) mod tests;

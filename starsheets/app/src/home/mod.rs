@@ -3309,9 +3309,6 @@ mod info_save_keeps_viewer_tests {
         fn open(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-            Ok(())
-        }
         fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
@@ -3889,9 +3886,6 @@ mod start_in_the_asked_app_tests {
         fn call(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Done) {}
         fn call_if(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Option<String>, _: Done) {}
         fn open(&self, _: &str, _: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
         fn pick_files(&self, _: crate::store::GotFile) {}

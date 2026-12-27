@@ -18,9 +18,6 @@ impl Store for Fake {
     fn open_here(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-        Ok(())
-    }
     fn has_photos(&self) -> bool {
         true
     }

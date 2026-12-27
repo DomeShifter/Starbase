@@ -535,3 +535,67 @@ async fn copy_again_is_judged_at_that_moment() {
     assert_eq!(why(&v, &ids[0]), why(&v, &ids[2]));
     assert_eq!(w.on_disk("bob/Copies"), ["a.jpg", "b (2).jpg", "b.jpg", "keep.txt", "single.jpg"]);
 }
+
+/// A copy job whose thread is gone (its end couldn't be saved) holds up nobody's next copy, says that it
+/// stopped, and can be cancelled.
+#[tokio::test]
+async fn a_dead_job_holds_up_no_other() {
+    let w = world("dead").await;
+    let ids = w.ids(&["ann/Trip/a.jpg", "ann/Trip/b.jpg"]);
+    let dead = {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        job_test::planted(w.store(), &ids[1..])
+    };
+    let v = w.copied(&ids[..1]).await;
+    assert_eq!((&v["state"], &v["copied"]), (&json!("done"), &json!(1)), "{v}");
+    let v = w.status("bob", &dead).await;
+    assert!(v["state"] == "failed" && v["message"].as_str().unwrap().contains("It stopped"), "{v}");
+    w.ok("bob", "POST", &format!("/api/files/batch/{dead}/cancel"), json!({})).await;
+    assert_eq!(w.status("bob", &dead).await["state"], "cancelled");
+    assert_eq!(w.on_disk("bob/Copies"), ["a.jpg", "keep.txt"]);
+}
+
+/// A damaged record of somebody else's drive says nothing about pictures that aren't in it.
+#[tokio::test]
+async fn another_drives_damaged_record_stops_no_copy() {
+    let w = world("damaged").await;
+    let other = w.ok("cem", "POST", "/api/drives", json!({"name": "Other"})).await["id"].as_str().unwrap().to_string();
+    w.put(&format!("+{other}/in.jpg"), &picture(50));
+    w.put("bob/own.jpg", &picture(51));
+    w.scan();
+    let ids = w.ids(&["ann/Trip/a.jpg", "bob/own.jpg", "ann/ZZSECRETup/private.jpg"]);
+    let inside = w.id(&format!("+{other}/in.jpg"));
+    std::fs::write(w.store().full(&format!("+{other}/.drive.json")), b"{\"format\": 1,").unwrap();
+    let v = w.copied(&ids).await;
+    assert_eq!((&v["state"], &v["copied"], v["failed"].as_array().unwrap().len()), (&json!("done"), &json!(1), 2), "{v}");
+    // About one that is in it nobody knows.
+    let v = w.copied(&[inside]).await;
+    assert!(v["state"] == "failed" && v["message"].as_str().unwrap().contains("couldn't read who shares"), "{v}");
+}
+
+/// Under "all of My files" the copies are in the library at once, also in a folder Photos had not looked
+/// at yet.
+#[tokio::test]
+async fn copies_show_in_photos_in_a_folder_it_never_looked_at() {
+    let w = world("newfolder").await;
+    w.put("bob/Fresh/x.txt", b"x");
+    w.scan();
+    let job = w.started("bob", "bob/Fresh", &w.ids(&["ann/Trip/a.jpg"])).await;
+    let v = w.ended("bob", &job).await;
+    assert_eq!((&v["copied"], &v["in_photos"]), (&json!(1), &json!(true)), "{v}");
+    let all = w.ok("bob", "GET", "/api/photos?all=1", Value::Null).await;
+    assert!(all.to_string().contains(&copy_ids(&v)[0]), "{all}");
+}
+
+/// A page that opens later learns where the copies went, also after the folder got another name.
+#[tokio::test]
+async fn the_status_names_the_folder_as_it_is_now() {
+    let w = world("folder-now").await;
+    let v = w.copied(&w.ids(&["ann/Trip/a.jpg"])).await;
+    assert_eq!((&v["copied"], &v["folder"]), (&json!(1), &json!("bob/Copies")), "{v}");
+    let job = v["job"].as_str().unwrap();
+    w.ok("bob", "POST", "/api/folders/rename?path=bob/Copies&name=Holiday", Value::Null).await;
+    assert_eq!(w.status("bob", job).await["folder"], "bob/Holiday");
+    let list = w.ok("bob", "GET", "/api/files/batch", Value::Null).await;
+    assert_eq!(list[0]["folder"], "bob/Holiday", "{list}");
+}
