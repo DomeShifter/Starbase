@@ -79,6 +79,8 @@ pub enum Key {
     Account(&'static str),
     /// One part of an account setting that holds an object, e.g. ("sheets.formats", "locale").
     AccountField(&'static str, &'static str),
+    /// Every account setting whose name begins with this: one row for all of them.
+    AccountGroup(&'static str),
     /// A browser storage key.
     Browser(&'static str),
     /// A desktop program settings file.
@@ -432,7 +434,7 @@ pub const SECTIONS: &[Section] = &[
                 label: "Correct while I type",
                 sentence: "Only what you type from now on, in every document and on every computer.\nNot what you want? Press Ctrl+Z straight away, and what you typed is back.",
                 control: Control::Group,
-                key: Key::Account(crate::corrections::NAME),
+                key: Key::AccountGroup(crate::corrections::ACCOUNT),
                 kept: Kept::Account,
                 words: &["autocorrect", "quotes", "capitals", "abbreviation", "dash", "fraction", "link", "bullet", "list"],
                 owner_only: false,

@@ -2,13 +2,15 @@
 //! the row of the person's own abbreviations, and the ticks under "More corrections".
 
 use super::Look;
-use crate::corrections::{Correction, FIRST, MORE, ON, Piece, choose, chosen};
+use crate::corrections::{Correction, FIRST, MORE, ON, Piece, choose, chosen, stuck};
 use crate::current::{space, text};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, FontId, Layout, Rect, Sense, Stroke, Ui, UiBuilder, vec2};
 
 /// From one tick to the next.
 const TICK_ROW: f32 = 28.0;
+/// Under the switch while a choice waits for the account.
+const WAITS: &str = "What you chose counts on this page, but could not be saved to your account yet.";
 /// Where the examples start.
 const EXAMPLES: f32 = 282.0;
 
@@ -33,6 +35,10 @@ pub fn corrections_row(ui: &mut Ui, look: &Look, label: &str, sentence: &str, ab
     out.parts.push((ON.into(), switch.rect));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        if stuck() {
+            ui.add_space(space::XS);
+            ui.label(egui::RichText::new(WAITS).size(text::NOTE).color(look.text));
+        }
         ui.add_space(space::XS);
         ticks(ui, look, &FIRST, on, &mut out);
         ui.add_space(space::M);
@@ -189,8 +195,6 @@ mod tests {
         click(&mut h, "Correct while I type switch");
         assert_eq!((state(&h, "Curly quotes"), state(&h, "Dashes")), ((true, true), (false, true)));
     }
-
-    const WAITS: &str = "What you chose counts on this page, but could not be saved to your account yet.";
 
     /// The account's settings can't be read, or a save fails: said while a choice waits, and only then.
     #[test]

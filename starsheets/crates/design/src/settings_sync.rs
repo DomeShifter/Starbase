@@ -37,6 +37,8 @@ pub struct Local {
     /// The server has answered a read in this page's life (a cached copy alone is not enough to
     /// reset from: it may miss choices made elsewhere since).
     fresh: bool,
+    /// The server didn't take the last save.
+    failed: bool,
 }
 
 /// Reads `{name: {"v", "t"}}` strictly: `None` if anything in it is not a valid entry.
@@ -134,6 +136,12 @@ impl Local {
     /// Names chosen here and not yet taken by the server.
     pub fn pending(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
+    }
+
+    /// Whether a choice for `name` waits because the account could not be read or the last save failed,
+    /// not only because its save is about to go.
+    pub fn stuck(&self, name: &str) -> bool {
+        self.pending.contains_key(name) && (self.failed || !self.fresh)
     }
 
     /// Chooses `v` for `name` (`Value::Null` = back to the default) at `now` (millis). Refused,
@@ -234,6 +242,7 @@ impl Local {
             self.drop_all();
             return;
         }
+        self.failed = false;
         let unchanged = |p: &Map<String, Value>, n: &str, e: &Value| p.get(n) == Some(e);
         match (status, body.map(|b| &b["settings"])) {
             (200, Some(s)) if read_area(s).is_some() => {
@@ -251,7 +260,7 @@ impl Local {
                     }
                 }
             }
-            _ => self.retry_after = now + RETRY_MS,
+            _ => (self.failed, self.retry_after) = (true, now + RETRY_MS),
         }
     }
 }
@@ -332,6 +341,19 @@ pub fn raw(name: &str) -> Option<Value> {
         let _ = name;
         None
     }
+}
+
+/// See [`Local::stuck`].
+pub fn stuck(name: &str) -> bool {
+    with_local(|l| l.stuck(name)).unwrap_or(false)
+}
+
+/// Whether the question who is signed in here got no answer (offline, or the server had a fault).
+pub fn unanswered() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web::unanswered();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
 }
 
 /// Runs `f` on the copy of the person signed in here (`None` = no copy yet, or off the browser).
@@ -439,6 +461,12 @@ mod web {
         static WAS_FOCUSED: Cell<bool> = const { Cell::new(true) };
         /// Who `api/info` last said is signed in here.
         static KNOWN: RefCell<String> = const { RefCell::new(String::new()) };
+        /// The last `api/info` that asked who is signed in got no answer.
+        static UNANSWERED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn unanswered() -> bool {
+        UNANSWERED.with(Cell::get)
     }
 
     fn now() -> u64 {
@@ -564,7 +592,9 @@ mod web {
             // Who is signed in, and their settings for the first answer.
             let url = format!("{base}api/info");
             spawn(async move {
-                let Ok((200, Some(info))) = call("GET", url, None).await else { return };
+                let answer = call("GET", url, None).await;
+                UNANSWERED.with(|u| u.set(!matches!(answer, Ok((200, Some(_))))));
+                let Ok((200, Some(info))) = answer else { return };
                 let Some(owner) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else { return };
                 let cached = storage().and_then(|s| s.get_item(CACHE_KEY).ok().flatten());
                 // Another person's (or a damaged) copy reads as empty and is written over now.

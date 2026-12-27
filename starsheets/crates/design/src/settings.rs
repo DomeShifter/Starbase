@@ -43,8 +43,22 @@ pub const NAMES: &[(&str, Rule)] = &[
     ("scheme", |v| one_of(v, &["system", "light", "dark"])),
     // Card 627: the unit lengths are shown in (units.rs). Docs uses it; no app in the name.
     ("units", |v| one_of(v, &["auto", "cm", "in"])),
-    // Card 627: what is corrected while typing (corrections.rs): names with true or false.
-    (crate::corrections::NAME, crate::corrections::may_keep),
+    // Card 627: what is corrected while typing (corrections.rs): the switch over all, and each tick.
+    ("corrections.on", Value::is_boolean),
+    ("corrections.quotes", Value::is_boolean),
+    ("corrections.sentences", Value::is_boolean),
+    ("corrections.words", Value::is_boolean),
+    ("corrections.dashes", Value::is_boolean),
+    ("corrections.fractions", Value::is_boolean),
+    ("corrections.links", Value::is_boolean),
+    ("corrections.lists", Value::is_boolean),
+    ("corrections.two_capitals", Value::is_boolean),
+    ("corrections.caps_lock", Value::is_boolean),
+    ("corrections.days", Value::is_boolean),
+    ("corrections.raised", Value::is_boolean),
+    ("corrections.lines", Value::is_boolean),
+    ("corrections.emphasis", Value::is_boolean),
+    ("corrections.full_stop", Value::is_boolean),
     // Compact mode, one for every app.
     ("compact", Value::is_boolean),
     // Drive: list or grid; sort (3 digits: by, descending, folders mixed); list columns hidden;

@@ -54,7 +54,13 @@ fn parts_default(name: &str) -> Option<Value> {
 #[test]
 fn every_account_name_is_in_exactly_one_place() {
     for (name, _) in NAMES {
-        let whole = all_settings().filter(|(_, s)| s.key == Key::Account(name)).count();
+        let whole = all_settings()
+            .filter(|(_, s)| match s.key {
+                Key::Account(n) => n == *name,
+                Key::AccountGroup(start) => name.starts_with(start),
+                _ => false,
+            })
+            .count();
         let parts: Vec<&str> = all_settings()
             .filter_map(|(_, s)| match s.key {
                 Key::AccountField(n, f) if n == *name => Some(f),
@@ -148,6 +154,10 @@ fn kept_matches_key() {
                 assert_eq!(s.kept, Kept::Account, "{}", s.id);
                 assert!(crate::settings::known(n), "{}: {n} is not an account setting", s.id);
                 assert!(parts_default(n).is_none(), "{}: {n} is kept in parts: name the part", s.id);
+            }
+            Key::AccountGroup(start) => {
+                assert_eq!(s.kept, Kept::Account, "{}", s.id);
+                assert!(NAMES.iter().any(|(n, _)| n.starts_with(start)), "{}: no account setting begins with {start}", s.id);
             }
             Key::AccountField(n, f) => {
                 assert_eq!(s.kept, Kept::Account, "{}", s.id);
