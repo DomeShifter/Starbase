@@ -105,7 +105,9 @@ fn every_key_has_one_owner_however_the_frames_fall() {
 #[test]
 fn letters_before_ctrl_f_stay_on_the_page() {
     let mut h = strip();
-    frame(&mut h, vec![letters("a"), key(Key::F, CTRL), letters("b"), key(Key::F, CTRL), letters("c")]);
+    // Let go between the two, or the second is a repeat.
+    let up = Event::Key { key: Key::F, physical_key: None, pressed: false, repeat: false, modifiers: CTRL };
+    frame(&mut h, vec![letters("a"), key(Key::F, CTRL), up, letters("b"), key(Key::F, CTRL), letters("c")]);
     frame(&mut h, vec![letters("d")]);
     assert_eq!((h.state().page.as_str(), h.state().bar.find.as_str()), ("a", "cd"), "the second Ctrl+F selected the b");
 }
@@ -133,23 +135,4 @@ fn a_viewer_gets_no_replace() {
     frame(&mut h, vec![key(Key::H, CTRL), letters("a"), plain(Key::Tab), letters("b")]);
     h.run_steps(2);
     assert_eq!((h.state().bar.find.as_str(), h.state().bar.with.as_str(), h.state().bar.replace), ("ab", "", false));
-}
-
-#[test]
-fn zz_probe() {
-    let mut out = String::new();
-    for evs in [
-        vec![key(Key::F, CTRL), letters("b"), key(Key::F, CTRL), letters("c")],
-        vec![key(Key::F, CTRL), letters("b"), select_all(), letters("c")],
-        vec![key(Key::F, CTRL), letters("b"), letters("x"), key(Key::ArrowLeft, egui::Modifiers::NONE), letters("c")],
-    ] {
-        let mut h = strip();
-        frame(&mut h, evs);
-        out += &format!("{:?} ", h.state().bar.find);
-        frame(&mut h, vec![key(Key::F, CTRL), letters("m")]);
-        out += &format!("{:?} ", h.state().bar.find);
-        frame(&mut h, vec![letters("n"), key(Key::F, CTRL), letters("o")]);
-        out += &format!("{:?} | ", h.state().bar.find);
-    }
-    panic!("{out}");
 }
