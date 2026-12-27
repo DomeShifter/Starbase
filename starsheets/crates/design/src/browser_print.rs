@@ -259,7 +259,10 @@ mod web {
 
     /// Whether the browser shows PDFs itself; one set to download them never loads the frame.
     fn shows_pdfs() -> bool {
-        web_sys::window().and_then(|w| js_sys::Reflect::get(&w.navigator(), &"pdfViewerEnabled".into()).ok()).and_then(|v| v.as_bool()).unwrap_or(true)
+        web_sys::window()
+            .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"pdfViewerEnabled".into()).ok())
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
     }
 
     fn address(pdf: &[u8]) -> Result<String, JsValue> {

@@ -710,6 +710,8 @@ pub mod account;
 pub mod avatar_pic;
 pub mod fonts;
 pub use fonts::DEFAULT_FONT;
+#[cfg(feature = "egui")]
+pub mod browser_print;
 /// Card 495: where a comment goes in changed text.
 pub mod comment_place;
 #[cfg(test)]
@@ -718,8 +720,6 @@ mod comment_place_tests;
 pub mod comment_rule;
 #[cfg(test)]
 mod comment_rule_tests;
-#[cfg(feature = "egui")]
-pub mod browser_print;
 #[cfg(feature = "egui")]
 pub mod copy_out;
 #[cfg(all(test, feature = "egui"))]
