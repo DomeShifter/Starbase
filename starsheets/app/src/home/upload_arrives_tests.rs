@@ -465,6 +465,22 @@ fn a_resume_into_a_folder_that_is_gone_or_refused_says_so() {
     }
 }
 
+/// The person was taken out of the shared drive it was going to: the server doesn't name the folder.
+#[test]
+fn a_resume_into_a_drive_i_was_taken_out_of_lands_nowhere() {
+    let s = server();
+    let part = json!({"upload": "u1", "key": "", "folder": "", "name": "big.bin", "size": 10, "offset": 4});
+    s.on(Method::Get, "api/files/uploads", json!({"uploads": [part]}));
+    let mut d = Driver::at_folder(&s, "ada/B");
+    d.frames(4);
+    d.click("Resume");
+    d.frames(2);
+    pick(&mut d, vec![big(111)]);
+    assert!(saved(&s).is_empty() && started(&s).is_empty(), "{:?}", saved(&s));
+    d.expect_text("the folder it was going to is no longer open to you");
+    d.expect_no_text("Uploaded 1 of");
+}
+
 /// Another file than the ones that wait: it is not put anywhere, and that is said.
 #[test]
 fn a_file_picked_at_resume_that_none_waits_for_is_named() {

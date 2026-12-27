@@ -46,6 +46,8 @@ const STOPPED: &str = "you cancelled before it was read";
 /// Why a file picked at Resume is left out: no upload waits for it, or it is not clear which one.
 const NOT_WAITED_FOR: &str = "not one of the files waiting to resume; use Upload for another file";
 const WHICH_ONE: &str = "it changed since, and several uploads waiting to resume have this name";
+/// Why a file is left out whose upload was going to a drive the person was taken out of.
+const NOT_OPEN: &str = "the folder it was going to is no longer open to you";
 /// How often a file starts again from 0 after the server's part did not match, before it fails.
 const RESTARTS: u32 = 2;
 /// A big file whose tries ran out waits this long, then carries on by itself.
@@ -178,6 +180,12 @@ pub(in crate::home) struct Send {
 }
 
 impl Item {
+    /// The server lists it without its key: it doesn't name the folder any more, the person was
+    /// taken out of that drive (the top folder "" without accounts does have a key).
+    fn folder_hidden(&self) -> bool {
+        self.upload.is_some() && self.key.is_empty()
+    }
+
     fn new(id: usize, folder: &str, name: String, size: u64) -> Self {
         Self {
             id,
@@ -351,10 +359,18 @@ impl UploadBatch {
 
     /// The same for a file picked at Resume: it goes to the folder of the upload that waits for it,
     /// whatever folder is open now. A file that changed since (another size or date) starts again
-    /// there. One that no upload waits for goes nowhere and is named.
+    /// there. One that no upload waits for goes nowhere and is named; so does one whose upload was
+    /// going to a folder the server doesn't name any more.
     pub fn expect_resumed(&mut self, name: &str, size: u64, modified: u64, skip_dup: bool) -> Option<usize> {
-        let (mut same, mut folders) = (None, Vec::new());
+        let (mut same, mut folders, mut hidden) = (None, Vec::new(), None);
         for u in self.items.iter().filter(|u| u.status == Status::WaitingToResume && u.bytes.is_none()) {
+            if u.folder_hidden() {
+                if u.name == name {
+                    // Of the same size: this file is (most likely) that one's.
+                    hidden = Some(hidden.unwrap_or(false) || u.size == size);
+                }
+                continue;
+            }
             let (folder, started) = u.started_as();
             if started != name {
                 continue;
@@ -366,11 +382,16 @@ impl UploadBatch {
                 folders.push(folder.to_string());
             }
         }
-        let folder = match (same, folders.len()) {
-            (Some(folder), _) => folder,
-            (None, 1) => folders.remove(0),
-            (None, n) => {
-                self.leave_out("", name, name.to_string(), if n == 0 { NOT_WAITED_FOR } else { WHICH_ONE }.into());
+        let why = match (hidden, folders.len()) {
+            (Some(true), _) | (Some(false), 0) => NOT_OPEN,
+            (None, 0) => NOT_WAITED_FOR,
+            _ => WHICH_ONE,
+        };
+        let folder = match (same, hidden, folders.len()) {
+            (Some(folder), ..) => folder,
+            (None, None, 1) => folders.remove(0),
+            _ => {
+                self.leave_out("", name, name.to_string(), why.into());
                 return None;
             }
         };
@@ -1709,6 +1730,52 @@ mod tests {
         assert!(b.expect_resumed("big.bin", 10, 333, false).is_none());
         assert_eq!(b.refused.last().map(|l| l.why.as_str()), Some(WHICH_ONE));
         assert_eq!(b.expect_resumed("big.bin", 10, 222, false), Some(900));
+    }
+
+    /// The page after a reload, with these unfinished uploads on the server (key, folder, size).
+    fn listed(uploads: &[(&str, &str, u64)]) -> UploadBatch {
+        let mut b = UploadBatch::default();
+        let ask = b.next_to_send(0.0);
+        let up = |(i, (key, folder, size)): (usize, &(&str, &str, u64))| serde_json::json!({"upload": format!("u{i}"), "key": key, "folder": folder, "name": "big.bin", "size": size, "offset": 4});
+        let list: Vec<_> = uploads.iter().enumerate().map(up).collect();
+        b.answer(ask[0].id, reply(200, serde_json::json!({"uploads": list})), 0.0);
+        b
+    }
+
+    /// The person was taken out of the shared drive an upload was going to: the server lists it
+    /// without its folder and key. Its file goes nowhere, least of all loose into My files, and not
+    /// to another upload's folder either.
+    #[test]
+    fn an_upload_whose_folder_is_not_named_takes_no_file() {
+        let hidden = ("", "", 10);
+        for (uploads, date) in [(vec![hidden], 111), (vec![hidden], 0), (vec![hidden, ("ann/A/big.bin:10:222~old.1", "ann/A", 10)], 111)] {
+            let mut b = listed(&uploads);
+            assert_eq!(b.expect_resumed("big.bin", 10, date, false), None, "{uploads:?}");
+            assert_eq!(b.refused.last().map(|l| l.why.as_str()), Some("the folder it was going to is no longer open to you"));
+            assert_eq!((b.resumable(), b.reading()), (uploads.len(), 0));
+        }
+        // The very file of the other upload still goes on in that one's folder.
+        let mut b = listed(&[hidden, ("ann/A/big.bin:10:222~old.1", "ann/A", 10)]);
+        let id = b.expect_resumed("big.bin", 10, 222, false).expect("that upload waits for it");
+        assert_eq!(b.items.iter().find(|u| u.id == id).map(|u| u.folder.as_str()), Some("ann/A"));
+        // A pick or drop for a folder, before or after the list came, never becomes the hidden one.
+        let mut b = listed(&[hidden]);
+        let id = b.expect("ann", "big.bin", "big.bin", 10, 111, false).unwrap();
+        b.read(id, Some((0..10u8).collect()), None);
+        assert_eq!((b.resumable(), b.items.last().map(|u| u.folder.as_str())), (1, Some("ann")));
+    }
+
+    /// Without accounts the top folder is "" and the key names it: that upload carries on there.
+    #[test]
+    fn an_upload_into_the_top_folder_without_accounts_resumes() {
+        for (date, same) in [(111, true), (222, false)] {
+            let mut b = listed(&[("/big.bin:10:111~old.1", "", 10)]);
+            let id = b.expect_resumed("big.bin", 10, date, false).expect("it goes on, or starts again there");
+            b.read(id, Some((0..10u8).collect()), None);
+            assert!(b.refused.is_empty());
+            let u = b.items.iter().find(|u| u.bytes.is_some()).unwrap();
+            assert_eq!((u.folder.as_str(), u.upload.is_some()), ("", same));
+        }
     }
 
     #[test]
