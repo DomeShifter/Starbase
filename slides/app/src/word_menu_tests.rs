@@ -101,4 +101,16 @@ fn s634_the_dictionary_from_the_notes_of_a_slide() {
     let said = starbase_design::ui::message_bar::current(&h.ctx).expect("a message");
     assert!(said.owner == "words" && said.action.is_none(), "{said:?}");
     assert!(spelling::own().is_empty() && spelling::take_news().is_none());
+
+    // It comes while a show runs: nobody could see it there, so it is said afterwards.
+    let said = |h: &Deck| starbase_design::ui::message_bar::current(&h.ctx).filter(|m| m.owner == "words");
+    starbase_design::ui::message_bar::clear(&h.ctx, "words");
+    h.state_mut().0.app.start_show(0, false);
+    h.run_steps(3);
+    spelling::add_for_tests(&"q".repeat(500));
+    h.run_steps(3);
+    assert!(h.state().0.app.show.is_some() && said(&h).is_none(), "the show runs");
+    let _ = h.state_mut().0.app.run("show.end", json!({}));
+    h.run_steps(3);
+    assert!(h.state().0.app.show.is_none() && said(&h).is_some(), "said after the show");
 }

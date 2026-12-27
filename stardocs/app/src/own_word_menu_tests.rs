@@ -168,6 +168,22 @@ fn s634_the_dictionary_from_the_page() {
         keys(&mut h, Modifiers::NONE, Key::Escape);
     }
 
+    // A selection over more than one paragraph is no word, whatever is in it: its text isn't even looked at.
+    click_page(&mut h);
+    h.state_mut().app.run("select.all", json!({})).unwrap();
+    type_text(&mut h, "Qzmenu");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    for (id, there) in [("select.all", false), ("select.word", true)] {
+        click_page(&mut h);
+        keys(&mut h, Modifiers::COMMAND, Key::Home);
+        h.state_mut().app.run(id, json!({})).unwrap();
+        h.state_mut().app.canvas.context_menu_from_keys = true;
+        steps(&mut h, 4);
+        assert!(has(&h, "Paste special"), "{id}: the menu is open");
+        assert_eq!(has(&h, OPEN), there, "{id}, two paragraphs");
+        keys(&mut h, Modifiers::NONE, Key::Escape);
+    }
+
     // Text in a language without a dictionary: only the word itself is known.
     for (word, there) in [("Qzmenu", true), ("Qzmenus", false)] {
         click_page(&mut h);

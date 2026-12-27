@@ -310,13 +310,8 @@ fn toolbar_icons() -> starbase_design::rich_note::edit::toolbar::ToolbarIcons {
     }
 }
 
-/// Writers edit the notes as a page (card 171 slice 2, frames r2-1 and r2-3): same box as the
-/// read view, accent border while typing, "Add notes…" while empty, long notes scroll inside.
-/// Every change goes into the card's notes text at once, so the card's own save path saves it.
-/// Targets `kanban:card-description` and `kanban:note-caret`.
-fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
-    let look = theme::look();
-    crate::spelling::ensure_loaded();
+/// Gives the notes editor the shared checker and the person's dictionary.
+pub(super) fn lend_spelling() {
     starbase_design::rich_note::edit::link::set_spell(starbase_design::rich_note::edit::link::SpellHook {
         generation: crate::spelling::generation,
         check: crate::spelling::check_ranges,
@@ -328,6 +323,16 @@ fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
         },
         act: crate::spelling::word_act,
     });
+}
+
+/// Writers edit the notes as a page (card 171 slice 2, frames r2-1 and r2-3): same box as the
+/// read view, accent border while typing, "Add notes…" while empty, long notes scroll inside.
+/// Every change goes into the card's notes text at once, so the card's own save path saves it.
+/// Targets `kanban:card-description` and `kanban:note-caret`.
+fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
+    let look = theme::look();
+    crate::spelling::ensure_loaded();
+    lend_spelling();
     ui.label("Notes");
     let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
     let focused = starbase_design::rich_note::edit::has_focus(ui.ctx(), NOTE_EDIT);

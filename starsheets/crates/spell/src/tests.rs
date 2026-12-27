@@ -242,3 +242,24 @@ fn s634_the_word_at_a_place_in_the_text() {
     }
     assert_eq!(word_at("", 0), None);
 }
+
+thread_local! {
+    /// How many bytes [`word_at`] went through to count letters.
+    pub(super) static COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A long text that begins with a quotation mark: no word is at its start, and finding that out isn't more work
+/// than reading it a few times (Docs froze: it was the square of its length).
+#[test]
+fn s634_no_word_at_the_start_of_a_long_text_is_quickly_known() {
+    let text = format!("\u{201c}{}", "wört ".repeat(5_000));
+    let work = |at| {
+        COUNTED.set(0);
+        (word_at(&text, at), COUNTED.get())
+    };
+    let most = 4 * text.len();
+    let (none, bytes) = work(0);
+    assert!(none.is_none() && bytes <= most, "{none:?}, {bytes} bytes read for {}", text.len());
+    let (last, bytes) = work(24_999);
+    assert!(last == Some((24_996, 25_000)) && bytes <= most, "{last:?}, {bytes} bytes read for {}", text.len());
+}

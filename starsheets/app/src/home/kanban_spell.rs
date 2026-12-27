@@ -429,6 +429,49 @@ mod tests {
         assert_eq!(h.state(), "house Qzcards qzwrld");
     }
 
+    /// Card 634: "My dictionary" opened from the notes has the keyboard, and gives it back to them.
+    #[test]
+    fn s634_the_dictionary_from_the_notes_of_a_card() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        spelling::install_for_tests();
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (text, at): &mut (String, Option<Rect>)| {
+                egui_extras::install_image_loaders(ui.ctx());
+                spelling::from_text(ui.ctx());
+                crate::home::kanban::lend_spelling();
+                *at = starbase_design::rich_note::edit::rich_note_edit(ui, "s634", text, crate::theme::look(), "", 300.0).rect;
+                house::show_message(ui.ctx());
+            },
+            (String::from("house two"), None),
+        );
+        h.run_steps(3);
+        let pos = h.state().1.expect("the notes").left_top() + vec2(14.0, 10.0);
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+                h.run_steps(1);
+            }
+            h.run_steps(3);
+        }
+        h.get_by(|n| n.label().is_some_and(|x| x.trim_end() == "My dictionary\u{2026}")).click();
+        h.run_steps(5);
+        assert!(spelling::dictionary_open());
+        h.event(egui::Event::Text("qzs".into()));
+        h.run_steps(3);
+        assert_eq!((spelling::dictionary_find().as_str(), h.state().0.as_str()), ("qzs", "house two"));
+        for _ in 0..3 {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+        }
+        assert!(!spelling::dictionary_open());
+        h.event(egui::Event::Text("!".into()));
+        h.run_steps(3);
+        assert_eq!(h.state().0.replace('!', ""), "house two");
+        assert!(h.state().0.contains('!'), "typing goes on in the notes");
+    }
+
     /// Card #112 (S2 flake): typing in the card panel keeps going when a poll brings someone else's
     /// change mid-word and the "changed by someone else" banner appears above the fields. Before the
     /// fix the fields had position-based ids, so the banner moved them to a new id and focus was lost.

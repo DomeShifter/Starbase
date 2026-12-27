@@ -295,6 +295,12 @@ pub fn dictionary_open() -> bool {
     DICTIONARY.with_borrow(DictionaryWindow::is_open)
 }
 
+/// What is typed in its search box.
+#[cfg(test)]
+pub fn dictionary_find() -> String {
+    DICTIONARY.with_borrow(|d| d.test_state()["find"].as_str().unwrap_or_default().to_string())
+}
+
 /// The checker as it is once the dictionary has come.
 #[cfg(test)]
 pub fn install_for_tests() {
