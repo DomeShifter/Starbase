@@ -13,6 +13,16 @@ pub(crate) fn cut_on_opening(session: &gridcraft_engine::Session) -> bool {
     session.active().is_some_and(|d| d.wb.csv_cut)
 }
 
+/// What the title row says of a file this tab saves by itself: one that was `cut` on opening is never saved, so it is to
+/// view only, not "Saved". An error, or a file still being opened, is said as it is.
+pub(crate) fn own_line(cut: bool, status: Option<crate::shell::SaveStatus>) -> Option<crate::shell::SaveStatus> {
+    match &status {
+        Some(s) if !matches!(s.state, SaveState::Saved | SaveState::Saving) => status,
+        _ if cut => Some(crate::shell::SaveStatus::new(SaveState::ViewOnly, "View only")),
+        _ => status,
+    }
+}
+
 /// A viewer's tab says "View only" (inside a shared drive, with why); only a tab that has joined
 /// AND may edit says "Saving…" or "Saved". `dirty`: something is not in the file on the server yet;
 /// `unsaved`: this tab holds changes the server has not confirmed. `problem`: why the server
@@ -151,6 +161,15 @@ mod tests {
         // title bar switches, and changes still waiting are not shown as "Saving…".
         assert_eq!(save_line(true, true, true, true, true, None, None), (SaveState::Saving, "Saving…".to_string()));
         assert_eq!(save_line(true, false, true, true, true, None, None), (SaveState::ViewOnly, "View only".to_string()));
+    }
+
+    /// Card 668: without live editing a cut file said "Saved just now", though nothing is ever sent.
+    #[test]
+    fn a_cut_file_is_view_only_also_without_live_editing() {
+        let line = |cut, error, unsaved| own_line(cut, crate::shell::file_status(false, error, unsaved, true)).map(|s| s.state);
+        assert_eq!((line(true, None, false), line(true, None, true)), (Some(SaveState::ViewOnly), Some(SaveState::ViewOnly)));
+        assert_eq!(line(true, Some("File not found"), false), Some(SaveState::Problem));
+        assert_eq!((line(false, None, false), line(false, None, true)), (Some(SaveState::Saved), Some(SaveState::Saving)));
     }
 
     #[test]

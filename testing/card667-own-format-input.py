@@ -584,8 +584,7 @@ def cut(s, res, block=False):
     s.shot(f"{s.br}-cut-{'blocked' if block else 'live'}")
     res["the file is the same"] = f.bytes() == CUT
     res["nothing sent"] = not f.puts
-    if not block:
-        res["says so"] = f.chip() == "View only"
+    res["says so"] = f.chip() == "View only"
 
 
 def cutblocked(s, res):

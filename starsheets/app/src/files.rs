@@ -344,12 +344,13 @@ impl Files {
                 Some(SaveStatus::new(SaveState::Offline, "Not saved: offline"))
             }
             None => self.absent.as_ref().and_then(Absent::status).or_else(|| {
-                crate::shell::file_status(
+                let own = crate::shell::file_status(
                     !self.status.is_empty(),
                     self.error.as_deref(),
                     unsaved,
                     self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)),
-                )
+                );
+                crate::liveline::own_line(crate::liveline::cut_on_opening(&app.session), own)
             }),
         };
         crate::shell::set_save_status(ctx, status);
