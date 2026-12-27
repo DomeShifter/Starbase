@@ -22,10 +22,14 @@ fn own(lang: &str) -> Document {
     d
 }
 
-fn same_look(name: &str, file: &[u8], lang: &str) {
-    let (doc, own) = (read(name, file), own(lang));
+fn same_text(name: &str, doc: &Document, own: &Document) {
     let (got, want) = (&doc.styles.default_chr, &own.styles.default_chr);
     assert_eq!((&got.lang, &got.font, got.size), (&want.lang, &want.font, want.size), "{name}");
+}
+
+fn same_look(name: &str, file: &[u8], lang: &str) {
+    let (doc, own) = (read(name, file), own(lang));
+    same_text(name, &doc, &own);
     for st in &own.styles.styles {
         let mine = doc.styles.get(&st.id).unwrap_or_else(|| panic!("{name}: no style {}", st.id));
         assert_eq!((&mine.chr.font, mine.chr.size, &mine.name), (&st.chr.font, st.chr.size, &st.name), "{name}: {}", st.id);
@@ -55,6 +59,106 @@ fn american_ones_are_the_same_but_for_the_language() {
         same_look(key, us, "en-US");
         assert_eq!(text(us), text(bytes(key).expect("a template")), "{key}: the same words");
         assert_eq!(bytes_in(key, English::British), bytes(key));
+    }
+    let [(_, british), (_, us)] = reports();
+    assert_eq!(text(us), text(british), "report: the same words");
+}
+
+/// The report (card 629), British and American.
+fn reports() -> [(&'static str, &'static [u8]); 2] {
+    [("en-GB", English::British), ("en-US", English::American)].map(|(lang, e)| (lang, bytes_in("report", e).expect("the report")))
+}
+
+/// The body's paragraphs: style, words, and the look of the first letter as drawn.
+fn lines(d: &Document) -> Vec<(String, String, Look)> {
+    d.body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .map(|p| {
+            let (chr, para) = (d.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(0)), d.styles.resolve_para(&p.props));
+            let look = Look {
+                size: chr.size,
+                bold: chr.bold,
+                colour: format!("{:?}", chr.color),
+                font: format!("{:?}", chr.font),
+                around: (para.space_before, para.space_after),
+            };
+            (p.props.style.clone().unwrap_or_default(), p.plain_text().trim().to_string(), look)
+        })
+        .collect()
+}
+
+#[derive(Debug, PartialEq)]
+struct Look {
+    size: f32,
+    bold: bool,
+    colour: String,
+    font: String,
+    around: (f32, f32),
+}
+
+/// One hand made all four: the report's headings, title, text and grey line look as the CV's do, but as real styles.
+#[test]
+fn the_report_looks_like_the_other_templates() {
+    let cv = lines(&read("cv", bytes("cv").expect("the CV")));
+    let of = |all: &[(String, String, Look)], words: &str| all.iter().position(|l| l.1.starts_with(words)).unwrap_or_else(|| panic!("no {words}"));
+    for (lang, file) in reports() {
+        let doc = read("report", file);
+        same_text("report", &doc, &own(lang));
+        let report = lines(&doc);
+        for (mine, style, theirs) in [
+            ("Report title", "Title", "Your Name"),
+            ("Introduction", "Heading1", "Experience"),
+            ("Conclusions", "Heading1", "Experience"),
+            ("Say why the report", "Normal", "Two or three sentences"),
+        ] {
+            // The contents list names the headings first.
+            let at = report.iter().rposition(|l| l.1.starts_with(mine)).unwrap_or_else(|| panic!("no {mine}"));
+            assert_eq!(report[at].0, style, "{mine}: a real style");
+            assert_eq!(report[at].2, cv[of(&cv, theirs)].2, "{lang}: {mine} looks like {theirs}");
+        }
+        let grey = &report[of(&report, "Your Name")].2;
+        assert_eq!((grey.size, &grey.colour), (cv[of(&cv, "Town, Country")].2.size, &cv[of(&cv, "Town, Country")].2.colour));
+    }
+}
+
+fn contents(d: &Document) -> Vec<String> {
+    let entry = |p: &wordcraft_doc::Paragraph| p.props.style.as_deref().is_some_and(|s| s.starts_with("TOC") && s != "TOCHeading");
+    let result = |p: &wordcraft_doc::Paragraph| {
+        p.objects.iter().find_map(|o| match o {
+            wordcraft_doc::para::InlineObject::Field { instr, result, .. } if instr.trim().starts_with("PAGEREF") => Some(result.clone()),
+            _ => None,
+        })
+    };
+    let words = |p: &wordcraft_doc::Paragraph| p.plain_text().split('\t').next().unwrap_or_default().trim().to_string();
+    d.body.iter().filter_map(|b| b.as_para()).filter(|p| entry(p)).map(|p| format!("{} {}", words(p), result(p).unwrap_or_default())).collect()
+}
+
+/// As it opens, the contents list is the one Docs makes itself (words and page numbers); after a heading is
+/// changed, Update makes the new one, and it is still there after saving.
+#[test]
+fn the_reports_contents_list_is_right_as_it_opens() {
+    for (lang, file) in reports() {
+        let mut s = wordcraft_engine::Session::new(read("report", file));
+        let opened = contents(&s.doc);
+        let want = ["Summary", "Introduction", "Findings", "First finding", "Second finding", "Conclusions", "References"];
+        assert_eq!(opened, want.map(|w| format!("{w} 2")), "{lang}");
+        assert_eq!(s.layout().pages.len(), 2, "{lang}");
+        let run = |s: &mut wordcraft_engine::Session, id: &str, v: serde_json::Value| {
+            s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+        };
+        run(&mut s, "references.updateToc", serde_json::json!({}));
+        assert_eq!(contents(&s.doc), opened, "{lang}: as Docs makes it");
+        let at = s.doc.body.iter().rposition(|b| b.as_para().is_some_and(|p| p.plain_text().trim() == "Findings")).expect("the heading");
+        let end = s.doc.body[at].as_para().expect("a paragraph").len();
+        let pos = wordcraft_doc::Pos { story: wordcraft_doc::StoryRef::Body, path: wordcraft_doc::Path::top(at), off: end };
+        s.sel = wordcraft_engine::Selection::caret(pos);
+        run(&mut s, "text.insert", serde_json::json!({"text": " so far"}));
+        run(&mut s, "references.updateToc", serde_json::json!({}));
+        let changed = contents(&s.doc);
+        assert_eq!((changed.len(), changed[2].as_str()), (7, "Findings so far 2"), "{lang}");
+        let saved = wordcraft_engine::io::save_bytes("report.docx", &s.doc).expect("saved");
+        assert_eq!(contents(&read("again", &saved)), changed, "{lang}: after saving");
     }
 }
 

@@ -1806,7 +1806,7 @@ impl Shell {
             {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = link {
-                    link.create_new(app, ask);
+                    link.create_new(app, ask, n.state.purpose != starbase_design::ui::new_dialog::Purpose::New);
                 }
             }
             EditorOut::Nothing => {}
@@ -1818,6 +1818,7 @@ impl Shell {
         {
             // The popup gave up while the document was still being saved: nothing was sent, nothing will be.
             n.not_sent();
+            ctx.request_repaint();
         }
         #[cfg(target_arch = "wasm32")]
         if let Some((token, r)) = link.and_then(Link::take_new_result)

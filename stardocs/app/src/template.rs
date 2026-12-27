@@ -80,6 +80,28 @@ impl<T> AfterSave<T> {
     }
 }
 
+/// Whether what is on screen is saved at the click itself: with the new document's tab in front there is no next frame.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser saves to a server; tests call it"))]
+pub fn save_at_click(typed: bool, on_server: bool, busy: bool) -> bool {
+    // Typed since: it waits its turn behind the save on its way. Nothing typed: that save (the first one) is enough.
+    typed || (!on_server && !busy)
+}
+
+/// Whether `ask` is made of the open document, so that its save comes first. `from_page`: the window was opened for it
+/// (Save as template, the strip's button); its file may have become a "(conflicted copy)" with another id since.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser makes one; tests call it"))]
+pub fn is_of_open_file(ask: &NewAsk, from_page: bool, open: Option<&str>) -> bool {
+    from_page || ask.as_template || open.is_some_and(|id| ask.template == starbase_design::ui::new_dialog::Purpose::file_key(id))
+}
+
+/// `ask`, for the file the open document is by now: a `.doc` is one of ours only since its save, and a save over
+/// somebody else's change became a "(conflicted copy)".
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser makes one; tests call it"))]
+pub fn of_open_file(mut ask: NewAsk, id: &str) -> NewAsk {
+    ask.template = starbase_design::ui::new_dialog::Purpose::file_key(id);
+    ask
+}
+
 /// The popup's words when the document could not be saved first.
 pub fn not_saved(as_template: bool) -> &'static str {
     if as_template {
