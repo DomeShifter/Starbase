@@ -3,7 +3,7 @@
 
     starbase-browser-kit run JOB testing/new-templates-input.py        (SBK_BROWSER=firefox, or the argument `firefox`)
 
-Drive > New > New document opens the popup (targets new:*): (1) template cards CV / Letter / Meeting notes are
+Drive > New > New document opens the popup (targets new:*): (1) template cards CV / Letter / Meeting notes / Report are
 there (and their pictures are drawn: screenshot); (2) picking CV and Create makes a .docx from that template (bigger
 than a blank one); (3) a name of "." makes "Untitled document*.docx"; (4) Cancel makes no file.
 """
@@ -50,7 +50,7 @@ def remote(br, base):
         before = set(files())
         check("1 popup opens", bool(open_popup()))
         cards = [k for k in tg() if k.startswith("new:card:")]
-        check("1 template cards", all(f"new:card:{n}" in cards for n in ("CV", "Letter", "Meeting notes")), cards)
+        check("1 template cards", all(f"new:card:{n}" in cards for n in ("CV", "Letter", "Meeting notes", "Report")), cards)
         s.shot(f"{br}-1-popup-cards")
         # 2. CV
         name = s.unique("cvtest")

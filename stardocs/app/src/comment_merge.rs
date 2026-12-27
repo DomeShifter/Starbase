@@ -5,7 +5,7 @@
 //!
 //! Three sides, comment by comment (the same number, date and author): `start` (the file as last
 //! read or stored), `newer` (the file now) and the page. What only one side changed is taken; words
-//! changed on both sides stay the page's. A comment whose text was deleted here goes with that text
+//! of one comment changed on both sides are such a doubt. A comment whose text was deleted here goes with that text
 //! and is there again in the steps that have it (James, 23 Dec): only if nothing else was done to
 //! its words ([`Fate`]), and nothing of them was put elsewhere ([`Step::elsewhere`]). One whose place can't be told stays, without a place. All or nothing: any
 //! doubt is an error, and nothing has changed.
@@ -29,11 +29,22 @@ use crate::comments_only::{Comment, comments_in, only_comments_differ};
 pub struct Taken {
     /// Comments now in the document whose place in the text couldn't be told.
     pub no_place: Vec<u32>,
+    /// New or changed ones that aren't in the document shown: their text was deleted here.
+    pub gone: Vec<Gone>,
+}
+
+/// A comment that went with its text before anybody here saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gone {
+    pub author: String,
+    /// Undo or Redo brings it back, with its text.
+    pub comes_back: bool,
 }
 
 /// Takes the comments of `newer` into the page's document and its undo and redo steps. `Err`: it
-/// can't be done for certain, and nothing has changed.
-pub fn take_in(s: &mut Session, start: &[u8], newer: &[u8]) -> Result<Taken, String> {
+/// can't be done for certain, and nothing has changed. `replying`: comments whose reply box here has
+/// words in it; they count as answered, so they stay when they were deleted there.
+pub fn take_in(s: &mut Session, start: &[u8], newer: &[u8], replying: &[u32]) -> Result<Taken, String> {
     if start == newer {
         return Ok(Taken::default());
     }
@@ -46,12 +57,12 @@ pub fn take_in(s: &mut Session, start: &[u8], newer: &[u8]) -> Result<Taken, Str
     let mut taken = Taken::default();
     let done = s.rewrite_states(
         |docs, at| -> Result<_, String> {
-            let plan = Plan::new(&Sides { start: &start_doc, newer: &newer_doc, docs, at, author: &author }, start, newer)?;
+            let plan = Plan::new(&Sides { start: &start_doc, docs, at, author: &author, replying }, start, newer)?;
             if cut.iter().any(|id| plan.touches(*id)) {
                 return Err("a comment that was cut and may be pasted again".into());
             }
             let (out, no_place) = plan.carry_out(&newer_doc, docs, at, &clipboard)?;
-            taken.no_place = no_place;
+            taken = Taken { no_place, gone: plan.gone(&out, at) };
             Ok(out)
         },
         moved,
@@ -61,12 +72,13 @@ pub fn take_in(s: &mut Session, start: &[u8], newer: &[u8]) -> Result<Taken, Str
 
 struct Sides<'a> {
     start: &'a Document,
-    newer: &'a Document,
     /// Every undo step, the page's document (`at`), every redo step.
     docs: &'a [&'a Document],
     at: usize,
     /// Who writes on this page.
     author: &'a str,
+    /// The comments that are being answered on it.
+    replying: &'a [u32],
 }
 
 type Comments = BTreeMap<u32, Comment>;
@@ -81,7 +93,7 @@ struct Plan {
     added: BTreeSet<u32>,
     /// Other words in the newer file.
     changed: BTreeSet<u32>,
-    /// Of those: here they were changed too, so they are taken only where a step has the old ones.
+    /// Of those: here they were changed too, to the same. Taken only where a step has the old ones.
     kept_words: BTreeSet<u32>,
     /// Resolved or opened again in the newer file.
     resolved: BTreeSet<u32>,
@@ -150,6 +162,11 @@ impl Plan {
         let here: HashMap<BlocksKey, &Blocks> = here.map(|b| (key(b), b)).collect();
         plan.words = as_written(page, &here.into_values().collect::<Vec<_>>())?;
         plan.kept_words = plan.changed.iter().copied().filter(|id| page.comments.contains_key(id) && !plan.has_old_words(page, *id)).collect();
+        // Saved, one side's words would replace the other's, and nobody would hear of it.
+        let here = |id: u32| words_of(page, id).and_then(|b| plan.words.get(&key(b)));
+        if plan.kept_words.iter().any(|id| here(*id) != plan.newer.get(id).map(|c| &c.whole)) {
+            return Err("a comment was changed on both sides".into());
+        }
         // What was deleted there stays here if its words were changed here, if somebody answers it
         // here, or if it was made here and is still being written; with all it answers itself.
         let mut stays = BTreeSet::new();
@@ -160,7 +177,7 @@ impl Plan {
                 Some(_) => !plan.has_old_words(page, *id) || (c.author == sides.author && page.plain_text(StoryRef::Part(c.part)).trim().is_empty()),
                 None => true,
             };
-            if own {
+            if own || sides.replying.contains(id) {
                 stays.extend(upwards(*id, |id| page.comments.get(&id)?.parent));
             }
         }
@@ -230,6 +247,13 @@ impl Plan {
         run(&mut { back }, first.clone())?;
         run(&mut { forth }, first)?;
         Ok((out.into_iter().flatten().collect(), no_place))
+    }
+
+    /// The new and changed comments that are not in the document shown ([`Plan::account`] says why).
+    fn gone(&self, docs: &[Document], at: usize) -> Vec<Gone> {
+        let new = self.added.union(&self.changed).filter_map(|id| self.newer.get(id));
+        let not_shown = new.filter(|c| docs.get(at).is_some_and(|d| !has(d, c)));
+        not_shown.map(|c| Gone { author: c.author.clone(), comes_back: docs.iter().any(|d| has(d, c)) }).collect()
     }
 
     /// The new and changed comments of the newer file, and all they answer.

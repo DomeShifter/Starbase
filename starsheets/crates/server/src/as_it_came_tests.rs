@@ -136,7 +136,7 @@ async fn a_document_made_here_gets_no_such_version() {
         let r =
             post(&d.app, &d.ip, "/api/me/settings", &d.boss, json!({"changes": {"spell": {"v": {"on": true, "lang": lang, "grammar": true}}}})).await;
         assert_eq!(r.status, 200, "{}", r.json);
-        for t in ["", "letter", "cv", "meeting-notes"] {
+        for t in ["", "letter", "cv", "meeting-notes", "report"] {
             ids.push(d.post(&format!("/api/new?kind=doc&name=Plan&template={t}&token={lang}{t}"), b"").await["id"].clone());
         }
         ids.push(d.post("/api/templates/letter", b"").await["id"].clone());

@@ -1,7 +1,7 @@
 //! Card 293 S8: File > New inside an open file (tests 23 and 24, the editor-independent halves).
 
 use super::*;
-use crate::ui::new_dialog::{OFFLINE, OFFLINE_SAVE, TEMPLATE_LINE};
+use crate::ui::new_dialog::{OFFLINE, OFFLINE_SAVE, STILL_SAVING, STILL_SAVING_DOCUMENT, TEMPLATE_LINE};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -294,4 +294,26 @@ fn an_answer_is_only_for_the_popup_that_asked() {
     h.get_by_label("Create").click();
     steps(&mut h);
     assert_eq!(h.state().outs.len(), 2);
+}
+
+/// The document's own save was slow: it says that, not that Starbase can't be reached, and names the button that is there.
+#[test]
+fn a_request_that_waited_for_the_save_too_long_says_so() {
+    for (n, button, words) in [
+        (EditorNew::save_template("ann", "ann", "tok", "f1", "Club.docx"), "Save", STILL_SAVING_DOCUMENT),
+        (EditorNew::from_template("ann", "tok", "f1", "Club.dotx"), "Create", STILL_SAVING),
+    ] {
+        let mut h = harness(n);
+        h.get_by_label(button).click();
+        steps(&mut h);
+        let now = h.ctx.input(|i| i.time);
+        h.input_mut().time = Some(now + GIVE_UP_AFTER + 1.0);
+        steps(&mut h);
+        h.state_mut().n.not_sent();
+        steps(&mut h);
+        h.get_by_label(words);
+        h.get_by_label(button).click();
+        steps(&mut h);
+        assert_eq!(h.state().outs.len(), 2, "{button} sends it again");
+    }
 }

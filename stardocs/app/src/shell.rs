@@ -1812,7 +1812,7 @@ impl Shell {
             {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = link {
-                    link.create_new(app, ask);
+                    link.create_new(app, ask, n.state.purpose != starbase_design::ui::new_dialog::Purpose::New);
                 }
             }
             EditorOut::Nothing => {}
@@ -1824,6 +1824,7 @@ impl Shell {
         {
             // The popup gave up while the document was still being saved: nothing was sent, nothing will be.
             n.not_sent();
+            ctx.request_repaint();
         }
         #[cfg(target_arch = "wasm32")]
         if let Some((token, r)) = link.and_then(Link::take_new_result)
@@ -2129,6 +2130,13 @@ impl Shell {
         let begun = same && s.doc.comments.iter().any(|(id, c)| !seen.contains(id) && empty(c));
         self.comments_seen = (Some(s.document_id()), s.rev(), s.doc.comments.keys().copied().collect());
         begun
+    }
+
+    /// The page took in a colleague's comments; `before`: those there were till then. None of them was begun here, not
+    /// even an empty one, so what stands in the place of Comments stays, with what is half typed in it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn comments_came(&mut self, app: &WordApp, before: &std::collections::BTreeSet<u32>) {
+        self.comments_seen.2.extend(app.session.doc.comments.keys().filter(|id| !before.contains(id)));
     }
 
     /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
