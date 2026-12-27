@@ -54,6 +54,9 @@ fn here(app: &WordApp) -> Option<(WordHere, Option<Language>)> {
         let p = s.doc.para_at(&to)?;
         let (a, b) = word_at(&p.text, p.text.get(..to.off)?.chars().count())?;
         p.text.chars().skip(a).take(b - a).collect()
+    } else if from.path != to.path {
+        // More than one paragraph is no word. This runs every frame while a menu is open: don't read them all.
+        return None;
     } else {
         let text = s.selected_text();
         let word = text.trim();

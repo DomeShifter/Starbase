@@ -70,6 +70,15 @@ fn remove_label(ui: &Ui, word: &str, room: f32) -> String {
     label((4..=word.chars().count().max(4)).rev().find(fits).unwrap_or(4))
 }
 
+/// "Ignore all", where the app's own menu has no row like it (Slides). Says whether it was chosen.
+pub fn ignore_row(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'static>>) -> bool {
+    ui.scope(|ui| {
+        menu_style(ui, look, WORD_MENU_WIDTH);
+        ui.add(menu_row_button(icon, "Ignore all", "", look.text)).clicked()
+    })
+    .inner
+}
+
 /// The rows about `here`, in this order: Add to dictionary (`add`: on a marked word, where the app hasn't got
 /// that row already), Remove “Fenwick” from dictionary (on one of the person's own words, named as it is
 /// kept), My dictionary…. `lang` = the language of the text, if there is a dictionary for it.

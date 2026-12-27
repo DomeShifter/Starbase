@@ -5,7 +5,7 @@
 - You can go on typing at once after a click on these rows or on the message: the cursor stays in your text. It also comes back there when you close My dictionary.
 
 ### Changed
-- "Ignore all" and "Add to dictionary" are worded and ordered the same in Sheets, Kanban and Docs, with an icon.
+- "Ignore all" and "Add to dictionary" are worded and ordered the same in Sheets, Kanban, Docs and Slides, with an icon.
 
 Can now: add, take out and look through your own words right from the text
 Area: All

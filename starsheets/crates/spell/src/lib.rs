@@ -213,7 +213,10 @@ pub fn word_at(text: &str, at: usize) -> Option<(usize, usize)> {
         tests::COUNTED.with(|c| c.set(c.get() + byte));
         text[..byte].chars().count()
     };
-    craft_proof::words(text).into_iter().map(|(a, b)| (letters(a), letters(b))).find(|&(a, b)| a <= at && at <= b)
+    // The place in bytes, once: counting the letters before every word is the square of a long text.
+    let at = text.char_indices().map(|(i, _)| i).chain([text.len()]).nth(at)?;
+    let (a, b) = craft_proof::words(text).into_iter().find(|&(a, b)| a <= at && at <= b)?;
+    Some((letters(a), letters(b)))
 }
 
 /// `w` without `end` (small letters), in whatever case it is written.

@@ -565,8 +565,11 @@ impl Shell {
         self.keys_rest = drive.is_some_and(|d| d.view_only());
         #[cfg(any(target_arch = "wasm32", test))]
         {
-            app.set_word_rows(Some(crate::spelling::menu_rows));
-            crate::spelling::from_text(&ctx, pal.dark);
+            app.set_word_rows(Some(deckcraft_ui_egui::WordRows { ignore: crate::spelling::ignore_row, about: crate::spelling::menu_rows }));
+            // Nobody sees a message during a show: it waits, and is said afterwards.
+            if app.show.is_none() {
+                crate::spelling::from_text(&ctx, pal.dark);
+            }
         }
         self.own_windows(app, &ctx);
         crate::theme::sync(app, pal.dark);

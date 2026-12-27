@@ -317,6 +317,7 @@ pub(super) fn lend_spelling() {
         check: crate::spelling::check_ranges,
         suggest: crate::spelling::suggestions,
         ignore: crate::spelling::ignore_word,
+        ignore_icon: || crate::icons::icon("close"),
         rows: |ui, word, marked| {
             let here = starbase_design::ui::word_menu::WordHere { word: word.into(), marked };
             crate::spelling::menu_rows(ui, &here, "kanban:spell:")

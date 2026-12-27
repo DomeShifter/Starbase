@@ -174,6 +174,7 @@ pub struct SpellHook {
     pub check: fn(&str) -> Vec<Range<usize>>,
     pub suggest: fn(&str) -> Vec<String>,
     pub ignore: fn(&str),
+    pub ignore_icon: fn() -> Option<egui::Image<'static>>,
     /// The dictionary's rows for a word that is marked or not ([`crate::ui::word_menu::word_rows`]).
     pub rows: fn(&mut Ui, &str, bool) -> Option<WordAct>,
     /// Does what was chosen there.
@@ -274,7 +275,7 @@ pub fn spell_menu_ui(
             }
             if m.marked {
                 ui.separator();
-                let r = menu_row(ui, look, None, "Ignore all", "", true);
+                let r = menu_row(ui, look, (hook.ignore_icon)(), "Ignore all", "", true);
                 targets.push(("spell:ignore-all".into(), r.rect));
                 if r.clicked() {
                     (hook.ignore)(&m.word);
@@ -476,6 +477,7 @@ mod tests {
             },
             suggest: |_| vec![],
             ignore: |_| {},
+            ignore_icon: || None,
             rows: |_, _, _| None,
             act: |_, _| {},
         };

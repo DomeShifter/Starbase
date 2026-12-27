@@ -71,7 +71,7 @@ fn s634_the_dictionary_from_the_notes_of_a_slide() {
     assert_eq!(text(&h), "house Qzslide qzwrld");
 
     assert!(menu_with(&mut h, OPEN));
-    assert!(!has(&h, REMOVE) && !has(&h, "Add to dictionary") && !has(&h, "Ignore All"), "a word of the language");
+    assert!(!has(&h, REMOVE) && !has(&h, "Add to dictionary") && !has(&h, "Ignore all"), "a word of the language");
     esc(&mut h);
     assert!(menu_with(&mut h, REMOVE));
     click(&mut h, REMOVE);
@@ -80,7 +80,7 @@ fn s634_the_dictionary_from_the_notes_of_a_slide() {
     assert_eq!(spelling::own(), ["Qzslide"]);
     h.run_steps(20);
     assert!(menu_with(&mut h, "Add to dictionary"));
-    assert!(has(&h, "Ignore All") && has(&h, OPEN) && !has(&h, "Add to Dictionary"));
+    assert!(has(&h, "Ignore all") && has(&h, OPEN) && !has(&h, "Add to Dictionary") && !has(&h, "Ignore All"));
     click(&mut h, "Add to dictionary");
     assert_eq!(spelling::own(), ["Qzslide", "qzwrld"]);
     assert!(says(&h, "\u{201c}qzwrld\u{201d} added"));

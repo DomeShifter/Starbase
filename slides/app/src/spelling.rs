@@ -8,7 +8,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use deckcraft_engine::spell::{self, Dictionary};
-use starbase_design::ui::word_menu::{WordHere, WordParts, WordSays, word_rows};
+use starbase_design::ui::word_menu::{self, WordHere, WordParts, WordSays, word_rows};
 use starbase_design::ui::{DictionaryParts, DictionaryWindow, Look, message_bar};
 use starbase_spell::Language;
 use starbase_spell::own_words::{Entry, both_apostrophes};
@@ -51,6 +51,12 @@ fn added(word: &str) {
     if let Some(id) = book(|b| b.add(&[Entry::new(word)], &Browser)) {
         ADDED.set(Some((id, word.to_string())));
     }
+}
+
+/// "Ignore all" there, as in every app.
+pub fn ignore_row(ui: &mut egui::Ui) -> bool {
+    let look = Look::pick(ui.visuals().dark_mode);
+    word_menu::ignore_row(ui, look, crate::icons::icon_px("close", 18.0, look.text))
 }
 
 /// The dictionary's rows in DeckCraft's right-click menus on a word (`SlideApp::set_word_rows`), the same in

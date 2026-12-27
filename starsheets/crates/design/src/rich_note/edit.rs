@@ -808,7 +808,10 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         for a in acts {
             changed |= run_act(&mut st, a);
         }
-        resp.request_focus();
+        // "My dictionary", opened from the word menu, has the keyboard.
+        if !crate::ui::dictionary_is_open(ui.ctx()) {
+            resp.request_focus();
+        }
         moved = true;
     }
     let relay = |ui: &Ui, st: &mut State, layout: &mut Layout| {
