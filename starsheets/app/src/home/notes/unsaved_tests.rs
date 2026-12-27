@@ -783,31 +783,33 @@ fn notes_typed_then_deleted_at_random() {
             let i = dice(want.len());
             let (id, state) = (want[i].0.clone(), want[i].1);
             let live = matches!(state, Some(State::Active | State::Archived));
+            // For a moment an answer can show a note where it was before the Undo: nothing to click then.
+            let shown = n.book.as_ref().unwrap().get(&id).map(|x| x.state) == state;
             match dice(12) {
                 0..=2 if live => {
                     want[i].2 = format!("typed {step}");
                     type_in(&mut n, &id, &want[i].2);
                     log.push(format!("type {id} {step}"));
                 }
-                3 | 4 if live => {
+                3 | 4 if live && shown => {
                     delete(&mut n, &id);
                     n.dirty = true;
                     want[i].1 = Some(State::Binned);
                     log.push(format!("delete {id}"));
                 }
-                3..=5 if state == Some(State::Binned) => {
+                3..=5 if state == Some(State::Binned) && shown => {
                     undo(&mut n, &id);
                     n.dirty = true;
                     want[i].1 = Some(n.book.as_ref().unwrap().get(&id).unwrap().state);
                     log.push(format!("undo {id}"));
                 }
-                6 if state == Some(State::Binned) => {
+                6 if state == Some(State::Binned) && shown => {
                     forget(&mut n, &id);
                     want[i].1 = None;
                     log.push(format!("forget {id}"));
                 }
                 // Not while an Undo of it waits: its answer puts the note back where the server has it.
-                6 if state == Some(State::Active) && n.ops.iter().all(|o| o.note != id) => {
+                6 if state == Some(State::Active) && shown && n.ops.iter().all(|o| o.note != id) => {
                     assert!(n.book.as_mut().unwrap().archive(&id, "t5"));
                     n.dirty = true;
                     want[i].1 = Some(State::Archived);
