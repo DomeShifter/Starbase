@@ -974,6 +974,37 @@ async fn a_new_password_is_refused_where_it_could_not_be_used() {
     }
 }
 
+/// Card 689: changing your own password in a session made with the password ends the single sign-on
+/// link, except where the password couldn't be used afterwards; it changes the password everywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn your_own_new_password_ends_the_link_only_where_the_password_can_be_used() {
+    for only in [true, false] {
+        let f = provider().await;
+        let mut cfg = config(&f.issuer);
+        cfg.only = only;
+        let app = server(cfg);
+        auth::add(&app.store, "boss", "Boss", "the old password").unwrap();
+        auth::add(&app.store, "ann", "Ann", "the old password").unwrap();
+        for (who, stays) in [("ann", only), ("boss", false)] {
+            auth::link(&app.store, who, &f.issuer, &format!("sub-{who}")).unwrap();
+            let before = auth::login_hash(&app.store, who).map(|(_, h)| h);
+            // Made with the password, before the server was told "single sign-on only".
+            let (s, other) = (auth::new_session(&app.store, who).unwrap(), auth::new_session(&app.store, who).unwrap());
+            let g = send(&app, "POST", "/api/me", &s, json!({"current_password": "the old password", "password": "a brand new one"})).await;
+            assert_eq!(g.status, 200, "{who}, only={only}: {:?}", g.json);
+            assert_ne!(auth::login_hash(&app.store, who).map(|(_, h)| h), before, "{who}, only={only}: the password is the new one");
+            assert_eq!(auth::is_linked(&app.store, who), stays, "{who}, only={only}: the link");
+            assert!(me(&app, &other).await["user"].is_null(), "{who}, only={only}: signed out elsewhere");
+        }
+        // Ann still gets in with single sign-on, to her own account.
+        if only {
+            let s = session(&sign_in(&app, &f, &person("sub-ann", "ann", &[])).await);
+            assert_eq!(me(&app, &s).await["user"]["username"], "ann");
+        }
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn people_shows_the_provider_and_what_it_calls_each_person() {
     let f = provider().await;
