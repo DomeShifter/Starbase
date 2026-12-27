@@ -231,6 +231,8 @@ struct State {
     generation: u64,
     /// What waits for the save on its way: it is made from the server's file.
     after_save: crate::template::AfterSave<web_sys::Window>,
+    /// Nothing on screen has to be saved, as of the last frame or the save made since.
+    clean: bool,
     /// What is on the page; `cycle` counts its changes. `held`: it was not the file in the last
     /// frame, so Viewing is on.
     page: Page,
@@ -428,11 +430,12 @@ impl Link {
         if (app.session.dirty || self.id().is_none()) && !self.view_only() && !self.previewing() {
             self.save_now(app);
         }
+        self.state.borrow_mut().clean = !app.session.dirty;
         self.ctx.request_repaint();
     }
 
     /// What waits for the document's save, once it is there (see [`crate::template::AfterSave`]).
-    fn after_save(&self, app: &WordApp) {
+    fn after_save(&self, clean: bool) {
         let on_server = self.id().is_some();
         loop {
             let next = {
@@ -441,7 +444,7 @@ impl Link {
                     busy: s.saves.busy(),
                     failing: s.saves.kept().is_some(),
                     on_server,
-                    clean: !app.session.dirty || s.view_only || s.page != Page::Live,
+                    clean: clean || s.view_only || s.page != Page::Live,
                 };
                 s.after_save.next(now)
             };
@@ -1232,7 +1235,9 @@ impl Link {
         }
         self.look_for_unsent();
         self.send_when_free(app);
-        self.after_save(app);
+        let clean = !app.session.dirty;
+        self.state.borrow_mut().clean = clean;
+        self.after_save(clean);
         self.rename_import(app);
         {
             let mut s = self.state.borrow_mut();
@@ -1769,7 +1774,12 @@ impl Link {
         if s.saved == Saved::Saving && !s.saves.unsaved() {
             s.saved = Saved::Done;
         }
+        let clean = s.clean;
         drop(s);
+        // The new document's tab is in front: this page gets no frames (and no typing) until it is looked at again.
+        if web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden()) {
+            self.after_save(clean);
+        }
         self.ctx.request_repaint();
     }
 

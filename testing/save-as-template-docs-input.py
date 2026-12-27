@@ -8,9 +8,9 @@ slow    : the save hangs, the window gives up, Cancel, the save lands: no templa
 failed  : the save is refused: no document, the empty tab is gone, the window says why;
 viewer  : bob may only view the template: the strip says so, and he makes his own document of it;
 pictures: light and dark, 1200 and 1440 px."""
-import html, io, json, os, re, sys, time, urllib.parse, zipfile
+import html, io, json, os, re, sys, time, traceback, urllib.parse, zipfile
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-from starbase_ui import Session, click_target, targets, wait_target  # noqa: E402
+from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"users": ["ada", "bob"]}
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -68,6 +68,20 @@ def until(fn, secs=25):
     return None
 
 
+def targets(s):
+    return s.snapshot("targets") or {}
+
+
+def wait_target(s, name):
+    assert until(lambda: name in targets(s), 15), f"no {name} on the page"
+    time.sleep(0.5)
+
+
+def click_target(s, name):
+    wait_target(s, name)
+    s.click_text(name)
+
+
 def doc(s, fid):
     s.open("docs", path=f"/docs/?file={fid}&test")
     assert until(lambda: TEXT in (s.snapshot("text") or ""), 60), "the document opens"
@@ -100,7 +114,7 @@ def main():
         try:
             fn(); res[name] = True
         except Exception as e:  # noqa: BLE001
-            res[name] = False; print(f"  [{br}] {name}: {type(e).__name__}: {str(e)[:300]}", flush=True)
+            res[name] = False; print(f"  [{br}] {name}: line {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename == __file__][-1]}: {type(e).__name__}: {str(e)[:300]}", flush=True)
         print(f"  [{br}] {'ok  ' if res[name] else 'FAIL'} {name}", flush=True)
 
     with Session(theme="light") as s:
@@ -150,12 +164,13 @@ def main():
             file_menu(s, "New document")
             s.shot(f"{br}-offer")
             click_target(s, f"new:card:{mine}")
+            s.shot(f"{br}-offer-chosen")
             name = s.unique("Offered")
             click_target(s, "new:name"); fill(s, name)
             with s.ctx.expect_page() as tab:
                 click_target(s, "new:create")
             got = until(lambda: named(s, name + ".docx"))
-            assert got and TEXT in text_of(s, got[0]["id"]), f"made of it: {got}"
+            assert got and TEXT in text_of(s, got[0]["id"]), f"made of it: {got and text_of(s, got[0]['id'])!r}"
             tab.value.close()
         case("offer", offer)
 
