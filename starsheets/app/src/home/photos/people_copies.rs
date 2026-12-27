@@ -205,7 +205,7 @@ pub(super) fn mark(ui: &Ui, ctx: &egui::Context, rect: Rect, i: usize, f: &FaceC
     // It may stand out of the face into the gap, but never out of the grid.
     let p = ui.painter().with_clip_rect(at.expand(1.0).intersect(ui.clip_rect()));
     let look = theme::look();
-    let (fill, ink, edge) = if r.hovered() { (look.accent, look.on_accent, look.accent) } else { (look.dialog, look.text, look.text_dim) };
+    let (fill, ink, edge) = if r.hovered() { (look.accent, look.on_accent, look.accent) } else { (look.dialog, look.text, theme::text_dim()) };
     p.rect(at, MARK_H / 2.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let icon = Rect::from_center_size(pos2(at.left() + 7.0 + MARK_ICON / 2.0, at.center().y), vec2(MARK_ICON, MARK_ICON));
     if let Some(img) = crate::icons::icon_in("content_copy", ink) {
@@ -303,14 +303,14 @@ impl PhotoMode {
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(button).layout(egui::Layout::right_to_left(egui::Align::Center)));
         let open = row.add(house::link("Open"));
         house::target(ctx, &format!("people:copy-open:{n}"), open.rect.intersect(ui.clip_rect()));
-        let g = ui.painter().layout_no_wrap(size, egui::FontId::proportional(house::NOTE), look.text_dim);
+        let g = ui.painter().layout_no_wrap(size, egui::FontId::proportional(house::NOTE), theme::text_dim());
         let size_at = pos2(button.left() - house::S - g.size().x, r.center().y - g.size().y / 2.0);
-        ui.painter().galley(size_at, g, look.text_dim);
+        ui.painter().galley(size_at, g, theme::text_dim());
         let words = Rect::from_min_max(pos2(pic.right() + house::M, r.top() + 9.0), pos2(size_at.x - house::M, r.bottom() - 6.0));
         let mut words = ui.new_child(egui::UiBuilder::new().max_rect(words).layout(egui::Layout::top_down(egui::Align::Min)));
         words.spacing_mut().item_spacing.y = 2.0;
         words.add(egui::Label::new(egui::RichText::new(&name).size(house::BODY).color(look.text)).truncate()).on_hover_text(&name);
-        words.add(egui::Label::new(egui::RichText::new(&folder).size(house::NOTE).color(look.text_dim)).truncate()).on_hover_text(&folder);
+        words.add(egui::Label::new(egui::RichText::new(&folder).size(house::NOTE).color(theme::text_dim())).truncate()).on_hover_text(&folder);
         open.clicked()
     }
 }
