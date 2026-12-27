@@ -335,6 +335,20 @@ fn no_mark_stays_on_words_that_changed() {
     assert_eq!((h.state().0.app.find_marks.marks.len(), marks(&h)), (0, (None, None)));
 }
 
+/// The bar is in the shared typeface, as in Sheets, not in the one of Slides' own controls.
+#[test]
+fn the_bar_is_in_the_house_face() {
+    let mut h = cats();
+    press(&mut h, &["Ctrl+H", "\"cat"]);
+    h.get_by_label("Options").click();
+    steps(&mut h, 4);
+    let drawn = crate::menus_tests::painted(&h);
+    for text in ["cat", "1 of 6", "Replace with", "Replace", "Replace all", "Match case", "Whole words"] {
+        let faces: Vec<_> = drawn.iter().flat_map(|(_, runs)| runs).filter(|(t, _)| t == text).map(|(_, f)| f.clone()).collect();
+        assert_eq!(faces, [crate::menus_tests::house()], "{text}");
+    }
+}
+
 /// Words in a hidden object, or in a hidden group, are searched and replaced too: the bar says so, because the
 /// slide shows nothing there.
 #[test]

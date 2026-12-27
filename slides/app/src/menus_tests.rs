@@ -320,7 +320,7 @@ fn what_is_typed_with_the_history_key_is_not_lost() {
 // ---- The face
 
 /// The texts drawn last, each with the font of every run.
-fn painted(h: &Deck) -> Vec<(Rect, Vec<(String, FontFamily)>)> {
+pub(crate) fn painted(h: &Deck) -> Vec<(Rect, Vec<(String, FontFamily)>)> {
     fn add(shape: &egui::Shape, out: &mut Vec<(Rect, Vec<(String, FontFamily)>)>) {
         match shape {
             egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, out)),
@@ -376,7 +376,7 @@ fn open_menu(h: &mut Deck, path: &[&str]) {
     }
 }
 
-fn house() -> FontFamily {
+pub(crate) fn house() -> FontFamily {
     FontFamily::Name(starbase_design::header::FAMILY.into())
 }
 
