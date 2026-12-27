@@ -52,7 +52,7 @@ const QUIET_MS: f64 = 2000.0;
 use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
-use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
+use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, no_print, send_step, typed_too_early};
 use crate::template::Want;
 use crate::versions::Req;
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out};
@@ -531,6 +531,19 @@ impl Link {
         });
         let keep = download.clone();
         services.download = Some(Box::new(move |name: &str, bytes: &[u8]| keep(name, bytes)));
+        // Nor a blank one printed (card 648).
+        if let Some(print) = services.print.take() {
+            let link = self.clone();
+            services.print = Some(Box::new(move |pdf: &[u8]| {
+                let s = link.state.borrow();
+                let why = no_print(s.page, s.version_shown);
+                drop(s);
+                why.map_or_else(|| print(pdf), |why| {
+                    link.news(why.to_string());
+                    Err(why.to_string())
+                })
+            }));
+        }
         services.async_saves = None;
         // The engine's own Open would put the picked document beside this one: Open is Drive's.
         if let Some(pick) = services.open_async.take() {

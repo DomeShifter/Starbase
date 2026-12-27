@@ -324,3 +324,18 @@ fn a_message_that_stays_is_told_from_one_that_goes() {
     message_bar::say_until_closed(&ctx, "save", "Not saved");
     assert_eq!(bar(&ctx), Bar::Stays);
 }
+
+/// Docs writes the time in its PDF: a double press over the turn of a second is still one press.
+#[test]
+fn the_same_pages_made_a_second_later_are_the_same_pages() {
+    let pdf = |time: &str, id: &str, words: &str| {
+        let xmp = format!("<xmp:CreateDate>{time}</xmp:CreateDate><xmpMM:InstanceID>{id}</xmpMM:InstanceID><xmpMM:DocumentID>{id}</xmpMM:DocumentID>");
+        format!("%PDF-1.7\n{words}\n/CreationDate(D:{time}Z)\n{xmp}\n/ID[({id})({id})]\n%%EOF").into_bytes()
+    };
+    let first = pages(&pdf("20261227080159", "aaaa", "Budget"));
+    assert_eq!(first, pages(&pdf("20261227080200", "bbbb", "Budget")));
+    assert_ne!(first, pages(&pdf("20261227080159", "aaaa", "Budgets")));
+    // Something that only looks like a time, and goes on: every byte of it counts.
+    let long = |end: &str| format!("(D:{}{end})", "x".repeat(400)).into_bytes();
+    assert_ne!(pages(&long("1")), pages(&long("2")));
+}

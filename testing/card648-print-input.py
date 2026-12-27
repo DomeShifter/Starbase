@@ -144,6 +144,32 @@ def sheets():
             said = json.dumps(s.snapshot())
             print("  sheets, not open:", how, p.n(), "isn't open" in said, flush=True)
             res[f"sheets: a file that isn't open is not printed ({how})"] = p.n()["pdfs"] == 0 and "isn't open" in said
+        not_downloaded(s, "that can't be opened")
+    with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
+        p = Page(s, "sheets"); never_comes(s, "/?file=notthere648&test")
+        s.key("ctrl+p", settle=1.5); screen("sheets-loading")
+        said = json.dumps(s.snapshot())
+        print("  sheets, still loading:", p.n(), "isn't open" in said, flush=True)
+        res["sheets: a file still loading is not printed"] = p.n()["pdfs"] == 0 and "isn't open" in said
+        not_downloaded(s, "still loading")
+
+
+def never_comes(s, address):
+    """Opens a file whose bytes never arrive: the page goes on loading."""
+    s.ctx.route("**/api/files/notthere648*", lambda route: None)
+    s.pg.goto(os.environ["SBK_BASE"].rstrip("/") + address); time.sleep(6)
+
+
+def not_downloaded(s, when):
+    got = []
+    s.pg.on("download", lambda d: got.append(d.suggested_filename))
+    for row in ("Microsoft Excel (.xlsx)", "PDF (.pdf)", "Web page (.html)", "Comma-separated values (.csv)"):
+        if "Close" in json.dumps(s.snapshot().get("targets") or {}): s.key("Escape", settle=0.6)
+        s.click_text("menu:File", settle=0.6); s.click_text("Download", settle=0.6); s.click_text(row, settle=1.5)
+        said = "isn't open" in json.dumps(s.snapshot())
+        print("  sheets, download of a file", when, row, got, said, flush=True)
+        res[f"sheets: a file {when} is not downloaded ({row})"] = not got and said
+        s.key("Escape", settle=0.8)
 
 
 def docs():
@@ -159,6 +185,17 @@ def docs():
         res["docs: the keyboard is the document's again"] = "qz" in (s.snapshot("text") or "")
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
         p = Page(s, "docs"); p.blocked(p.docs_print, "docs")
+    # A document that can't be opened, and one that never comes: no blank page is printed.
+    for when in ("that can't be opened", "still loading"):
+        with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
+            p = Page(s, "docs")
+            address = "/docs/?file=notthere648&test"
+            if when == "still loading": never_comes(s, address)
+            else: s.pg.goto(os.environ["SBK_BASE"].rstrip("/") + address); time.sleep(6)
+            p.docs_print(); time.sleep(3)
+            screen("docs-" + when.split()[-1])
+            print("  docs, a document", when, p.n(), flush=True)
+            res[f"docs: a document {when} is not printed"] = p.n()["pdfs"] == 0
 
 
 def slides():

@@ -125,6 +125,31 @@ fn another_spreadsheet_on_the_page_works_as_ever() {
     assert!(has_data(&h));
 }
 
+/// Card 648: and it is printed and downloaded, by the menu's own way.
+#[test]
+fn another_spreadsheet_on_the_page_is_printed_and_downloaded() {
+    let mut h = window(Some(failed(Why::NotHere)));
+    let given = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+    let (printed, saved) = (given.clone(), given.clone());
+    let services = &mut h.state_mut().app.services;
+    services.print = Some(Box::new(move |_: &[u8]| printed.set((printed.get().0 + 1, printed.get().1))));
+    services.download = Some(Box::new(move |_: &str, _: &[u8]| saved.set((saved.get().0, saved.get().1 + 1))));
+    let both = |h: &mut Window| {
+        let ctx = h.ctx.clone();
+        for id in ["file.print", "file.exportCsv"] {
+            crate::shell::run_entry(&mut h.state_mut().app, &ctx, id);
+            h.run_steps(2);
+        }
+    };
+    both(&mut h);
+    assert_eq!(given.get(), (0, 0), "nothing of the file that isn't there");
+    h.state_mut().app.run("file.new", json!({})).unwrap();
+    h.state_mut().app.run("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
+    h.run_steps(3);
+    both(&mut h);
+    assert_eq!(given.get(), (1, 1));
+}
+
 /// The answer comes after all (Try again): the file replaces the stand-in and can be edited.
 #[test]
 fn the_file_that_comes_after_all_can_be_edited() {

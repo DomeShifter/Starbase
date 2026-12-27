@@ -174,6 +174,34 @@ impl Rules {
     }
 }
 
+/// Where a PDF says when it was made, and what ends that. Docs writes the time of the print in it.
+const CLOCK: [(&[u8], u8); 5] = [(b"(D:", b')'), (b"Date>", b'<'), (b"InstanceID>", b'<'), (b"DocumentID>", b'<'), (b"/ID[", b']')];
+/// More than any of those takes. What is longer is something else, and counts.
+const CLOCK_LONG: usize = 120;
+
+/// Which pages a PDF holds: the same ones give the same number, whenever the PDF was made.
+pub fn pages(pdf: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher as _};
+    let mut h = DefaultHasher::new();
+    let (mut from, mut at) = (0, 0);
+    while at < pdf.len() {
+        let rest = &pdf[at..];
+        let clock = CLOCK.iter().find(|(open, _)| rest.starts_with(open)).and_then(|(open, close)| {
+            let long = rest[open.len()..].iter().take(CLOCK_LONG).position(|b| b == close)?;
+            Some((at + open.len(), long))
+        });
+        match clock {
+            Some((start, long)) => {
+                h.write(&pdf[from..start]);
+                (from, at) = (start + long, start + long);
+            }
+            None => at += 1,
+        }
+    }
+    h.write(&pdf[from..]);
+    h.finish()
+}
+
 /// Says that the tab was blocked. It stays until it is answered: the press of Print has no other answer.
 fn say_blocked(ctx: &egui::Context) {
     crate::ui::message_bar::say_until_closed_with(ctx, OWNER, BLOCKED, OPEN);
@@ -202,7 +230,7 @@ pub use web::{in_tab, print};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{Bar, Do, FAILED, LOADS, OWNER, READ, Rules, bar, say_blocked};
+    use super::{Bar, Do, FAILED, LOADS, OWNER, READ, Rules, bar, pages, say_blocked};
     use crate::ui::message_bar;
     use std::cell::RefCell;
     use std::collections::VecDeque;
@@ -249,14 +277,6 @@ mod web {
     /// Milliseconds since the page came. Not the clock on the wall, which can be set back.
     fn now() -> f64 {
         web_sys::window().and_then(|w| w.performance()).map_or(0.0, |p| p.now())
-    }
-
-    /// Which PDF it is. The apps write no time or number of their own in it: the same pages are the same bytes.
-    fn pages(pdf: &[u8]) -> u64 {
-        use std::hash::{DefaultHasher, Hasher as _};
-        let mut h = DefaultHasher::new();
-        h.write(pdf);
-        h.finish()
     }
 
     pub fn frame(ctx: &egui::Context) {

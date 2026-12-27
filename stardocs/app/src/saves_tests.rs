@@ -1,6 +1,6 @@
 //! Card 418: which version each save goes over, and what may take the page.
 use super::{
-    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, not_opened, send_step,
+    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, no_print, not_opened, send_step,
     typed_too_early,
 };
 use starbase_design::save::Reply;
@@ -196,6 +196,16 @@ fn only_what_really_opened_is_downloaded() {
         for shown in [false, true] {
             assert!(no_download(page, shown).is_some(), "{page:?}");
         }
+    }
+}
+
+/// Card 648: nor is a blank page printed for a document that isn't there.
+#[test]
+fn only_what_really_opened_is_printed() {
+    assert_eq!(no_print(Page::Live, false), None);
+    assert_eq!(no_print(OLDER, true), None);
+    for (page, shown) in [(OLDER, false), (RETURNING, false), (RETURNING, true), (Page::NotOpened, false)] {
+        assert!(no_print(page, shown).is_some_and(|why| why.contains("printed")), "{page:?}");
     }
 }
 
