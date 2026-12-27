@@ -165,7 +165,6 @@ fn s578_why_the_folders_did_not_load_can_be_copied() {
             here: "My files",
             can_back: false,
             rows: &[],
-            close: false,
             loading: false,
             main: "Move here",
             main_on: false,
