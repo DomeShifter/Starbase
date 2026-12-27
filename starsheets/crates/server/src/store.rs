@@ -1208,6 +1208,17 @@ pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).remove(path).is_none()
 }
 
+/// Tests (card 586): files whose failed read was made for a view that is kept (`Access::cached`), not by the
+/// code a test asks about.
+#[cfg(test)]
+static FAILED_IN_KEPT: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Tests: whether the read of `path` that failed was one for a kept view, since this was last asked.
+#[cfg(test)]
+pub(crate) fn failed_in_kept(path: &Path) -> bool {
+    FAILED_IN_KEPT.lock().unwrap_or_else(|e| e.into_inner()).remove(path)
+}
+
 /// Tests (card 514): id maps no copy of is kept in memory, so every look reads the disk (as when the
 /// share's stat fails too).
 #[cfg(test)]
@@ -1284,6 +1295,9 @@ pub(crate) fn read_file(path: &Path) -> io::Result<Vec<u8>> {
                 None => false,
             };
         if fail {
+            if crate::sharing::MAKING_KEPT.get() {
+                FAILED_IN_KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            }
             return Err(io::Error::other("injected read failure"));
         }
     }
@@ -4751,7 +4765,16 @@ impl Store {
                     self.at_free_place(index, &new, |_, placed| {
                         self.make_top(&new, placed)?;
                         // Nothing gets locked meanwhile: this holds the store lock.
-                        Ok(transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?)
+                        transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?;
+                        // Nobody could tell of a picture whether it is locked: asked once more.
+                        if locks.unsure()
+                            && let Err(e) = locks.take_out(self, &self.full(&new))
+                        {
+                            remove_any(&self.full(&new));
+                            *placed = !matches!(probe(self.lstat(&new)), Probe::Absent);
+                            return Err(e.into());
+                        }
+                        Ok(())
                     })?;
                     return ok(match locks.own_left() {
                         0 => json!({"path": new}),

@@ -145,7 +145,8 @@ const OPENING_FRAMES: u8 = 2;
 /// no key reaches anything drawn after it, so draw it before the page.
 ///
 /// What is typed after the key or click that ended the window belongs to what comes next: it waits, and goes
-/// to the page when the window closes, else to the window in the next frame.
+/// to the page when the window closes, else to the window in the next frame. Clicks after typing wait too
+/// ([`super::in_order`]), so that each letter goes into the box that was clicked before it.
 #[derive(Default)]
 pub struct PickForm {
     drawn: u8,
@@ -285,6 +286,7 @@ impl PickForm {
         if opening || !self.later.is_empty() {
             ctx.request_repaint();
         }
+        super::in_order::keep(ctx, !self.later.is_empty());
         let places = places.drain(..).map(|(end, r)| (end, r.rect)).collect();
         FormOut { inner, rect: shown.response.rect, end, places }
     }
@@ -292,7 +294,8 @@ impl PickForm {
     /// In the frame in which the window closes: what was typed after that goes to the page, and the keyboard
     /// back to where it was.
     pub fn close(&mut self, ctx: &Context) {
-        let after = std::mem::take(&mut self.later);
+        let mut after = std::mem::take(&mut self.later);
+        after.append(&mut super::in_order::end(ctx));
         ctx.input_mut(|i| i.events.extend(after));
         // A widget that is gone (a menu's row) can't take it.
         match self.before.take().filter(|id| ctx.read_response(*id).is_some()) {

@@ -87,6 +87,12 @@ pub(crate) fn builds_at(root: &std::path::Path) -> u64 {
     BUILDS_AT.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or(0)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests (card 586): this thread is making a view for [`Access::cached`] to keep.
+    pub(crate) static MAKING_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     #[default]
@@ -661,7 +667,11 @@ impl Access {
         // Read before the build: every id noted up to here is already in the id list it reads.
         let seen = new_ids(&store.root, key.4, usize::MAX).map_or(0, |(len, _)| len);
         let failed = crate::store::failed_reads::count();
+        #[cfg(test)]
+        MAKING_KEPT.set(true);
         let mut built = Self::build(store, auth, user, open);
+        #[cfg(test)]
+        MAKING_KEPT.set(false);
         built.ids_seen = seen;
         let acc = Arc::new(built);
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
