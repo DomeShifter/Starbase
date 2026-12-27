@@ -405,6 +405,7 @@ impl Home {
             let id = job.id.clone();
             self.batch_poll(ctx, id);
         }
+        let Some(job) = self.batch.job.as_mut() else { return };
         if !running && !job.settled {
             job.settled = true;
             // As long as the shared Undo toast (Message: 8 s with an action, kept while hovered).

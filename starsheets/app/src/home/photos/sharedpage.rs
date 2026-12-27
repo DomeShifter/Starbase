@@ -122,7 +122,7 @@ pub(super) fn role_words(role: &str) -> &'static str {
 
 impl PhotoMode {
     /// The shared page that is open.
-    pub(super) fn shared_page(&self) -> Option<Page> {
+    pub(in crate::home) fn shared_page(&self) -> Option<Page> {
         [Page::WithMe, Page::Drives].into_iter().find(|p| p.tab() == self.alb.tab)
     }
 

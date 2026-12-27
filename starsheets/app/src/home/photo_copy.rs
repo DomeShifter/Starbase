@@ -275,7 +275,7 @@ impl Home {
     fn others_can_open(&self, folder: &str) -> bool {
         let mut at = folder;
         loop {
-            if matches!(self.access_of(at), foldertree::Access::Shared(_)) {
+            if matches!(self.access_of(at), crate::foldertree::Access::Shared(_)) {
                 return true;
             }
             let up = parent_of(at);

@@ -320,7 +320,7 @@ impl PhotoMode {
         self.alb.selected = self.pics.iter().map(|p| p.id.clone()).collect();
     }
 
-    pub(super) fn clear_selection(&mut self) {
+    pub(in crate::home) fn clear_selection(&mut self) {
         self.alb.selected.clear();
         self.pick.anchor = None;
         self.cancel_select_all();
