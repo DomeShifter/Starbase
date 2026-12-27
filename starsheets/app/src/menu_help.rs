@@ -36,7 +36,7 @@ const SENTENCES: &[(&str, &str)] = &[
     ("File › Download › Comma-separated values (.csv)", "Downloads only the open sheet, as a plain-text CSV file, with its hidden rows and columns."),
     ("File › Share", "Lets other people see or change this spreadsheet, and shows who can."),
     ("File › Rename", "Gives this spreadsheet another name: type it at the top."),
-    ("File › Move to bin", "Moves this spreadsheet to the Bin and shows your files, where Undo brings it back."),
+    ("File › Move to bin", "Moves this spreadsheet to the Bin and shows your files."),
     ("File › Version history", "Lists earlier saved versions of this spreadsheet so you can look at one."),
     ("File › Details", "Shows when it was last saved and how many sheets, formulas and charts it holds."),
     ("File › Settings", "Sets the region (how dates are read), the default formats and number style."),

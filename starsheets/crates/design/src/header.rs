@@ -813,6 +813,8 @@ pub fn fit_name(ui: &Ui, name: &str, room: f32) -> String {
 }
 
 const NAME_TEXT_KEY: &str = "starbase_header_name_text";
+/// The open name box has had the keyboard, with all of the name selected.
+const NAME_PICKED_KEY: &str = "starbase_header_name_picked";
 
 /// The file name in the header, shared by every app so the name's text starts at the same x
 /// everywhere: shown, it is a plain click-to-rename label (no button padding); renaming, a text
@@ -830,6 +832,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         if may_rename && r.clicked() {
             *draft = Some(name.to_string());
         }
+        ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(NAME_PICKED_KEY)));
         return None;
     };
     // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
@@ -869,14 +872,19 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
             m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
         });
     }
-    // The whole name starts selected, so typing replaces it. Also when egui dropped the first ask, made while the menu
-    // search was closing: the second one doesn't count as gaining the keyboard. Never over a name already typed in.
-    if (r.gained_focus() || asked && text.as_str() == name)
+    // The whole name starts selected, so typing replaces it: until the box has the keyboard (egui drops an ask made
+    // while the menu search closes), and never again after that, nor over a name already typed in.
+    let picked = egui::Id::unique(NAME_PICKED_KEY);
+    if text.as_str() == name
+        && !ui.data(|d| d.get_temp(picked)).unwrap_or(false)
         && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
     {
         let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
         state.cursor.set_char_range(Some(all));
         state.store(ui.ctx(), r.id);
+    }
+    if r.has_focus() && !asked {
+        ui.data_mut(|d| d.insert_temp(picked, true));
     }
     let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ended || cancel {
@@ -884,6 +892,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
         let new = text.trim().to_string();
         *draft = None;
+        ui.data_mut(|d| d.remove_temp::<bool>(picked));
         if !cancel && !new.is_empty() && new != name {
             return Some(new);
         }
@@ -1307,6 +1316,45 @@ mod tests {
         }
         assert_eq!(renamed.as_deref(), Some("New"));
         assert!(draft.is_none(), "Enter closes the box");
+    }
+
+    /// Card 639: version history covers the box for a while. The name is picked as the box opens, not again when the
+    /// keyboard comes back: typing goes on at the caret, also in a name that is still as it was.
+    #[test]
+    fn the_name_is_picked_once_for_each_opening() {
+        let ctx = egui::Context::default();
+        let mut draft = Some("Report".to_string());
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let text = |t: &str| egui::Event::Text(t.into());
+        let frame = |events: Vec<egui::Event>, covered: bool, draft: &mut Option<String>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                if !covered {
+                    name_box(ui, "Report", draft, 300.0, true, Color32::BLACK);
+                }
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(vec![], false, &mut draft);
+        }
+        frame(vec![key(egui::Key::End)], false, &mut draft);
+        for _ in 0..3 {
+            frame(vec![], true, &mut draft);
+        }
+        for _ in 0..3 {
+            frame(vec![], false, &mut draft);
+        }
+        frame(vec![text("s")], false, &mut draft);
+        assert_eq!(draft.as_deref(), Some("Reports"), "added at the caret");
+        frame(vec![key(egui::Key::Escape)], false, &mut draft);
+        assert_eq!(draft, None);
+        draft = Some("Report".to_string());
+        for _ in 0..3 {
+            frame(vec![], false, &mut draft);
+        }
+        frame(vec![text("s")], false, &mut draft);
+        assert_eq!(draft.as_deref(), Some("s"), "the next opening picks all of it again");
     }
 
     /// Card 284: a press on the page (which grabs the keyboard in the same frame) saves the new

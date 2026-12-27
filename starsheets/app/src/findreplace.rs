@@ -304,7 +304,7 @@ impl FindReplace {
         }
     }
 
-    /// Closes the strip (another file, version history); the words stay for the next time.
+    /// Closes the strip (another file); the words stay for the next time.
     pub fn close(&mut self, ctx: &egui::Context) {
         if self.strip.open {
             self.strip.close(ctx);

@@ -165,6 +165,43 @@ def keys(s, name):
     check(f"{name}: and shows them", s.wait_for(lambda: compact(s) == before, 5))
 
 
+def after_history(s, name):
+    """The box that was typed in has the keyboard again after version history, and the cell under it keeps what it held."""
+    ways = [("a comment", lambda: s.key("ctrl+alt+m")), ("a note", lambda: s.key("shift+F2")), ("the Find bar", lambda: s.key("ctrl+f")),
+            ("the file name", lambda: pick(s, "File", "Rename"))]
+    where = {"a comment": "F9", "a note": "F12", "the Find bar": "F15", "the file name": "F18"}
+    for what, go in ways:
+        at = where[what]
+        s.hook("cell.set", cell=at, input="keep")
+        s.hook("selection.set", range=at)
+        s.click_xy(*s.snapshot("activeXY"))
+        go()
+        time.sleep(1)
+        s.pg.keyboard.type("abc", delay=60)
+        s.key(HISTORY)
+        s.need(s.wait_for(lambda: history(s), 8), "history opens")
+        close_history(s)
+        s.pg.keyboard.type("xyz", delay=60)
+        time.sleep(0.5)
+        s.shot(f"card639s-{name}-after-history-{what.split()[-1]}")
+        cell, typing = s.snapshot("cell") or {}, (s.snapshot("typing") or {}).get("text")
+        check(f"{name}: after history nothing is typed over the cell under {what}", cell.get("input") == "keep" and not typing, [cell, typing])
+        # Cut everything in the box that has the keyboard, and paste it in a cell: what it held.
+        s.key("ctrl+a")
+        s.key("ctrl+x")
+        for _ in range(3):
+            s.key("Escape", settle=0.5)
+        s.hook("selection.set", range="H20")
+        s.click_xy(*s.snapshot("activeXY"))
+        s.key("ctrl+v", settle=1)
+        s.key("Return")
+        s.hook("selection.set", range="H20")
+        time.sleep(0.5)
+        got = (s.snapshot("cell") or {}).get("input")
+        check(f"{name}: after history typing goes on in {what}", got == "abcxyz", got)
+        s.hook("cell.set", cell="H20", input="")
+
+
 def half_formula(s, name):
     """Half a formula in the open cell, then a row or its key: it stays as it is, and nobody gets an error in the cell."""
     ways = [("Share", lambda: pick(s, "File", "Share", settle=2)), ("Select all", lambda: pick(s, "Edit", "Select all")),
@@ -360,7 +397,7 @@ def main():
             with s.setup("sign in"):
                 s.sign_in("ada", "adapassword")
                 keep_test(s)
-            parts = [pictures] if o.pictures else [rows, things, keys, half_formula, binned, slides] if theme == "light" else [rows]
+            parts = [pictures] if o.pictures else [rows, things, keys, after_history, half_formula, binned, slides] if theme == "light" else [rows]
             for part in parts:
                 name = f"{theme}"
                 try:

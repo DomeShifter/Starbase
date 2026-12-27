@@ -13,7 +13,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use egui::Ui;
+use egui::{Id, Key, Ui};
 use gridcraft_ui_egui::SheetApp;
 pub use starbase_design::ui::version_client::{CURRENT, Req};
 use starbase_design::ui::version_client::{Client, Listing};
@@ -29,7 +29,32 @@ pub struct History {
     pub preview: Option<SheetApp>,
     /// The preview's sheet tabs.
     bottom: crate::bottom::Bottom,
+    typing: Typing,
 }
+
+/// History stands in the page's place, so the box that was being typed in isn't drawn and loses the keyboard. It gets
+/// it back when the page does, whichever box it is.
+#[derive(Default)]
+enum Typing {
+    /// No box was typed in: the page's own rules.
+    #[default]
+    Free,
+    /// History is open, or the page is back for so many frames: this box had the keyboard.
+    Box(Id, u8),
+    /// The box is gone. The letters were never meant for a cell, so no cell gets them.
+    Gone,
+}
+
+/// The text box that has the keyboard; the grid can have it too, and buttons.
+fn text_box(ctx: &egui::Context) -> Option<Id> {
+    ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(ctx, *id).is_some())
+}
+
+/// Frames a box has to show itself again (a card comes a frame after the cells it stands by).
+const BACK: u8 = 3;
+/// The keys that go to another cell.
+const GOES: [Key; 10] =
+    [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Tab, Key::Escape, Key::Home, Key::End, Key::PageUp, Key::PageDown];
 
 impl Deref for History {
     type Target = Client;
@@ -48,7 +73,7 @@ impl Default for History {
     fn default() -> Self {
         let mut client = Client::default();
         client.panel.toast = take_toast();
-        History { client, error: None, preview: None, bottom: Default::default() }
+        History { client, error: None, preview: None, bottom: Default::default(), typing: Typing::Free }
     }
 }
 
@@ -83,7 +108,10 @@ fn take_toast() -> Option<String> {
 
 impl History {
     /// File › Version history (and the clock beside Share).
-    pub fn show(&mut self) {
+    pub fn show(&mut self, ctx: &egui::Context) {
+        if !self.open {
+            self.typing = text_box(ctx).map_or(Typing::Free, |id| Typing::Box(id, 0));
+        }
         self.client.show();
         self.error = None;
         self.preview = None;
@@ -127,13 +155,53 @@ impl History {
         }
     }
 
-    /// History in the place of `app`. A cell that was being typed in when it opened (its key works there) loses the
-    /// keyboard meanwhile: once history closes, typing goes on where it stopped.
+    /// The page is back, and the cells are about to read the keys.
+    pub fn page_keys(&mut self, ctx: &egui::Context) {
+        let focused = text_box(ctx);
+        let mut nowhere = false;
+        match &mut self.typing {
+            Typing::Free => return,
+            Typing::Box(id, frames) => {
+                if focused.is_some_and(|f| f != *id) || ctx.read_response(*id).is_some() {
+                    self.typing = Typing::Free;
+                } else if *frames < BACK {
+                    // In the first frame the letters are for the box, which can be drawn after the cells.
+                    nowhere = *frames > 0;
+                    *frames += 1;
+                    ctx.memory_mut(|m| m.request_focus(*id));
+                    ctx.request_repaint();
+                } else {
+                    ctx.memory_mut(|m| m.surrender_focus(*id));
+                    self.typing = Typing::Gone;
+                }
+            }
+            Typing::Gone if focused.is_some() || ctx.input(|i| i.pointer.any_pressed()) => self.typing = Typing::Free,
+            Typing::Gone => {}
+        }
+        // A window above the cells has the keys (input.rs).
+        if (nowhere || matches!(self.typing, Typing::Gone)) && !crate::input::modal_showing(ctx) {
+            // Until a key that goes to another cell: from there on the cells are meant.
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    if matches!(e, egui::Event::Key { key, pressed: true, .. } if GOES.contains(key)) {
+                        self.typing = Typing::Free;
+                    }
+                    matches!(self.typing, Typing::Free) || !crate::input::is_key(e)
+                });
+            });
+        }
+    }
+
+    /// History in the place of `app`. When it closes, typing goes on where it was: in the box that had the keyboard, or
+    /// in the cell left open by the menu.
     pub fn over(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         self.ui(ui);
-        if !self.open
-            && let Some(e) = app.editor.as_mut()
-        {
+        if self.open {
+            return;
+        }
+        if let Typing::Box(id, _) = self.typing {
+            ui.memory_mut(|m| m.request_focus(id));
+        } else if let Some(e) = app.editor.as_mut() {
             e.request_focus = true;
         }
     }
@@ -212,7 +280,7 @@ mod tests {
     #[test]
     fn picking_a_version_drops_the_old_preview_and_a_restore_closes_history() {
         let mut h = History::default();
-        h.show();
+        h.show(&egui::Context::default());
         h.loaded(Ok(Listing::parse(&json!({"current": {"saved": 5}, "versions": [{"v": "a.xlsx", "saved": 3}], "can_restore": true}))), false);
         h.take_reqs();
         h.preview = Some(SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default()));
@@ -237,7 +305,7 @@ mod input_tests {
     /// An older version on show: History with two versions, the older one picked and drawn.
     fn showing_older() -> History {
         let mut h = History::default();
-        h.show();
+        h.show(&egui::Context::default());
         let reply = json!({
             "current": {"saved": 1_764_072_300, "author": "ann", "name": ""},
             "versions": [{"v": "b.xlsx", "saved": 1_764_068_700, "author": "ann", "name": ""}],

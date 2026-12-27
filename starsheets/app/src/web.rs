@@ -465,7 +465,6 @@ impl eframe::App for WebShell {
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
-            self.find.close(&ctx);
             self.files.history_ui(&mut self.app, ui);
             self.messages.ui(&mut self.app, &ctx);
             self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
@@ -504,6 +503,7 @@ impl eframe::App for WebShell {
         }
         crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
+        self.files.history_keys(&ctx);
         crate::dvpanel::delete_key(&mut self.app);
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).

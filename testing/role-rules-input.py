@@ -3,10 +3,10 @@
 
 ada shares a sheet, a document, a deck (and a second document as "comment") with bob as viewer,
 and the same again as editor; an album is shared as viewer and another as editor. bob signs in:
-  VIEWER: Sheets Details "Your access: Can view", no Share, no Restore this version, Rename / Move to bin
-          do nothing; Docs and Slides do not take typing; album page "You can view", no Add/Share/Rename.
-  EDITOR: "Can edit", Restore this version offered, Rename and Move to bin work, no Share; Docs and Slides
-          take typing; album "You can add pictures", Add photos shown, no Share/Rename.
+  VIEWER: Sheets Details "Your access: Can view", Share greyed, no Restore in a version's menu, Rename / Move to bin
+          do nothing; Docs and Slides do not take typing; album page "You can view", no Add/Rename, Share greyed.
+  EDITOR: "Can edit", Restore this version offered, Rename and Move to bin work, Share greyed; Docs and Slides
+          take typing; album "You can add pictures", Add photos shown, Share greyed, no Rename.
   COMMENTER: Docs opens comment-only (typing refused), Slides view-only.
 Smoke per app: click into the content, type, wheel-scroll, each must take effect (Drive list).
 Count changes from a baseline, never absolute numbers. Needs photos seeded for ada first:
@@ -81,6 +81,13 @@ def setup(br, tag):
 def tgs(s): return sorted((s.snapshot("targets") or {}).keys())
 
 
+def refused(s, name):
+    """A greyed Share button: it is there, and a click opens no Share window."""
+    if name not in tgs(s): return False
+    s.click_text(name); time.sleep(1.5)
+    return not s.snapshot("share") and "albumshare:dialog" not in tgs(s)
+
+
 def reveal(s, name):
     """Wheel the Drive list until the item card is inside the viewport (a long list from earlier runs)."""
     for _ in range(30):
@@ -100,12 +107,18 @@ def sheet_checks(br, ids, role):
         reveal(s, f"item:{n}"); s.click_text(f"item:{n}", button=3)
         assert s.wait_for(lambda: any(m["label"] == "Details" for m in s.snapshot("home.menu") or []), secs=8)
         s.click_text("Details"); s.wait_text("details tab Versions"); s.shot(f"details-{role}")
-        t = tgs(s)
-        ok(br, f"{role}: Details has no Share", not any(k in ("Share…", "Share") for k in t), t)
+        ok(br, f"{role}: Share in Details is greyed", refused(s, "Share…"), s.snapshot("share"))
         s.click_text("details tab Versions"); time.sleep(1.5); s.shot(f"versions-{role}")
-        rest = [k for k in tgs(s) if k.startswith("version restore")]
-        ok(br, f"{role}: Restore this version " + ("absent" if role == "view" else "offered"), bool(rest) == (role == "edit"), rest)
+        # Restore is in the menu of an older version.
+        dots = [k for k in tgs(s) if k.startswith("history:menu-") and k != "history:menu-0"]
+        assert dots, [k for k in tgs(s) if k.startswith("history:")]
+        s.click_text(dots[-1]); s.wait_for(lambda: any(k.startswith("history:menu:") for k in tgs(s)), secs=8)
+        rest = [k for k in tgs(s) if k.startswith("history:menu:")]; s.shot(f"version-menu-{role}")
+        ok(br, f"{role}: Restore this version " + ("absent" if role == "view" else "offered"), bool(rest) and ("history:menu:restore" in rest) == (role == "edit"), rest)
         s.key("Escape")
+        # The panel stands over the cards at the right.
+        if s.snapshot("home.panel_open"): s.click_text("panel:close")
+        assert s.wait_for(lambda: not s.snapshot("home.panel_open"), secs=8), "the panel closes"
         # Rename + Move to bin
         def row(label):
             reveal(s, f"item:{n}"); s.click_text(f"item:{n}", button=3)
@@ -146,7 +159,7 @@ def album_checks(br, tag, role):
         t = tgs(s); s.shot(f"album-{role}")
         ok(br, f"album {role}: role word", dig(s.snapshot(), "home", "photos", "albums", "open", "role") == role, dig(s.snapshot(), "home", "photos", "albums", "open"))
         ok(br, f"album {role}: Add photos {'shown' if role == 'editor' else 'absent'}", ("pill-Add photos" in t) == (role == "editor"), [k for k in t if "pill" in k])
-        ok(br, f"album {role}: no Share/Rename", "pill-Share" not in t and "pill-Rename" not in t, [k for k in t if "pill" in k])
+        ok(br, f"album {role}: Share is greyed, no Rename", "pill-Rename" not in t and refused(s, "pill-Share"), [k for k in t if "pill" in k])
 
 
 def run(br):
