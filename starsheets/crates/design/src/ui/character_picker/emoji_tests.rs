@@ -402,7 +402,8 @@ fn no_emoji_moves_when_their_pictures_fail_are_fetched_again_or_come() {
     // At the top, in a search, and at the very end of the list.
     for (what, tile) in [("top", "😀"), ("search", "⭐"), ("end", "🏴󠁧󠁢󠁷󠁬󠁳󠁿")] {
         let mut h = emoji_window();
-        h.state_mut().pictures = Pictures::Coming;
+        // Who goes to the end while the words are there sees a list that is longer by their room.
+        h.state_mut().pictures = if what == "end" { Pictures::Missing } else { Pictures::Coming };
         match what {
             "search" => search(&mut h, "star"),
             "end" => {
@@ -424,7 +425,6 @@ fn no_emoji_moves_when_their_pictures_fail_are_fetched_again_or_come() {
         for now in [Pictures::Missing, Pictures::Again, Pictures::Missing, Pictures::Again, Pictures::Here] {
             h.state_mut().pictures = now;
             h.run_steps(3);
-            // The end of the list may go under the line of words, but not elsewhere.
             assert_eq!(place_of(&h, tile).left_top(), before.left_top(), "{what}: {now:?}");
             let words = h.query_by_label(NOT_LOADED).is_some();
             assert_eq!(words, now == Pictures::Missing, "{what}: {now:?}");
