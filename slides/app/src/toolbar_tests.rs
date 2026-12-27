@@ -3,8 +3,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Event, Modifiers, PointerButton, Pos2, Rect, accesskit::Toggled, vec2};
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui::{
+    Event, Modifiers, PointerButton, Pos2, Rect,
+    accesskit::{Role, Toggled},
+    vec2,
+};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::{Value, json};
 
 use crate::help_menu_tests::{Deck, press, slides, steps};
@@ -274,17 +278,17 @@ fn a_colour_typed_inside_the_more_menu_is_used() {
     let (mut h, id) = narrow();
     click(&mut h, "More");
     click(&mut h, "Fill colour");
-    let words = find(&h, "More Colors… #").unwrap().0;
-    click_at(&mut h, words.right_center() + vec2(30.0, 0.0));
-    assert!(find(&h, "More Colors… #").is_some(), "a click in the box leaves the list open");
+    // The box for a colour's number stands just above the Eyedropper.
+    let below = find(&h, "Eyedropper").unwrap().0;
+    let boxes = h.query_all(By::new().role(Role::TextInput)).map(|n| n.rect()).filter(|r| r.bottom() <= below.top() && r.top() > below.top() - 40.0);
+    let at = boxes.last().unwrap().center();
+    click_at(&mut h, at);
+    assert!(find(&h, "Eyedropper").is_some(), "a click in the box leaves the list open");
     h.input_mut().events.push(Event::Text("12AB34".into()));
     steps(&mut h, 2);
     press(&mut h, "Enter");
-    assert!(
-        shape(&h, id).to_lowercase().contains("12ab34") || shape(&h, id).contains("18, 171, 52") || shape(&h, id).contains("r: 18"),
-        "{}",
-        shape(&h, id)
-    );
+    let got = shape(&h, id).to_uppercase();
+    assert!(got.contains("12AB34") || got.contains("R: 18"), "{got}");
 }
 
 #[test]
