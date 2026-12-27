@@ -123,6 +123,8 @@ mod lockstat;
 #[cfg(test)]
 mod lockstat_route_tests;
 mod log;
+#[cfg(test)]
+mod long_jobs_tests;
 mod media;
 mod members;
 mod mounts;
