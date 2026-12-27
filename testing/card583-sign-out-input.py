@@ -63,6 +63,10 @@ class Page:
 
     def signed_in(self): return self.s.ctx.request.get(base + "/api/users").status == 200
 
+    def watch(self, seconds):
+        """Waits, and lets the requests and questions of that time arrive in `seen` (a plain sleep doesn't)."""
+        self.s.pg.wait_for_timeout(seconds * 1000)
+
     def half(self, words="half a thought"):
         self.s.click_text(COMMENT); time.sleep(1)
         self.s.pg.keyboard.type(words, delay=25); time.sleep(0.5)
@@ -80,7 +84,7 @@ class Page:
             at = row(); time.sleep(0.5)
             if at and at == row():
                 break
-        self.s.click_text("account:row:signout"); time.sleep(2.5)
+        self.s.click_text("account:row:signout"); self.watch(2.5)
 
     def words_back(self):
         if COMMENT not in self.targets():
@@ -105,7 +109,7 @@ def one(p, s):
 def answer_yes(p, s):
     p.sign_out()
     if "signout:Sign out" in p.targets():
-        s.click_text("signout:Sign out"); time.sleep(4)
+        s.click_text("signout:Sign out"); p.watch(4)
 
 
 def two(p, s):
@@ -144,7 +148,7 @@ def five(p, s):
     s.hook("slide.new"); time.sleep(1)
     s.need(s.wait_for(lambda: not s.snapshot("dirty"), 30), "saved")
     p.seen.clear()
-    p.sign_out(); time.sleep(2)
+    p.sign_out(); p.watch(2)
     check("5 signed out at once, no question", p.seen == ["logout"] and not p.signed_in(), p.seen)
 
 

@@ -24,15 +24,14 @@ fn half_written_is_not_blank_and_not_what_was_saved() {
 
 #[test]
 fn a_draft_that_moves_stays_half_written_and_the_last_one_changed_is_named() {
-    struct Kept(Draft);
     let (mut note, mut comment) = (Draft::new("a note", ""), Draft::new("a comment", ""));
     note.set_text("n");
     comment.set_text("c");
     assert_eq!(half_written(), Some("a comment"));
     note.set_text("nn");
     assert_eq!(half_written(), Some("a note"));
-    let kept = vec![Kept(note)];
-    assert_eq!(half_written(), Some("a note"), "moved, not made anew");
+    let kept = vec![note];
+    assert_eq!((half_written(), kept[0].text()), (Some("a note"), "nn"), "moved, not made anew");
     drop(kept);
     assert_eq!((half_written(), comment.text()), (Some("a comment"), "c"));
 }
@@ -59,7 +58,7 @@ fn the_list_follows_what_a_box_does() {
     );
     h.get_by_label("Words").focus();
     h.run();
-    let mut one = |h: &mut Harness<'_, Draft>, e: Event| {
+    let one = |h: &mut Harness<'_, Draft>, e: Event| {
         h.input_mut().time = Some(h.ctx.input(|i| i.time) + 5.0);
         h.input_mut().events.push(e);
         h.run();
