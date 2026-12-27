@@ -263,8 +263,8 @@ fn the_same_file_twice_is_a_template_and_back_with_the_same_text() {
 /// Room for the ordinary file of these tests, and for little more.
 const ROOM: u64 = 40_000;
 
-fn within(change: &[(&str, &str)]) -> Result<Vec<u8>, No> {
-    make_within(&file(change), "Ann", NOW, true, ROOM)
+fn within(change: &[(&str, &str)]) -> Result<(), No> {
+    make_within(&file(change), "Ann", NOW, true, ROOM).map(drop)
 }
 
 /// One limit for all the text that is read, whichever parts it is in.
@@ -318,7 +318,7 @@ fn the_limit_counts_what_is_read_not_what_the_file_claims() {
         }
     }
     assert_eq!(changed, 2);
-    assert_eq!(make_within(&f, "Ann", NOW, true, ROOM), Err(No::TooLarge));
+    assert_eq!(make_within(&f, "Ann", NOW, true, ROOM).map(drop), Err(No::TooLarge));
 }
 
 /// A long name counts each time it is used.

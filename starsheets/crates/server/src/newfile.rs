@@ -91,6 +91,9 @@ const MAX_SOURCE: u64 = 64 << 20;
 /// One copy is made at a time: each may take a good part of the server's memory.
 static TURN: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
+/// How long the next one waits for its turn.
+const TURN_WAIT: Duration = Duration::from_secs(10);
+
 /// A document of somebody's own to start from.
 struct Source {
     bytes: Vec<u8>,
@@ -132,7 +135,7 @@ fn source(app: &crate::App, me: Option<&crate::auth::User>, id: &str) -> Result<
     store.not_busy(&path).map_err(|_| again())?;
     let full = store.full(&path);
     if std::fs::metadata(&full).map_err(|_| again())?.len() > MAX_SOURCE {
-        return Err(error(413, "This file is too large to be a template."));
+        return Err(error(413, "A template can't be larger than 64 MB."));
     }
     let bytes = crate::store::read_file(&full).map_err(|_| again())?;
     let external = me.is_none_or(|me| crate::spaces::external_now(store, me, id, &path));
@@ -142,10 +145,19 @@ fn source(app: &crate::App, me: Option<&crate::auth::User>, id: &str) -> Result<
 /// The new file's bytes, made from the document `id`, and whether its content from the web is allowed.
 async fn from_source(app: &Shared, me: Option<crate::auth::User>, id: String, as_template: bool) -> Result<(Bytes, bool), Response<Body>> {
     let who = me.as_ref().map(|u| u.name.clone()).unwrap_or_default();
-    let read = crate::blocking(app, move |a| source(a, me.as_ref(), &id)).await;
-    let Source { bytes, can_edit, external } = read.unwrap_or_else(|| Err(error(500, "server error")))?;
+    let Ok(Ok(turn)) = tokio::time::timeout(TURN_WAIT, TURN.clone().acquire_owned()).await else {
+        return Err(error(503, "Starbase is busy just now. Please try again."));
+    };
+    // The turn goes with the work: a person who leaves does not end it early.
+    let read = crate::blocking(app, move |a| (source(a, me.as_ref(), &id), turn)).await;
+    let (read, turn) = read.ok_or_else(|| error(500, "server error"))?;
+    let Source { bytes, can_edit, external } = read?;
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let made = crate::lockstat::spawn_blocking(move || template_copy::make(&bytes, &who, &now, as_template)).await;
+    let made = crate::lockstat::spawn_blocking(move || {
+        let _turn = turn;
+        template_copy::make(&bytes, &who, &now, as_template)
+    })
+    .await;
     match made.map_err(|_| error(500, "server error"))? {
         Ok(b) => Ok((Bytes::from(b), external)),
         Err(no) => Err(error(422, refusal(no, as_template, can_edit))),

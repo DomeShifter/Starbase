@@ -72,6 +72,10 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_PART: u64 = 64 * 1024 * 1024;
 const MAX_NODES: u32 = 4_000_000;
 const MAX_DEPTH: usize = 256;
+/// Attributes in one tag, names for namespaces in a part, and those names times the places that declare one.
+const MAX_ATTRS: usize = 1_000;
+const MAX_NS: usize = 500;
+const MAX_NS_USES: usize = 50_000_000;
 const MAX_NEW: usize = 500;
 /// Bytes read, all parts together, when looking for the largest comment id in use.
 const MAX_SCAN: u64 = 64 * 1024 * 1024;
@@ -834,12 +838,37 @@ pub(super) fn text(bytes: &[u8]) -> Result<String, String> {
     String::from_utf8(b.to_vec()).map_err(|_| "a part isn't UTF-8 text".to_string())
 }
 
-/// Whether `t` has no more names than a document has.
-fn plain_enough(_t: &str) -> bool {
-    true
+/// Whether `t` has no more tags and names than a document has: attributes in one tag and in all, and
+/// names for namespaces (Word declares some 40 at the top, and a few again at each picture).
+fn plain_enough(t: &str) -> bool {
+    let (mut tags, mut attrs, mut uses, mut names) = (0usize, 0usize, 0usize, HashSet::new());
+    for mut rest in t.split('<').skip(1) {
+        tags += 1;
+        let mut here = 0;
+        // Up to the end of the tag; a `>` inside quotes is part of a value.
+        while let Some(q) = rest.find(['"', '\'', '>']).filter(|q| rest.as_bytes()[*q] != b'>') {
+            here += 1;
+            let name = rest[..q].trim_end_matches(|c: char| c == '=' || c.is_whitespace());
+            let name = name.rsplit(char::is_whitespace).next().unwrap_or("");
+            if name.starts_with("xmlns") {
+                uses += 1;
+                names.insert(name);
+            }
+            let Some(end) = rest[q + 1..].find(rest.as_bytes()[q] as char) else { break };
+            rest = &rest[q + 1 + end + 1..];
+        }
+        attrs += here;
+        if here > MAX_ATTRS || names.len() > MAX_NS {
+            return false;
+        }
+    }
+    tags <= 2 * MAX_NODES as usize && attrs <= MAX_NODES as usize && names.len().saturating_mul(uses) <= MAX_NS_USES
 }
 
 pub(super) fn parse(t: &str) -> Result<Document<'_>, String> {
+    if !plain_enough(t) {
+        return Err("a part has too many names".into());
+    }
     Document::parse_with_options(t, ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES }).map_err(|_| "a part isn't readable XML".to_string())
 }
 
