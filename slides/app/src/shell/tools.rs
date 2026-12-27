@@ -102,9 +102,9 @@ const BUTTONS: &[Btn] = &[
     own(false, "Transition", "", "", Does::Slide("Transition")),
 ];
 
-/// These leave the bar first when it gets narrow, then the others from the right. The last two came with
+/// These leave the bar first when it gets narrow, then the others from the right. The last three came with
 /// card 646: without them everything that was in the bar before stays there at every width.
-const LEAVE_FIRST: [&str; 5] = ["Transition", "Theme", "Layout", bar::JUSTIFIED.words(), bar::STRIKETHROUGH.words()];
+const LEAVE_FIRST: [&str; 6] = ["Transition", "Theme", "Layout", bar::JUSTIFIED.words(), bar::STRIKETHROUGH.words(), bar::LINK.words()];
 
 impl Btn {
     fn keys(&self) -> &'static str {

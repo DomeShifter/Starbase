@@ -15,7 +15,7 @@ if "--remote" not in args:
 base = next(a for a in args if a.startswith("http"))
 br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
 fails, ran = [], 0
-PURPLE = "r: 112, g: 48, b: 160"
+PURPLE = re.compile(r"7030A0|r: 112, g: 48, b: 160|112, 48, 160", re.I)
 WEIGHT = 97  # from the Border weight row to "3 pt"
 # In the bar before this card, at every width from 1200 (the last five from 1280).
 BEFORE = ["New slide", "Undo", "Redo", "Select", "Text box", "Insert image", "Shape", "Insert table", "Add comment", "Font family",
@@ -33,7 +33,7 @@ def check(name, ok, detail=""):
 
 
 def tgts(s): return (s.snapshot() or {}).get("targets") or {}
-def fills(s): return re.findall(r"fill: .{0,90}", dump(s))
+def fills(s): return [f for f in re.findall(r"fill: .{0,90}", dump(s)) if not f.startswith("fill: None")]
 def dump(s): return s.snapshot("shapeDump") or ""
 
 
@@ -64,7 +64,8 @@ def slides(s):
     wide(s, 1440); s.open("slides"); time.sleep(3)
     for w in (1200, 1280, 1440, 1920):
         wide(s, w)
-        gone = [n for n in (BEFORE if w > 1200 else BEFORE[:-5]) if not at(s, "tool:" + n)]
+        end = (tgts(s).get("toolbar:more") or [w])[0]  # beyond it: a place remembered from a wider window
+        gone = [n for n in (BEFORE if w > 1200 else BEFORE[:-5]) if (at(s, "tool:" + n) or [w])[0] >= end]
         check(f"at {w} everything that was in the bar is in it", not gone, gone)
     wide(s, 1440)
     box(s, [20, 230, 920, 280], "The other text"); box(s, [20, 20, 400, 60], "First"); time.sleep(1)
@@ -106,19 +107,19 @@ def slides(s):
     tool(s, "Fill colour"); s.pg.mouse.move(row[0] + 4, row[1]); time.sleep(0.8)
     s.shot(f"{br}-more-fill")
     check("its list and the menu stay open", bool(at(s, "tool:Fill colour")), sorted(tgts(s)))
-    # Real clicks in the lists (places at 900x800, from the picture above).
-    s.click_xy(265, 403); time.sleep(0.6)
-    check("a colour picked in it is used", PURPLE in dump(s), fills(s))
+    # Real clicks in the lists, counted from the row (from the picture above).
+    s.click_xy(row[0] - 405, row[1] - 101); time.sleep(0.6)
+    check("a colour picked in it is used", PURPLE.search(dump(s)), fills(s))
     if not at(s, "tool:Border weight"): s.click_xy(*tgts(s)["toolbar:more"]); time.sleep(0.8)
     now = dump(s)
     tool(s, "Border weight"); s.shot(f"{br}-more-weight")
     if at(s, "tool:Border weight"): s.click_xy(at(s, "tool:Border weight")[0] - 230, at(s, "tool:Border weight")[1] + WEIGHT); time.sleep(0.6)
     check("a border weight picked in it is used", dump(s) != now, dump(s)[-300:])
     if not at(s, "tool:Fill colour"): s.click_xy(*tgts(s)["toolbar:more"]); time.sleep(0.8)
-    tool(s, "Fill colour"); s.click_xy(116, 505); time.sleep(1); s.shot(f"{br}-eyedropper")
+    tool(s, "Fill colour"); s.click_xy(row[0] - 554, row[1] + 1); time.sleep(1); s.shot(f"{br}-eyedropper")
     now = dump(s)
     s.click_xy(880, 300); time.sleep(1.5); s.shot(f"{br}-eyedropped")
-    check("the Eyedropper gives the colour under it to the fill", dump(s) != now and PURPLE not in dump(s), fills(s))
+    check("the Eyedropper gives the colour under it to the fill", dump(s) != now and not PURPLE.search(dump(s)), fills(s))
     s.key("Escape"); s.key("Escape"); time.sleep(0.5)
     wide(s, 1440)
 
@@ -142,13 +143,15 @@ def viewer(br_, s2ctx=None):
         tool(s, "New slide")
         check("viewer: New slide does nothing", s.snapshot("slides") == n)
         s.shot(f"{br}-viewer")
-        pages = len(s.pg.context.pages)
+        new = []
+        s.pg.context.on("page", new.append)
+        s.pg.on("download", new.append)
         p = at(s, "tool:Print")
         if p:
             s.click_xy(*p); s.pg.wait_for_timeout(5000)  # (not time.sleep: the new tab is only seen while the browser may speak)
-        new = s.pg.context.pages[pages:]
-        check("viewer: Print opens the slides as a PDF", len(new) == 1 and new[0].url.startswith("blob:"), (p, [x.url for x in new], s.snapshot("status")))
-        for x in new: x.close()
+        # Chromium shows the PDF in the new tab; the test's Firefox has no PDF viewer and downloads it.
+        check("viewer: Print opens the slides as a PDF", any(x.url.startswith("blob:") for x in new), (p, [(type(x).__name__, x.url) for x in new]))
+        print("Print gave", [(type(x).__name__, x.url[:20]) for x in new], flush=True)
 
 
 def docs(s):

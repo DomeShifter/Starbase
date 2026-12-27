@@ -283,6 +283,7 @@ fn a_colour_typed_inside_the_more_menu_is_used() {
     let mut boxes =
         h.query_all(By::new().role(Role::TextInput)).map(|n| n.rect()).filter(|r| r.bottom() <= below.top() && r.top() > below.top() - 40.0);
     let at = boxes.next_back().unwrap().center();
+    drop(boxes);
     click_at(&mut h, at);
     assert!(find(&h, "Eyedropper").is_some(), "a click in the box leaves the list open");
     h.input_mut().events.push(Event::Text("12AB34".into()));
