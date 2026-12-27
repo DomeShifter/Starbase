@@ -173,12 +173,16 @@ class Two:
     def bob_says(self, text, letters=5):
         there = lambda: on(self.bytes(), text) is not None  # noqa: E731
         self.bob.comment(text, letters)
-        # A commenter whose page is of before her save is told to add it once more, as today.
-        if self.s.wait_for(lambda: there() or "once more" in (self.bob.says()["notice"] or ""), 15, 0.3) and not there():
+        # A commenter whose page is of before her save is told to add it once more, as today; and again when she saved
+        # just as his page was read.
+        for _ in range(3):
+            if not self.s.wait_for(lambda: there() or "once more" in (self.bob.says()["notice"] or ""), 15, 0.3) or there():
+                break
             print("  bob is asked to add it once more, and does:", text, flush=True)
             self.s.need(self.comes(lambda: self.bob.shell().get("page") == "live"), "his page is open again")
             self.bob.pg.wait_for_timeout(2500)
             self.bob.comment(text, letters)
+            self.s.wait_for(there, 6, 0.3)
         self.s.need(self.comes(there), f"bob's comment is in the file: {text}", self.bob.says())
 
     def caret_after_memory(self):
