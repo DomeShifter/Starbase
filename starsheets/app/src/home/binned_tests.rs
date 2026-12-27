@@ -47,11 +47,23 @@ fn drive_says_what_went_to_the_bin_and_one_click_puts_it_back() {
     assert_ne!(d.home().note_text(), Some(SAID));
 }
 
+/// Shared by itself: the server would refuse, so there is no Undo to press.
+#[test]
+fn a_file_shared_by_itself_has_no_undo() {
+    let s = server(&["ada"]);
+    s.with_binned(plan("~f7/Plan.xlsx", "ben"));
+    let mut d = Driver::drive(&s);
+    assert!(d.home().note_text().is_some_and(|t| t.ends_with("Only they can put it back.")), "{:?}", d.home().note_text());
+    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    d.frames(4);
+    assert_eq!(restores(&s), Vec::<String>::new());
+}
+
 /// An editor's file goes to its owner's Bin; the server lets who binned it take it back, when asked for that Bin.
 #[test]
 fn a_file_of_somebody_else_comes_back_from_their_bin() {
     let s = server(&["ada"]);
-    s.with_binned(plan("~x1/Plan.xlsx", "ben"));
+    s.with_binned(plan("~x1/Trips/Plan.xlsx", "ben"));
     let mut d = Driver::drive(&s);
     assert_eq!(d.home().note_text(), Some(SAID));
     d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);

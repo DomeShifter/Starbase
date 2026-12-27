@@ -226,6 +226,10 @@ def others(o, name):
             mine, file = new_file(s, "sheet")
             share(s, seen, "view")
             share(s, mine, "edit")
+            where = folder(s)
+            ours, together = new_file(s, "sheet", where)
+            r = s.pg.request.post(f"{s.base}/api/folders/sharing?path={where}", data=json.dumps({"people": {"bob": "edit"}}), headers={"content-type": "application/json"})
+            s.need(r.ok, "a folder shared with bob", r.status)
     with Session(o.browser, testn=o.testn, outdir="shots") as s:
         with s.setup("bob opens the one he may see"):
             s.sign_in("bob", "bobspassword")
@@ -244,14 +248,19 @@ def others(o, name):
         check(f"{name}: and its name stays", "zz" not in str(s.snapshot("file")), s.snapshot("file"))
         for method, url in (("post", f"/api/files/{seen}/rename?name=Mine.xlsx"), ("delete", f"/api/files/{seen}")):
             check(f"{name}: the server refuses a viewer's {method}", getattr(s.pg.request, method)(s.base + url).status == 403)
-        s.open(path=f"/?file={mine}&test")
-        time.sleep(3)
-        pick(s, "File", "Move to bin", settle=3)
-        s.pg.wait_for_function("window.starsheets", timeout=60000)
-        if check(f"{name}: an editor hears where it went", s.wait_for(lambda: f"{file}.xlsx\u201d moved to bin" in str(bar(s).get("text")), 8), bar(s)):
-            s.need(not listed(s, mine), "it is in ada's bin")
+        for fid in (mine, ours):
+            s.open(path=f"/?file={fid}&test")
+            time.sleep(3)
+            pick(s, "File", "Move to bin", settle=3)
+            s.pg.wait_for_function("window.starsheets", timeout=60000)
+            if fid == mine:
+                check(f"{name}: shared by itself, it says whose bin and offers no Undo",
+                      s.wait_for(lambda: file in str(bar(s).get("text")) and "Only they can put it back" in bar(s)["text"], 8) and not bar(s).get("action"), bar(s))
+                s.shot(f"card639s-{name}-owners-bin")
+        if check(f"{name}: an editor hears where it went", s.wait_for(lambda: f"{together}.xlsx\u201d moved to bin" in str(bar(s).get("text")), 8), bar(s)):
+            s.need(not listed(s, ours), "it is in ada's bin")
             s.click_text("message:undo")
-            check(f"{name}: and takes it back from ada's Bin", s.wait_for(lambda: listed(s, mine), 10), bar(s))
+            check(f"{name}: and takes it back from ada's Bin", s.wait_for(lambda: listed(s, ours), 10), bar(s))
 
 
 def slides(s, name):

@@ -925,8 +925,11 @@ async fn only_an_editor_of_a_shared_spreadsheet_renames_or_bins_it() {
     let undo = format!("/api/bin/restore?name={}&expect={}&exact=1&space={}", of("bin"), of("original"), of("space"));
     let r = send(&app, &ip, "POST", &undo, &cookies[0], &[], vec![]).await;
     assert!([403, 404].contains(&r.status), "not by the viewer: {}", r.status);
-    let back = send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await;
-    assert_eq!(back.status, 200, "{:?}", back.json);
+    // Eve may write in the file, not in the boss's folder: Drive tells by the place it is given (`~<id>/name`,
+    // starbase_design::drive::Binned) and offers no Undo. Through a shared folder she may (bin_roles_tests).
+    let place = gone.json["original"].as_str().unwrap();
+    assert!(place.starts_with('~') && place.matches('/').count() == 1, "{place}");
+    assert_eq!(send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await.status, 403);
 }
 
 /// Card #124 (A1): a Kanban board is saved as a whole-file PUT. Someone who may only view the

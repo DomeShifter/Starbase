@@ -96,10 +96,22 @@ impl Binned {
 
     /// What the message says.
     pub fn note(&self) -> String {
-        match self.original.rsplit('/').next().filter(|name| !name.is_empty()) {
-            Some(name) => format!("\u{201c}{name}\u{201d} moved to bin"),
-            None => "Moved to bin".into(),
-        }
+        let what = match self.original.rsplit('/').next().filter(|name| !name.is_empty()) {
+            Some(name) => format!("\u{201c}{name}\u{201d} moved to"),
+            None => "Moved to".into(),
+        };
+        if self.shared_alone() { format!("{what} its owner's bin. Only they can put it back.") } else { format!("{what} bin") }
+    }
+
+    /// Whether the server lets this person put it back: it must have said what it is called in the Bin.
+    pub fn undoable(&self) -> bool {
+        !self.bin.is_empty() && !self.shared_alone()
+    }
+
+    /// Somebody else's file, shared by itself (`~<id>/name`) and not through its folder: this person may not write
+    /// in the folder it would go back to, so the server refuses.
+    fn shared_alone(&self) -> bool {
+        self.original.starts_with('~') && self.original.matches('/').count() == 1
     }
 
     /// As one page leaves it for the next, at `now` (milliseconds).
@@ -231,11 +243,24 @@ mod tests {
 
     #[cfg(feature = "settings")]
     #[test]
+    fn a_file_shared_by_itself_cannot_be_put_back() {
+        let of = |original: &str| Binned { id: "f7".into(), bin: "Plan.xlsx".into(), original: original.into(), space: "ada".into() };
+        assert!(!of("~f7/Plan.xlsx").undoable());
+        assert_eq!(of("~f7/Plan.xlsx").note(), "\u{201c}Plan.xlsx\u{201d} moved to its owner's bin. Only they can put it back.");
+        for shared in ["~d1/Trips/Plan.xlsx", "ada/Plan.xlsx"] {
+            assert!(of(shared).undoable(), "{shared}");
+            assert_eq!(of(shared).note(), "\u{201c}Plan.xlsx\u{201d} moved to bin");
+        }
+    }
+
+    #[cfg(feature = "settings")]
+    #[test]
     fn drive_hears_what_was_binned_once_and_soon() {
         let b = Binned::from_answer("../api/files/f7", ANSWER);
         let want = Binned { id: "f7".into(), bin: "Plan (2).xlsx".into(), original: "ada/Trips/Plan \"A\".xlsx".into(), space: "ada".into() };
         assert_eq!(b, want);
         assert_eq!(b.note(), "\u{201c}Plan \"A\".xlsx\u{201d} moved to bin");
+        assert!(b.undoable());
         let left = b.leave(5_000.0);
         assert_eq!(Binned::found(&left, 5_000.0 + 59_000.0), Some(want));
         assert_eq!(Binned::found(&left, 5_000.0 + 61_000.0), None, "too long ago");

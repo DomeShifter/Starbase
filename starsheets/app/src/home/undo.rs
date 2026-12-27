@@ -721,7 +721,7 @@ impl Home {
     pub(super) fn say_binned(&mut self, ctx: &egui::Context) {
         let Some(b) = self.binned.take() else { return };
         let text = b.note();
-        let step = (!b.bin.is_empty()).then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id, space: b.space });
+        let step = b.undoable().then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id, space: b.space });
         let serial = self.undo.record("Moved to bin".into(), step.into_iter().collect());
         self.undo.note = Some(Note { text, serial, until: bar_until(ctx.input(|i| i.time), serial.is_some()), left_out: 0 });
         ctx.request_repaint();
