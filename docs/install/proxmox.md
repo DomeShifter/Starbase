@@ -67,13 +67,16 @@ Use your own time zone in `TZ` (it sets the hour backups run; without it, UTC). 
 
 - **Proxmox backups** of the container include your files only if they live inside it (step 3,
   first option). A mount point (`mp0`) is left out unless you tick *Backup* on it.
-- **Starbase's own backups** (encrypted, once a day, restorable file by file): in the app,
+- **Starbase's own backups** (encrypted, once a day; the app restores one person's files, or
+  everyone's, into a new folder): in the app,
   avatar › Settings… › Backups › **Set up backups**. The first one runs straight away, then daily at the hour
   you pick. Keep the recovery key it shows somewhere other than this server.
 - Started without the `/backups` line? Add the `mp1` mount point (step 3), then
   `docker stop -t 30 starbase && docker rm starbase` and run the `docker run` from step 4 again: your files stay in
   `/srv/starbase`.
-- Restoring, and rebuilding on a new server from a backup:
-  [Docker guide, Backups](docker.md#backups).
+- Restoring: [Docker guide, Backups](docker.md#backups).
+- Rebuilding on a new server: don't connect it to the old backups folder; read
+  [Rebuild from a backup](docker.md#server-lost-rebuild-from-a-backup) before you set up backups there. The
+  data folder there is `/srv/starbase`; it may be a mount point, as long as it is empty.
 
 Updating, settings, and use from outside your home: see the [Docker guide](docker.md).
