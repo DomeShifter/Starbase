@@ -214,6 +214,7 @@ fn the_window_follows_the_page_and_never_goes_along_to_bobs() {
     d.frames(6);
     says(&d, "2 copies of this photo");
     d.home_mut().photos.people_open(&ctx, &store, bobs_card());
+    assert!(d.home().photos.alb.ppl.copies.is_none(), "at once, before Bob's page has come");
     d.frames(6);
     assert!(d.home().photos.alb.ppl.copies.is_none());
 }

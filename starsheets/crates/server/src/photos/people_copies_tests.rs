@@ -119,6 +119,8 @@ fn not_duplicates_splits_a_tile_for_who_said_so() {
     assert_eq!((seen(&ix, "ada", p, None).len(), seen(&ix, "bob", p, None).len()), (2, 1));
     ix.with(|ix| dismiss(ix, "ada", &pair, false));
     assert_eq!(seen(&ix, "ada", p, None).len(), 1);
+    ix.with(|ix| dismiss(ix, "bob", &pair, true));
+    assert_eq!((seen(&ix, "ada", p, None).len(), seen(&ix, "bob", p, None).len()), (1, 2), "the other way round too");
 }
 
 #[test]
@@ -242,13 +244,14 @@ async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
     send(app, "POST", uri, Some(who), &[], &body.to_string()).await
 }
 
-const FILES: [(&str, u32); 6] = [
+const FILES: [(&str, u32); 7] = [
     ("ada/Pics/big.jpg", 60),
     ("ada/Pics/Again/big.jpg", 60), // the same file twice
     ("ada/Pics/small.jpg", 44),
     ("ada/Pics/other.jpg", 52),
     ("bob/ZZBOBONLY/recoloured.jpg", 36),
-    ("bob/ZZBOBONLY/big.jpg", 60), // Bob has that file too
+    ("bob/ZZBOBONLY/big.jpg", 60),   // Bob has that file too
+    ("bob/ZZBOBONLY/alone.jpg", 28), // a photo only Bob has
 ];
 
 /// Ada and Bob with [`FILES`], each picture with one face of person 1. `big`, `small` and Bob's
@@ -346,8 +349,20 @@ async fn a_photo_kept_three_times_is_one_tile_of_three_files() {
 #[tokio::test]
 async fn a_copy_i_may_not_see_is_not_counted() {
     let (app, root, f) = world("copies-private").await;
+    let numbers = async || {
+        let she = get(&app, "/api/photos/people/p1?copies=1", Some("ada"), &[]).await.json;
+        let (t, v) = page(&app, "ada", "").await;
+        (she["faces_total"].as_u64(), she["to_check"].as_u64(), she["photos_total"].as_u64(), v["total"].as_u64(), t)
+    };
+    let before = numbers().await;
+    assert_eq!((before.0, before.1, before.2, before.3), (Some(2), Some(0), Some(4), Some(2)));
+    // Bob's own two faces are unsure ones: no number of Ada's tells.
+    doubt(&app, f[&36]);
+    doubt(&app, f[&28]);
+    assert_eq!(numbers().await, before);
     let (ada, all) = page(&app, "ada", "").await;
-    let (bob, his) = page(&app, "bob", "").await;
+    let (mut bob, his) = page(&app, "bob", "").await;
+    bob.retain(|t| t.0 != f[&28]);
     assert_eq!(ada.iter().flat_map(|t| &t.2).map(|c| c.1).sum::<usize>(), 3, "{ada:?}");
     assert_eq!(bob, [(f[&60], bob[0].1, vec![(f[&60], 1), (f[&36], 1)])], "Bob's own two files");
     let ids = |v: &Value| -> BTreeSet<String> {
@@ -397,7 +412,7 @@ async fn the_number_to_check_is_what_the_page_shows() {
 #[tokio::test]
 async fn a_copy_that_came_later_is_not_answered() {
     let (app, root, f) = world("copies-later").await;
-    let (t, _) = page(&app, "ada", "").await;
+    let (t, first) = page(&app, "ada", "").await;
     let sent: Vec<i64> = t.iter().find(|t| t.0 == f[&60]).unwrap().2.iter().map(|c| c.0).collect();
     // Meanwhile `other` turns out to be the same photo too.
     let ph = service(&app.store).unwrap();
@@ -405,7 +420,9 @@ async fn a_copy_that_came_later_is_not_answered() {
     for w in [60, 44] {
         super::lookalike_route_tests::saved_pair(&app, &thumb(f[&w]), &thumb(f[&52]));
     }
-    assert_eq!(page(&app, "ada", "").await.0.len(), 1, "one tile now");
+    let (t, now) = page(&app, "ada", "").await;
+    assert_eq!(t.len(), 1, "one tile now");
+    assert_ne!(first["version"], now["version"], "the page starts again, though no face changed");
     let r = post(&app, "/api/photos/people/p1/remove", "ada", json!({"faces": sent, "send": "a1"})).await;
     assert_eq!((r.status, r.json["changed"].as_u64()), (200, Some(2)), "{}", r.json);
     let (t, _) = page(&app, "ada", "").await;
