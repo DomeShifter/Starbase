@@ -242,7 +242,7 @@ impl PhotoMode {
         }
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width() - 4.0 * house::L);
-        let (mut close, mut open) = (false, None);
+        let (mut close, mut done, mut open) = (false, false, None);
         let title = format!("{} copies of this photo", thousands(at.len() as u64));
         house::dialog(ctx, "people_face_copies", width, &title, Some(&mut close), |ui| {
             ui.horizontal(|ui| {
@@ -266,13 +266,13 @@ impl PhotoMode {
             house::target(ctx, "people:copies-list", out.inner_rect);
             let b = starbase_design::ui::dialog_footer(ui, theme::look(), &["Close"], true);
             house::target(ctx, "people:copies-close", b[0].rect);
-            close |= b[0].clicked();
+            done = b[0].clicked();
         });
         // Escape is this window's, and nothing else's in this frame.
-        close |= starbase_design::typing::consume_escape(ctx);
+        let escape = starbase_design::typing::consume_escape(ctx);
         if let Some(i) = open {
             self.viewer = Some(Viewer::new(i, self.pics.len()));
-        } else if !close {
+        } else if !(close || done || escape) {
             self.alb.ppl.copies = Some(f);
         }
     }
