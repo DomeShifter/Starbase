@@ -1,4 +1,4 @@
-### New
+### Added
 - Photos › People (card 654): the Faces tab of a person shows each photo once. A photo you have more than once has a small number for its copies; click it to see which files they are and open one.
 - A copy is only the same file, or one saved again, made smaller or recoloured. Photos taken shortly after each other, cropped or turned ones, and any doubt are shown apart.
 - What you decide about such a face ("Not Sam…", "Yes, this is Sam", Not a face, Hide) counts for the copies in that list and for nothing else. The message says how many, and one Undo brings them all back.

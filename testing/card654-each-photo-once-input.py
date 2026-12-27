@@ -151,7 +151,7 @@ def run(light):
                 if t in face: continue
                 px = 100 if "small" in k or "tiny" in k else 200
                 face[t] = c.execute("INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, person, hash) VALUES(?, 'auraface', ?, 0.2, 0.33, 0.62, 0.95, ?, ?, ?, ?)",
-                                    (t, 0.36 if k.endswith("walk-2.jpg") else 0.34, px, emb(i, 3.0 if "colours" in k else 0.1 + i / 100), sam, t)).lastrowid
+                                    (t, 0.36 if k.endswith("walk-2.jpg") else 0.34, px, emb(i, 2.3 if "colours" in k else 0.1 + i / 100), sam, t)).lastrowid
                 c.execute("INSERT OR IGNORE INTO faces_done(thumb, model, detect) VALUES(?, 'auraface', 99)", (t,))
         mine = {face[thumb[k]] for k in adas}; four = {face[thumb[k]] for k in ["Album/hat.jpg"] + [x for _, x in pairs]}
         if (len(mine), len(four)) != (10, 4): invalid(f"faces: {len(mine)}, {len(four)}")

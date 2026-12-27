@@ -166,6 +166,44 @@ fn a_later_copy_leaves_the_tiles_alone_and_a_new_grouping_is_a_new_version() {
     assert_eq!(seen(&ix, "ada", p, None), [vec![f[0], f[1]], vec![f[2]], vec![late]]);
 }
 
+/// The same photo by its pair, the same place, but a face that is nothing like it: a pair judged wrongly.
+#[test]
+fn faces_that_are_not_alike_are_never_one_tile() {
+    let ix = open();
+    let like = |s: f32| [s, (1.0 - s * s).sqrt(), 0.0, 0.0];
+    let (a, b) = (ix.face("a", 0.1, E), ix.face("b", 0.1, E));
+    let p = ix.person("Sam", &[a, b], &[]);
+    copy(&ix, "a", "b");
+    let one = |emb: Vec<u8>| {
+        ix.with(|ix| ix.conn().execute("UPDATE faces SET emb = ?1 WHERE id = ?2", params![emb, b]));
+        seen(&ix, "ada", p, None) == [[a, b]]
+    };
+    assert!(one(faces::emb_to_blob(&like(0.3501))));
+    assert!(!one(faces::emb_to_blob(&like(0.34))));
+    assert!(!one(Vec::new()) && !one(faces::emb_to_blob(&[0.0; 4])), "no face data: a doubt");
+    // Each of the tile, not only the first: "c" is like "a" and not like "b".
+    assert!(one(faces::emb_to_blob(&[0.6, 0.8, 0.0, 0.0])));
+    let c = ix.face("c", 0.1, [0.6, -0.8, 0.0, 0.0]);
+    ix.with(|ix| ix.conn().execute("UPDATE faces SET person = ?1 WHERE id = ?2", params![p, c]));
+    copy(&ix, "a", "c");
+    copy(&ix, "b", "c");
+    assert_eq!(seen(&ix, "ada", p, None), [vec![a, b], vec![c]]);
+}
+
+#[test]
+fn half_the_same_place_is_the_same_place_and_less_is_not() {
+    let ix = open();
+    let (a, b) = (ix.face("a", 0.0, E), ix.face("b", 0.0, E));
+    let p = ix.person("Sam", &[a, b], &[]);
+    copy(&ix, "a", "b");
+    let one = |h: f64| {
+        ix.with(|ix| ix.conn().execute("UPDATE faces SET x = 0, y = 0, w = 0.5, h = CASE id WHEN ?1 THEN 0.5 ELSE ?2 END", params![a, h]));
+        seen(&ix, "ada", p, None) == [[a, b]]
+    };
+    assert!(one(0.25), "exactly half");
+    assert!(!one(0.2499), "just under half");
+}
+
 /// Whatever the pairs say: every face is in one tile, and all faces of a tile match each other.
 #[test]
 fn any_set_of_pairs_gives_tiles_whose_faces_all_match() {
@@ -178,9 +216,10 @@ fn any_set_of_pairs_gives_tiles_whose_faces_all_match() {
         for t in &names {
             for x in [0.1, 0.13, 0.6] {
                 if !rng(&mut s).is_multiple_of(3) {
-                    let id = ix.face(t, x, E);
+                    let e = [E, E, E, [0.0, 1.0, 0.0, 0.0]][(rng(&mut s) % 4) as usize];
+                    let id = ix.face(t, x, e);
                     ids.push(id);
-                    at.insert(id, (t.clone(), x));
+                    at.insert(id, (t.clone(), x, e));
                 }
             }
         }
@@ -210,6 +249,7 @@ fn any_set_of_pairs_gives_tiles_whose_faces_all_match() {
                     let k = if a.0 < b.0 { (a.0.clone(), b.0.clone()) } else { (b.0.clone(), a.0.clone()) };
                     assert!(yes.contains(&k), "{a:?} {b:?}");
                     assert!((a.1 < 0.5) == (b.1 < 0.5), "{a:?} {b:?}");
+                    assert_eq!(a.2, b.2, "{a:?} {b:?}");
                 }
             }
         }
@@ -285,7 +325,15 @@ async fn world(name: &str) -> (Shared, std::path::PathBuf, HashMap<u32, i64>) {
         if thumbs.insert(w, thumb.clone()).is_some() {
             continue;
         }
-        let found = Found { x: 0.1, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: w as f32, emb: vec![1.0, w as f32 * 0.001, 0.0, 0.0] };
+        let found = Found {
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.2,
+            score: 0.95,
+            px: w as f32,
+            emb: if w == 52 { vec![0.7, -0.714, 0.0, 0.0] } else { vec![1.0, w as f32 * 0.001, 0.0, 0.0] },
+        };
         ph.with_db(|ix| {
             faces::keep(ix, &thumb, &model, &[found])?;
             let id: i64 = ix.conn().query_row("SELECT id FROM faces WHERE thumb = ?1", [&thumb], |r| r.get(0))?;
@@ -318,10 +366,10 @@ async fn page(app: &Shared, who: &str, more: &str) -> (Seen, Value) {
     (t.collect(), g.json.clone())
 }
 
-/// Makes `face` one the computer is unsure about.
+/// Makes `face` one the computer is unsure about, though still somewhat like its copies.
 fn doubt(app: &Shared, face: i64) {
     let ph = service(&app.store).unwrap();
-    let e = faces::emb_to_blob(&[0.0, 1.0, 0.0, 0.0]);
+    let e = faces::emb_to_blob(&[0.4, 0.917, 0.0, 0.0]);
     ph.with_db(|ix| ix.conn().execute("UPDATE faces SET emb = ?1 WHERE id = ?2", params![e, face])).unwrap();
     // The values are kept per set of faces, and the set is the same.
     ph.sure.lock().unwrap().clear();
@@ -444,7 +492,7 @@ fn grouping_20000_faces() {
         let p = faces::new_person(c)?;
         for i in 0..n {
             c.execute(
-                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, person) VALUES(?1, ?2, 0.1, 0.1, 0.2, 0.2, 0.95, 80.0, x'00000000', ?3)",
+                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, person) VALUES(?1, ?2, 0.1, 0.1, 0.2, 0.2, 0.95, 80.0, x'0000803f', ?3)",
                 params![format!("{:064x}", i as u64 * 0x9E37_79B9), M, p],
             )?;
         }
