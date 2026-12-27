@@ -59,6 +59,9 @@ mod folder_upload;
 mod folderwatch;
 #[cfg(test)]
 mod grid_order_tests;
+#[cfg(test)]
+mod group_tests;
+mod grouping;
 mod header;
 mod history;
 #[cfg(test)]
@@ -141,6 +144,8 @@ mod cut_menu_tests;
 #[cfg(test)]
 pub(crate) mod driver;
 #[cfg(test)]
+mod folder_date_tests;
+#[cfg(test)]
 mod folderwatch_tests;
 #[cfg(test)]
 mod frame_for_test;
@@ -166,6 +171,8 @@ mod sharing;
 mod sidebar;
 #[cfg(test)]
 mod sidebar_lazy_tests;
+#[cfg(test)]
+mod sort_pages_tests;
 #[cfg(test)]
 mod state_keys_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -239,6 +246,9 @@ struct FolderRow {
     sharing: Option<sharing::MyShare>,
     /// The colour you gave it (house::FOLDER_COLOURS), if any.
     colour: Option<Color32>,
+    /// The folder's own date (seconds), when the server knows it. What is shown and sorted by is
+    /// [`Home::folder_stats`]: the newest file below, else this.
+    own_date: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -624,6 +634,7 @@ fn parse_rows(v: &Json) -> Result<(Vec<FileRow>, Vec<FolderRow>), String> {
                 shared: i.shared.unwrap_or(false),
                 sharing: share(&i.sharing),
                 colour: house::folder_colour(i.colour.as_deref().unwrap_or("")),
+                own_date: i.modified,
                 path: p,
             }
         })
@@ -667,8 +678,8 @@ struct ListingKey {
     place: String,
 }
 
-/// What `contents()` was worked out for: the search key, scope_all, mixed (card 191).
-type ShownKey = (SearchKey, bool, bool);
+/// What `contents()` was worked out for: the search key, scope_all, mixed (card 191), Group by (card 616).
+type ShownKey = (SearchKey, bool, bool, Option<grouping::GroupKey>);
 
 #[derive(Clone, PartialEq, Default)]
 struct SearchKey {
@@ -680,7 +691,7 @@ struct SearchKey {
     found_for: String,
 }
 
-/// Newest change and total size under each folder path.
+/// Each folder path's date and total size ([`Home::folder_stats`]).
 type FolderSums = Rc<HashMap<String, (i64, u64)>>;
 
 #[derive(Default)]
@@ -689,7 +700,7 @@ struct Memo {
     search: Option<(SearchKey, Vec<FolderRow>, Vec<FileRow>)>,
     /// How many times a search really went through the listing (test hook: an idle frame adds none).
     search_runs: usize,
-    /// `contents()` for the folder shown: (search key, scope_all, mixed) → folders, files.
+    /// `contents()` for the folder shown: ([`ShownKey`]) → folders, files.
     /// Shared (Rc), so a frame borrows the rows instead of copying them (card 337).
     shown: Option<(ShownKey, ShownRows)>,
     /// Lookups into the listing (card 337), built once per listing change.
@@ -697,8 +708,9 @@ struct Memo {
     /// How many times the index was built (test hook: an idle frame builds none).
     index_builds: usize,
     /// The order shown (`shown()`), kept with the rows it was made from (card 337 step 2): the
-    /// same rows give the same order, so a frame does not rebuild a key per row.
-    order: Option<(ShownRows, Rc<[Item]>)>,
+    /// same rows give the same order, so a frame does not rebuild a key per row. With the headings
+    /// it stands under (card 616; none = not grouped).
+    order: Option<(ShownRows, Rc<[Item]>, grouping::Groups)>,
     /// How many times that order was really built (test hook: an idle frame builds none).
     order_builds: usize,
     /// What Photos' folder tree rows were built from (card 337 step 3), and how often they were
@@ -1945,6 +1957,8 @@ impl Home {
     /// What the folder shown holds (or the search found), sorted. Kept until the listing, view,
     /// sort or search changes (card 191: a folder of 5,000 files was filtered and sorted every frame).
     /// Shared with the memo (card 337): callers borrow the rows, nothing is copied per frame.
+    /// The files are in their groups already (card 616), so that everything that reads them, such as
+    /// the next picture in the viewer, has the order on the page.
     fn contents(&self) -> ShownRows {
         let key = (
             SearchKey {
@@ -1957,13 +1971,17 @@ impl Home {
             },
             self.lazy.scope_all,
             self.sort.mixed,
+            self.group_key(),
         );
         if let Some((k, rows)) = self.memo.borrow().shown.as_ref()
             && *k == key
         {
             return rows.clone();
         }
-        let (folders, files) = self.contents_now();
+        let (folders, mut files) = self.contents_now();
+        if let Some(group) = &key.3 {
+            files = self.group_files(group, files);
+        }
         let rows: ShownRows = (folders.into(), files.into());
         self.memo.borrow_mut().shown = Some((key, rows.clone()));
         rows
@@ -2051,7 +2069,8 @@ impl Home {
         self.sorted(folders, files)
     }
 
-    /// Newest change and total size of everything in a folder (for sorting folders by date/size).
+    /// A folder's date and total size, wherever they are shown, sorted or filtered by: the newest
+    /// change of everything in it, else (no file in it that we know of) the folder's own date, else 0.
     /// From the sums kept for the whole listing (card 184: this was a pass over every file for
     /// each folder drawn, on every frame).
     fn folder_stats(&self, path: &str) -> (i64, u64) {
@@ -2067,7 +2086,7 @@ impl Home {
         }
     }
 
-    /// Newest change and total size of every folder that holds files, in one pass over the files
+    /// `folder_stats` of every folder that holds files or has a date of its own, in one pass over the files
     /// (card 184: `folder_stats` per folder was a pass over every file for each folder).
     /// Kept until the listing changes.
     fn all_folder_stats(&self) -> FolderSums {
@@ -2086,6 +2105,15 @@ impl Home {
                 match p.rsplit_once('/') {
                     Some((up, _)) => p = up,
                     None => break,
+                }
+            }
+        }
+        // No file below (or one in a linked server folder that nobody opened yet): its own date (card 616).
+        for f in &self.folders {
+            if let Some(own) = f.own_date {
+                let e = m.entry(&f.path).or_default();
+                if e.0 <= 0 {
+                    e.0 = own;
                 }
             }
         }
@@ -2109,6 +2137,11 @@ impl Home {
         let stats = (self.sort.sort_by != 0 && items.iter().any(|i| matches!(i, Item::Folder(_)))).then(|| self.all_folder_stats());
         let ids: HashSet<&str> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.as_str()) } else { None }).collect();
         let files: HashMap<&str, &FileRow> = self.files.iter().filter(|f| ids.contains(f.id.as_str())).map(|f| (f.id.as_str(), f)).collect();
+        // Reversed before and after, equal ones keep the order they came in both ways: the files are
+        // sorted alone and once more among the folders, and must stand in one order (card 616).
+        if self.sort.descending {
+            items.reverse();
+        }
         items.sort_by_cached_key(|i| match i {
             Item::Folder(p) => {
                 let (d, s) = stats.as_ref().and_then(|m| m.get(p.as_str()).copied()).unwrap_or_default();
@@ -2144,25 +2177,42 @@ impl Home {
     /// Kept per set of rows from `contents()` (card 337 step 2): a frame shares it, copying no keys.
     fn shown_order(&self) -> Rc<[Item]> {
         let rows = self.contents();
-        if let Some((r, order)) = self.memo.borrow().order.as_ref()
+        if let Some((r, order, _)) = self.memo.borrow().order.as_ref()
             && Rc::ptr_eq(&r.0, &rows.0)
             && Rc::ptr_eq(&r.1, &rows.1)
         {
             return order.clone();
         }
-        let order: Rc<[Item]> = self.shown(&rows.0, &rows.1).into();
+        let (order, groups) = self.shown(&rows.0, &rows.1);
+        let order: Rc<[Item]> = order.into();
         let mut m = self.memo.borrow_mut();
         m.order_builds += 1;
-        m.order = Some((rows, order.clone()));
+        m.order = Some((rows, order.clone(), groups.into()));
         order
     }
 
-    fn shown(&self, folders: &[FolderRow], files: &[FileRow]) -> Vec<Item> {
+    /// The headings [`Home::shown_order`] stands under, with how many items each has; none = not grouped.
+    fn shown_groups(&self) -> grouping::Groups {
+        self.shown_order();
+        self.memo.borrow().order.as_ref().map(|(_, _, groups)| groups.clone()).unwrap_or_default()
+    }
+
+    fn shown(&self, folders: &[FolderRow], files: &[FileRow]) -> (Vec<Item>, Vec<grouping::Group>) {
         let mut items: Vec<Item> = folders.iter().map(|f| Item::Folder(f.into())).chain(files.iter().map(|f| Item::File(f.id.clone()))).collect();
         if self.sort.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
             self.sort_items(&mut items);
         }
-        items
+        match self.group_key() {
+            Some(group) => self.group_items(&group, (folders, files), items, self.sort.mixed),
+            None => (items, Vec::new()),
+        }
+    }
+
+    /// Whether Sort changes the page shown (card 616). Recent, Storage, the Bins and the page of all
+    /// shared drives have an order of their own, so they show no Sort button and no Sort commands. What
+    /// a search finds does follow Sort, on every page.
+    fn sort_works(&self) -> bool {
+        self.searching() || !matches!(self.view, Some(View::Recent | View::Storage | View::Bin | View::DriveBin(_) | View::Drives))
     }
 
     fn save_sort(&self) {
@@ -2171,7 +2221,7 @@ impl Home {
     }
 
     /// The Sort pill's menu (the pill is the design crate's `sort_pill`, card 250): Sort by,
-    /// Sort direction, Folders at top.
+    /// Sort direction, Group by (where the page has it), Folders at top.
     fn sort_menu_body(&mut self, ui: &mut Ui) {
         {
             house::menu(ui, 240.0);
@@ -2193,13 +2243,40 @@ impl Home {
                 self.sort.descending = true;
                 self.save_sort();
             }
-            house::menu_sep(ui);
-            let box_icon = if self.sort.mixed { "check_box_outline_blank" } else { "check_box" };
-            if house::menu_row(ui, Some(box_icon), "Folders at top", "", true) {
-                self.sort.mixed = !self.sort.mixed;
-                self.save_sort();
+            let offers = self.group_offers();
+            if !offers.is_empty() {
+                house::menu_sep(ui);
+                if let Some(by) = grouping::group_rows(ui, &offers, self.grouped_by()) {
+                    self.set_group(by);
+                }
+            }
+            if self.has_folders() {
+                house::menu_sep(ui);
+                let box_icon = if self.sort.mixed { "check_box_outline_blank" } else { "check_box" };
+                if house::menu_row(ui, Some(box_icon), "Folders at top", "", true) {
+                    self.sort.mixed = !self.sort.mixed;
+                    self.save_sort();
+                }
             }
         }
+    }
+
+    /// What the Sort button says when the pointer is on it: "Sorted by name, grouped by type".
+    fn sort_words(&self) -> String {
+        let by = ["name", "date modified", "size"].get(self.sort.sort_by as usize).unwrap_or(&"name");
+        let group = self.grouped_by().map(|g| format!(", grouped by {}", g.label().to_lowercase()));
+        format!("Sorted by {by}{}", group.unwrap_or_default())
+    }
+
+    /// Whether the page has folders that Folders at top can move: an app's home has none, but what is
+    /// found from there can be folders.
+    fn has_folders(&self) -> bool {
+        self.searching() || !matches!(self.view, Some(View::Kind(_)))
+    }
+
+    /// Whether the page shows what a search found.
+    fn searching(&self) -> bool {
+        !self.finder.search.trim().is_empty()
     }
 
     /// The Sort by rows (Sort menu and the Grid ▾ menu).
@@ -2293,6 +2370,7 @@ impl Home {
         self.sort.sort_by = (b[0] - b'0').min(2);
         self.sort.descending = b[1] == b'1';
         self.sort.mixed = b[2] == b'1';
+        self.load_groups();
     }
 
     pub fn logic(&mut self, ctx: &egui::Context) {

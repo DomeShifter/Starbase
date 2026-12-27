@@ -1,6 +1,8 @@
 //! The home screen's main area: folders and spreadsheets as cards or a list, selecting, renaming.
 
+use super::grouping::Group;
 use super::*;
+use starbase_design::virt::{Blocks, Line};
 
 /// Home's memory of the grid as last laid out and drawn (card 348 H6b).
 #[derive(Default)]
@@ -193,6 +195,7 @@ impl Home {
                 self.purge.empty_kind = None;
             }
             let order = self.shown_order();
+            let groups = self.shown_groups();
             // Shared with me (card 316): always FOLDERS then FILES, whatever the list/card choice.
             let sections = self.view == Some(View::Shared(None)) && !searching;
             if sections {
@@ -209,16 +212,16 @@ impl Home {
                 if !files.is_empty() {
                     house::section_caps(ui, "FILES");
                     let typing = self.typing_in_files(&files);
-                    self.tile_grid(ui, fit, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
+                    self.tile_grid(ui, fit, files.len(), &[], typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
                 }
             } else if (self.list || self.view == Some(View::Storage)) && !order.is_empty() {
-                self.list_ui(ui, &order, &mut clicked_item);
+                self.list_ui(ui, &order, &groups, &mut clicked_item);
             } else if self.sort.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
                 // Folders mixed in with files: everything as cards, in the sort's order.
                 let fo: HashMap<&str, &FolderRow> = folders.iter().map(|f| (f.path.as_str(), f)).collect();
                 let fi: HashMap<&str, &FileRow> = files.iter().map(|f| (f.id.as_str(), f)).collect();
                 let typing = self.typing_at(&order);
-                self.tile_grid(ui, fit, order.len(), typing, |h, ui, i| match &order[i] {
+                self.tile_grid(ui, fit, order.len(), &groups, typing, |h, ui, i| match &order[i] {
                     Item::Folder(p) => {
                         if let Some(f) = fo.get(p.as_str()) {
                             h.folder_card(ui, f, &mut clicked_item);
@@ -231,22 +234,32 @@ impl Home {
                     }
                 });
             } else {
+                // Grouped: the folders are the first group. Their chips have a height of their own, so the
+                // groups of cards start under them.
+                let chips = usize::from(!groups.is_empty() && !folders.is_empty());
                 if !folders.is_empty() {
-                    house::label(ui, "Folders", "");
-                    ui.add_space(house::S);
+                    match groups.first() {
+                        Some(g) => self.group_heading(ui, g),
+                        None => {
+                            house::label(ui, "Folders", "");
+                            ui.add_space(house::S);
+                        }
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(house::M, house::M);
                         for f in folders.iter() {
                             self.folder_chip(ui, f, &mut clicked_item);
                         }
                     });
-                    ui.add_space(house::XL);
+                    ui.add_space(if groups.is_empty() { house::XL } else { house::M });
                 }
                 if !files.is_empty() {
-                    house::label(ui, "Files", "");
-                    ui.add_space(house::S);
+                    if groups.is_empty() {
+                        house::label(ui, "Files", "");
+                        ui.add_space(house::S);
+                    }
                     let typing = self.typing_in_files(&files);
-                    self.tile_grid(ui, fit, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
+                    self.tile_grid(ui, fit, files.len(), &groups[chips..], typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
                 }
             }
             self.search_cut_note(ui);
@@ -660,7 +673,7 @@ impl Home {
             }
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         }
-        let sort = ["Name", "Date modified", "Size"].get(self.sort.sort_by as usize).unwrap_or(&"Name").to_string();
+        let sort = self.sort_works().then(|| ["Name", "Date modified", "Size"].get(self.sort.sort_by as usize).unwrap_or(&"Name").to_string());
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
         let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
@@ -670,7 +683,7 @@ impl Home {
             nav,
             clear: searching,
             left,
-            sort: Some(sort.clone()),
+            sort: sort.clone(),
             view,
             menus: Vec::new(),
             selection: None,
@@ -804,8 +817,9 @@ impl Home {
             self.lazy.scope_all = !self.lazy.scope_all;
             self.store.set_setting("tree_scope_drive", if self.lazy.scope_all { "all" } else { "this" });
         }
-        if let Some(r) = out.sort.as_ref() {
-            egui::Popup::menu(r).show(|ui| self.sort_menu_body(ui));
+        if let Some(r) = out.sort {
+            let r = r.on_hover_text(self.sort_words());
+            egui::Popup::menu(&r).show(|ui| self.sort_menu_body(ui));
         }
         match out.view {
             Some(0) => {
@@ -939,45 +953,57 @@ impl Home {
     /// Card 191: `n` cards of one size in rows that wrap, as `horizontal_wrapped` lays them out,
     /// but only the rows on screen are drawn (the rest is empty space of the same height), so a
     /// folder of 5,000 files scrolls smoothly. `typing`: a card that must be drawn (scrolled to).
-    /// `fit`: the frame's [`Self::fit_grid`] (columns, card width, card height).
-    fn tile_grid(&mut self, ui: &mut Ui, fit: (usize, f32, f32), n: usize, typing: Option<usize>, mut draw: impl FnMut(&mut Self, &mut Ui, usize)) {
+    /// `fit`: the frame's [`Self::fit_grid`] (columns, card width, card height). `groups`: the headings
+    /// the cards stand under, in order (card 616); none = one plain grid.
+    fn tile_grid(
+        &mut self,
+        ui: &mut Ui,
+        fit: (usize, f32, f32),
+        n: usize,
+        groups: &[Group],
+        typing: Option<usize>,
+        mut draw: impl FnMut(&mut Self, &mut Ui, usize),
+    ) {
         let gap = house::M;
         let (per, cw, ch) = fit;
         debug_assert!(per as f32 * cw + gap * (per as f32 - 1.0) <= ui.available_width() + 0.5, "a row fits inside the scroll bar");
-        let rows = n.div_ceil(per);
-        let step = ch + gap;
-        let top = ui.cursor().top();
-        let clip = ui.clip_rect();
-        let mut seen = starbase_design::virt::rows_in(clip.top() - top, clip.bottom() - top, step, rows, 2);
-        if let Some(r) = typing.map(|i| i / per)
-            && !seen.contains(&r)
-        {
-            ui.scroll_to_rect(Rect::from_min_size(egui::pos2(ui.cursor().left(), top + r as f32 * step), vec2(cw, ch)), None);
-            seen = seen.start.min(r)..seen.end.max(r + 1);
-        }
+        let blocks = blocks(groups, n, per, ch + gap);
+        let seen = lines_on_screen(ui, &blocks, 2, typing, vec2(cw, ch));
         self.grid.rows_drawn = seen.len();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
-            ui.add_space(seen.start as f32 * step);
-            for r in seen.clone() {
-                ui.horizontal(|ui| {
-                    for i in r * per..((r + 1) * per).min(n) {
-                        draw(self, ui, i);
+            ui.add_space(blocks.y(seen.start));
+            for line in seen.clone() {
+                match blocks.line(line) {
+                    Line::Heading(g) => self.group_heading(ui, &groups[g]),
+                    Line::Row(items) => {
+                        ui.horizontal(|ui| {
+                            for i in items {
+                                draw(self, ui, i);
+                            }
+                        });
                     }
-                });
+                }
             }
-            ui.add_space((rows - seen.end) as f32 * step);
+            ui.add_space(blocks.height() - blocks.y(seen.end));
         });
     }
 
-    pub(super) fn list_ui(&mut self, ui: &mut Ui, order: &[Item], clicked_item: &mut bool) {
+    /// One heading of a grouped page, exactly [`LIST_HEADING_H`] high: the cards or rows follow at once.
+    fn group_heading(&self, ui: &mut Ui, group: &Group) {
+        let r = starbase_design::ui::list_heading(ui, theme::look(), &group.words, Some(group.n));
+        ui.add_space(-ui.spacing().item_spacing.y);
+        house::target(ui.ctx(), &format!("group:{}", group.words), r);
+    }
+
+    /// The rows of the list, under their headings when `groups` has any (in the order of `order`).
+    pub(super) fn list_ui(&mut self, ui: &mut Ui, order: &[Item], groups: &[Group], clicked_item: &mut bool) {
         let w = ui.available_width() - 8.0;
         let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
         let storage = self.view == Some(View::Storage);
         // The columns chosen in List ▾ (viewopts.rs); drag the left edge of one to resize it.
         let cols = self.vo.layout(&self.list_have(), w);
         let name_w = cols[0].2;
-        let x_of = |key: &str| cols.iter().find(|c| c.0 == key).map(|c| (c.1, c.2));
         for &(key, x, cw) in &cols {
             ui.painter().text(
                 h.left_center() + vec2(x + if key == "name" { 44.0 } else { 0.0 }, 0.0),
@@ -1008,19 +1034,26 @@ impl Home {
         // Card 191: only the rows on screen (and a few either side) are built and drawn; the
         // others are empty space of the same height, so a folder of 5,000 files scrolls smoothly.
         let step = ROW + ui.spacing().item_spacing.y;
-        let top = ui.cursor().top();
-        let clip = ui.clip_rect();
-        let mut seen = starbase_design::virt::rows_in(clip.top() - top, clip.bottom() - top, step, order.len(), 4);
+        let blocks = blocks(groups, order.len(), 1, step);
         // A name being typed (a new folder) is always on screen: scroll to it if it is not.
-        if let Some(i) = self.typing_at(order)
-            && !seen.contains(&i)
-        {
-            ui.scroll_to_rect(Rect::from_min_size(egui::pos2(ui.cursor().left(), top + i as f32 * step), vec2(w, ROW)), None);
-            seen = seen.start.min(i)..seen.end.max(i + 1);
-        }
+        let seen = lines_on_screen(ui, &blocks, 4, self.typing_at(order), vec2(w, ROW));
         self.grid.rows_drawn = seen.len();
-        ui.add_space(seen.start as f32 * step);
-        let rows: Vec<ListRow> = order[seen.clone()]
+        ui.add_space(blocks.y(seen.start));
+        for line in seen.clone() {
+            match blocks.line(line) {
+                Line::Heading(g) => self.group_heading(ui, &groups[g]),
+                Line::Row(items) => self.list_rows(ui, &order[items], &cols, w, clicked_item),
+            }
+        }
+        ui.add_space(blocks.height() - blocks.y(seen.end));
+    }
+
+    /// These rows of the list, `w` wide, with the columns `cols` (key, x, width).
+    fn list_rows(&mut self, ui: &mut Ui, items: &[Item], cols: &[(&'static str, f32, f32)], w: f32, clicked_item: &mut bool) {
+        let storage = self.view == Some(View::Storage);
+        let name_w = cols[0].2;
+        let x_of = |key: &str| cols.iter().find(|c| c.0 == key).map(|c| (c.1, c.2));
+        let rows: Vec<ListRow> = items
             .iter()
             .filter_map(|item| match item {
                 Item::Folder(p) => self.folder(p).map(|f| {
@@ -1144,7 +1177,6 @@ impl Home {
             }
             self.interact(ui, &item, &resp, clicked_item);
         }
-        ui.add_space((order.len() - seen.end) as f32 * step);
     }
 
     /// The rename box over `rect` if `item` is being renamed; true when it is.
@@ -1901,6 +1933,32 @@ mod head_tests {
         assert_eq!(v[1].2, Some(VIEW_ONLY));
         // A top-level space can't be moved or binned.
         assert!(!sel_rules_for(1, true, true, true, true)[3].1);
+    }
+}
+
+/// The layout of `n` rows or cards, `per` in a row and each row `step` high, under `groups`' headings.
+fn blocks(groups: &[Group], n: usize, per: usize, step: f32) -> Blocks {
+    if groups.is_empty() {
+        return Blocks::plain(n, per, step);
+    }
+    let counts: Vec<usize> = groups.iter().map(|g| g.n).collect();
+    debug_assert_eq!(counts.iter().sum::<usize>(), n, "every item stands under one heading");
+    Blocks::grouped(&counts, per, starbase_design::ui::LIST_HEADING_H, step)
+}
+
+/// The lines of `blocks` to draw (drawn from here down): those on screen and `extra` on either side.
+/// `typing`: an item that must be drawn too (a name is typed in it), scrolled to when it is off screen;
+/// `size`: how big it is.
+fn lines_on_screen(ui: &Ui, blocks: &Blocks, extra: usize, typing: Option<usize>, size: egui::Vec2) -> std::ops::Range<usize> {
+    let at = ui.cursor().left_top();
+    let clip = ui.clip_rect();
+    let seen = blocks.lines_in(clip.top() - at.y, clip.bottom() - at.y, extra);
+    match typing.map(|i| blocks.line_of(i)) {
+        Some(line) if !seen.contains(&line) => {
+            ui.scroll_to_rect(Rect::from_min_size(at + vec2(0.0, blocks.y(line)), size), None);
+            seen.start.min(line)..seen.end.max(line + 1)
+        }
+        _ => seen,
     }
 }
 

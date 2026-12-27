@@ -595,8 +595,9 @@ fn every_shared_piece_has_a_caller() {
     let mut files = Vec::new();
     for f in paths {
         let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-        // `pointer_check.rs` holds the tests' own helpers.
-        if !rel.ends_with("tests.rs") && !rel.contains("/tests/") && !rel.ends_with("blocks_check.rs") && !rel.ends_with("ui/pointer_check.rs") {
+        // `pointer_check.rs` and `browser_frames.rs` hold the tests' own helpers.
+        let helper = ["blocks_check.rs", "ui/pointer_check.rs", "ui/browser_frames.rs"].iter().any(|f| rel.ends_with(f));
+        if !rel.ends_with("tests.rs") && !rel.contains("/tests/") && !helper {
             files.push((rel, std::fs::read_to_string(&f).unwrap_or_default()));
         }
     }

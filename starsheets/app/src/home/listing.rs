@@ -11,4 +11,6 @@ pub(super) struct Sort {
     pub(super) descending: bool,
     /// Folders are mixed in with files instead of kept at the top.
     pub(super) mixed: bool,
+    /// Group by, a choice for each kind of page (grouping.rs), kept in a setting of its own.
+    pub(super) group: super::grouping::GroupChoices,
 }

@@ -48,7 +48,7 @@ pub(super) fn kind_of(name: &str) -> &'static str {
     }
 }
 
-fn now_unix() -> i64 {
+pub(super) fn now_unix() -> i64 {
     #[cfg(target_arch = "wasm32")]
     {
         (js_sys::Date::now() / 1000.0) as i64
