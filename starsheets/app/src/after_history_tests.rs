@@ -185,11 +185,8 @@ fn box_gone(open: fn(&mut Sheets)) -> Sheets {
 
 /// Ctrl+V, and Ctrl+Shift+V (values only), which Sheets takes before the cells do.
 fn paste(h: &mut Sheets, held: Modifiers) {
-    h.input_mut().modifiers = held;
-    h.event(Event::Paste("pasted".into()));
-    h.run_steps(2);
-    h.input_mut().modifiers = Modifiers::NONE;
-    h.run_steps(1);
+    h.event_modifiers(Event::Paste("pasted".into()), held);
+    h.run_steps(3);
 }
 
 #[test]
