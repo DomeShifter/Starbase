@@ -620,7 +620,9 @@ fn notes_typed_then_deleted_the_bin_holds_the_words() {
                 }
                 for (i, line) in lines.iter().enumerate() {
                     frame(&mut n, &mut s, *line, 100.0 * i as f64);
-                    n.sends_now(100.0 * i as f64);
+                    if *line != Fine {
+                        n.sends_now(100.0 * i as f64);
+                    }
                 }
                 settle(&mut n, &mut s);
                 for id in ids {
@@ -804,7 +806,8 @@ fn notes_typed_then_deleted_at_random() {
                     want[i].1 = None;
                     log.push(format!("forget {id}"));
                 }
-                6 if state == Some(State::Active) => {
+                // Not while an Undo of it waits: its answer puts the note back where the server has it.
+                6 if state == Some(State::Active) && n.ops.iter().all(|o| o.note != id) => {
                     assert!(n.book.as_mut().unwrap().archive(&id, "t5"));
                     n.dirty = true;
                     want[i].1 = Some(State::Archived);

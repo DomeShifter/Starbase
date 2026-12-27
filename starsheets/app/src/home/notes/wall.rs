@@ -2227,6 +2227,7 @@ mod tests {
         let a = n.book.as_ref().unwrap().get("a").unwrap();
         assert!(a.state == State::Archived && !a.extra.contains_key("from_state") && !a.extra.contains_key("binned"), "{a:?}");
         // Someone saved meanwhile: the op's version is not taken, so the next save still gets "reload".
+        n.dirty = false;
         n.queue_op("b", "bin");
         assert!(n.next_op().is_some());
         item_answer(

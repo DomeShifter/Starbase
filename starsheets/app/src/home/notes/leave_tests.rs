@@ -653,6 +653,9 @@ fn notes_typed_then_deleted_on_the_wall_saves_first() {
     for typed in [false, true] {
         let mut n = typing();
         n.editor = None;
+        // The Archive has the button on the card.
+        n.view = super::book::View::Archive;
+        assert!(n.book.as_mut().unwrap().archive("a", "t1"));
         if typed {
             n.book.as_mut().unwrap().notes[0].text = TYPED.into();
             n.dirty = true;
