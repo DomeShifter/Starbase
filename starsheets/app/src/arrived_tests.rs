@@ -36,6 +36,7 @@ struct Page {
     waits: (crate::pdf_wait::PdfWait, crate::pdf_wait::WebFonts),
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
+    protect: crate::protectpanel::ProtectPanel,
 }
 
 type Sheets = Harness<'static, Page>;
@@ -70,6 +71,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         waits: Default::default(),
         spell: Default::default(),
         edit_menu: Default::default(),
+        protect: Default::default(),
     };
     let mut h =
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
@@ -110,6 +112,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                         ui.add_space(270.0);
                     });
                 }
+                p.protect.warning_ui(&mut p.app, &ctx);
                 p.spell.ui(&mut p.app, &ctx);
                 p.edit_menu.ui(&mut p.app, &ctx);
                 p.arrived.ui(&mut p.app, &ctx, None);
@@ -1023,3 +1026,7 @@ mod find_strip;
 /// Ctrl+P on the same page (card 648).
 #[path = "print_key_tests.rs"]
 mod print_key;
+
+/// Menus, buttons and headers while a cell is open, on the same page (card 674).
+#[path = "open_cell_commands_tests.rs"]
+mod open_cell_commands;
