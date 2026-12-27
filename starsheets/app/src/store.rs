@@ -39,8 +39,6 @@ pub(crate) type Done = Box<dyn FnOnce(Answer)>;
 /// The bytes of a picked or dropped file; `None` when the browser could not read it. Such a file is
 /// handed on all the same, so that the person is told its name (card 675).
 pub(crate) type FileRead = Option<Vec<u8>>;
-/// The files of a picked folder: path from the folder, bytes, last-modified time (ms; 0 = unknown).
-pub(crate) type PickedFolder = Vec<(String, FileRead, u64)>;
 /// Gets a file's bytes, once they are read.
 pub(crate) type GotRead = Box<dyn FnOnce(FileRead)>;
 /// Gets the files picked in one go, before any of them is read.

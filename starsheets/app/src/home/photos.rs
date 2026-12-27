@@ -454,9 +454,8 @@ pub(super) enum Got {
     /// An AI tag kept or removed in the Info panel: the picture, then nothing or what went wrong.
     AiTagDone(String, Result<(), String>),
     Nothing,
-    /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
-    /// A picked file: name, bytes, last-modified time (ms; 0 = unknown).
-    Picked(String, crate::store::FileRead, u64),
+    /// A file on the upload bar was read: its id there, and its bytes.
+    Read(usize, crate::store::FileRead),
     /// What a Paste found on the computer's clipboard (pictures, or why none), and the folder it was asked in.
     OsPaste(String, crate::store::Pasted),
     Uploaded(usize, crate::store::Answer),
@@ -1421,13 +1420,7 @@ impl PhotoMode {
                     }
                 }
                 Got::Nothing => {}
-                Got::Picked(name, bytes, modified) => {
-                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
-                    match bytes {
-                        Some(bytes) => self.upload_add(&f, name, bytes, modified),
-                        None => self.up.batch.leave_out(name, super::upload_batch::UNREAD.into()),
-                    }
-                }
+                Got::Read(id, bytes) => self.up.batch.read(id, bytes, None),
                 Got::OsPaste(f, got) => {
                     if got.files.is_empty() {
                         self.out.push(Out::PasteOwn(f, got.status));

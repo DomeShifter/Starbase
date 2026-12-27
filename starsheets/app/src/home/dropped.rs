@@ -1,9 +1,8 @@
 //! Files picked for an upload or dropped on the home screen. A file goes to the folder that was open
 //! at the pick or the drop: its bytes arrive later, and another folder may be open by then (card 675).
 
-use super::upload_batch::UNREAD;
 use super::*;
-use crate::store::{FileRead, PickedFile};
+use crate::store::PickedFile;
 
 /// Where a dropped file goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,46 +38,44 @@ impl Home {
 
     /// Files picked or dropped for `to`: each is saved there under its own name, any type (`as_is`:
     /// photo.jpg stays photo.jpg), or named on the upload bar with the reason why not.
+    /// They are on the bar at once, before any of them is read.
     pub fn take_files(&mut self, ctx: &egui::Context, to: DropTo, files: Vec<PickedFile>) {
-        for file in files {
-            let (inbox, ctx, to, name, modified) = (self.inbox.clone(), ctx.clone(), to.clone(), file.name.clone(), file.modified);
-            file.read(Box::new(move |bytes| {
-                inbox.borrow_mut().push(Reply::Taken(to, name, bytes, modified));
-                ctx.request_repaint();
-            }));
-        }
-    }
-
-    pub(super) fn taken(&mut self, ctx: &egui::Context, to: DropTo, name: String, bytes: FileRead, modified: u64) {
-        match (to, bytes) {
-            (DropTo::Photos(folder), Some(bytes)) => self.photos.upload_add(&folder, name, bytes, modified),
-            (DropTo::Photos(_), None) => self.photos.up.batch.leave_out(name, UNREAD.into()),
-            (DropTo::Drive(folder), Some(bytes)) => self.uploads.add(&folder, name, bytes, modified, false),
-            (DropTo::Drive(_), None) => self.uploads.leave_out(name, UNREAD.into()),
-            (DropTo::Nowhere(why), _) => self.error = Some(why),
+        match to {
+            DropTo::Photos(folder) => self.photos.upload_take(ctx, Some(&folder), files),
+            DropTo::Drive(folder) => {
+                for file in files {
+                    if let Some(id) = self.uploads.expect(&folder, &file.name, &file.name, file.size, file.modified, false) {
+                        self.read_file(ctx, id, file);
+                    }
+                }
+            }
+            DropTo::Nowhere(why) => self.error = Some(why),
         }
         ctx.request_repaint();
     }
 
-    /// "Upload folder": the files of a picked folder, for the folder `base`.
-    pub(super) fn take_folder(&mut self, ctx: &egui::Context, base: &str, files: Vec<PickedFile>) {
-        type Read = Rc<RefCell<crate::store::PickedFolder>>;
-        fn next(mut rest: std::vec::IntoIter<PickedFile>, all: Read, done: Box<dyn FnOnce(crate::store::PickedFolder)>) {
-            let Some(file) = rest.next() else { return done(std::mem::take(&mut *all.borrow_mut())) };
-            let (name, modified) = (file.name.clone(), file.modified);
-            file.read(Box::new(move |bytes| {
-                all.borrow_mut().push((name, bytes, modified));
-                next(rest, all, done);
-            }));
+    /// Files picked at Resume: each goes on in its upload's own folder.
+    pub(super) fn take_resumed(&mut self, ctx: &egui::Context, files: Vec<PickedFile>) {
+        for file in files {
+            if let Some(id) = self.uploads.expect_resumed(&file.name, file.size, file.modified, false) {
+                self.read_file(ctx, id, file);
+            }
         }
-        let (store, inbox, ctx, base) = (self.store.clone(), self.inbox.clone(), ctx.clone(), base.to_string());
-        next(files.into_iter(), Read::default(), Box::new(move |all| folder_upload::start(store, inbox, ctx, base, all)));
+    }
+
+    /// Files were just picked and not taken up yet (they wait for the next frame).
+    pub(super) fn just_picked(&self) -> bool {
+        self.inbox.borrow().iter().any(|r| matches!(r, Reply::Picked(..) | Reply::PickedFolder(..) | Reply::Resumed(_)))
     }
 
     /// A file for the folder shown now.
     #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
     pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>, modified: u64) {
-        let to = self.drop_target();
-        self.taken(ctx, to, name, Some(bytes), modified);
+        match self.drop_target() {
+            DropTo::Photos(folder) => self.photos.upload_add(&folder, name, bytes, modified),
+            DropTo::Drive(folder) => self.uploads.add(&folder, name, bytes, modified, false),
+            DropTo::Nowhere(why) => self.error = Some(why),
+        }
+        ctx.request_repaint();
     }
 }

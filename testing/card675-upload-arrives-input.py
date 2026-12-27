@@ -6,7 +6,10 @@
 2 A file dropped in one folder, then a double click into another before its bytes are read. Expect: it is in the first.
 3 New > Upload folder in a folder ada shared with bob; ada takes the right to change it away while "Secret" is made and
   gives it back after. Expect: the server's words, Secret's files named, the other files saved, nothing in My files.
-The browser's read of ONE file is held up (Blob.arrayBuffer waits) so that 1 and 2 happen in a fixed order; the read itself,
+4 New > Upload file with four files, one of them held in its read. Expect: the three others are saved, the bar counts
+  four and says one is still being read; when the read goes on, all four are saved. Then the same, ended with Cancel:
+  the file is named and not saved, also when its bytes come after all.
+The browser's read of ONE file is held up (Blob.arrayBuffer waits) so that 1, 2 and 4 happen in a fixed order; the read itself,
 its failure, the server's answers and the clicks are real. The drop is a DragEvent made in the page."""
 import json, os, sys, time
 from urllib.parse import quote, urlparse, parse_qs
@@ -148,6 +151,39 @@ def main(browser, theme):
         now = listing(bob, s.base, "bob")
         check(now == mine, f"{tag} 3: nothing landed in My files", [f for f in now if f not in mine])
         s.shot(f"675-{tag}-3-refused")
+
+        # 4: one read that takes long beside three quick files
+        def four(kind, held):
+            paths = [put(f"{kind}/{kind}-{n}.txt", n.encode()) for n in ("a", "b", "c")] + [put(f"{kind}/{held}", b"x" * 9000)]
+            s.pg.evaluate("n => __hold(n)", held)
+            s.upload(paths, target="Upload file", opener="New")
+            s.need(asked(held), f"{held} is being read")
+            quick = [f"{kind}-{n}.txt" for n in ("a", "b", "c")]
+            s.wait_for(lambda: set(quick) <= set(listing(bob, s.base, folder)), 30)
+            time.sleep(3)
+            return quick
+        folder = bob.post(f"{s.base}/api/folders?path={quote(box)}&name=Four").json()["path"]
+        open_folder(folder)
+        quick = four("slow", "slow-film.bin")
+        got = listing(bob, s.base, folder)
+        check(got == quick, f"{tag} 4: the three quick files are saved", got)
+        up = s.snapshot("home.uploads") or {}
+        check((up.get("total"), up.get("done")) == (4, 3), f"{tag} 4: the bar counts four files, three saved", up)
+        check("reading" in json.dumps(up), f"{tag} 4: one is still being read", up)
+        s.shot(f"675-{tag}-4-reading")
+        s.pg.evaluate("n => __held[n].go()", "slow-film.bin")
+        s.wait_for(lambda: "slow-film.bin" in listing(bob, s.base, folder), 30)
+        got = listing(bob, s.base, folder)
+        check(got == sorted(quick + ["slow-film.bin"]), f"{tag} 4: then the fourth too", got)
+        open_folder(folder)
+        four("stop", "stop-film.bin")
+        s.click_text("Cancel")
+        s.wait_for(lambda: "stop-film.bin" in left(), 20)
+        check("you cancelled" in left().get("stop-film.bin", ""), f"{tag} 4: Cancel ends the read and names the file", left())
+        s.pg.evaluate("n => __held[n].go()", "stop-film.bin")
+        time.sleep(3)
+        check("stop-film.bin" not in listing(bob, s.base, folder), f"{tag} 4: bytes that come after Cancel are not saved")
+        s.shot(f"675-{tag}-4-cancelled")
 
 
 if __name__ == "__main__":

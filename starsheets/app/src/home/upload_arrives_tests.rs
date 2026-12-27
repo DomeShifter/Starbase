@@ -138,7 +138,7 @@ fn a_photo_that_cant_be_read_is_named_on_the_photos_bar() {
     let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
     d.home().photos.upload_pick(&ctx, &store, None);
     pick(&mut d, vec![here("cloud-only.jpg", None)]);
-    let left: Vec<&str> = d.home().photos.up.batch.refused.iter().map(|(n, _)| n.as_str()).collect();
+    let left: Vec<&str> = d.home().photos.up.batch.refused.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(left, ["cloud-only.jpg"]);
 }
 

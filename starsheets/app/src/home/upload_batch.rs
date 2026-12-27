@@ -41,6 +41,11 @@ const LEFT_OUT_HEIGHT: f32 = 160.0;
 const TOO_BIG: &str = "over 20 GB, the largest file that can be uploaded";
 /// Why a file is left out that the browser could not read (a dropped folder is one too).
 pub(in crate::home) const UNREAD: &str = "couldn't be read by your browser: in use by another program, moved, too big, or a folder";
+/// Why a file is left out whose read was still going on when Cancel was clicked.
+const STOPPED: &str = "you cancelled before it was read";
+/// Why a file picked at Resume is left out: no upload waits for it, or it is not clear which one.
+const NOT_WAITED_FOR: &str = "not one of the files waiting to resume; use Upload for another file";
+const WHICH_ONE: &str = "it changed since, and several uploads waiting to resume have this name";
 /// How often a file starts again from 0 after the server's part did not match, before it fails.
 const RESTARTS: u32 = 2;
 /// A big file whose tries ran out waits this long, then carries on by itself.
@@ -100,6 +105,9 @@ fn new_tab() -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::home) enum Status {
+    /// Picked or dropped, its bytes are not here yet (or its new folder isn't): it counts, and
+    /// nothing is sent (card 675).
+    Reading,
     Waiting,
     Sending,
     Done,
@@ -121,6 +129,8 @@ pub(in crate::home) struct Item {
     pub id: usize,
     pub name: String,
     pub folder: String,
+    /// What the person knows it by: its name, or its path in the folder they picked.
+    shown: String,
     pub size: u64,
     /// Bytes of this file already at the server (grows chunk by chunk from slice 4).
     sent: u64,
@@ -149,12 +159,56 @@ pub(in crate::home) struct Item {
     twin: Option<usize>,
 }
 
+/// A file that was not uploaded.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::home) struct LeftOut {
+    pub name: String,
+    /// In plain words.
+    pub why: String,
+    /// Where it was to go ("folder/name"): once a file is saved there, this line goes.
+    to: String,
+}
+
 /// What the caller must now send (`id` comes back with the answer).
 pub(in crate::home) struct Send {
     pub id: usize,
     pub method: Method,
     pub url: String,
     pub body: Option<Vec<u8>>,
+}
+
+impl Item {
+    fn new(id: usize, folder: &str, name: String, size: u64) -> Self {
+        Self {
+            id,
+            shown: name.clone(),
+            name,
+            folder: folder.to_string(),
+            size,
+            sent: 0,
+            bytes: None,
+            skip_dup: false,
+            status: Status::Waiting,
+            tries: 0,
+            retry_at: 0.0,
+            key: String::new(),
+            server_key: String::new(),
+            modified: 0,
+            upload: None,
+            step: Step::Whole,
+            restarts: 0,
+            hash: None,
+            asked: false,
+            have_at: None,
+            twin: None,
+        }
+    }
+
+    /// The folder and name its upload was started with (the key has them as they were sent).
+    fn started_as(&self) -> (&str, &str) {
+        let path = self.key.rsplitn(3, ':').nth(2).and_then(|p| p.rsplit_once('/'));
+        path.unwrap_or((&self.folder, &self.name))
+    }
 }
 
 /// A server part to delete. After a reload the old page's lease (120 s on the server) still
@@ -188,8 +242,8 @@ pub(in crate::home) struct UploadBatch {
     dropping: Vec<(usize, PartDrop)>,
     /// A Cancel's delete was still refused after [`DROP_TRIES`] (another page held the part).
     pub drop_failed: bool,
-    /// Files left out: name, and why in plain words (over [`MAX_FILE`], unreadable, no folder for it).
-    pub refused: Vec<(String, String)>,
+    /// Files left out: over [`MAX_FILE`], unreadable, no folder for it, cancelled while it was read.
+    pub refused: Vec<LeftOut>,
     /// Resume was pressed for files this page no longer has: the caller opens the picker.
     want_pick: bool,
     /// Piece size (tests use a small one).
@@ -222,7 +276,7 @@ impl UploadBatch {
 
     fn add_item(&mut self, folder: &str, name: String, size: u64, modified: u64, bytes: Option<Rc<Vec<u8>>>, skip_dup: bool) {
         if size > MAX_FILE {
-            self.leave_out(name, TOO_BIG.into());
+            self.leave_out(folder, &name, name.clone(), TOO_BIG.into());
             return;
         }
         let key = key_of(folder, &name, size, modified);
@@ -252,35 +306,120 @@ impl UploadBatch {
         let step = if size <= self.piece() as u64 { Step::Whole } else { Step::Start };
         let checking = self.check && bytes.is_some();
         self.items.push(Item {
-            id,
-            name,
-            folder: folder.to_string(),
-            size,
-            sent: 0,
             bytes,
             skip_dup,
-            status: Status::Waiting,
-            tries: 0,
-            retry_at: 0.0,
             server_key: server_key_of(&key, &self.tab, id),
             key,
             modified,
-            upload: None,
             step,
-            restarts: 0,
-            hash: None,
-            asked: false,
-            have_at: None,
-            twin: None,
+            ..Item::new(id, folder, name, size)
         });
         if checking && let Some(u) = self.items.last_mut() {
             u.status = Status::Checking;
         }
     }
 
-    /// A file that can't be uploaded: it is named on the bar, with the reason.
-    pub fn leave_out(&mut self, name: String, why: String) {
-        self.refused.push((name, why));
+    /// A file was picked or dropped for `folder` and is being read: it counts from now on (card
+    /// 675). Its bytes come later, with the id given back ([`UploadBatch::read`]). No id: it is
+    /// over [`MAX_FILE`], so it is left out and need not be read. `shown`: what the person knows
+    /// it by.
+    pub fn expect(&mut self, folder: &str, name: &str, shown: &str, size: u64, modified: u64, skip_dup: bool) -> Option<usize> {
+        if size > MAX_FILE {
+            self.leave_out(folder, name, shown.to_string(), TOO_BIG.into());
+            return None;
+        }
+        // The upload that waits for this very file is the one being read: it is not a file more.
+        let key = key_of(folder, name, size, modified);
+        if modified != 0
+            && let Some(u) = self.items.iter_mut().find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key == key)
+        {
+            u.status = Status::Reading;
+            u.modified = modified;
+            return Some(u.id);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.items.push(Item {
+            shown: shown.to_string(),
+            status: Status::Reading,
+            modified,
+            skip_dup,
+            ..Item::new(id, folder, name.to_string(), size)
+        });
+        Some(id)
+    }
+
+    /// The same for a file picked at Resume: it goes to the folder of the upload that waits for it,
+    /// whatever folder is open now. A file that changed since (another size or date) starts again
+    /// there. One that no upload waits for goes nowhere and is named.
+    pub fn expect_resumed(&mut self, name: &str, size: u64, modified: u64, skip_dup: bool) -> Option<usize> {
+        let (mut same, mut folders) = (None, Vec::new());
+        for u in self.items.iter().filter(|u| u.status == Status::WaitingToResume && u.bytes.is_none()) {
+            let (folder, started) = u.started_as();
+            if started != name {
+                continue;
+            }
+            if modified != 0 && u.key == key_of(folder, name, size, modified) {
+                same.get_or_insert_with(|| folder.to_string());
+            }
+            if !folders.iter().any(|f| f == folder) {
+                folders.push(folder.to_string());
+            }
+        }
+        let folder = match (same, folders.len()) {
+            (Some(folder), _) => folder,
+            (None, 1) => folders.remove(0),
+            (None, n) => {
+                self.leave_out("", name, name.to_string(), if n == 0 { NOT_WAITED_FOR } else { WHICH_ONE }.into());
+                return None;
+            }
+        };
+        self.expect(&folder, name, name, size, modified, skip_dup)
+    }
+
+    /// File `id` was read (`None`: it can't be). `folder`: where it goes, if that is another folder
+    /// than was expected (the server named it). A read that was cancelled changes nothing.
+    pub fn read(&mut self, id: usize, bytes: crate::store::FileRead, folder: Option<&str>) {
+        let Some(bytes) = bytes else { return self.give_up(id, UNREAD.into()) };
+        let Some(u) = self.items.iter_mut().find(|u| u.id == id && u.status == Status::Reading) else { return };
+        let (folder, name, modified, skip_dup) = (folder.unwrap_or(&u.folder).to_string(), u.name.clone(), u.modified, u.skip_dup);
+        let resumed = u.upload.is_some();
+        if resumed {
+            // Found again by its key, and carried on.
+            u.status = Status::WaitingToResume;
+        }
+        let new = self.next_id;
+        self.add(&folder, name, bytes, modified, skip_dup);
+        if !resumed && let Some(i) = self.items.iter().position(|u| u.id == id) {
+            if self.items.last().is_some_and(|u| u.id == new) {
+                self.items.swap_remove(i); // the file itself takes the place it had in the list
+            } else {
+                self.items.remove(i); // it carried a waiting upload on
+            }
+        }
+    }
+
+    /// File `id`, still being read, will not be sent: it is named with the reason.
+    pub fn give_up(&mut self, id: usize, why: String) {
+        let Some(i) = self.items.iter().position(|u| u.id == id && u.status == Status::Reading) else { return };
+        let u = &mut self.items[i];
+        let (folder, name, shown) = (u.folder.clone(), u.name.clone(), u.shown.clone());
+        if u.upload.is_some() {
+            u.status = Status::WaitingToResume;
+        } else {
+            self.items.remove(i);
+        }
+        self.leave_out(&folder, &name, shown, why);
+    }
+
+    /// File `id` is still being read (not cancelled).
+    pub fn is_reading(&self, id: usize) -> bool {
+        self.items.iter().any(|u| u.id == id && u.status == Status::Reading)
+    }
+
+    /// A file that is not uploaded: it is named on the bar, with the reason.
+    fn leave_out(&mut self, folder: &str, name: &str, shown: String, why: String) {
+        self.refused.push(LeftOut { name: shown, why, to: format!("{folder}/{name}") });
     }
 
     fn count(&self, f: impl Fn(&Status) -> bool) -> usize {
@@ -304,11 +443,18 @@ impl UploadBatch {
     /// Files not on the server yet that only this page holds: starting it again would lose them.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn holds_files(&self) -> bool {
-        self.items.iter().any(|u| u.bytes.is_some() && !matches!(u.status, Status::Done | Status::Skipped))
+        self.items.iter().any(|u| u.status == Status::Reading || (u.bytes.is_some() && !matches!(u.status, Status::Done | Status::Skipped)))
+    }
+    pub fn reading(&self) -> usize {
+        self.count(|s| *s == Status::Reading)
     }
     /// Still to be sent or being sent now.
-    pub fn busy(&self) -> bool {
+    fn sending(&self) -> bool {
         self.count(|s| matches!(s, Status::Waiting | Status::Sending | Status::Checking)) > 0
+    }
+    /// Not through yet: being read, still to be sent or being sent now.
+    pub fn busy(&self) -> bool {
+        self.sending() || self.reading() > 0
     }
     pub fn bytes_total(&self) -> u64 {
         self.items.iter().map(|u| u.size).sum()
@@ -517,6 +663,8 @@ impl UploadBatch {
             // server's words show at once instead of "waiting to resume" (card 675).
             (_, Ok((403, b))) => Next::Fail(said(403, &b)),
             (Step::Whole | Step::Start, Ok((404, b))) => Next::Fail(said(404, &b)),
+            // No room there: waiting doesn't make any (a big file used to wait to resume).
+            (_, Ok((507, b))) => Next::Fail(said(507, &b)),
             (_, Ok((c, b))) => Next::Error(said(c, &b)),
             (_, Err(e)) => Next::Error(e),
         };
@@ -527,6 +675,9 @@ impl UploadBatch {
                 u.bytes = None;
                 u.upload = None;
                 self.dirty |= !dup;
+                // Left out before, there now.
+                let at = format!("{}/{}", u.folder, u.name);
+                self.refused.retain(|l| l.to != at);
             }
             Next::Go(step) => {
                 let off = match &step {
@@ -589,26 +740,13 @@ impl UploadBatch {
             let id = self.next_id;
             self.next_id += 1;
             self.items.push(Item {
-                id,
-                name: x["name"].as_str().unwrap_or("").to_string(),
-                folder: x["folder"].as_str().unwrap_or("").to_string(),
-                size,
                 sent: x["offset"].as_u64().unwrap_or(0).min(size),
-                bytes: None,
-                skip_dup: false,
                 status: Status::WaitingToResume,
-                tries: 0,
-                retry_at: 0.0,
                 key: base_key(&server_key).to_string(),
                 server_key,
-                modified: 0,
                 upload: Some(up.to_string()),
                 step: Step::Start,
-                restarts: 0,
-                hash: None,
-                asked: false,
-                have_at: None,
-                twin: None,
+                ..Item::new(id, x["folder"].as_str().unwrap_or(""), x["name"].as_str().unwrap_or("").to_string(), size)
             });
         }
     }
@@ -676,9 +814,12 @@ impl UploadBatch {
     }
 
     /// Cancel: files not started and files waiting to resume are dropped (with their server
-    /// parts); a file being sent finishes.
+    /// parts); a file being sent finishes. A file still being read, also one whose read never
+    /// answers, ends here and is named as left out.
     pub fn cancel(&mut self) {
-        let gone = |s: &Status| matches!(s, Status::Waiting | Status::WaitingToResume | Status::Checking | Status::Duplicate);
+        let stopped = self.items.iter().filter(|u| u.status == Status::Reading);
+        self.refused.extend(stopped.map(|u| LeftOut { name: u.shown.clone(), why: STOPPED.into(), to: format!("{}/{}", u.folder, u.name) }));
+        let gone = |s: &Status| matches!(s, Status::Reading | Status::Waiting | Status::WaitingToResume | Status::Checking | Status::Duplicate);
         let ids: Vec<usize> = self.items.iter().filter(|u| gone(&u.status)).map(|u| u.id).collect();
         self.drop_where(|u| gone(&u.status) || u.twin.is_some_and(|t| ids.contains(&t)));
     }
@@ -690,14 +831,16 @@ impl UploadBatch {
 
     /// Clear: the finished lines and the left-out message go, failed files and unfinished uploads stay.
     pub fn clear(&mut self) {
-        self.items.retain(|u| matches!(u.status, Status::Failed(_) | Status::WaitingToResume | Status::Duplicate | Status::Checking));
+        self.items
+            .retain(|u| matches!(u.status, Status::Failed(_) | Status::WaitingToResume | Status::Duplicate | Status::Checking | Status::Reading));
         self.refused.clear();
         self.drop_failed = false;
     }
 
-    /// True once after files were saved and nothing is left going: the caller lists the folder again.
+    /// True once after files were saved and nothing is left to send: the caller lists the folder
+    /// again (a read that takes long doesn't keep the saved files off the screen).
     pub fn take_saved(&mut self) -> bool {
-        if self.dirty && !self.busy() {
+        if self.dirty && !self.sending() {
             self.dirty = false;
             return true;
         }
@@ -744,6 +887,10 @@ impl UploadBatch {
             } else {
                 format!("Uploaded {} of {}", commas(done), commas(total))
             };
+            let reading = self.reading();
+            if reading > 0 {
+                head.push_str(&format!(" · {} still being read", commas(reading)));
+            }
             if skipped > 0 {
                 head.push_str(&format!(" · {} already here", commas(skipped)));
             }
@@ -768,6 +915,12 @@ impl UploadBatch {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&u.name).size(house::NOTE).color(theme::text()));
                     ui.label(RichText::new("uploading…").size(house::NOTE).color(theme::text_dim()));
+                });
+            }
+            for u in self.items.iter().filter(|u| u.status == Status::Reading).take(AT_ONCE) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&u.shown).size(house::NOTE).color(theme::text()));
+                    ui.label(RichText::new("being read…").size(house::NOTE).color(theme::text_dim()));
                 });
             }
             for u in self.items.iter().filter(|u| matches!(u.status, Status::Failed(_))).take(FAILED_SHOWN) {
@@ -840,7 +993,7 @@ impl UploadBatch {
             return;
         }
         let mut lines: Vec<(&str, Vec<&str>)> = Vec::new();
-        for (name, why) in &self.refused {
+        for LeftOut { name, why, .. } in &self.refused {
             match lines.iter_mut().find(|(w, _)| w == why) {
                 Some((_, names)) => names.push(name),
                 None => lines.push((why, vec![name])),
@@ -858,6 +1011,7 @@ impl UploadBatch {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let name = |s: &Status| match s {
+            Status::Reading => "reading".to_string(),
             Status::Waiting => "waiting".to_string(),
             Status::Sending => "sending".to_string(),
             Status::Done => "done".to_string(),
@@ -870,7 +1024,7 @@ impl UploadBatch {
         serde_json::json!({
             "total": self.total(), "busy": self.busy(), "done": self.done(), "skipped": self.skipped(), "failed": self.failed(),
             "bytes_done": self.bytes_done(), "bytes_total": self.bytes_total(),
-            "left_out": self.refused.iter().map(|(n, why)| serde_json::json!({"name": n, "why": why})).collect::<Vec<_>>(),
+            "left_out": self.refused.iter().map(|l| serde_json::json!({"name": l.name, "why": l.why})).collect::<Vec<_>>(),
             "files": self.items.iter().map(|u| serde_json::json!({"name": u.name, "state": name(&u.status), "tries": u.tries})).collect::<Vec<_>>(),
         })
     }
@@ -1109,6 +1263,19 @@ mod tests {
         assert_eq!(h.state().total(), 0);
     }
 
+    /// A file picked for `folder`; its bytes are taken by [`take_reads`].
+    fn pick_into(home: &mut super::super::Home, ctx: &egui::Context, folder: &str, file: crate::store::PickedFile) {
+        home.take_files(ctx, super::super::DropTo::Drive(folder.into()), vec![file]);
+    }
+    fn take_reads(home: &mut super::super::Home) {
+        let replies: Vec<_> = std::mem::take(&mut *home.inbox.borrow_mut());
+        for r in replies {
+            if let super::super::Reply::Read(id, bytes) = r {
+                home.uploads.read(id, bytes, None);
+            }
+        }
+    }
+
     /// Drive: Upload puts the file on the same bar Photos uses (no POST of its own any more).
     #[test]
     fn drive_shows_the_bar_for_upload_and_upload_folder() {
@@ -1116,16 +1283,8 @@ mod tests {
         let mut home = super::super::Home { view: Some(super::super::View::Mine("ann".into())), ..Default::default() };
         home.upload(&ctx, "a.txt".into(), vec![1; 10], 0);
         home.upload(&ctx, "b.txt".into(), vec![1; 10], 0);
-        // Upload folder hands its files over the same way (its folder part decides the Drive folder).
-        home.inbox.borrow_mut().push(super::super::Reply::UploadFiles(vec![("ann/Pics".into(), "c.jpg".into(), vec![1; 5], 0)]));
-        let replies: Vec<_> = std::mem::take(&mut *home.inbox.borrow_mut());
-        for r in replies {
-            if let super::super::Reply::UploadFiles(files) = r {
-                for (folder, name, bytes, modified) in files {
-                    home.uploads.add(&folder, name, bytes, modified, false);
-                }
-            }
-        }
+        pick_into(&mut home, &ctx, "ann/Pics", crate::store::PickedFile::here("c.jpg".into(), Some(vec![1; 5]), 0));
+        take_reads(&mut home);
         assert_eq!(home.uploads.total(), 3);
         assert!(home.uploads.items.iter().all(|u| u.status == Status::Waiting), "queued, not fired off");
         assert_eq!(home.uploads.items[2].folder, "ann/Pics");
@@ -1312,7 +1471,7 @@ mod tests {
         b.add_item("ann", "huge.mkv".into(), MAX_FILE + 1, 0, None, false);
         b.add_item("ann", "exactly.mkv".into(), MAX_FILE, 0, None, false);
         assert_eq!(b.total(), 2, "huge.mkv is not lined up; 20 GB itself is allowed");
-        assert_eq!(b.refused, vec![("huge.mkv".to_string(), TOO_BIG.to_string())]);
+        assert_eq!(b.refused.iter().map(|l| (l.name.as_str(), l.why.as_str())).collect::<Vec<_>>(), [("huge.mkv", TOO_BIG)]);
         let s = b.next_to_send(0.0);
         assert!(s.iter().all(|s| !s.url.contains("huge")));
         let mut h = harness(b);
@@ -1496,28 +1655,85 @@ mod tests {
         assert!(urls.iter().all(|u| !u.contains("%3A10%3A111")), "{urls:?}");
     }
 
-    /// Each path hands over its own file's date: a drop (Home::upload), the Drive picker and
-    /// Upload folder (Reply::UploadFiles) and the Photos picker; two same-name, same-size files
+    /// Each path hands over its own file's date: Home::upload, a picked or dropped file
+    /// (Home::take_files) and the Photos picker; two same-name, same-size files
     /// arriving in one frame by different paths keep their own dates.
     #[test]
     fn each_path_passes_its_own_date_and_one_frame_keeps_them_apart() {
         let ctx = egui::Context::default();
         let mut home = super::super::Home { view: Some(super::super::View::Mine("ann".into())), ..Default::default() };
-        home.inbox.borrow_mut().push(super::super::Reply::UploadFiles(vec![("ann".into(), "a.bin".into(), vec![1; 10], 7)]));
+        pick_into(&mut home, &ctx, "ann", crate::store::PickedFile::here("a.bin".into(), Some(vec![1; 10]), 7));
         home.upload(&ctx, "a.bin".into(), vec![2; 10], 9);
-        let replies: Vec<_> = std::mem::take(&mut *home.inbox.borrow_mut());
-        for r in replies {
-            if let super::super::Reply::UploadFiles(files) = r {
-                for (folder, name, bytes, modified) in files {
-                    home.uploads.add(&folder, name, bytes, modified, false);
-                }
-            }
-        }
+        take_reads(&mut home);
         let dates: Vec<(Vec<u8>, u64)> = home.uploads.items.iter().map(|u| (u.bytes.as_deref().unwrap()[..1].to_vec(), u.modified)).collect();
-        assert_eq!(dates, vec![(vec![2], 9), (vec![1], 7)]);
+        assert_eq!(dates, vec![(vec![1], 7), (vec![2], 9)]);
         let mut p = super::super::photos::PhotoMode::default();
         p.upload_add("ann/Trip", "a.jpg".into(), vec![0; 10], 5);
         assert_eq!(p.up.batch.items[0].modified, 5);
+    }
+
+    /// Card 675: a file read after the server's list came carries on the upload that waited for it,
+    /// and counts once; an unreadable one leaves that upload waiting.
+    #[test]
+    fn a_waiting_upload_and_the_file_being_read_for_it_are_one() {
+        let mut b = waiting_big();
+        let id = b.expect_resumed("big.bin", 10, 111, false).expect("the upload waits for it");
+        assert_eq!((b.total(), b.reading(), b.resumable()), (1, 1, 0));
+        b.read(id, None, None);
+        assert_eq!((b.total(), b.reading(), b.resumable(), b.refused.len()), (1, 0, 1, 1));
+        let id = b.expect_resumed("big.bin", 10, 111, false).unwrap();
+        b.read(id, Some((0..10u8).collect()), None);
+        assert_eq!((b.total(), b.items[0].status.clone(), b.items[0].step.clone()), (1, Status::Waiting, Step::Start));
+        // Picked before the list came.
+        let mut b = UploadBatch::default();
+        let id = b.expect("ann", "big.bin", "big.bin", 10, 111, false).unwrap();
+        let s = b.next_to_send(0.0);
+        let list = serde_json::json!({"uploads": [{"upload": "u1", "key": "ann/big.bin:10:111~old.1", "folder": "ann", "name": "big.bin", "size": 10, "offset": 8}]});
+        b.answer(s[0].id, reply(200, list), 0.0);
+        b.read(id, Some((0..10u8).collect()), None);
+        assert_eq!((b.total(), b.resumable(), b.items[0].upload.as_deref()), (1, 0, Some("u1")));
+    }
+
+    /// The same name waits in two folders: the very same file goes to its own, a changed one to neither.
+    #[test]
+    fn a_resumed_file_never_goes_to_another_uploads_folder() {
+        let mut b = waiting_big();
+        b.items[0].key = "ann/A/big.bin:10:111".into();
+        let other = Item {
+            status: Status::WaitingToResume,
+            key: "ann/B/big.bin:10:222".into(),
+            upload: Some("u2".into()),
+            ..Item::new(900, "ann/B", "big.bin".into(), 10)
+        };
+        b.items.push(other);
+        assert!(b.expect_resumed("big.bin", 10, 333, false).is_none());
+        assert_eq!(b.refused.last().map(|l| l.why.as_str()), Some(WHICH_ONE));
+        assert_eq!(b.expect_resumed("big.bin", 10, 222, false), Some(900));
+    }
+
+    #[test]
+    fn a_file_left_out_and_uploaded_later_leaves_the_list() {
+        let mut b = UploadBatch { listed: true, ..Default::default() };
+        for name in ["a.txt", "b.txt"] {
+            let id = b.expect("ann", name, name, 5, 7, false).unwrap();
+            b.read(id, None, None);
+        }
+        b.add("ann/Other", "a.txt".into(), vec![1; 5], 7, false);
+        b.add("ann", "a.txt".into(), vec![1; 5], 7, false);
+        let s = b.next_to_send(0.0);
+        b.answer(s[0].id, saved(), 0.0);
+        assert_eq!(b.refused.len(), 2, "that was another folder");
+        b.answer(s[1].id, saved(), 0.0);
+        assert_eq!(b.refused.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["b.txt"]);
+    }
+
+    #[test]
+    fn a_big_file_with_no_room_on_the_server_says_so() {
+        let mut b = UploadBatch { listed: true, chunk: 4, ..Default::default() };
+        b.add("ann", "big.bin".into(), vec![1; 10], 7, false);
+        let s = b.next_to_send(0.0);
+        b.answer(s[0].id, reply(507, serde_json::json!({"error": "not enough space on the server"})), 0.0);
+        assert_eq!(b.items[0].status, Status::Failed("not enough space on the server".into()));
     }
 
     /// Item 3: a dateless file leaves a dated file's waiting part alone and starts fresh.

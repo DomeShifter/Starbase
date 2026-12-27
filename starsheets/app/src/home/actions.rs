@@ -843,10 +843,14 @@ impl Home {
             history::Act::Upload => {
                 // A new version is not a resumable upload: the date is not used (and kept nowhere).
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                self.store.pick_files(Box::new(move |files| {
-                    for file in files {
-                        send_version(&store, &inbox, &ctx2, &id2, file);
+                self.store.pick_one(Box::new(move |mut files| match files.pop() {
+                    Some(file) if files.is_empty() => send_version(&store, &inbox, &ctx2, &id2, file),
+                    Some(_) => {
+                        let words = "Pick one file: a new version is one file. Nothing was uploaded, the file here is unchanged.";
+                        inbox.borrow_mut().push(Reply::Error(words.into()));
+                        ctx2.request_repaint();
                     }
+                    None => {}
                 }));
             }
         }

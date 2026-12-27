@@ -1,25 +1,15 @@
-//! "Upload folder" in the New menu: a picked folder is made in Drive (every sub-folder too), then its
-//! files go into the matching folders.
-
-#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+//! "Upload folder" in the New menu: the files of a picked folder go into the matching folders in Drive.
+//! All of them are on the upload bar from the pick on. Each is read by itself; when it is there, the
+//! folders it needs are made, one after the other (each needs its parent's real path), and it is sent.
+//! So a file that takes long, or can't be read, keeps no other file waiting (card 675).
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-/// The folders a picked folder needs, parents first: `["Pics", "Pics/2024"]` for `Pics/2024/a.jpg`.
-pub(super) fn dirs_needed<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut dirs: Vec<String> = Vec::new();
-    for name in names {
-        let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
-        for n in 1..parts.len() {
-            let dir = parts[..n].join("/");
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    dirs.sort_by_key(|d| d.matches('/').count());
-    dirs
+/// The folders a file needs, parents first: `["Pics", "Pics/2024"]` for `Pics/2024/a.jpg`.
+fn dirs_needed(name: &str) -> Vec<String> {
+    let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
+    (1..parts.len()).map(|n| parts[..n].join("/")).collect()
 }
 
 /// A path split into its folder part and file name: `"Pics/2024/a.jpg"` is `("Pics/2024", "a.jpg")`.
@@ -31,62 +21,167 @@ pub(super) fn split_name(name: &str) -> (String, String) {
     }
 }
 
+struct PickedOne {
+    /// Its path in the picked folder.
+    path: String,
+    /// Read, and waiting for its folder.
+    bytes: Option<Vec<u8>>,
+}
+
+/// One picked folder on its way.
 struct Job {
-    store: Backend,
-    inbox: Rc<RefCell<Vec<Reply>>>,
-    ctx: egui::Context,
+    /// The answers to its requests carry this.
+    key: usize,
     base: String,
-    todo: Vec<String>,
+    /// Files on the upload bar that are still being read or wait for their folder, by their id there.
+    files: BTreeMap<usize, PickedOne>,
     /// Each folder's path in Drive, once the server made it ("" is the folder uploaded into).
     made: HashMap<String, String>,
     /// Folders that could not be made, and why in the server's words.
     failed: Vec<(String, String)>,
-    files: crate::store::PickedFolder,
+    /// A folder is being made.
+    asking: bool,
 }
 
-/// Makes the folders one after the other (each needs its parent's real path), then uploads the files.
-pub(super) fn start(store: Backend, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context, base: String, files: crate::store::PickedFolder) {
-    // Only for files there is something of to put in them.
-    let mut todo = dirs_needed(files.iter().filter(|(_, bytes, _)| bytes.is_some()).map(|(n, ..)| n.as_str()));
-    todo.reverse();
-    let made = HashMap::from([(String::new(), base.clone())]);
-    step(Rc::new(RefCell::new(Job { store, inbox, ctx, base, todo, made, failed: Vec::new(), files })));
+#[derive(Default)]
+pub(super) struct Jobs {
+    next: usize,
+    jobs: Vec<Job>,
 }
 
-fn step(job: Rc<RefCell<Job>>) {
-    let next = job.borrow_mut().todo.pop();
-    let Some(dir) = next else { return upload(&mut job.borrow_mut()) };
-    let (store, ctx, url) = {
-        let j = job.borrow();
-        let (parent, leaf) = split_name(&dir);
-        // A folder that could not be made took everything below it off the list.
-        let parent = j.made.get(&parent).unwrap_or(&j.base);
-        (j.store.clone(), j.ctx.clone(), format!("api/folders?path={}&name={}", enc(parent), enc(&leaf)))
-    };
-    let job2 = job.clone();
-    store.call(
-        &ctx,
-        Method::Post,
-        &url,
-        None,
-        Box::new(move |answer| {
-            {
-                let mut j = job2.borrow_mut();
-                match made_path(answer) {
-                    Ok(path) => {
-                        j.made.insert(dir, path);
-                    }
-                    // This branch stops here; the folders beside it go on.
-                    Err(why) => {
-                        let below = format!("{dir}/");
-                        j.todo.retain(|d| !d.starts_with(&below));
-                        j.failed.push((dir, why));
-                    }
+impl Job {
+    /// Why a file with this path has no folder, once that is known.
+    fn no_folder(&self, path: &str) -> Option<String> {
+        let (dir, why) = self.failed.iter().find(|(f, _)| path.starts_with(&format!("{f}/")))?;
+        Some(format!("the folder {dir} couldn't be made: {}", why.trim_end_matches('.')))
+    }
+
+    /// A file was read: it is sent when its folder is there, else it waits for it.
+    fn file_read(&mut self, id: usize, bytes: crate::store::FileRead, batch: &mut upload_batch::UploadBatch) {
+        let Some(mut file) = self.files.remove(&id) else { return };
+        if bytes.is_none() || !batch.is_reading(id) {
+            return batch.read(id, None, None);
+        }
+        if let Some(why) = self.no_folder(&file.path) {
+            batch.give_up(id, why);
+        } else if let Some(folder) = self.made.get(&split_name(&file.path).0) {
+            batch.read(id, bytes, Some(folder));
+        } else {
+            file.bytes = bytes;
+            self.files.insert(id, file);
+        }
+    }
+
+    /// A folder was made or refused: the files that waited for it go, or are named with the reason.
+    fn folder_answer(&mut self, dir: String, answer: crate::store::Answer, batch: &mut upload_batch::UploadBatch) {
+        self.asking = false;
+        let ids: Vec<usize> = match made_path(answer) {
+            Ok(path) => {
+                let ids = self.files.iter().filter(|(_, f)| f.bytes.is_some() && split_name(&f.path).0 == dir).map(|(id, _)| *id).collect();
+                self.made.insert(dir, path);
+                ids
+            }
+            // This branch stops here, also for its files that are still being read; the folders
+            // beside it go on.
+            Err(why) => {
+                let below = format!("{dir}/");
+                self.failed.push((dir, why));
+                self.files.iter().filter(|(_, f)| f.path.starts_with(&below)).map(|(id, _)| *id).collect()
+            }
+        };
+        for id in ids {
+            let Some(path) = self.files.get(&id).map(|f| f.path.clone()) else { continue };
+            match self.no_folder(&path) {
+                Some(why) => {
+                    self.files.remove(&id);
+                    batch.give_up(id, why);
+                }
+                None => {
+                    let bytes = self.files.get_mut(&id).and_then(|f| f.bytes.take());
+                    self.file_read(id, bytes, batch);
                 }
             }
-            step(job2);
-        }),
-    );
+        }
+    }
+
+    /// The next folder to make: the first one missing for a file that was read (and not cancelled).
+    fn next_dir(&mut self, batch: &upload_batch::UploadBatch) -> Option<String> {
+        loop {
+            let (id, dirs) = self.files.iter().find(|(_, f)| f.bytes.is_some()).map(|(id, f)| (*id, dirs_needed(&f.path)))?;
+            if batch.is_reading(id) {
+                return dirs.into_iter().find(|d| !self.made.contains_key(d));
+            }
+            self.files.remove(&id);
+        }
+    }
+}
+
+impl Home {
+    /// The files of a picked folder, for the folder `base`.
+    pub(super) fn take_folder(&mut self, ctx: &egui::Context, base: &str, files: Vec<crate::store::PickedFile>) {
+        self.folder_jobs.next += 1;
+        let made = HashMap::from([(String::new(), base.to_string())]);
+        let mut job = Job { key: self.folder_jobs.next, base: base.to_string(), files: BTreeMap::new(), made, failed: Vec::new(), asking: false };
+        let mut reads = Vec::new();
+        for file in files {
+            let (dir, leaf) = split_name(&file.name);
+            let folder = if dir.is_empty() { base.to_string() } else { format!("{base}/{dir}") };
+            if let Some(id) = self.uploads.expect(&folder, &leaf, &file.name, file.size, file.modified, false) {
+                job.files.insert(id, PickedOne { path: file.name.clone(), bytes: None });
+                reads.push((id, file));
+            }
+        }
+        self.folder_jobs.jobs.push(job);
+        for (id, file) in reads {
+            self.read_file(ctx, id, file);
+        }
+    }
+
+    /// Reads a file that is on the upload bar as `id`; [`Reply::Read`] brings its bytes.
+    pub(super) fn read_file(&self, ctx: &egui::Context, id: usize, file: crate::store::PickedFile) {
+        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        file.read(Box::new(move |bytes| {
+            inbox.borrow_mut().push(Reply::Read(id, bytes));
+            ctx.request_repaint();
+        }));
+    }
+
+    /// The bytes of file `id` on the upload bar are here, or it can't be read.
+    pub(super) fn file_read(&mut self, ctx: &egui::Context, id: usize, bytes: crate::store::FileRead) {
+        match self.folder_jobs.jobs.iter_mut().find(|j| j.files.contains_key(&id)) {
+            Some(job) => job.file_read(id, bytes, &mut self.uploads),
+            None => self.uploads.read(id, bytes, None),
+        }
+        self.make_folders(ctx);
+    }
+
+    pub(super) fn folder_made(&mut self, ctx: &egui::Context, key: usize, dir: String, answer: crate::store::Answer) {
+        if let Some(job) = self.folder_jobs.jobs.iter_mut().find(|j| j.key == key) {
+            job.folder_answer(dir, answer, &mut self.uploads);
+        }
+        self.make_folders(ctx);
+    }
+
+    /// Asks for the next folder of each picked folder, one at a time.
+    fn make_folders(&mut self, ctx: &egui::Context) {
+        if self.uploads.reading() == 0 {
+            self.folder_jobs.jobs.clear(); // all are through, or cancelled
+        }
+        self.folder_jobs.jobs.retain(|j| !j.files.is_empty());
+        for job in self.folder_jobs.jobs.iter_mut().filter(|j| !j.asking) {
+            let Some(dir) = job.next_dir(&self.uploads) else { continue };
+            job.asking = true;
+            let (parent, leaf) = split_name(&dir);
+            let parent = job.made.get(&parent).unwrap_or(&job.base);
+            let url = format!("api/folders?path={}&name={}", enc(parent), enc(&leaf));
+            let (inbox, ctx2, key) = (self.inbox.clone(), ctx.clone(), job.key);
+            let done = Box::new(move |answer| {
+                inbox.borrow_mut().push(Reply::FolderMade(key, dir, answer));
+                ctx2.request_repaint();
+            });
+            self.store.call(ctx, Method::Post, &url, None, done);
+        }
+    }
 }
 
 /// The path of the folder the server made, or why there is none (card 675: only a 200 or 201 that
@@ -101,37 +196,14 @@ fn made_path(answer: crate::store::Answer) -> Result<String, String> {
     Err(text("error").unwrap_or_else(|| format!("the server answered {status}")))
 }
 
-/// The files join Drive's one upload bar (home/upload_batch.rs), each into its folder; those that
-/// can't be read or have no folder to go to are named there, by their path in the picked folder.
-fn upload(j: &mut Job) {
-    let (mut files, mut left) = (Vec::new(), Vec::new());
-    for (name, bytes, modified) in std::mem::take(&mut j.files) {
-        let (dir, leaf) = split_name(&name);
-        match (bytes, j.made.get(&dir)) {
-            (None, _) => left.push((name, upload_batch::UNREAD.to_string())),
-            (Some(bytes), Some(folder)) => files.push((folder.clone(), leaf, bytes, modified)),
-            (Some(_), None) => {
-                let failed = j.failed.iter().find(|(f, _)| dir == *f || dir.starts_with(&format!("{f}/")));
-                let why = failed.map(|(f, why)| format!("the folder {f} couldn't be made: {}", why.trim_end_matches('.')));
-                left.push((name, why.unwrap_or_else(|| "its folder couldn't be made".into())));
-            }
-        }
-    }
-    let mut inbox = j.inbox.borrow_mut();
-    inbox.push(Reply::UploadFiles(files));
-    inbox.push(Reply::NotUploaded(left));
-    j.ctx.request_repaint();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn folders_come_parents_first() {
-        let d = dirs_needed(["Pics/2024/a.jpg", "Pics/b.jpg", "Pics/2024/c.jpg", "Pics/x/y/z.txt"]);
-        assert_eq!(d, ["Pics", "Pics/2024", "Pics/x", "Pics/x/y"]);
-        assert!(dirs_needed(["loose.txt"]).is_empty());
+        assert_eq!(dirs_needed("Pics/x/y/z.txt"), ["Pics", "Pics/x", "Pics/x/y"]);
+        assert!(dirs_needed("loose.txt").is_empty());
     }
 
     #[test]
