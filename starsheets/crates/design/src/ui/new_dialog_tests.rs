@@ -223,7 +223,7 @@ fn kanban_and_notes_have_no_start_from_and_no_tick() {
 #[test]
 fn each_editor_lists_its_templates_with_blank_picked_first() {
     for (kind, names) in [
-        (NewKind::Document, &["Blank", "CV", "Letter", "Meeting notes"][..]),
+        (NewKind::Document, &["Blank", "CV", "Letter", "Meeting notes", "Report"][..]),
         (NewKind::Spreadsheet, &["Blank", "Monthly budget", "To-do tracker"][..]),
         (NewKind::Presentation, &["Blank", "Plain deck"][..]),
     ] {
@@ -363,7 +363,7 @@ fn text_is_12px_or_more_every_control_is_labelled_and_the_fill_is_the_token() {
         for (s, size) in &texts {
             assert!(*size >= 12.0, "{s:?} is {size} px");
         }
-        for l in ["Name", "Change…", "Cancel", "Create", "Close", "Blank", "CV", "Letter", "Meeting notes", "Opens in a new tab"] {
+        for l in ["Name", "Change…", "Cancel", "Create", "Close", "Blank", "CV", "Letter", "Meeting notes", "Report", "Opens in a new tab"] {
             // "Name" is both the heading and the field's label, so ask for at least one.
             assert!(h.query_all_by_label(l).next().is_some(), "no control labelled {l:?}");
         }
@@ -540,7 +540,7 @@ fn template_descriptions_are_not_clipped_at_1280_960_and_640() {
                 assert!(found, "{} blurb drawn at {w}", t.name);
                 seen += 1;
             }
-            assert_eq!(seen, 3);
+            assert_eq!(seen, 4);
         }
     }
 }
