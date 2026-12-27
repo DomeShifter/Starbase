@@ -192,7 +192,7 @@ pub struct Picker {
     extra: Option<Entry>,
     rect: Option<Rect>,
     offset: f32,
-    /// The words about the pictures stood under the list since it opened: it keeps their room at its end.
+    /// The words about the pictures stood under the list since it opened: when they go, their room stays at its end.
     told: bool,
     jump: Option<f32>,
     reveal: bool,
@@ -811,7 +811,7 @@ impl Picker {
         let x = t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close_button(ui, look, "Close")).inner;
         let closed = x.clicked();
         if x.has_focus() {
-            self.to_box(ui.ctx());
+            self.focus_box(ui.ctx());
         }
         // The search box, always with the same name, so that it can be given the keyboard before it is drawn.
         let search = Rect::from_min_size(pos2(inner.left(), top.bottom()), vec2(inner.width(), size::FIELD_HEIGHT));
@@ -849,7 +849,8 @@ impl Picker {
         let mut list = Rect::from_min_max(pos2(inner.left(), y), pos2(rect.right() - space::S, bar.top()));
         // Under the list, which so stays where it is when they come and go: the fetch is tried again by itself,
         // and a click must not land on the row above.
-        if self.shows_emoji() && matches!(h.pictures, Pictures::Missing | Pictures::Again) {
+        let words = self.shows_emoji() && matches!(h.pictures, Pictures::Missing | Pictures::Again);
+        if words {
             self.told = true;
             list.max.y -= halves::BANNER;
             let r = Rect::from_min_size(pos2(inner.left(), list.bottom()), vec2(inner.width(), halves::BANNER));
@@ -861,7 +862,8 @@ impl Picker {
             let mut m = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(vec2(0.0, space::M))).layout(layout));
             m.label(egui::RichText::new(words).size(text::BODY).color(look.dim));
         } else {
-            self.draw_list(ui, list, h);
+            let room = if self.told && !words { halves::BANNER } else { 0.0 };
+            self.draw_list(ui, list, room, h);
         }
         self.preview(ui, bar.shrink2(vec2(space::L, 0.0)), h);
         self.tone_list(ui, tone, h);
@@ -908,9 +910,9 @@ impl Picker {
         }
     }
 
-    fn draw_list(&mut self, ui: &mut Ui, area: Rect, h: &mut Host<'_>) {
+    fn draw_list(&mut self, ui: &mut Ui, area: Rect, room: f32, h: &mut Host<'_>) {
         let look = h.look;
-        let height = self.list.height + space::S + if self.told { halves::BANNER } else { 0.0 };
+        let height = self.list.height + space::S + room;
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("list").max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
         set_scroll_bars(ui.style_mut());
         let jumped = self.jump.take();

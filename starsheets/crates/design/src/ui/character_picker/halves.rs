@@ -39,13 +39,13 @@ impl Picker {
             (self.over, self.shown) = (None, None);
         }
         if picked.is_some() || parts.iter().any(|r| r.clicked() || r.has_focus()) {
-            self.to_box(ui.ctx());
+            self.focus_box(ui.ctx());
         }
     }
 
     /// The search box has the keyboard. Also when Tab came from elsewhere on the page to a button of the panel:
     /// there it would be neither the box's nor the page's.
-    pub(super) fn to_box(&mut self, ctx: &egui::Context) {
+    pub(super) fn focus_box(&mut self, ctx: &egui::Context) {
         self.keyboard = Keyboard::Box;
         self.fresh = true;
         ctx.memory_mut(|m| m.request_focus(Self::box_id()));
