@@ -45,7 +45,7 @@ J = {"content-type": "application/json"}
 BLOCK = "(()=>{const W=WebSocket;window.__tries=0;window.WebSocket=class extends W{constructor(u,...a){window.__tries++;super('ws://127.0.0.1:9/none',...a)}}})()"
 CSV = b"name;amount\r\nrent;1200\r\nfood;300\r\n"
 DATES = b"Day,Due,Seen,Sent\r\n31/05/2026,03/04/2026,2026-03-04,31.5.26\r\n01/06/2026,05/04/2026,2026-12-14,1.6.26\r\n12/11/2026,06/07/2026,2026-01-01,12.11.26\r\n"
-NUMBERS = b"Code,Price,Total,Share,Size,Account,Seen,Measured\r\n007,1.50,\"1,200.00\",12.5%,5 13/32,12345678901234567890,TRUE,0.30000000000000004\r\n0800,2.00,$5.00,7%,3 7/16,1e5,true,1.5e-05\r\n"
+NUMBERS = b"Code,Price,Total,Share,Size,Account,Seen,Measured,Spaced\r\n007,1.50,\"1,200.00\",12.5%,5 13/32,12345678901234567890,TRUE,0.30000000000000004, 1.5\r\n0800,2.00,$5.00,7%,3 7/16,1e5,true,1.5e-05,2.5 \r\n"
 CUT = b"name" + b"," * 16384 + b"last\r\nrent,1200\r\n"
 TSV = b"name\tamount\r\nrent\t1200\r\n"
 
