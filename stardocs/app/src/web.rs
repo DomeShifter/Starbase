@@ -30,7 +30,7 @@ pub fn start() {
             return;
         };
         // Card 355 S3d: a public link opens a read-only viewer that shares nothing with the app
-        // below (no link, save, preview, preferences, grammar, host bridge): decided FIRST.
+        // below (no link, save, preview, preferences, grammar): decided FIRST.
         let location = web_sys::window().map(|w| w.location());
         let (search, hash) = location.map(|l| (l.search().unwrap_or_default(), l.hash().unwrap_or_default())).unwrap_or_default();
         if let Some(token) = crate::public::token_from(&search, &hash) {
@@ -38,21 +38,9 @@ pub fn start() {
             return;
         }
         starbase_design::page_person::install();
-        // Host modes (`craft-web-host`): `?host=parent`, a same-origin page framing WordCraft, opens documents in
-        // it and stores what it saves (`host`); unframed there is no parent, so that URL on its
-        // own stays the normal app with downloads. `data-host="page"` on the canvas opts a page
-        // in instead: it runs WordCraft in its own document and talks over DOM `CustomEvent`s
-        // on the canvas (`host`). The host guards leaving the page, so this one doesn't.
-        // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
-        // (server.rs) and no host page is involved.
-        let from_server = query_param("file").is_some() || query_param("new").is_some();
-        let bridge = if from_server { None } else { crate::host::Bridge::detect(&canvas) };
-        let app_bridge = bridge.clone();
         let dirty = Rc::new(Cell::new(false));
         let saves = AsyncSaves::default();
-        if bridge.is_none()
-            && let Err(e) = guard_unload(dirty.clone(), saves.clone())
-        {
+        if let Err(e) = guard_unload(dirty.clone(), saves.clone()) {
             log::error!("no unsaved-changes guard: {e}");
         }
         if let Err(e) = send_preview_on_leave() {
@@ -89,8 +77,7 @@ pub fn start() {
                     // An English browser's paper and units are those of the account's English (card 630).
                     let spelling = starbase_design::settings_view::spell_text();
                     crate::account_region::set(&mut region, &starbase_design::settings_view::spell_parts(spelling.as_deref()).1);
-                    // In host mode the parent sends the document to edit; no sample meanwhile.
-                    let sample = app_bridge.is_none() && query().contains("sample");
+                    let sample = query().contains("sample");
                     let mut doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::blank_document(&region) };
                     if !sample {
                         crate::shell::docs_defaults(&mut doc); // Roboto 12 pt
@@ -103,9 +90,6 @@ pub fn start() {
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone(), dirty, saves.clone(), messages.clone(), pdf_wait.clone());
                     if let Some(link) = &link {
                         link.connect(&mut services);
-                    }
-                    if let Some(bridge) = &app_bridge {
-                        bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
                     }
                     let control = crate::api::install(cc.egui_ctx.clone());
                     egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -151,15 +135,6 @@ pub fn start() {
                     let mut prefs = crate::prefs::PrefsSync::new(stored).without_words(words_left.unwrap_or_default());
                     // No document to show: start on File › Home, as the desktop app does (#766).
                     // StarDocs opens on a blank document, as Google Docs does (no File › Home page).
-                    // The host's name for the user signs this visit's work, but isn't stored as the
-                    // browser's own preference, which a visit outside the host would restore.
-                    if app_bridge.is_some()
-                        && let Some(author) = query_param("author")
-                    {
-                        let own = app.session.author.clone();
-                        crate::host::Bridge::set_author(&mut app, &author);
-                        prefs.keep_own_author(&app.session.author, &own);
-                    }
                     if let Some(link) = &link {
                         link.owns(app.session.document_id());
                         link.open();
@@ -185,7 +160,7 @@ pub fn start() {
                         pdf_wait,
                         prefs,
                         shell: crate::shell::Shell::default(),
-                        plain_who: (link.is_none() && app_bridge.is_none()).then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
+                        plain_who: link.is_none().then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
                         link,
                         test,
                         dark,
@@ -198,13 +173,6 @@ pub fn start() {
             .await;
         if result.is_ok() {
             crash.started(|target, name, mut heard| runner.add_event_listener::<web_sys::Event>(target, name, move |_, _| heard()).is_ok());
-        }
-        // Ready only once the runner is up: starting can still fail after the app is made.
-        if let Some(bridge) = &bridge {
-            match &result {
-                Ok(()) => bridge.post_ready(),
-                Err(e) => bridge.post_failed(&format!("{e:?}")),
-            }
         }
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
