@@ -4,7 +4,7 @@
 ### Fixed
 - Sheets: Ctrl+P while typing in a cell did nothing. It now enters the cell and prints, as File > Print does.
 - Sheets, Docs and Slides: when the browser blocks the tab with the pages to print, a message says so, with an Open button.
-- Sheets and Slides: every print left a copy of the pages in the browser's memory until the tab was closed.
+- Sheets and Slides: every print left a copy of the pages in the browser's memory until the page was closed. Now only the last one can stay.
 
-Can now: press Print and always see what happens, in every browser
+Can now: press Print in Chrome or Firefox and get the print window, the pages in a new tab, or a message with an Open button
 Area: Sheets, Docs, Slides

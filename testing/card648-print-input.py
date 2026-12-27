@@ -21,7 +21,7 @@ def with_blocker(self, **k):  # noqa: E302
     return launch(self, **k)
 P.BrowserType.launch = with_blocker  # noqa: E305
 
-# Counts what the page asks of the browser. __refuse: the browser won't print a frame; __block: it opens no tab.
+# Counts what the page asks of the browser. __hold: a PDF's frame starts to load that many ms later. __refuse: the browser won't print a frame; __block: it opens no tab.
 # "A minute later" is 3 seconds here.
 SPY = """(() => { if (window !== top || window.__n) return;
  const n = window.__n = { pdfs: 0, asked: 0, tabs: 0, blocked: 0 }, live = window.__live = new Set();
@@ -32,8 +32,12 @@ SPY = """(() => { if (window !== top || window.__n) return;
    if (!w || !this.src.startsWith('blob:')) return w;
    return new Proxy({}, { get(_, k) { if (k === 'print') return () => { if (window.__refuse) throw new Error('refused'); w.print(); n.asked++; };
      const v = w[k]; return typeof v === 'function' ? v.bind(w) : v; } }); } });
+ const s = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+ Object.defineProperty(HTMLIFrameElement.prototype, 'src', { configurable: true, get() { return this.__src || s.get.call(this); }, set(u) {
+   if (!window.__hold || !u.startsWith('blob:')) return s.set.call(this, u);
+   this.__src = u; st.call(window, () => { if (this.isConnected) s.set.call(this, u); }, window.__hold); } });
  const co = URL.createObjectURL, ro = URL.revokeObjectURL;
- URL.createObjectURL = b => { const u = co.call(URL, b); if (b.type === 'application/pdf') { live.add(u); n.pdfs++; } return u; };
+ URL.createObjectURL = b => { const u = co.call(URL, b); if (b.type === 'application/pdf') { live.add(u); n.pdfs++; b.text().then(x => { window.__last = x; }); } return u; };
  URL.revokeObjectURL = u => { live.delete(u); return ro.call(URL, u); };
 })()"""
 FIND = "async w => { for (const u of window.__live) if ((await (await fetch(u)).text()).includes(w)) return true; return false }"
@@ -89,7 +93,8 @@ class Page:
         s.click_text(button, settle=0.2)
         res[f"{what}: Open opens the PDF"] = self.wait("tabs", 8)
         time.sleep(1.5); screen(f"{self.app}-opened"); time.sleep(3.5)
-        res[f"{what}: nothing is left after the tab"] = (self.live(), self.frames()) == (0, 0)
+        # "A minute" has gone by: the tab can still be loaded again.
+        res[f"{what}: the tab keeps its PDF, and only that is left"] = (self.live(), self.frames()) == (1, 0) and s.pg.evaluate(FIND, "%PDF")
 
 
 def sheets():
@@ -112,7 +117,33 @@ def sheets():
             time.sleep(1.5); screen("sheets-half")
             res["sheets: one frame at most"] = p.frames() <= 1
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
+        p = Page(s, "sheets")
+        # The sheet is changed while the first PDF still loads: the new pages print, not the old ones.
+        p.js("window.__hold = 2500"); s.key("ctrl+p", settle=0.3)
+        with s.setup(): s.hook("range.setValues", range="A1", values=[["Second words"]], parse=False)
+        s.key("ctrl+p", settle=0.1)
+        p.wait("asked"); time.sleep(3)
+        res["sheets: changed while it loads, the new pages print"] = \
+            (p.n()["pdfs"], p.n()["asked"], p.live()) == (2, 1, 0) and p.js("window.__last").find("Second words") >= 0
+        screen("sheets-changed")
+    with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
+        p = Page(s, "sheets")
+        # A frame that never loads: the PDF goes to a tab by itself, which the browser blocks (or not) by its own rules.
+        p.js("window.__hold = 9e8"); s.key("ctrl+p", settle=0.1); time.sleep(8)
+        screen("sheets-never")
+        print("  sheets, a frame that never loads:", p.n(), "button", p.button(), flush=True)
+        res["sheets: a frame that never loads is answered"] = p.n()["tabs"] == 1 or bool(p.button())
+    with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
         p = Page(s, "sheets"); p.blocked(p.menu_print, "sheets")
+    with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
+        p = Page(s, "sheets")
+        s.pg.goto(os.environ["SBK_BASE"].rstrip("/") + "/?file=notthere648&test"); time.sleep(6)
+        for how, press in (("ctrl+p", lambda: s.key("ctrl+p", settle=1.5)), ("File > Print", p.menu_print)):
+            press(); time.sleep(1.5)
+            screen("sheets-notopen-" + how[:4])
+            said = json.dumps(s.snapshot())
+            print("  sheets, not open:", how, p.n(), "isn't open" in said, flush=True)
+            res[f"sheets: a file that isn't open is not printed ({how})"] = p.n()["pdfs"] == 0 and "isn't open" in said
 
 
 def docs():
@@ -136,7 +167,7 @@ def slides():
         p.menu_print()
         res["slides: File > Print opens the PDF"] = p.wait("tabs")
         time.sleep(5)
-        res["slides: the PDF is given back"] = p.live() == 0
+        res["slides: the tab keeps its PDF, and only that"] = p.live() == 1 and s.pg.evaluate(FIND, "%PDF")
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
         p = Page(s, "slides"); p.blocked(p.menu_print, "slides")
 

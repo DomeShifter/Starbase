@@ -1667,7 +1667,9 @@ pub fn run_entry(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
 
 /// `run_entry` with the parameters a menu entry carries (Freeze 2 rows, Sort sheet Z to A…).
 pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
-    if id == "file.print?" && crate::notopen::stands_in(ctx) {
+    // Print and the downloads would hand out the empty spreadsheet that stands there (card 648). Opening one is
+    // no matter of the file that isn't there.
+    if id.starts_with("file.") && !matches!(id, "file.open" | "file.new") && crate::notopen::stands_in(ctx) {
         return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
     }
     if crate::menuactions::handles(id) {
@@ -1768,9 +1770,6 @@ fn print_key(app: &mut SheetApp, ctx: &egui::Context, covered: bool) {
     let asked = egui::Id::unique("starsheets_print_key");
     let print = ctx.data_mut(|d| d.remove_temp::<bool>(asked)).is_some();
     if covered {
-        if print {
-            ctx.data_mut(|d| d.insert_temp(asked, true));
-        }
         return;
     }
     if print {

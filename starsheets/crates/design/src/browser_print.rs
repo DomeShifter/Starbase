@@ -86,12 +86,12 @@ struct Rules {
 impl Rules {
     /// Whether a press for `pages` at `now` starts a print; `false`: it belongs to the press just before.
     fn starts(&self, pages: u64, now: f64) -> bool {
-        !self.job.as_ref().is_some_and(|j| (j.pages == pages || j.stage == Stage::Loading) && j.stage == Stage::Loading && now - j.since < 10_000.0)
+        !self.job.as_ref().is_some_and(|j| j.pages == pages && now - j.since < AGAIN)
     }
 
     fn start(&mut self, url: String, pages: u64, now: f64, framed: bool) -> Vec<Do> {
         // Asked again for pages whose frame isn't there yet: a tab answers this press at once.
-        let stuck = self.job.as_ref().is_some_and(|_| false);
+        let stuck = self.job.as_ref().is_some_and(|j| j.pages == pages && j.framed && j.stage == Stage::Loading);
         let framed = framed && !stuck;
         let mut out = self.finish(now);
         self.count += 1;
@@ -121,7 +121,7 @@ impl Rules {
     fn tabbed(&mut self, n: u64, opened: bool) -> Vec<Do> {
         let Some(j) = self.loading(n) else { return Vec::new() };
         j.stage = if opened { Stage::Tab } else { Stage::Blocked { told: false, up: false } };
-        if opened { vec![Do::GiveBackLater(j.url.clone())] } else { vec![Do::Wake] }
+        if opened { Vec::new() } else { vec![Do::Wake] }
     }
 
     /// Open was pressed on the message.
@@ -150,7 +150,7 @@ impl Rules {
         }
         let Some(j) = self.job.as_mut() else { return Vec::new() };
         match &mut j.stage {
-            Stage::Loading if j.framed && now - j.since >= LOADS * 1e9 => {
+            Stage::Loading if j.framed && now - j.since >= LOADS => {
                 let n = j.n;
                 self.framed(n, false)
             }
@@ -164,10 +164,9 @@ impl Rules {
                 Bar::Free => vec![Do::Say],
                 // The answer to a press just made comes before a passing one; one that comes by later goes first.
                 Bar::Passing if !*told => vec![Do::Say],
-                Bar::Stays if !*told => vec![Do::Say],
                 Bar::Passing | Bar::Stays => {
                     *up = false;
-                    self.finish(now)
+                    Vec::new()
                 }
             },
             _ => Vec::new(),
