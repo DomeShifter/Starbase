@@ -171,7 +171,7 @@ fn a_cell_menu_while_typing_keeps_the_text_in_its_row() {
     let mut h = typing("B5", "typed");
     let at = place(&h, "B2");
     right_click(&mut h, at);
-    click_label(&mut h, "Insert 1 row above");
+    click_label(&mut h, "row above");
     assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B3=c B4=b B5=a B6=typed", None));
 }
 
