@@ -185,10 +185,20 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark" if "dark" 
         line("Go https://a.org/foo--bar "); u.pg.keyboard.press("Backspace"); time.sleep(.3); typ(". ")
         got = text().rstrip().split("\n")[-1].rstrip(); check(got == "Go https://a.org/foo--bar.", f"{mode}: an address keeps its hyphens", got)
         got = line("Go https://a.org/wait... ").rstrip(); check(got == "Go https://a.org/wait...", f"{mode}: and its three full stops", got)
+        # An address that is put right after it became a link.
+        back = lambda n: [(u.pg.keyboard.press("Backspace"), time.sleep(.2)) for _ in range(n)]
+        line("Go https://a.org/morx "); back(2); typ("e "); got = text().rstrip().split("\n")[-1].rstrip()
+        check(got == "Go https://a.org/more", f"{mode}: morx becomes more", got)
+        line("Go https://a.org "); back(1); typ("/more "); got = text().rstrip().split("\n")[-1].rstrip()
+        check(got == "Go https://a.org/more", f"{mode}: /more is typed on", got)
+        line("Go https://a.org/ones "); [(u.pg.keyboard.press("ArrowLeft"), time.sleep(.1)) for _ in range(3)]; back(1)
+        got = text().rstrip().split("\n")[-1].rstrip(); setup(got == "Go https://a.org/oes", "a letter out of the middle", got)
+        got = line("https://a.org/it's ").rstrip(); check(got == "https://a.org/it's", f"{mode}: no capital and no curly apostrophe in an address", got)
         u.shot("links-" + mode)
         setup(u.wait_for(lambda: u.snapshot("shell.saved") == "saved" and not u.snapshot("dirty"), 40), "saved", u.snapshot("shell.saved"))
         r = u.ctx.request.get(f"{u.base}/api/files/{fid}"); setup(r.status == 200, "the saved file", r.status); got = links_in(r.body())
-        want = [("https://a.org/one", "https://b.org/two"), ("https://a.org/foo--bar",) * 2, ("https://a.org/wait",) * 2]
+        want = [("https://a.org/one", "https://b.org/two"), ("https://a.org/foo--bar",) * 2, ("https://a.org/wait",) * 2,
+                ("https://a.org/more",) * 2, ("https://a.org/more",) * 2, ("https://a.org/oes",) * 2, ("https://a.org/it's",) * 2]
         check(got == want, f"{mode}: in the saved file each link goes where it went, or where its words say", got)
         got = line("Red - blue ").rstrip(); setup(got == "Red – blue", "a hyphen between spaces becomes a dash", got)
         u.pg.keyboard.press("Control+z"); time.sleep(.5); typ(" "); got = text().rstrip().split("\n")[-1].rstrip()
