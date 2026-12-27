@@ -292,3 +292,7 @@ pub(crate) async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String
         None => error(500, "server error"),
     }
 }
+
+#[cfg(test)]
+#[path = "old_previews_tests.rs"]
+mod old_previews_tests;
