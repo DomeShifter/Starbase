@@ -412,6 +412,7 @@ fn no_emoji_moves_when_their_pictures_fail_are_fetched_again_or_come() {
                     unit: egui::MouseWheelUnit::Point,
                     delta: vec2(0.0, -1.0e6),
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                     modifiers: Modifiers::NONE,
                 });
                 h.run_steps(30);
