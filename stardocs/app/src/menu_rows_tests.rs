@@ -87,6 +87,7 @@ fn a_row_without_settings_does_something_or_is_grey() {
         "stardocs.rename",
         "stardocs.download",
         "stardocs.makeCopy",
+        "stardocs.saveTemplate",
         "edit.copy",
         "edit.paste",
         "edit.pasteText",

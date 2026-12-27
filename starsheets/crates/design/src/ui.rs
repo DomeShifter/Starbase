@@ -1696,7 +1696,17 @@ pub fn status_chip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, labe
 /// colour with an icon and one line of text, e.g. "You can view this folder. To add or change
 /// files, ask Sam, who owns it."
 pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str) -> Response {
-    Frame::NONE
+    strip(ui, look, icon, words, None).0
+}
+
+/// [`notice_strip`] with a button after the words: its place, and whether it was clicked.
+pub fn notice_strip_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, button: &str) -> (Rect, bool) {
+    strip(ui, look, icon, words, Some(button)).1.map_or((Rect::NOTHING, false), |b| (b.rect, b.clicked()))
+}
+
+fn strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, button: Option<&str>) -> (Response, Option<Response>) {
+    let mut pressed = None;
+    let r = Frame::NONE
         .fill(look.hover)
         .corner_radius(radius::BUTTON)
         .inner_margin(Margin::symmetric(12, 10))
@@ -1708,9 +1718,14 @@ pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, wor
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
                 ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                if let Some(b) = button {
+                    ui.add_space(space::S);
+                    pressed = Some(ui.add(secondary_button(look, b)));
+                }
             });
         })
-        .response
+        .response;
+    (r, pressed)
 }
 
 #[cfg(test)]

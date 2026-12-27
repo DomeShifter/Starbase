@@ -1,6 +1,7 @@
 //! Card 293 S8: File > New inside an open file (tests 23 and 24, the editor-independent halves).
 
 use super::*;
+use crate::ui::new_dialog::{OFFLINE, OFFLINE_SAVE, TEMPLATE_LINE};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -165,4 +166,131 @@ fn a_blocked_tab_leaves_a_made_bar_with_an_open_button() {
         h.step();
     }
     assert!(clicked.get(), "Open was heard");
+}
+
+fn steps(h: &mut Harness<'_, T>) {
+    for _ in 0..4 {
+        h.step();
+    }
+}
+
+fn asked(h: &Harness<'_, T>) -> NewAsk {
+    match h.state().outs.last() {
+        Some(EditorOut::Create(a)) => a.clone(),
+        o => panic!("{o:?}"),
+    }
+}
+
+/// Card 629: File > Save as template. Beside the open file when that is mine, else in My files; no tab.
+#[test]
+fn save_as_template_saves_beside_my_file_and_opens_no_tab() {
+    let mut h = harness(EditorNew::save_template("ann/Tax", "ann", "tok", "f1", "Club v1.2.docx"));
+    h.get_by_label("Save as template");
+    h.get_by_label(TEMPLATE_LINE);
+    assert!(h.query_by_label(crate::ui::new_dialog::NEW_TAB).is_none() && h.query_by_label("Start from").is_none());
+    h.get_by_label("Save").click();
+    steps(&mut h);
+    let a = asked(&h);
+    assert_eq!((a.name.as_str(), a.folder.as_str(), a.template.as_str(), a.as_template), ("Club v1.2", "ann/Tax", "file:f1", true));
+    // Nothing answered: the words name the button that is there.
+    let now = h.ctx.input(|i| i.time);
+    h.input_mut().time = Some(now + GIVE_UP_AFTER + 1.0);
+    steps(&mut h);
+    h.get_by_label(OFFLINE_SAVE);
+    for folder in ["bob/Shared", "drives/team", "annabel", ""] {
+        assert_eq!(EditorNew::save_template(folder, "ann", "t", "f1", "A.docx").full_folder(), "ann", "{folder}");
+    }
+    assert_eq!(EditorNew::save_template("Tax", "", "t", "f1", "A.docx").full_folder(), "Tax", "without sign-in every folder is mine");
+}
+
+/// From an open template: that one card, in My files, in a new tab.
+#[test]
+fn a_document_from_the_open_template_goes_in_my_files() {
+    let mut h = harness(EditorNew::from_template("ann", "tok", "f1", "Club letter.dotx"));
+    h.get_by_label("New document");
+    h.get_by_label(crate::ui::new_dialog::NEW_TAB);
+    assert!(h.query_by_label("Blank").is_none());
+    h.get_by_label("Create").click();
+    steps(&mut h);
+    let a = asked(&h);
+    assert_eq!((a.name.as_str(), a.folder.as_str(), a.template.as_str(), a.as_template), ("Club letter", "ann", "file:f1", false));
+}
+
+fn listed(id: &str, folder: &str, name: &str) -> (String, String, String) {
+    (id.into(), folder.into(), name.into())
+}
+
+/// File > New document offers my own templates after the built-in ones: mine only, and once.
+#[test]
+fn new_document_offers_my_own_templates() {
+    let mut n = EditorNew::open(NewKind::Document, "ann", "ann", "tok");
+    let built_in = n.choices.len();
+    let files = [
+        listed("1", "ann/Tax", "Zebra.DOTX"),
+        listed("2", "ann", "Club letter.dotx"),
+        listed("3", "ann", "Club letter.docx"),
+        listed("4", "bob", "Bob's.dotx"),
+        listed("5", "annabel", "Hers.dotx"),
+    ];
+    n.offer(&files);
+    n.offer(&[listed("6", "ann", "Later.dotx")]);
+    let own: Vec<(&str, &str)> = n.choices[built_in..].iter().map(|c| (c.key.as_str(), c.name.as_str())).collect();
+    assert_eq!(own, [("file:2", "Club letter"), ("file:1", "Zebra")]);
+    let mut h = harness(n);
+    h.get_by_label("Club letter").click();
+    steps(&mut h);
+    h.get_by_label("Create").click();
+    steps(&mut h);
+    let a = asked(&h);
+    assert_eq!((a.name.as_str(), a.template.as_str(), a.as_template), ("Club letter", "file:2", false));
+    let mut sheet = EditorNew::open(NewKind::Spreadsheet, "ann", "ann", "t");
+    let before = sheet.choices.len();
+    sheet.offer(&files);
+    assert_eq!(sheet.choices.len(), before, "a Word file is no start for a spreadsheet");
+}
+
+/// With many templates only the cards scroll: the buttons stay in the window, and a card further down can be used.
+#[test]
+fn many_templates_leave_the_buttons_in_the_window() {
+    let mut n = EditorNew::open(NewKind::Document, "ann", "ann", "tok");
+    n.offer(&(0..40).map(|i| listed(&format!("t{i:02}"), "ann", &format!("Letter {i:02}.dotx"))).collect::<Vec<_>>());
+    let mut h = harness(n);
+    steps(&mut h);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    for b in ["Create", "Cancel", "Close"] {
+        assert!(window.contains_rect(h.get_by_label(b).rect()), "{b}: {:?}", h.get_by_label(b).rect());
+    }
+    let at = h.get_by_label("Blank").rect().center();
+    let far = |h: &Harness<'_, T>| h.get_by_label("Letter 20").rect().top();
+    let before = far(&h);
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..30 {
+        h.step();
+    }
+    assert!(far(&h) < before - 200.0, "the cards scroll: {before} -> {}", far(&h));
+}
+
+/// An answer is for the popup that asked: not for the next one, nor after a request that was never sent.
+#[test]
+fn an_answer_is_only_for_the_popup_that_asked() {
+    let mut h = harness(EditorNew::open(NewKind::Document, "ann", "ann", "first"));
+    assert!(!h.state().n.answers("first"), "nothing asked yet");
+    h.get_by_label("Create").click();
+    steps(&mut h);
+    assert!(h.state().n.answers("first") && !h.state().n.answers("second"));
+    // The host gave up before sending: Create sends one again.
+    let t = h.state_mut();
+    t.n.state.failed(OFFLINE);
+    t.n.not_sent();
+    assert!(!t.n.answers("first"));
+    steps(&mut h);
+    h.get_by_label("Create").click();
+    steps(&mut h);
+    assert_eq!(h.state().outs.len(), 2);
 }

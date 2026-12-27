@@ -64,6 +64,8 @@ mod shell;
 mod shortcuts;
 mod spelling_panel;
 mod synonyms;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the waiting is the browser's; tests call it"))]
+mod template;
 mod theme;
 mod versions;
 #[cfg(any(target_arch = "wasm32", test))]
