@@ -97,6 +97,7 @@ mod web;
 // The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
 // English spelling from the shared dictionaries (downloaded on the web, not built in).
 mod dict;
+mod own_word_menu;
 mod settings_window;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "sent and read in the browser and the tests"))]
 mod words;

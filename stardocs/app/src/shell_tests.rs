@@ -2666,7 +2666,7 @@ fn s574_file_settings_opens_over_the_document() {
 }
 
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
-fn serve(server: &mut starbase_spell::own_words::Words) {
+pub(crate) fn serve(server: &mut starbase_spell::own_words::Words) {
     use starbase_spell::word_sync::{List, Op};
     let mut answer = None;
     while let Some(op) = crate::words::step(answer.take(), || "The Qzclick word".into()) {

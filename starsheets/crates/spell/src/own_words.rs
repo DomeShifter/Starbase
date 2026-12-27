@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{Language, MAX_WORD_CHARS};
+use crate::{Language, MAX_WORD_CHARS, cut_end, cut_front};
 
 /// Most words an account can keep.
 pub const MAX_WORDS: usize = 5000;
@@ -201,8 +201,19 @@ pub fn own_word<'a>(words: &'a Words, lang: Option<Language>, word: &str) -> Opt
     if let Some(e) = words.get(&w) {
         return Some(e);
     }
-    let _ = lang;
-    None
+    let row = lang?.row();
+    let bare = row.after.iter().filter_map(|a| cut_end(&w, a)).chain(row.before.iter().filter_map(|b| cut_front(&w, b)));
+    if let Some(e) = bare.filter(|b| !b.is_empty()).find_map(|b| own_word(words, lang, b)) {
+        return Some(e);
+    }
+    // One letter with an ending is another word ("bed" is not the plural of anything kept as "b").
+    let stem = |(end, add): &(&str, &str)| w.strip_suffix(end).filter(|s| s.chars().count() > 1).and_then(|s| words.get(&format!("{s}{add}")));
+    if let Some(e) = row.endings.iter().find_map(stem) {
+        return Some(e);
+    }
+    // "Fenwick-Jones": only when there is no doubt which part is meant.
+    let mut own = w.split('-').filter(|p| !p.is_empty() && *p != w).filter_map(|p| own_word(words, lang, p));
+    own.next().filter(|e| own.all(|other| other == *e))
 }
 
 /// The two parts a list is kept and sent in: `words` (the truth) and `more` (what else is known).

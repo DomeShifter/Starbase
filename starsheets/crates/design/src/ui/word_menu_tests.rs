@@ -41,16 +41,8 @@ fn on(word: &str, marked: bool, own: &[&str]) -> H {
     let mut book = Book::default();
     book.ask_read();
     let here = WordHere { word: word.into(), marked };
-    let t = T {
-        book,
-        server: list(own),
-        says: WordSays::default(),
-        here,
-        lang: Some(Language::default()),
-        menu: true,
-        opened: 0,
-        look: &Look::LIGHT,
-    };
+    let t =
+        T { book, server: list(own), says: WordSays::default(), here, lang: Some(Language::default()), menu: true, opened: 0, look: &Look::LIGHT };
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(step, t);
     serve(&mut h);
     h
@@ -71,12 +63,18 @@ fn serve(h: &mut H) {
 }
 
 fn click(h: &mut H, label: &str) {
-    h.get_by_label(label).click();
+    // A row is named by its words and its (empty) shortcut, hence the space at the end.
+    h.get_by(|n| n.label().is_some_and(|l| l.trim_end() == label)).click();
     h.run_steps(3);
 }
 
 fn has(h: &H, label: &str) -> bool {
-    h.query_by_label(label).is_some()
+    h.query_by(|n| n.label().is_some_and(|l| l.trim_end() == label)).is_some()
+}
+
+/// The message on the screen.
+fn says(h: &H, text: &str) -> bool {
+    message_bar::current(&h.ctx).is_some_and(|m| m.text == text)
 }
 
 fn server(h: &H) -> Vec<&str> {
@@ -91,7 +89,7 @@ fn s634_a_marked_word_can_be_added_and_undone() {
     let mut h = on("O’Brien", true, &["Kita"]);
     assert!(has(&h, "Add to dictionary") && has(&h, OPEN));
     click(&mut h, "Add to dictionary");
-    assert!(has(&h, "\u{201c}O’Brien\u{201d} added") && has(&h, "Undo") && has(&h, "My dictionary"));
+    assert!(says(&h, "\u{201c}O’Brien\u{201d} added") && has(&h, "Undo") && has(&h, "My dictionary"));
     serve(&mut h);
     assert_eq!(server(&h), ["Kita", "O’Brien"], "kept as the text writes it");
     click(&mut h, "Undo");
@@ -116,7 +114,7 @@ fn s634_an_own_word_is_removed_by_the_name_it_is_kept_under() {
         let mut h = on(text, false, &["Fenwick", "Kita"]);
         assert!(!has(&h, "Add to dictionary") && has(&h, OPEN), "{text}");
         click(&mut h, REMOVE);
-        assert!(has(&h, "Removed \u{201c}Fenwick\u{201d}"), "{text}");
+        assert!(says(&h, "Removed \u{201c}Fenwick\u{201d}"), "{text}");
         serve(&mut h);
         assert_eq!(server(&h), ["Kita"], "{text}");
         click(&mut h, "Undo");
@@ -230,7 +228,9 @@ fn s634_a_long_word_is_cut_and_not_the_row() {
         let mut h = on(long, false, &[long]);
         h.state_mut().look = look;
         h.run_steps(2);
-        let row = h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Remove \u{201c}Llan") && l.ends_with("\u{2026}\u{201d} from dictionary")));
+        let row = h.get_by(|n| {
+            n.label().is_some_and(|l| l.starts_with("Remove \u{201c}Llan") && l.trim_end().ends_with("\u{2026}\u{201d} from dictionary"))
+        });
         assert!(row.rect().width() <= WORD_MENU_WIDTH + 1.0, "{:?}", row.rect());
         row.click();
         h.run_steps(3);

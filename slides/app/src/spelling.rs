@@ -8,6 +8,8 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use deckcraft_engine::spell::{self, Dictionary};
+use starbase_design::ui::word_menu::{WordHere, WordParts, WordSays, word_rows};
+use starbase_design::ui::{DictionaryParts, DictionaryWindow, Look};
 use starbase_spell::Language;
 use starbase_spell::own_words::{Entry, both_apostrophes};
 #[cfg(target_arch = "wasm32")]
@@ -19,7 +21,12 @@ use std::cell::RefCell;
 
 thread_local! {
     /// The person's own words: the one shared book, as in Sheets, Kanban and Docs.
-    static BOOK: RefCell<Book> = RefCell::new(Book::default());
+    /// The desktop program has no account: its words stay in it.
+    static BOOK: RefCell<Book> = RefCell::new(if cfg!(any(target_arch = "wasm32", test)) { Book::default() } else { Book::no_account() });
+    static DICTIONARY: RefCell<DictionaryWindow> = RefCell::default();
+    static SAYS: RefCell<WordSays> = RefCell::default();
+    /// A word DeckCraft added itself, to be said.
+    static ADDED: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` on the person's words and gives the checker what changed. DeckCraft's list compares
@@ -41,11 +48,81 @@ fn give(b: &Book) {
 
 /// "Add to Dictionary" in DeckCraft's menu: the word as it is written in the deck.
 fn added(word: &str) {
-    book(|b| b.add(&[Entry::new(word)], &Browser));
+    if let Some(id) = book(|b| b.add(&[Entry::new(word)], &Browser)) {
+        ADDED.set(Some((id, word.to_string())));
+    }
+}
+
+/// The dictionary's rows in DeckCraft's right-click menus on a word (`SlideApp::set_word_rows`), the same in
+/// every app. `tag` = the language of the word. Says whether one was chosen.
+pub fn menu_rows(ui: &mut egui::Ui, word: &str, tag: &str, marked: bool) -> bool {
+    let look = Look::pick(ui.visuals().dark_mode);
+    let parts = WordParts {
+        look,
+        icon: &|name| crate::icons::icon_px(name, 18.0, look.text),
+        target: &|ctx, name, rect| crate::shell::target(ctx, &format!("word:{name}"), rect),
+    };
+    let lang = spell::dictionary(tag).and_then(|_| Language::for_tag(tag));
+    let here = WordHere { word: word.into(), marked };
+    let Some(act) = BOOK.with_borrow(|b| word_rows(ui, &parts, b, &here, lang, true)) else { return false };
+    let ctx = ui.ctx().clone();
+    says(|s, b| s.act(&ctx, b, &Browser, &act));
+    true
+}
+
+fn says(f: impl FnOnce(&mut WordSays, &mut Book) -> bool) {
+    if SAYS.with_borrow_mut(|s| book(|b| f(s, b))) {
+        // With the words as they are now on the account.
+        book(Book::ask_read);
+        DICTIONARY.with_borrow_mut(DictionaryWindow::open);
+    }
+    send();
+}
+
+/// Sends what waits, if nothing is on its way.
+fn send() {
+    #[cfg(target_arch = "wasm32")]
+    web::pump();
+}
+
+/// Once a frame, before the slides are drawn: the message after a change of the dictionary with its buttons,
+/// and the window "My dictionary".
+pub fn from_text(ctx: &egui::Context, dark: bool) {
+    if let Some((id, word)) = ADDED.take() {
+        SAYS.with_borrow_mut(|s| s.added(ctx, id, &word));
+    }
+    says(|s, b| s.follow(ctx, b, &Browser));
+    if dictionary_open() {
+        let icon = |name: &str, colour| crate::icons::icon_px(name, 18.0, colour);
+        let parts = DictionaryParts { look: Look::pick(dark), icon: &icon, target: crate::shell::target };
+        book(|b| DICTIONARY.with_borrow_mut(|w| w.ui(ctx, &parts, b, &Browser)));
+        send();
+    }
+}
+
+#[cfg(test)]
+pub fn add_for_tests(word: &str) {
+    BOOK.set(Book::no_account());
+    book(|b| drop(b.add(&[Entry::new(word)], &Browser)));
+}
+
+/// The person's words.
+#[cfg(test)]
+pub fn own() -> Vec<String> {
+    BOOK.with_borrow(Book::texts)
+}
+
+/// The window "My dictionary" is open.
+pub fn dictionary_open() -> bool {
+    DICTIONARY.with_borrow(DictionaryWindow::is_open)
 }
 
 /// Why a word didn't reach the account, once.
 pub fn take_news() -> Option<String> {
+    // While "My dictionary" is open it says that itself.
+    if dictionary_open() {
+        return None;
+    }
     BOOK.with_borrow_mut(|b| b.take_news())
 }
 
@@ -105,7 +182,7 @@ pub fn state() -> serde_json::Value {
     let started = web::STARTED.get().map(|(on, l)| serde_json::json!({ "on": on, "lang": l.code() }));
     #[cfg(not(target_arch = "wasm32"))]
     let started: Option<serde_json::Value> = None;
-    serde_json::json!({ "on": on, "lang": lang.code(), "started": started, "dictionary": spell::dictionary("en-US").is_some(), "words": spell::user_words(), "myWords": BOOK.with_borrow(|b| b.texts()), "kept": BOOK.with_borrow(|b| format!("{:?}", b.kept())) })
+    serde_json::json!({ "on": on, "lang": lang.code(), "started": started, "dictionary": spell::dictionary("en-US").is_some(), "words": spell::user_words(), "myWords": BOOK.with_borrow(|b| b.texts()), "window": DICTIONARY.with_borrow(DictionaryWindow::test_state), "kept": BOOK.with_borrow(|b| format!("{:?}", b.kept())) })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -126,7 +203,7 @@ mod web {
         static CTX: std::cell::RefCell<Option<egui::Context>> = const { std::cell::RefCell::new(None) };
     }
 
-    fn pump() {
+    pub(super) fn pump() {
         let page = starbase_spell::web::Page { current: page_person::current, account: page_person::account, other: page_person::other };
         starbase_spell::web::pump(|f| book(f), || CTX.with_borrow(|c| c.iter().for_each(egui::Context::request_repaint)), page);
     }
@@ -134,6 +211,7 @@ mod web {
     /// Once a frame (card 142 slice 6b): starts the checker with the account's choice once it
     /// answers (or this browser's after [`WAIT_FOR_ACCOUNT`]), and again when it changes.
     pub fn follow(ctx: &egui::Context) {
+        CTX.with_borrow_mut(|c| drop(c.get_or_insert_with(|| ctx.clone())));
         // Another tab may have changed the words meanwhile.
         let focused = ctx.input(|i| i.focused);
         if !FOCUSED.replace(focused) && focused && STARTED.get().is_some_and(|(on, _)| on) {
@@ -165,7 +243,6 @@ mod web {
         if !on {
             return;
         }
-        CTX.set(Some(ctx.clone()));
         spell::set_add_hook(|word| {
             added(word);
             pump();

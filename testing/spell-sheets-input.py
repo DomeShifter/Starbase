@@ -99,7 +99,7 @@ def check(browser, testn):
         type_in_cell(s, "wrld")
         click_word(s, "wrld")
         time.sleep(0.5)
-        s.click_text("Add “wrld” to dictionary")
+        s.click_text("spell:word:add")
         waitfor(s, lambda: "wrld" in (s.snapshot("spell.words") or []), "wrld added to the account")
         waitfor(s, lambda: marked(s) == [], "wrld no longer marked")
         stop_edit(s)

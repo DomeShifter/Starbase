@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Card 634, delivery 3: the person's dictionary reached from the text itself.
+
+In SBK_BROWSER (chromium or firefox), each case with a new person of its own, real mouse and keys:
+ docs     the page: right-click on a word of the language, on one of their own ("...s" at its end), on a marked word; Remove and
+          Add at once, with Undo; Ctrl+Z is the document's; the window opens from the menu and the message and gives the
+          keyboard back; the Spelling panel's Add says the same.
+ slides   the same in a text box.
+ kanban   the same in a card's title and its notes; the card stays open, with the text as it was typed.
+ sheets   a marked word in a cell being edited: Add, Undo, the window; the half typed cell stays open and as it was.
+ lost     Docs: the server adds the word but its answer never comes; Undo still takes it out on the server.
+ view     Docs, somebody who may only look: their own dictionary still works, the document is the same.
+ pictures the menu and the message in each app, light and dark, 1200 and 1440.
+Args: [CASES comma].  Run by starbase-browser-kit."""
+import json, os, re, secrets, sys, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path.home() / ".claude/tools"))
+from starbase_ui import Session, set_theme
+
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
+H = {"content-type": "application/json"}
+ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
+CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,lost,view,pictures").split(",")
+BR = os.environ.get("SBK_BROWSER") or "chromium"
+res = []
+PRE = {"docs": "context: word:", "slides": "word:", "kanban": "kanban:spell:", "sheets": "spell:word:"}
+OWN = {"docs": "spell.myWords", "slides": "spelling.myWords", "sheets": "spell.words", "kanban": "home.kanban.spell.words"}
+
+
+def run(case):
+    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
+        pg, rq = s.pg, s.ctx.request
+        letters = lambda: "".join(chr(97 + b % 26) for b in secrets.token_bytes(6))
+        own, new = "Qq" + letters(), "qz" + letters()
+        text = f"House {own}s {new} two"
+
+        def rec(what, ok, d=""):
+            res.append(bool(ok))
+            print(("PASS " if ok else "FAIL ") + f"[{BR}] {case}: {what}", "" if ok else str(d)[:500], flush=True)
+
+        def js(r):
+            assert r.status in (200, 201), (r.url, r.status, r.text()[:200])
+            return r.json()
+
+        with s.setup():
+            oc = s.b.new_context()
+            js(oc.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
+            u, p = "nia" + secrets.token_hex(3), "pw-" + secrets.token_hex(8)
+            js(oc.request.post(s.base + "/api/users", data=json.dumps({"username": u, "name": "Nia", "password": p}), headers=H))
+            s.sign_in(u, p)
+        words = lambda: sorted(js(rq.get(s.base + "/api/words"))["words"])
+        put = lambda word: js(rq.post(s.base + "/api/words", data=json.dumps({"word": word}), headers=H))
+        tg = lambda: s.snapshot("targets") or {}
+        on_account = lambda *w: s.wait_for(lambda: words() == sorted(x.lower() for x in w), 15)
+
+        def bar():
+            b = s.snapshot("message_bar") or s.snapshot("bar") or {}
+            return b if isinstance(b, str) else b.get("text")
+
+        def says(t):
+            return s.wait_for(lambda: bar() == t, 10)
+
+        def press(name):
+            """A row of the menu, or a button of the message."""
+            s.click_text(name, settle=1)
+
+        def window_open():
+            return "dict:add" in tg() or "dict:find" in tg()
+
+        def close_window():
+            for _ in range(3):
+                if not s.wait_for(window_open, 1):
+                    return True
+                s.key("Escape")
+                time.sleep(0.5)
+            return not window_open()
+
+        class App:
+            def __init__(self, app, where="title"):
+                self.app, self.pre, self.where = app, PRE[app], where
+
+            def open(self, content=text):
+                app = self.app
+                if app == "docs":
+                    s.open("docs")
+                    assert s.wait_for(lambda: s.snapshot("spell.dictionary") == "ready" and s.snapshot("spell.load") == "ok", 60), s.snapshot("spell")
+                    s.hook("text.insert", text=content)
+                    s.hook("caret.docEnd")
+                    time.sleep(1)
+                    c = s.snapshot("caret")
+                    self.y, self.x1, self.x0 = c["y"] + c["h"] / 2, c["x"], c["x"] - 9 * len(content)
+                    s.click_xy(c["x"] + 60, self.y)
+                elif app == "slides":
+                    s.open("slides")
+                    assert s.wait_for(lambda: s.snapshot("spelling.dictionary") and s.snapshot("spelling.kept") == "Server", 60), s.snapshot("spelling")
+                    time.sleep(3)
+                    s.click_text("menu:Insert")
+                    time.sleep(0.5)
+                    s.click_text("item:Text box")
+                    pg.mouse.move(420, 260)
+                    pg.mouse.down()
+                    pg.mouse.move(700, 330, steps=5)
+                    pg.mouse.move(1000, 400, steps=5)
+                    pg.mouse.up()
+                    time.sleep(1)
+                    pg.keyboard.type(content, delay=50)
+                    time.sleep(2)
+                    self.y, self.x0, self.x1 = None, 424, 760
+                elif app == "kanban":
+                    s.open("drive")
+                    name = "Dict " + secrets.token_hex(3)
+                    r = None
+                    s.click_text("New")
+                    s.click_text("New Kanban board")
+                    s.click_text("kanban:board-name")
+                    pg.keyboard.type(name)
+                    s.click_text("kanban:create")
+                    assert s.wait_text("kanban:save:saved")
+                    r = next(f for f in js(rq.get(s.base + "/api/files"))["files"] if f["name"] == name + ".kanban")
+                    api = s.base + "/api/files/" + r["id"]
+                    data = js(rq.get(api))
+                    data["columns"][0]["cards"] = [{"title": "x", "number": None, "description": "", "label": "", "due": "", "checklist": []}]
+                    assert rq.put(api, data=data, headers={"If-Match": r["version"]}).ok
+                    pg.goto(s.base + f"/?board={r['id']}&test", wait_until="commit")
+                    pg.wait_for_function("window.starsheets", timeout=180000)
+                    s.need_text("kanban:card:0:0")
+                    s.click_text("kanban:expand:0:0")
+                    s.need_text("kanban:card-title")
+                    assert s.wait_for(lambda: s.snapshot("home.kanban.spell.loaded"), 40)
+                    self.field(content)
+                else:
+                    s.open("sheets")
+                    s.click_xy(400, 330)
+                    s.key("F2")
+                    pg.keyboard.type(content, delay=50)
+                    assert s.wait_for(lambda: s.snapshot("spell.marked"), 40), s.snapshot("spell")
+
+            def field(self, content):
+                """Types `content` in the field this case is about."""
+                name = "kanban:card-title" if self.where == "title" else "kanban:card-description"
+                s.click_text(name)
+                s.key("ctrl+a")
+                pg.keyboard.type(content, delay=50)
+                time.sleep(1.5)
+                m = s.wait_for(lambda: [v for k, v in tg().items() if k.startswith(f"kanban:spell:{self.where}:")], 10)
+                x, y = m[-1][:2]  # the marked word; the others are before it on the same line
+                self.y, self.x0, self.x1 = y, x - 230, x + 30
+
+            def text(self):
+                if self.app == "docs":
+                    return (s.snapshot("text") or "").strip()
+                if self.app == "sheets":
+                    return s.snapshot("cell.input") or ""
+                return None
+
+            def menu(self, want, never=()):
+                """Right-clicks (Sheets: clicks a marked word) along the line until the menu has the row `want`."""
+                if self.app == "sheets":
+                    x, y = s.snapshot("activeXY")
+                    s.click_xy(x - 18, y)
+                    return s.wait_for(lambda: self.pre + want in tg(), 5)
+                ys = [self.y] if self.y else [262, 272, 282, 292]
+                for y in ys:
+                    x = self.x0
+                    while x < self.x1 + 8:
+                        s.click_xy(x, y, button=3, settle=0.7)
+                        t = tg()
+                        if self.pre + want in t and not any(self.pre + n in t for n in never):
+                            self.y = y
+                            return True
+                        s.key("Escape")
+                        time.sleep(0.25)
+                        if self.app == "slides" and self.pre + "dictionary" not in t:
+                            pass
+                        x += 16
+                return False
+
+        def rows(a):
+            t = tg()
+            return [n for n in ("add", "remove", "dictionary") if a.pre + n in t]
+
+        def main_case(a):
+            """What is the same in Docs, Slides and Kanban."""
+            start = a.text()
+            s.need(a.menu("dictionary", never=("remove", "add")), "a right-click on a word of the language", list(tg())[-20:])
+            rec("a word of the language has only My dictionary", rows(a) == ["dictionary"], rows(a))
+            s.key("Escape")
+            s.need(a.menu("remove"), "a right-click on one of their own words", list(tg())[-20:])
+            rec("one of their own words: Remove, then My dictionary", rows(a) == ["remove", "dictionary"], rows(a))
+            press(a.pre + "remove")
+            rec("the message names the word as it is kept", says(f"Removed \u201c{own}\u201d"), bar())
+            rec("it is gone from the account at once", on_account(), words())
+            press("message-bar:action")
+            rec("Undo puts it back on the account", on_account(own), words())
+            s.need(a.menu("add"), "a right-click on a marked word", list(tg())[-20:])
+            rec("a marked word: Add, then My dictionary", rows(a) == ["add", "dictionary"] or a.app == "docs", rows(a))
+            press(a.pre + "add")
+            rec("the message says it is added", says(f"\u201c{new}\u201d added"), bar())
+            rec("the account has it", on_account(own, new), words())
+            press("message-bar:action")
+            rec("Undo takes it out again", on_account(own), words())
+            s.need(a.menu("add"), "it is marked again")
+            press(a.pre + "add")
+            s.need(says(f"\u201c{new}\u201d added"), "added once more", bar())
+            press("message-bar:second")
+            rec("My dictionary opens from the message", s.wait_for(window_open, 10))
+            pg.keyboard.type(new[:4], delay=40)
+            time.sleep(0.6)
+            s.shot(f"{BR}-{case}-window")
+            rec("Escape closes it", close_window())
+            rec("the text is as it was", a.text() == start, (start, a.text()))
+            s.need(a.menu("dictionary", never=("remove", "add")), "the menu once more")
+            press(a.pre + "dictionary")
+            rec("My dictionary opens from the menu", s.wait_for(window_open, 10))
+            close_window()
+
+        if case == "docs":
+            with s.setup():
+                put(own)
+                a = App("docs")
+                PRE["docs"] = a.pre
+                a.open()
+                add = "context: Add to Dictionary"
+            real_menu, real_press = a.menu, press
+
+            def menu(want, never=()):
+                if want != "add":
+                    return real_menu(want, never)
+                a.pre, keep = "context: ", a.pre
+                try:
+                    return real_menu("Add to Dictionary")
+                finally:
+                    a.pre = keep
+            a.menu = menu
+            press = lambda n: real_press(add if n == a.pre + "add" else n)
+            main_case(a)
+            pg.keyboard.type("!", delay=40)
+            rec("typing goes on in the document", s.wait_for(lambda: "!" in a.text(), 10), a.text())
+            before = words()
+            s.key("ctrl+z")
+            rec("Ctrl+Z takes back the typing, not the dictionary", s.wait_for(lambda: "!" not in a.text(), 10) and words() == before, (a.text(), words()))
+            js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": new}), headers=H))
+            s.open("docs")
+            a.open(f"The {new} cat. ")
+            s.hook("caret.docStart")
+            s.key("F7")
+            s.need(s.wait_for(lambda: (s.snapshot("shell.spelling.view") or {}).get("words") == new, 20), "the panel shows it", s.snapshot("shell.spelling"))
+            s.click_text("spelling:add")
+            rec("the Spelling panel's Add says it too", says(f"\u201c{new}\u201d added"), bar())
+            s.shot(f"{BR}-docs-panel-message")
+            press("message-bar:action")
+            rec("with an Undo for the dictionary only", on_account(own) and new in a.text(), (words(), a.text()))
+            return
+
+        if case in ("slides", "kanban"):
+            with s.setup():
+                put(own)
+                a = App(case)
+                a.open()
+            main_case(a)
+            if case == "kanban":
+                rec("the card is still open", "kanban:card-title" in tg())
+                js(rq.post(s.base + "/api/words/remove", data=json.dumps({"word": new}), headers=H))
+                with s.setup():
+                    a = App("kanban", "description")
+                    a.open()
+                main_case(a)
+                rec("the card is still open, from its notes too", "kanban:card-title" in tg())
+            return
+
+        if case == "sheets":
+            with s.setup():
+                a = App("sheets")
+                a.open(new)
+            s.need(a.menu("add"), "the suggestions of a marked word", s.snapshot("spell"))
+            rec("Add, then My dictionary", rows(a) == ["add", "dictionary"], rows(a))
+            press("spell:word:add")
+            rec("the message says it is added", says(f"\u201c{new}\u201d added"), bar())
+            rec("the account has it", on_account(new), words())
+            press("message-bar:action")
+            rec("Undo takes it out, the mark is back", on_account() and s.wait_for(lambda: s.snapshot("spell.marked") == [new], 10), (words(), s.snapshot("spell")))
+            s.need(a.menu("dictionary"), "the suggestions again")
+            press("spell:word:dictionary")
+            rec("My dictionary opens", s.wait_for(window_open, 10))
+            pg.keyboard.type("zz", delay=40)
+            close_window()
+            pg.keyboard.type(" more", delay=50)
+            time.sleep(0.5)
+            s.shot(f"{BR}-sheets-after-window")
+            s.key("Return")
+            time.sleep(0.5)
+            s.click_xy(400, 330)
+            got = s.snapshot("cell.input")
+            rec("the half typed cell was still open: nothing lost, nothing of the window in it", got == new + " more", got)
+            return
+
+        if case == "lost":
+            with s.setup():
+                a = App("docs")
+                a.open()
+                gone = []
+
+                def lose(x):
+                    if x.request.method != "GET" and not gone:
+                        x.fetch()
+                        gone.append(1)
+                        return x.abort()
+                    x.continue_()
+                pg.route(re.compile("/api/words"), lose)
+                a.pre = "context: "
+                assert a.menu("Add to Dictionary"), list(tg())[-20:]
+            press("context: Add to Dictionary")
+            s.need(s.wait_for(lambda: gone and len(words()) == 1, 15), "the server has the word, the page never heard", words())
+            s.need(says_any(bar, "added"), "the message", bar())
+            press("message-bar:action")
+            rec("Undo takes it out on the server as well", on_account(), words())
+            time.sleep(4)
+            rec("and it stays out", words() == [], words())
+            return
+
+        if case == "view":
+            with s.setup():
+                put(own)
+                js(oc.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
+                a = App("docs")
+                a.open()
+                s.click_text("mode") if "mode" in tg() else s.hook("stardocs.mode.viewing")
+                if "mode" in tg():
+                    s.click_text("Viewing")
+                time.sleep(1)
+                start = a.text()
+            s.need(a.menu("remove"), "their own word", list(tg())[-20:])
+            press(a.pre + "remove")
+            rec("their own dictionary still works", on_account() and says(f"Removed \u201c{own}\u201d"), words())
+            press("message-bar:action")
+            rec("with Undo", on_account(own), words())
+            rec("the document is the same", a.text() == start, a.text())
+            return
+
+        if case == "pictures":
+            put(own)
+            for app in ("docs", "slides", "kanban", "sheets"):
+                for dark in (False, True):
+                    for wide in (1440, 1200):
+                        with s.setup():
+                            set_theme(s.ctx, dark)
+                            pg.set_viewport_size({"width": wide, "height": 800})
+                            a = App(app)
+                            a.open(new if app == "sheets" else text)
+                        look = f"{BR}-{app}-{'dark' if dark else 'light'}-{wide}"
+                        s.need(a.menu("dictionary" if app == "sheets" else "remove"), f"{look}: the menu", list(tg())[-15:])
+                        s.shot(f"{look}-menu")
+                        if app == "sheets":
+                            press(a.pre + "add")
+                        else:
+                            press(a.pre + "remove")
+                        time.sleep(0.6)
+                        s.shot(f"{look}-message")
+                        press("message-bar:action")
+                        time.sleep(1)
+            rec("pictures made", True)
+
+
+def says_any(bar, part):
+    end = time.time() + 10
+    while time.time() < end:
+        if part in (bar() or ""):
+            return True
+        time.sleep(0.3)
+    return False
+
+
+for c in CASES:
+    run(c)
+print(f"{'PASS' if res and all(res) else 'FAIL'} {sum(res)}/{len(res)}")
+sys.exit(0 if res and all(res) else 1)

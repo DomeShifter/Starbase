@@ -15,6 +15,7 @@ use super::format;
 use super::{Pos, append_runs, chars, delete_range, insert, split_runs};
 use crate::link_address::clean_url;
 use crate::note::{Link, Note, Run};
+use crate::ui::word_menu::{WORD_MENU_WIDTH, WordAct};
 use crate::ui::{Look, menu_row, primary_button, quiet_button, secondary_button, text_field};
 
 /// A link in one block: its characters `from..to`, shown words and address.
@@ -173,7 +174,10 @@ pub struct SpellHook {
     pub check: fn(&str) -> Vec<Range<usize>>,
     pub suggest: fn(&str) -> Vec<String>,
     pub ignore: fn(&str),
-    pub add: fn(&str),
+    /// The dictionary's rows for a word that is marked or not ([`crate::ui::word_menu::word_rows`]).
+    pub rows: fn(&mut Ui, &str, bool) -> Option<WordAct>,
+    /// Does what was chosen there.
+    pub act: fn(&egui::Context, &WordAct),
 }
 
 thread_local! {
@@ -212,13 +216,30 @@ pub fn wavy(painter: &egui::Painter, rect: Rect) {
     crate::ui::wavy_underline(painter, rect, crate::ui::WAVE_SPELLING);
 }
 
-/// The open right-click menu on a misspelt word.
+/// Whether `at` (from the text's corner) is on the characters `a..b`, not in the empty room beside or below them.
+pub fn over_word(galley: &egui::Galley, a: usize, b: usize, at: egui::Vec2) -> bool {
+    let [first, last] = [a, b].map(|i| galley.pos_from_cursor(egui::text::CCursor::new(i)));
+    // A word that is wrapped over two lines is on both.
+    let rows = if (first.min.y - last.min.y).abs() < 1.0 {
+        vec![Rect::from_min_max(first.min, last.max)]
+    } else {
+        vec![
+            Rect::from_min_max(first.min, Pos2::new(galley.rect.right(), first.max.y)),
+            Rect::from_min_max(Pos2::new(galley.rect.left(), last.min.y), last.max),
+        ]
+    };
+    rows.iter().any(|r| r.expand(1.0).contains(at.to_pos2()))
+}
+
+/// The open right-click menu on a word.
 #[derive(Clone, Debug)]
 pub struct SpellMenu {
     pub block: usize,
     pub from: usize,
     pub to: usize,
     pub word: String,
+    /// It is misspelt.
+    pub marked: bool,
     pub list: Vec<String>,
     pub pos: Pos2,
     pub rect: Option<Rect>,
@@ -240,8 +261,8 @@ pub fn spell_menu_ui(
 ) -> Rect {
     area(ctx, ("rich_note_spell", salt), m.pos + vec2(0.0, 4.0), |ui| {
         egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(0, 8)).show(ui, |ui| {
-            ui.set_width(220.0);
-            if m.list.is_empty() {
+            ui.set_width(WORD_MENU_WIDTH);
+            if m.marked && m.list.is_empty() {
                 ui.label(RichText::new("No suggestions").color(look.dim).size(13.0));
             }
             for (i, s) in m.list.iter().enumerate() {
@@ -251,17 +272,17 @@ pub fn spell_menu_ui(
                     acts.push(Act::Replace { block: m.block, from: m.from, to: m.to, with: s.clone() });
                 }
             }
-            ui.separator();
-            let r = menu_row(ui, look, None, "Ignore All", "", true);
-            targets.push(("spell:ignore-all".into(), r.rect));
-            if r.clicked() {
-                (hook.ignore)(&m.word);
-                acts.push(Act::Close);
+            if m.marked {
+                ui.separator();
+                let r = menu_row(ui, look, None, "Ignore all", "", true);
+                targets.push(("spell:ignore-all".into(), r.rect));
+                if r.clicked() {
+                    (hook.ignore)(&m.word);
+                    acts.push(Act::Close);
+                }
             }
-            let r = menu_row(ui, look, None, "Add to Dictionary", "", true);
-            targets.push(("spell:add".into(), r.rect));
-            if r.clicked() {
-                (hook.add)(&m.word);
+            if let Some(act) = (hook.rows)(ui, &m.word, m.marked) {
+                (hook.act)(ctx, &act);
                 acts.push(Act::Close);
             }
         });
@@ -455,7 +476,8 @@ mod tests {
             },
             suggest: |_| vec![],
             ignore: |_| {},
-            add: |_| {},
+            rows: |_, _, _| None,
+            act: |_, _| {},
         };
         assert_eq!(misspelt(&n, &hook, 0..1), vec![(0, 0, 4)]);
         assert!(misspelt(&n, &hook, 1..5).is_empty());

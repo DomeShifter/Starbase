@@ -550,6 +550,8 @@ impl Shell {
         }
         let pal = self.palette();
         self.keys_rest = drive.is_some_and(|d| d.view_only());
+        app.set_word_rows(Some(crate::spelling::menu_rows));
+        crate::spelling::from_text(&ctx, pal.dark);
         self.own_windows(app, &ctx);
         crate::theme::sync(app, pal.dark);
         starbase_design::ui::arrow_over_words(&ctx);

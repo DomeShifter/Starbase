@@ -322,7 +322,11 @@ fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
         check: crate::spelling::check_ranges,
         suggest: crate::spelling::suggestions,
         ignore: crate::spelling::ignore_word,
-        add: crate::spelling::add_word,
+        rows: |ui, word, marked| {
+            let here = starbase_design::ui::word_menu::WordHere { word: word.into(), marked };
+            crate::spelling::menu_rows(ui, &here, "kanban:spell:")
+        },
+        act: crate::spelling::word_act,
     });
     ui.label("Notes");
     let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();

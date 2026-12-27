@@ -1142,7 +1142,7 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
     info
 }
 
-/// Red wavy underlines on misspelt words of the blocks in view, and the right-click menu on one.
+/// Red wavy underlines on misspelt words of the blocks in view, and the right-click menu on a word.
 #[allow(clippy::too_many_arguments)]
 fn spell_ui(
     ui: &mut Ui,
@@ -1183,10 +1183,17 @@ fn spell_ui(
         && let Some(p) = resp.interact_pointer_pos()
     {
         let at = hit(layout, &st.note, rect, p);
-        if let Some(&(b, a, z)) = marks.iter().find(|&&(b, a, z)| b == at.block && a <= at.ch && at.ch <= z) {
+        let mark = marks.iter().find(|&&(b, a, z)| b == at.block && a <= at.ch && at.ch <= z).copied();
+        let any = || {
+            let (l, end) = (layout.lines.get(at.block)?, Pos::new(at.block, usize::MAX));
+            let (a, z) = starbase_spell::word_at(&text_between(&st.note, Pos::new(at.block, 0), end), at.ch)?;
+            let on = p - Pos2::new(rect.left() + l.left, rect.top() + l.top);
+            link::over_word(l.galley.as_ref()?, a, z, on).then_some((at.block, a, z))
+        };
+        if let Some((b, a, z)) = mark.or_else(any) {
             let word = text_between(&st.note, Pos::new(b, a), Pos::new(b, z));
-            let list = (h.suggest)(&word);
-            st.menu = Some(link::SpellMenu { block: b, from: a, to: z, word, list, pos: p, rect: None });
+            let list = if mark.is_some() { (h.suggest)(&word) } else { Vec::new() };
+            st.menu = Some(link::SpellMenu { block: b, from: a, to: z, word, marked: mark.is_some(), list, pos: p, rect: None });
         }
     }
 }
