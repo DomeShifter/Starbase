@@ -532,7 +532,9 @@ def first_cell(s):
 
 
 def dates(s, res, block=True):
+    s.theme = None  # a window "Heads up" (a column's dates read both ways) dims the page at opening
     f = File(s, "csv", DATES).open(block=block)
+    close_message(s)
     w = word()
     first_cell(s)
     s.pg.keyboard.type(w, delay=25)
@@ -557,6 +559,7 @@ def dateslive(s, res):
 
 
 def cut(s, res, block=False):
+    s.theme = None  # the window that says so dims the page
     f = File(s, "csv", CUT).open(block=block)
     s.shot(f"{s.br}-cut-opened-{'blocked' if block else 'live'}")
     s.pg.keyboard.press("Escape")
@@ -568,7 +571,9 @@ def cut(s, res, block=False):
     print(f"    sent by the page: {f.puts}; the page says {f.chip()!r} ({f.more()})", flush=True)
     s.shot(f"{s.br}-cut-{'blocked' if block else 'live'}")
     res["the file is the same"] = f.bytes() == CUT
-    res["says so"] = f.chip() in ("View only", "Can't save")
+    res["nothing sent"] = not f.puts
+    if not block:
+        res["says so"] = f.chip() == "View only"
 
 
 def cutblocked(s, res):
