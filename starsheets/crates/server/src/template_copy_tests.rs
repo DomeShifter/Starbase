@@ -259,3 +259,81 @@ fn the_same_file_twice_is_a_template_and_back_with_the_same_text() {
     let d = made(&t, false);
     assert_eq!(part(&t, "word/document.xml"), part(&d, "word/document.xml"));
 }
+
+/// Room for the ordinary file of these tests, and for little more.
+const ROOM: u64 = 40_000;
+
+fn within(change: &[(&str, &str)]) -> Result<Vec<u8>, No> {
+    make_within(&file(change), "Ann", NOW, true, ROOM)
+}
+
+/// One limit for all the text that is read, whichever parts it is in.
+#[test]
+fn one_limit_for_all_the_text_of_a_document() {
+    assert!(within(&[]).is_ok(), "an ordinary file fits");
+    let pad = |n: usize| " ".repeat(n);
+    // Each of these parts fits by itself.
+    let padded = rels(&[]) + &pad(3_000);
+    let names: Vec<String> = (0..30).map(|i| format!("word/_rels/other{i}.xml.rels")).collect();
+    let many: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), padded.as_str())).collect();
+    assert!(within(&many[..3]).is_ok(), "a few more parts are fine");
+    assert_eq!(within(&many), Err(No::TooLarge), "many relations files");
+
+    let names: Vec<String> = (0..30).map(|i| format!("header{i}.xml")).collect();
+    let list: Vec<(&str, &str)> = names.iter().map(|n| ("header", n.as_str())).collect();
+    let doc_rels = rels(&list);
+    let head = format!("<w:hdr {NS}/>{}", pad(3_000));
+    let paths: Vec<String> = names.iter().map(|n| format!("word/{n}")).collect();
+    let mut many: Vec<(&str, &str)> = paths.iter().map(|n| (n.as_str(), head.as_str())).collect();
+    many.push(("word/_rels/document.xml.rels", &doc_rels));
+    many.push(("word/comments.xml", ""));
+    assert_eq!(within(&many), Err(No::TooLarge), "many headers");
+
+    for one in ["word/document.xml", "word/settings.xml", "docProps/core.xml", "[Content_Types].xml"] {
+        let long = match one {
+            "[Content_Types].xml" => types(MAIN),
+            "docProps/core.xml" => "<x/>".into(),
+            _ => doc(""),
+        } + &pad(ROOM as usize);
+        assert_eq!(within(&[(one, &long)]), Err(No::TooLarge), "{one}");
+    }
+    // Parts that go over as they are don't count: pictures, styles.
+    let picture = pad(3 * ROOM as usize);
+    assert!(within(&[("word/media/both.png", &picture), ("word/styles.xml", &picture)]).is_ok());
+}
+
+/// The size a file gives for a part is only what it says.
+#[test]
+fn the_limit_counts_what_is_read_not_what_the_file_claims() {
+    let mut f = file(&[("word/document.xml", &(doc("") + &" ".repeat(2 * ROOM as usize)))]);
+    let name = b"word/document.xml";
+    let mut changed = 0;
+    // The two places that name the part: before its data (size at 22), and in the list at the end (24).
+    for (mark, size, at) in [(b"PK\x03\x04", 22, 30), (b"PK\x01\x02", 24, 46)] {
+        for i in 0..f.len().saturating_sub(at + name.len()) {
+            if f[i..].starts_with(mark) && f[i + at..].starts_with(name) {
+                f[i + size..i + size + 4].copy_from_slice(&100u32.to_le_bytes());
+                changed += 1;
+            }
+        }
+    }
+    assert_eq!(changed, 2);
+    assert_eq!(make_within(&f, "Ann", NOW, true, ROOM), Err(No::TooLarge));
+}
+
+/// A long name counts each time it is used.
+#[test]
+fn names_of_parts_count_too() {
+    let dir = "d".repeat(2_000);
+    let (part, own) = (format!("{dir}/a.xml"), format!("{dir}/_rels/a.xml.rels"));
+    let list = rels(&vec![("x", "a.xml"); 100]);
+    assert_eq!(within(&[(&part, "<x/>"), (&own, &list)]), Err(No::TooLarge));
+}
+
+/// Capital letters in the list of content types make no other part of it.
+#[test]
+fn the_list_of_content_types_loses_the_comments_whatever_their_case() {
+    let odd = types(MAIN).replace("/word/comments.xml", "/Word/Comments.XML");
+    let out = part(&made(&file(&[("[Content_Types].xml", &odd)]), true), "[Content_Types].xml");
+    assert!(!out.contains("Comments.XML") && !out.contains("people"), "{out}");
+}

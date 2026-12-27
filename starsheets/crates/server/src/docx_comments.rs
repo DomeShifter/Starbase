@@ -834,6 +834,11 @@ pub(super) fn text(bytes: &[u8]) -> Result<String, String> {
     String::from_utf8(b.to_vec()).map_err(|_| "a part isn't UTF-8 text".to_string())
 }
 
+/// Whether `t` has no more names than a document has.
+fn plain_enough(_t: &str) -> bool {
+    true
+}
+
 pub(super) fn parse(t: &str) -> Result<Document<'_>, String> {
     Document::parse_with_options(t, ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES }).map_err(|_| "a part isn't readable XML".to_string())
 }

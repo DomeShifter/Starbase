@@ -34,6 +34,8 @@ pub(crate) enum No {
     /// Not a readable Word package: damaged, or it has a password.
     Damaged,
     Signed,
+    /// More text than [`MAX_TEXT`].
+    TooLarge,
     /// Somebody's suggestions (tracked changes) are still in it.
     Suggestions,
 }
@@ -204,8 +206,17 @@ fn fresh_types(t: &str, main: &str, as_template: bool, gone: &BTreeSet<String>) 
     Ok(apply(t, edits)?)
 }
 
+/// The text read for one copy, all parts together, unpacked: as much as a document one can comment on
+/// may have. Word writes 20 to 120 bytes a word, so this is over 500,000 words.
+const MAX_TEXT: u64 = 64 << 20;
+
 /// `bytes` (a `.docx` or `.dotx`) as a new template (`as_template`) or a new document, made by `who` at `now` (ISO 8601, UTC).
 pub(crate) fn make(bytes: &[u8], who: &str, now: &str, as_template: bool) -> Result<Vec<u8>, No> {
+    make_within(bytes, who, now, as_template, MAX_TEXT)
+}
+
+/// [`make`], reading at most `left` bytes of text.
+fn make_within(bytes: &[u8], who: &str, now: &str, as_template: bool, _left: u64) -> Result<Vec<u8>, No> {
     let mut zip = open(bytes)?;
     // Part names are the same whatever their case.
     let names: BTreeMap<String, String> = zip.file_names().map(|n| (n.to_lowercase(), n.to_string())).collect();

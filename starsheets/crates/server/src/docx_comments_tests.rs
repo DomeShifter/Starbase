@@ -1107,3 +1107,16 @@ fn the_trial() {
         println!("TRIAL {n:6} {what}");
     }
 }
+
+/// Text with more names than any document has is not read; an ordinary one with many pictures is.
+#[test]
+fn only_as_many_names_as_a_document_has() {
+    let many = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let pictures = many(5_000, &|i| format!(r#"<a:x xmlns:a="u:a" n="{i}" t="a &gt; b"><p:y xmlns:p='u:p'/></a:x>"#));
+    assert!(parse(&format!("<w:d {NS}>{pictures} it's \"so\" = {}</w:d>", "= ".repeat(5_000))).is_ok());
+    let attrs = many(2_000, &|i| format!(r#" a{i}="""#));
+    assert!(parse(&format!("<d{attrs}/>")).is_err(), "in one tag");
+    let spaces = many(900, &|i| format!(r#" xmlns:n{i}="u:{i}""#));
+    assert!(parse(&format!("<d{spaces}/>")).is_err(), "names in all");
+    assert!(!plain_enough(&format!("<d{}>{}</d>", many(400, &|i| format!(r#" xmlns:n{i}="u""#)), r#"<a xmlns:b="u"/>"#.repeat(130_000))), "names times uses");
+}

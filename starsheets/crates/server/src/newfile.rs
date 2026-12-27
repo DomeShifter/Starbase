@@ -13,7 +13,7 @@
 //! ([`template_copy`]); its content from the web stays blocked if it was so in the source.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
@@ -21,6 +21,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, Response, StatusCode, header};
 use serde_json::{Value, json};
 use starbase_templates::English;
+use tokio::sync::Semaphore;
 
 use crate::sharing::{Access, Role};
 use crate::template_copy::{self, No};
@@ -86,6 +87,9 @@ pub(crate) const TRY_AGAIN: &str = "That file can't be read just now. Please try
 
 /// The largest document made into a template or used as one: it is read whole, under the store lock.
 const MAX_SOURCE: u64 = 64 << 20;
+
+/// One copy is made at a time: each may take a good part of the server's memory.
+static TURN: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 /// A document of somebody's own to start from.
 struct Source {
@@ -153,6 +157,8 @@ fn refusal(no: No, as_template: bool, can_edit: bool) -> &'static str {
     match (no, as_template, can_edit) {
         (No::Damaged, true, _) => "This file can't be a template: it has a password or is damaged.",
         (No::Damaged, false, _) => "This template can't be used: it has a password or is damaged.",
+        (No::TooLarge, true, _) => "This document is too large to make a template from.",
+        (No::TooLarge, false, _) => "This template is too large to make a document from.",
         (No::Signed, true, _) => "This file is signed, so it can't be a template.",
         (No::Signed, false, _) => "This template is signed, so it can't be used.",
         (No::Suggestions, true, true) => "Suggestions are still open. Accept or reject them, then save as template.",

@@ -247,3 +247,31 @@ async fn outside_content_stays_as_it_was_for_each_person() {
     let b = id_of(&w.use_it(&w.bob, &t, "Bob's", "ext-5").await);
     assert_eq!((w.external(&w.ann, &d).await, w.external(&w.bob, &b).await), (true, false));
 }
+
+/// Larger than 64 MB: refused before it is read, in words that name the limit.
+#[tokio::test]
+async fn a_file_over_the_limit_is_refused_and_told_the_limit() {
+    let w = world().await;
+    let src = w.upload(&w.ann, "Letter.docx", file(&[])).await;
+    // Only the size: nothing is written to the disk.
+    let f = std::fs::OpenOptions::new().write(true).open(w.app.store.full("ann/Letter.docx")).unwrap();
+    f.set_len(super::MAX_SOURCE + 1).unwrap();
+    for g in [w.save_as(&w.ann, &src, "Club", "big-1").await, w.use_it(&w.ann, &src, "Club", "big-2").await] {
+        assert_eq!((g.status, g.json["error"].as_str()), (413, Some("A template can't be larger than 64 MB.")), "{}", g.json);
+    }
+    assert_eq!(super::MAX_SOURCE, 64 << 20, "as the words say");
+    assert_eq!(w.count(&w.ann, "ann").await, 1);
+}
+
+/// One copy at a time: the next one waits, makes nothing meanwhile, and is then made.
+#[tokio::test]
+async fn copies_are_made_one_at_a_time() {
+    let w = world().await;
+    let src = w.upload(&w.ann, "Letter.docx", file(&[])).await;
+    let turn = super::TURN.clone().acquire_owned().await.unwrap();
+    let mut second = Box::pin(w.save_as(&w.ann, &src, "Club", "turn-1"));
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(500), &mut second).await.is_err(), "it did not wait");
+    assert_eq!(w.count(&w.ann, "ann").await, 1);
+    drop(turn);
+    id_of(&second.await);
+}
