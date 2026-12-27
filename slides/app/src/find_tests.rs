@@ -457,16 +457,31 @@ fn a_word_that_grew_is_not_replaced_before_the_next_count() {
     press(&mut h, &["Escape", "Ctrl+H", "Tab", "\"cow", "Shift+Tab", "Enter"]);
     let was = count(&h);
     assert!(was.contains(" of 5"), "control: whole words only: {was}");
-    let slide = slide(&h);
-    change(&mut h, |d| {
-        Arc::make_mut(&mut d.slides[slide]).shapes.last_mut().unwrap().text = Some(TextBody::from_text(["cats and dog", "a cats"][slide]))
-    });
-    steps(&mut h, 1);
-    assert_eq!(count(&h), was, "control: not counted again yet");
-    let before = all(&h);
-    h.get_by_label("Replace").click();
+    // The mouse is on Replace already; the word grows and the click comes in one frame. A click by
+    // name takes three, longer than the pause.
+    let at = h.get_by_label("Replace").rect().center();
+    h.input_mut().events.push(Event::PointerMoved(at));
     steps(&mut h, 2);
-    assert_eq!((all(&h), said(&h).as_str()), (before, ""));
+    let slide = slide(&h);
+    change(&mut h, |d| Arc::make_mut(&mut d.slides[slide]).shapes.last_mut().unwrap().text = Some(TextBody::from_text(["cats and dog", "a cats"][slide])));
+    let before = all(&h);
+    for pressed in [true, false] {
+        let button = egui::PointerButton::Primary;
+        h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::default() });
+    }
+    steps(&mut h, 1);
+    assert_eq!((all(&h), said(&h).as_str()), (before.clone(), ""));
+    steps(&mut h, 4);
+    assert_eq!(all(&h), before);
+    assert!(count(&h).ends_with(" of 4"), "it was pressed, or counted since, and shows another: {}", count(&h));
+
+    // Control: the same click replaces a word that is still what it was.
+    for pressed in [true, false] {
+        let button = egui::PointerButton::Primary;
+        h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::default() });
+    }
+    steps(&mut h, 2);
+    assert_ne!(all(&h), before, "control: one click in one frame is a click");
 }
 
 /// A deck with many slides: the letters wait for a pause, so that typing doesn't stand still.
