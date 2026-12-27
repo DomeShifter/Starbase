@@ -17,6 +17,7 @@ use crate::account_pure::{
     FolderRow, PathAnswer, SettingsDraft, ago, list_key, overlay_tags, settings_labels, settings_scroll, storage_children, storage_folders,
     storage_has_files, stored_line,
 };
+use crate::account_set_password::{self as set_password, NewPassword, Who};
 use crate::files::{Method, fetch};
 use crate::house;
 use crate::theme;
@@ -501,6 +502,10 @@ enum Reply {
     TwoStepSetup(Json),
     /// Turned on: the backup codes, shown once.
     TwoStepCodes(Vec<String>),
+    /// For the "Set a new password" window (its opening's number): how many desktop apps that person
+    /// connected (None: couldn't be read), and the answer to a new password (with their name).
+    PersonApps(u64, Option<usize>),
+    PersonPassword(u64, String, Result<(), String>),
 }
 
 impl Reply {
@@ -543,6 +548,8 @@ impl Reply {
             Reply::TwoStepState(..) => A::TwoStepState,
             Reply::TwoStepSetup(..) => A::TwoStepSetup,
             Reply::TwoStepCodes(..) => A::TwoStepCodes,
+            Reply::PersonApps(..) => A::PersonApps,
+            Reply::PersonPassword(..) => A::PersonPassword,
         }
     }
 }
@@ -576,6 +583,17 @@ struct Person {
     link: Option<(String, String)>,
     password: bool,
     two_step: bool,
+}
+
+impl Person {
+    fn who(&self) -> Who {
+        Who {
+            username: self.me.username.clone(),
+            name: self.me.name.clone(),
+            link: self.link.as_ref().map(|(shown, _)| shown.clone()),
+            two_step: self.two_step,
+        }
+    }
 }
 
 fn sso_from(v: &Json) -> Option<Sso> {
@@ -787,7 +805,10 @@ pub struct Account {
     current: String,
     colour: String,
     people: Vec<Person>,
-    remove_armed: Option<String>,
+    /// People: who is about to be removed (username, name), while the question is open.
+    remove_ask: Option<(String, String)>,
+    /// People: the "Set a new password" window.
+    new_password: NewPassword,
     /// Renewing a single sign-on session while the page stays open: when to renew before it
     /// ends (ms; None: not a single sign-on session, or a renewal before the end just failed),
     /// since when a renewal is waiting for a quiet moment, when the last input came, and when
@@ -1134,7 +1155,7 @@ impl Account {
                         && signed_in
                         && let Some(why) = sso_message()
                     {
-                        self.open(Dialog::Profile);
+                        self.open(ctx, Dialog::Profile);
                         self.error = Some(why);
                     }
                     // Back from confirming who you are: "Your profile" again.
@@ -1144,7 +1165,7 @@ impl Account {
                         && let Some(page) = self.after_fresh.take()
                     {
                         if page == "profile" {
-                            self.open(Dialog::Profile);
+                            self.open(ctx, Dialog::Profile);
                         } else {
                             let _ = request(ctx, page);
                         }
@@ -1156,7 +1177,7 @@ impl Account {
                         return;
                     }
                     if auth && !signed_in {
-                        self.open(if setup { Dialog::Setup } else { Dialog::SignIn });
+                        self.open(ctx, if setup { Dialog::Setup } else { Dialog::SignIn });
                         if setup {
                             self.load_storage(ctx);
                         }
@@ -1198,7 +1219,22 @@ impl Account {
                     ME.with(|m| *m.borrow_mut() = Some(me));
                     self.dialog = Dialog::None;
                 }
-                Reply::People(p) => self.people = p,
+                Reply::People(p) => {
+                    self.new_password.people(p.iter().map(Person::who));
+                    self.people = p;
+                }
+                Reply::PersonApps(opening, apps) => self.new_password.apps(opening, apps),
+                Reply::PersonPassword(opening, name, answer) => {
+                    let said = self.new_password.answered(ctx, opening, &name, answer);
+                    // Also after a refusal: something may have changed on the server.
+                    call_with(&self.inbox, ctx, Method::Get, "api/users", None, None, people_from, |_| Reply::PersonApps(0, None));
+                    match said {
+                        None => {}
+                        // What is typed under "Add someone" stays.
+                        Some(said) if self.dialog == Dialog::People => (self.done, self.error) = (said.clone().ok(), said.err()),
+                        Some(Ok(said) | Err(said)) => house::toast(ctx, &said),
+                    }
+                }
                 Reply::Go(url) => {
                     if let Some(w) = web_sys::window() {
                         crate::files::clear_unsaved_flag();
@@ -1356,10 +1392,10 @@ impl Account {
             match req.as_str() {
                 "refocus" => self.refocus(ctx),
                 "about" => starbase_design::about::open(ctx),
-                "profile" => self.open(Dialog::Profile),
-                "password" => self.open(Dialog::Password),
+                "profile" => self.open(ctx, Dialog::Profile),
+                "password" => self.open(ctx, Dialog::Password),
                 "twostep" => {
-                    self.open(Dialog::TwoStep);
+                    self.open(ctx, Dialog::TwoStep);
                     self.ts_on = None;
                     self.ts_setup = None;
                     self.ts_codes = None;
@@ -1373,7 +1409,7 @@ impl Account {
                 }
                 "settings" | "photos-settings" | "faces-settings" | "folders" | "backups" | "server-settings" | "storage" => {
                     // The draft is empty after Save/Cancel; it is kept when the window comes back from the app tab.
-                    self.open(Dialog::Settings);
+                    self.open(ctx, Dialog::Settings);
                     // People's off page (frame 7.4): Settings → Photos scrolled to Face recognition.
                     self.scroll_faces = req == "faces-settings";
                     let owner = me().is_some_and(|m| m.owner);
@@ -1413,7 +1449,7 @@ impl Account {
                     }
                 }
                 "security" => {
-                    self.open(Dialog::Security);
+                    self.open(ctx, Dialog::Security);
                     self.ts_on = None;
                     self.ts_setup = None;
                     self.ts_codes = None;
@@ -1423,12 +1459,12 @@ impl Account {
                     self.load_devices(ctx);
                 }
                 "devices" => {
-                    self.open(Dialog::Devices);
+                    self.open(ctx, Dialog::Devices);
                     self.devices_of.clear();
                     self.load_devices(ctx);
                 }
                 "people" => {
-                    self.open(Dialog::People);
+                    self.open(ctx, Dialog::People);
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
                 }
                 "signout" => call(&self.inbox, ctx, Method::Post, "api/logout", None, |v| {
@@ -1447,7 +1483,7 @@ impl Account {
         if SIGN_IN.with(|s| *s.borrow()) && !crate::signin_again::box_may_open(now_ms(), self.last_key) {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         } else if SIGN_IN.with(|s| std::mem::take(&mut *s.borrow_mut())) && !leaving && !matches!(self.dialog, Dialog::Setup | Dialog::SignUp) {
-            self.open(Dialog::SignIn);
+            self.open(ctx, Dialog::SignIn);
         }
         BOX_OPEN.with(|b| b.set(matches!(self.dialog, Dialog::SignIn)));
     }
@@ -1595,7 +1631,7 @@ impl Account {
             // leaving the page now: say so with the sign-in box, as before.
             RENEW.with(|r| *r.borrow_mut() = false);
             self.renew_waiting = None;
-            self.open(Dialog::SignIn);
+            self.open(ctx, Dialog::SignIn);
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(1000));
@@ -1613,7 +1649,7 @@ impl Account {
         }
     }
 
-    fn open(&mut self, d: Dialog) {
+    fn open(&mut self, ctx: &egui::Context, d: Dialog) {
         if self.dialog == d {
             return;
         }
@@ -1624,8 +1660,12 @@ impl Account {
         self.password.clear();
         self.password2.clear();
         self.current.clear();
-        self.remove_armed = None;
+        self.remove_ask = None;
         self.device_armed = None;
+        // The sign-in box may come over the window for a new password: what is typed there waits.
+        if self.dialog != Dialog::SignIn {
+            self.new_password.close(ctx);
+        }
         // Your own name only in "Your profile": People's "Their name" shares the field.
         match me().filter(|_| self.dialog == Dialog::Profile) {
             Some(me) => {
@@ -1689,6 +1729,7 @@ impl Account {
             Dialog::TwoStep => self.two_step_ui(ctx, None),
             Dialog::Security => self.security_ui(ctx),
         }
+        self.new_password_ui(ctx);
         self.restarting_ui(ctx);
         house::show_toast(ctx);
         crate::avatar::editor_ui(ctx);
@@ -2140,7 +2181,7 @@ impl Account {
         if !saved || self.backups.not_kept() {
             self.backups.put_away();
         } else {
-            self.open(Dialog::Settings);
+            self.open(ctx, Dialog::Settings);
             self.settings_tab = 3;
             if let Some(body) = self.backups.window_save() {
                 self.send_backup_settings(ctx, body);
@@ -3075,7 +3116,7 @@ impl Account {
         }
         if want && js_sys::Reflect::get(&w, &"__ssWantSignUp".into()).is_ok_and(|v| v.is_truthy()) {
             let _ = js_sys::Reflect::set(&w, &"__ssWantSignUp".into(), &false.into());
-            self.open(Dialog::SignUp);
+            self.open(ctx, Dialog::SignUp);
             ctx.request_repaint();
         }
     }
@@ -3109,7 +3150,7 @@ impl Account {
             go |= house::actions(ui, &["Create account"]).is_some();
         });
         if back {
-            self.open(Dialog::SignIn);
+            self.open(ctx, Dialog::SignIn);
         } else if go && !self.busy {
             if self.password != self.password2 {
                 self.error = Some("The two passwords are different.".into());
@@ -3618,30 +3659,28 @@ impl Account {
         let mut close = false;
         let mut cancel = false;
         let mut add = false;
-        let mut remove = None;
+        let mut pick = None;
         let mut unlink: Option<String> = None;
         let mut two_off: Option<String> = None;
         let mut devices_of = None;
         let me = me().unwrap_or_default();
+        let sso_only = self.sso.as_ref().is_some_and(|s| s.only);
         house::dialog(ctx, "starsheets_people", 460.0, "People", Some(&mut close), |ui| {
             house::note(ui, "Everyone with an account on this server. Each person sees only their own files and the ones shared with them.");
             house::gap(ui);
-            for Person { me: p, link: linked, password, two_step } in self.people.clone() {
+            for person in self.people.clone() {
+                let who_now = person.who();
+                let Person { me: p, link: linked, password, two_step } = person;
+                let may_set = set_password::may_set(sso_only, &me.username, &p.username, p.owner);
                 let who = starbase_design::ui::PersonName::listed(&p.name, &p.username);
                 let picture = |ui: &mut Ui| {
                     crate::avatar::show(ui, &p.username, &p.name, &p.colour, 28.0);
                 };
-                // One line: picture, name, Owner, Devices, Remove. What only some people have stands below it.
+                // One line: picture, name, Owner, Devices, and "⋮" with what is rarely needed. What only some people have stands below it.
                 starbase_design::ui::person_line(ui, crate::theme::look(), who, picture, |ui| {
-                    if !p.owner && p.username != me.username {
-                        let armed = self.remove_armed.as_deref() == Some(p.username.as_str());
-                        if ui.add(house::link(if armed { "Click again to remove" } else { "Remove" })).clicked() {
-                            if armed {
-                                remove = Some(p.username.clone());
-                            } else {
-                                self.remove_armed = Some(p.username.clone());
-                            }
-                        }
+                    let may_remove = !p.owner && p.username != me.username;
+                    if let Some(what) = set_password::more(ui, &p.username, &p.name, may_set, may_remove) {
+                        pick = Some((what, who_now));
                     }
                     if ui.add(house::link("Devices")).on_hover_text("The desktop apps connected to this account").clicked() {
                         devices_of = Some(p.username.clone());
@@ -3676,11 +3715,11 @@ impl Account {
                                     unlink = Some(p.username.clone());
                                 }
                             } else {
-                                house::note_with_tip(
-                                    ui,
-                                    "· no password",
-                                    "They sign in only through single sign-on, so the link stays until they set a password themselves (their picture › Sign-in and security).",
-                                );
+                                let mut why = "They sign in only through single sign-on, so the link stays until they set a password themselves (their picture › Sign-in and security).".to_string();
+                                if may_set {
+                                    why.push_str(" Or set a new password for them (⋮): that ends the link.");
+                                }
+                                house::note_with_tip(ui, "· no password", &why);
                             }
                         });
                     }
@@ -3708,7 +3747,7 @@ impl Account {
             }
         });
         if let Some(who) = devices_of {
-            self.open(Dialog::Devices);
+            self.open(ctx, Dialog::Devices);
             self.devices_of = who;
             self.load_devices(ctx);
         } else if close || cancel {
@@ -3724,16 +3763,54 @@ impl Account {
                 Some(json!({ "name": self.name, "username": self.username, "password": self.password })),
                 move |_| Reply::Done(format!("Added {who}.")),
             );
-        } else if let Some(who) = remove {
-            self.remove_armed = None;
-            let url = format!("api/users?username={}", crate::files::enc(&who));
-            call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Removed {who}.")));
+        } else if let Some((what, who)) = pick {
+            match what {
+                set_password::Pick::Remove => self.remove_ask = Some((who.username, who.name)),
+                set_password::Pick::NewPassword => {
+                    (self.done, self.error) = (None, None);
+                    let url = format!("api/devices?username={}", crate::files::enc(&who.username));
+                    let opening = self.new_password.open(ctx, who);
+                    let apps = move |v: Json| Reply::PersonApps(opening, v.as_array().map(Vec::len));
+                    call_with(&self.inbox, ctx, Method::Get, &url, None, None, apps, move |_| Reply::PersonApps(opening, None));
+                }
+            }
         } else if let Some(who) = two_off {
             let url = format!("api/users/2fa?username={}", crate::files::enc(&who));
             call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Turned off {who}'s two-step sign-in.")));
         } else if let Some(who) = unlink {
             let url = format!("api/users/sso?username={}", crate::files::enc(&who));
             call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Removed {who}'s single sign-on link.")));
+        }
+        self.remove_ask_ui(ctx);
+    }
+
+    /// "Remove Ben?": the question before somebody's account goes.
+    fn remove_ask_ui(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::Confirm;
+        let Some((who, name)) = &self.remove_ask else { return };
+        match set_password::ask_remove(ctx, who, name) {
+            Confirm::Open => {}
+            Confirm::Cancel => self.remove_ask = None,
+            Confirm::Yes => {
+                let url = format!("api/users?username={}", crate::files::enc(who));
+                let who = who.clone();
+                self.remove_ask = None;
+                call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Removed {who}.")));
+            }
+        }
+    }
+
+    /// The window for somebody's new password; it waits, unseen, while the sign-in box is open.
+    fn new_password_ui(&mut self, ctx: &egui::Context) {
+        if self.dialog == Dialog::SignIn {
+            return;
+        }
+        if let Some(set_password::Request { opening, name, body }) = self.new_password.ui(ctx) {
+            let failed = name.clone();
+            let done = move |_| Reply::PersonPassword(opening, name, Ok(()));
+            call_with(&self.inbox, ctx, Method::Post, set_password::URL, Some(body), None, done, move |why| {
+                Reply::PersonPassword(opening, failed, Err(why))
+            });
         }
     }
 }

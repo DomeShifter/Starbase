@@ -1,0 +1,266 @@
+//! Card 689, with real keys and clicks: a page with the rows' "⋮" and the window. `asked` is what
+//! the page would send to the server.
+use egui::{Event, Key, Modifiers, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use starbase_design::ui::Confirm;
+
+use super::*;
+
+const SET: &str = "Set a new password…";
+const REMOVE: &str = "Remove…";
+
+struct Page {
+    /// (username, name, owner); "ada" is the signed-in owner.
+    people: Vec<(&'static str, &'static str, bool)>,
+    sso_only: bool,
+    picked: Vec<(Pick, String)>,
+    window: NewPassword,
+    asked: Vec<Request>,
+}
+type H = Harness<'static, Page>;
+
+fn page(sso_only: bool) -> H {
+    let people = vec![("ada", "Ada", true), ("olga", "Olga", true), ("ben", "Ben", false)];
+    let page = Page { people, sso_only, picked: Vec::new(), window: NewPassword::default(), asked: Vec::new() };
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
+        |ui, p: &mut Page| {
+            for (username, name, owner) in p.people.clone() {
+                let (set, remove) = (may_set(p.sso_only, "ada", username, owner), !owner && username != "ada");
+                if let Some(pick) = more(ui, username, name, set, remove) {
+                    p.picked.push((pick, username.to_string()));
+                }
+            }
+            let ctx = ui.ctx().clone();
+            p.asked.extend(p.window.ui(&ctx));
+        },
+        page,
+    );
+    h.run_steps(3);
+    h
+}
+
+fn ben() -> Who {
+    Who { username: "ben".into(), name: "Ben".into(), ..Who::default() }
+}
+
+fn open(h: &mut H, who: Who) -> u64 {
+    let ctx = h.ctx.clone();
+    let opening = h.state_mut().window.open(&ctx, who);
+    h.run_steps(4);
+    opening
+}
+
+fn write(h: &mut H, text: &str) {
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+fn press(h: &mut H, key: Key) {
+    h.key_press(key);
+    h.run_steps(3);
+}
+
+fn typed(h: &H) -> Option<&str> {
+    h.state().window.window.as_ref().map(|w| w.typed.as_str())
+}
+
+fn answer(h: &mut H, opening: u64, answer: Result<(), String>) -> Option<Result<String, String>> {
+    let ctx = h.ctx.clone();
+    let said = h.state_mut().window.answered(&ctx, opening, "Ben", answer);
+    h.run_steps(4);
+    said
+}
+
+/// What the "⋮" of `username` offers; None: there is no "⋮".
+fn offered(h: &mut H, name: &str) -> Option<Vec<&'static str>> {
+    let button = format!("More options for {name}");
+    h.query_by_label(&button)?.click();
+    h.run_steps(4);
+    let rows = [SET, REMOVE].into_iter().filter(|l| h.query_by_label(l).is_some()).collect();
+    press(h, Key::Escape);
+    assert!(h.query_by_label(SET).is_none() && h.query_by_label(REMOVE).is_none(), "the menu is closed again");
+    Some(rows)
+}
+
+#[test]
+fn it_is_offered_where_the_server_allows_it_and_never_for_yourself() {
+    let mut h = page(false);
+    assert_eq!(offered(&mut h, "Ada"), None, "your own row");
+    assert_eq!(offered(&mut h, "Olga"), Some(vec![SET]), "another owner");
+    assert_eq!(offered(&mut h, "Ben"), Some(vec![SET, REMOVE]));
+    let mut h = page(true);
+    assert_eq!(offered(&mut h, "Ada"), None);
+    assert_eq!(offered(&mut h, "Olga"), Some(vec![SET]), "owners sign in with a password there too");
+    assert_eq!(offered(&mut h, "Ben"), Some(vec![REMOVE]), "a password would be no use to him there");
+}
+
+#[test]
+fn a_pick_says_which_and_whose() {
+    let mut h = page(false);
+    for (row, pick) in [(SET, Pick::NewPassword), (REMOVE, Pick::Remove)] {
+        h.get_by_label("More options for Ben").click();
+        h.run_steps(4);
+        h.get_by_label(row).click();
+        h.run_steps(4);
+        assert_eq!(std::mem::take(&mut h.state_mut().picked), [(pick, "ben".to_string())]);
+        assert!(h.query_by_label(row).is_none(), "the menu closes");
+    }
+}
+
+#[test]
+fn one_right_request_and_no_second_while_it_is_on_its_way() {
+    let mut h = page(false);
+    let opening = open(&mut h, ben());
+    write(&mut h, "horse battery");
+    press(&mut h, Key::Enter);
+    press(&mut h, Key::Enter);
+    h.get_by_label("Set password").click();
+    h.run_steps(3);
+    let asked = std::mem::take(&mut h.state_mut().asked);
+    assert_eq!(asked.len(), 1, "sent once");
+    assert_eq!(asked[0].body, json!({ "username": "ben", "password": "horse battery" }));
+    assert_eq!((asked[0].opening, asked[0].name.as_str()), (opening, "Ben"));
+    assert_eq!(URL, "api/users/password", "nothing of it in the address");
+    let said = answer(&mut h, opening, Ok(())).expect("People says it").expect("it went well");
+    assert!(said.starts_with("Ben has a new password.") && !said.contains("horse"), "{said}");
+    assert_eq!(typed(&h), None, "the window is closed and the password gone");
+}
+
+#[test]
+fn nothing_is_sent_for_an_empty_box_or_a_closed_window() {
+    let mut h = page(false);
+    open(&mut h, ben());
+    press(&mut h, Key::Enter);
+    h.get_by_label("Set password").click();
+    h.run_steps(3);
+    assert_eq!(typed(&h), Some(""), "still open, nothing sent");
+    write(&mut h, "horse battery");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(typed(&h), None);
+    // Escape leaves the box first, then closes the window.
+    open(&mut h, ben());
+    write(&mut h, "horse battery");
+    press(&mut h, Key::Escape);
+    assert_eq!(typed(&h), Some("horse battery"));
+    press(&mut h, Key::Escape);
+    assert_eq!(typed(&h), None);
+    assert!(h.state().asked.is_empty());
+}
+
+#[test]
+fn the_next_window_is_empty_and_undo_brings_nothing_back() {
+    let mut h = page(false);
+    open(&mut h, ben());
+    for part in ["horse", " battery"] {
+        write(&mut h, part);
+        // The box makes an undo step when the text rests for a second.
+        h.run_steps(90);
+    }
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    open(&mut h, Who { username: "olga".into(), ..Who::default() });
+    assert_eq!(typed(&h), Some(""));
+    for _ in 0..3 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(2);
+    }
+    assert_eq!(typed(&h), Some(""));
+}
+
+#[test]
+fn a_refusal_is_shown_and_what_was_typed_stays() {
+    let mut h = page(false);
+    let opening = open(&mut h, ben());
+    write(&mut h, "short");
+    press(&mut h, Key::Enter);
+    let why = "The password needs at least 8 characters.";
+    assert_eq!(answer(&mut h, opening, Err(why.into())), None, "the window says it, not People");
+    assert!(h.query_by_label(why).is_some(), "the server's words");
+    assert_eq!(typed(&h), Some("short"));
+    // The keys are in the box again: type on and send.
+    write(&mut h, "er is fine");
+    press(&mut h, Key::Enter);
+    let asked = &h.state().asked;
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].body["password"], "shorter is fine");
+    assert!(h.query_by_label(why).is_none(), "the old refusal is gone");
+}
+
+#[test]
+fn a_late_answer_never_touches_another_window() {
+    let mut h = page(false);
+    let first = open(&mut h, ben());
+    write(&mut h, "horse battery");
+    press(&mut h, Key::Enter);
+    let second = open(&mut h, Who { username: "olga".into(), name: "Olga".into(), ..Who::default() });
+    write(&mut h, "for olga");
+    h.state_mut().window.apps(first, Some(0));
+    assert_eq!(h.state().window.window.as_ref().and_then(|w| w.apps), None);
+    assert_eq!(answer(&mut h, first, Err("No such person.".into())), Some(Err("New password for Ben: No such person.".into())));
+    assert!(answer(&mut h, first, Ok(())).is_some_and(|s| s.is_ok()));
+    assert_eq!(typed(&h), Some("for olga"));
+    assert!(h.query_by_label("No such person.").is_none());
+    h.state_mut().window.apps(second, Some(0));
+    assert_eq!(h.state().window.window.as_ref().and_then(|w| w.apps), Some(0));
+}
+
+#[test]
+fn the_password_is_hidden_until_asked_for() {
+    let mut h = page(false);
+    open(&mut h, ben());
+    write(&mut h, "horse battery");
+    assert!(h.state().window.window.as_ref().is_some_and(|w| !w.show));
+    h.get_by_label("Show password").click();
+    h.run_steps(3);
+    assert!(h.state().window.window.as_ref().is_some_and(|w| w.show && w.typed == "horse battery"));
+}
+
+#[test]
+fn the_window_says_only_what_is_so_for_this_person() {
+    let first = "Ben is signed out on every device and signs in again with the new password.";
+    let last = " Tell them the password yourself: Starbase doesn't send it.";
+    assert_eq!(what_it_does(&ben(), Some(0)), format!("{first}{last}"));
+    assert_eq!(what_it_does(&ben(), Some(2)), format!("{first} Their desktop apps have to be connected again.{last}"));
+    assert_eq!(what_it_does(&ben(), None), format!("{first} Any desktop apps they use have to be connected again.{last}"));
+    let all = Who { link: Some("ben@example.com at Keycloak".into()), two_step: true, ..ben() };
+    assert_eq!(
+        what_it_does(&all, Some(0)),
+        format!(
+            "{first} Signing in with ben@example.com at Keycloak stops working until they link it again. They still need a code from their phone too, because two-step sign-in stays on.{last}"
+        )
+    );
+    let unnamed = Who { username: "ben".into(), name: " ".into(), ..Who::default() };
+    assert!(what_it_does(&unnamed, Some(0)).starts_with("ben is signed out"));
+}
+
+#[test]
+fn a_change_in_the_list_reaches_the_open_window() {
+    let mut h = page(false);
+    open(&mut h, Who { two_step: true, ..ben() });
+    write(&mut h, "horse battery");
+    h.state_mut().window.people([Who { username: "olga".into(), two_step: true, ..Who::default() }, ben()].into_iter());
+    let w = h.state().window.window.as_ref().expect("open");
+    assert_eq!((&w.who, w.typed.as_str()), (&ben(), "horse battery"));
+}
+
+#[test]
+fn removing_asks_first_and_escape_keeps_the_person() {
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
+        |ui, said: &mut Vec<Confirm>| {
+            let ctx = ui.ctx().clone();
+            said.push(ask_remove(&ctx, "ben", "Ben"));
+        },
+        Vec::new(),
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove Ben?").is_some());
+    assert!(h.state().iter().all(|c| *c == Confirm::Open));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().contains(&Confirm::Cancel) && !h.state().contains(&Confirm::Yes));
+    h.get_by_label("Remove").click();
+    h.run_steps(2);
+    assert!(h.state().contains(&Confirm::Yes));
+}

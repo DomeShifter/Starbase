@@ -35,7 +35,8 @@ Starbase Sheets keep working alongside, unless you turn that off.
   at Keycloak": what the service called them at their last sign-in, and the service's name,
   `STARBASE_OIDC_LABEL` or its address; the service's own ids show on hover), with "Remove
   link" (not for an account with no password). Removing a link ends the sessions made through it
-  at once. With `STARBASE_OIDC_ONLY` only owners can unlink.
+  at once. With `STARBASE_OIDC_ONLY` only owners can unlink, and a new password for anyone else
+  is refused, because it couldn't be used.
 - **Owners.** Nobody becomes owner just by signing in. With `STARBASE_OIDC_OWNER_GROUP`
   set, members of that group are owners (they still need an account: see New accounts) and
   people who leave it stop being owners (checked at
@@ -172,9 +173,11 @@ up, use `one_factor`.
 Authelia keeps each person's id for Starbase Sheets (the subject) in its own database. If that
 database is reset (or `storage.encryption_key` is lost), everyone gets a new id, and their next
 sign-in makes a second account (`alice2`). So keep Authelia's database. If it happens anyway:
-the owner removes the new accounts (People › Remove; their files go to the owner), then each
+the owner removes the new accounts (People › ⋮ › Remove; their files go to the owner), then each
 person signs in to their old account with its password and links it again (an account made
-through single sign-on has no password: the owner sets one first in People).
+through single sign-on has no password: the owner sets one first in People › ⋮ › Set a new
+password). With `STARBASE_OIDC_ONLY=on` passwords work only for owners: turn it off for the time
+this takes, and on again when everyone is linked.
 
 ## Authentik
 
