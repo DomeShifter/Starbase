@@ -36,6 +36,8 @@ mod bigmove_tests;
 mod bin;
 #[cfg(test)]
 mod bin_tests;
+#[cfg(test)]
+mod binned_tests;
 mod chosen_folder;
 #[cfg(test)]
 mod chosen_folder_tests;
@@ -545,6 +547,8 @@ pub struct Home {
     load_failed: Option<String>,
     /// A folder to open once the list arrives (?dir= in the address).
     open_dir: Option<String>,
+    /// What Sheets or Docs just moved to the bin, until the first list is here (card 639).
+    binned: Option<starbase_design::drive::Binned>,
     /// An app page to open once the list arrives (?app= in the address, card #51).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     open_app: Option<String>,
@@ -1319,7 +1323,9 @@ impl Home {
         self.shared_files = list("files");
         self.people = v["people"].as_array().into_iter().flatten().map(|p| (s(p, "username"), Person { name: s(p, "name") })).collect();
         self.first_view();
-        if let Some(dir) = self.open_dir.take() {
+        // Without an address of its own: the folder the file just binned was in, when it is one of mine.
+        let binned_in = self.binned.as_ref().filter(|b| b.space.is_empty() || b.space == self.space).map(|b| parent_of(&b.original).to_string());
+        if let Some(dir) = self.open_dir.take().or(binned_in.filter(|d| !d.is_empty())) {
             self.go_folder(&dir);
         }
         // Forget pictures of files that went away. A document's picture is sent by StarDocs just
@@ -2408,6 +2414,7 @@ impl Home {
             self.boot_notes(ctx);
             self.load_view();
             self.open_dir = self.store.start_dir();
+            self.binned = self.store.take_binned();
             self.open_app = self.store.start_app();
             // Card 295: an old link naming only a board or notebook means that app too.
             #[cfg(target_arch = "wasm32")]
@@ -2478,6 +2485,9 @@ impl Home {
                 Reply::Listed(seq, v) => {
                     self.list_flight.applied = seq;
                     self.take_list(v);
+                    if self.load_failed.is_none() {
+                        self.say_binned(ctx);
+                    }
                     self.let_go_of_replaced(ctx);
                     if seq == self.list_flight.seq {
                         self.list_flight_done(ctx);

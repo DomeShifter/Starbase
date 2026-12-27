@@ -811,6 +811,11 @@ pub fn fit_name(ui: &Ui, name: &str, room: f32) -> String {
 }
 
 const NAME_TEXT_KEY: &str = "starbase_header_name_text";
+/// The open name box: missing before all of its name was selected, `false` once it is, `true` from the first move or
+/// letter in it.
+const NAME_PICKED_KEY: &str = "starbase_header_name_picked";
+/// The name as the open box began.
+const NAME_FROM_KEY: &str = "starbase_header_name_from";
 
 /// The file name in the header, shared by every app so the name's text starts at the same x
 /// everywhere: shown, it is a plain click-to-rename label (no button padding); renaming, a text
@@ -828,8 +833,15 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         if may_rename && r.clicked() {
             *draft = Some(name.to_string());
         }
+        ui.data_mut(|d| {
+            d.remove_temp::<bool>(egui::Id::unique(NAME_PICKED_KEY));
+            d.remove_temp::<String>(egui::Id::unique(NAME_FROM_KEY));
+        });
         return None;
     };
+    // The file can get its real name under the open box (it was still opening, or somebody renamed it): a box in which
+    // nobody typed anything must not put the old one back.
+    let from = ui.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique(NAME_FROM_KEY), || text.clone()).clone());
     // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
     let font = font(ui.ctx(), NAME_TEXT);
     let width = (text_width(ui, text, NAME_TEXT) + 18.0).clamp(40.0, room.max(40.0));
@@ -837,12 +849,18 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         .scope(|ui| {
             let v = ui.visuals_mut();
             let accent = v.selection.bg_fill;
-            v.selection.stroke = Stroke::new(2.0, accent);
+            // egui gives the selected letters the colour of the outline, which it draws too: the letters get a colour
+            // that reads on the selection, and the outline is drawn below.
+            let picked = if v.dark_mode { crate::deep_space::DARK } else { crate::deep_space::LIGHT };
+            v.selection.bg_fill = crate::ui::rgb(picked.sel);
+            v.selection.stroke = Stroke::new(0.0, crate::ui::rgb(picked.sel_text));
             for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
                 w.bg_stroke = Stroke::new(2.0, accent);
                 w.corner_radius = egui::CornerRadius::same(4);
             }
-            ui.add(egui::TextEdit::singleline(text).font(font).text_color(colour).margin(vec2(6.0, 0.0)).desired_width(width))
+            let r = ui.add(egui::TextEdit::singleline(text).font(font).text_color(colour).margin(vec2(6.0, 0.0)).desired_width(width));
+            ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(2.0, accent), egui::StrokeKind::Inside);
+            r
         })
         .inner;
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(NAME_TEXT_KEY), r.rect.shrink2(vec2(6.0, 0.0))));
@@ -858,7 +876,8 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
     let pressed_elsewhere = pressed && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| !r.rect.contains(p)));
     let ended = (r.lost_focus() && (pressed || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab)))) || pressed_elsewhere;
     // So `ui::keep_keys`, which leaves the keyboard to another box, is not for this one.
-    if !r.has_focus() && !ended && !crate::ui::is_covered(ui) {
+    let asked = !r.has_focus() && !ended && !crate::ui::is_covered(ui);
+    if asked {
         r.request_focus();
     }
     if r.has_focus() {
@@ -866,13 +885,19 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
             m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
         });
     }
-    // The whole name starts selected, so typing replaces it.
-    if r.gained_focus()
-        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
-    {
-        let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    // The whole name starts selected, so typing replaces it. It stays so, also when the page or the closing menu search
+    // took the keyboard for a moment, until somebody moves in the name or types: from then on it is never selected again.
+    let picked = egui::Id::unique(NAME_PICKED_KEY);
+    let mut state = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+    let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    let was_all = ui.data(|d| d.get_temp::<bool>(picked));
+    let moved = was_all == Some(false) && r.has_focus() && !r.gained_focus() && !asked && state.cursor.char_range() != Some(all);
+    if text.as_str() != name || moved {
+        ui.data_mut(|d| d.insert_temp(picked, true));
+    } else if was_all != Some(true) {
         state.cursor.set_char_range(Some(all));
         state.store(ui.ctx(), r.id);
+        ui.data_mut(|d| d.insert_temp(picked, false));
     }
     let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ended || cancel {
@@ -880,7 +905,11 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
         let new = text.trim().to_string();
         *draft = None;
-        if !cancel && !new.is_empty() && new != name {
+        ui.data_mut(|d| {
+            d.remove_temp::<bool>(picked);
+            d.remove_temp::<String>(egui::Id::unique(NAME_FROM_KEY));
+        });
+        if !cancel && !new.is_empty() && new != name && new != from.trim() {
             return Some(new);
         }
     }
@@ -1325,6 +1354,108 @@ mod tests {
         }
         assert_eq!(renamed.as_deref(), Some("New"));
         assert!(draft.is_none(), "Enter closes the box");
+    }
+
+    /// The name is selected as its box opens: its letters had the colour of the selection behind them.
+    #[test]
+    fn the_selected_name_can_be_read() {
+        for dark in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+            let mut draft = Some("Report".to_string());
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    name_box(ui, "Report", &mut draft, 300.0, true, Color32::BLACK);
+                });
+                out.textures_delta.clear();
+                seen = out
+                    .shapes
+                    .iter()
+                    .filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.galley.clone()) } else { None })
+                    .flat_map(|g| g.rows.iter().flat_map(|r| r.row.visuals.mesh.vertices.iter().map(|v| v.color)).collect::<Vec<_>>())
+                    .collect();
+                seen.sort_by_key(|c| c.to_array());
+                seen.dedup();
+            }
+            let hex = |c: &Color32| (u32::from(c.r()) << 16) | (u32::from(c.g()) << 8) | u32::from(c.b());
+            assert_eq!(seen.len(), 2, "the selection and the letters on it, dark: {dark}: {seen:?}");
+            assert!(crate::contrast(hex(&seen[0]), hex(&seen[1])) >= 4.5, "dark: {dark}: {seen:?}");
+        }
+    }
+
+    /// Card 639: version history covers the box for a while. The name is picked as the box opens, not again when the
+    /// keyboard comes back: typing goes on at the caret, also in a name that is still as it was.
+    #[test]
+    fn the_name_is_picked_once_for_each_opening() {
+        let ctx = egui::Context::default();
+        let mut draft = Some("Report".to_string());
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let text = |t: &str| egui::Event::Text(t.into());
+        let frame = |events: Vec<egui::Event>, covered: bool, draft: &mut Option<String>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                if !covered {
+                    name_box(ui, "Report", draft, 300.0, true, Color32::BLACK);
+                }
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(vec![], false, &mut draft);
+        }
+        frame(vec![key(egui::Key::End)], false, &mut draft);
+        for _ in 0..3 {
+            frame(vec![], true, &mut draft);
+        }
+        for _ in 0..3 {
+            frame(vec![], false, &mut draft);
+        }
+        frame(vec![text("s")], false, &mut draft);
+        assert_eq!(draft.as_deref(), Some("Reports"), "added at the caret");
+        frame(vec![key(egui::Key::Escape)], false, &mut draft);
+        assert_eq!(draft, None);
+        draft = Some("Report".to_string());
+        for _ in 0..3 {
+            frame(vec![], false, &mut draft);
+        }
+        frame(vec![text("s")], false, &mut draft);
+        assert_eq!(draft.as_deref(), Some("s"), "the next opening picks all of it again");
+    }
+
+    /// Card 639, all three apps: the box opened over the stand-in of a file still coming. Untouched, it renames nothing;
+    /// a name that was typed counts.
+    #[test]
+    fn a_name_nobody_typed_never_replaces_the_files_own() {
+        for (typed, want) in [(None, None), (Some("Trips"), Some("Trips"))] {
+            let ctx = egui::Context::default();
+            let mut draft = Some("Untitled".to_string());
+            let mut renamed = None;
+            let mut frame = |events: Vec<egui::Event>, name: &str| {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    if let Some(new) = name_box(ui, name, &mut draft, 300.0, true, Color32::BLACK) {
+                        renamed = Some(new);
+                    }
+                });
+                out.textures_delta.clear();
+            };
+            for _ in 0..3 {
+                frame(vec![], "Untitled");
+            }
+            if let Some(t) = typed {
+                frame(vec![egui::Event::Text(t.into())], "Untitled");
+            }
+            for _ in 0..2 {
+                frame(vec![], "Budget");
+            }
+            let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            frame(vec![enter], "Budget");
+            frame(vec![], "Budget");
+            assert_eq!(renamed.as_deref(), want, "typed: {typed:?}");
+            assert_eq!(draft, None);
+        }
     }
 
     /// Card 284: a press on the page (which grabs the keyboard in the same frame) saves the new

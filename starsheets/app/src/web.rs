@@ -473,7 +473,6 @@ impl eframe::App for WebShell {
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
-            self.find.close(&ctx);
             self.files.history_ui(&mut self.app, ui);
             self.messages.ui(&mut self.app, &ctx);
             self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
@@ -484,6 +483,7 @@ impl eframe::App for WebShell {
         }
         // Which box had the keyboard as this frame began (see the check before the grid).
         let focus_at_start = ui.ctx().memory(|m| m.focused());
+        self.files.history_paste(ui.ctx());
         // Our panels first, so they sit above GridCraft's formula bar and grid.
         self.shell.ui(&mut self.app, ui);
         let focus_at_start = self.find.ui(&mut self.app, ui, focus_at_start);
@@ -512,6 +512,7 @@ impl eframe::App for WebShell {
         }
         crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
+        self.files.history_keys(&ctx);
         crate::dvpanel::delete_key(&mut self.app);
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).

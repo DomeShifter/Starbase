@@ -26,6 +26,8 @@ pub const CHUNK: usize = 500;
 const UNDO_SECS: f64 = 30.0;
 /// "Undoing…" stays until its answer.
 const UNDOING_SECS: f64 = 3600.0;
+/// Answers this close together are one press (Hide for several people).
+const OTHERS_SECS: f64 = 3.0;
 
 /// One fixing job on many faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +72,8 @@ pub struct Fix {
     /// The last press, which the bar and its Undo are about, and how many there were.
     pub press: Option<Press>,
     pub presses: u64,
+    /// Faces left alone for another account in the last answers, and until when the next one adds to them.
+    pub others: Option<(usize, f64)>,
     /// The last press was refused (all or part): Retry brings the bar back.
     pub retried: bool,
     /// Test hook: the last job sent (act, faces or pictures, chunks, the name given).
@@ -119,6 +123,8 @@ pub struct Press {
     out: usize,
     changed: usize,
     left: usize,
+    /// Of `left`: another account has named them.
+    theirs: usize,
     refused: bool,
     undoing: bool,
 }
@@ -137,6 +143,7 @@ impl Default for Press {
             out: 0,
             changed: 0,
             left: 0,
+            theirs: 0,
             refused: false,
             undoing: false,
         }
@@ -146,10 +153,13 @@ impl Default for Press {
 impl Press {
     /// What the server did, once every part has answered.
     fn words(&self) -> String {
-        let left = match self.left {
+        let left = match self.left - self.theirs.min(self.left) {
             0 => String::new(),
             n => format!("{} had changed meanwhile and {} left alone.", n, if n == 1 { "was" } else { "were" }),
         };
+        let theirs = theirs_words(self.theirs);
+        let how = if self.theirs > 0 && self.job == Job::Remove { "To take out a wrong face, name this person first." } else { "" };
+        let left = [left.as_str(), &theirs, how].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         if self.changed == 0 {
             return format!("Nothing was changed. {left}").trim_end().to_string();
         }
@@ -163,11 +173,21 @@ impl Press {
     }
 }
 
+/// What is said of `n` faces that another account of this server has named: never who, or which name.
+pub(super) fn theirs_words(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 was left as it is: someone else has named it.".into(),
+        n => format!("{n} were left as they are: someone else has named them."),
+    }
+}
+
 /// The server's answer to one part of a press.
 #[derive(Debug)]
 pub enum Answer {
-    /// What the opened person is called now, faces changed, faces left alone.
-    Saved(Option<String>, usize, usize),
+    /// What the opened person is called now, faces changed, faces left alone, and how many of those
+    /// because another account named them.
+    Saved(Option<String>, usize, usize, usize),
     /// Why not, and what Retry sends (only when trying again can help).
     Refused(String, Option<(String, Json, &'static str)>),
 }
@@ -359,7 +379,7 @@ impl PhotoMode {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         let n = |k: &str| v[k].as_u64().map(|n| n as usize);
                         let changed = n("changed").or(v["faces"].as_array().map(Vec::len)).unwrap_or(asked);
-                        Answer::Saved(v["id"].as_str().map(str::to_string), changed, n("left").unwrap_or(0))
+                        Answer::Saved(v["id"].as_str().map(str::to_string), changed, n("left").unwrap_or(0), n("theirs").unwrap_or(0))
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -384,7 +404,9 @@ impl PhotoMode {
             p.out = p.out.saturating_sub(1);
             undoing = p.undoing;
             match &a {
-                Answer::Saved(_, changed, left) => (p.changed, p.left) = (p.changed + changed, p.left + left),
+                Answer::Saved(_, changed, left, theirs) => {
+                    (p.changed, p.left, p.theirs) = (p.changed + changed, p.left + left, p.theirs + theirs);
+                }
                 Answer::Refused(..) => p.refused = true,
             }
             if p.out == 0 && !p.undoing {
@@ -415,6 +437,15 @@ impl PhotoMode {
             }
             Answer::Refused(m, retry) => self.people_settled(ctx, store, Some(m), None, retry),
         }
+    }
+
+    /// Hide from the list or a person's menu left `n` faces that another account has named: said once, for
+    /// all the people of one press together (each has its own answer).
+    pub(in crate::home::photos) fn others_left(&mut self, ctx: &egui::Context, n: usize) {
+        let now = ctx.input(|i| i.time);
+        let before = self.alb.ppl.fix.others.filter(|o| now < o.1).map_or(0, |o| o.0);
+        self.alb.ppl.fix.others = Some((before + n, now + OTHERS_SECS));
+        self.say(ctx, theirs_words(before + n), None);
     }
 
     /// The Undo bar after a fix: Undo puts back what this press changed (the server knows what).
@@ -596,6 +627,22 @@ mod tests {
         let _ = pg.plan(0..200);
         pg.take_page(pg.generation, 0, Some(&json!({"total": n, "from": 0, "faces": faces, "version": "a"})));
         pg
+    }
+
+    #[test]
+    fn faces_another_account_named_are_said_apart_from_changed_ones() {
+        let p = |job, changed, left, theirs| Press { job, who: "Sam".into(), changed, left, theirs, ..Default::default() }.words();
+        assert_eq!(p(Job::Hide, 0, 1, 1), "Nothing was changed. 1 was left as it is: someone else has named it.");
+        assert_eq!(
+            p(Job::Hide, 0, 3, 2),
+            "Nothing was changed. 1 had changed meanwhile and was left alone. 2 were left as they are: someone else has named them."
+        );
+        assert_eq!(
+            p(Job::Remove, 0, 2, 2),
+            "Nothing was changed. 2 were left as they are: someone else has named them. To take out a wrong face, name this person first."
+        );
+        assert!(p(Job::Hide, 4, 2, 2).ends_with(" 2 were left as they are: someone else has named them."));
+        assert_eq!(p(Job::Hide, 0, 2, 0), "Nothing was changed. 2 had changed meanwhile and were left alone.", "as before");
     }
 
     #[test]

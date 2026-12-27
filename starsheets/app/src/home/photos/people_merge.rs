@@ -277,6 +277,17 @@ pub(super) fn merged_words(moved: &Card, kept: &Card) -> String {
     format!("Merged {} into {into}", pictures(moved.count))
 }
 
+/// Of the people joined into `name`, `n` stayed apart: another account calls them something else.
+fn apart_words(n: u64, name: &str) -> String {
+    let into = if name.is_empty() { "one group" } else { name };
+    let left = if n == 1 {
+        "1 was left as it is: someone else has given it another name.".to_string()
+    } else {
+        format!("{n} were left as they are: someone else has given them other names.")
+    };
+    format!("Merged the others into {into}. {left}")
+}
+
 /// Picker openings so far. Kept outside the merge state on purpose: leaving a person's page resets
 /// that state, and a per-state counter then gave the next picker the scroll id (and so the scroll
 /// position) of an earlier one (real input 2026-12-03: a wheel in one picker, then a picker opened
@@ -313,6 +324,10 @@ impl PhotoMode {
     pub(in crate::home) fn merged(&mut self, ctx: &egui::Context, store: &Backend, v: &Json, words: String, name: String) {
         let merge = v["merge"].as_i64().or_else(|| v["merge"].as_str().and_then(|s| s.parse().ok()));
         let until = ctx.input(|i| i.time) + NOTE_SECS;
+        let words = match v["theirs"].as_u64() {
+            None | Some(0) => words,
+            Some(n) => apart_words(n, &name),
+        };
         self.alb.ppl.merge.note = Some(Note { text: words, merge, until });
         let person = v["person"].as_str().map(str::to_string);
         if let Some(op) = self.alb.open.as_mut()
@@ -880,6 +895,22 @@ mod tests {
         press(&mut h, "people:merge-go");
         let m = &h.state().alb.ppl.merge;
         assert!(!m.confirm && m.from.is_none(), "no name goes: Merge goes at once, no confirm");
+    }
+
+    /// The merge says it when somebody stayed apart, still with Undo.
+    #[test]
+    fn a_merge_says_who_stayed_apart_without_a_name() {
+        for (theirs, text) in [
+            (0, "Merged 3 into Mae"),
+            (1, "Merged the others into Mae. 1 was left as it is: someone else has given it another name."),
+            (2, "Merged the others into Mae. 2 were left as they are: someone else has given them other names."),
+        ] {
+            let mut p = PhotoMode::default();
+            let v = json!({"person": "p1", "merge": 7, "left": theirs, "theirs": theirs});
+            p.merged(&egui::Context::default(), &Backend::default(), &v, "Merged 3 into Mae".into(), "Mae".into());
+            let s = p.alb.ppl.merge.test_state();
+            assert_eq!((s["note"].as_str(), s["note_undo"].as_bool()), (Some(text), Some(true)));
+        }
     }
 
     /// Back to the People list after a merge: the picker closes but the Undo bar stays.

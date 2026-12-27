@@ -201,6 +201,9 @@ impl Store for Retrying {
     fn start_app(&self) -> Option<String> {
         self.inner.start_app()
     }
+    fn take_binned(&self) -> Option<starbase_design::drive::Binned> {
+        self.inner.take_binned()
+    }
     fn start_new(&self) -> Option<String> {
         self.inner.start_new()
     }

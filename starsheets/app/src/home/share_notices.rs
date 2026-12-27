@@ -20,14 +20,39 @@ impl Home {
     pub(super) fn share_notices_arrived(&mut self, ctx: &egui::Context, list: Option<Vec<Notice>>) {
         if let Some(list) = list {
             self.drv.share_notices.arrived(ctx, list);
+            self.share_notice_waits(ctx);
         }
     }
 
     /// Every frame, after the message bar was drawn: a click on the notice sends ONE DELETE for
     /// that item and key, and Open then opens the item.
     pub(super) fn share_notice_ui(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.drv.share_notices.ui(ctx) else { return };
-        self.share_notice_acted(ctx, action);
+        if self.share_notice_waits(ctx) {
+            return;
+        }
+        let action = self.drv.share_notices.ui(ctx);
+        if let Some(action) = action {
+            self.share_notice_acted(ctx, action);
+        }
+    }
+
+    /// Whether Drive or Photos shows a message of its own ("... moved to bin   Undo", a failed move's "Try again"). It has
+    /// the place of the notices (this one, and "added you to the shared drive"), which wait until it has gone.
+    pub(super) fn own_message(&self, ctx: &egui::Context) -> bool {
+        let own = self.undo.note.is_some() || self.big.message.is_some() || starbase_design::ui::message_bar::own_showing(ctx);
+        if own {
+            // Look again when it may have gone; not every frame.
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        own
+    }
+
+    fn share_notice_waits(&mut self, ctx: &egui::Context) -> bool {
+        let waits = self.own_message(ctx);
+        if waits {
+            self.drv.share_notices.wait(ctx);
+        }
+        waits
     }
 
     /// What a click does: ONE DELETE for that item and key; Open then opens the item.

@@ -30,9 +30,10 @@ fn the_help_menu_is_the_shared_one() {
     }
 }
 
-/// Until Sheets takes the shared menus, only its Help menu does: the others keep their icons.
+/// The right-click menus and sheet tabs ask by the name alone, and keep the icons they had (the menu bar asks by
+/// its menu too: `row_icon`).
 #[test]
-fn the_sheets_menus_keep_their_icons() {
+fn the_right_click_menus_keep_their_icons() {
     let has = |menu: &str, name: &str| match menu {
         "File" => !["Share", "Rename"].contains(&name),
         "Edit" => !["Paste without formatting", "Select all"].contains(&name),

@@ -408,6 +408,8 @@ pub(super) enum Got {
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
     PersonIs(Option<String>),
+    /// The same, and how many faces were left alone because another account named them.
+    OthersLeft(Option<String>, usize),
     /// A change shown at once was refused: the screen goes back, with this message (card 257).
     PeopleFailed(String, Option<(String, Json, &'static str)>),
     /// A fix of faces on a person's page answered, or its Undo did (people_fix.rs): which press.
@@ -1330,6 +1332,10 @@ impl PhotoMode {
                 Got::DupsKeptMany(v) => self.dups_kept_many(ctx, store, v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
+                Got::OthersLeft(id, n) => {
+                    self.people_settled(ctx, store, None, id, None);
+                    self.others_left(ctx, n);
+                }
                 Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
                 Got::Fixed(press, a) => self.fix_answered(ctx, store, press, a),
                 Got::FixUndone(press, r) => self.fix_undone(ctx, store, press, r),

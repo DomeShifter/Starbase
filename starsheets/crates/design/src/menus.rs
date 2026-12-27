@@ -2,7 +2,7 @@
 //! sentence that explains it. Each app keeps its own table of rows and its own commands; a shared row in
 //! it is named from here (`Cmd(menus::SEARCH.name, …, menus::SEARCH.keys)`), and the app's icon lookup
 //! asks [`icon`] first. [`check`] is what each app's test runs over its own menus: Help in all three, the
-//! other menus in Slides (Sheets and Docs follow).
+//! other menus in Slides and Sheets (Docs follows).
 
 /// One menu row that means the same in every app.
 #[derive(Debug, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub const ALL: &[(&str, &[&Shared])] = &[
 
 /// Where an app shows other keys for a shared row than the others do: app, menu, row, its keys, and why.
 pub const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
-    ("Slides", "Insert", COMMENT.name, "", "the key does nothing there yet"),
+    ("Sheets", "Format › Text", STRIKETHROUGH.name, "Alt+Shift+5", "its own key, as in Google Sheets"),
     ("Slides", "Format", CLEAR_FORMATTING.name, "Ctrl+Space", "its engine's key, and PowerPoint's"),
     ("Slides", "Format › Text", SUPERSCRIPT.name, "", "its engine has another key, which is also the browser's zoom"),
     ("Slides", "Format › Text", SUBSCRIPT.name, "", "its engine has another key"),
