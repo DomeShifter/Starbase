@@ -317,13 +317,7 @@ fn toolbar_icons() -> starbase_design::rich_note::edit::toolbar::ToolbarIcons {
 fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
     let look = theme::look();
     crate::spelling::ensure_loaded();
-    starbase_design::rich_note::edit::link::set_spell(starbase_design::rich_note::edit::link::SpellHook {
-        generation: crate::spelling::generation,
-        check: crate::spelling::check_ranges,
-        suggest: crate::spelling::suggestions,
-        ignore: crate::spelling::ignore_word,
-        add: crate::spelling::add_word,
-    });
+    super::kanban_spell::lend_spelling();
     ui.label("Notes");
     let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
     let focused = starbase_design::rich_note::edit::has_focus(ui.ctx(), NOTE_EDIT);

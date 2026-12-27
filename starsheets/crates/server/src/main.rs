@@ -139,6 +139,8 @@ mod page_person;
 mod page_person_route_tests;
 #[cfg(test)]
 mod people_route_tests;
+#[cfg(test)]
+mod photocopy_tests;
 mod photolink;
 mod photos;
 mod place;

@@ -13,8 +13,8 @@
 
 use std::cell::RefCell;
 
+use starbase_design::ui::word_menu::{WORD_MENU_WIDTH, WordAct, WordHere, WordParts, WordSays, word_rows};
 use starbase_design::ui::{DictionaryParts, DictionaryWindow, dictionary_is_open};
-use starbase_spell::own_words::Entry;
 #[cfg(target_arch = "wasm32")]
 pub use starbase_spell::web::Browser;
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,6 +48,9 @@ pub struct State {
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::new());
     static DICTIONARY: RefCell<DictionaryWindow> = RefCell::default();
+    static SAYS: RefCell<WordSays> = RefCell::default();
+    /// The pass "My dictionary" was drawn in: over the page, or over Settings.
+    static DRAWN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 impl State {
@@ -256,8 +259,55 @@ pub fn test_state(editing: Option<&str>) -> serde_json::Value {
 }
 
 /// Add to dictionary, as it is written: now in the checker, then on the server.
+#[cfg(test)]
 pub fn add_word(word: &str) {
-    book(|b| b.add(&[Entry::new(word)], &Browser));
+    book(|b| b.add(&[starbase_spell::own_words::Entry::new(word)], &Browser));
+}
+
+/// The dictionary's rows in a menu on a word of the text, the same in every app. `target` = what the rows
+/// are called for the tests, with `add`, `remove` or `dictionary` after it.
+pub fn menu_rows(ui: &mut egui::Ui, here: &WordHere, target: &str) -> Option<WordAct> {
+    let look = crate::house::house_look();
+    let parts =
+        WordParts { look: &look, icon: &crate::icons::icon, target: &|ctx, name, rect| crate::house::target(ctx, &format!("{target}{name}"), rect) };
+    with(|s| word_rows(ui, &parts, &s.book, here, Some(s.prefs.lang), true))
+}
+
+/// Does what somebody chose there.
+pub fn word_act(ctx: &egui::Context, act: &WordAct) {
+    if SAYS.with_borrow_mut(|s| book(|b| s.act(ctx, b, &Browser, act))) {
+        open_dictionary();
+    }
+}
+
+/// Once a frame, before the page is drawn: the buttons of the message after a change of the dictionary, and
+/// the window "My dictionary" over the page.
+pub fn from_text(ctx: &egui::Context) {
+    if SAYS.with_borrow_mut(|s| book(|b| s.follow(ctx, b, &Browser))) {
+        open_dictionary();
+    }
+    dictionary(ctx);
+}
+
+/// The window "My dictionary" is open.
+#[cfg(test)]
+pub fn dictionary_open() -> bool {
+    DICTIONARY.with_borrow(DictionaryWindow::is_open)
+}
+
+/// What is typed in its search box.
+#[cfg(test)]
+pub fn dictionary_find() -> String {
+    DICTIONARY.with_borrow(|d| d.test_state()["find"].as_str().unwrap_or_default().to_string())
+}
+
+/// The checker as it is once the dictionary has come.
+#[cfg(test)]
+pub fn install_for_tests() {
+    with(|s| {
+        s.prefs = SpellPrefs { on: true, lang: Language::EnGb, grammar: true };
+        s.install(starbase_spell::Speller::embedded(Language::EnGb));
+    });
 }
 
 /// Opens the window "My dictionary", with the words as they are now on the account.
@@ -266,11 +316,13 @@ pub fn open_dictionary() {
     DICTIONARY.with_borrow_mut(DictionaryWindow::open);
 }
 
-/// Draws "My dictionary" while it is open. Call it before the window or page it lies on.
+/// Draws "My dictionary" while it is open, once a pass. Call it before the window or page it lies on.
 pub fn dictionary(ctx: &egui::Context) {
-    if !DICTIONARY.with_borrow(DictionaryWindow::is_open) {
+    let pass = Some(ctx.cumulative_pass_nr());
+    if !DICTIONARY.with_borrow(DictionaryWindow::is_open) || DRAWN.replace(pass) == pass {
         return;
     }
+    crate::input::note_modal(ctx);
     let look = crate::house::house_look();
     let parts = DictionaryParts { look: &look, icon: &|name, colour| crate::icons::icon(name).map(|i| i.tint(colour)), target: crate::house::target };
     DICTIONARY.with_borrow_mut(|d| book(|b| d.ui(ctx, &parts, b, &Browser)));
@@ -418,14 +470,14 @@ impl Suggest {
         }
         let Some((pos, a, b, word, list)) = self.open.clone() else { return };
         let mut pick: Option<String> = None;
-        let mut add = false;
+        let mut act = None;
         let mut close = false;
         let shown = egui::Area::new(egui::Id::unique("starsheets_spelling"))
             .fixed_pos(pos + egui::vec2(0.0, 14.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(0, crate::house::S as i8)).show(ui, |ui| {
-                    crate::house::menu(ui, 220.0);
+                    crate::house::menu(ui, WORD_MENU_WIDTH);
                     if list.is_empty() {
                         crate::house::menu_inset(ui, |ui| crate::house::note(ui, "No suggestions"));
                     }
@@ -435,12 +487,10 @@ impl Suggest {
                         }
                     }
                     crate::house::menu_sep(ui);
-                    if crate::house::menu_row(ui, None, &format!("Add \u{201c}{word}\u{201d} to dictionary"), "", true) {
-                        add = true;
-                    }
-                    if crate::house::menu_row(ui, None, "Ignore", "Esc", true) {
+                    if crate::house::menu_row(ui, Some("close"), "Ignore", "Esc", true) {
                         close = true;
                     }
+                    act = menu_rows(ui, &WordHere { word: word.clone(), marked: true }, "spell:word:");
                 });
             });
         self.rect = Some(shown.response.rect);
@@ -459,8 +509,8 @@ impl Suggest {
             }
             close = true;
         }
-        if add {
-            add_word(&word);
+        if let Some(act) = act {
+            word_act(ctx, &act);
             close = true;
         }
         if close {

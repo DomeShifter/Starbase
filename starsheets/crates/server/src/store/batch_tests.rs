@@ -27,6 +27,16 @@ fn job(store: &Store, id: &str) -> Value {
     store.load_batches().remove(id).unwrap()
 }
 
+/// Card 586 (photocopy_tests.rs): the state on record, and the record as it is some time after its end.
+pub(crate) fn job_state(store: &Store, id: &str) -> Value {
+    store.load_batches().get(id).map_or(Value::Null, |r| r["state"].clone())
+}
+pub(crate) fn slim_job(store: &Store, id: &str) {
+    let mut rec = job(store, id);
+    assert!(slim(&mut rec));
+    store.save_batch(id, &rec).unwrap();
+}
+
 /// Waits (up to 60 s) for a job's thread to close it.
 fn wait_closed(store: &Store, id: &str) -> Value {
     let t = std::time::Instant::now();

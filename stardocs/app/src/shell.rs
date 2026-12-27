@@ -90,8 +90,13 @@ pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
             CONTEXT_WIDTH,
         )
     },
-    sep: |ui| starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0)),
+    // The person's own dictionary has its rows before some of them.
+    sep: |ui| crate::own_word_menu::divider(ui, context_divider),
 };
+
+fn context_divider(ui: &mut Ui) {
+    starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0));
+}
 
 /// A right-click menu's width: Sheets' cell menu's (320 px, icons and shortcuts).
 const CONTEXT_WIDTH: f32 = 320.0;
@@ -117,6 +122,7 @@ fn context_wording(label: &str) -> &str {
 
 /// One right-click row: the shared menu row Sheets' cell menu uses, with its icon and wording.
 pub(crate) fn context_row(label: &str, keys: &str) -> Button<'static> {
+    crate::own_word_menu::row(label);
     #[cfg(any(target_arch = "wasm32", test))]
     let keys = crate::keys_out::shown(keys);
     starbase_design::ui::menu_row_button(context_icon(label), context_wording(label), keys, menu_colours().text)
@@ -1900,6 +1906,8 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
+        crate::own_word_menu::before(app, ui.ctx());
+        crate::words::from_text(ui.ctx());
         crate::borders::install(&mut app.session);
         own_about(app, ui.ctx());
         // Special characters goes when a dialog or the version history opens.
@@ -2421,6 +2429,7 @@ impl Shell {
             || self.details.is_open()
             || self.without_names.is_open()
             || self.shortcuts.open
+            || crate::words::dictionary_open()
             || starbase_design::about::is_open(ctx)
     }
 

@@ -663,6 +663,22 @@ pub(crate) fn file_moved(store: &Store, from: &str, to: &str) {
     }
 }
 
+/// Card 586: a new file at `path`, of a kind Photos lists: its row is made now, and it is read next when
+/// this server can. Only a running Photos that looks there is told. Called under the store lock.
+pub(crate) fn picture_came(store: &Store, path: &str) {
+    if let Some(p) = running(store).filter(|p| p.covers(path))
+        && let Some((media, supported)) = media_of(path)
+        && let Some(m) = store.safe_file(path).and_then(|f| std::fs::symlink_metadata(f).ok())
+    {
+        if let Err(e) = p.db().found(path, m.len(), mtime_ns(&m), media, supported) {
+            eprintln!("Photos: couldn't list a new picture: {e}");
+        }
+        if supported {
+            p.enqueue(vec![path.to_string()], true);
+        }
+    }
+}
+
 /// A folder the Drive moved or renamed (card 275): the rows inside it follow, as [`file_moved`].
 pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
     if from == to {
