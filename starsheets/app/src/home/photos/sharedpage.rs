@@ -26,7 +26,7 @@ pub(super) const LOOK_ONLY: &str = "These come from a shared album: you can only
 const MISSING: &str = "Some shared pictures may be missing right now.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Page {
+pub(in crate::home) enum Page {
     WithMe,
     Drives,
 }
@@ -90,7 +90,7 @@ pub(super) struct SharedFolder {
 }
 
 #[derive(Default)]
-pub(super) struct Shared {
+pub(in crate::home) struct Shared {
     pub load: Load,
     pub folders: Vec<SharedFolder>,
     pub albums: Vec<Card>,
