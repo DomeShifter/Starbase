@@ -221,7 +221,10 @@ impl Home {
     fn drive_notice_next(&mut self, ctx: &egui::Context) {
         // Never pushes another message out unseen (the share notice, an Undo): waits its turn,
         // `drive_notice_ui` tries again every frame.
-        if self.drv.drive_notice.is_some() || starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.owner != NOTICE_OWNER) {
+        if self.drv.drive_notice.is_some()
+            || self.own_message(ctx)
+            || starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.owner != NOTICE_OWNER)
+        {
             return;
         }
         let Some((id, name, by)) = self.drv.drive_notice_queue.pop_front() else { return };
@@ -234,6 +237,13 @@ impl Home {
     /// Open goes to the drive; Open and Dismiss both clear ONLY the notice that was shown (by its
     /// drive id), then the next waiting one is shown.
     pub(super) fn drive_notice_ui(&mut self, ctx: &egui::Context) {
+        if self.own_message(ctx) {
+            if let Some((id, name)) = self.drv.drive_notice.take() {
+                self.drv.drive_notice_queue.push_front((id, name, self.drv.drive_notice_by.clone()));
+                starbase_design::ui::message_bar::clear(ctx, NOTICE_OWNER);
+            }
+            return;
+        }
         let open = crate::house::toast_first(ctx, NOTICE_OWNER);
         if !open && !crate::house::toast_second(ctx, NOTICE_OWNER) {
             match (&self.drv.drive_notice, starbase_design::ui::message_bar::current(ctx)) {

@@ -420,7 +420,7 @@ fn every_way_in_opens_our_window_and_never_deckcrafts() {
         assert_eq!(comments(h).len(), 1, "{way}");
     }
     let mut h = deck();
-    h.get_by_label("Add comment").click();
+    h.get_by_label("Add comment (Ctrl+Alt+M)").click();
     ours(&mut h, "toolbar");
 
     let mut h = deck();
@@ -523,7 +523,7 @@ fn insert_menu(h: &mut Deck) -> Pos2 {
 fn ways() -> [(&'static str, fn(&mut Deck)); 4] {
     [
         ("key", comment),
-        ("toolbar", |h| click(h, "tool:Add comment")),
+        ("toolbar", |h| click(h, "tool:Add comment (Ctrl+Alt+M)")),
         ("menu", |h| {
             let at = insert_menu(h);
             click_at(h, at);
@@ -638,7 +638,7 @@ fn a_kept_text_is_reached_when_the_presentation_can_not_be_read_again() {
     send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
     h.state().1.opening.set(true);
     view_only(&mut h, true);
-    click(&mut h, "tool:Add comment");
+    click(&mut h, "tool:Add comment (Ctrl+Alt+M)");
     assert_eq!(text(&h), "about it");
 }
 
@@ -646,7 +646,7 @@ fn a_kept_text_is_reached_when_the_presentation_can_not_be_read_again() {
 fn a_viewer_without_a_kept_text_has_no_way_in() {
     let mut h = deck();
     view_only(&mut h, true);
-    assert!(h.get_by_label("Add comment").accesskit_node().is_disabled());
+    assert!(h.get_by_label("Add comment (Ctrl+Alt+M)").accesskit_node().is_disabled());
     let at = insert_menu(&mut h);
     click_at(&mut h, at);
     assert!(!is_open(&h));

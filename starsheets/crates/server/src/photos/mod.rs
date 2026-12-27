@@ -93,6 +93,7 @@ pub mod mappiece;
 pub mod maproute;
 pub mod ml;
 pub mod model;
+mod others;
 pub mod people;
 mod people_copies;
 mod people_merge;
@@ -1694,18 +1695,21 @@ impl Photos {
             }
         }
         // Moves: a gone file and a new one with the same size and modified time, one each.
-        let mut by_stat: HashMap<(u64, i64), Vec<&String>> = HashMap::new();
+        // Within one account's space (or one shared drive): the same file at another account is a copy.
+        let space = |p: &str| if self.store.spaces { crate::store::space_of(p).to_string() } else { String::new() };
+        let mut by_stat: HashMap<(String, u64, i64), Vec<&String>> = HashMap::new();
         for p in &new {
-            by_stat.entry(present[*p]).or_default().push(p);
+            let (size, mtime) = present[*p];
+            by_stat.entry((space(p), size, mtime)).or_default().push(p);
         }
-        let mut gone_stat: HashMap<(u64, i64), usize> = HashMap::new();
+        let mut gone_stat: HashMap<(String, u64, i64), usize> = HashMap::new();
         for r in &gone {
-            *gone_stat.entry((r.size, r.mtime_ns)).or_default() += 1;
+            *gone_stat.entry((space(&r.path), r.size, r.mtime_ns)).or_default() += 1;
         }
         let mut ops = Vec::new();
         let mut removed_hashes = Vec::new();
         for r in &gone {
-            let key = (r.size, r.mtime_ns);
+            let key = (space(&r.path), r.size, r.mtime_ns);
             match by_stat.get(&key) {
                 Some(to) if to.len() == 1 && gone_stat[&key] == 1 && r.hash.is_some() => ops.push(Op::Moved(r.path.clone(), to[0].clone())),
                 _ => {

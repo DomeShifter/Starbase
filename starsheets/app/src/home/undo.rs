@@ -196,6 +196,8 @@ pub(super) struct Note {
     until: f64,
     /// The locked pictures these words are about ([`Undo::say_left_out`]).
     left_out: u64,
+    /// Said while the page is still opening, when it can stand still for a second or two.
+    opening: bool,
 }
 
 /// What is said about `n` locked pictures a copy left out (card 518).
@@ -332,7 +334,8 @@ impl Undo {
         self.keep(Action { steps: w.steps, label, serial });
         // A move that ran as a job has its own bar with Undo: no second message.
         if w.note && (w.jobs == 0 || summary.is_some()) {
-            self.note = Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true), left_out: 0 });
+            self.note =
+                Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true), left_out: 0, opening: false });
             self.fresh = true;
         }
     }
@@ -480,7 +483,7 @@ impl Undo {
     }
 
     pub(super) fn say(&mut self, text: String, now: f64) {
-        self.note = Some(Note { text, serial: None, until: bar_until(now, false), left_out: 0 });
+        self.note = Some(Note { text, serial: None, until: bar_until(now, false), left_out: 0, opening: false });
         self.fresh = true;
     }
 
@@ -491,7 +494,7 @@ impl Undo {
             return;
         }
         let left_out = n + self.note.as_ref().map_or(0, |note| note.left_out);
-        self.note = Some(Note { text: left_out_words(left_out), serial: None, until: f64::INFINITY, left_out });
+        self.note = Some(Note { text: left_out_words(left_out), serial: None, until: f64::INFINITY, left_out, opening: false });
         self.fresh = true;
     }
 }
@@ -690,7 +693,11 @@ impl Home {
         if self.big.message.is_some() {
             return;
         }
-        let Some(note) = &self.undo.note else { return };
+        let Some(note) = self.undo.note.as_mut() else { return };
+        if note.opening {
+            // Drawn five times a second while it shows: a longer gap is a page that stood still, not time to read.
+            note.until += (f64::from(ctx.input(|i| i.unstable_dt)) - 0.25).max(0.0);
+        }
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {
             second: None,
@@ -712,6 +719,18 @@ impl Home {
         } else if let (Some(n), Some(m)) = (self.undo.note.as_mut(), msg) {
             n.until = m.until;
         }
+    }
+
+    /// Card 639: Move to bin in Sheets or Docs leads here; say what went. With an Undo only for a file out of this
+    /// person's own Drive (or without accounts): in somebody else's, the server may refuse it.
+    pub(super) fn say_binned(&mut self, ctx: &egui::Context) {
+        let Some(b) = self.binned.take() else { return };
+        let text = b.note();
+        let own = b.space.is_empty() || b.space == self.space;
+        let step = (own && !b.bin.is_empty()).then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id });
+        let serial = self.undo.record("Moved to bin".into(), step.into_iter().collect());
+        self.undo.note = Some(Note { text, serial, until: bar_until(ctx.input(|i| i.time), serial.is_some()), left_out: 0, opening: true });
+        ctx.request_repaint();
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]

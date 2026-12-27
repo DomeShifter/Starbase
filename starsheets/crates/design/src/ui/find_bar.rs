@@ -223,6 +223,8 @@ impl FindBar {
     pub fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
         self.let_go(ctx);
+        // Words that waited for a box are nobody's now.
+        self.held.clear();
         (self.holds, self.wants, self.later) = (None, None, None);
         (self.tabs, self.press) = Default::default();
     }
@@ -272,13 +274,17 @@ impl FindBar {
         // taken the keyboard.
         let closed = std::mem::replace(&mut self.menu, menu) && !menu;
         let lost = self.holds.filter(|h| match h {
-            Place::Box(_) => focused.is_none() && moved,
+            // Escape and Tab in one frame: egui went on to something on the page.
+            Place::Box(_) => moved && self.place(focused).is_none(),
             Place::Button(_) => focused.is_none() || closed,
         });
         let mut at = self.place(focused).or(lost).or(self.wants.map(Place::Box)).filter(|_| self.open);
         // The arrows, Tab and Enter in an open menu are egui's; after an Escape the button has the keyboard.
         if menu && focused.is_some() && matches!(at, Some(Place::Button(_))) {
             at = None;
+        }
+        if let Some(id) = focused.filter(|_| lost.is_some() && moved && self.place(focused).is_none()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
         }
         if at.is_some() {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
@@ -431,7 +437,10 @@ impl FindBar {
         if !self.open {
             self.lanes = Default::default();
             if asked.handed_over {
+                // What waits was typed after the Escape.
+                let held = std::mem::take(&mut self.held);
                 self.close(ctx);
+                self.held = held;
             }
             return asked;
         }
@@ -499,7 +508,9 @@ impl FindBar {
         let covered = self.covered;
         let (down, up, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released(), i.pointer.interact_pos()));
         // A click may be on another box: the one that has the keyboard doesn't ask for it again.
-        let has = boxed(ctx.memory(|m| m.focused()));
+        let focused = ctx.memory(|m| m.focused());
+        let has = boxed(focused);
+        let had = self.goes_to.or(self.place(focused));
         let wants = self.wants.take().filter(|n| !covered && !((down || up) && has == Some(*n)));
         let mut lanes = std::mem::take(&mut self.lanes);
         let mut boxes = FindBoxes { lanes: &mut lanes, wants, changed: [false; 3], drawn: [false; 3] };
@@ -510,6 +521,10 @@ impl FindBar {
         let replace = self.replace && parts.can_replace;
         let frame = Frame::NONE.fill(look.card).inner_margin(Margin::symmetric(space::L as i8, 6));
         let panel = egui::Panel::top(Id::unique("starbase_find_bar_panel")).show_separator_line(true).frame(frame).show(ui, |ui| {
+            // Only its typeface: with its spacing the round buttons are oval.
+            let spacing = ui.spacing().clone();
+            shared_style(ui);
+            *ui.spacing_mut() = spacing;
             ui.spacing_mut().item_spacing = vec2(space::S, space::S);
             let whole = ui.available_width();
             ui.horizontal_top(|ui| {
@@ -543,11 +558,12 @@ impl FindBar {
         if boxes.changed.contains(&true) {
             self.page_undo = false;
         }
-        // Another box may have had keys of this frame too: the last one keeps the keyboard.
-        if let Some(n) = wants.filter(|_| boxed(ctx.memory(|m| m.focused())).is_some()) {
+        // Another box may have had keys of this frame too, and a box lets go when a click comes up beside it (the
+        // menu row that opened the strip): the wanted one keeps the keyboard.
+        if let Some(n) = wants {
             ctx.memory_mut(|m| m.request_focus(find_box_id(n)));
         }
-        if let Some(Place::Button(id)) = self.goes_to.take().filter(|_| !covered) {
+        if let Some(Place::Button(id)) = self.goes_to.take().filter(|p| !covered && self.tabs.0.contains(p)) {
             ctx.memory_mut(|m| m.request_focus(id));
         }
         // A click on the strip beside a box, or in its menu, is no click on the page: the keyboard goes
@@ -555,13 +571,18 @@ impl FindBar {
         if down {
             let in_menu = self.holds.is_some() && egui::Popup::is_any_open(&ctx);
             self.pressed = !covered && (in_menu || pos.is_some_and(|p| panel.response.rect.contains(p)));
-            if !self.pressed {
+            // The message bar leaves the keyboard where it is: Undo or "My dictionary" there, and typing goes on here.
+            if !self.pressed && !beside_text::at_work(&ctx) {
                 self.let_go(&ctx);
                 self.holds = None;
             }
         }
         if (down || up) && self.pressed && boxed(ctx.memory(|m| m.focused())).is_none() {
             self.wants = Some(self.last_box(parts.can_replace));
+        }
+        // The button that had it has turned grey or is gone (an arrow, when there is nothing to step to).
+        if !covered && !(down && !self.pressed) && had.is_some_and(|p| matches!(p, Place::Button(_)) && !self.tabs.0.contains(&p)) {
+            self.wants = Some(FIND);
         }
         if let Some(n) = self.wants.take() {
             let typed_on_page = ctx.input(|i| i.events.iter().any(is_key));

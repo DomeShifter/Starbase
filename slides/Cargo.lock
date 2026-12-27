@@ -4861,6 +4861,7 @@ dependencies = [
  "craft-web-host",
  "deckcraft-engine",
  "deckcraft-fonts",
+ "deckcraft-model",
  "deckcraft-render",
  "deckcraft-ui-egui",
  "eframe",

@@ -22,6 +22,7 @@
 mod comment_window;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
+mod find;
 mod fonts;
 mod icons;
 mod menu_keys;
@@ -85,6 +86,8 @@ mod serverfile;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod about_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod capitals_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod comment_window_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -105,6 +105,10 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
         let app = app.clone();
         async move { get(&app, "/api/photos/people", Some(who), &[]).await.json }
     };
+    // Not while Bob has named her in the same pictures (people_others_tests.rs).
+    let r = post(&app, &format!("/api/photos/people/{p}/ignore"), "ada", json!({})).await;
+    assert_eq!((r.status, r.json["changed"].clone(), r.json["theirs"].clone()), (200, json!(0), json!(2)), "{}", r.json);
+    ph.with_db(|ix| ix.conn().execute("DELETE FROM person_names WHERE user = 'bob'", [])).unwrap();
     assert_eq!(post(&app, &format!("/api/photos/people/{p}/ignore"), "ada", json!({})).await.status, 200);
     let v = list("ada").await;
     assert_eq!((v["people"].clone(), v["groups"].clone(), v["ignored_count"].clone()), (json!([]), json!([]), json!(2)), "{v}");

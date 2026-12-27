@@ -334,7 +334,7 @@ pub(super) fn answer_shown(
         let merge = if add.is_empty() {
             // Nobody joined: no merge line, only a record that Undo can find.
             decisions_ix::note_faces(c, &no, user)?;
-            Some(faces::record(c, user, p, &k)?)
+            Some(faces::record(c, user, p, &mut k)?)
         } else {
             Some(faces::record_noted(c, user, p, &mut k)?)
         };
@@ -510,7 +510,7 @@ fn refuse(ix: &Index, user: &str, p: i64, list: &[i64]) -> rusqlite::Result<(usi
             c.execute("UPDATE faces SET suggest = NULL WHERE id = ?1 AND suggest = ?2", params![id, p])?;
         }
         decisions_ix::note_faces(c, list, user)?; // s3-answer
-        let merge = if k.no.is_empty() { None } else { Some(faces::record(c, user, p, &k)?) };
+        let merge = if k.no.is_empty() { None } else { Some(faces::record(c, user, p, &mut k)?) };
         regather(c)?;
         Ok((k.no.len(), merge))
     })

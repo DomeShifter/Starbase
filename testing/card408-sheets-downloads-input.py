@@ -27,7 +27,7 @@ NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 CELLS = {"A1": "Name", "B1": "Price", "A2": "Smith, Ann", "B2": "1234.5", "A3": 'the "big" one', "B3": "=B2*2",
          "A4": "two\nlines", "A5": "Zoë 東京 Łódź", "B5": "0.25"}
 CSV = ('\ufeffName,Price\r\n"Smith, Ann","1,234.50"\r\n"the ""big"" one","2,469.00"\r\n"two\nlines",\r\nZoë 東京 Łódź,25%\r\n')
-ROWS = {"xlsx": "Microsoft Excel (.xlsx)", "pdf": "PDF (.pdf)", "html": "Web page (.html)", "csv": "Comma-separated values (.csv)"}
+ROWS = {"xlsx": "Microsoft Excel (.xlsx)", "pdf": "PDF document (.pdf)", "html": "Web page (.html)", "csv": "Comma-separated values (.csv)"}
 
 
 def windows():

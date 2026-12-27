@@ -126,7 +126,7 @@ fn nonsense_finds_nothing() {
 fn names_that_match_come_before_sentences_that_match() {
     // "sums" is in the sentence of Pivot table ("Sums a table up") and in no name; "sum" is in the SUM
     // name (and in the sentence of Pivot table as part of "Sums"): the name match leads.
-    let cmds = Help::commands(&app());
+    let cmds = Help::commands(&app(), &egui::Context::default());
     let found = starbase_cmdsearch::filter(&cmds, &[], "sum", starbase_cmdsearch::Mode::Search);
     let labels: Vec<&str> = found.iter().map(|c| c.label.as_str()).collect();
     let sum = labels.iter().position(|l| *l == "Insert › Function › SUM").expect("SUM found");
@@ -140,7 +140,7 @@ fn names_that_match_come_before_sentences_that_match() {
 
 #[test]
 fn the_sentence_is_looked_up_by_the_raw_path_before_row_and_column_words_are_filled_in() {
-    let cmds = Help::commands(&app());
+    let cmds = Help::commands(&app(), &egui::Context::default());
     let c = cmds.iter().find(|c| c.id == entries().iter().position(|e| e.path == "View › Freeze › Up to row {row}").unwrap().to_string()).unwrap();
     assert_eq!(c.hint, "Keeps every row down to and including the one you are on in view while you scroll.");
     assert!(!c.label.contains("{row}"), "{}", c.label);
