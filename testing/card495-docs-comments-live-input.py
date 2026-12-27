@@ -5,7 +5,12 @@ WANTED: one document with her words and his comment, on its words; no "(conflict
   later : bob comments, then ada types on.
   between : ada types without a stop, bob comments twice in that time.
   answers : ada comments, bob answers that and deletes a comment of his own; ada types on and undoes.
-FAILS until slice 1b2 is in: every such save makes a "(conflicted copy)".
+  typing : bob's comment lands while ada types in the same paragraph and doesn't stop: every letter is there, in
+    order, and the comment is on her page within seconds; Undo and Redo keep it.
+  resolve : bob answers his comment and resolves it.
+  offline : ada's page is offline while both work.
+  text : somebody else changes the TEXT: a "(conflicted copy)", as ever, and nobody's words are lost.
+FAILS without slice 1b2 (all but "text"): every such save makes a "(conflicted copy)".
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, socket, sys, time, traceback, zipfile
 
@@ -13,7 +18,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["later", "between", "answers"]
+CASES = ["later", "between", "answers", "typing", "resolve", "offline", "text"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -232,6 +237,74 @@ def answers(d):
     d.res["Undo didn't bring it back"] = on(d.bytes(), "Forget this one") is None
 
 
+def typing(d):
+    d.caret_after_memory()
+    d.ada.type(" ADA")
+    d.bob.comment("While she types")  # his page saves it after a moment, when ada's is in front again
+    d.ada.front()
+    word, seen, began = "abcdefghij" * 16, None, time.monotonic()
+    for i in range(0, len(word), 4):
+        d.ada.pg.keyboard.type(word[i:i + 4], delay=90)
+        if seen is None and d.s.snapshot("balloons"):
+            seen = time.monotonic() - began
+    print(f"  typed for {time.monotonic() - began:.1f} s; his comment was on her page after {seen and round(seen, 1)} s", flush=True)
+    d.res["his comment came while she typed"] = seen is not None
+    d.wanted(f"memory ADA{word} in", {"While she types": "Sleep"})
+    d.s.shot("typing-ada")
+    d.undo_redo(f"memory ADA{word} in", {"While she types": "Sleep"})
+
+
+def resolve(d):
+    d.bob_says("Is this right?")
+    d.caret_after_memory()
+    d.ada.type(" ADAONE")
+    d.wanted("memory ADAONE in", {"Is this right?": "Sleep"})
+    d.bob.front()
+    ids = [c["id"] for c in d.s.snapshot("balloons") or [] if "id" in c]
+    d.s.need(bool(ids), "bob's page shows his comment")
+    d.s.hook("review.reply", id=ids[0], text="It is")
+    d.s.hook("review.resolveComment", id=ids[0], value=True)
+    done = lambda: 'w15:done="1"' in part(d.bytes(), "word/commentsExtended.xml")  # noqa: E731
+    d.s.need(d.comes(lambda: done() and on(d.bytes(), "It is") is not None), "answered and resolved in the file")
+    d.ada.type(" ADATWO")
+    d.res["her next words"] = d.comes(lambda: "memory ADAONE ADATWO in" in d.text())
+    d.res["still resolved"] = done()
+    d.res["the answer is there"] = on(d.bytes(), "It is") is not None
+    d.res["one document"] = len(d.files()) == 1
+
+
+def offline(d):
+    d.caret_after_memory()
+    d.ada.ctx.set_offline(True)
+    d.ada.type(" ADAONE")
+    d.res["her page says Offline"] = d.comes(lambda: d.ada.says()["saved"] == "offline", 30)
+    d.bob_says("Meanwhile")
+    d.ada.type(" ADATWO")
+    d.ada.pg.wait_for_timeout(3000)
+    d.ada.ctx.set_offline(False)
+    d.wanted("memory ADAONE ADATWO in", {"Meanwhile": "Sleep"})
+    d.undo_redo("memory ADAONE ADATWO in", {"Meanwhile": "Sleep"})
+
+
+def text(d):
+    d.caret_after_memory()
+    r = d.owner.get(f"{d.s.base}/api/files/{d.fid}")
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(r.body())) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
+        for name in old.namelist():
+            new.writestr(name, old.read(name).replace(b"The last paragraph.", b"THEIRS at the end."))
+    put = d.owner.put(f"{d.s.base}/api/files/{d.fid}", data=out.getvalue(), headers={"If-Match": r.headers["etag"]})
+    d.s.need(put.status == 200, "the text was changed elsewhere", (put.status, put.text()[:200]))
+    d.ada.type(" ADAONE")
+    d.res["a copy"] = d.comes(lambda: len(d.files()) == 2)
+    d.res["their words are untouched"] = "THEIRS at the end." in d.text() and "ADA" not in d.text()
+    d.res["her page says Saved"] = d.comes(d.ada.saved)
+    mine = [f for f in d.owner.get(d.s.base + "/api/files").json()["files"] if d.stem in f["name"] and f["id"] != d.fid]
+    copy = d.owner.get(f"{d.s.base}/api/files/{mine[0]['id']}").body() if mine else b""
+    d.res["her words are in the copy"] = bool(copy) and "memory ADAONE in" in words(part(copy, "word/document.xml"))
+    print("  files:", d.files(), "| ada reads:", d.ada.says(), flush=True)
+
+
 def over_http(base):
     """The test server by the machine's own address: plain http as in the house, which `localhost` is not."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as k:
@@ -252,7 +325,7 @@ def main():
                     s.sign_in("bob", PASSWORDS["bob"])
                     d = Two(s, case)
                 res = d.res
-                {"later": later, "between": between, "answers": answers}[case](d)
+                globals()[case](d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False
