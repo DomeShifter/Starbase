@@ -128,9 +128,6 @@ pub(crate) trait Store {
     fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
         self.open(id, name)
     }
-    /// Starts a new spreadsheet, or a new document, saved in `folder`.
-    #[allow(dead_code)] // card 293 S5: Drive uses the New popup now; the editors still use it until S8
-    fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
     /// Asks which files to upload; `got` gets all those picked at once.
     fn pick_files(&self, got: GotFile);
     /// Asks for one file (a new version of a file); a drop on the chooser can still hand over more.
@@ -186,11 +183,6 @@ pub(crate) trait Store {
     /// desktop with Starbase Slides beside the Drive.
     fn has_slides(&self) -> bool {
         false
-    }
-    /// Starts a new presentation (a named .pptx) in `folder`, in Starbase Slides.
-    #[allow(dead_code)] // card 293 S5: see new_file
-    fn new_presentation(&self, _folder: &str) -> Result<(), String> {
-        Err("Presentations can't be made here.".into())
     }
     /// Whether [`Store::open`] opens every kind of file itself (this computer's own files: Sheets,
     /// Docs, else the system's default app), instead of the Drive's preview or download.
@@ -263,9 +255,6 @@ pub(crate) struct Silent;
 impl Store for Silent {
     fn call(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Done) {}
     fn open(&self, _: &str, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
         Ok(())
     }
     fn pick_files(&self, _: GotFile) {}
@@ -405,32 +394,12 @@ impl Store for ServerStore {
         Ok(())
     }
 
-    fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
-        let url = if document {
-            crate::files::docs_url("", &format!("&folder={}", enc(folder)))
-        } else {
-            let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_else(|| "/".into());
-            format!("{path}?folder={}", enc(folder))
-        };
-        if let Some(w) = web_sys::window() {
-            let _ = w.location().set_href(&url);
-        }
-        Ok(())
-    }
-
     fn has_slides(&self) -> bool {
         true
     }
 
     fn has_photos(&self) -> bool {
         true
-    }
-
-    fn new_presentation(&self, folder: &str) -> Result<(), String> {
-        if let Some(w) = web_sys::window() {
-            let _ = w.location().set_href(&crate::files::slides_url("", &format!("&folder={}", enc(folder))));
-        }
-        Ok(())
     }
 
     fn pick_files(&self, got: GotFile) {
