@@ -178,7 +178,12 @@ fn a_cell_menu_while_typing_keeps_the_text_in_its_row() {
 /// Letters that reach the page in the frame of the press belong to the cell that was open.
 #[test]
 fn letters_in_the_frame_of_a_press_stay_in_their_cell() {
-    for (what, button) in [("cell", egui::PointerButton::Secondary), ("row", egui::PointerButton::Secondary), ("row", egui::PointerButton::Primary), ("cell", egui::PointerButton::Primary)] {
+    for (what, button) in [
+        ("cell", egui::PointerButton::Secondary),
+        ("row", egui::PointerButton::Secondary),
+        ("row", egui::PointerButton::Primary),
+        ("cell", egui::PointerButton::Primary),
+    ] {
         let mut h = typing("B5", "ty");
         let at = if what == "cell" { place(&h, "C2") } else { row_header(&h, "B2") };
         h.input_mut().events.push(Event::PointerMoved(at));
