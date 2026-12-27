@@ -82,7 +82,7 @@ fn bytes_for(kind: &str, template: Option<&str>, english: English) -> Result<&'s
 }
 
 /// A template's file is being moved, or can't be read just now: it may well be there.
-const TRY_AGAIN: &str = "That file can't be read just now. Please try again.";
+pub(crate) const TRY_AGAIN: &str = "That file can't be read just now. Please try again.";
 
 /// The largest document made into a template or used as one: it is read whole, under the store lock.
 const MAX_SOURCE: u64 = 64 << 20;
