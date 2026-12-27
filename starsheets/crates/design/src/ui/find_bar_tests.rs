@@ -11,6 +11,8 @@ struct Page {
     editable: bool,
     /// Nothing is found: the arrows are grey.
     none: bool,
+    /// The page has a button that Tab can reach.
+    button: bool,
 }
 
 fn strip() -> Harness<'static, Page> {
@@ -32,6 +34,9 @@ fn strip() -> Harness<'static, Page> {
                     note: "",
                 };
                 p.bar.show(ui, parts, |_, _| {});
+            }
+            if p.button {
+                let _ = ui.button("On the page");
             }
             let ctx = ui.ctx().clone();
             if ctx.memory(|m| m.focused()).is_none() {
@@ -184,4 +189,37 @@ fn closing_forgets_the_words_that_waited() {
     frame(&mut h, vec![up, plain(Key::Escape), letters("q"), key(Key::F, CTRL), letters("d")]);
     h.run_steps(3);
     assert_eq!((h.state().page.as_str(), h.state().bar.find.as_str(), h.state().bar.open), ("q", "d", true));
+}
+
+/// A menu row opens the strip as the mouse button comes up, far from the box: egui takes the keyboard from a box
+/// that wasn't clicked, and the first letters went to the page.
+#[test]
+fn opened_by_a_click_elsewhere_the_find_box_has_the_keyboard() {
+    for replace in [false, true] {
+        let mut h = strip();
+        let at = egui::pos2(600.0, 300.0);
+        let click = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut h, vec![Event::PointerMoved(at), click(true)]);
+        h.state_mut().bar.open(replace);
+        frame(&mut h, vec![click(false)]);
+        assert_eq!(h.state().bar.holds, Some(Place::Box(FIND)), "with Replace: {replace}");
+        frame(&mut h, vec![letters("cat")]);
+        assert_eq!((h.state().bar.find.as_str(), h.state().page.as_str()), ("cat", ""), "with Replace: {replace}");
+    }
+}
+
+/// Escape and Tab in one frame, right after the box got the keyboard: egui has gone on to a button on the page
+/// before the strip reads the Escape.
+#[test]
+fn escape_and_tab_together_close_the_strip() {
+    for wait in 0..3 {
+        let mut h = strip();
+        h.state_mut().button = true;
+        frame(&mut h, vec![key(Key::F, CTRL), letters("cat")]);
+        h.run_steps(wait);
+        frame(&mut h, vec![plain(Key::Escape), plain(Key::Tab)]);
+        assert!(!h.state().bar.open, "after {wait} frames");
+        assert_eq!(h.state().page, "<Tab>", "the Tab is the page's, after {wait} frames");
+        assert_eq!(h.ctx.memory(|m| m.focused()), None, "nothing on the page was picked, after {wait} frames");
+    }
 }

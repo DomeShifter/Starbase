@@ -304,6 +304,28 @@ fn match_case_and_whole_words() {
     assert!(count(&h).ends_with("of 4") || count(&h) == "4 found", "{}", count(&h));
 }
 
+/// Words in a hidden object, or in a hidden group, are searched and replaced too: the bar says so, because the
+/// slide shows nothing there.
+#[test]
+fn a_match_in_a_hidden_object_is_named() {
+    let mut h = cats();
+    change(&mut h, |d| {
+        Arc::make_mut(&mut d.slides[0]).shapes.last_mut().unwrap().hidden = true;
+        Arc::make_mut(&mut d.slides[2]).shapes.last_mut().unwrap().hidden = true;
+    });
+    steps(&mut h, 2);
+    press(&mut h, &["Ctrl+H", "\"cat"]);
+    assert_eq!(count(&h), "1 of 6, in a hidden object");
+    press(&mut h, &["Enter"]);
+    assert_eq!(count(&h), "2 of 6", "control: this one is seen");
+    press(&mut h, &["Shift+F3", "Shift+F3"]);
+    assert_eq!(count(&h), "6 of 6, in a hidden object", "in the hidden group");
+    press(&mut h, &["Tab", "\"cow"]);
+    h.get_by_label("Replace all").click();
+    steps(&mut h, 4);
+    assert_eq!(said(&h), "6 replaced, 2 in hidden objects.");
+}
+
 /// Somebody else edits, moves or deletes what is shown: Replace changes nothing nobody has seen.
 #[test]
 fn a_match_that_changed_or_is_gone_is_not_replaced() {

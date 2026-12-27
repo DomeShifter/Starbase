@@ -10,7 +10,7 @@
  7. A real click on the slide, then Delete with nothing selected; then a click on the box and Delete does delete it.
  8. A slideshow closes the bar.
 Then with bob, who may only view: he finds, has no Replace, and the command says no.
-Pictures: 1440 and 1200 wide, light and dark, with Replace and a match on the slide and in the notes.
+Pictures: 1280 and 700 wide, light and dark, with Replace, beside the bar of Sheets: as high, the same parts in the same order.
 Run: starbase-browser-kit run JOB testing/card645-slides-find-bar-input.py [firefox]"""
 import copy
 import os
@@ -191,7 +191,7 @@ def run(browser, base):
         print(f"SBK browser: {browser}", flush=True)
         viewer(s, ok)
     for theme in ("light", "dark"):
-        pictures(browser, base, theme)
+        pictures(browser, base, theme, ok)
     return wrong
 
 
@@ -224,31 +224,42 @@ def viewer(s, ok):
     ok("9. the command refuses too", "only view" in str(said) and "cow" not in " ".join(texts(bob)), said)
 
 
-def pictures(browser, base, theme):
+def parts(s):
+    """The bar's parts from left to right in each row, their rects beside the first one's."""
+    all_ = {n: r for n, r in (s.snapshot("targets") or {}).items() if n.startswith("find:")}
+    x, y = all_["find:box"][:2]
+    order = sorted(all_, key=lambda n: (round((all_[n][1] + all_[n][3]) / 20), all_[n][0]))
+    return [(n, [round(all_[n][0] - x), round(all_[n][1] - y), round(all_[n][2] - x), round(all_[n][3] - y)]) for n in order]
+
+
+def pictures(browser, base, theme, ok):
+    got = {}
     with Session(browser, base=base, outdir=os.environ.get("SBK_SHOTS", "shots"), theme=theme) as s:
-        s.pg.set_viewport_size({"width": 1440, "height": 800})
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
         s.sign_in("ada")
         fill(s)
         s.key("ctrl+h", settle=0.8)
         s.pg.keyboard.type("cat", delay=60)
         s.pg.keyboard.press("Enter")
         for name in ("slide", "notes"):
-            for width in (1440, 1200):
+            for width in (1280, 700):
                 s.pg.set_viewport_size({"width": width, "height": 800})
                 time.sleep(1.0)
                 s.shot(f"{browser}-slides-{name}-{width}-{theme}")
+                got[name, width] = parts(s)
             s.pg.keyboard.press("Enter")
-        s.pg.set_viewport_size({"width": 1440, "height": 800})
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
         s.open("sheets")
         s.need(s.wait_for(lambda: s.snapshot("active"), secs=30), "a sheet is open")
         s.hook("cell.set", cell="A1", input="cat")
         s.hook("cell.set", cell="A2", input="a cat")
         s.key("ctrl+h", settle=0.8)
         s.pg.keyboard.type("cat", delay=60)
-        for width in (1440, 1200):
+        for width in (1280, 700):
             s.pg.set_viewport_size({"width": width, "height": 800})
             time.sleep(1.0)
             s.shot(f"{browser}-sheets-{width}-{theme}")
+            ok(f"10. as in Sheets, {width} wide, {theme}", len(got["slide", width]) == 9 and got["slide", width] == parts(s), (got["slide", width], parts(s)))
 
 
 if __name__ == "__main__":

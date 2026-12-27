@@ -116,6 +116,15 @@ fn rank(slide: &Slide, shape: Option<ShapeId>) -> usize {
     }
 }
 
+/// In an object that isn't shown on the slide, or in a group that isn't.
+fn unseen(doc: &Presentation, m: &FindMark) -> bool {
+    fn walk(shapes: &[Shape], id: ShapeId, depth: usize) -> Option<bool> {
+        let mut all = shapes.iter().filter(|_| depth < 64);
+        all.find_map(|s| if s.id == id { Some(s.hidden) } else { walk(s.children(), id, depth + 1).map(|h| h || s.hidden) })
+    }
+    m.shape.zip(doc.slide(m.slide)).and_then(|(id, s)| walk(&s.shapes, id, 0)).unwrap_or(false)
+}
+
 fn place(doc: &Presentation, m: &FindMark) -> At {
     let slide = doc.slide_index(m.slide).unwrap_or(usize::MAX);
     (slide, doc.slides.get(slide).map_or(0, |s| rank(s, m.shape)), m.cell, m.para, m.start)
@@ -290,15 +299,16 @@ impl Find {
         self.strip.after_page(ctx);
     }
 
-    /// "2 of 6", "2 of 4, in the notes".
+    /// "2 of 6", "2 of 4, in the notes": also where nothing can be seen on the slide.
     fn count_words(&self) -> String {
         let Some(f) = &self.found else { return "0 of 0".into() };
         if let Some(e) = &f.error {
             return e.clone();
         }
         let n = f.hits.len();
-        match self.shown.as_ref().and_then(|s| f.hits.iter().position(|h| h == s).map(|i| (i, s.mark.shape))) {
-            Some((i, None)) => format!("{} of {n}, in the notes", i + 1),
+        match self.shown.as_ref().and_then(|s| f.hits.iter().position(|h| h == s).map(|i| (i, s.mark))) {
+            Some((i, m)) if m.shape.is_none() => format!("{} of {n}, in the notes", i + 1),
+            Some((i, m)) if unseen(&f.doc, &m) => format!("{} of {n}, in a hidden object", i + 1),
             Some((i, _)) => format!("{} of {n}", i + 1),
             None if n == 0 => "0 of 0".into(),
             None => format!("{n} found"),
@@ -476,6 +486,7 @@ impl Find {
         if self.found.as_ref().is_some_and(|f| f.hits.is_empty()) {
             return self.say(format!("No results for \"{}\".", self.strip.find), None);
         }
+        let hidden = self.found.as_ref().map_or(0, |f| f.hits.iter().filter(|h| unseen(&f.doc, &h.mark)).count());
         let mut ask = self.wish();
         ask["with"] = json!(self.strip.with);
         self.strip.page_undo = false;
@@ -485,7 +496,8 @@ impl Find {
                 self.rest(app, None);
                 self.note_step(app);
                 self.shown = None;
-                self.say(format!("{} {done}.", v["replaced"].as_u64().unwrap_or(0)), self.step.clone());
+                let where_ = if hidden > 0 { format!(", {hidden} in hidden objects") } else { String::new() };
+                self.say(format!("{} {done}{where_}.", v["replaced"].as_u64().unwrap_or(0)), self.step.clone());
                 self.count(app, ctx, true);
             }
             Err(e) => self.say(e, None),
