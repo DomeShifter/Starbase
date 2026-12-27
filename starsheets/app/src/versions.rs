@@ -118,7 +118,8 @@ impl History {
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
             self.typing = match (text_box(ctx).filter(|id| !in_a_window(ctx, *id)), &self.typing) {
-                (Some(id), _) | (None, Typing::Box(id, _)) => Typing::Box(id, 0),
+                (Some(id), _) => Typing::Box(id, 0),
+                (None, Typing::Box(id, _)) => Typing::Box(*id, 0),
                 // Opened a second time, and still nobody has said that the cells are meant.
                 (None, Typing::Gone) => Typing::Gone,
                 (None, Typing::Free) => Typing::Free,
