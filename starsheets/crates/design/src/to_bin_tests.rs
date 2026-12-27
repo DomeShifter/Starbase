@@ -170,7 +170,8 @@ fn a_refused_or_unanswered_bin_leaves_the_file_and_the_choice() {
         assert_eq!(b.step(0.0, at(Saves::Done), quiet), bin("f", 1));
         b
     };
-    for (answer, says) in [("you can't move this file", "Not moved to the bin: you can't move this file"), (NO_ANSWER, NO_ANSWER), (SIGN_IN, SIGN_IN)] {
+    for (answer, says) in [("you can't move this file", "Not moved to the bin: you can't move this file"), (NO_ANSWER, NO_ANSWER), (SIGN_IN, SIGN_IN)]
+    {
         let b = gone();
         assert_eq!(b.answered(1, Err(answer.into())), Heard::Say(says.into()));
         assert!(b.start(1.0, at(Saves::Done), 10.0, false).is_some(), "it can be chosen again");
@@ -210,7 +211,7 @@ fn whatever_happens_only_the_saved_file_of_the_click_goes() {
         let mut click: Option<(u32, Page, f64)> = None;
         let (mut number, mut before, mut yes) = (0, Saves::Coming, true);
         for _ in 0..60 {
-            now += [0.02, 0.1, 1.0, 12.0][pick(20).min(3) as usize % 4 * usize::from(pick(4) == 0)];
+            now += [0.02, 0.02, 0.02, 0.1, 0.1, 1.0, 1.0, 12.0][pick(8) as usize];
             match pick(14) {
                 0 => page.id = ids[pick(2) as usize],
                 1 => page.copies += 1,

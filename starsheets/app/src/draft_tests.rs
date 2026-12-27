@@ -389,3 +389,53 @@ fn typed_words_are_never_lost_in_any_order() {
     }
     assert!(met.iter().all(|n| *n > 20), "each of them happened: {met:?}");
 }
+
+/// Card 679: before Move to bin what is typed in a cell is entered, and an open cell with nothing new in it is closed.
+#[test]
+fn move_to_bin_enters_the_typed_cell_first() {
+    let mut app = book();
+    types(&mut app, 0, "B2", "last word");
+    assert!(crate::shell::settle_for_bin(&mut app, false));
+    assert_eq!(being_typed(&app), None);
+    let shown = app.session.execute("cell.get", json!({"cell": "B2"})).unwrap();
+    assert!(shown.to_string().contains("last word"), "{shown}");
+    assert!(crate::shell::settle_for_bin(&mut app, false), "nothing is being typed");
+    assert_eq!(app.message, None);
+}
+
+/// Card 679: what can't be entered, or is only half there, stays open with every letter, and the file stays.
+#[test]
+fn move_to_bin_waits_for_what_is_half_written() {
+    let stays = |app: &mut SheetApp, note: bool, words: &str| {
+        let typed = being_typed(app);
+        assert!(!crate::shell::settle_for_bin(app, note), "{words}");
+        assert_eq!(being_typed(app), typed, "{words}");
+        let (_, said) = app.message.take().expect("it says why");
+        assert!(said.starts_with("Not moved to the bin: ") && said.contains(words), "{said}");
+    };
+    let mut app = book();
+    stays(&mut app, true, "a note or a comment");
+    types(&mut app, 0, "B2", "=SUM(A1");
+    stays(&mut app, false, "a formula");
+    let mut app = book();
+    types(&mut app, 0, "B2", "mine");
+    lock(&mut app, 0, true);
+    stays(&mut app, false, "locked");
+    let mut app = book();
+    let made = app.session.execute("insert.textBox", json!({"text": "was"})).unwrap();
+    assert!(app.begin_text_box_edit(u32::try_from(made["shape"].as_u64().unwrap()).unwrap()));
+    stays(&mut app, false, "in a text box");
+    assert!(app.text_box_editor.is_some());
+}
+
+/// Card 679: a change the server refused is counted, whatever else is said is not.
+#[test]
+fn a_refused_change_is_counted_for_move_to_bin() {
+    let app = book();
+    let before = crate::arrived::refusals();
+    crate::arrived::say(&app, "Starbase Sheets", "Something else".into(), None);
+    assert_eq!(crate::arrived::refusals(), before);
+    crate::arrived::say(&app, "Change not saved", "B2 is locked".into(), None);
+    crate::arrived::refused(&app, "it is locked", "B3".into(), None);
+    assert_eq!(crate::arrived::refusals(), before + 2);
+}

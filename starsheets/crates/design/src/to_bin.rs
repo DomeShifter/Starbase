@@ -18,7 +18,8 @@ const LOOK_LIMIT_S: f64 = 5.0;
 const GO_LIMIT_S: f64 = 20.0;
 
 const LATE_BUT_GONE: &str = "The file is in the bin now. You can bring it back from the bin in Drive.";
-const OFFLINE: &str = "Not moved to the bin: there is no connection to the server, so your last changes can't be saved yet. Try again when it is back.";
+const OFFLINE: &str =
+    "Not moved to the bin: there is no connection to the server, so your last changes can't be saved yet. Try again when it is back.";
 const FAILED: &str = "Not moved to the bin: your last changes couldn't be saved. You can still move the file to the bin from Drive.";
 const TOO_LONG: &str = "Not moved to the bin: the file is still being saved, perhaps because someone is typing. Try again in a moment.";
 const REFUSED: &str = "Not moved to the bin: one of your last changes was not saved. Look at what is on the page, then try again.";
