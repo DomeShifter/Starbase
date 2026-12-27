@@ -8,7 +8,7 @@ restart comes at a chosen moment of a real connection. The rounds:
   typing   a change is on the page, no save on its way            sending  half of a save has reached the server
   answer   the save is stored, its answer never reaches the page  sent     at once when a save starts, nothing held
   quiet    all was saved, then the restart, then typing goes on
-More cases: `picture` (Docs: a picture of 5 MB is inserted, the restart comes when half of that save is sent) and `close` (each app:
+More cases: `delete` (Notes: a note is deleted while the save before it has no answer yet), `undo` (that, and Undo at once), `picture` (Docs: a picture of 5 MB is inserted, the restart comes when half of that save is sent) and `close` (each app:
 the tab is closed 3 seconds after the server went away; WANTED: the browser asked first, or the words are there or offered when
 it is opened again).
 Notes saves a note when it is added, so there each round adds notes one after another.
@@ -206,7 +206,7 @@ class Slides(App):
 
 class Notes(App):
     kind, path = "notes", "/?test=&notes={}"
-    def make(self): self.fid, self.want = self.ask("POST", "/api/notes", {"name": self.stem}).json()["id"], []
+    def make(self): self.fid, self.want, self.gone = self.ask("POST", "/api/notes", {"name": self.stem}).json()["id"], [], []
     def me(self): return self.s.snapshot("home.notes") or {}
     def there(self): return self.me().get("open") and self.me().get("id") == self.fid
     def click(self, name):
@@ -218,9 +218,19 @@ class Notes(App):
         self.s.pg.keyboard.type(word, delay=25); self.click("notes:add"); self.want.append(word)
         self.s.wait_for(lambda: not self.me().get("draftChars"), 5, 0.1)
     def copies(self): return [f["name"] for f in self.ask("GET", "/api/notes").json().get("notebooks", []) if self.stem in f["name"] and f["id"] != self.fid]
-    def stored(self): return sorted(n["text"] for n in self.api.get(f"{self.direct}/api/notes/{self.fid}").json()["notes"])
-    def calm(self): m = self.me(); return not m.get("dirty") and not m.get("pending") and not m.get("error")
-    def message(self): m = self.me(); return [m.get("error"), "dirty" if m.get("dirty") else ""]
+    def on_server(self): return self.api.get(f"{self.direct}/api/notes/{self.fid}").json()["notes"]
+    def stored(self): return sorted(n["text"] for n in self.on_server() if n["state"] == "active")
+    def calm(self): m = self.me(); return not (m.get("dirty") or m.get("pending") or m.get("error") or m.get("waiting") or m.get("itemOps") or m.get("opHeld"))
+    def message(self): m = self.me(); return [m.get("error"), m.get("waiting"), "dirty" if m.get("dirty") else "", *m.get("itemOps", [])]
+    def delete(self, word, undo):
+        """Opens the note that says `word` and deletes it; `undo`: and brings it back from the message bar."""
+        at = next(i for i, n in enumerate(self.me()["notes"]) if n["text"] == word)
+        self.click(f"notes:card:{at}"); self.s.pg.wait_for_timeout(300); self.click("notes:note-delete"); self.want.remove(word)
+        self.s.need(self.s.wait_for(lambda: word not in [n["text"] for n in self.me()["notes"]], 10, 0.1), "the note is off the wall")
+        if undo:
+            self.click("message:undo"); self.want.append(word)
+            self.s.need(self.s.wait_for(lambda: word in [n["text"] for n in self.me()["notes"]], 10, 0.1), "Undo put it back")
+        else: self.gone.append(word)
     def offered(self): return False
 
 
@@ -265,6 +275,7 @@ def one_round(a, moment, word):
     s, r = a.s, a.r; downs = r.downs; a.begin()
     if moment == "quiet":
         s.need(s.wait_for(lambda: a.calm(), 40, 0.2), "all saved before the restart", a.message()); r.restart()
+    elif moment in ("delete", "undo"): r.arm("answer")
     elif moment not in ("typing", "picture"): r.arm(moment)
     if moment == "picture":
         s.hook("insert.picture", data=base64.b64encode(picture(1300)).decode()); r.arm("sending", 1 << 20)
@@ -273,11 +284,12 @@ def one_round(a, moment, word):
     while time.time() - start < 90:
         k += 1; a.add(f"{word}{k:03d}")
         if moment == "typing" and k == 2: r.restart()
+        if moment in ("delete", "undo") and k == 3: a.delete(f"{word}001", moment == "undo")
         if r.downs > downs and r.up and back is None: back = time.time()
         if back and time.time() - back > 3 and k >= 8: break
     s.need(r.caught.is_set(), f"{moment}: the moment came", r.log[-12:])
     s.need(back, f"{moment}: a restart was seen", r.log[-12:])
-    s.need(moment != "answer" or r.stored, "the save was stored and its answer held", r.log[-12:])
+    s.need(moment not in ("answer", "delete", "undo") or r.stored, "the save was stored and its answer held", r.log[-12:])
     r.block = True
     a.finish(); wrong = {}
     want = sorted(a.want) if isinstance(a.want, list) else a.want
@@ -288,6 +300,7 @@ def one_round(a, moment, word):
         size = max([i.file_size for i in zipfile.ZipFile(io.BytesIO(a.file())).infolist() if "media/" in i.filename] or [0])
         print(f"  the picture in the file: {size} bytes", flush=True)
         if size < 1 << 20: wrong["picture"] = size
+    if a.kind == "notes" and (left := [w for w in a.gone if not any(n["text"] == w and n["state"] == "binned" for n in a.on_server())]): wrong["not in the Bin"] = left
     if a.copies():
         wrong["copies"] = a.copies()
         if a.kind in ("docs", "slides"):  # is everything typed at least in the copy?
@@ -328,7 +341,7 @@ def main():
     relay = Relay((host[0], int(host[1])))
     fails = blind = 0
     for name in ARGS.get("apps", "docs,slides,notes,kanban").split(","):
-        cases = ARGS["cases"].split(",") if "cases" in ARGS else MOMENTS + (["picture"] if name == "docs" else []) + ["close"]
+        cases = ARGS["cases"].split(",") if "cases" in ARGS else MOMENTS + {"docs": ["picture"], "notes": ["delete", "undo"]}.get(name, []) + ["close"]
         a = None
         for n, case in enumerate(cases, 1):
             try:

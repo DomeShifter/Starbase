@@ -275,11 +275,14 @@ pub(in crate::home) struct Notes {
     pub(super) dirty: bool,
     /// What the save in flight carried (card 311 D): its answer only clears `dirty` if nothing changed since.
     pub(super) sent: Option<Vec<u8>>,
-    /// What was sent since the last answer that names a version. The server may hold any of it: only its answer was lost.
-    pub(super) unanswered: Vec<Vec<u8>>,
-    /// The save on its way follows one without an answer: a refusal may only mean that that one was stored.
-    pub(super) unsure: bool,
-    /// Sent again by itself: how often in a row there was no answer, the pause an answer asked for, and when it ends.
+    /// What the server may hold without anybody else having changed it: the notebook as `version` names it, then each
+    /// save sent since (perhaps only its answer was lost). With how many of `settled` each already holds.
+    pub(super) known: Vec<(Vec<u8>, usize)>,
+    /// The Bin ops the server answered since the first of `known`.
+    pub(super) settled: Vec<Settled>,
+    /// No answer came: said on the page until one does. Only for display: `error` is what stops saving.
+    pub(super) waiting: Option<String>,
+    /// Sent again by itself: how often in a row there was no answer, the pause that asks for, and when it ends.
     pub(super) tries: usize,
     pub(super) again_in: Option<f64>,
     pub(super) again_at: Option<f64>,
@@ -370,8 +373,12 @@ pub(in crate::home) struct Notes {
     pub(super) ops: Vec<ItemOp>,
     /// The first of `ops` is on its way to the server.
     pub(super) op_out: bool,
-    /// The server couldn't be reached for the first of `ops`: wait for "Try again".
+    /// The server couldn't be reached for the first of `ops` (it goes again after a pause) or refused it (wait for "Try again").
     pub(super) op_held: bool,
+    /// The first of `ops` was sent before and got no answer: the server may have done it.
+    pub(super) op_unsure: bool,
+    /// This opening of the notebook: an answer to an earlier one is dropped, also when it is the same notebook.
+    pub(super) opening: Rc<()>,
     /// Card 148 L1: each queued restore's note as it was when restored, to tell whether this tab typed into it since.
     pub(super) restored_as: Vec<(String, Content)>,
     /// Card 148 M1: a restore met a delete made in another tab, and text typed here since could not be saved.
@@ -398,6 +405,83 @@ pub(super) struct ItemOp {
     /// A restore names the server's `binned` time of the delete it undoes: if the note was binned
     /// again since (another tab), the server answers 409 instead of undoing that later delete.
     pub binned: Option<String>,
+}
+
+/// A Bin op the server has done.
+#[derive(Clone, Debug)]
+pub(super) struct Settled {
+    note: String,
+    what: &'static str,
+    /// The note as the server has it since, if the answer said.
+    now: serde_json::Value,
+}
+
+impl Settled {
+    /// Does to `book` what the server did to its own.
+    fn apply(&self, book: &mut Notebook) {
+        if self.what == "forget" {
+            book.notes.retain(|n| n.id != self.note);
+            return;
+        }
+        let Some(n) = book.notes.iter_mut().find(|n| n.id == self.note) else { return };
+        if self.now.is_object() {
+            take_bin_fields(n, &self.now);
+            // Deleting and restoring here stamps the note, there it doesn't.
+            if let Ok(srv) = serde_json::from_value::<Note>(self.now.clone())
+                && content(&srv) == content(n)
+            {
+                n.modified = srv.modified;
+            }
+        } else if self.what == "restore" {
+            n.state = if n.extra.get("from_state").is_some_and(|f| f == "archived") { State::Archived } else { State::Active };
+            n.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
+        }
+    }
+}
+
+/// The note's state and Bin fields as the server's copy `srv` has them.
+fn take_bin_fields(n: &mut Note, srv: &serde_json::Value) {
+    if let Some(state) = srv.get("state").cloned().and_then(|s| serde_json::from_value(s).ok()) {
+        n.state = state;
+    }
+    for k in BIN_FIELDS {
+        match srv.get(k) {
+            Some(x) => n.extra.insert(k.into(), x.clone()),
+            None => n.extra.remove(k),
+        };
+    }
+}
+
+/// Whether the server's notebook holds nothing that `known` doesn't. A note in the Bin on both sides since the same
+/// delete counts as the same: no save changes such a note, the server keeps its own.
+fn holds_nothing_new(server: &Notebook, known: &Notebook) -> bool {
+    let same = |a: &Note, b: &Note| {
+        let since = |n: &Note| n.extra.get("binned").cloned();
+        a == b || (a.id == b.id && a.state == State::Binned && b.state == State::Binned && since(a).is_some() && since(a) == since(b))
+    };
+    server.format == known.format
+        && server.labels == known.labels
+        && server.extra == known.extra
+        && server.notes.len() == known.notes.len()
+        && server.notes.iter().zip(&known.notes).all(|(a, b)| same(a, b))
+}
+
+/// No server there: no answer at all, or a proxy's words for it.
+fn no_answer(status: u16) -> bool {
+    matches!(status, 0 | 502..=504)
+}
+
+impl Response {
+    /// The answer to a notebook's load or save that says no (`words`: why).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn refused(status: u16, words: String, saves: bool) -> Self {
+        match status {
+            _ if saves && no_answer(status) => Self::Unreached(words),
+            _ if needs_sign_in(status) => Self::SignIn(words),
+            403 | 404 => Self::NotHere(words),
+            _ => Self::Failed(words),
+        }
+    }
 }
 
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
@@ -503,11 +587,13 @@ impl Notes {
 
     /// An `api/notes` answer arrived (the browser side calls this; no network here, so the screens test it).
     pub(super) fn reply(&mut self, what: &str, status: u16, v: &serde_json::Value) {
+        // Without an answer nothing was refused: said, but what is typed is still saved by itself.
+        let not_done = |n: &mut Self, words: String| if no_answer(status) { n.waiting = Some(words) } else { n.error = Some(words) };
         let said = |v: &serde_json::Value, s: u16| {
             v["error"]
                 .as_str()
                 .map(str::to_string)
-                .unwrap_or_else(|| if s == 0 || s == 503 { UNREACHABLE.into() } else { "That didn't work. Nothing has been changed.".into() })
+                .unwrap_or_else(|| if no_answer(s) { UNREACHABLE.into() } else { "That didn't work. Nothing has been changed.".into() })
         };
         match what {
             "list" => {
@@ -547,7 +633,7 @@ impl Notes {
                     if what == "create" {
                         self.new_book = None;
                     }
-                    self.error = None;
+                    self.worked();
                     // The new row is not in the list yet: ask for the list, which then opens this one.
                     self.want = Some(id.to_string());
                     self.finding = true;
@@ -556,7 +642,7 @@ impl Notes {
                 _ => match self.new_book.as_mut().filter(|_| what == "create") {
                     // The popup stays open with the reason; Create again sends the same request.
                     Some(p) => p.failed(&said(v, status)),
-                    None => self.error = Some(said(v, status)),
+                    None => not_done(self, said(v, status)),
                 },
             },
             "rename" => match status {
@@ -564,10 +650,10 @@ impl Notes {
                     if let Some(name) = v["name"].as_str() {
                         self.name = name.to_string();
                     }
-                    self.error = None;
+                    self.worked();
                     self.todo.push(Todo::List);
                 }
-                _ => self.error = Some(said(v, status)),
+                _ => not_done(self, said(v, status)),
             },
             "delete" => match (status, v["bin"].as_str()) {
                 (200, Some(key)) => {
@@ -582,18 +668,21 @@ impl Notes {
                     // Nothing of that notebook waits any more, and a late answer to its op is not taken (card 576).
                     self.ops.clear();
                     self.restored_as.clear();
-                    (self.op_held, self.op_out, self.typed_lost) = (false, false, false);
+                    (self.op_held, self.op_out, self.op_unsure, self.typed_lost) = (false, false, false, false);
+                    self.answered();
+                    self.known.clear();
+                    self.settled.clear();
                     self.finding = true;
                     self.todo.push(Todo::List);
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
                     self.todo.push(Todo::BinList);
                 }
-                _ => self.error = Some(said(v, status)),
+                _ => not_done(self, said(v, status)),
             },
             "forever" => {
                 match status {
-                    200 => self.error = None,
-                    _ => self.error = Some(said(v, status)),
+                    200 => self.worked(),
+                    _ => not_done(self, said(v, status)),
                 }
                 self.todo.push(Todo::BinList);
             }
@@ -645,8 +734,8 @@ pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your not
 /// Somebody else saved the notebook since it was opened here.
 pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version.";
 
-/// The most that is remembered of saves without an answer, in bytes.
-const UNANSWERED_MAX: usize = 50 << 20;
+/// The most that is remembered in `Notes::known`, in bytes.
+const KNOWN_MAX: usize = 75 << 20;
 
 /// How the open note is closed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -691,12 +780,33 @@ impl Notes {
     pub(super) fn begin_save(&mut self) -> Option<Vec<u8>> {
         let bytes = self.book.as_ref().and_then(Notebook::to_bytes)?;
         self.sent = Some(bytes.clone());
-        self.unsure = !self.unanswered.is_empty();
         // Bounded: a long time offline with a large notebook must not fill the memory.
-        if self.unanswered.last() != Some(&bytes) && self.unanswered.iter().map(Vec::len).sum::<usize>() < UNANSWERED_MAX {
-            self.unanswered.push(bytes.clone());
+        let this = (bytes.clone(), self.settled.len());
+        if self.known.last() != Some(&this) && self.known.iter().map(|k| k.0.len()).sum::<usize>() < KNOWN_MAX {
+            self.known.push(this);
         }
         Some(bytes)
+    }
+
+    /// The server's notebook is `version` now, and holds `bytes`.
+    fn starts_from(&mut self, bytes: Option<Vec<u8>>, version: String) {
+        self.version = version;
+        self.settled.clear();
+        self.known = bytes.into_iter().map(|b| (b, 0)).collect();
+    }
+
+    /// Whether everything in the server's notebook (`bytes`) comes from here: what this page started from or a save of
+    /// its own, with the Bin ops the server answered since. Anything else is somebody else's.
+    fn knows(&self, bytes: &[u8]) -> bool {
+        let Ok(server) = Notebook::parse(bytes) else { return false };
+        self.known.iter().any(|(known, from)| {
+            Notebook::parse(known).is_ok_and(|mut known| {
+                for op in &self.settled[*from..] {
+                    op.apply(&mut known);
+                }
+                holds_nothing_new(&server, &known)
+            })
+        })
     }
 
     /// Applies the answers that arrived, in order (the browser side calls this; the screens test it). Answers
@@ -710,45 +820,42 @@ impl Notes {
                 self.reply_from(&from, what, *status, value);
             } else if self.answer_is_mine(&from, &response) {
                 self.pending = false;
+                if !matches!(response, Response::Unreached(_)) {
+                    self.answered();
+                }
                 match response {
                     Response::Opened(book, version) => {
                         self.newer = book.newer();
-                        self.unanswered.clear();
                         self.typed_lost = false;
+                        self.starts_from(book.to_bytes(), version);
                         self.book = Some(book);
-                        self.version = version;
                         opened = Some(self.id.clone());
                     }
                     Response::Saved(version) => {
-                        self.version = version;
                         // Only what was sent is saved: a change made while it was in flight stays dirty
                         // and the next tick sends it.
                         let now = self.book.as_ref().and_then(Notebook::to_bytes);
                         self.dirty = self.dirty && self.sent.is_some() && now.is_some() && now != self.sent;
-                        self.sent = None;
-                        self.unanswered.clear();
-                        if std::mem::take(&mut self.tries) > 0 {
-                            self.error = None;
-                        }
+                        let sent = self.sent.take();
+                        self.starts_from(sent, version);
                     }
                     Response::Unreached(error) => {
                         self.sent = None;
-                        self.error = Some(error);
                         self.waits_for_sign_in = false;
-                        self.try_again_later();
+                        self.try_again_later(error);
                     }
                     Response::Newer(bytes, version) => {
                         self.sent = None;
                         self.waits_for_sign_in = false;
-                        self.tries = 0;
-                        // This page's own save, of which only the answer was lost: go on from there (still `dirty`).
+                        // This page's own, of which only the answer was lost: go on from there (still `dirty`).
                         // Anything else is somebody's: never written over.
-                        let ours = self.unanswered.contains(&bytes);
-                        self.unanswered.clear();
-                        if ours {
-                            self.version = version;
+                        if version != self.version && self.knows(&bytes) {
+                            self.starts_from(Some(bytes), version);
+                        } else {
+                            self.known.clear();
+                            self.settled.clear();
+                            self.error = Some(CHANGED_ELSEWHERE.into());
                         }
-                        self.error = (!ours).then(|| CHANGED_ELSEWHERE.into());
                     }
                     Response::Failed(error) => {
                         self.sent = None;
@@ -791,11 +898,11 @@ impl Notes {
     /// The save-problem bar's words. While something waits for the person it never goes, whatever took the error
     /// away since (card 576).
     pub(super) fn problem(&self) -> Option<&str> {
-        let waits = if self.typed_lost { Some(TYPED_NOT_SAVED) } else { self.op_held.then_some(HELD) };
-        self.error.as_deref().or(waits)
+        let lost = self.typed_lost.then_some(TYPED_NOT_SAVED);
+        self.error.as_deref().or(lost).or(self.waiting.as_deref()).or(self.op_held.then_some(HELD))
     }
 
-    /// Something unsent goes nowhere by itself: the bar says why ([`Self::problem`]).
+    /// Something unsent doesn't go now: the bar says why ([`Self::problem`]).
     fn stuck(&self) -> bool {
         self.unsent() && self.problem().is_some()
     }
@@ -896,11 +1003,32 @@ impl Notes {
         }
     }
 
-    /// The server gave no answer: after a pause (longer each time) the same goes again, as "Try again" does.
-    fn try_again_later(&mut self) {
+    /// The server gave no answer: that is said (`words`), and after a pause (longer each time) the same goes again,
+    /// as "Try again" does.
+    fn try_again_later(&mut self, words: String) {
         let waits = starbase_design::save::RETRY_SECS;
+        self.waiting = Some(words);
         self.again_in = Some(waits[self.tries.min(waits.len() - 1)]);
         self.tries += 1;
+    }
+
+    /// The server is there again, whatever it said.
+    fn answered(&mut self) {
+        self.tries = 0;
+        (self.waiting, self.again_in, self.again_at) = (None, None, None);
+    }
+
+    /// A pause before the next try is running.
+    fn pauses(&self) -> bool {
+        self.again_in.is_some() || self.again_at.is_some()
+    }
+
+    /// Something else the person asked for was done: an old message goes, unless it is about what still waits.
+    fn worked(&mut self) {
+        self.error = None;
+        if !self.pauses() {
+            self.waiting = None;
+        }
     }
 
     /// The pause of [`Self::try_again_later`] is over (`now`: seconds).
@@ -909,6 +1037,18 @@ impl Notes {
             self.again_at = Some(now + wait);
         }
         !self.pending && !self.op_out && self.again_at.take_if(|at| *at <= now).is_some()
+    }
+
+    /// What to send this frame (`now`: seconds): a Bin op, or a save of these bytes (then on its way: `pending`).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn to_send(&mut self, now: f64) -> (Option<ItemOp>, Option<Vec<u8>>) {
+        let retry = self.again_due(now) | std::mem::take(&mut self.retry);
+        let (op, save) = self.next_send(retry);
+        let bytes = if save { self.begin_save() } else { None };
+        if bytes.is_some() {
+            (self.pending, self.error) = (true, None);
+        }
+        (op, bytes)
     }
 
     /// What to send this frame (`retry` = "Try again" was clicked): the next queued Bin op first, and
@@ -924,7 +1064,7 @@ impl Notes {
         }
         let op = self.next_op();
         // M1: never a save from the stale version once typed text met a delete from another tab ("Try again" too).
-        let save = self.dirty && !self.pending && !self.typed_lost && self.save_may_go() && (self.error.is_none() || retry);
+        let save = self.dirty && !self.pending && !self.typed_lost && self.save_may_go() && !self.pauses() && (self.error.is_none() || retry);
         (op, save)
     }
 
@@ -957,18 +1097,10 @@ impl Notes {
     /// Takes the note's state and Bin fields from an op's answer, if it carries the note.
     fn take_note(&mut self, id: &str, v: &serde_json::Value) {
         if let Some(book) = &mut self.book
-            && let Some(srv) = v["note"].as_object()
+            && v["note"].is_object()
             && let Some(n) = book.notes.iter_mut().find(|n| n.id == id)
         {
-            if let Some(state) = srv.get("state").cloned().and_then(|s| serde_json::from_value(s).ok()) {
-                n.state = state;
-            }
-            for k in BIN_FIELDS {
-                match srv.get(k) {
-                    Some(x) => n.extra.insert(k.into(), x.clone()),
-                    None => n.extra.remove(k),
-                };
-            }
+            take_bin_fields(n, &v["note"]);
         }
     }
 
@@ -1036,21 +1168,26 @@ impl Notes {
     /// The server answered the first queued op.
     fn took_op(&mut self, status: u16, v: &serde_json::Value) {
         self.op_out = false;
-        if matches!(status, 0 | 502..=504) {
+        if no_answer(status) {
             // Offline: keep it (and every op after it), and send it again after a pause; deleting is never lost.
-            self.op_held = true;
-            self.error = Some(UNREACHABLE.into());
-            self.try_again_later();
+            (self.op_held, self.op_unsure) = (true, true);
+            self.try_again_later(UNREACHABLE.into());
             return;
         }
-        self.tries = 0;
+        self.answered();
         if self.ops.is_empty() {
             return;
         }
         let op = self.ops.remove(0);
+        let unsure = std::mem::take(&mut self.op_unsure);
+        // Undone already, and the first try got no answer: that one did it (or somebody else, and then the next save is told).
+        let undone = unsure && status == 409 && op.what == "restore" && v["note"].is_null();
+        if status == 200 || undone || (status == 404 && op.what == "forget") {
+            self.settled.push(Settled { note: op.note.clone(), what: op.what, now: v["note"].clone() });
+        }
         let kept = status == 404 && op.what != "forget" && self.keep_undone(&op);
         // A second Undo still queued needs what it restored.
-        if op.what == "restore" && matches!(status, 200 | 404) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
+        if op.what == "restore" && (undone || matches!(status, 200 | 404)) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
             self.restored_as.retain(|(n, _)| *n != op.note);
         }
         match status {
@@ -1071,8 +1208,10 @@ impl Notes {
                 {
                     next.binned = Some(t.to_string());
                 }
-                if self.error.as_deref() == Some(UNREACHABLE) {
-                    self.error = None;
+            }
+            _ if undone => {
+                if let Some(n) = self.book.as_mut().and_then(|b| b.notes.iter_mut().find(|n| n.id == op.note)) {
+                    n.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
                 }
             }
             404 if op.what == "forget" => {}
@@ -1100,7 +1239,7 @@ impl Notes {
                 // Keep it first in the queue and wait for "Try again", never drop it silently.
                 self.error = Some(v["error"].as_str().map(str::to_string).unwrap_or_else(|| "That didn't work. Nothing has been changed.".into()));
                 self.ops.insert(0, op);
-                self.op_held = true;
+                (self.op_held, self.op_unsure) = (true, unsure);
                 self.waits_for_sign_in = needs_sign_in(status);
             }
         }
