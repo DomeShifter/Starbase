@@ -164,6 +164,12 @@ pub enum ToClient {
         dirty: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         save_problem: Option<String>,
+        /// When the file was last saved (Unix seconds), by the server's clock (card 640).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_at: Option<i64>,
+        /// The file is in the Bin now, as `Moved` says: a tab that was away heard nothing of it (card 640).
+        #[serde(default)]
+        binned: bool,
     },
     /// A change everyone applies (also the sender's acknowledgement).
     Applied { seq: u64, client: String, cseq: u64, change: Change },
@@ -197,7 +203,14 @@ pub enum ToClient {
     OtherPerson { text: String },
     /// The file was renamed or moved (by anyone, here or elsewhere): its name and folder now.
     /// `binned`: it went to the bin (changes aren't saved until it's restored).
-    Moved { name: String, folder: String, binned: bool },
+    /// `away`: it is not in the bin but can't be found where it was; `binned` is set too, for older tabs.
+    Moved {
+        name: String,
+        folder: String,
+        binned: bool,
+        #[serde(default)]
+        away: bool,
+    },
     /// The tab runs a different build than the server: reload the page.
     Reload,
     /// Everyone who has the file open now (this tab included).

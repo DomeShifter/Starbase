@@ -331,3 +331,32 @@ async fn publicview_other_kinds_are_unchanged() {
         json_error(&get(&app, &ip, &format!("/api/public/{t}/content"), "", &[VIEWER]).await, 404, name);
     }
 }
+
+/// Card 640: who saved the file last is for people signed in who may open it, never for a public page.
+#[tokio::test(flavor = "multi_thread")]
+async fn publicview_never_says_who_saved_the_file() {
+    let (app, ip, boss) = server(true).await;
+    let (id, token) = linked(&app, &ip, &boss, "Plan.docx", b"PK-plan", json!({})).await;
+    let own = get(&app, &ip, &format!("/api/files/{id}"), &boss, &[]).await;
+    assert!(own.headers.get("x-last-save").is_some_and(|v| v.to_str().unwrap().contains("Boss")), "control: the owner is told");
+    for path in [
+        format!("/api/public/{token}"),
+        format!("/api/public/{token}/meta"),
+        format!("/api/public/{token}/content"),
+        format!("/api/public/{token}/download"),
+        format!("/api/files/{id}"),
+    ] {
+        // Also with the owner's own cookie beside it: the page is the public one all the same.
+        for cookie in ["", boss.as_str()] {
+            if !cookie.is_empty() && path.starts_with("/api/files") {
+                continue;
+            }
+            let g = get(&app, &ip, &path, cookie, &[VIEWER]).await;
+            assert!(g.headers.get("x-last-save").is_none(), "{path}");
+            for name in ["Boss", "boss", "last_save"] {
+                assert!(!String::from_utf8_lossy(&g.bytes).contains(name), "{path} names {name}");
+            }
+        }
+    }
+    assert_eq!(get(&app, &ip, &format!("/api/public/{token}/content"), "", &[VIEWER]).await.status, 200, "control: the page is there");
+}
