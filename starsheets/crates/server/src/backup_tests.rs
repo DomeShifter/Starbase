@@ -640,12 +640,23 @@ fn keep_one_day(base: &Path) {
     .unwrap();
 }
 
+/// A backup made `hours` from now (before now: a negative number).
+fn dated(to: &Path, key: &str, root: &Path, hours: i64) {
+    let repo = open(to.to_str().unwrap(), key).unwrap().to_indexed_ids().unwrap();
+    let mut so = SnapshotOptions::default().host(HOST.to_string());
+    so.time = Some(jiff::Zoned::now().checked_add(jiff::Span::new().hours(hours)).unwrap());
+    let source = PathList::from_iter([root.to_path_buf()]).sanitize().unwrap();
+    repo.backup(&BackupOptions::default().as_path(PathBuf::from(AS_PATH)), &source, so.to_snapshot().unwrap()).unwrap();
+}
+
 /// A lost server's backups, a new server connected to them with the recovery key, its first backup:
 /// the last good one, of the same day, is still there. All through the routes the page uses.
 #[tokio::test]
 async fn a_new_server_keeps_the_backups_it_finds() {
     let (old, _, key, morning) = two_people();
     let to = old.join("backups");
+    // An older one too: the keep rules always keep the oldest of all.
+    dated(&to, &key, &old.join("files"), -72);
     let (app, ip, boss) = crate::tests::owned().await;
     let set = json!({ "to": to.to_str().unwrap(), "key": key, "on": false, "hour": 3 });
     let r = crate::tests::post(&app, &ip, "/api/backup", &boss, set).await;
@@ -660,7 +671,7 @@ async fn a_new_server_keeps_the_backups_it_finds() {
         let kept: Vec<&str> = l.as_array().unwrap().iter().filter_map(|b| b["id"].as_str()).collect();
         assert!(kept.contains(&morning.as_str()), "run {n}: the found backup is gone: {kept:?}");
         // Of its own two of today only the newest stays (unless midnight fell between them).
-        assert!(kept.len() == 2 || n == 3, "{kept:?}");
+        assert!(kept.len() == 3 || n == 3, "{kept:?}");
     }
     restore(&app.base, &morning, "james", &app.base.join("back")).unwrap();
     std::fs::remove_dir_all(&old).ok();
@@ -703,11 +714,7 @@ fn its_own_old_backups_are_thinned_beside_found_ones() {
 fn the_backup_just_made_is_never_thinned() {
     let fx = three("c703-clock");
     let key = load(&fx.base)["key"].as_str().unwrap().to_string();
-    let repo = open(fx.to.to_str().unwrap(), &key).unwrap().to_indexed_ids().unwrap();
-    let mut so = SnapshotOptions::default().host(HOST.to_string());
-    so.time = Some(jiff::Zoned::now().checked_add(jiff::Span::new().hours(72)).unwrap());
-    let source = PathList::from_iter([fx.root.clone()]).sanitize().unwrap();
-    repo.backup(&BackupOptions::default().as_path(PathBuf::from(AS_PATH)), &source, so.to_snapshot().unwrap()).unwrap();
+    dated(&fx.to, &key, &fx.root, 72);
     let ahead = times(&fx);
     update(&fx.base, |s| {
         s.insert("made".into(), json!(ahead));
