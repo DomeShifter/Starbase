@@ -23,7 +23,7 @@ pub struct SpellPrefs {
 impl Default for SpellPrefs {
     /// On, British English.
     fn default() -> Self {
-        SpellPrefs { on: true, lang: Language::EnGb, grammar: true }
+        SpellPrefs { on: true, lang: Language::default(), grammar: true }
     }
 }
 

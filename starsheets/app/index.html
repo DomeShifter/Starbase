@@ -407,6 +407,8 @@
     (function () {
       var plain = "bdfghikoprsuyz", shifted = "acdeflz1234567";
       window.addEventListener("keydown", function (e) {
+        // F3 steps through what the Find bar found; the browser's own find box would take the keyboard.
+        if (e.key === "F3" && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); return; }
         if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
         if (e.target && e.target.closest && e.target.closest('#ss_signin')) return;
         var k = (e.key || "").toLowerCase();

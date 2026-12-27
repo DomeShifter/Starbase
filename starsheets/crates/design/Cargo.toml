@@ -38,7 +38,8 @@ note = ["dep:pulldown-cmark"]
 # Version history data half (card 163): reply parsing, rows, dates, requests, undo rules. Needs egui.
 history-client = ["egui", "dep:serde_json"]
 # Settings that follow the account (card 142): names, value rules, merge. Server and apps share it.
-settings = ["dep:serde_json"]
+# The spelling languages a setting may name are `starbase_spell`'s table.
+settings = ["dep:serde_json", "dep:starbase-spell"]
 
 # Full screen + localStorage helpers (`browser`): the browser build only.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -51,6 +52,8 @@ log = { workspace = true }
 # Native click tests of the menu pieces in `ui` (accessibility tree, no GPU).
 [dev-dependencies]
 egui_kittest = "0.37"
+# Languages that don't exist: a new row in the table reaches every place (card 633).
+starbase-spell = { path = "../spell", features = ["pretend"] }
 # The switcher panel draws the apps' SVG logos: the harness installs the same loaders the apps do.
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { workspace = true, features = ["default_fonts"] }

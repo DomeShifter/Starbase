@@ -946,6 +946,7 @@ impl eframe::App for NativeShell {
         }
         let focus_at_start = ui.ctx().memory(|m| m.focused());
         self.shell.ui(&mut self.app, ui);
+        let focus_at_start = self.find.ui(&mut self.app, ui, focus_at_start);
         self.bottom.ui(&mut self.app, ui);
         let ctx = ui.ctx().clone();
         self.side_panels(&ctx);
@@ -954,7 +955,6 @@ impl eframe::App for NativeShell {
         self.spell.before(&ctx);
         crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
-        self.find.keys(&self.app, &ctx);
         crate::dvpanel::delete_key(&mut self.app);
         self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
@@ -962,6 +962,7 @@ impl eframe::App for NativeShell {
         crate::shell::own_about(&mut self.app, &ctx);
         self.messages.wake(&self.app, &ctx);
         self.input.after_grid(&ctx);
+        self.find.after_page(&mut self.app, &ctx);
         self.side_panels(&ctx);
         self.autolink.after_frame(&mut self.app);
         self.link.ui(&mut self.app, ui);
@@ -974,8 +975,6 @@ impl eframe::App for NativeShell {
         self.custom_date.ui(&mut self.app, &ctx);
         self.custom_number.ui(&mut self.app, &ctx);
         self.find.intercept(&mut self.app);
-        self.find.ui(&mut self.app, &ctx);
-        self.find.bar_ui(&mut self.app, &ctx);
         self.calc.ui(&self.app, &ctx);
         self.merge.ui(&mut self.app, &ctx);
         self.panels.protect.warning_ui(&mut self.app, &ctx);
