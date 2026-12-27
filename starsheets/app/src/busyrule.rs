@@ -197,7 +197,9 @@ mod tests {
                 "BackupPeople",
                 "BackupFrees",
                 "Devices",
-                "Files"
+                "Files",
+                "PersonApps",
+                "PersonPassword"
             ]
         );
     }

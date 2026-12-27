@@ -3718,7 +3718,7 @@ impl Account {
                             } else {
                                 let mut why = "They sign in only through single sign-on, so the link stays until they set a password themselves (their picture › Sign-in and security).".to_string();
                                 if may_set {
-                                    why.push_str(" Or set a new password for them (⋮): that ends the link.");
+                                    why.push_str(" Or set a new password for them, in the menu of their row: that ends the link.");
                                 }
                                 house::note_with_tip(ui, "· no password", &why);
                             }
