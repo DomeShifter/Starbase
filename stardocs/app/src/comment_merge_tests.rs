@@ -912,11 +912,21 @@ fn comment_merge_words_and_resolved() {
     t.unwrap();
     let p = s.doc.para(StoryRef::Part(s.doc.comments[&because].part), &Path::top(0)).unwrap();
     assert!(p.runs.iter().all(|r| r.props.bold == Some(true)), "{p:?}");
-    // Changed on both sides: mine stays, and Undo of mine shows theirs.
-    let (mut s, t) = both(&start, edit(why, "Why so"), edit(why, "Why not"));
+    // Changed on both sides: neither may be saved over the other unsaid, so it becomes a copy.
+    let (s, t) = both(&start, edit(why, "Why so"), edit(why, "Why not"));
+    assert_eq!(t, Err("a comment was changed on both sides".into()));
+    assert_eq!(comments(&s.doc), ["Because|reply", "Why so|memory"], "nothing has changed");
+    // To the same words: nothing is in doubt.
+    let (s, t) = both(&start, edit(why, "Why so"), edit(why, "Why so"));
     t.unwrap();
     assert_eq!(comments(&s.doc), ["Because|reply", "Why so|memory"]);
-    s.undo();
+    // Changed here and undone: theirs, in every step that had the old words.
+    let undone = |s: &mut Session| {
+        edit(why, "Why so")(s);
+        s.undo();
+    };
+    let (s, t) = both(&start, undone, edit(why, "Why not"));
+    t.unwrap();
     assert_eq!(comments(&s.doc), ["Because|reply", "Why not|memory"]);
     // Words here, resolved there: both.
     let (s, t) = both(&start, edit(why, "Why so"), resolve);

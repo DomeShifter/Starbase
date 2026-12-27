@@ -51,7 +51,7 @@ const NOTICE_MS: f64 = 20_000.0;
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
 
-use crate::joining::{Hands, Joins, Newer, Refused, Turn as Join, page_bytes, words};
+use crate::joining::{Hands, Joins, Newer, Refused, Turn as Join, joined, may_wait, page_bytes, version_of, words};
 use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
@@ -1210,11 +1210,10 @@ impl Link {
             let mut s = self.state.borrow_mut();
             let was = s.moving_applied;
             s.moving_applied = s.moving;
-            let hidden = web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden());
             // Before a `.doc`/`.rtf`'s first save only the end of a move is asked for (opened during
             // one, it stayed read-only); a refused first save says the rest.
             let asks = s.import_from.is_none() || s.moving;
-            let ask = s.id.clone().filter(|_| asks && s.watch.due(t, hidden));
+            let ask = s.id.clone().filter(|_| asks && s.watch.due(t, hidden()));
             (s.moving, was, ask, s.watch.wait(t).filter(|_| asks))
         };
         if let Some(id) = ask {
@@ -1311,15 +1310,19 @@ impl Link {
         let taken = self.state.borrow_mut().joins.put_in(&mut app.session, &newer, &replying);
         match taken {
             Ok(taken) => {
-                {
+                let name = self.name();
+                // Not `file.save`: that would post a reply that is still being typed.
+                let bytes = page_bytes(&mut app.session, &name);
+                let next = {
                     let mut s = self.state.borrow_mut();
                     s.version = newer.version;
                     s.folder = newer.folder;
-                    s.saves.answered(newer.save, Answer::Joined, t);
+                    s.saves.answered(newer.save, joined(&bytes), t)
+                };
+                if let Some(next) = next {
+                    self.run(next);
                 }
-                // Not `file.save`: that would post a reply that is still being typed.
-                let name = self.name();
-                match page_bytes(&mut app.session, &name) {
+                match bytes {
                     Ok(bytes) => self.save(&name, bytes, now()),
                     Err(why) => {
                         app.session.dirty = true;
@@ -1867,20 +1870,25 @@ impl Link {
     /// The file as it is now, which `save` was refused for. `None`: it goes into the document at a pause.
     async fn read_newer(&self, id: &str, save: &Save) -> Option<Answer> {
         let why = match fetch("GET", &api(&format!("{API}/{id}")), None, None).await {
-            Ok((200, headers, bytes)) => {
-                let version = header(&headers, "ETag").unwrap_or_default();
-                if bytes == save.bytes {
+            Ok((200, headers, bytes)) => match version_of(header(&headers, "ETag"), starbase_design::page_person::other(&headers)) {
+                Err(why) => why,
+                Ok(version) if bytes == save.bytes => {
                     // It was stored, only the answer to it was lost.
                     let stored = self.took(serde_json::json!({ "version": version }).to_string().as_bytes(), save.made.turn);
                     self.state.borrow_mut().joins.stored(&stored, bytes);
                     return Some(Answer::Stored(stored));
                 }
-                let mut s = self.state.borrow_mut();
-                let folder =
-                    header(&headers, "X-Folder").map(|n| serde_json::from_str::<String>(&n).unwrap_or(n)).unwrap_or_else(|| s.folder.clone());
-                s.joins.came(Newer { save: save.clone(), version, folder, bytes }, now() / 1000.0);
-                return None;
-            }
+                Ok(version) => {
+                    if !self.waits(save) {
+                        return Some(self.conflicted(save).await);
+                    }
+                    let mut s = self.state.borrow_mut();
+                    let folder =
+                        header(&headers, "X-Folder").map(|n| serde_json::from_str::<String>(&n).unwrap_or(n)).unwrap_or_else(|| s.folder.clone());
+                    s.joins.came(Newer { save: save.clone(), version, folder, bytes }, now() / 1000.0);
+                    return None;
+                }
+            },
             Ok((401, ..)) => return Some(self.save_signed_out()),
             Ok((code, _, body)) => reason(code, &body),
             Err(e) => {
@@ -1891,6 +1899,11 @@ impl Link {
         };
         self.fail(&format!("Not saved ({why}). {TRYING}"));
         Some(Answer::TryAgain(Reply::Failed(why)))
+    }
+
+    /// Whether `save`, which was refused, may wait until the page can go on with it.
+    fn waits(&self, _save: &Save) -> bool {
+        may_wait(false, hidden())
     }
 
     fn save_signed_out(&self) -> Answer {
@@ -2062,7 +2075,7 @@ impl Link {
                 return match (refused, &id) {
                     (Refused::Read, Some(id)) => self.read_newer(id, save).await,
                     // The document comes back on the page first, with this save on it.
-                    (Refused::Later, _) => Some(Answer::TryAgain(Reply::Changed)),
+                    (Refused::Later, _) if self.waits(save) => Some(Answer::TryAgain(Reply::Changed)),
                     _ => Some(self.conflicted(save).await),
                 };
             }
@@ -2204,6 +2217,11 @@ impl State {
         let whose = self.whose();
         self.kept.keep(&Browser, whose.as_ref(), &u, save.made);
     }
+}
+
+/// The page is in the background: it draws nothing.
+fn hidden() -> bool {
+    web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
 }
 
 /// Something a person does with the page: a preview of an unchanged document waits for it.

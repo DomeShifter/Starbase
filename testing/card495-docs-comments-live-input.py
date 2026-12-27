@@ -10,6 +10,15 @@ WANTED: one document with her words and his comment, on its words; no "(conflict
   resolve : bob answers his comment and resolves it.
   offline : ada's page is offline while both work.
   text : somebody else changes the TEXT: a "(conflicted copy)", as ever, and nobody's words are lost.
+  killed : her save is refused for his comment while her tab is in the background (nothing is drawn there), and the
+    tab dies. WANTED: her words are offered when she opens the document again, and Send saves them.
+  killedolder : the same with an older version on her page.
+  noroom : the same, and the browser's store is full. WANTED: a "(conflicted copy)" at once, as before 1b2.
+  reworded : one person in two tabs gives one comment other words in each. WANTED: a copy; both wordings are there.
+  older, restore : his comment waits for her mouse button; she looks at an older version and goes back (or restores
+    it). WANTED: back: one document with both; restored: her words in a copy, nothing lost.
+  demoted : his comment waits; she may only view from now on. WANTED: the file is as he left it, her words stay in
+    her browser.
 FAILS without slice 1b2 (all but "text"): every such save makes a "(conflicted copy)".
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, socket, sys, time, traceback, zipfile
@@ -18,9 +27,12 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["later", "between", "answers", "typing", "resolve", "offline", "text"]
+CASES = ["later", "between", "answers", "typing", "resolve", "offline", "text", "killed", "killedolder", "noroom", "reworded", "older", "restore", "demoted"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
+# As in card546-docs-offline-truth-input.py: to the last character.
+FILL = """(()=>{let n=0,s=1048576,why='';while(s>=1){try{localStorage.setItem('zz'+n+'_'+s,'x'.repeat(s));n++}catch(e){why=e.name;s=s>>1}}return why})()"""
+COPIES = "Object.keys(localStorage).filter(k=>k.startsWith('starbase.unsent.')).length"
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
@@ -315,6 +327,192 @@ def text(d):
     copy = d.owner.get(f"{d.s.base}/api/files/{mine[0]['id']}").body() if mine else b""
     d.res["her words are in the copy"] = bool(copy) and "memory ADAONE in" in words(part(copy, "word/document.xml"))
     print("  files:", d.files(), "| ada reads:", d.ada.says(), flush=True)
+
+
+def background(d):
+    """Ada's tab goes behind another one of her window, where nothing is drawn. Firefox under Playwright calls every
+    tab shown: there the page is told so, and gets no frames."""
+    pg = d.ada.pg
+    front = d.ada.ctx.new_page()
+    front.goto("about:blank")
+    front.bring_to_front()
+    front.wait_for_timeout(1000)
+    if not pg.evaluate("document.hidden"):
+        print("  (this browser shows every tab: hidden by hand)", flush=True)
+        pg.evaluate("""() => { Object.defineProperty(document, 'hidden', { get: () => true });
+            Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' }); window.requestAnimationFrame = () => 0 }""")
+    d.s.need(pg.evaluate("document.hidden"), "her tab is in the background")
+    return front
+
+
+def refused_out_of_sight(d, meanwhile=None):
+    """Her save is held on its way, his comment gets into the file, her tab goes to the background, and only then the
+    server answers: refused. Returns the other tab of her window."""
+    pg, held, got = d.ada.pg, [], []
+    d.caret_after_memory()
+    pg.route(f"**/api/files/{d.fid}", lambda r: held.append(r) if r.request.method == "PUT" else r.continue_())
+    d.ada.type(" ADAONE")
+    d.s.need(d.comes(lambda: held), "her save is on its way")
+    if meanwhile:
+        meanwhile()
+    d.bob_says("Meanwhile")
+    front = background(d)
+    pg.on("response", lambda r: got.append((r.request.method, r.status)) if "/api/files" in r.url else None)
+    pg.unroute(f"**/api/files/{d.fid}")
+    held.pop(0).continue_()
+    d.s.need(d.s.wait_for(lambda: front.wait_for_timeout(50) or ("PUT", 409) in got, 20, 0.2), "her save was refused", got)
+    front.wait_for_timeout(3000)
+    print("  answers:", got, "| kept copies:", pg.evaluate(COPIES), "| files:", d.files(), flush=True)
+    return front
+
+
+def her_words_after(d, front):
+    """The tab dies without a word; she opens the document again and presses Send."""
+    s = d.s
+    s.need("ADAONE" not in d.text(), "control: her words are not in the file")
+    d.ada.pg.close(run_before_unload=False)
+    d.ada = Page(s, "ada", d.ada.ctx, d.fid)
+    d.res["her words are offered"] = d.comes(lambda: d.ada.shell().get("unsent"), 15)
+    if not d.res["her words are offered"]:
+        return
+    s.click_text("save:unsent-send")
+    d.res["Send saves them"] = d.comes(lambda: any("ADAONE" in t for t in all_words(d)), 40)
+    d.res["his comment is in the file"] = on(d.bytes(), "Meanwhile") is not None
+    d.res["nothing left in the browser"] = d.comes(lambda: d.ada.pg.evaluate(COPIES) == 0, 10)
+
+
+def all_words(d):
+    """The text of the document and of every copy of it."""
+    rows = [f for f in d.owner.get(d.s.base + "/api/files").json()["files"] if d.stem in f["name"]]
+    return [words(part(d.owner.get(f"{d.s.base}/api/files/{f['id']}").body(), "word/document.xml")) for f in rows]
+
+
+def killed(d):
+    her_words_after(d, refused_out_of_sight(d))
+
+
+def look_at_oldest(d):
+    s = d.s
+    s.hook("stardocs.versionHistory")
+    rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
+    s.need(s.wait_for(rows, 20, 0.2), "older versions are listed")
+    s.click_text(rows()[-1])
+    s.need(s.wait_for(lambda: d.ada.shell().get("page") == "older", 20, 0.2), "an older version shows")
+
+
+def older_version(d):
+    """The document gets one: the same file saved once more."""
+    r = d.owner.get(f"{d.s.base}/api/files/{d.fid}")
+    put = d.owner.put(f"{d.s.base}/api/files/{d.fid}", data=r.body(), headers={"If-Match": r.headers["etag"]})
+    d.s.need(put.status == 200, "a second version", put.status)
+    for p in (d.ada, d.bob):
+        p.front()
+        p.pg.reload()
+        d.s.need(d.comes(lambda: p.shell().get("page") == "live" and p.shell().get("title")), f"{p.who} has it open")  # noqa: B023
+        p.pg.wait_for_timeout(2500)
+        p.pg.evaluate("window.samePage = true")
+
+
+def killedolder(d):
+    older_version(d)
+    her_words_after(d, refused_out_of_sight(d, lambda: look_at_oldest(d)))
+
+
+def noroom(d):
+    d.ada.front()
+    print("  the store refuses with", d.ada.pg.evaluate(FILL), flush=True)
+    refused_out_of_sight(d)
+    d.res["nothing could be kept"] = d.ada.pg.evaluate(COPIES) == 0
+    d.res["a copy with her words, the tab still in the background"] = any("ADAONE" in t for t in all_words(d)) and len(d.files()) == 2
+    d.res["his comment is in the file"] = on(d.bytes(), "Meanwhile") is not None
+
+
+def reworded(d):
+    s = d.s
+    d.ada.comment("The old words")
+    s.need(d.comes(lambda: on(d.bytes(), "The old words") is not None), "her comment is in the file")
+    s.need(d.comes(d.ada.saved), "saved")
+    other, first = Page(s, "ada", d.ada.ctx, d.fid), d.ada
+    ids = [c["id"] for c in s.snapshot("balloons") or [] if "id" in c]
+    s.need(bool(ids), "her second tab shows it")
+    first.front()
+    mine = [c["id"] for c in s.snapshot("balloons") or [] if "id" in c]
+    other.front()
+    s.hook("review.editComment", id=ids[0], text="Words of the second tab")
+    s.need(d.comes(lambda: on(d.bytes(), "Words of the second tab") is not None), "the second tab's words are in the file")
+    first.front()
+    s.hook("review.editComment", id=mine[0], text="Words of the first tab")
+    d.res["a copy"] = d.comes(lambda: len(d.files()) == 2)
+    d.res["the second tab's words are in the file"] = on(d.bytes(), "Words of the second tab") is not None
+    rows = [f for f in d.owner.get(s.base + "/api/files").json()["files"] if d.stem in f["name"] and f["id"] != d.fid]
+    copy = d.owner.get(f"{s.base}/api/files/{rows[0]['id']}").body() if rows else b""
+    d.res["the first tab's words are in the copy"] = bool(copy) and on(copy, "Words of the first tab") is not None
+
+
+def his_comment_waits(d):
+    """Her mouse button is down on the page, so the newer file can't come in; her words are refused."""
+    pg, held, got = d.ada.pg, [], []
+    d.caret_after_memory()
+    pg.route(f"**/api/files/{d.fid}", lambda r: held.append(r) if r.request.method == "PUT" else r.continue_())
+    d.ada.type(" ADAONE")
+    d.s.need(d.comes(lambda: held), "her save is on its way")
+    d.bob_says("Meanwhile")
+    d.ada.front()
+    pg.on("response", lambda r: got.append((r.request.method, r.status)) if f"/api/files/{d.fid}" in r.url else None)
+    r = (d.ada.shell().get("pageRects") or [[200, 150, 800, 400]])[0]
+    pg.mouse.move(r[0] + r[2] / 2, r[1] + 500)
+    pg.mouse.down()
+    pg.unroute(f"**/api/files/{d.fid}")
+    held.pop(0).continue_()
+    d.s.need(d.comes(lambda: ("PUT", 409) in got and ("GET", 200) in got, 20), "refused, and the newer file is here", got)
+    pg.wait_for_timeout(1500)
+    d.s.need("ADAONE" not in d.text() and len(d.files()) == 1, "control: it waits")
+    return pg
+
+
+def older(d):
+    older_version(d)
+    his_comment_waits(d)
+    look_at_oldest(d)
+    d.ada.pg.mouse.up()
+    d.ada.pg.wait_for_timeout(2500)
+    d.s.click_text("history:close")
+    d.s.need(d.comes(lambda: d.ada.shell().get("page") == "live"), "back to the file")
+    d.wanted("memory ADAONE in", {"Meanwhile": "Sleep"})
+
+
+def restore(d):
+    older_version(d)
+    his_comment_waits(d)
+    look_at_oldest(d)
+    d.ada.pg.mouse.up()
+    d.s.click_text("history:restore")
+    d.res["her words are in a copy"] = d.comes(lambda: any("ADAONE" in t for t in all_words(d)))
+    d.res["the restored file is on the page"] = d.comes(lambda: d.ada.shell().get("page") == "live")
+    d.res["not in the restored file"] = "ADAONE" not in d.text()
+    d.res["her page says Saved"] = d.comes(d.ada.saved)
+
+
+def demoted(d):
+    s = d.s
+    # A document of bob's: she may write in it, until he takes that back.
+    r = d.bob.ctx.request.post(f"{s.base}/api/files?folder=bob&name={d.stem}-his.docx", data=word_file())
+    s.need(r.status == 201, "bob's document is made", (r.status, r.text()[:200]))
+    d.fid = r.json()["id"]
+    share = lambda role: d.bob.ctx.request.post(f"{s.base}/api/files/{d.fid}/sharing", data=json.dumps({"people": {"ada": role}}), headers=J)  # noqa: E731
+    s.need(share("edit").status < 400, "ada may write in it")
+    for p in (d.ada, d.bob):
+        p.pg.close(run_before_unload=False)
+    d.owner = d.bob.ctx.request
+    d.bob, d.ada = Page(s, "bob", d.bob.ctx, d.fid), Page(s, "ada", d.ada.ctx, d.fid)
+    pg = his_comment_waits(d)
+    s.need(share("view").status < 400, "she may only view it now")
+    d.res["her page is told"] = d.comes(lambda: d.ada.shell().get("mode") == "viewing", 30)
+    pg.mouse.up()
+    pg.wait_for_timeout(4000)
+    d.res["the file is as he left it"] = "ADAONE" not in d.text() and on(d.bytes(), "Meanwhile") is not None
+    d.res["her words are still in her browser"] = pg.evaluate(COPIES) == 1
+    print("  ada reads:", d.ada.says(), "| files:", d.files(), flush=True)
 
 
 def over_http(base):

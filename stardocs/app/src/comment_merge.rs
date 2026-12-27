@@ -57,7 +57,7 @@ pub fn take_in(s: &mut Session, start: &[u8], newer: &[u8], replying: &[u32]) ->
     let mut taken = Taken::default();
     let done = s.rewrite_states(
         |docs, at| -> Result<_, String> {
-            let plan = Plan::new(&Sides { start: &start_doc, newer: &newer_doc, docs, at, author: &author, replying }, start, newer)?;
+            let plan = Plan::new(&Sides { start: &start_doc, docs, at, author: &author, replying }, start, newer)?;
             if cut.iter().any(|id| plan.touches(*id)) {
                 return Err("a comment that was cut and may be pasted again".into());
             }
@@ -72,7 +72,6 @@ pub fn take_in(s: &mut Session, start: &[u8], newer: &[u8], replying: &[u32]) ->
 
 struct Sides<'a> {
     start: &'a Document,
-    newer: &'a Document,
     /// Every undo step, the page's document (`at`), every redo step.
     docs: &'a [&'a Document],
     at: usize,

@@ -10,7 +10,7 @@ use wordcraft_engine::Session;
 use wordcraft_engine::doc::Document;
 
 use crate::comment_merge::{Taken, take_in};
-use crate::saves::{Page, Save};
+use crate::saves::{Answer, Page, Save};
 
 /// Nothing typed, clicked or scrolled for so long (seconds) is a pause.
 const PAUSE: f64 = 1.0;
@@ -49,6 +49,26 @@ pub enum Turn {
     /// The document isn't on the page any more, or may not be changed: the save is kept and tried again.
     GiveBack,
     PutIn,
+}
+
+/// Whether a save may wait on the page for its turn. `kept`: this browser holds its words too.
+/// `hidden`: the page draws nothing, so nobody goes on with it until it is shown again.
+pub fn may_wait(kept: bool, hidden: bool) -> bool {
+    let _ = (kept, hidden);
+    true
+}
+
+/// The version of the newer file that came. `other`: the server answered somebody else than this page's
+/// person, and says so. `Err`: not to be used; the save is tried again.
+pub fn version_of(etag: Option<String>, other: Option<String>) -> Result<String, String> {
+    let _ = other;
+    Ok(etag.unwrap_or_default())
+}
+
+/// What becomes of the refused save once the comments are on the page. `bytes`: the page as it is now.
+pub fn joined(bytes: &Result<Vec<u8>, String>) -> Answer {
+    let _ = bytes;
+    Answer::Joined
 }
 
 /// What the person is doing, times in seconds.

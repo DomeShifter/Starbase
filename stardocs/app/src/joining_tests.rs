@@ -205,6 +205,145 @@ fn joining_saves_the_page_as_it_is() {
     assert!(s.dirty, "what is still being typed elsewhere is saved in its own time");
 }
 
+/// A page in the background draws nothing: the save waits there only when this browser has its words.
+#[test]
+fn joining_waits_only_with_the_words_kept_or_the_page_shown() {
+    let rows = [(true, true, true), (true, false, true), (false, false, true), (false, true, false)];
+    for (kept, hidden, wanted) in rows {
+        assert_eq!(may_wait(kept, hidden), wanted, "kept: {kept}, hidden: {hidden}");
+    }
+}
+
+/// Without a version nothing could be saved over it; and what somebody else is given isn't this page's.
+#[test]
+fn joining_uses_only_an_answer_that_is_for_this_page() {
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(version_of(some("v2"), None), Ok("v2".into()));
+    assert!(version_of(some(""), None).is_err());
+    assert!(version_of(None, None).is_err());
+    assert_eq!(version_of(some("v2"), some("Bob is signed in now")), Err("Bob is signed in now".into()));
+}
+
+/// The comments are in, but the page can't be written: her refused save is still there, and tried again.
+#[test]
+fn joining_keeps_the_save_when_the_page_cannot_be_written() {
+    for waiting in [false, true] {
+        let mut saves = Saves::default();
+        let sent = saves.queue(save("v1", b"mine")).unwrap();
+        if waiting {
+            assert_eq!(saves.queue(save("v1", b"mine and more")), None);
+        }
+        let next = saves.answered(sent, joined(&Err("too large".into())), 100.0);
+        let left = next.as_ref().or(saves.kept()).map(|s| s.bytes.clone());
+        assert_eq!(left.as_deref(), Some(if waiting { &b"mine and more"[..] } else { b"mine" }));
+        assert!(saves.unsaved());
+        // And with the page written, only that is sent.
+        let mut saves = Saves::default();
+        let sent = saves.queue(save("v1", b"mine")).unwrap();
+        saves.queue(save("v1", b"mine and more"));
+        assert_eq!(saves.answered(sent, joined(&Ok(b"all".to_vec())), 100.0), None);
+        assert!(!saves.unsaved());
+    }
+}
+
+/// The save that is tried again after that, on a version the page has left: a copy, never over the file.
+#[test]
+fn joining_a_save_of_before_becomes_a_copy() {
+    let start = file("One two three");
+    let mut s = session(&start, "Ada");
+    let mut j = Joins::default();
+    j.read("v1", start.clone());
+    write(&mut s, "mine");
+    let sent = save("v1", &saved(&mut s));
+    let server = bob(&start, |b| _ = comment_on(b, "two", "New"));
+    j.put_in(&mut s, &newer(sent.clone(), "v2", &server), &[]).unwrap();
+    assert_eq!(j.refused(&sent, LIVE), Refused::Copy);
+    assert_eq!(j.refused(&save("v2", b""), LIVE), Refused::Read, "what the page saves from now on");
+}
+
+/// His second comment comes after her page was saved with his first.
+#[test]
+fn joining_a_second_comment_after_her_save() {
+    let start = file("One two three");
+    let mut s = session(&start, "Ada");
+    let mut j = Joins::default();
+    j.read("v1", start.clone());
+    write(&mut s, "mine");
+    let server = bob(&start, |b| _ = comment_on(b, "two", "First"));
+    j.put_in(&mut s, &newer(save("v1", &saved(&mut s)), "v2", &server), &[]).unwrap();
+    let hers = page_bytes(&mut s, "t.docx").unwrap();
+    j.stored("v3", hers.clone());
+    let server = bob(&hers, |b| _ = comment_on(b, "three", "Second"));
+    write(&mut s, "more");
+    let sent = save("v3", &saved(&mut s));
+    assert_eq!(j.refused(&sent, LIVE), Refused::Read);
+    assert_eq!(j.put_in(&mut s, &newer(sent, "v4", &server), &[]), Ok(Taken::default()));
+    let end = opened(&page_bytes(&mut s, "t.docx").unwrap());
+    assert_eq!((body(&end).trim(), said(&end)), ("One two three mine more", vec!["First".to_string(), "Second".into()]));
+}
+
+/// One person with the document in two tabs: comments in one, writing in the other. A comment of this tab
+/// that isn't saved yet stays too.
+#[test]
+fn joining_two_tabs_of_one_person() {
+    let start = file("One two three");
+    let tab = |f: &dyn Fn(&mut Session)| {
+        let mut s = session(&start, "Ada");
+        s.random_comment_ids = true;
+        f(&mut s);
+        s
+    };
+    let mut other = tab(&|s| _ = comment_on(s, "two", "Other tab"));
+    let server = saved(&mut other);
+    let mut s = tab(&|s| {
+        write(s, "mine");
+        comment_on(s, "three", "This tab");
+    });
+    let mut j = Joins::default();
+    j.read("v1", start.clone());
+    let sent = save("v1", &saved(&mut s));
+    assert_eq!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]), Ok(Taken::default()));
+    assert_eq!((body(&s.doc).trim(), said(&s.doc)), ("One two three mine", vec!["Other tab".to_string(), "This tab".into()]));
+}
+
+/// A file with a password isn't read here: a copy, as ever, and the page is as it was.
+#[test]
+fn joining_leaves_a_file_with_a_password_alone() {
+    let mut s = Session::new(Document::from_text("One two three"));
+    s.password = Some(wordcraft_engine::Password::new("secret"));
+    let start = page_bytes(&mut s, "t.docx").unwrap();
+    let mut theirs = Session::new(Document::from_text("One two three"));
+    theirs.password = s.password.clone();
+    comment_on(&mut theirs, "two", "New");
+    let server = page_bytes(&mut theirs, "t.docx").unwrap();
+    let mut j = Joins::default();
+    j.read("v1", start);
+    write(&mut s, "mine");
+    let sent = save("v1", &page_bytes(&mut s, "t.docx").unwrap());
+    assert!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_err());
+    assert_eq!((body(&s.doc).trim(), said(&s.doc).len()), ("One two three mine", 0));
+    assert_eq!(j.refused(&save("v2", b""), LIVE), Refused::Copy, "never over their file");
+}
+
+/// Byte for byte what the editor's own Save hands to the page, an empty header just made and all.
+#[test]
+fn joining_writes_what_file_save_writes() {
+    let mut s = Session::new(Document::from_text("One two three"));
+    s.run("insert.createHeader", &json!({})).unwrap();
+    let ours = opened(&page_bytes(&mut s, "t.docx").unwrap());
+    let mut app = wordcraft_ui_egui::WordApp::new(s, Default::default());
+    let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let to = got.clone();
+    app.services.download = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    app.services.host_save = Some(Box::new(move |_: &str, bytes: &[u8], _: bool| {
+        *to.borrow_mut() = bytes.to_vec();
+        Ok(())
+    }));
+    app.run("file.save", json!({})).unwrap();
+    let theirs = opened(&got.borrow());
+    assert_eq!((ours.parts.len(), ours.body), (theirs.parts.len(), theirs.body));
+}
+
 struct Dice(u64);
 impl Dice {
     fn roll(&mut self, n: u64) -> u64 {
