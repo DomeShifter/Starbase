@@ -13,6 +13,7 @@ use starbase_design::ui::plural;
 
 use super::super::albums::Card;
 use super::super::{Got, PhotoMode};
+use super::copies::Count;
 use super::faces::Pages;
 use super::who_label;
 use crate::house;
@@ -78,12 +79,19 @@ pub struct Fix {
 /// The faces from place `a` to place `b` (either way round) that are here, at most [`CHUNK`].
 pub fn range_ids(pg: &Pages, a: usize, b: usize) -> Vec<i64> {
     let (lo, hi) = (a.min(b), a.max(b));
-    (lo..=hi).filter_map(|i| pg.face(i).map(|f| f.face)).take(CHUNK).collect()
+    let mut out = Vec::new();
+    for ids in (lo..=hi).filter_map(|i| pg.face(i).map(|f| f.ids())) {
+        if out.len() + ids.len() > CHUNK {
+            break; // never part of a tile
+        }
+        out.extend(ids);
+    }
+    out
 }
 
 /// "Select all on screen": every face the grid holds in places `shown`.
 pub fn shown_ids(pg: &Pages, shown: std::ops::Range<usize>) -> Vec<i64> {
-    shown.filter_map(|i| pg.face(i).map(|f| f.face)).collect()
+    shown.filter_map(|i| pg.face(i).map(|f| f.ids())).flatten().collect()
 }
 
 /// The remove call's body: with a name, the faces go straight to that person.
@@ -103,6 +111,8 @@ pub struct Press {
     to: String,
     /// Photos tab: the number of pictures it was about.
     pics: Option<usize>,
+    /// Faces tab: the tiles it was about, and their files (card 654).
+    tiles: Option<Count>,
     /// The name of each part, by which the server knows it again (at most [`CHUNK`] faces each).
     pub sends: Vec<String>,
     /// Parts without an answer.
@@ -122,6 +132,7 @@ impl Default for Press {
             job: Job::Remove,
             to: String::new(),
             pics: None,
+            tiles: None,
             sends: Vec::new(),
             out: 0,
             changed: 0,
@@ -142,9 +153,11 @@ impl Press {
         if self.changed == 0 {
             return format!("Nothing was changed. {left}").trim_end().to_string();
         }
-        let done = match self.pics.filter(|_| self.left == 0 && !self.refused) {
-            Some(n) => pics_words(n, &self.who, &self.to),
-            None => done_words(self.job, self.changed, &self.who, &self.to),
+        let all = self.left == 0 && !self.refused;
+        let done = match (self.pics, self.tiles) {
+            (Some(n), _) if all => pics_words(n, &self.who, &self.to),
+            (_, Some(n)) if all => done_words_of(self.job, &n.words(), &self.who, &self.to),
+            _ => done_words(self.job, self.changed, &self.who, &self.to),
         };
         format!("{done} {left}").trim_end().to_string()
     }
@@ -228,7 +241,11 @@ pub fn undone_words(r: &Result<Undone, String>, who: &str) -> String {
 
 /// The Undo bar's words.
 pub fn done_words(job: Job, n: usize, who: &str, to: &str) -> String {
-    let faces = plural(n as u64, "face", "faces");
+    done_words_of(job, &plural(n as u64, "face", "faces"), who, to)
+}
+
+/// The same for `faces` in words ("1 face (5 copies)").
+fn done_words_of(job: Job, faces: &str, who: &str, to: &str) -> String {
     match job {
         Job::Remove if to.trim().is_empty() => format!("Removed {faces} from {who}. They are now under Not named yet."),
         Job::Remove => format!("Moved {faces} from {who} to {}.", to.trim()),
@@ -245,9 +262,14 @@ impl PhotoMode {
         if ids.is_empty() {
             return;
         }
-        let bodies = ids.chunks(CHUNK).map(|p| if job == Job::Remove { remove_body("faces", json!(p), name) } else { json!({ "faces": p }) });
+        let count = self.alb.ppl.pages.count(ids.iter().copied());
+        let parts = self.alb.ppl.pages.parts(&ids);
+        let bodies = parts.iter().map(|p| if job == Job::Remove { remove_body("faces", json!(p), name) } else { json!({ "faces": p }) });
         self.press(ctx, store, c, job, name, None, bodies.collect());
-        self.alb.ppl.fix.last = json!({"act": job.act(), "faces": ids, "chunks": ids.chunks(CHUNK).len(), "name": name.trim()});
+        if let Some(p) = self.alb.ppl.fix.press.as_mut() {
+            p.tiles = Some(count);
+        }
+        self.alb.ppl.fix.last = json!({"act": job.act(), "faces": ids, "chunks": parts.len(), "name": name.trim()});
         let ppl = &mut self.alb.ppl;
         ppl.selected.clear();
         ppl.picking = false;
@@ -256,8 +278,8 @@ impl PhotoMode {
         ppl.faces.retain(|f| !ids.contains(&f.face));
         if job != Job::Confirm {
             // Shown at once: the counts drop by the faces taken out (the answer puts the true ones).
-            let gone = ids.len() as u64;
-            ppl.pages.lessen(ids.len());
+            let gone = count.files as u64;
+            ppl.pages.lessen(&ids);
             for p in ppl.named.iter_mut().chain(ppl.groups.iter_mut()).filter(|p| p.id == c.id) {
                 p.count = p.count.saturating_sub(gone);
             }
@@ -271,7 +293,7 @@ impl PhotoMode {
             ppl.pages.confirmed(&ids);
         }
         ppl.pages.drop_faces(&ids);
-        self.fix_bar(ctx, done_words(job, ids.len(), who_label(&c.name), name), UNDO_SECS);
+        self.fix_bar(ctx, done_words_of(job, &count.words(), who_label(&c.name), name), UNDO_SECS);
     }
 
     /// "Sam isn't in these…": this person's faces in the selected pictures leave (the server
@@ -501,8 +523,9 @@ impl PhotoMode {
             return;
         }
         let who = who_label(&c.name).to_string();
+        let count = faces.as_ref().map(|ids| self.alb.ppl.pages.count(ids.iter().copied())).unwrap_or_default();
         let title = match (&faces, &pics) {
-            (Some(ids), _) => format!("Take {} out of {who}'s page?", plural(ids.len() as u64, "face", "faces")),
+            (Some(_), _) => format!("Take {} out of {who}'s page?", count.words()),
             (None, Some(p)) => format!("Take {who}'s face out of {}?", plural(p.len() as u64, "picture", "pictures")),
             _ => unreachable!(),
         };
@@ -518,6 +541,10 @@ impl PhotoMode {
                 (None, false) => "They will be taken out of this group.".into(),
             };
             house::note(ui, &body);
+            if let Some(all) = count.counts_for() {
+                ui.add_space(house::XS);
+                house::note(ui, &all);
+            }
             if person {
                 ui.add_space(house::M);
                 ui.label(egui::RichText::new("Or say who they are (optional)").size(house::NOTE).color(theme::text_dim()));
@@ -526,7 +553,7 @@ impl PhotoMode {
             }
             ui.add_space(house::L);
             ui.horizontal(|ui| {
-                let n = faces.as_ref().map_or(0, Vec::len);
+                let n = count.faces;
                 let label = if n > 0 { format!("Remove {}", plural(n as u64, "face", "faces")) } else { "Remove".into() };
                 let y = ui.add(house::primary(&label));
                 house::target(ctx, "people:remove-yes", y.rect);
