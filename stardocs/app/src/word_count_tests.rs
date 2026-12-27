@@ -1,7 +1,7 @@
 //! Card 622: Word count shows the document's figures always, and the selected text's beside them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -250,10 +250,19 @@ fn page_box_enter_never_reaches_the_page() {
     // The number, Enter and a letter in one frame.
     let mut h = five_pages();
     open_box(&mut h, 1);
-    together(&mut h, vec![Event::Text("4".into()), press(Key::Enter, Modifiers::NONE), press(Key::X, Modifiers::NONE), Event::Text("X".into())]);
+    together(
+        &mut h,
+        vec![
+            Event::Text("4".into()),
+            press(Key::Enter, Modifiers::NONE),
+            press(Key::X, Modifiers::NONE),
+            Event::Text("X".into()),
+            Event::Text("5".into()),
+        ],
+    );
     assert!(!shown(&h, BOX));
     assert_eq!(caret_page(&mut h), 4, "the number typed before Enter counts");
-    assert_eq!(body_text(&mut h), text, "no new paragraph and no X");
+    assert_eq!(body_text(&mut h), text, "no new paragraph, no X and no 5");
 
     // Held down, it repeats: not in the page either, until it is let go.
     for (key, page) in [(Key::Enter, 4), (Key::Tab, 1)] {
@@ -329,6 +338,19 @@ fn page_box_ends_with_nothing_changed() {
     assert_eq!(all(&mut h).0, before.0);
     assert_eq!(h.state_mut().view("navPane"), true, "Find is open");
     assert!(h.ctx.text_edit_focused(), "and has the keyboard");
+
+    // A click where nothing takes the keyboard: the empty middle of the bar.
+    let mut h = five_pages();
+    let before = all(&mut h);
+    open_box(&mut h, 1);
+    let slot = h.get_by_label(BOX).rect().center();
+    type_text(&mut h, "4");
+    let at = pos2(700.0, slot.y);
+    h.input_mut().events.extend([Event::PointerMoved(at), mouse(at, true)]);
+    steps(&mut h, 1);
+    together(&mut h, vec![mouse(at, false)]);
+    assert!(!shown(&h, BOX), "a click on the empty bar closes it");
+    assert_eq!(all(&mut h), before);
 
     // A click on the page: with a shortcut before it in the same frame, which was the box's.
     let mut h = five_pages();
