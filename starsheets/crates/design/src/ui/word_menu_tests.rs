@@ -248,3 +248,20 @@ fn s634_a_long_word_is_cut_and_not_the_row() {
         assert!(server(&h).is_empty(), "the whole word goes, not the cut one");
     }
 }
+
+/// As much of the word as there is room for, and never a second line.
+#[test]
+fn s634_the_remove_row_is_one_line() {
+    for word in
+        ["Llanfairpwllgwyngyllgogerych", "Qqkrgszakrgszakrgszakrgs", "MMMMMMMMMMMMMMMM", "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii", "Featherstone"]
+    {
+        for from in 0..4 {
+            let word = &word[from..];
+            let h = on(word, false, &[word]);
+            let row = h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Remove ")));
+            assert!(row.rect().height() <= super::super::MENU_ROW_HEIGHT + 0.5, "{word}: {:?}", row.rect());
+        }
+    }
+    let h = on("Qqpvvhoy", false, &["Qqpvvhoy"]);
+    assert!(has(&h, "Remove \u{201c}Qqpvvhoy\u{201d} from dictionary"), "eight letters fit");
+}
