@@ -318,7 +318,7 @@ impl Home {
                     // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
                     let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
                     let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
-                    Some(undo::Step::Binned { bin: bin.to_string(), original, id })
+                    Some(undo::Step::Binned { bin: bin.to_string(), original, id, space: String::new() })
                 });
                 match r {
                     Ok(None) => Reply::DidForGood(group, batch::ONLY_THEY.into(), None),

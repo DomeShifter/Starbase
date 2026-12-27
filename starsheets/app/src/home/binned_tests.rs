@@ -104,7 +104,7 @@ fn it_is_said_once_when_the_list_is_there() {
 fn without_its_name_in_the_bin_there_is_no_undo_to_press() {
     use egui_kittest::kittest::Queryable;
     let s = server(&["ada"]);
-    s.with_binned(Binned::from_answer("api/files/f7", "").expect("said"));
+    s.with_binned(Binned::from_answer("api/files/f7", ""));
     let d = Driver::drive(&s);
     assert_eq!(d.home().note_text(), Some("Moved to bin"));
     assert!(d.h.query_by_label("Undo").is_none());

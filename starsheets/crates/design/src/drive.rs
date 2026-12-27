@@ -1,7 +1,8 @@
 //! Drive pieces every app shares (spAB step B): the link that opens one of Drive's account
 //! windows (`?ss_account=settings`), and "Move to bin": the file goes to the Bin, then the page
 //! goes to Drive. Sheets (which is Drive) reads the link; Docs builds it. Both apps move a file
-//! to the Bin through [`move_to_bin_then_go`]. Off the browser the calls do nothing.
+//! to the Bin through [`move_to_bin_then_go`], and Drive says so with an Undo ([`Binned`], card 639).
+//! Off the browser the calls do nothing.
 
 /// The address parameter naming an account window to open when Drive loads.
 pub const ACCOUNT_PARAM: &str = "ss_account";
@@ -48,7 +49,11 @@ pub fn move_to_bin_then_go(file_url: &str, then_url: &str, done: impl FnOnce(Res
         let (file_url, then_url) = (file_url.to_string(), then_url.to_string());
         wasm_bindgen_futures::spawn_local(async move {
             match web::delete(&file_url).await {
-                Ok(()) => {
+                Ok(answer) => {
+                    #[cfg(feature = "settings")]
+                    web::leave(&Binned::from_answer(&file_url, &answer));
+                    #[cfg(not(feature = "settings"))]
+                    let _ = answer;
                     done(Ok(()));
                     if let Some(w) = web_sys::window() {
                         let _ = w.location().set_href(&then_url);
@@ -82,24 +87,40 @@ pub struct Binned {
 #[cfg(feature = "settings")]
 impl Binned {
     /// From the server's answer (`body`) to `DELETE file_url`.
-    pub fn from_answer(_file_url: &str, _body: &str) -> Option<Binned> {
-        None
+    pub fn from_answer(file_url: &str, body: &str) -> Binned {
+        let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let said = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let id = file_url.rsplit('/').next().unwrap_or_default().to_string();
+        Binned { id, bin: said("bin"), original: said("original"), space: said("space") }
     }
 
     /// What the message says.
     pub fn note(&self) -> String {
-        String::new()
+        match self.original.rsplit('/').next().filter(|name| !name.is_empty()) {
+            Some(name) => format!("\u{201c}{name}\u{201d} moved to bin"),
+            None => "Moved to bin".into(),
+        }
     }
 
     /// As one page leaves it for the next, at `now` (milliseconds).
-    pub fn leave(&self, _now: f64) -> String {
-        String::new()
+    pub fn leave(&self, now: f64) -> String {
+        serde_json::json!({"at": now, "id": self.id, "bin": self.bin, "original": self.original, "space": self.space}).to_string()
     }
 
     /// What was left, unless that is too long ago: a page that never opened must not say it tomorrow.
-    pub fn found(_text: &str, _now: f64) -> Option<Binned> {
-        None
+    pub fn found(text: &str, now: f64) -> Option<Binned> {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        let age = now - v["at"].as_f64()?;
+        let part = |k: &str| v[k].as_str().map(str::to_string);
+        let b = Binned { id: part("id")?, bin: part("bin")?, original: part("original")?, space: part("space")? };
+        (0.0..=60_000.0).contains(&age).then_some(b)
     }
+}
+
+/// What the page before this one, in this tab, moved to the bin. Given once.
+#[cfg(all(feature = "settings", target_arch = "wasm32"))]
+pub fn take_binned() -> Option<Binned> {
+    web::take()
 }
 
 /// Goes to `url` (Drive's Settings, say). No-op off the browser.
@@ -128,7 +149,32 @@ pub fn bin_reason(status: u16, body: &str) -> String {
 mod web {
     use wasm_bindgen::JsCast as _;
 
-    pub async fn delete(url: &str) -> Result<(), String> {
+    /// Where one page leaves a [`super::Binned`] for the next: this tab's own storage.
+    #[cfg(feature = "settings")]
+    const BINNED: &str = "starbase.binned";
+
+    #[cfg(feature = "settings")]
+    fn tab() -> Option<web_sys::Storage> {
+        web_sys::window()?.session_storage().ok()?
+    }
+
+    #[cfg(feature = "settings")]
+    pub fn leave(b: &super::Binned) {
+        if let Some(s) = tab() {
+            let _ = s.set_item(BINNED, &b.leave(js_sys::Date::now()));
+        }
+    }
+
+    #[cfg(feature = "settings")]
+    pub fn take() -> Option<super::Binned> {
+        let s = tab()?;
+        let text = s.get_item(BINNED).ok()??;
+        let _ = s.remove_item(BINNED);
+        super::Binned::found(&text, js_sys::Date::now())
+    }
+
+    /// The server's answer.
+    pub async fn delete(url: &str) -> Result<String, String> {
         let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let w = web_sys::window().ok_or("no window")?;
         let init = web_sys::RequestInit::new();
@@ -140,14 +186,12 @@ mod web {
             .map_err(|_| "the file server can't be reached".to_string())?
             .dyn_into()
             .map_err(js)?;
-        if resp.status() < 400 {
-            return Ok(());
-        }
+        let status = resp.status();
         let text = match resp.text() {
             Ok(p) => wasm_bindgen_futures::JsFuture::from(p).await.ok().and_then(|t| t.as_string()).unwrap_or_default(),
             Err(_) => String::new(),
         };
-        Err(super::bin_reason(resp.status(), &text))
+        if status < 400 { Ok(text) } else { Err(super::bin_reason(status, &text)) }
     }
 }
 
@@ -188,7 +232,7 @@ mod tests {
     #[cfg(feature = "settings")]
     #[test]
     fn drive_hears_what_was_binned_once_and_soon() {
-        let b = Binned::from_answer("../api/files/f7", ANSWER).expect("read");
+        let b = Binned::from_answer("../api/files/f7", ANSWER);
         let want = Binned { id: "f7".into(), bin: "Plan (2).xlsx".into(), original: "ada/Trips/Plan \"A\".xlsx".into(), space: "ada".into() };
         assert_eq!(b, want);
         assert_eq!(b.note(), "\u{201c}Plan \"A\".xlsx\u{201d} moved to bin");
@@ -203,7 +247,7 @@ mod tests {
     #[cfg(feature = "settings")]
     #[test]
     fn an_answer_that_does_not_read_still_says_so() {
-        let b = Binned::from_answer("api/files/f7", "<html>").expect("said all the same");
+        let b = Binned::from_answer("api/files/f7", "<html>");
         assert_eq!((b.bin.as_str(), b.note().as_str()), ("", "Moved to bin"));
     }
 

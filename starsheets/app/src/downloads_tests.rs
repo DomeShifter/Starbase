@@ -18,7 +18,7 @@ type Got = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
 type Page = Harness<'static, (SheetApp, Shell)>;
 
 const EXCEL: &str = "Microsoft Excel (.xlsx)";
-const PDF: &str = "PDF (.pdf)";
+const PDF: &str = "PDF document (.pdf)";
 const HTML: &str = "Web page (.html)";
 const CSV: &str = "Comma-separated values (.csv)";
 /// Row, command, name ending, what the row says it holds.

@@ -271,6 +271,13 @@ def slides(s, name):
     time.sleep(0.8)
     s.shot(f"card639s-{name}-slides-insert")
     s.key("Escape")
+    s.key(BARS)
+    s.key("alt+slash")
+    s.pg.keyboard.type("rename", delay=40)
+    time.sleep(0.6)
+    s.key("Return", settle=1.2)
+    s.shot(f"card639s-{name}-slides-rename")
+    check(f"{name}: Slides' Rename shows the hidden menus and the name's box", s.snapshot("shell.renaming") and "menu:File" in targets(s))
 
 
 def pictures(s, name):

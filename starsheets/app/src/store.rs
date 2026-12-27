@@ -450,6 +450,10 @@ impl Store for ServerStore {
         web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("app").filter(|d| !d.is_empty())
     }
 
+    fn take_binned(&self) -> Option<starbase_design::drive::Binned> {
+        starbase_design::drive::take_binned()
+    }
+
     fn start_new(&self) -> Option<String> {
         let w = web_sys::window()?;
         let search = w.location().search().ok()?;

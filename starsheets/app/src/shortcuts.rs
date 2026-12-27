@@ -15,7 +15,6 @@ pub const SEARCH_REQUEST: &str = "starsheets_menu_search";
 
 /// Keys that work on the grid but have no menu entry.
 const GRID_KEYS: &[(&str, &str)] = &[
-    ("Select all", "Ctrl+A"),
     ("Select the column", "Ctrl+Space"),
     ("Select the row", "Shift+Space"),
     ("Edit the active cell", "F2"),

@@ -264,7 +264,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Video", "app.insertVideoDialog", NO, ""),
             Sep,
             Cmd(menus::LINK.name, "app.dialog", r#"{"id":"hyperlink"}"#, menus::LINK.keys),
-            Cmd(menus::COMMENT.name, "app.dialog", r#"{"id":"comment"}"#, ""),
+            Cmd(menus::COMMENT.name, "app.dialog", r#"{"id":"comment"}"#, menus::COMMENT.keys),
             Cmd(menus::SPECIAL_CHARACTERS.name, "app.dialog", r#"{"id":"symbol"}"#, menus::SPECIAL_CHARACTERS.keys),
             Sep,
             Cmd("New slide", "slide.new", NO, "Ctrl+M"),
@@ -1474,7 +1474,10 @@ impl Shell {
                 drive.ok_or("only a presentation on the server can be renamed")?;
                 match p.get("name").and_then(Value::as_str) {
                     Some(name) if !name.trim().is_empty() => drive.ok_or("no server")?.rename(name.trim()),
-                    _ => self.renaming = Some(self.stem(app, drive)),
+                    _ => {
+                        self.set_compact(false); // the name's box is beside the menus
+                        self.renaming = Some(self.stem(app, drive));
+                    }
                 }
             }
             "download" => {

@@ -28,7 +28,7 @@ from starbase_ui import Session  # noqa: E402
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 CELLS = {"A1": "Zoë", "B1": "Title over three", "A2": "Łódź\n東京", "B2": "shownB", "C2": "secretcolumn", "D2": "<script>window.bad=1</script>",
          "A4": "secretrow", "A5": "last", "D5": "5"}
-ROWS = {"xlsx": "Microsoft Excel (.xlsx)", "pdf": "PDF (.pdf)", "html": "Web page (.html)", "csv": "Comma-separated values (.csv)"}
+ROWS = {"xlsx": "Microsoft Excel (.xlsx)", "pdf": "PDF document (.pdf)", "html": "Web page (.html)", "csv": "Comma-separated values (.csv)"}
 CSV = ('\ufeffZoë,Title over three,,\r\n"Łódź\n東京",shownB,secretcolumn,<script>window.bad=1</script>\r\n,,,\r\n'
        "secretrow,,,\r\nlast,,,5\r\n")
 # Each row of the page's table: [text as shown, columns it spans].
