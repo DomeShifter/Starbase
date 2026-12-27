@@ -7,6 +7,7 @@
 //!   with nothing cut off: never "moment" (another photo, taken shortly after), turned or
 //!   cropped; and this account has not said "Not duplicates" about them;
 //! - they are at the same place in it ([`faces::SAME_BOX`]), and nobody else is, in either picture;
+//! - the two faces are somewhat alike ([`ALIKE`]), as a pair can be judged wrongly;
 //! - the same holds for every other face of the tile: A like B and B like C is not enough.
 //!
 //! In doubt a face stands alone. The same file stored twice needs none of this: both have one face row,
@@ -28,6 +29,10 @@ pub(super) struct Tile {
     /// All of them, `shown` first, then by face number.
     pub faces: Vec<usize>,
 }
+
+/// Faces less alike than this ([`faces::similarity`]) are not one face, whatever the check says about
+/// their pictures. Low on purpose: a small or recoloured copy gives other measurements.
+const ALIKE: f32 = 0.35;
 
 /// Every face by itself: what a page opened before card 654 still gets.
 pub(super) fn apart(mine: &[Face]) -> Vec<Tile> {
@@ -68,9 +73,14 @@ pub(super) fn tiles(ix: &Index, model: &str, user: &str, mine: &[Face], cover: O
     }
     // Everybody found in those pictures, whoever they are with: two people close together are a doubt.
     let mut all: HashMap<&str, Vec<(i64, [f32; 4])>> = HashMap::new();
-    let mut st = ix.conn().prepare_cached("SELECT id, x, y, w, h FROM faces WHERE thumb = ?1 AND model = ?2")?;
+    let mut looks: HashMap<i64, Vec<f32>> = HashMap::new();
+    let mut st = ix.conn().prepare_cached("SELECT id, x, y, w, h, emb FROM faces WHERE thumb = ?1 AND model = ?2")?;
     for t in near.keys() {
-        let here = st.query_map(params![t, model], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])))?;
+        let here = st.query_map(params![t, model], |r| {
+            let id = r.get(0)?;
+            looks.insert(id, faces::blob_to_emb(r.get_ref(5)?.as_blob().unwrap_or_default()));
+            Ok((id, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]))
+        })?;
         all.insert(t, here.collect::<rusqlite::Result<_>>()?);
     }
     // `y` is the only face of its picture where `x` is in the other.
@@ -78,9 +88,11 @@ pub(super) fn tiles(ix: &Index, model: &str, user: &str, mine: &[Face], cover: O
         let mut at = all.get(y.thumb.as_str()).into_iter().flatten().filter(|f| faces::overlap(x.bx, f.1) >= faces::SAME_BOX);
         at.next().is_some_and(|f| f.0 == y.id) && at.next().is_none()
     };
+    // Without measurements the likeness is 0: a doubt.
+    let alike = |x: &Face, y: &Face| looks.get(&x.id).zip(looks.get(&y.id)).is_some_and(|(a, b)| faces::similarity(a, b) >= ALIKE);
     let same = |i: usize, j: usize| {
         let (x, y) = (&mine[i], &mine[j]);
-        near.get(x.thumb.as_str()).is_some_and(|n| n.contains(y.thumb.as_str())) && only(x, y) && only(y, x)
+        near.get(x.thumb.as_str()).is_some_and(|n| n.contains(y.thumb.as_str())) && only(x, y) && only(y, x) && alike(x, y)
     };
     // By face number, so that a copy that comes later never changes who is with whom already.
     let mut order: Vec<usize> = (0..mine.len()).collect();
