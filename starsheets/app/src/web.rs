@@ -920,11 +920,15 @@ pub(crate) fn can_read_clipboard() -> bool {
 /// The browser's file picker for any kind of file. `got` is called for each file picked.
 /// Asks for one picture file of the given types (the avatar editor).
 pub(crate) fn pick_picture(types: &str, got: Box<dyn Fn(String, Vec<u8>)>) {
-    pick(Some(types), Some("starbase_avatar_upload"), Box::new(move |name, bytes, _modified| {
-        if let Some(bytes) = bytes {
-            got(name, bytes);
-        }
-    }));
+    pick(
+        Some(types),
+        Some("starbase_avatar_upload"),
+        Box::new(move |name, bytes, _modified| {
+            if let Some(bytes) = bytes {
+                got(name, bytes);
+            }
+        }),
+    );
 }
 
 pub(crate) fn pick_any(got: crate::store::GotFile) {
