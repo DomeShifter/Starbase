@@ -383,9 +383,7 @@ fn s633_spelling_offers_every_language_of_the_table() {
     starbase_spell::pretend::set(12);
     let mut h = open();
     assert_eq!(field(&h), usual, "more languages move nothing");
-    h.hover_at(usual.center());
-    h.drag_at(usual.center());
-    h.drop_at(usual.center());
+    h.get_by_label_contains(Language::default().name()).click();
     h.run_steps(3);
     for l in Language::all() {
         assert!(h.query_all_by_label(l.name()).next().is_some(), "{} is offered", l.name());
