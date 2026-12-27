@@ -161,13 +161,14 @@ impl Joins {
             (true, false) => Ok(start),
             (false, true) => Ok(sent),
             (false, false) => Err("more than comments differs".into()),
-            (true, true) => match shows(start, sent, &newer.bytes)? {
-                (true, true) => Err("only part of what was done to comments here is in the file".into()),
-                (true, false) => Ok(sent),
-                (false, false) if unsure().any(|save| !save.refused) => {
+            (true, true) => match shown(start, sent, &newer.bytes)? {
+                Shown { certain: true, .. } | Shown { there: true, missing: false, neither: false, .. } => Ok(sent),
+                // Perhaps somebody else did the same.
+                Shown { there: true, .. } => Err("only part of what was done to comments here is in the file".into()),
+                Shown { missing: false, .. } if unsure().any(|save| !save.refused) => {
                     Err("a save had no answer, and nothing tells whether it is in the file".into())
                 }
-                (false, _) => Ok(start),
+                _ => Ok(start),
             },
         }
     }
@@ -223,27 +224,52 @@ impl Joins {
     }
 }
 
-/// `sent` changed only comments. Whether `newer` has something it did to them, and whether it lacks
-/// something. A comment that somebody else changed as well says neither, but a new one that is there at all
-/// can only have come with `sent`.
-fn shows(start: &[u8], sent: &[u8], newer: &[u8]) -> Result<(bool, bool), String> {
+/// What a file shows of what a save did to comments.
+#[derive(Default)]
+struct Shown {
+    /// Something of it is there.
+    there: bool,
+    /// Something is as it was before.
+    missing: bool,
+    /// Something is neither: somebody else changed the same.
+    neither: bool,
+    /// A comment that was new in the save: it can't be there without it.
+    certain: bool,
+}
+
+/// `sent` changed only comments: what `newer` shows of that.
+fn shown(start: &[u8], sent: &[u8], newer: &[u8]) -> Result<Shown, String> {
     let by_number = |bytes: &[u8]| Ok::<BTreeMap<u32, Comment>, String>(comments_in(bytes)?.into_iter().map(|c| (c.number, c)).collect());
     let ours = wordcraft_engine::io::save_bytes("start.docx", &wordcraft_engine::io::open_bytes("start.docx", start)?)?;
     // A file from Word says the same words in another way than our program does.
     let (start, ours, sent, newer) = (by_number(start)?, by_number(&ours)?, by_number(sent)?, by_number(newer)?);
-    let (mut has, mut lacks) = (false, false);
-    for id in start.keys().chain(sent.keys()) {
-        let (was, here, there) = (start.get(id), sent.get(id), newer.get(id));
-        if here == was || here == ours.get(id) {
-            continue;
-        }
-        if there == here || (was.is_none() && there.is_some()) {
-            has = true;
-        } else if there == was || there == ours.get(id) {
-            lacks = true;
+    let mut shown = Shown::default();
+    for id in start.keys().chain(sent.keys().filter(|id| !start.contains_key(id))) {
+        let there = newer.get(id);
+        match (start.get(id), sent.get(id)) {
+            (Some(was), Some(here)) => {
+                let as_was = |c: &Comment| c.whole == was.whole || ours.get(id).is_some_and(|o| o.whole == c.whole);
+                if !as_was(here) {
+                    match there {
+                        Some(t) if t.whole == here.whole => shown.there = true,
+                        Some(t) if as_was(t) => shown.missing = true,
+                        _ => shown.neither = true,
+                    }
+                }
+                if here.resolved != was.resolved {
+                    match there {
+                        Some(t) if t.resolved == here.resolved => shown.there = true,
+                        Some(_) => shown.missing = true,
+                        None => shown.neither = true,
+                    }
+                }
+            }
+            (Some(_), None) if there.is_none() => shown.there = true,
+            (None, Some(_)) if there.is_some() => shown.certain = true,
+            _ => shown.missing = true,
         }
     }
-    Ok((has, lacks))
+    Ok(shown)
 }
 
 /// The page's document as File > Save writes it, but without posting what is still being typed in a reply
