@@ -389,7 +389,6 @@ impl FindBar {
         let look = parts.look;
         let mut out = FindBarOut::default();
         let covered = self.covered;
-        let before = ctx.memory(|m| m.focused());
         let wants = self.wants.take().filter(|_| !covered);
         let mut lanes = std::mem::take(&mut self.lanes);
         let mut boxes = FindBoxes { lanes: &mut lanes, wants, changed: [false; 3], drawn: [false; 3] };
