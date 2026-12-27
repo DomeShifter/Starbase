@@ -6,11 +6,13 @@
 //! The styles are Docs' set only: Normal text, Title, Subtitle and Headings 1 to 6. Using or
 //! resetting them is one undo step.
 
+use starbase_design::ui::message_bar;
 use wordcraft_doc::Document;
-use wordcraft_doc::styles::Style;
+use wordcraft_doc::styles::{Style, StyleSheet};
 use wordcraft_ui_egui::WordApp;
 
 use crate::shell::store;
+use crate::style_match::{HEADINGS, count_all, style_called};
 
 /// Where my default styles are kept (the browser's `localStorage`), as JSON.
 /// Since card 142 slice 7b they follow the account (engine name `docs.my_styles`).
@@ -20,9 +22,34 @@ const DOCS_STYLES: &[&str] = starbase_design::settings::DOCS_STYLES;
 /// The most stored text read back.
 const MAX_STORED: usize = 256 << 10;
 
-/// Docs' styles as `doc` has them.
-fn docs_styles(doc: &Document) -> Vec<Style> {
-    DOCS_STYLES.iter().filter_map(|id| doc.styles.get(id).cloned()).collect()
+/// Who said the message, for its button.
+const OWNER: &str = "my-styles";
+
+/// Docs' styles as `doc` has them, under our own ids: a Word file in another language has the same names
+/// ("heading 1") with ids of its own ("berschrift1"), and what a style is based on goes by id too.
+pub(crate) fn docs_styles(doc: &Document) -> Vec<Style> {
+    let ours = |id: &'static str| {
+        let name = HEADINGS.iter().find(|h| h.0 == id).map_or(id, |h| h.1);
+        style_called(&doc.styles, id, name).map(|s| (id, s))
+    };
+    let found: Vec<(&'static str, &Style)> = DOCS_STYLES.iter().filter_map(|id| ours(id)).collect();
+    let builtin = StyleSheet::builtin();
+    let renamed = |id: &mut Option<String>| {
+        if let Some((ours, _)) = found.iter().find(|(_, s)| id.as_deref() == Some(s.id.as_str())) {
+            *id = Some((*ours).to_string());
+        }
+    };
+    let own = |(id, s): &(&'static str, &Style)| {
+        let mut s = (*s).clone();
+        renamed(&mut s.based_on);
+        renamed(&mut s.next);
+        if s.id != *id {
+            s.id = (*id).to_string();
+            s.linked = builtin.get(id).and_then(|b| b.linked.clone());
+        }
+        s
+    };
+    found.iter().map(own).collect()
 }
 
 /// My default styles, if saved: the account's once it answers (card 142 slice 7b), else this
@@ -56,14 +83,24 @@ pub fn have_saved() -> bool {
     saved().is_some()
 }
 
+/// In the bar at the bottom: Docs has no status line.
+fn say(ctx: &egui::Context, words: &str) {
+    message_bar::say(ctx, OWNER, words, None);
+}
+
+/// "Show" was pressed on the message: the panel with the headings that weren't used.
+pub fn wants_panel(ctx: &egui::Context) -> bool {
+    message_bar::take_action(ctx, OWNER)
+}
+
 /// Save as my default styles: this document's Docs styles, for new documents and Use my
 /// default styles.
-pub fn save(app: &mut WordApp) {
+pub fn save(app: &mut WordApp, ctx: &egui::Context) {
     match serde_json::to_string(&docs_styles(&app.session.doc)) {
         // Signed in but too big for the account: kept nowhere (this browser's copy would be
         // hidden by the account's answer), and it says so.
         Ok(json) if starbase_design::settings_sync::owner().is_some() && starbase_design::settings_view::to_account(KEY, &json).is_none() => {
-            app.status("Couldn't save your default styles: they are too big to keep with your account")
+            say(ctx, "Couldn't save your default styles: they are too big to keep with your account")
         }
         Ok(json) => {
             // To the account when it answers, else this browser (and for the account as soon
@@ -71,17 +108,18 @@ pub fn save(app: &mut WordApp) {
             if !starbase_design::settings_view::write(KEY, &json) {
                 store::set(KEY, &json);
             }
-            app.status("Saved as your default styles");
+            let (words, some) = crate::styles_panel::saved_words(&count_all(&app.session.doc));
+            message_bar::say(ctx, OWNER, &words, some.then_some("Show"));
         }
-        Err(e) => app.status(format!("Couldn't save your default styles: {e}")),
+        Err(e) => say(ctx, &format!("Couldn't save your default styles: {e}")),
     }
 }
 
 /// Use my default styles in this document.
-pub fn use_saved(app: &mut WordApp) {
+pub fn use_saved(app: &mut WordApp, ctx: &egui::Context) {
     match saved() {
         Some(styles) => replace(app, "Use my default styles", styles),
-        None => app.status("No default styles saved yet: Format › Paragraph styles › Options › Save as my default styles"),
+        None => say(ctx, "No default styles saved yet: Format › Paragraph styles › Options › Save as my default styles"),
     }
 }
 

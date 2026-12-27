@@ -211,8 +211,12 @@ impl Home {
                 };
                 let (_, nx, nw) = cols[0];
                 let shown = if matches!(item, Item::File(_)) { super::items::shown_name(&name) } else { &name };
-                let g = super::items::one_line(&p, shown.to_string(), 14.0, theme::text(), nw - 44.0 - house::M);
+                let marked = if matches!(item, Item::File(_)) { name.as_str() } else { "" };
+                let room = nw - 44.0 - house::M - super::items::mark_room(&p, marked);
+                let g = super::items::one_line(&p, shown.to_string(), 14.0, theme::text(), room);
+                let end = r.left() + nx + 44.0 + g.size().x;
                 p.galley(r.left_center() + vec2(nx + 44.0, -g.size().y / 2.0), g, theme::text());
+                super::items::template_mark(ui, marked, end, r.center().y, theme::text_dim());
                 // Who has access: avatars, the link tags, then the names (never cut with "…").
                 let (_, wx, ww) = cols[1];
                 let names: Vec<String> = share.people.iter().map(|(u, _)| self.person(u)).collect();
