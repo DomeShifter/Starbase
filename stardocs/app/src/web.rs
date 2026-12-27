@@ -99,7 +99,8 @@ pub fn start() {
                     session.system_region = region;
                     let messages = Rc::new(RefCell::new(Vec::new()));
                     let link = crate::server::Link::detect(cc.egui_ctx.clone());
-                    let mut services = services(inbox.clone(), cc.egui_ctx.clone(), dirty, saves.clone(), messages.clone());
+                    let pdf_wait = crate::pdf_wait::PdfWait::default();
+                    let mut services = services(inbox.clone(), cc.egui_ctx.clone(), dirty, saves.clone(), messages.clone(), pdf_wait.clone());
                     if let Some(link) = &link {
                         link.connect(&mut services);
                     }
@@ -181,6 +182,7 @@ pub fn start() {
                         app,
                         inbox,
                         messages,
+                        pdf_wait,
                         prefs,
                         shell: crate::shell::Shell::default(),
                         plain_who: (link.is_none() && app_bridge.is_none()).then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
@@ -224,6 +226,8 @@ struct WebShell {
     app: WordApp,
     inbox: Inbox,
     messages: Rc<RefCell<Vec<String>>>,
+    /// A PDF that waits for the colour emoji (card 625).
+    pdf_wait: crate::pdf_wait::PdfWait,
     prefs: crate::prefs::PrefsSync,
     shell: crate::shell::Shell,
     /// The Starbase server keeping this document, when opened from the home screen.
@@ -442,6 +446,7 @@ impl eframe::App for WebShell {
             self.shell.door(&mut self.app, ctx, self.link.as_ref(), door);
         }
         self.app.logic(ctx);
+        self.pdf_wait.tick(&mut self.app, ctx, crate::bundled_fonts::emoji_font());
         if let Some(link) = &self.link {
             // Comments and tracked changes are signed with the server account's name; the name
             // chosen in File › Options stays stored for documents opened without the server.
@@ -579,7 +584,14 @@ fn listen_for_pasted_pictures(inbox: Inbox, ctx: egui::Context) -> Result<(), St
 }
 
 /// `dirty` is the flag the `beforeunload` guard reads ([`guard_unload`]).
-fn services(inbox: Inbox, ctx: egui::Context, dirty: Rc<Cell<bool>>, saves: AsyncSaves, messages: Rc<RefCell<Vec<String>>>) -> Services {
+fn services(
+    inbox: Inbox,
+    ctx: egui::Context,
+    dirty: Rc<Cell<bool>>,
+    saves: AsyncSaves,
+    messages: Rc<RefCell<Vec<String>>>,
+    pdf_wait: crate::pdf_wait::PdfWait,
+) -> Services {
     let open_inbox = inbox.clone();
     let save_ctx = ctx.clone();
     let font_ctx = ctx.clone();
@@ -621,6 +633,10 @@ fn services(inbox: Inbox, ctx: egui::Context, dirty: Rc<Cell<bool>>, saves: Asyn
         async_saves: Some(saves.clone()),
         download: Some(Box::new(move |path: &str, bytes: &[u8]| download(&saves, &save_ctx, path, bytes))),
         print: Some(Box::new(print_pdf)),
+        hold_pdf: Some(Box::new(move |id, params| {
+            crate::bundled_fonts::want_emoji_now();
+            pdf_wait.hold(id, params, wordcraft_fonts::emoji::emoji_met(), crate::bundled_fonts::emoji_font())
+        })),
         inbox: Some(inbox),
         on_dirty: Some(Box::new(move |d| dirty.set(d))),
         animations_enabled: Some(animations_enabled()),
@@ -830,6 +846,13 @@ fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool)
 fn download(saves: &AsyncSaves, ctx: &egui::Context, path: &str, bytes: &[u8]) -> Result<(), String> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "document".into());
     let window = web_sys::window().ok_or("no window")?;
+
+    // The save picker opens only just after a click. A PDF that waited for a font (card 625) is past
+    // that, and goes to the downloads.
+    let get = |o: &wasm_bindgen::JsValue, k: &str| js_sys::Reflect::get(o, &wasm_bindgen::JsValue::from_str(k)).unwrap_or_default();
+    if get(&get(&window.navigator(), "userActivation"), "isActive").as_bool() == Some(false) {
+        return trigger_anchor_download(&window, &name, bytes);
+    }
 
     // On browsers supporting the File System Access API (Chromium: Chrome, Edge, etc.),
     // `showSaveFilePicker` lets the user choose the save location and filename natively.
