@@ -175,26 +175,118 @@ fn a_cell_menu_while_typing_keeps_the_text_in_its_row() {
     assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B3=c B4=b B5=a B6=typed", None));
 }
 
-/// Letters that reach the page in the frame of the press belong to the cell that was open.
-#[test]
-fn letters_in_the_frame_of_a_press_stay_in_their_cell() {
-    for (what, button) in [
-        ("cell", egui::PointerButton::Secondary),
-        ("row", egui::PointerButton::Secondary),
-        ("row", egui::PointerButton::Primary),
-        ("cell", egui::PointerButton::Primary),
-    ] {
-        let mut h = typing("B5", "ty");
-        let at = if what == "cell" { place(&h, "C2") } else { row_header(&h, "B2") };
-        h.input_mut().events.push(Event::PointerMoved(at));
-        h.input_mut().events.push(Event::Text("p".into()));
-        h.input_mut().events.push(Event::Text("e".into()));
-        h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed: true, modifiers: Modifiers::NONE });
-        h.step();
-        h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed: false, modifiers: Modifiers::NONE });
-        h.run_steps(3);
-        assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B2=c B3=b B4=a B5=type", None), "{what} {button:?}");
+/// One frame as the web page and the desktop program give it: the app sees the raw input first.
+fn hosts_frame(h: &mut Sheets) {
+    let (ctx, mut raw) = (h.ctx.clone(), std::mem::take(h.input_mut()));
+    h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+    *h.input_mut() = raw;
+    h.step();
+}
+
+/// `text` and a click there reach a busy page together: in one frame, or the release a frame later.
+fn type_and_click(h: &mut Sheets, text: &str, at: egui::Pos2, button: egui::PointerButton, quick: bool) {
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.input_mut().events.extend(text.chars().map(|c| Event::Text(c.to_string())));
+    h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed: true, modifiers: Modifiers::NONE });
+    if !quick {
+        hosts_frame(h);
     }
+    h.input_mut().events.push(Event::PointerButton { pos: at, button, pressed: false, modifiers: Modifiers::NONE });
+    for _ in 0..5 {
+        hosts_frame(h);
+    }
+}
+
+/// Letters that reach the page together with a click belong to the cell that was open, also when the whole click
+/// comes in that one frame.
+#[test]
+fn letters_in_the_frame_of_a_click_stay_in_their_cell() {
+    use egui::PointerButton::{Primary, Secondary};
+    let mut wrong = vec![];
+    for (what, button) in [
+        ("cell", Secondary),
+        ("cell", Primary),
+        ("row", Secondary),
+        ("row", Primary),
+        ("column", Secondary),
+        ("column", Primary),
+        ("toolbar:filter_alt", Primary),
+    ] {
+        for quick in [false, true] {
+            let mut h = typing("B5", "ty");
+            put(&mut h, "C2", "old");
+            h.run_steps(2);
+            let at = match what {
+                "cell" => place(&h, "C2"),
+                "row" => row_header(&h, "B2"),
+                "column" => column_header(&h, "C2"),
+                spot_name => spot(&h, spot_name).unwrap().center(),
+            };
+            type_and_click(&mut h, "pe", at, button, quick);
+            let got = (book(&h), open(&h));
+            if got != ("B1=d B2=c C2=old B3=b B4=a B5=type".into(), None) {
+                wrong.push(format!("{what} {button:?}, quick {quick}: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The worst of it: the letters began an edit in the cell clicked on, and the menu's command entered them over its value.
+#[test]
+fn a_quick_right_click_and_its_menu_replace_nothing() {
+    let mut h = typing("B5", "ty");
+    put(&mut h, "C2", "old");
+    h.run_steps(2);
+    let at = place(&h, "C2");
+    type_and_click(&mut h, "pe", at, egui::PointerButton::Secondary, true);
+    click_label(&mut h, "row above");
+    assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B3=c C3=old B4=b B5=a B6=type", None));
+}
+
+#[test]
+fn a_quick_click_on_plus_takes_no_letters_along() {
+    let mut h = typing("B5", "ty");
+    let at = spot(&h, "tabs:add").unwrap().center();
+    type_and_click(&mut h, "pe", at, egui::PointerButton::Primary, true);
+    assert_eq!((book(&h).as_str(), open(&h)), ("", None), "the new sheet is empty");
+    h.state_mut().app.run("sheet.activate", json!({"sheet": 0})).unwrap();
+    h.run_steps(2);
+    assert_eq!(book(&h), "B1=d B2=c B3=b B4=a B5=type");
+}
+
+/// A word typed and clicked away from in one frame, with no cell open before it; and Enter in between.
+#[test]
+fn a_whole_word_and_a_click_in_one_frame() {
+    let mut h = typing("B5", "");
+    let at = place(&h, "C2");
+    type_and_click(&mut h, "word", at, egui::PointerButton::Primary, true);
+    assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B2=c B3=b B4=a B5=word", None));
+    let mut h = typing("B5", "ty");
+    h.input_mut().events.push(Event::Text("pe".into()));
+    h.input_mut().events.push(key(Key::Enter, Modifiers::NONE));
+    type_and_click(&mut h, "next", at, egui::PointerButton::Primary, true);
+    assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B2=c B3=b B4=a B5=type B6=next", None));
+}
+
+/// Choosing a cell for a formula in the frame of its last letters.
+#[test]
+fn a_quick_click_still_points_at_a_cell() {
+    let mut h = typing("C5", "=B1");
+    let at = place(&h, "B2");
+    type_and_click(&mut h, "&", at, egui::PointerButton::Primary, true);
+    assert_eq!(open(&h).as_deref(), Some("=B1&B2"));
+}
+
+/// In a cell of plain text a "=" begins no formula: any command enters it.
+#[test]
+fn plain_text_that_looks_like_a_formula_is_entered() {
+    let mut h = typing("B5", "");
+    h.state_mut().app.run("home.numberFormat", json!({"code": "@"})).unwrap();
+    type_text(&mut h, "=====");
+    choose(&mut h, "home.insertRows", json!({}));
+    assert_eq!(h.state().app.message, None);
+    assert_eq!((book(&h).as_str(), open(&h)), ("B1=d B2=c B3=b B4=a B6======", None));
 }
 
 #[test]
