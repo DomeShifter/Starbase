@@ -82,7 +82,10 @@ def run(browser, base):
         s.shot(f"came-open-{browser}")
         s.click_text("history:restore", settle=3)
         ok("Restore brings the file back, byte for byte", s.wait_for(lambda: holds() == first), len(holds()))
-        ok("Sheets shows what came", s.wait_for(lambda: a1() == "from Excel"), a1())
+        # Sheets loads itself again after a restore, without the test hook: opened once more with it.
+        s.shot(f"came-reloaded-{browser}")
+        s.open("sheets", path=f"/?file={fid}&test")
+        ok("Sheets shows what came", s.wait_for(lambda: a1() == "from Excel", secs=60), a1())
         s.shot(f"came-restored-{browser}")
         names = [v["name"] for v in kept()]
         ok("and the name is still there, once", names.count(CAME) == 1, names)
