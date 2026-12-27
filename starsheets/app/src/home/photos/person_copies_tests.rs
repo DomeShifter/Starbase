@@ -98,30 +98,39 @@ fn escape_in_the_window_stays_on_the_faces_to_check() {
     assert!(d.home().photos.alb.ppl.copies.is_none() && d.home().photos.alb.ppl.pages.check);
 }
 
-#[test]
-fn a_tick_is_for_all_copies_on_and_off_and_every_answer_sends_exactly_those() {
-    for (button, act, words) in [
-        ("people:confirm-selected", "confirm", "Confirmed 1 face (3 copies) as Ann."),
-        ("people:notface-selected", "notface", "Marked 1 face (3 copies) as not a face."),
-        ("people:hide-selected", "ignore", "Hid 1 face (3 copies)."),
-    ] {
-        let (w, mut d) = copies();
-        answers(&w, act, 3);
-        press(&mut d, "people:face-select:3");
-        assert_eq!(picked_faces(&d), [11, 12, 13]);
-        says(&d, "1 face selected (3 copies)");
-        press(&mut d, "people:face-select:3");
-        assert!(picked_faces(&d).is_empty(), "off again, all of them");
-        press(&mut d, "people:face-select:3");
-        if act == "confirm" {
-            press(&mut d, button)
-        } else {
-            more(&mut d, button)
-        }
-        d.frames(4);
-        assert_eq!(fixed(&w, act), [json!([11, 12, 13])]);
-        assert!(painted(&d, words), "{act}");
+/// A tick on and off, then `button`: `act` for exactly the copies.
+fn a_tick_is_for_all_copies(button: &str, act: &str, words: &str) {
+    let (w, mut d) = copies();
+    answers(&w, act, 3);
+    press(&mut d, "people:face-select:3");
+    assert_eq!(picked_faces(&d), [11, 12, 13]);
+    says(&d, "1 face selected (3 copies)");
+    press(&mut d, "people:face-select:3");
+    assert!(picked_faces(&d).is_empty(), "off again, all of them");
+    press(&mut d, "people:face-select:3");
+    if act == "confirm" {
+        press(&mut d, button)
+    } else {
+        more(&mut d, button)
     }
+    d.frames(4);
+    assert_eq!(fixed(&w, act), [json!([11, 12, 13])]);
+    assert!(painted(&d, words));
+}
+
+#[test]
+fn a_tick_and_yes_are_for_all_copies() {
+    a_tick_is_for_all_copies("people:confirm-selected", "confirm", "Confirmed 1 face (3 copies) as Ann.");
+}
+
+#[test]
+fn a_tick_and_not_a_face_are_for_all_copies() {
+    a_tick_is_for_all_copies("people:notface-selected", "notface", "Marked 1 face (3 copies) as not a face.");
+}
+
+#[test]
+fn a_tick_and_hide_are_for_all_copies() {
+    a_tick_is_for_all_copies("people:hide-selected", "ignore", "Hid 1 face (3 copies).");
 }
 
 #[test]
@@ -147,16 +156,23 @@ fn not_ann_asks_about_all_copies_and_undo_brings_them_back_in_one() {
     assert_eq!(undo.iter().map(|r| body(r)["sends"].clone()).collect::<Vec<_>>(), [json!([sent])]);
 }
 
+fn a_right_click_is_about_all_copies(at: &str) {
+    let (w, mut d) = copies();
+    answers(&w, "notface", 3);
+    right_click(&mut d, at);
+    assert!(d.home().photos.alb.ppl.copies.is_none(), "the menu, not the window");
+    press(&mut d, "people:ctx-notface");
+    assert_eq!(fixed(&w, "notface"), [json!([11, 12, 13])]);
+}
+
 #[test]
-fn a_right_click_on_the_face_or_its_mark_is_about_all_copies() {
-    for at in ["face:3", "people:face-copies:3"] {
-        let (w, mut d) = copies();
-        answers(&w, "notface", 3);
-        right_click(&mut d, at);
-        assert!(d.home().photos.alb.ppl.copies.is_none(), "{at}: the menu, not the window");
-        press(&mut d, "people:ctx-notface");
-        assert_eq!(fixed(&w, "notface"), [json!([11, 12, 13])], "{at}");
-    }
+fn a_right_click_on_the_face_is_about_all_copies() {
+    a_right_click_is_about_all_copies("face:3");
+}
+
+#[test]
+fn a_right_click_on_the_mark_is_about_all_copies() {
+    a_right_click_is_about_all_copies("people:face-copies:3");
 }
 
 #[test]
