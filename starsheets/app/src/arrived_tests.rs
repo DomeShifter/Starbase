@@ -1030,7 +1030,8 @@ fn move_to_bin_waits_until_a_refused_change_is_read() {
         assert!(said.starts_with("Not moved to the bin: a change you typed was not saved."), "{said}");
         h.step();
         close(&mut h);
-        h.step();
+        // A second click straight after would count as a double-click, which closes only one.
+        h.run_steps(60);
         assert_eq!(waiting(&h), left);
     }
     assert!(!arrived::unread_changes(), "closed");
