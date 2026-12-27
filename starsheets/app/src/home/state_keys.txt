@@ -168,6 +168,8 @@
 # not filled: home shared_drives.move_in.asked
 # not filled: home shared_drives.shown
 # not filled: home sharing
+# not filled: home sort.group
+# not filled: home sort.groups
 # not filled: home tree.cut_rows
 # not filled: home tree.focus
 # not filled: home tree.head.chip
@@ -942,7 +944,10 @@ home shared_drives.shown
 home sharing
 home sort
 home sort.descending
+home sort.group
+home sort.groups
 home sort.mixed
+home sort.order
 home sort.sortBy
 home storage
 home storage.bin

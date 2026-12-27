@@ -222,14 +222,14 @@ fn kittest_index337_idle_frames_build_no_order() {
     assert!(Rc::ptr_eq(&a, &b), "two calls share one order");
     let fresh = {
         let (fo, fi) = h.state().contents_now();
-        h.state().shown(&fo, &fi)
+        h.state().shown(&fo, &fi).0
     };
     assert_eq!(a.to_vec(), fresh, "same order as a fresh one");
     h.state_mut().sort.descending = !h.state().sort.descending;
     h.step();
     assert_eq!(h.state().memo.borrow().order_builds, built + 1, "a new sort builds it once");
     let (fo, fi) = h.state().contents_now();
-    assert_eq!(h.state().order().to_vec(), h.state().shown(&fo, &fi));
+    assert_eq!(h.state().order().to_vec(), h.state().shown(&fo, &fi).0);
 }
 
 fn lazy_reply(names: &[(&str, &str)]) -> serde_json::Value {

@@ -37,6 +37,22 @@ def main():
                 raise AssertionError(f"no target {t}; have {sorted(tg())[:40]}")
             s.click_xy(r[0], r[1], settle=settle)  # targets are [centre x, centre y]
 
+
+        low = []
+
+        def mark(face):
+            # Every fix is put down on the server under a number that only goes up: hide one face and undo it to learn the newest.
+            n = s.ctx.request.post(s.base + "/api/photos/people/faces/ignore", data=json.dumps({"faces": [face]}), headers={"content-type": "application/json"}).json()["record"]
+            s.ctx.request.post(s.base + f"/api/photos/people/merges/{n}/undo", data="{}", headers={"content-type": "application/json"})
+            return n
+
+        def put_back(face):
+            """Undoes every fix since the last call, newest first (card 666: Undo goes by its record)."""
+            n = mark(face)
+            for k in range(n - 1, low[0] if low else n - 1, -1):
+                s.ctx.request.post(s.base + f"/api/photos/people/merges/{k}/undo", data="{}", headers={"content-type": "application/json"})
+            low[:] = [n]
+
         s.sign_in("bob")
         lst = s.ctx.request.get(s.base + "/api/photos/people").json()
         who = None
@@ -48,10 +64,6 @@ def main():
             lst = s.ctx.request.get(s.base + "/api/photos/people").json()
             gs = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda c: -c.get("count", 0))
         for p in gs:
-            fl0 = s.ctx.request.get(s.base + f"/api/photos/people/{p['id']}/faces?limit=500").json().get("faces") or []
-            if fl0:  # a run that stopped half way leaves faces confirmed: put them back
-                s.ctx.request.post(s.base + f"/api/photos/people/{p['id']}/unconfirm", data=json.dumps({"faces": [x["face"] for x in fl0]}),
-                                   headers={"content-type": "application/json"})
             r = s.ctx.request.get(s.base + f"/api/photos/people/{p['id']}")
             if r.ok and (r.json().get("to_check") or 0) > 0:
                 if not p.get("name"):  # the seed leaves people unnamed: name one (as the owner would)
@@ -62,11 +74,8 @@ def main():
                     p["name"] = "Sally Ride"
                 who = p["name"]; who_id = p["id"]
                 break
-        if who:  # a run that stopped half way can leave faces marked "not a face" or hidden: give them back
-            back = [x["face"] for k in ("notfaces", "ignored") for x in (lst.get(k) or [])]
-            if back:
-                s.ctx.request.post(s.base + f"/api/photos/people/{who_id}/take", data=json.dumps({"faces": back}),
-                                   headers={"content-type": "application/json"})
+        if who:  # from here on every fix is put back again
+            put_back(s.ctx.request.get(s.base + f"/api/photos/people/{who_id}/faces?limit=500").json()["faces"][0]["face"])
         if not rec("seed: a named person with faces to check", who, [p.get("name") for p in lst.get("people") or []]):
             sys.exit(1)
 
@@ -80,7 +89,7 @@ def main():
 
         def reset():
             fl = api(f"/api/photos/people/{who_id}/faces?limit=500").get("faces") or []
-            post(f"/api/photos/people/{who_id}/unconfirm", {"faces": [x["face"] for x in fl]})
+            put_back(fl[0]["face"])
             return api(f"/api/photos/people/{who_id}")
 
         def open_person():
