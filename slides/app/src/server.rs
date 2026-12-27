@@ -29,10 +29,11 @@ use crate::savequeue::{
     typed_too_early,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch, sign_out};
-use starbase_design::browser_file::{enc, go_home, header, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return};
+use starbase_design::browser_file::{enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return};
 use starbase_design::save::Reply;
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use starbase_design::saved::{Facts, LastSave};
+use starbase_design::to_bin;
 use starbase_design::ui::not_open::{SOMEBODY_ELSE, Why};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -184,6 +185,9 @@ struct State {
     back: Return,
     /// Card 458: which of the engine's presentations is the file's.
     own: Own,
+    /// Move to bin (card 679), and how often what was typed went into a copy beside the file.
+    to_bin: to_bin::ToBin,
+    copies: u32,
     /// When the first-slide preview picture is due (ms), and when the last one went.
     thumb: starbase_design::thumb::ThumbPlan,
     /// The picture drawn for the saved version, kept so leaving the page can send it without a
@@ -987,6 +991,7 @@ impl Link {
                         return Answer::Stored(version);
                     }
                     self.kept();
+                    self.state.borrow_mut().copies += 1;
                     self.news(if how == (Copied::Beside { restored: true }) { restored_words(&name, &copy) } else { format!("{kept}.") });
                     return Answer::Copied;
                 }
@@ -1054,12 +1059,66 @@ impl Link {
     }
 }
 
+/// Move to bin (card 679): the steps are to_bin.rs in the design crate, the same as in Docs and Sheets.
+impl Link {
+    fn start_bin(&self, app: &mut SlideApp) {
+        if self.state.borrow().version.is_empty() {
+            return to_bin::say(&self.ctx, "This presentation isn't open yet, so it can't be moved to the bin here");
+        }
+        if !self.save_typing(app) {
+            return; // it said why
+        }
+        let id = self.id().unwrap_or_default();
+        let page = self.bin_page(app, &id);
+        let s = self.state.borrow();
+        let me = s.me.as_ref().map(|m| m.1.as_str());
+        s.to_bin.begin(&self.ctx, page, to_bin::FILE_LIMIT_S, &s.folder, me, &api("api/files"));
+    }
+
+    fn bin_page<'a>(&self, app: &SlideApp, id: &'a str) -> to_bin::Page<'a> {
+        let s = self.state.borrow();
+        let saves = match &s.saved {
+            Saved::Failed(why) if why.contains("couldn't reach the server") => to_bin::Saves::Offline,
+            Saved::Failed(_) => to_bin::Saves::Failed,
+            _ if s.saves.kept().is_some() => to_bin::Saves::Failed,
+            _ if s.saves.unsaved() || app.session.documents().iter().any(|d| d.is_dirty()) => to_bin::Saves::Coming,
+            _ => to_bin::Saves::Done,
+        };
+        to_bin::Page { id, saves, copies: s.copies, refused: 0 }
+    }
+
+    /// Every frame: the window over the slides while Move to bin runs, and what comes of it.
+    fn step_bin(&self, app: &SlideApp, ctx: &egui::Context) {
+        let steps = self.state.borrow().to_bin.clone();
+        let id = self.id().unwrap_or_default();
+        let home = home_address(&self.state.borrow().folder);
+        let say = {
+            let ctx = ctx.clone();
+            move |words: String| to_bin::say(&ctx, &words)
+        };
+        let draw = |window| crate::shell::to_bin_window(ctx, window);
+        steps.frame(ctx, self.bin_page(app, &id), draw, |id| api(&format!("api/files/{id}")), &home, say, || {});
+    }
+}
+
 impl crate::shell::Drive for Link {
     fn follow_place(&self, ctx: &egui::Context) {
         self.place_sync(ctx, "slides");
     }
     fn file_id(&self) -> Option<String> {
         self.id()
+    }
+
+    fn move_to_bin(&self, app: &mut SlideApp) {
+        self.start_bin(app);
+    }
+
+    fn bin_ui(&self, app: &SlideApp, ctx: &egui::Context) {
+        self.step_bin(app, ctx);
+    }
+
+    fn say_not_binned(&self, words: &str) {
+        to_bin::say(&self.ctx, words);
     }
 
     fn share(&self) {

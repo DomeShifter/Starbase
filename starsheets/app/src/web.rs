@@ -329,6 +329,7 @@ impl eframe::App for WebShell {
         self.app.ui.dark = dark;
         crate::theme::sync_dark(ctx, dark);
         self.files.keep_one_sheet(&mut self.app, ctx);
+        self.files.writing_note = self.notes.typed();
         self.files.logic(&mut self.app, ctx);
         // External content (IMAGE pictures): blocked in spreadsheets that aren't this person's own.
         if let Some(d) = self.app.session.active() {

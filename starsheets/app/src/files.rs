@@ -18,6 +18,7 @@ use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
 use starbase_design::saved::{By, LastSave};
+use starbase_design::to_bin::{LIVE_LIMIT_S, Page};
 use starbase_design::ui::not_open::{Act, Why};
 use starbase_design::ui::version_client::{self as vc, Listing};
 use wasm_bindgen::JsCast as _;
@@ -64,6 +65,8 @@ enum Reply {
     /// An .xlsx copy of what is open was made (its id), to open in this tab; or why not.
     Copied(Arc<Workbook>, Result<String, String>),
     Failed(String),
+    /// Move to bin: the file stays, or nobody knows; the words.
+    NotBinned(String),
     /// The file of the address could not be read.
     NotOpened(Why),
     /// Nor this time: nobody is signed in any more.
@@ -144,6 +147,12 @@ pub struct Files {
     renaming: bool,
     /// File › Details is showing.
     details: bool,
+    /// File › Move to bin (card 679), how far the page is with what was typed, and how often that went into a copy.
+    to_bin: starbase_design::to_bin::ToBin,
+    saves: starbase_design::to_bin::Saves,
+    copies: u32,
+    /// A note or a comment is being written (web.rs says so every frame).
+    pub writing_note: bool,
     /// A big file that arrived and is opened next frame, after "Opening …" has been drawn once:
     /// reading it keeps the page busy for a few seconds (two million cells: about three).
     opening: Option<(Reply, bool)>,
@@ -352,6 +361,10 @@ impl Files {
                 )
             }),
         };
+        let waiting = app.editor.is_some()
+            || self.renaming
+            || app.session.active().is_some_and(|d| app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid)));
+        self.saves = crate::liveline::saves(status.as_ref().map(|s| s.state), waiting);
         crate::shell::set_save_status(ctx, status);
         ctx.data_mut(|m| {
             m.insert_temp(egui::Id::unique(crate::shell::LAST_SAVE), last);
@@ -497,15 +510,9 @@ impl Files {
                     app.message = Some(("Move to bin".into(), "This spreadsheet hasn't been saved yet.".into()));
                     return;
                 };
-                // The shared Move to bin (Docs uses it too): to the Bin, then Drive's home.
-                let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-                starbase_design::drive::move_to_bin_then_go(&format!("{API}/{}", l.id), &page_url(""), move |r| match r {
-                    Ok(()) => set_unsaved_flag(false),
-                    Err(e) => {
-                        inbox.borrow_mut().push(Reply::Failed(e));
-                        ctx.request_repaint();
-                    }
-                });
+                if crate::shell::settle_for_bin(app, self.writing_note) {
+                    self.start_bin(ctx, &l);
+                }
             }
             _ => {}
         }
@@ -551,7 +558,12 @@ impl Files {
                 self.link = Some(link);
             }
             // Someone saved this file elsewhere since we opened it: keep both.
-            Reply::Conflict { doc, sent, folder } => self.save_copy(ctx, doc, sent, folder, false),
+            Reply::Conflict { doc, sent, folder } => {
+                self.copies += 1;
+                self.save_copy(ctx, doc, sent, folder, false);
+            }
+            Reply::NotBinned(e) if e == starbase_design::drive::SIGN_IN => crate::account::ask_sign_in(),
+            Reply::NotBinned(e) => app.message = Some(("Move to bin".into(), e)),
             Reply::Failed(e) if e == "please sign in" => {
                 self.save_failed();
                 self.status.clear();
@@ -917,7 +929,30 @@ impl Files {
         if self.details {
             self.details_ui(app, ui.ctx());
         }
+        self.bin_ui(ui.ctx());
         self.new_popup_ui(ui.ctx());
+    }
+
+    /// Move to bin was chosen for `l`: to_bin.rs in the design crate has the steps, the same as in Docs and Slides.
+    fn start_bin(&mut self, ctx: &egui::Context, l: &Link) {
+        let me = crate::account::me().map(|me| me.username);
+        self.to_bin.begin(ctx, self.bin_page(&l.id), LIVE_LIMIT_S, &l.folder, me.as_deref(), API);
+    }
+
+    fn bin_page<'a>(&self, id: &'a str) -> Page<'a> {
+        Page { id, saves: self.saves, copies: self.copies, refused: crate::arrived::refusals() }
+    }
+
+    /// Every frame: the window over the page while Move to bin runs, and what comes of it.
+    fn bin_ui(&mut self, ctx: &egui::Context) {
+        let page = self.bin_page(self.link.as_ref().map_or("", |l| l.id.as_str()));
+        let (inbox, again) = (self.inbox.clone(), ctx.clone());
+        let say = move |words| {
+            inbox.borrow_mut().push(Reply::NotBinned(words));
+            again.request_repaint();
+        };
+        let draw = |window| crate::house::to_bin(ctx, window);
+        self.to_bin.frame(ctx, page, draw, |id| format!("{API}/{id}"), &page_url(""), say, || set_unsaved_flag(false));
     }
 
     /// The New popup, each frame while it is open. Create opens the blank tab on the click itself

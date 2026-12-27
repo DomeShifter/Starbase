@@ -15,7 +15,6 @@ const FIVE: [&str; 5] = ["File", "Edit", "View", "Insert", "Format"];
 /// Shared rows Slides hasn't got: menu, row, and why.
 const MISSING: &[(&str, &str, &str)] = &[
     ("File", menus::MAKE_COPY.name, "delivery 5 of card 639"),
-    ("File", menus::BIN.name, "delivery 5 of card 639"),
     ("File", menus::SETTINGS.name, "delivery 5 of card 639"),
 ];
 

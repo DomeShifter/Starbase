@@ -4,6 +4,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use starbase_design::saved::Facts;
+use starbase_design::to_bin::Saves;
 
 use crate::shell::SaveState;
 
@@ -33,6 +34,18 @@ pub(crate) fn save_line(
         (SaveState::Saving, "Saving…".into())
     } else {
         (SaveState::Saved, "Saved".into())
+    }
+}
+
+/// How far what was typed is, for Move to bin (card 679). Saved means that the server wrote it in the file: a file in
+/// the bin isn't written any more. `waiting`: edits not handed to live editing yet, or a rename on its way.
+pub(crate) fn saves(state: Option<SaveState>, waiting: bool) -> Saves {
+    match state {
+        Some(SaveState::Offline | SaveState::SignedOut | SaveState::Connecting) => Saves::Offline,
+        Some(SaveState::Problem | SaveState::Gone) => Saves::Failed,
+        Some(SaveState::Saving | SaveState::Opening) => Saves::Coming,
+        _ if waiting => Saves::Coming,
+        Some(SaveState::Saved | SaveState::ViewOnly) | None => Saves::Done,
     }
 }
 
@@ -131,6 +144,19 @@ mod tests {
         );
         assert!(!w.access(true), "a promotion needs no re-read");
         assert_eq!(w.reason(), None, "and clears the reason");
+    }
+
+    #[test]
+    fn move_to_bin_waits_until_the_file_has_it() {
+        let of = |dirty, unsaved, open, problem| saves(Some(save_line(true, true, open, dirty, unsaved, None, problem).0), false);
+        assert_eq!(of(false, false, true, None), Saves::Done);
+        assert_eq!(of(true, true, true, None), Saves::Coming, "still in this tab");
+        assert_eq!(of(true, false, true, None), Saves::Coming, "the server has it, the file not yet");
+        assert_eq!(of(true, true, false, None), Saves::Offline);
+        assert_eq!(of(false, false, false, None), Saves::Offline, "nothing typed, but the bin can't be reached either");
+        assert_eq!(of(true, false, true, Some("the disk is full")), Saves::Failed);
+        assert_eq!(saves(Some(SaveState::Saved), true), Saves::Coming, "typed a moment ago");
+        assert_eq!(saves(None, true), Saves::Coming);
     }
 
     #[test]
